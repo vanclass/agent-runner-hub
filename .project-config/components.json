@@ -94,13 +94,6 @@
               {
                 "path": [
                   "buildweave",
-                  "explicit_resource"
-                ],
-                "value": ""
-              },
-              {
-                "path": [
-                  "buildweave",
                   "language_mode"
                 ],
                 "value": "all"
@@ -1916,7 +1909,7 @@
                   "file",
                   "cc0ad60f02c62cee29c07f15d6e7d39332ac4e281f8f993c85dfbaa069f6627c"
                 ],
-                "value": "20ccd649d6c095e30bb8f94556155df4b6f94342335eea8a3eb9e5f6f524af8c"
+                "value": "8561ac8c825b6838faa3a0c829245cb21a2def7e80d77909b1587c68658f4f8e"
               }
             ],
             "group_id": "Tools",
@@ -1941,7 +1934,7 @@
             ],
             "requires": [],
             "resource": {
-              "digest": "3f3e905621a87e682aae04c78cd6a059546acb6f07a8cdfd918cca1689e3aebf",
+              "digest": "3ee34b0bae52c6b0c589e15979fe0ad8b9068fbb0c69b88cedc59522dc84e1d1",
               "identity": "WebApp.DesktopCI"
             }
           },
@@ -2155,7 +2148,7 @@
             "receipts": [],
             "requires": [],
             "resource": {
-              "digest": "bc6115f45f7fa95a626af1666c394ad421f4ec9f88f5fb6dfa0a30d5394771f2",
+              "digest": "51a19725b6478905b7d4ed4d003b2f38c385f996dfbbdea9302a1521fd05f090",
               "identity": "BuildWeave.web-app"
             }
           }
@@ -2625,8 +2618,31 @@
       }
     ]
   },
+  "buildweave_selection": "explicit",
   "desired": {
     "components": [
+      {
+        "children": [
+          {
+            "group_id": "Distribution",
+            "options": [
+              {
+                "option_id": "Package",
+                "overrides": [
+                  {
+                    "path": [
+                      "modules",
+                      "web_app"
+                    ],
+                    "value": true
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "component_id": "BuildWeave"
+      },
       {
         "children": [
           {
