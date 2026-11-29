@@ -112,12 +112,13 @@ export function entryDefaultsToDesired(defaults: EntryDefaults, catalog: OptionC
   return { desired, unresolved };
 }
 
-export function currentProviderDefaults(settings: ConfigSettings, catalog: OptionCatalog, observation?: RunnerObservation) {
+export function currentProviderDefaults(settings: ConfigSettings, catalog: OptionCatalog,
+  selection?: Pick<RunnerObservation['selection'], 'agent_id' | 'account'>) {
   const model = catalog.options.models.find(m => m.id === settings.model.id);
   if (!catalog.options.accounts.some(a => same(a, settings.account))
-    || !observation || observation.selection.agent_id !== settings.account.agent_id
+    || !selection || selection.agent_id !== settings.account.agent_id
     || catalog.inspection.effective.agent_id !== settings.account.agent_id
-    || observation.selection.account !== settings.account.profile_name) return;
+    || selection.account !== settings.account.profile_name) return;
   return { accountIdentity: { ...settings.account },
     model: model && same(settings.account, catalog.inspection.model_options_account)
       && model.reasoning_efforts.includes(settings.model.reasoning_effort) && model.service_tiers.includes(settings.service_tier)
@@ -128,7 +129,7 @@ export function configToEntryDefaults(settings: ConfigSettings, catalog: OptionC
   const target = catalog.options.targets.find(t => t.id === settings.target);
   const unbound = settings.target === '' && observation?.target?.binding_state === 'unset'
     && observation.target.owner === '' && observation.target.project === '';
-  const provider = currentProviderDefaults(settings, catalog, observation);
+  const provider = currentProviderDefaults(settings, catalog, observation?.selection);
   if ((!target && !unbound) || !provider?.model || !catalog.options.run_modes.includes(settings.run_mode)) return;
   return { ...(target ? { target: { binding_state: 'bound', owner: target.owner, project: target.project } } : {}),
     ...provider, runMode: settings.run_mode,

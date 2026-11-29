@@ -30,6 +30,23 @@ test('observed Runner changes persist only the affected requests and skip the ex
   expect(evidence.reloaded.singleEntry).toEqual({});
 });
 
+test('confirmed tab settings retain the verified account when Apply invalidates the observation', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { createConfigHarness } = await import('/tests/fixtures/sessionConfig.ts');
+    const { HubSelections } = await import('/src/hub/HubSelections.ts');
+    const { service } = createConfigHarness();
+    await service.inspect();
+    const freshTab = new HubSelections(() => service, () => {});
+    const cleared = new HubSelections(() => service, () => {}, { initialized: true });
+    for (const selections of [freshTab, cleared])
+      selections.synchronizeConfirmed(service, { run_mode: 'issue-run' }, service.actual.current, service.catalog);
+    return { account: service.actual.current.account, fresh: freshTab.defaults, cleared: cleared.defaults };
+  });
+  expect(result.fresh).toMatchObject({ accountIdentity: result.account, runMode: 'issue-run' });
+  expect(result.cleared).toEqual({ initialized: true, runMode: 'issue-run' });
+});
+
 test('configuration receipts retain refusal across inspection and respect promotion baseline', async ({ page }) => {
   await page.goto('/');
   const result = await page.evaluate(async () => {

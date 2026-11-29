@@ -159,7 +159,11 @@ export class HubSelections {
     const defaults = copy(this.defaults);
     const provider = service.observedAgentId;
     if (!this.initialized && current && catalog) {
-      const verified = currentProviderDefaults(current, catalog, this.observation(service));
+      // Apply can invalidate the live observation before its receipt reaches Hub.
+      // The inspected account is still scoped to the confirmed operation and Provider.
+      const effective = catalog.inspection.effective;
+      const selection = this.observation(service)?.selection ?? (effective.agent_id === provider ? effective : undefined);
+      const verified = currentProviderDefaults(current, catalog, selection);
       if (verified) {
         defaults.accountIdentity = verified.accountIdentity;
         defaults.model = verified.model;
@@ -292,7 +296,7 @@ export class HubSelections {
       if (this.refreshProvider) {
         const provider = service.observedAgentId;
         const picks = isSessionProvider(provider) ? this.defaults.providerPreferences?.[provider] : undefined;
-        const current = actual && currentProviderDefaults(actual.current, catalog, observation);
+        const current = actual && currentProviderDefaults(actual.current, catalog, observation?.selection);
         const accountIdentity = this.defaults.accountIdentity ?? (picks?.accountIdentity === undefined ? current?.accountIdentity : undefined);
         const model = this.defaults.model ?? (picks?.model === undefined && same(accountIdentity, current?.accountIdentity)
           ? current?.model : undefined);

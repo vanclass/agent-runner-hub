@@ -87,6 +87,7 @@ export class RunnerSession {
     return [
       ['failed', 'exited'].includes(this.view.status) || typeof detail === 'object' && detail.key === 'lifecycle.initialization'
         ? detail : undefined,
+      typeof detail === 'object' && detail.key === 'config.chooseTarget' && this.issueTargetUnset ? detail : undefined,
       this.view.status === 'running' && !this.view.closing && this.control.snapshot.state === 'disconnected'
         ? msg('lifecycle.connection', { location: this.installationRoot, diagnostic: this.control.snapshot.detail }) : undefined,
       this.connected ? this.recoveryDiagnostic : undefined,
@@ -173,7 +174,7 @@ export class RunnerSession {
       () => !this.disposed && !this.reservation && !this.view.closing && this.view.status === 'running'
         && !this.view.submitting && !this.submissionUncertain
         && !this.control.snapshot.observation?.execution.owned_execution_alive,
-      () => { if (!this.disposed) this.changed(); });
+      () => { if (!this.disposed) this.changed(); }, () => this.canRestoreSelections());
     const historicalModes = [this.tabRecord?.recoveryHint?.runMode, this.tabRecord?.lastVerified?.runMode]
       .filter((mode): mode is string => !!mode);
     this.control.recovery.restore(this.tabRecord?.recovery, restored && this.tabRecord?.launchOnOpen === true, historicalModes);
@@ -206,6 +207,9 @@ export class RunnerSession {
     } };
   }
   private reconcileObservedSettings(generation: number, runMode: string, target: EntryDefaults['target']) {
+    const restoring = this.quick.restorationActive || this.quick.restorationPending;
+    // An explicit configuration operation owns its intermediate observations.
+    if (this.control.assignmentLocked && !this.reservation && !restoring) return;
     const baseline = this.observedSettings?.generation === generation
       ? this.observedSettings : (this.observedSettings = { generation });
     const mode = runModes.find(mode => mode === runMode);
@@ -218,8 +222,8 @@ export class RunnerSession {
         ? projectEntryDefaults({ target })?.target : undefined;
     const changedTarget = baseline.target !== undefined && !same(baseline.target, verified) ? verified : undefined;
     if (verified !== undefined) baseline.target = verified;
-    // A Single Entry assignment can configure this session using its own requests.
-    if (!this.reservation) this.hubSelections?.reconcileObserved(changedMode, changedTarget);
+    // Restoration and Single Entry assignment update the baseline without adopting their intermediate settings.
+    if (!this.reservation && !restoring) this.hubSelections?.reconcileObserved(changedMode, changedTarget);
   }
   private protocolChanged() {
     if (this.input && this.view.canSubmit !== this.input.canSubmit) this.update({ canSubmit: this.input.canSubmit });
@@ -249,6 +253,14 @@ export class RunnerSession {
       && !this.view.draft && this.view.status === 'running' && this.input.canSubmit;
   }
   get assignmentReserved() { return !!this.reservation; }
+  private canRestoreSelections() {
+    const { control } = this;
+    // Retained work and its exact recovery reference belong to Runner recovery.
+    return !this.disposed && !this.reservation && !this.view.closing && this.view.status === 'running'
+      && !this.view.submitting && !this.submissionUncertain && !control.tabClosing && !control.attachmentLocked
+      && !control.snapshot.deliveryIncomplete && !control.work.busy && !control.work.blocked
+      && !control.recovery.busy && !control.recovery.saved?.reference && !idleReason(this);
+  }
   private get idleForClose() { return this.safeIdle(); }
   private get retainedWorkloadSettled() {
     if (!this.control.observationFresh) return false;
@@ -501,6 +513,11 @@ export class RunnerSession {
       throw new HubError(msg('runtime.session.deliveryUnknown'));
     }
   }
+  private get issueTargetUnset() {
+    const observation = this.control.snapshot.observation;
+    return this.control.observationFresh && observation?.run_mode === 'issue-run'
+      && observation.target.binding_state === 'unset' && observation.target.owner === '' && observation.target.project === '';
+  }
   private async submitInstruction(draft: string, defaults: EntryDefaults, briefRun = false) {
     if (this.hubSelections?.loadingOptions) throw new HubError(msg('config.notReady'));
     const ready = () => {
@@ -510,6 +527,8 @@ export class RunnerSession {
       if (reason) throw new HubError(msg('runtime.entry.unsent', { reason }));
     };
     ready();
+    if (this.issueTargetUnset && !defaults.target && (defaults.runMode ?? 'issue-run') === 'issue-run')
+      throw new HubError(msg('config.chooseTarget'));
     let attempt: WorkAttempt | undefined;
     this.control.assignmentLocked = true;
     try {
@@ -775,6 +794,15 @@ export class RunnerSessions {
   }
   readonly getSnapshot = () => this.snapshot;
   readonly subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
+  private restorationScheduled = false;
+  private scheduleSelectionRestoration() {
+    if (this.restorationScheduled || ![...this.sessions.values()].some(session => session.quick.restorationPending)) return;
+    this.restorationScheduled = true;
+    queueMicrotask(() => {
+      this.restorationScheduled = false;
+      if (!this.disposed) for (const session of this.sessions.values()) void session.quick.restoreSaved();
+    });
+  }
   private readonly changed = () => {
     if (this.disposed) return;
     for (const [id, item] of this.retired) {
@@ -801,6 +829,7 @@ export class RunnerSessions {
       });
     }
     for (const item of this.retired.values()) this.navigation.observe(undefined, item.session.control.work);
+    this.scheduleSelectionRestoration();
     const saved = !this.restored || this.workspace.save([...this.sessions.values()].map(session => session.tab), this.navigation.snapshot);
     this.publish();
     return saved;

@@ -20,6 +20,7 @@ import { backgroundWorkspace } from '../../tests/native/webdriver/background-wor
 import { providerSwitchCase } from '../../tests/native/webdriver/provider-switch.mjs';
 import { menuPresentation } from '../../tests/native/webdriver/menu-presentation.mjs';
 import { quickSettings } from '../../tests/native/webdriver/quick-settings.mjs';
+import { runnerIssueSubmission } from '../../tests/native/webdriver/runner-issue-submission.mjs';
 
 export async function runProbe(args, { smoke = false } = {}) {
   const root = await fs.realpath(fileURLToPath(new URL('../../', import.meta.url)));
@@ -52,6 +53,9 @@ export async function runProbe(args, { smoke = false } = {}) {
   cases.push(backgroundWorkspace(runnerRoot));
   cases.push(menuPresentation(runnerRoot));
   cases.push(quickSettings(runnerRoot));
+  cases.push(runnerIssueSubmission(runnerRoot, false, false, values.get('--issue-target')),
+    runnerIssueSubmission(runnerRoot, true, false, values.get('--issue-target')),
+    runnerIssueSubmission(runnerRoot, false, true));
   cases.push(semanticWorkCase(runnerRoot, root, 'runner-quick'));
   cases.push(providerSwitchCase(runnerRoot));
   cases.push(providerSwitchCase(runnerRoot, root));
