@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { PNG } from 'pngjs';
 import { BlockedPrerequisite, defineNativeCase, UnverifiedObservation } from '../../../tools/native-probe/case.mjs';
+import { subagentCompletionMs } from '../../../tools/native-probe/limits.mjs';
 import { HubActions } from './hub-actions.mjs';
 import { readyInstalledHub, stopWatching, visibleConnection } from './runner-flow.mjs';
 import { workObservations } from './runner-observations.mjs';
@@ -36,7 +37,7 @@ export function runnerIssueSubmission(runnerRoot, brief, unbound = false, projec
         await hub.addRunner();
         const connection = await visibleConnection(browser, runnerRoot);
         const observe = () => hub.observations.snapshot(connection);
-        const waitFor = (predicate, detail) => hub.wait(async () => predicate(await observe()), detail);
+        const waitFor = (predicate, detail, timeout) => hub.wait(async () => predicate(await observe()), detail, timeout);
         const startup = connection.snapshot.observation;
         const selection = startup.selection;
         const startupEvidence = { mode: startup.run_mode, target: startup.target, agent: selection.agent_id,
@@ -48,12 +49,18 @@ export function runnerIssueSubmission(runnerRoot, brief, unbound = false, projec
           await waitFor(s => s.observation?.run_mode === 'task-run', 'TaskRun was not confirmed');
         }
         let initialTarget = (await observe()).observation.target;
-        if (!unbound && initialTarget.binding_state !== 'bound') {
-          await chooseQuick(browser, hub, 7, project ?? 'agent-workspace');
-          await waitFor(s => s.observation?.target.binding_state === 'bound', 'Explicit probe Target was not bound');
+        const expectedProject = !brief && !unbound ? project ?? 'AgentRunnerHub' : project;
+        if (!unbound && (initialTarget.binding_state !== 'bound'
+          || !brief && (initialTarget.owner !== 'Project' || initialTarget.project !== expectedProject))) {
+          await chooseQuick(browser, hub, 7, expectedProject ?? 'agent-workspace');
+          const expectedTarget = expectedProject ? ['Project', expectedProject] : ['Workspace', 'agent-workspace'];
+          await waitFor(s => {
+            const target = s.observation?.target;
+            return target?.binding_state === 'bound'
+              && target.owner === expectedTarget[0] && target.project === expectedTarget[1];
+          }, 'Explicit probe Target was not bound');
           initialTarget = (await observe()).observation.target;
-          assert.deepEqual([initialTarget.owner, initialTarget.project],
-            project ? ['Project', project] : ['Workspace', 'agent-workspace']);
+          assert.deepEqual([initialTarget.owner, initialTarget.project], expectedTarget);
         }
         if (unbound && initialTarget.binding_state !== 'unset')
           throw new BlockedPrerequisite('The isolated Runner did not start with an unbound Target');
@@ -63,7 +70,9 @@ export function runnerIssueSubmission(runnerRoot, brief, unbound = false, projec
         await hub.wait(async () => modeLine.test((await hub.terminal.buffer()).full),
           'No Runner-generated Task Run → Issue Run result in the terminal');
         const modeResult = (await hub.terminal.buffer()).full.match(modeLine)[0];
-        const draft = 'Describe the attached image in one sentence. Do not use tools, modify files or settings, publish anything, or start implementation.';
+        const draft = brief || unbound
+          ? 'Describe the attached image in one sentence. Do not use tools, modify files or settings, publish anything, or start implementation.'
+          : 'For Discussion only, state the dominant color in the attached image in one sentence. Complete the required context reads using read-only tools before answering. Do not modify files or settings, start planning or implementation, or publish anything.';
         await hub.draft('runner', draft);
         const bytes = PNG.sync.write({ width: 1, height: 1, data: Buffer.from([31, 87, 201, 255]) });
         await hub.attachments.pasteImage('runner', { bytes, name: 'issue-probe.png', type: 'image/png' });
@@ -96,9 +105,13 @@ export function runnerIssueSubmission(runnerRoot, brief, unbound = false, projec
           const attempt = result && origin?.work?.find(w => w.requestId === result.id);
           const work = attempt?.evidence ?? (result && workObservations(snapshot).find(w => w.submission_request_id === result.id));
           const live = snapshot.observation.issue_run_execution;
+          const draftRetired = origin?.draft === '';
+          const attachmentRetired = !brief && !unbound
+            && (await hub.attachments.inventory('runner'))?.items.length === 0;
           evidence = { commands: commandAvailability, target: exactTarget(snapshot.observation.target), modeResult,
             requestId: result?.id, state: result?.state, code: result?.code,
             stage: stage?.state, registration: registration?.state, run, work,
+            draftRetired, attachmentRetired,
             uncertain: attempt?.uncertain, diagnostic: origin?.detail,
             attention: before.observation.attention, execution: before.observation.execution,
             requests: receipts.map(({ operation, state, code }) => ({ operation, state, code })),
@@ -120,10 +133,10 @@ export function runnerIssueSubmission(runnerRoot, brief, unbound = false, projec
             throw new Error('Hub stopped the submission before sending it');
           return !!registration && (brief ? stage?.state === 'accepted' && !!result
             && run?.initiation_status === 'started' && run.invocation_request_id === result.id
-            : work?.work_id?.kind === 'issue' && (work.started_event_id > 0
-              || work.work_id.id === live?.issue_run_id && live.status === 'running'
-                && !!live.interpreter?.turn_id && work.owner_revision === live.state_revision));
-        }, 'Original IssueRun initiation or Target guidance was not observed').catch(async error => {
+            : result?.state === 'accepted' && work?.work_id?.kind === 'issue'
+              && work.started_event_id > 0 && draftRetired && attachmentRetired);
+        }, 'Original IssueRun initiation or Target guidance was not observed',
+        brief || unbound ? undefined : subagentCompletionMs).catch(async error => {
           const detail = await browser.execute(() => [...document.querySelectorAll('[role="status"]')]
             .map(element => element.textContent).filter(Boolean));
           error.message += ' ' + JSON.stringify({ evidence, detail });
