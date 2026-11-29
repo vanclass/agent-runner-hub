@@ -13,7 +13,7 @@ type Target = RunnerObservation['target'];
 type Model = Pick<RunnerObservation['selection'], 'model' | 'reasoning_effort' | 'service_tier' | 'agent_id'>;
 export type ProviderPreferences = Partial<Record<SessionProvider, { accountIdentity?: ConfigAccount | null; model?: Model | null }>>;
 export type EntryDefaults = { target?: Target; model?: Model; accountIdentity?: ConfigAccount;
-  providerPreferences?: ProviderPreferences;
+  provider?: SessionProvider; providerPreferences?: ProviderPreferences;
   runMode?: string; root?: string; allocationPolicy?: 'always-new' | 'reuse-idle' | 'reuse-same-mode'; initialized?: true };
 
 export type EntryPhase = 'editing' | 'preparing' | 'writing' | 'incomplete' | 'delivered' | 'unknown';

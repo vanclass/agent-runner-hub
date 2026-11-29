@@ -1,7 +1,79 @@
 import type { EntryDefaults } from './singleEntry';
 import type { RunnerObservation } from './runnerControl';
 import type { OptionCatalog } from './RunnerOptionCatalogs';
-import { same, type ConfigCatalog, type ConfigDesired, type ConfigSettings } from './runnerConfigContract';
+import { isSessionProvider, same, validDesired, type ConfigCatalog, type ConfigDesired, type ConfigInspect,
+  type ConfigSettings } from './runnerConfigContract';
+
+export function savedProvider(defaults: EntryDefaults) {
+  if (defaults.provider) return defaults.provider;
+  const ids = new Set([defaults.accountIdentity?.agent_id, defaults.model?.agent_id].filter(id => id !== undefined));
+  const [id] = ids;
+  return ids.size === 1 && isSessionProvider(id) ? id : undefined;
+}
+
+type RestoredField = keyof EntryDefaults | 'reasoning' | 'serviceTier';
+
+export function restorationDesired(defaults: EntryDefaults, catalog: ConfigCatalog, actual: ConfigInspect) {
+  const { current, availability } = actual;
+  const mapped = entryDefaultsToDesired({ ...defaults, model: undefined }, catalog, current.run_mode);
+  const { desired } = mapped;
+  const unresolved: RestoredField[] = mapped.unresolved;
+  const model = defaults.model;
+  if (model) {
+    const candidate = catalog.options.models.find(option => option.id === model.model);
+    const account = desired.account ?? current.account;
+    if (!candidate || model.agent_id !== account.agent_id || !same(account, catalog.inspection.model_options_account)
+      || unresolved.includes('accountIdentity')) unresolved.push('model');
+    else {
+      if (candidate.reasoning_efforts.includes(model.reasoning_effort))
+        desired.model = { id: candidate.id, reasoning_effort: model.reasoning_effort };
+      else unresolved.push('reasoning');
+      if (candidate.id === (desired.model?.id ?? current.model.id) && candidate.service_tiers.includes(model.service_tier))
+        desired.service_tier = model.service_tier;
+      else unresolved.push('serviceTier');
+    }
+  }
+  if (defaults.root && desired.root === undefined) unresolved.push('root');
+  if (desired.run_mode && desired.run_mode !== current.run_mode
+    && ['direct-run', 'pure-direct-run'].includes(desired.run_mode) && !desired.root) {
+    delete desired.run_mode;
+    unresolved.push('runMode');
+  }
+  const requested: [keyof ConfigDesired, RestoredField, string][] = [
+    ['account', 'accountIdentity', 'account'], ['model', 'model', 'model'], ['service_tier', 'serviceTier', 'service_tier'],
+    ['target', 'target', 'target'], ['run_mode', 'runMode', 'run_mode'], ['root', 'root', 'run_mode'],
+  ];
+  const changes: ConfigDesired = {};
+  for (const [key, field, capability] of requested) {
+    if (desired[key] === undefined || same(desired[key], current[key])) continue;
+    if (availability[capability] === false) unresolved.push(field);
+    else Object.assign(changes, { [key]: desired[key] });
+  }
+  if (changes.root && !validDesired({ root: changes.root,
+    ...(changes.run_mode ? { run_mode: changes.run_mode } : {}) }, current, catalog)) {
+    delete changes.root;
+    unresolved.push('root');
+  }
+  if (changes.run_mode && ['direct-run', 'pure-direct-run'].includes(changes.run_mode)
+    && !changes.root && desired.root !== current.root) {
+    delete changes.run_mode;
+    unresolved.push('runMode');
+  }
+  if (changes.service_tier && model?.model !== (changes.model?.id ?? current.model.id)) {
+    delete changes.service_tier;
+    unresolved.push('serviceTier');
+  }
+  const { target, run_mode, root, ...identity } = changes;
+  if (!validDesired(identity, current, catalog)) {
+    for (const [key, field] of requested.slice(0, 3)) {
+      if (changes[key] !== undefined) unresolved.push(field);
+      delete changes[key];
+    }
+  }
+  const expected = Object.fromEntries(requested.flatMap(([key]) => desired[key] !== undefined
+    && (Object.hasOwn(changes, key) || same(desired[key], current[key])) ? [[key, desired[key]]] : []));
+  return { changes, expected, unresolved: [...new Set(unresolved)] };
+}
 
 export function entryDefaultsToDesired(defaults: EntryDefaults, catalog: OptionCatalog | ConfigCatalog,
   currentMode = 'identity' in catalog ? catalog.inspection.current.run_mode : undefined) {

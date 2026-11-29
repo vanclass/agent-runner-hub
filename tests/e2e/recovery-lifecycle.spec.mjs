@@ -18,7 +18,10 @@ test('connected observations retain verified state through conflict, storage fai
     const recovery = new RunnerRecovery(saved, false, { completionMs: 1000,
       submit: async () => ({ state: 'submitted', id: ++id, generation: snapshot.generation }),
     }, () => workspace.save([{ ...tab, recovery: recovery.saved }]));
-    const start = () => recovery.observe(snapshot, true, true, 'task-run', String(id + 1));
+    const start = () => {
+      recovery.invalidate();
+      recovery.observe(snapshot, true, true, 'task-run');
+    };
     const reply = async (reference_status, reference = null) => {
       const lifecycle = reference && { reference, lifecycle_version: 1, run_mode: 'task-run',
         authoritative: true, eligibility: 'eligible' };

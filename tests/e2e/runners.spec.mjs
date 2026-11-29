@@ -157,6 +157,10 @@ async function transport(page, freshTarget, referenceOptions) {
           const id = `pty-${count}`;
           sessions.set(id, { channel: args.onEvent, sequence: 0, control: { state: 'ready', observation: canonical(id), results: [],
             clipboardStaging: !!referenceOptions?.clipboard } });
+          if (referenceOptions?.inputBeforeReady) {
+            const session = sessions.get(id);
+            session.inputReady = new Promise(resolve => { session.resolveInput = resolve; });
+          }
           if (referenceOptions?.work) {
             const { WorkFixture } = await import('/tests/fixtures/work.ts');
             const fixture = new WorkFixture(id, count);
@@ -167,6 +171,12 @@ async function transport(page, freshTarget, referenceOptions) {
             sessions.get(id).control.features = fixture.features;
             fixture.changed = () => { void publish(id); };
             fixture.push = (work, change) => notify(id, 'work.changed', { work, change });
+            const startup = referenceOptions.startupConfig?.[id];
+            if (startup) {
+              if (startup.provider) fixture.config.current.account = fixture.config.accounts.find(a => a.agent_id === startup.provider);
+              if (startup.applyOutcome) fixture.config.applyOutcome = startup.applyOutcome;
+              if (startup.providerRejection) fixture.config.providerRejection = startup.providerRejection;
+            }
             if (referenceOptions.quick) fixture.features.sessionConfig.operations.push('session_config.providers', 'session_config.select_provider');
             if (referenceOptions.quickConfirm) {
               fixture.features.interaction = { version: 1, operations: ['interaction.observe', 'interaction.respond'] };
@@ -213,7 +223,9 @@ async function transport(page, freshTarget, referenceOptions) {
           return;
         }
         if (command === 'runner_observe') {
-          const session = sessions.get(args.id), current = session.feature?.config.current;
+          const session = sessions.get(args.id);
+          if (session.inputReady) await session.inputReady;
+          const current = session.feature?.config.current;
           if (current && session.control.observation) {
             Object.assign(session.control.observation, { run_mode: current.run_mode, target: { binding_state: 'bound',
               owner: current.target === 'workspace' ? 'Workspace' : 'Project', project: current.target === 'workspace' ? '' : 'Exact' } });
@@ -271,18 +283,22 @@ async function transport(page, freshTarget, referenceOptions) {
             const request = args.request.request, control = sessions.get(args.id).control;
             const id = Math.max(1000, ...fixture.features.results.map(r => r.id)) + 1;
             if (request.operation === 'interaction.respond') {
-              if (request.action !== 'confirm' || request.interaction_id !== 'fixture-confirmation' || request.choice_id !== 'no')
-                throw new Error('Expected explicit cancellation of the canonical confirmation');
-              Object.assign(control.results[0], { state: 'accepted', phase: 'completed', ownerStatus: 'CANCELLED' });
+              const accepted = referenceOptions.quickAccept && request.choice_id === 'yes';
+              if (request.action !== 'confirm' || request.interaction_id !== 'fixture-confirmation'
+                || (!accepted && request.choice_id !== 'no')) throw new Error('Expected an explicit confirmation choice');
+              if (accepted) fixture.config.providerRejection = '';
+              Object.assign(control.results[0], { state: 'accepted', phase: 'completed', ownerStatus: accepted ? 'SUCCESS' : 'CANCELLED' });
               control.observation.attention.foreground_interaction_active = false;
             }
             const interaction = { state: 'active', interaction_id: 'fixture-confirmation', kind: 'confirmation',
               prompt: 'Release Provider context?', context: '', actions: ['confirm'], text_input: null,
               consequences: [{ role: 'destructive', text: 'Current context will be released.', details: [] }],
-              choices: [{ choice_id: 'no', label: 'Keep context', description: '', enabled: true, disabled_reason: '' }] };
+              choices: [{ choice_id: 'no', label: 'Keep context', description: '', enabled: true, disabled_reason: '' },
+                ...(referenceOptions.quickAccept ? [{ choice_id: 'yes', label: 'Release context', description: '', enabled: true, disabled_reason: '' }] : [])] };
             fixture.features.results.push({ id, feature: 'interaction', operation: request.operation, state: 'accepted',
               admission: 'queued', phase: 'completed', reply: request.operation === 'interaction.observe'
-                ? { interaction } : { input_status: 'accepted', interaction_status: 'cancelled', outcome_unknown: false } });
+                ? { interaction } : { input_status: 'accepted',
+                  interaction_status: request.choice_id === 'yes' ? 'completed' : 'cancelled', outcome_unknown: false } });
             return { state: 'submitted', id, generation: fixture.features.generation };
           }
           if (args.request.feature === 'recovery') {
@@ -389,7 +405,11 @@ async function transport(page, freshTarget, referenceOptions) {
         if (command === 'plugin:event|emit_to') { nativeEvent(args.event, args.payload, args.target.label); return; }
         if (command === 'plugin:event|unlisten') { listeners.delete(args.eventId); return; }
         if (command === 'pty_resize') { resizes.push(args); return; }
-        if (command === 'pty_ack') { acknowledgements.push(args); return; }
+        if (command === 'pty_ack') {
+          acknowledgements.push(args);
+          sessions.get(args.id)?.resolveInput?.();
+          return;
+        }
         if (command === 'pty_close') { closed.push(args.id); exit(args.id, 1); return; }
         throw new Error(`Unexpected native fixture command: ${command}`);
       },

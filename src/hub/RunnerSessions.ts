@@ -167,7 +167,7 @@ export class RunnerSession {
       () => !this.disposed && !this.reservation && !this.view.closing && this.view.status === 'running'
         && !this.view.submitting && !this.submissionUncertain
         && !this.control.snapshot.observation?.execution.owned_execution_alive,
-      () => { if (!this.disposed) this.changed(); });
+      () => { if (!this.disposed) this.changed(); }, () => this.canRestoreSelections());
     const historicalModes = [this.tabRecord?.recoveryHint?.runMode, this.tabRecord?.lastVerified?.runMode]
       .filter((mode): mode is string => !!mode);
     this.control.recovery.restore(this.tabRecord?.recovery, restored && this.tabRecord?.launchOnOpen === true, historicalModes);
@@ -216,7 +216,8 @@ export class RunnerSession {
     this.terminal.options.cursorBlink = false;
   }
   get assignmentAvailable() {
-    return !this.disposed && !this.view.closing && !this.reservation && !this.control.config.busy && !this.control.config.uncertain
+    return !this.disposed && !this.view.closing && !this.reservation && !this.quick.restorationActive
+      && !this.control.config.busy && !this.control.config.uncertain
       && !this.quick.interactionBusy
       && !this.control.recovery.busy
       && !this.control.work.blocked && !this.control.work.busy
@@ -224,6 +225,16 @@ export class RunnerSession {
       && !this.view.draft && this.view.status === 'running' && this.input.canSubmit;
   }
   get assignmentReserved() { return !!this.reservation; }
+  private canRestoreSelections() {
+    const { control } = this;
+    // Exact retained references belong to recovery. Legacy mode hints describe
+    // presentation only, so a settled mode decision still requires live idle proof.
+    return !this.disposed && !this.reservation && !this.view.closing && this.view.status === 'running'
+      && !this.view.submitting && !this.submissionUncertain && !control.tabClosing && !control.attachmentLocked
+      && !control.snapshot.deliveryIncomplete && !control.work.busy && !control.work.blocked
+      && !control.recovery.busy && !control.recovery.saved?.reference
+      && !idleReason(this);
+  }
   private get idleForClose() { return this.safeIdle(); }
   private get retainedWorkloadSettled() {
     if (!this.control.observationFresh) return false;
@@ -294,7 +305,8 @@ export class RunnerSession {
     return { ...this.view, activity, issueUserActionRequired, unreadCompletion: this.control.work.unread };
   }
   reserve(token: symbol) {
-    if (this.disposed || this.view.closing || this.reservation || this.control.config.busy || this.control.config.uncertain
+    if (this.disposed || this.view.closing || this.reservation || this.quick.restorationActive
+      || this.control.config.busy || this.control.config.uncertain
       || this.control.recovery.busy
       || this.control.work.blocked || this.control.work.busy
       || this.view.submitting || this.view.draft || this.references.prepared) return false;
@@ -719,7 +731,7 @@ export class RunnerSessions {
     this.optionCatalogs.prepare(root, [defaults.accountIdentity, defaults.providerPreferences?.codex?.accountIdentity,
       defaults.providerPreferences?.claude?.accountIdentity]);
   }
-  private bindSelections(session: RunnerSession, retained?: EntryDefaults, initialMode?: RunMode) {
+  private bindSelections(session: RunnerSession, retained?: EntryDefaults, initialMode?: RunMode, restore = false) {
     const id = session.view.id, saved = this.savedSelections[id];
     if (saved) this.prepareSavedOptions(session.tab.installationRoot, saved);
     const defaults = retained ?? saved ?? this.entry.defaults;
@@ -729,18 +741,27 @@ export class RunnerSessions {
       if (this.sessions.get(id) !== session) return;
       session.control.config.setDraft({});
       this.saveSelections(id, value);
+      this.savedSelections[id] = value;
     }, () => this.sessions.get(id) === session && session.view.status === 'running'
       && !session.control.recovery.busy && !session.control.assignmentLocked && !session.view.closing
       && !session.view.submitting && !session.submissionUncertain,
     () => session.control.observationFresh ? session.control.snapshot.observation : undefined, initialMode,
-    mode => this.navigation.setRequestedMode(id, session.control.work, mode));
+    mode => this.navigation.setRequestedMode(id, session.control.work, mode), restore && !!saved);
     this.selections.set(id, selections);
     session.hubSelections = selections;
     if (initialMode) this.navigation.setRequestedMode(id, session.control.work, initialMode);
-    if (!saved && selections.initialized) this.saveSelections(id, selections.defaults);
   }
   readonly getSnapshot = () => this.snapshot;
   readonly subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
+  private restorationScheduled = false;
+  private scheduleSelectionRestoration() {
+    if (this.restorationScheduled || ![...this.sessions.values()].some(session => session.quick.restorationPending)) return;
+    this.restorationScheduled = true;
+    queueMicrotask(() => {
+      this.restorationScheduled = false;
+      if (!this.disposed) for (const session of this.sessions.values()) void session.quick.restoreSaved();
+    });
+  }
   private readonly changed = () => {
     if (this.disposed) return;
     for (const [id, item] of this.retired) {
@@ -767,6 +788,7 @@ export class RunnerSessions {
       });
     }
     for (const item of this.retired.values()) this.navigation.observe(undefined, item.session.control.work);
+    this.scheduleSelectionRestoration();
     const saved = !this.restored || this.workspace.save([...this.sessions.values()].map(session => session.tab), this.navigation.snapshot);
     this.publish();
     return saved;
@@ -897,7 +919,7 @@ export class RunnerSessions {
       this.retired.set(id, { session: replacement, root, state: 'restarting' });
       replacement.retireTab(); replacement.hide();
     }
-    else { this.sessions.set(id, replacement); this.bindSelections(replacement, defaults); }
+    else { this.sessions.set(id, replacement); this.bindSelections(replacement, defaults, undefined, true); }
     this.changed();
     const replacementOwned = () => !this.disposed
       && (hidden ? this.retired.get(id)?.session : this.sessions.get(id)) === replacement;
@@ -997,7 +1019,7 @@ export class RunnerSessions {
       const session = new RunnerSession(tab, this.changed, true, this.optionCatalogs);
       session.setTheme(this.terminalTheme);
       this.sessions.set(tab.id, session);
-      this.bindSelections(session);
+      this.bindSelections(session, undefined, undefined, tab.launchOnOpen);
       this.order = Math.max(this.order, tab.createdOrder);
     }
     this.changed();

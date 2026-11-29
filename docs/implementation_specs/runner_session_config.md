@@ -64,6 +64,16 @@ Hub refreshes session-derived account and model choices against the new Provider
 
 On hidden-idle promotion, the service retains all applications, receipts, actual settings and uncertainty for admission and reconciliation. Its presentation boundary excludes prior applications and diagnostics from the new tab; later configuration operations display normally. The lifetime and work/image counterparts are described under [tab status and closing](runner_terminals.md#tab-status-and-closing).
 
+## Restoring saved Runner tabs
+
+After a saved tab reconnects, `RunnerSessions` waits for the destination's authenticated readiness and recovery decision. Retained recovery ownership, execution, suspension, account setup and unsettled interactions or operations defer restoration. Eligible tabs proceed independently on state changes.
+
+`RunnerQuickConfig` first selects the saved Provider through the existing authenticated Provider command and confirms the effective Provider from a fresh observation. It then resolves the exact account pair and its models, reasoning and service tiers through `RunnerOptionCatalogs`. The destination's own `RunnerConfigService` inspects settings, plans compatible changes together and verifies Apply against authenticated inspection. The projection uses the same Target identity and explicit Direct Root rules as `runnerConfigDefaults.ts`. Matching settings need no Apply. Saved requests remain intact when fields are unsupported or an operation is partial, rejected or uncertain.
+
+Runner-owned confirmations use the existing quick settings and interaction controls. Startup waits for an accepted interaction before reevaluating the current saved snapshot. Repeated observations and navigation do not replay a settled attempt. This path issues configuration commands only. Work submission and TaskRun metadata retain their existing owners.
+
+The browser cases in `tests/e2e/runner-quick-settings.mjs` exercise startup with synthetic authenticated responses. Installed Provider acceptance requires separate evidence.
+
 ## UI and evidence destinations
 
 ### Runner quick settings

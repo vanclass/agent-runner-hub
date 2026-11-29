@@ -502,6 +502,7 @@
     "interactionPending": "Waiting for Runner to present its interaction.",
     "refreshInteraction": "Refresh Runner interaction",
     "reviewAgain": "Runner finished the interaction. Review settings before making another change.",
+    "restorePending": "Restoring saved Runner settings is pending.",
     "respond": "Send response",
     "back": "Back",
     "cancelledAction": "Cancel"

@@ -243,6 +243,8 @@ export function RunnerQuickSettings({ session }: { session: RunnerSession }) {
     {quick.canRefreshInteraction && <button type="button" disabled={pending} onClick={() => void quick.refreshInteraction()}>{t('quick.refreshInteraction')}</button>}
     {!!(quick.detail || config.providerOutcomeUnknown && config.error) &&
       <div className="quick-feedback" role="status">{tr(quick.detail || config.error)}</div>}
+    {quick.restorationPending && !quick.detail && !quick.confirmations.length &&
+      <div className="quick-feedback" role="status">{t('quick.restorePending')}</div>}
   </section>;
 }
 

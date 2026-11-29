@@ -95,7 +95,7 @@ export function registerSessionConfigUI({ test, expect, transport, configure }) 
       await field(page, 'Run Mode').selectOption(JSON.stringify(fault === 'root' ? 'direct-run' : 'issue-run'));
       if (['partial', 'final-inspection'].includes(fault))
         await field(page, 'Project / Target').selectOption({ label: 'Exact' });
-      await page.evaluate(fault => {
+      await page.evaluate(async fault => {
         const f = window.__nativeFixture.sessions.get('pty-1').feature.config;
         if (['invalid', 'confirmation_required'].includes(fault)) f.planStatus = fault;
         if (fault === 'partial') f.applyOutcome = 'partial';
@@ -103,6 +103,7 @@ export function registerSessionConfigUI({ test, expect, transport, configure }) 
         if (fault === 'unknown-config') f.applyOutcome = 'unknown';
         if (fault === 'unsupported') {
           f.features.sessionConfig.operations = f.features.sessionConfig.operations.filter(op => op !== 'session_config.inspect');
+          await window.__nativeFixture.publish('pty-1', true);
         }
       }, fault);
       if (fault === 'unsupported') await expect(page.locator('.hub-activity')).toContainText(/unsupported|does not support/i);

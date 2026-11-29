@@ -209,7 +209,7 @@ export function registerSingleEntryWork({ test, expect, transport, configure, cr
     expect(await page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.preferences.v1')).singleEntry.allocationPolicy)).toBe('always-new');
   });
   test('work Single Entry falls back to supported fresh launch when no spare is ready', async ({ page }) => {
-    await transport(page, undefined, { work: true, auto: true }); await page.goto('/');
+    await transport(page, undefined, { work: true, auto: true, inputBeforeReady: true }); await page.goto('/');
     const result = await page.evaluate(async () => {
       const { RunnerSessions } = await import('/src/hub/RunnerSessions.ts');
       const owner = new RunnerSessions({ accountIdentity: { agent_id: 'codex', profile_name: 'first' }, runMode: 'task-run',
@@ -225,7 +225,7 @@ export function registerSingleEntryWork({ test, expect, transport, configure, cr
     expect(result).toEqual({ count: 1, phase: 'delivered', id: 'pty-1', starts: 3 });
   });
   test('work Single Entry simultaneous reuse assignments reserve distinct exact sessions', async ({ page }) => {
-    await transport(page, undefined, { work: true, auto: true }); await page.goto('/');
+    await transport(page, undefined, { work: true, auto: true, inputBeforeReady: true }); await page.goto('/');
     await page.evaluate(async () => {
       const { RunnerSessions } = await import('/src/hub/RunnerSessions.ts');
       window.__owners = new RunnerSessions();
@@ -240,11 +240,11 @@ export function registerSingleEntryWork({ test, expect, transport, configure, cr
           runMode: 'task-run', target: { binding_state: 'bound', owner: 'Workspace', project: '' } }));
       entries[0].setDraft('first'); entries[1].setDraft('second');
       await Promise.all(entries.map(e => e.submit('/fixture/install')));
-      const result = { phases: entries.map(e => e.phase), ids: entries.map(e => e.runnerId),
+      const result = { phases: entries.map(e => e.phase), details: entries.map(e => e.detail), ids: entries.map(e => e.runnerId),
         submits: [...window.__nativeFixture.sessions.values()].map(s => s.feature.requests.filter(r => r.operation === 'work.submit').length) };
       await owner.dispose(); return result;
     });
-    expect(result.phases).toEqual(['delivered', 'delivered']);
+    expect(result.phases, JSON.stringify(result.details)).toEqual(['delivered', 'delivered']);
     expect(new Set(result.ids).size).toBe(2); expect(result.submits).toEqual([1, 1]);
   });
   test('work Single Entry ignores terminal success text until canonical start arrives', async ({ page }) => {

@@ -106,14 +106,18 @@ export function registerHubSelectionUI({ test, expect, transport, configure, cre
     await create(page);
     await expect(requested(page, 'Model')).toHaveValue(/m0/);
     const account = page.locator('.account-settings');
-    const switchTo = provider => page.evaluate(provider => {
-      const session = window.__nativeFixture.sessions.get('pty-2');
+    await page.locator('.runner-row').first().locator('.nav-row').click();
+    const terminal = page.locator('.xterm-rows');
+    await expect(terminal).toContainText(/pty-\d+:/);
+    const id = await terminal.evaluate(node => node.textContent.match(/pty-\d+/)[0]);
+    const switchTo = provider => page.evaluate(async ({ id, provider }) => {
+      const session = window.__nativeFixture.sessions.get(id);
       const c = session.feature.config;
       c.current.account = c.accounts.find(a => a.agent_id === provider) ?? { agent_id: provider, profile_name: '' };
       c.current.model = { id: provider === 'claude' ? 'm1' : 'm0', reasoning_effort: 'high' };
       session.control.observation.configured_startup_agent_id = 'codex';
-    }, provider);
-    await page.locator('.runner-row').first().locator('.nav-row').click();
+      await window.__nativeFixture.publish(id, true);
+    }, { id, provider });
     await switchTo('claude');
     await expect(account).toContainText('Effective Provider: Claude');
     await expect(account).toContainText('Configured Startup Provider: Codex');
@@ -184,7 +188,7 @@ export function registerHubSelectionUI({ test, expect, transport, configure, cre
     await expect(requested(page, 'Model')).toHaveValue(/m0/);
     await expect(page.getByRole('combobox', { name: 'Requested Run Mode', exact: true })).toHaveValue(JSON.stringify('issue-run'));
     const saved = await page.evaluate(key => JSON.parse(localStorage.getItem(key)), key);
-    expect(Object.values(saved.runnerSelections).map(v => v.model.model)).toEqual(['m0', 'm2']);
+    expect(Object.values(saved.runnerSelections).map(v => v.model.model)).toEqual(['m0']);
     const noEffects = await page.evaluate(() => [...window.__nativeFixture.sessions.values()].every(s =>
       !s.feature.requests.some(r => r.operation === 'work.submit')
       && s.feature.config.requests.every(r => r.operation === 'session_config.inspect')));
@@ -197,7 +201,10 @@ export function registerHubSelectionUI({ test, expect, transport, configure, cre
     await requested(page, 'Model').focus();
     await expect(requested(page, 'Model').getByRole('option', { name: 'm0', exact: true })).toBeAttached();
     await expect(requested(page, 'Model')).toHaveValue(/m2/);
-    expect(await page.evaluate(key => JSON.parse(localStorage.getItem(key)), key)).toEqual(saved);
+    const migrated = Object.fromEntries(Object.entries(saved.runnerSelections)
+      .map(([id, value]) => [id, { ...value, provider: 'codex' }]));
+    await expect.poll(() => page.evaluate(key => JSON.parse(localStorage.getItem(key)), key))
+      .toEqual({ ...saved, runnerSelections: migrated });
     await page.locator('.runner-row').first().locator('.nav-row').click();
     await expect(requested(page, 'Model')).toHaveValue(/m0/);
     await expect(page.getByRole('combobox', { name: 'Requested Run Mode', exact: true })).toHaveValue(JSON.stringify('issue-run'));

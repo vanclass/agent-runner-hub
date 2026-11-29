@@ -660,7 +660,7 @@ export class RunnerConfigService {
     if (!retained) this.observeVerifiedPage(latest);
     return latest;
   }
-  async apply(onConfirmed?: (application: ConfigApplication) => void) {
+  async apply(onConfirmed?: (application: ConfigApplication) => void, stillApplicable?: () => boolean) {
     if (!this.canApply || !this.plan || !this.planned) return;
     const plan = copy(this.plan), identity = copy(this.planned.identity), version = this.draftVersion;
     const providerRevision = this.providerRevision;
@@ -669,6 +669,7 @@ export class RunnerConfigService {
       const latest = await this.verifyPlanSettings();
       if (providerRevision !== this.providerRevision || version !== this.draftVersion || !this.plan)
         throw new HubError(msg('config.stalePlan'));
+      if (stillApplicable && !stillApplicable()) return;
       this.activity = 'applying'; this.changed();
       const receipt = await this.request({ operation: 'session_config.apply', api_version: 1,
         desired: copy(plan.desired), revision: plan.revision, plan_id: plan.plan_id! });

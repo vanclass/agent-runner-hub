@@ -24,8 +24,12 @@ const keys = (value: Record<string, unknown>, allowed: string[]) => Object.keys(
 
 // Only the nonsecret selection projection crosses the preferences boundary.
 export function projectEntryDefaults(value: unknown): EntryDefaults | undefined {
-  if (!object(value) || !keys(value, ['target', 'model', 'account', 'runMode', 'accountIdentity', 'root', 'allocationPolicy', 'initialized', 'providerPreferences'])) return;
+  if (!object(value) || !keys(value, ['target', 'model', 'account', 'runMode', 'accountIdentity', 'root', 'allocationPolicy', 'initialized', 'provider', 'providerPreferences'])) return;
   const result: EntryDefaults = {};
+  if (value.provider !== undefined) {
+    if (!isSessionProvider(value.provider)) return;
+    result.provider = value.provider;
+  }
   if (value.initialized !== undefined) {
     if (value.initialized !== true) return;
     result.initialized = true;

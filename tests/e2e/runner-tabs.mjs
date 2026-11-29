@@ -182,6 +182,7 @@ export function registerRunnerTabs({ test, expect, transport, configure, create 
   });
   test('runner tabs report preference cleanup failure and retry stale settings at startup', async ({ page }) => {
     await ready(page); await create(page);
+    await page.getByRole('combobox', { name: 'Requested Run Mode', exact: true }).selectOption(JSON.stringify('issue-run'));
     const id = await page.evaluate(() => {
       const id = JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).tabs[0].id;
       const saved = Storage.prototype.setItem;

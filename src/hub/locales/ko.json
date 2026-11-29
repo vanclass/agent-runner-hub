@@ -502,6 +502,7 @@
     "interactionPending": "Runner 상호작용을 기다리는 중입니다.",
     "refreshInteraction": "Runner 상호작용 새로 고침",
     "reviewAgain": "Runner 상호작용이 끝났습니다. 다시 변경하기 전에 설정을 확인하세요.",
+    "restorePending": "저장된 Runner 설정의 복원을 기다리고 있습니다.",
     "respond": "응답 보내기",
     "back": "뒤로",
     "cancelledAction": "취소"

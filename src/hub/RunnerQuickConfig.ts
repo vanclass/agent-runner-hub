@@ -1,8 +1,10 @@
 import { controlTiming, flattenCommands, type CommandAttempt, type RunnerControl } from './runnerControl';
 import { errorText, HubError, msg, type HubText } from './i18n';
-import { record, same, validDesired, type ConfigAccount, type ConfigDesired,
+import { isSessionProvider, record, same, validDesired, type ConfigAccount, type ConfigDesired, type ConfigSettings,
   type InteractionAction } from './runnerConfigContract';
 import type { HubSelections } from './HubSelections';
+import type { EntryDefaults } from './singleEntry';
+import { restorationDesired, savedProvider } from './runnerConfigDefaults';
 
 type Choice = { choice_id: string; label: string; description: string; enabled: boolean; disabled_reason: string };
 type Interaction = { interaction_id: string; state: 'active'; prompt: string; context: string;
@@ -18,9 +20,16 @@ export class RunnerQuickConfig {
   interaction?: Interaction;
   interactionBusy = false;
   private interactionUnknown = false;
-  private continuation?: { command: string; attempt: CommandAttempt; provider: string | undefined };
+  private continuation?: { command: string; attempt: CommandAttempt; provider: string | undefined;
+    restoration?: EntryDefaults; accepted?: boolean };
+  private restoring = false;
+  private restorationFinished = false;
+  private restoredProvider?: EntryDefaults['provider'];
+  private restorationConfirmation?: EntryDefaults;
+  private supersededConfirmation?: EntryDefaults;
   constructor(private readonly control: Control, private readonly selections: () => HubSelections | undefined,
-    private readonly editable: () => boolean, private readonly changed: () => void) {}
+    private readonly editable: () => boolean, private readonly changed: () => void,
+    private readonly canRestore: () => boolean = () => false) {}
 
   get available() {
     return !this.interactionBusy && this.editable() && this.control.observationFresh && !this.control.busy && !this.control.config.uncertain
@@ -28,8 +37,163 @@ export class RunnerQuickConfig {
       && !this.control.snapshot.observation?.attention.foreground_interaction_active;
   }
 
+  get restorationPending() {
+    return this.selections()?.restoreOnConnect && !this.restorationFinished;
+  }
+  get restorationActive() { return this.restoring; }
+
+  async restoreSaved() {
+    const owner = this.selections();
+    if (!owner?.restoreOnConnect || this.restorationFinished || this.restoring) return;
+    const snapshot = owner.defaults, { config } = this.control;
+    if (this.continuation?.restoration && this.continuation.accepted && this.continuation.attempt.state !== 'pending') {
+      await this.refreshInteraction();
+      return;
+    }
+    if (this.supersededConfirmation === snapshot || this.interactionBusy || this.continuation) return;
+    if (this.restorationConfirmation) {
+      if (this.continuationCommand !== '/provider'
+        || savedProvider(this.restorationConfirmation) === savedProvider(snapshot)) {
+        this.restorationConfirmation = snapshot;
+        return;
+      }
+      this.restorationConfirmation = undefined;
+      this.confirmations = [];
+      this.detail = '';
+    }
+    if (!this.available || !this.canRestore() || Boolean(config.plan) || Object.entries(config.draft).some(([key, value]) =>
+      !same(config.actual?.current[key as keyof ConfigSettings], value))) return;
+    const provider = savedProvider(snapshot);
+    const switchProvider = provider && provider !== config.observedAgentId;
+    if (switchProvider && this.restoredProvider !== provider
+      && config.supports('providers') && !config.providers && !config.providersError) return;
+    const current = () => owner === this.selections() && snapshot === owner.defaults;
+    const applicable = () => current() && this.canRestore() && !config.uncertain;
+    const unresolved = (fields: string[]) => msg('config.defaultsUnresolved', { fields: fields.join(', ') });
+    const finish = (detail: HubText = '', confirmedProvider = false) => {
+      if (!current()) return;
+      this.restorationFinished = true;
+      this.detail = detail;
+      if (confirmedProvider) owner.confirmRestoredProvider(snapshot, provider);
+    };
+    let locked = false, drafted = false;
+    this.restoring = true;
+    try {
+      if (switchProvider) {
+        if (this.restoredProvider === provider) {
+          finish(unresolved(['provider']));
+          return;
+        }
+        if (!config.providers?.providers.some(option => option.agent_id === provider && option.available)) {
+          finish(config.providersError || unresolved(['provider']));
+          return;
+        }
+        const confirmed = await this.selectProvider(provider, snapshot);
+        if (!confirmed) {
+          if (current() && this.continuationCommand && this.confirmations.length)
+            this.restorationConfirmation = snapshot;
+          else finish(this.detail || unresolved(['provider']));
+          if (config.uncertain) this.restorationFinished = true;
+          return;
+        }
+        this.restoredProvider = provider;
+      }
+      if (!applicable()) return;
+      const observed = config.observedAgentId;
+      const providerConfirmed = !!provider && observed === provider;
+      const picks = providerConfirmed ? snapshot.providerPreferences?.[provider] : undefined;
+      const defaults = { ...snapshot,
+        accountIdentity: picks?.accountIdentity === null ? undefined : snapshot.accountIdentity ?? picks?.accountIdentity,
+        model: picks?.model === null ? undefined : snapshot.model ?? picks?.model };
+      if (!defaults.accountIdentity && !defaults.model && !defaults.target && !defaults.runMode && !defaults.root) {
+        finish('', providerConfirmed);
+        return;
+      }
+      if (!config.inspectionApplicable || !isSessionProvider(observed)) {
+        finish(msg('config.unsupported'), providerConfirmed);
+        return;
+      }
+      this.control.assignmentLocked = locked = true;
+      this.detail = ''; this.confirmations = []; this.changed();
+      if (Object.keys(config.draft).length) config.resetDraft();
+      let account = defaults.accountIdentity;
+      if (!account || account.agent_id !== observed || !config.currentCatalog?.options.accounts.some(a => same(a, account)))
+        account = undefined;
+      let inspection = await config.inspect(account, true, true);
+      const requested = defaults.accountIdentity;
+      if (!account && applicable() && requested?.agent_id === observed && inspection?.catalog?.options.accounts.some(a => same(a, requested))
+        && !same(inspection.catalog.inspection.model_options_account, requested)) {
+        account = requested;
+        inspection = await config.inspect(account, true);
+      }
+      if (account && !inspection?.catalog && applicable()) inspection = await config.inspect(undefined, true);
+      if (!applicable()) return;
+      if (!inspection?.catalog || !config.actual) {
+        finish(inspection?.error || msg('config.incomplete'), providerConfirmed);
+        return;
+      }
+      const clearedAccountWithModel = picks?.accountIdentity === null && !!defaults.model;
+      const { changes, expected, unresolved: fields } = restorationDesired(
+        clearedAccountWithModel ? { ...defaults, model: undefined } : defaults, inspection.catalog, config.actual);
+      if (clearedAccountWithModel) fields.push('model');
+      const verified = (settings: ConfigSettings) => Object.entries(expected)
+        .every(([key, value]) => same(settings[key as keyof ConfigSettings], value));
+      const detail = fields.length ? unresolved(fields) : '';
+      if (!Object.keys(changes).length) { finish(detail, providerConfirmed); return; }
+      // The inspected catalog belongs to this session, including its actual settings.
+      drafted = true;
+      config.setDraft(changes);
+      await config.createPlan();
+      if (!applicable()) return;
+      this.confirmations = config.plan?.required_confirmations ?? [];
+      if (!config.canApply) {
+        if (this.continuationCommand && this.confirmations.length) this.restorationConfirmation = snapshot;
+        else finish(config.error || msg('config.requestFailed', {
+          code: config.plan?.errors.join(', ') || 'CONFIG_PLAN_UNAVAILABLE',
+        }), providerConfirmed);
+        return;
+      }
+      if (config.plan && !config.plan.steps.length && !Object.keys(config.plan.changes).length) {
+        const settings = await config.verifyPlanSettings();
+        if (applicable()) finish(verified(settings.current) ? detail : msg('config.incomplete'), providerConfirmed);
+        return;
+      }
+      const previous = config.latestApplication;
+      let skipped = false;
+      await config.apply(undefined, () => {
+        skipped = !applicable();
+        return !skipped;
+      });
+      if (skipped) return;
+      const application = config.latestApplication;
+      const result = application !== previous ? application?.result : undefined;
+      if (config.uncertain) this.restorationFinished = true;
+      this.confirmations = result?.plan?.required_confirmations ?? [];
+      if (current() && !config.uncertain && result?.apply_status === 'rejected' && !result.results.length
+        && this.continuationCommand) {
+        this.restorationConfirmation = snapshot;
+        return;
+      }
+      if (result?.apply_status !== 'applied' || application?.verification !== 'verified'
+        || !application.inspection || !verified(application.inspection.current)) {
+        finish(result && result.apply_status !== 'applied' ? msg('quick.outcome', {
+          status: msg(applyOutcomes[result.apply_status]), code: result.code ?? result.results.find(r => r.code)?.code ?? '',
+        }) : config.error || msg('config.incomplete'), providerConfirmed);
+        return;
+      }
+      finish(detail, providerConfirmed);
+    } catch (reason) { finish(errorText(reason)); }
+    finally {
+      if (drafted) config.resetDraft();
+      if (locked) this.control.assignmentLocked = false;
+      this.restoring = false;
+      this.changed();
+    }
+  }
+
   async change(desired: ConfigDesired, reasoningAccount?: ConfigAccount) {
     if (!this.available) return;
+    this.supersedeRestorationConfirmation();
     const { config } = this.control;
     const owner = this.selections();
     this.control.assignmentLocked = true;
@@ -90,12 +254,13 @@ export class RunnerQuickConfig {
     finally { this.control.assignmentLocked = false; this.changed(); }
   }
 
-  async selectProvider(agentId: string) {
+  async selectProvider(agentId: string, restoration?: EntryDefaults) {
     if (!this.available) return;
+    if (!restoration) this.supersedeRestorationConfirmation();
     const { config } = this.control;
     if (config.observedAgentId === agentId) {
       this.detail = ''; this.confirmations = []; this.changed();
-      return;
+      return true;
     }
     const owner = this.selections();
     this.control.assignmentLocked = true;
@@ -108,21 +273,30 @@ export class RunnerQuickConfig {
         this.detail = result.reason || msg('config.requestFailed', { code: result.code ?? 'CONFIG_PROVIDER_REJECTED' });
         return;
       }
-      if (!result.changed) return;
-      await this.control.fresh(config.observedAgentId === agentId);
-      if (config.observedAgentId !== agentId) throw new HubError(msg('config.identityChanged'));
-      await this.adoptProvider(owner);
+      const observed = await this.control.fresh(config.observedAgentId === agentId);
+      if (!this.control.observationFresh || config.observedAgentId !== agentId
+        || observed.observation?.selection.agent_id !== agentId) throw new HubError(msg('config.identityChanged'));
+      if (!restoration) await this.adoptProvider(owner);
+      return true;
     } catch (reason) { this.detail = errorText(reason); }
     finally { this.control.assignmentLocked = false; this.changed(); }
   }
 
   private async adoptProvider(owner: HubSelections | undefined) {
     const { config } = this.control;
+    const provider = config.observedAgentId;
     if (config.inspectionApplicable) await config.inspect(undefined, true);
+    if (provider !== config.observedAgentId) throw new HubError(msg('config.identityChanged'));
     if (owner === this.selections()) {
       owner?.synchronizeConfirmed(config, {}, config.actual?.current, config.catalog, true);
       owner?.refreshConfirmedCatalog();
     }
+  }
+
+  private supersedeRestorationConfirmation() {
+    if (!this.restorationConfirmation) return;
+    this.supersededConfirmation = this.restorationConfirmation;
+    this.restorationConfirmation = undefined;
   }
 
   get continuationCommand() {
@@ -135,7 +309,8 @@ export class RunnerQuickConfig {
   get continuationEnabled() {
     const command = flattenCommands(this.control.snapshot.observation?.commands ?? [])
       .find(candidate => candidate.text === this.continuationCommand && candidate.visible);
-    return this.available && !this.interactionBusy && !!command?.enabled && !!this.control.snapshot.features?.interaction;
+    return this.available && (!this.restorationConfirmation || this.canRestore())
+      && !!command?.enabled && !!this.control.snapshot.features?.interaction;
   }
 
   async openContinuation() {
@@ -145,7 +320,7 @@ export class RunnerQuickConfig {
     this.interactionBusy = true; this.interactionUnknown = false; this.detail = ''; this.changed();
     try {
       const attempt = await this.control.command(command);
-      this.continuation = { command, attempt, provider };
+      this.continuation = { command, attempt, provider, restoration: this.restorationConfirmation };
       if (attempt.admission.state !== 'submitted') throw new HubError(msg('config.requestFailed', { code: attempt.admission.detail }));
       await this.readInteraction();
     } catch (reason) { this.detail = errorText(reason); }
@@ -165,6 +340,9 @@ export class RunnerQuickConfig {
         throw new HubError(msg('config.receiptUnknown'));
       }
       if (receipt.state !== 'accepted') this.detail = msg('config.requestFailed', { code: receipt.code ?? 'INTERACTION_REJECTED' });
+      if (receipt.state === 'accepted' && this.continuation) {
+        this.continuation.accepted = action.action !== 'cancel' && action.action !== 'back';
+      }
       await this.readInteraction();
     } catch (reason) { this.detail = errorText(reason); }
     finally { this.interactionBusy = false; this.changed(); }
@@ -190,13 +368,25 @@ export class RunnerQuickConfig {
       return;
     }
     this.continuation = undefined;
+    this.interaction = undefined;
+    if (continuation.restoration) {
+      this.restorationConfirmation = undefined;
+      this.confirmations = [];
+      this.restorationFinished = !continuation.accepted || continuation.attempt.result?.state !== 'accepted'
+        || continuation.attempt.result.ownerStatus === 'CANCELLED';
+    }
     if (continuation.attempt.state === 'unknown') throw new HubError(msg('config.receiptUnknown'));
     const result = continuation.attempt.result;
     if (result?.state !== 'accepted' || result.ownerStatus === 'CANCELLED') {
       this.detail = msg('config.requestFailed', { code: result?.code ?? result?.ownerStatus ?? 'INTERACTION_CANCELLED' });
       return;
     }
-    await this.control.fresh();
+    try { await this.control.fresh(); }
+    catch (reason) {
+      if (continuation.restoration) this.restorationFinished = true;
+      throw reason;
+    }
+    if (continuation.restoration) { this.detail = ''; return; }
     if (continuation.provider !== this.control.config.observedAgentId) await this.adoptProvider(this.selections());
     else if (this.control.config.observedAgentId !== 'none') {
       const { config } = this.control;

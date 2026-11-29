@@ -5,12 +5,18 @@ export function registerComposerSubmission({ test, expect, transport, configure,
       if (single) await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
       await page.getByRole('combobox', { name: 'Requested Run Mode', exact: true }).selectOption(JSON.stringify('task-run'));
       await page.getByRole('combobox', { name: 'Requested Project / Target', exact: true }).selectOption({ label: 'Exact' });
-      if (variant === 'unavailable') await page.evaluate(() => {
-        for (const session of window.__nativeFixture.sessions.values()) {
+      if (variant === 'unavailable') await page.evaluate(async () => {
+        for (const [id, session] of window.__nativeFixture.sessions) {
+          if (!session.feature) continue;
           const inspect = session.feature.config.inspection.bind(session.feature.config);
           session.feature.config.inspection = (...args) => {
-            const result = inspect(...args); result.options.targets = []; result.options_page.totals.targets = 0; return result;
+            const result = inspect(...args);
+            result.options.targets = []; result.options_page.totals.targets = 0;
+            result.options_revision = 'c'.repeat(64);
+            return result;
           };
+          session.feature.config.current.model.reasoning_effort = 'high';
+          await window.__nativeFixture.publish(id, true);
         }
       });
       const body = variant === 'fields' ? 'Task: Fix the login error\nPriority: High\nOwner: body\nProject: body\nReasoning: HIGH\n안녕 🌍\n'

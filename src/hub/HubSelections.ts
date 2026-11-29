@@ -37,9 +37,10 @@ export class HubSelections {
     private readonly canEdit: () => boolean = () => true,
     private readonly observation: (service: RunnerConfigService) => RunnerObservation | undefined = () => undefined,
     private readonly initialMode?: RunMode,
-    private readonly commitTabMode?: (mode: RunMode) => void) {
+    private readonly commitTabMode?: (mode: RunMode) => void,
+    readonly restoreOnConnect = false) {
     this.defaults = projectEntryDefaults(defaults) ?? {};
-    this.restoredDefaults = Object.keys(this.defaults).some(key => key !== 'allocationPolicy'
+    this.restoredDefaults = this.restoreOnConnect || Object.keys(this.defaults).some(key => key !== 'allocationPolicy'
       && (initialMode === undefined || key !== 'root'));
     if (initialMode !== undefined) this.defaults.runMode = initialMode;
   }
@@ -100,6 +101,11 @@ export class HubSelections {
     if (isSessionProvider(model?.agent_id)) saved[model.agent_id] = { ...saved[model.agent_id], model };
     return saved;
   }
+  confirmRestoredProvider(snapshot: EntryDefaults, provider: EntryDefaults['provider']) {
+    if (snapshot !== this.defaults || !provider || snapshot.provider === provider) return;
+    this.defaults = { ...snapshot, provider };
+    this.save(copy(this.defaults));
+  }
   private observeProvider(service: RunnerConfigService) {
     const provider = service.observedAgentId;
     const sameSource = this.providerSource === service;
@@ -109,6 +115,7 @@ export class HubSelections {
     this.providerSource = service;
     this.providerRevision = service.providerRevision;
     this.provider = provider;
+    if (this.restoreOnConnect) return;
     const { accountIdentity, model, providerPreferences } = this.defaults;
     const incompatible = [accountIdentity?.agent_id, model?.agent_id]
       .some(id => isSessionProvider(id) && id !== provider);
@@ -146,16 +153,26 @@ export class HubSelections {
         defaults.model = verified.model;
       }
     }
-    if (providerChanged || committed.account || committed.model || committed.service_tier) {
+    const providerCommit = providerChanged || committed.account || committed.model || committed.service_tier;
+    if (providerCommit) {
       defaults.accountIdentity = current?.account.profile_name ? current.account : undefined;
       defaults.model = current?.model.id && isSessionProvider(provider) && current.account.agent_id === provider
         && current.model.reasoning_effort && current.service_tier
         ? { agent_id: provider, model: current.model.id, reasoning_effort: current.model.reasoning_effort,
           service_tier: current.service_tier } : undefined;
     }
-    if (providerChanged || committed.account || committed.model || committed.service_tier) {
+    if (providerCommit) {
       const saved = this.savedProviders();
-      if (isSessionProvider(provider)) saved[provider] = { accountIdentity: defaults.accountIdentity ?? null, model: defaults.model ?? null };
+      if (isSessionProvider(provider)) {
+        if (providerChanged && this.commitTabMode) {
+          const picks = saved[provider];
+          if (picks?.accountIdentity !== undefined) defaults.accountIdentity = picks.accountIdentity ?? undefined;
+          if (picks?.model !== undefined) defaults.model = picks.model ?? undefined;
+          else if (!same(defaults.accountIdentity, current?.account)) defaults.model = undefined;
+        }
+        saved[provider] = { accountIdentity: defaults.accountIdentity ?? null, model: defaults.model ?? null };
+        if (this.commitTabMode) defaults.provider = provider;
+      }
       defaults.providerPreferences = saved;
     }
     const mode = runModes.find(mode => mode === committed.run_mode);
@@ -182,6 +199,7 @@ export class HubSelections {
       const saved = this.savedProviders();
       saved[provider] = { ...saved[provider], [key]: projected[key] ?? null };
       projected.providerPreferences = saved;
+      if (this.commitTabMode) projected.provider = provider;
     }
     this.inspectionEdits?.add(key);
     const committedMode = key === 'runMode' && (commitOrder || projected.runMode !== this.defaults.runMode)
