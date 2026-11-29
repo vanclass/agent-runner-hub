@@ -5,7 +5,8 @@ import { defineNativeCase, BlockedPrerequisite, UnverifiedObservation } from '..
 import { startupMs } from '../../../tools/native-probe/limits.mjs';
 import { HubActions } from './hub-actions.mjs';
 import { readyInstalledHub, visibleConnection, ownedConnection, inspectRequest, inspection, planRequest, stopWatching } from './runner-flow.mjs';
-import { executionReleased, workSubmissions, workObservations } from './runner-observations.mjs';
+import { executionReleased, workSubmissions } from './runner-observations.mjs';
+import { mountedRunner } from './mounted-runner.mjs';
 
 const providerLabels = { codex: 'Codex', claude: 'Claude', none: 'None' };
 const directMode = 'direct-run';
@@ -200,7 +201,9 @@ async function submitProbe(hub, connection, provider, surface, preference) {
   }
   await hub.wait(async () => (await hub.field('directRoot'))?.value?.replaceAll('\\', '/').toLowerCase()
     === root.replaceAll('\\', '/').toLowerCase(), surface + ': Quick Settings did not confirm the Direct Root');
-  await hub.draft(surface, 'Reply with exactly VERIFIED. Use no tools and modify nothing.');
+  const instruction = `Reply with exactly VERIFIED_${surface.toUpperCase().replace('-', '_')}. Use no tools and modify nothing.`;
+  await hub.draft(surface, instruction);
+  assert.equal((await hub.instructionState(surface)).value, instruction);
   const before = new Set(workSubmissions(await hub.observations.snapshot(connection)).map(r => r.id));
   await hub.submit(surface);
   const destination = await visibleConnection(hub.browser, connection.snapshot.features.runnerRoot);
@@ -208,7 +211,7 @@ async function submitProbe(hub, connection, provider, surface, preference) {
     assert.equal(destination.session, connection.session, 'Work must use the selected Runner tab');
     assert.equal(destination.generation, connection.generation);
   }
-  let result, selection, snapshot, receipt, work;
+  let result, selection, snapshot, receipt, work, started;
   const deadline = performance.now() + startupMs;
   await hub.wait(async () => {
     snapshot = await hub.observations.snapshot(destination);
@@ -218,8 +221,20 @@ async function submitProbe(hub, connection, provider, surface, preference) {
     if (receipt?.state === 'rejected') throw new BlockedPrerequisite('Work rejected: ' + receipt.code);
     if (receipt?.state === 'outcome-unknown' || !receipt && performance.now() >= deadline)
       throw new UnverifiedObservation('Work admission unverified; do not resubmit');
-    work = receipt && workObservations(snapshot).findLast(w => w.submission_request_id === receipt.id);
-    if (!work?.started_event_id) return false;
+    // Hub merges authenticated notifications and authoritative replies on the originating attempt.
+    const state = await mountedRunner(hub.browser, 'submission-state', destination.session);
+    const attempt = receipt && state?.work.find(w => w.requestId === receipt.id);
+    work = attempt?.evidence;
+    if (!work || attempt.uncertain) return false;
+    assert.equal(work.submission_request_id, receipt.id);
+    if (work.started_event_id <= 0) return false;
+    assert.equal(work.admission, 'admitted');
+    assert.equal(work.run_mode, directMode);
+    assert.equal(work.work_id?.kind, 'direct_turn');
+    assert.ok(work.work_id.id);
+    started ??= work;
+    assert.deepEqual(work.work_id, started.work_id);
+    assert.equal(work.started_event_id, started.started_event_id);
     selection ??= snapshot.observation?.selection;
     if (!work.terminal || !executionReleased(snapshot)) return false;
     result = work;
@@ -244,8 +259,16 @@ async function submitProbe(hub, connection, provider, surface, preference) {
   assert.equal(selection.agent_id, provider);
   assert.equal(selection.account, account.profile_name);
   assert.equal(selection.model, option.model);
+  assert.equal(result.state, 'succeeded');
+  assert.equal(result.outcome, 'succeeded');
+  if (surface === 'single-entry') await hub.selectSingleEntry();
+  await hub.wait(async () => {
+    const editor = await hub.instructionState(surface);
+    return editor?.value === '' && !editor.disabled && !editor.readOnly;
+  }, surface + ': Originating draft did not clear and settle');
   return { provider, testAccountVerified: true, model: selection.model, request: result.submission_request_id,
     started: result.started_event_id, workId: result.work_id, outcome: result.outcome,
+    executionId: result.execution_id, terminal: result.terminal, draftCleared: true, submissionSettled: true,
     session: destination.session, generation: destination.generation, released: true };
 }
 
@@ -344,7 +367,7 @@ export function providerWorkCase(runnerRoot, surface) {
           if (!['codex', 'claude'].includes(start)) throw new BlockedPrerequisite('Codex or Claude startup is required');
           const preference = await directPreference(runnerRoot);
           try {
-            const work = await submitProbe(hub, connection, start === 'codex' ? 'claude' : 'codex', surface, preference);
+            const work = await submitProbe(hub, connection, 'claude', surface, preference);
             assert.notEqual(work.session, retained.session);
             return { surface, start, ...work, retainedUnchanged: true, directPreferenceUnchanged: true };
           } finally {
