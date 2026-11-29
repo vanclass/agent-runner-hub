@@ -24,20 +24,21 @@ export function registerSessionConfigUI({ test, expect, transport, configure }) 
     await chooseQuick(page, 'Run Mode', 'Direct Run');
     await setQuickRoot(page, 'C:/explicit-root');
     const read = () => page.evaluate(owner => {
-      const { sessions, writes } = window.__nativeFixture;
+      const { sessions, writes, observationReads } = window.__nativeFixture;
       const records = [...sessions.entries()].map(([id, session]) => {
         const { config, requests } = session.feature;
         return { settings: config.current, applies: config.requests.filter(r => r.operation.endsWith('.apply')), requests };
       });
       const index = [...sessions.keys()].indexOf(owner);
-      return { tabs: [records[index], ...records.filter((_, position) => position !== index)], writes };
+      return { tabs: [records[index], ...records.filter((_, position) => position !== index)], writes, observationReads };
     }, owner);
     await expect(quickField(page, 'Direct / Pure Direct Root')).toHaveText('C:/explicit-root');
     const before = await read();
     await composer(page).fill('exact once\n안녕 🌍');
     await send(page);
     await expect(composer(page)).toHaveValue('');
-    const { tabs: [submitted, peer], writes } = await read();
+    const { tabs: [submitted, peer], writes, observationReads } = await read();
+    expect(observationReads).toEqual(before.observationReads);
     expect(submitted.settings).toEqual({ target: 'project:Exact', account: { agent_id: 'codex', profile_name: 'first' },
       model: { id: 'm2', reasoning_effort: 'high' }, service_tier: 'fast', run_mode: 'direct-run', root: 'C:/explicit-root' });
     expect(submitted.applies).toEqual(before.tabs[0].applies);

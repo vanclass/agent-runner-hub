@@ -62,7 +62,7 @@ export class RunnerSpare {
         if (!result?.confirmed) throw new HubError(result?.reason || config.error
           || msg('config.requestFailed', { code: result?.code ?? 'CONFIG_PROVIDER_REJECTED' }));
         const snapshot = await control.fresh(config.observedAgentId === provider);
-        if (snapshot.observation?.selection.agent_id !== provider || config.observedAgentId !== provider)
+        if (snapshot.observation?.selection.agent_id !== provider)
           throw new HubError(msg('config.identityChanged'));
       }
       if (this.optionsSource !== session) throw new HubError(msg('config.identityChanged'));

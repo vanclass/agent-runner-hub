@@ -261,14 +261,15 @@ export function registerSingleEntryWork({ test, expect, transport, configure, cr
   });
   test('work Single Entry reports verified start while completion stays unknown', async ({ page }) => {
     await ready(page);
-    await page.evaluate(() => { window.__nativeFixture.sessions.get('pty-1').feature.fault = 'completion-unknown'; });
     await page.locator('textarea[data-instruction]').fill('start known');
     await assign(page);
-    await expect.poll(() => page.evaluate(() => [...window.__nativeFixture.sessions.values()].map(s => s.feature.work).filter(Boolean)), { timeout: 35000 }).toEqual(expect.arrayContaining([expect.objectContaining({ state: 'unknown' })]));
-    await expect.poll(() => page.evaluate(() => [...window.__nativeFixture.sessions.values()].map(s => s.feature.work).filter(Boolean)), { timeout: 35000 }).toEqual(expect.arrayContaining([expect.objectContaining({ started_event_id: expect.any(Number), work_id: expect.any(Object) })]));
+    await expect.poll(() => page.evaluate(() =>
+      window.__nativeFixture.sessions.get('pty-1').feature.work?.started_event_id ?? 0)).toBeGreaterThan(0);
+    await page.evaluate(() => { window.__nativeFixture.sessions.get('pty-1').feature.mode = 'unknown'; });
     await home(page);
     await expect(page.locator('textarea[data-instruction]')).toHaveValue('');
     const state = await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.work);
+    expect(state.state).toBe('unknown');
     expect(state.started_event_id).toBeGreaterThan(0);
     expect(state.terminal).toBe(false); expect(state.outcome).toBe('unknown');
   });

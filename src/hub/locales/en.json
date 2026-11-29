@@ -294,7 +294,6 @@
       "removalUnconfirmed": "Removal is unconfirmed. Reconcile this exact ID in the owning Runner; instruction remains unsent.",
       "removalUnknown": "Removal outcome unknown. The request was not repeated.",
       "inventoryUnverified": "Pending inventory is unverified. Instruction unsent.",
-      "finishInteraction": "Finish the supported Runner interaction in Hub, then send again. Instruction unsent.",
       "paginationChanged": "Pending references changed or pagination is unverified. Refresh and review before sending.",
       "identitiesInconsistent": "Pending reference identities are inconsistent. Instruction unsent.",
       "inventoryIncomplete": "Pending inventory is incomplete. Instruction unsent.",
@@ -346,8 +345,9 @@
     },
     "entry": {
       "freshUnavailable": "Fresh authenticated observation unavailable",
+      "observeFailed": "Runner observation {{request}} failed ({{code}})",
+      "commandFailed": "Runner command dispatch failed ({{code}})",
       "referencesPrepared": "References are prepared for another Runner interaction",
-      "authorityActive": "Execution authority is active or uncertain",
       "attentionUnsettled": "Runner attention or suspension is unsettled",
       "controlUnsettled": "Control outcome unsettled",
       "releaseUnconfirmed": "Runner has not confirmed released work authority and an available instruction surface",

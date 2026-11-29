@@ -261,7 +261,6 @@ impl Protocol {
         Ok(())
     }
     fn request(&mut self, command: Option<String>, key: &str) -> Result<Vec<u8>, &'static str> {
-        if command.is_some() && self.snapshot.observation.is_none() { return Err("Observation unavailable"); }
         let observe = command.is_none();
         let bytes = self.request_inner(command, None, key)?;
         if observe { self.start_observation(); }
@@ -269,7 +268,7 @@ impl Protocol {
     }
     fn reference_request(&mut self, request: ReferenceRequest, key: &str) -> Result<Vec<u8>, &'static str> {
         request.validate()?;
-        if self.snapshot.state != "ready" || self.snapshot.observation.is_none() || self.snapshot.references.capability.is_none() {
+        if self.snapshot.state != "ready" || self.snapshot.references.capability.is_none() {
             return Err("This Runner does not offer authenticated reference operations");
         }
         if matches!(request, ReferenceRequest::Remove { .. }) && self.snapshot.references.removal_capability.is_none() {
@@ -324,17 +323,8 @@ impl Protocol {
         if self.recovering_direct() { return Err("Recovery handoff pending"); }
         if matches!(&request, features::Request::Recovery(recovery::Request::Recover { .. }))
             && self.has_unsettled_requests() { return Err("Control requests must settle before recovery"); }
-        if self.snapshot.state != "ready" || self.snapshot.observation.is_none() || !self.snapshot.features.supports(&request) {
+        if self.snapshot.state != "ready" || !self.snapshot.features.supports(&request) {
             return Err("Unsupported or unavailable native feature");
-        }
-        if matches!(&request, features::Request::SessionConfig(session_config::Request::Inspect { .. }))
-            && self.snapshot.observation.as_ref().and_then(|view| view.selection.agent_id.as_deref()) == Some("none") {
-            return Err("Session configuration inspection requires an active Provider");
-        }
-        if matches!(&request, features::Request::Work(_)) && self.snapshot.observation.as_ref().is_none_or(|view|
-            !work::RUN_MODES.contains(&view.run_mode.as_str()) || self.snapshot.features.work.as_ref()
-                .is_none_or(|cap| !cap.run_modes.contains(&view.run_mode))) {
-            return Err("Unsupported work mode");
         }
         let bytes = self.request_fields(None, None, Some(request.fields()), key)?;
         let pending = self.pending.get_mut(&self.next).unwrap();
@@ -389,31 +379,28 @@ impl Protocol {
             self.subscription_reply(id, &packet);
             return Ok(());
         }
-        if pending.kind == RequestKind::Observe && finished {
+        if observing && finished {
             if state != "accepted" {
+                let code = result_code(&packet);
+                if matches!(code.as_deref(), Some("AUTHENTICATION_FAILED" | "SESSION_IDENTITY_MISMATCH"
+                    | "UNSUPPORTED_VERSION" | "INVALID_REQUEST" | "REQUEST_ID_NOT_INCREASING")) {
+                    return Err("Runner rejected the observation protocol");
+                }
                 self.snapshot.observation_failure = Some(ObservationFailure {
-                    request_id: id, status: status.into(), phase: phase.map(str::to_owned), code: result_code(&packet),
+                    request_id: id, status: status.into(), phase: phase.map(str::to_owned), code,
                 });
-                return Err("Runner observation was rejected");
+                self.snapshot.observation_current = false;
+            } else {
+                self.snapshot.observation_failure = None;
+                let unavailable = packet["observation"]["observation_unavailable"] == true;
+                self.snapshot.observation = if unavailable { None } else {
+                    Some(serde_json::from_value(packet["observation"].clone())
+                        .map_err(|_| "Malformed canonical observation")?)
+                };
+                self.snapshot.observation_serial += 1;
+                self.observed_at = if unavailable { None } else { Some(Instant::now()) };
             }
-            let unavailable = packet["observation"]["observation_unavailable"] == true;
-            let observation = if unavailable { None } else {
-                Some(serde_json::from_value(packet["observation"].clone())
-                    .map_err(|_| "Malformed canonical observation")?)
-            };
-            // Partial replies keep the channel alive; only a full view establishes observation freshness.
-            self.snapshot.observation = observation;
-            self.snapshot.observation_serial += 1;
-            self.observed_at = if unavailable { None } else { Some(Instant::now()) };
             self.snapshot.state = "ready".into();
-            self.snapshot.references.capability = references::Capability::read(&packet["capabilities"]["references"]);
-            self.snapshot.references.removal_capability = references::RemovalCapability::read(&packet["capabilities"]["reference_removal"]);
-            self.snapshot.features.discover(&packet["capabilities"]);
-            self.snapshot.presentation_supported = presentation::supported(&packet["capabilities"]["presentation"]);
-            #[cfg(windows)] {
-                self.image_capability = generated_images::Capability::read(&packet["capabilities"]["generated_images"]);
-                self.snapshot.generated_images_supported = self.image_capability.is_some();
-            }
         }
         #[cfg(windows)]
         if finished {
@@ -432,6 +419,7 @@ impl Protocol {
             } else {
                 self.snapshot.observation = Some(serde_json::from_value(packet["observation"].clone())
                     .map_err(|_| "Malformed canonical observation")?);
+                self.observed_at = Some(Instant::now());
             }
         }
         if let Some(request) = &pending.feature {
@@ -472,11 +460,22 @@ impl Protocol {
             }
         }
         else if state == "pending-interaction" { self.pending.get_mut(&id).unwrap().awaiting_interaction = true; }
-        if observing && finished {
+        if observing && finished && state == "accepted" {
+            self.discover_capabilities(&packet["capabilities"]);
             self.complete_observation();
             self.discover_events(&packet["capabilities"]);
         }
         Ok(())
+    }
+    fn discover_capabilities(&mut self, capabilities: &Value) {
+        self.snapshot.references.capability = references::Capability::read(&capabilities["references"]);
+        self.snapshot.references.removal_capability = references::RemovalCapability::read(&capabilities["reference_removal"]);
+        self.snapshot.features.discover(capabilities);
+        self.snapshot.presentation_supported = presentation::supported(&capabilities["presentation"]);
+        #[cfg(windows)] {
+            self.image_capability = generated_images::Capability::read(&capabilities["generated_images"]);
+            self.snapshot.generated_images_supported = self.image_capability.is_some();
+        }
     }
     #[cfg(test)]
     fn public_snapshot(&self) -> Snapshot {
@@ -494,12 +493,6 @@ impl Protocol {
         let unverified = self.snapshot.observation.is_none();
         self.retire_delivery();
         self.snapshot.state = "disconnected".into();
-        let detail = match &self.snapshot.observation_failure {
-            Some(failure) => format!("{detail} (observe request {}, status {}, phase {}, code {})",
-                failure.request_id, failure.status, failure.phase.as_deref().unwrap_or("absent"),
-                failure.code.as_deref().unwrap_or("unavailable")),
-            None => detail.into(),
-        };
         self.snapshot.detail = Some(if unverified {
             format!("{detail}. The installed Runner launch entry must retain the inherited control pipes in the created process before Hub can connect.")
         } else { detail.into() });

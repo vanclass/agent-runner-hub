@@ -67,7 +67,7 @@ export function registerRunnerTabs({ test, expect, transport, configure, create 
       await expect(page.locator('.status-dot.completed')).toHaveCount(0);
     });
   }
-  for (const observation of ['fresh', 'unavailable', 'unverified', 'rejected']) {
+  for (const observation of ['fresh', 'unavailable', 'disconnected']) {
     test(`runner tabs completed TaskRun requires fresh authority for idle: ${observation}`, async ({ page }) => {
       await ready(page); await assign(page);
       const marker = row(page, 'Runner 1').locator('.status-dot');
@@ -77,10 +77,7 @@ export function registerRunnerTabs({ test, expect, transport, configure, create 
         const s = window.__nativeFixture.sessions.get('pty-1');
         s.feature.mode = 'succeeded';
         if (observation === 'unavailable') s.control.observation = null;
-        if (observation === 'unverified') s.control.unverified = true;
-        if (observation === 'rejected') Object.assign(s.control, { state: 'disconnected',
-          observationFailure: { requestId: 901, status: 'failure', phase: 'completed', code: 'DISPATCH_FAILED' },
-          detail: 'Runner observation was rejected (observe request 901, status failure, phase completed, code DISPATCH_FAILED)' });
+        if (observation === 'disconnected') s.control.state = 'disconnected';
         await window.__nativeFixture.publish('pty-1');
       }, observation);
       await expect(marker).toHaveClass(`status-dot ${observation === 'fresh' ? 'idle' : 'unknown'}`);
@@ -95,6 +92,34 @@ export function registerRunnerTabs({ test, expect, transport, configure, create 
         .filter(r => r.operation === 'work.submit').length)).toBe(1);
     });
   }
+  test('runner tabs retain Running during refresh and individual observe failure', async ({ page }) => {
+    await ready(page); await assign(page);
+    const marker = row(page, 'Runner 1').locator('.status-dot');
+    const update = (current, alive, failure) => page.evaluate(async ([current, alive, failure]) => {
+      const fixture = window.__nativeFixture, session = fixture.sessions.get('pty-1');
+      session.control.observation.execution.owned_execution_alive = alive;
+      session.control.unverified = !current;
+      session.control.observationFailure = failure
+        ? { requestId: 901, status: 'failure', phase: 'completed', code: 'DISPATCH_FAILED' } : null;
+      await fixture.publish('pty-1');
+    }, [current, alive, failure]);
+    await update(true, true, false);
+    for (const current of [false, true, false, true]) {
+      await update(current, true, false);
+      await expect(marker).toHaveClass('status-dot running');
+    }
+    await update(false, true, true);
+    await expect(marker).toHaveClass('status-dot running');
+    await expect(page.locator('.hub-activity')).toContainText('DISPATCH_FAILED');
+    const draft = page.locator('.runner-composer textarea');
+    await draft.fill('/status'); await draft.press('Enter');
+    await expect.poll(() => page.evaluate(() => window.__nativeFixture.commands.at(-1)?.command)).toBe('/status');
+    await page.evaluate(() => { window.__nativeFixture.sessions.get('pty-1').feature.mode = 'succeeded'; });
+    await update(true, false, false);
+    await expect(marker).toHaveClass('status-dot idle');
+    await page.evaluate(() => window.__nativeFixture.exit('pty-1', 1));
+    await expect(marker).toHaveClass('status-dot failed');
+  });
   for (const [outcome, state] of [['suspended', 'attention'], ['incomplete', 'attention'], ['unknown', 'unknown']]) {
     test(`runner tabs retains nonterminal ${outcome} without completion`, async ({ page }) => {
       await ready(page); await assign(page); await home(page);

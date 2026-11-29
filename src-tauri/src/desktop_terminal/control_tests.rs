@@ -66,21 +66,67 @@ fn event_coverage_precedes_baseline_and_gap_restarts_delivery() {
     reply["api_version"] = json!(1);
     reply["subscription_id"] = json!(2);
     reply["event_types"] = subscribe["event_types"].clone();
-    p.response(reply).unwrap();
+    p.response(reply.clone()).unwrap();
     p.follow_up("private-key").unwrap().unwrap();
+    p.written_bytes = p.queued_bytes;
     let mut event = hello();
     event.as_object_mut().unwrap().extend(json!({"event":"notification","subscription_id":2,"sequence":1,
         "source":{"kind":"runner","owner":"observation"},"event_type":"runner.observation.changed","payload":{}})
         .as_object().unwrap().clone());
     p.notification(event.clone()).unwrap();
     initial["request_id"] = json!(3);
-    p.response(initial).unwrap();
+    p.response(initial.clone()).unwrap();
     assert!(!p.snapshot.observation_current);
     p.follow_up("private-key").unwrap().unwrap();
     event["sequence"] = json!(3);
-    assert_eq!(p.notification(event.clone()).unwrap().unwrap().topic, "events.incomplete");
+    assert!(p.notification(event.clone()).unwrap().is_none());
     assert!(p.snapshot.coverage.is_empty() && p.snapshot.delivery_incomplete);
+    assert!(p.notification(event.clone()).unwrap().is_none());
+    let replacement: Value = serde_json::from_slice(&p.follow_up("private-key").unwrap().unwrap()).unwrap();
+    assert_eq!(replacement["operation"], "events.subscribe");
+    let id = replacement["request_id"].as_u64().unwrap();
+    reply["request_id"] = json!(id);
+    reply["subscription_id"] = json!(id);
+    p.response(reply).unwrap();
+    initial["request_id"] = json!(4);
+    p.response(initial).unwrap();
+    assert!(p.snapshot.delivery_incomplete && !p.snapshot.observation_current);
+    let baseline: Value = serde_json::from_slice(&p.follow_up("private-key").unwrap().unwrap()).unwrap();
+    event["subscription_id"] = json!(id);
+    event["event_type"] = json!("events.incomplete");
+    event["sequence"] = json!(1);
     assert!(p.notification(event).unwrap().is_none());
+    assert!(p.snapshot.delivery_incomplete && p.snapshot.coverage.is_empty());
+    assert!(p.follow_up("private-key").unwrap().is_none());
+    assert_eq!(baseline["operation"], "observe");
+}
+#[test]
+fn observation_invalidation_shares_an_observe_that_has_not_reached_runner() {
+    let mut p = Protocol::new(42, "expected".into());
+    p.hello(&hello()).unwrap();
+    p.request(None, "private-key").unwrap();
+    let mut initial = packet(1, "accepted", "completed");
+    initial["observation"] = observation();
+    initial["capabilities"]["event_delivery"] = json!({"version":1,
+        "event_types":{"runner.observation.changed":{"kind":"runner","owner":"observation"}}});
+    p.response(initial).unwrap();
+    p.follow_up("private-key").unwrap().unwrap();
+    let mut subscribed = packet(2, "accepted", "completed");
+    subscribed["api_version"] = json!(1);
+    subscribed["subscription_id"] = json!(2);
+    subscribed["event_types"] = json!(["runner.observation.changed"]);
+    p.response(subscribed).unwrap();
+    p.follow_up("private-key").unwrap().unwrap();
+    let mut event = hello();
+    event.as_object_mut().unwrap().extend(json!({"subscription_id":2,"sequence":1,
+        "source":{"kind":"runner","owner":"observation"},"event_type":"runner.observation.changed","payload":{}})
+        .as_object().unwrap().clone());
+    p.notification(event).unwrap();
+    let mut full = packet(3, "accepted", "completed");
+    full["observation"] = observation();
+    p.response(full).unwrap();
+    assert!(p.snapshot.observation_current);
+    assert!(p.follow_up("private-key").unwrap().is_none());
 }
 #[test]
 fn authenticated_observation_updates_providers_independently() {
@@ -215,7 +261,7 @@ fn partial_observation_retires_full_view_without_disconnect_and_can_recover() {
     assert_eq!(protocol.snapshot.state, "ready");
     assert!(protocol.public_snapshot().observation.is_none());
     assert!(protocol.public_snapshot().observation_age_ms.is_none());
-    assert!(protocol.request(Some("/status".into()), "private").is_err());
+    assert!(protocol.request(Some("/status".into()), "private").is_ok());
     assert!(protocol.feature_request(features::Request::Work(work::Request::Submit {
         api_version: 1, instruction: "must not submit".into(),
     }), "private").is_err());
@@ -223,7 +269,7 @@ fn partial_observation_retires_full_view_without_disconnect_and_can_recover() {
         api_version: 1, observation_id: "terminal:1".into(),
     }), "private").is_err());
     protocol.request(None, "private").unwrap();
-    let mut full = packet(3, "accepted", "completed");
+    let mut full = packet(4, "accepted", "completed");
     full["observation"] = observation();
     protocol.response(full).unwrap();
     assert!(protocol.public_snapshot().observation.is_some());
@@ -246,7 +292,7 @@ fn unavailable_command_observation_preserves_acknowledgement_and_retires_freshne
 fn rejected_observations_retain_only_authenticated_sanitized_failure_evidence() {
     for (status, phase, code) in [("rejected", Some("completed"), "SESSION_NOT_READY"),
         ("failure", Some("completed"), "DISPATCH_FAILED"), ("failure", Some("completed"), "SESSION_CLOSED"),
-        ("rejected", None, "AUTHENTICATION_FAILED"), ("rejected", None, "SESSION_IDENTITY_MISMATCH")] {
+        ("rejected", None, "CONTROL_QUEUE_FULL")] {
         let mut p = ready();
         let generation = p.snapshot.features.generation;
         p.request(None, "private").unwrap();
@@ -255,24 +301,25 @@ fn rejected_observations_retain_only_authenticated_sanitized_failure_evidence() 
         reply["code"] = json!(code);
         reply["message"] = json!("private diagnostic must not escape");
         reply["observation"] = observation();
-        let error = p.response(reply).unwrap_err();
-        p.disconnect(error);
+        p.response(reply).unwrap();
         let snapshot = p.public_snapshot();
         let failure = snapshot.observation_failure.as_ref().unwrap();
         assert_eq!((failure.request_id, failure.status.as_str(), failure.phase.as_deref(), failure.code.as_deref()),
             (2, status, phase, Some(code)));
-        assert_eq!(snapshot.state, "disconnected");
+        assert_eq!(snapshot.state, "ready");
+        assert!(snapshot.observation.is_some());
+        assert!(!snapshot.observation_current);
         assert_eq!(snapshot.observation_serial, 1);
         assert_eq!(snapshot.features.generation, generation);
-        assert!(snapshot.detail.as_ref().unwrap().contains(code));
+        assert!(snapshot.detail.is_none());
         assert!(!serde_json::to_string(&snapshot).unwrap().contains("private"));
         assert!(p.pending.is_empty());
-        assert!(p.feature_request(features::Request::Work(work::Request::Submit {
-            api_version: 1, instruction: "must not submit".into(),
-        }), "private").is_err());
-        assert!(p.feature_request(features::Request::Recovery(recovery::Request::Reference {
-            api_version: 1, observation_id: "api:559".into(),
-        }), "private").is_err());
+        assert!(p.request(Some("/status".into()), "private").is_ok());
+        p.request(None, "private").unwrap();
+        let mut full = packet(4, "accepted", "completed");
+        full["observation"] = observation();
+        p.response(full).unwrap();
+        assert!(p.snapshot.observation_current && p.snapshot.observation_failure.is_none());
     }
 }
 #[test]
@@ -294,12 +341,18 @@ fn observation_freshness_advances_only_on_authenticated_completed_observations()
 }
 #[test]
 fn observation_failure_codes_never_publish_raw_text_or_unverified_identity() {
+    for code in ["AUTHENTICATION_FAILED", "SESSION_IDENTITY_MISMATCH", "UNSUPPORTED_VERSION", "REQUEST_ID_NOT_INCREASING"] {
+        let mut p = ready(); p.request(None, "private").unwrap();
+        let mut reply = packet(2, "rejected", "completed"); reply["code"] = json!(code);
+        assert!(p.response(reply).is_err());
+        assert!(p.snapshot.observation_failure.is_none());
+    }
     for code in [json!("private message"), json!("A".repeat(101)), Value::Null] {
         let mut p = ready(); p.request(None, "private").unwrap();
         let mut reply = packet(2, "failure", "completed"); reply["failure_code"] = code;
-        let error = p.response(reply).unwrap_err(); p.disconnect(error);
+        p.response(reply).unwrap();
         assert!(p.snapshot.observation_failure.as_ref().unwrap().code.is_none());
-        assert!(p.snapshot.detail.as_ref().unwrap().contains("code unavailable"));
+        assert!(p.snapshot.detail.is_none());
     }
     for field in ["version", "process_id", "session_id", "connection_id", "request_id", "phase"] {
         let mut p = ready(); p.request(None, "private").unwrap();
@@ -349,9 +402,9 @@ fn unknown_observation_outcome_does_not_commit_an_attached_idle_view() {
     let mut reply = packet(3, "accepted", "completed");
     reply["outcome_unknown"] = json!(true);
     reply["observation"] = observation();
-    let error = p.response(reply).unwrap_err(); p.disconnect(error);
+    p.response(reply).unwrap();
     assert_eq!(p.snapshot.observation_serial, 1);
-    assert_eq!(p.snapshot.results[0].state, "outcome-unknown");
+    assert_eq!(p.snapshot.results[0].state, "sending");
     let failure = p.snapshot.observation_failure.as_ref().unwrap();
     assert_eq!(failure.status, "accepted");
     assert!(failure.code.is_none());

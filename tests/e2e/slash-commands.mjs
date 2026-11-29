@@ -247,9 +247,9 @@ export function registerSlashCommands({ test, expect, transport, configure, crea
       ...['\x1c', '\x1d', '\x1e', '\x1f', '\x85', '\v', '\f', '\xa0', '\u2028', '\u2029']
         .map(w => [w + '/brief' + w + 'body', 'completed']),
       ...['\x01', '\x1b', '\x7f', '\x84', '\x86', '\x9f'].map(c => ['/brief' + c + 'body', 'invalid']),
-      ['/pc --help', 'completed'], ['/project configure-more', 'invalid'],
-      ['/project blocked', 'invalid'], ['prefix /status', 'invalid'], ['/unknown', 'invalid'],
-      ['/briefly x', 'invalid'], ['/disabled x', 'invalid'], ['/d x', 'invalid'], ['/brief=x', 'invalid'],
+      ['/pc --help', 'completed'], ['/project configure-more', 'rejected'],
+      ['/project blocked', 'rejected'], ['prefix /status', 'invalid'], ['/unknown', 'rejected'],
+      ['/briefly x', 'rejected'], ['/disabled x', 'rejected'], ['/d x', 'rejected'], ['/brief=x', 'rejected'],
       ['/brief\nsecond', 'invalid'], ['/brief\rsecond', 'invalid'], ['/brief\0arg', 'invalid'],
       ['\ufeff/status', 'invalid'],
       ...['not-sent', 'outcome-unknown', 'transport-error', 'queued', 'disconnect', 'rejected'].map(f => ['/brief  retained  ', f]),
@@ -277,6 +277,7 @@ export function registerSlashCommands({ test, expect, transport, configure, crea
             const control = f.sessions.get(args.id).control;
             control.results = [{ id: 731, command: args.command, state: fault === 'rejected' ? 'rejected'
               : fault === 'completed' ? 'accepted' : 'queued', phase: ['completed', 'rejected'].includes(fault) ? 'completed' : 'queued', code: 'FIXTURE' }];
+            await f.publish(args.id);
             return { state: 'submitted', id: 731, generation: control.features?.generation ?? 1 };
           };
         }, fault);
@@ -299,12 +300,15 @@ export function registerSlashCommands({ test, expect, transport, configure, crea
           await expect(input).toHaveValue(text);
           await expect(input).toBeDisabled();
           await page.evaluate(fault => {
-            const c = window.__nativeFixture.sessions.get('pty-1').control;
+            const fixture = window.__nativeFixture, c = fixture.sessions.get('pty-1').control;
             if (fault === 'disconnect') c.state = 'disconnected'; else c.results[0].state = 'outcome-unknown';
+            return fixture.publish('pty-1');
           }, fault);
           await page.waitForTimeout(650);
         }
         await expect(input).toHaveValue(fault === 'completed' ? '' : text);
+        if (fault === 'transport-error')
+          await expect(page.locator('.hub-activity')).toContainText('Delivery outcome unknown');
         if (['outcome-unknown', 'transport-error', 'queued', 'disconnect'].includes(fault)) {
           await expect(input).toBeDisabled();
           if (path === 'Single Entry') await expect(button).toBeDisabled();
@@ -322,14 +326,17 @@ export function registerSlashCommands({ test, expect, transport, configure, crea
         expect(await page.evaluate(() => [window.__nativeFixture.commands.length, window.__nativeFixture.writes])).toEqual([1, []]);
         if (fault === 'queued') {
           await page.evaluate(() => {
-            window.__nativeFixture.sessions.get('pty-1').control.results.push({ id: 732,
+            const fixture = window.__nativeFixture;
+            fixture.sessions.get('pty-1').control.results.push({ id: 732,
               command: '/status', state: 'accepted', phase: 'completed' });
+            return fixture.publish('pty-1');
           });
           await page.waitForTimeout(650);
           await expect(input).toBeDisabled();
           await page.evaluate(() => {
-            const result = window.__nativeFixture.sessions.get('pty-1').control.results[0];
+            const fixture = window.__nativeFixture, result = fixture.sessions.get('pty-1').control.results[0];
             result.state = 'rejected'; result.phase = 'completed';
+            return fixture.publish('pty-1');
           });
           if (path === 'Runner') await expect(input).toBeEnabled();
           else await expect(input).toBeEnabled();

@@ -1,13 +1,13 @@
 use super::*;
 
 #[test]
-fn unavailable_full_observation_blocks_previously_supported_work() {
+fn unavailable_full_observation_preserves_work_transport() {
     let mut p = ready();
     p.snapshot.features.discover(&json!({"work":cap()}));
     assert!(p.snapshot.features.supports(&submit()));
     p.snapshot.observation = None; p.observed_at = None;
-    assert!(p.feature_request(submit(), "key").is_err());
-    assert!(p.feature_request(status(9), "key").is_err());
+    assert!(p.feature_request(submit(), "key").is_ok());
+    assert!(p.feature_request(status(9), "key").is_ok());
 }
 
 #[test]
@@ -20,7 +20,7 @@ fn extended_modes_and_partial_operations_preserve_work_admission() {
     assert!(p.feature_request(submit(), "key").is_err());
     assert!(p.feature_request(status(9), "key").is_ok());
     p.snapshot.observation.as_mut().unwrap().run_mode = "future-run".into();
-    assert!(p.feature_request(status(9), "key").is_err());
+    assert!(p.feature_request(status(9), "key").is_ok());
 }
 
 #[test]

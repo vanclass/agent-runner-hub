@@ -97,23 +97,6 @@ impl Client {
         self.submit(Request::Observe).map(|_| ()).map_err(|error| error.detail)
     }
     fn runner_whitespace(c: char) -> bool { c.is_whitespace() || matches!(c, '\u{1c}'..='\u{1f}') }
-    fn available(commands: &[super::CommandView], candidate: &str) -> bool {
-        fn matches<'a>(commands: &'a [super::CommandView], candidate: &str, best: &mut Option<(usize, &'a super::CommandView)>) {
-            for command in commands {
-                for name in std::iter::once(&command.text).chain(command.aliases.iter()) {
-                    if name.starts_with('/') && candidate.strip_prefix(name.as_str()).is_some_and(|rest|
-                        rest.is_empty() || rest.chars().next().is_some_and(Client::runner_whitespace))
-                        && best.as_ref().is_none_or(|(length, _)| name.len() > *length) {
-                        *best = Some((name.len(), command));
-                    }
-                }
-                matches(&command.children, candidate, best);
-            }
-        }
-        let mut best = None;
-        matches(commands, candidate, &mut best);
-        best.is_some_and(|(_, command)| command.visible && command.enabled)
-    }
     pub fn snapshot(&self) -> Snapshot {
         let (mut snapshot, observed_at) = self.state.lock().unwrap().clone();
         snapshot.observation_age_ms = observed_at.map(|time| time.elapsed().as_millis() as u64);
@@ -151,9 +134,8 @@ impl Client {
         let snapshot = self.snapshot();
         let candidate = command.trim_start_matches(Self::runner_whitespace);
         if command.len() > 4096 || !candidate.starts_with('/')
-            || command.chars().any(|c| matches!(c, '\r' | '\n' | '\0') || c.is_control() && !Self::runner_whitespace(c))
-            || !snapshot.observation.as_ref().is_some_and(|o| Self::available(&o.commands, candidate)) {
-            return Ok(super::features::Admission::NotSent { detail: "Choose an available Runner slash command".into() });
+            || command.chars().any(|c| matches!(c, '\r' | '\n' | '\0') || c.is_control() && !Self::runner_whitespace(c)) {
+            return Ok(super::features::Admission::NotSent { detail: "Enter a single Runner slash command within the v1 size limit".into() });
         }
         let generation = snapshot.features.generation;
         Ok(match self.submit(Request::Command(command)) {

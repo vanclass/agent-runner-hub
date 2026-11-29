@@ -82,6 +82,12 @@ export class RunnerSession {
       cause: msg(recoveryMessages[outcome as keyof typeof recoveryMessages]), code: code ?? saved?.code,
     });
   }
+  get communicationDiagnostic() {
+    if (this.view.status !== 'running' || this.view.closing) return;
+    const detail = this.control.communicationDiagnostic;
+    return this.control.snapshot.state === 'disconnected'
+      ? msg('lifecycle.connection', { location: this.installationRoot, diagnostic: detail }) : detail;
+  }
   get diagnostics() {
     const recovery = this.control.recovery;
     const detail = this.view.detail;
@@ -89,8 +95,6 @@ export class RunnerSession {
       ['failed', 'exited'].includes(this.view.status) || typeof detail === 'object' && detail.key === 'lifecycle.initialization'
         ? detail : undefined,
       typeof detail === 'object' && detail.key === 'config.chooseTarget' && this.issueTargetUnset ? detail : undefined,
-      this.view.status === 'running' && !this.view.closing && this.control.snapshot.state === 'disconnected'
-        ? msg('lifecycle.connection', { location: this.installationRoot, diagnostic: this.control.snapshot.detail }) : undefined,
       this.connected ? this.recoveryDiagnostic : undefined,
       recovery.history === 'incomplete' ? msg('lifecycle.historyIncomplete')
         : recovery.history === 'unverified' ? msg('lifecycle.historyUnverified') : undefined,
@@ -138,15 +142,13 @@ export class RunnerSession {
   }
   verifyRestart() { return this.verifyIdle(true); }
   private async verifyIdle(preserveDraft: boolean) {
+    await this.control.fresh(true);
     if (!this.safeIdle(preserveDraft)) return false;
-    await this.control.fresh();
-    if (!this.safeIdle(preserveDraft)) return false;
-    await this.control.work.refreshInventory();
+    if (preserveDraft) await this.control.work.refreshInventory();
     if (!this.safeIdle(preserveDraft)) return false;
     const retainedWithoutFileAccess = preserveDraft && this.retainedWorkloadSettled
       && commandNamed(this.control.snapshot, '/files')?.enabled === false;
     if (!retainedWithoutFileAccess) await this.references.verifyAssignment();
-    await this.control.fresh();
     return this.safeIdle(preserveDraft);
   }
   hide() {
@@ -233,11 +235,11 @@ export class RunnerSession {
     if (!this.disposed && !this.exitObserved && !this.view.closing) this.update({ detail: errorText(reason) });
   }
   get foregroundInteraction() {
-    return this.control.observationFresh && (!!this.control.snapshot.observation?.attention.foreground_interaction_active
+    return this.control.observationFresh && !!this.control.snapshot.observation?.attention.foreground_interaction_active
       || this.control.config.progress?.state === 'pending-interaction'
       || this.control.work.progress?.state === 'pending-interaction'
       || this.control.snapshot.results.some(r => r.state === 'pending-interaction')
-      || this.references.results.some(r => r.state === 'pending-interaction'));
+      || this.references.results.some(r => r.state === 'pending-interaction');
   }
   private syncTerminalInput() {
     // disableStdin also suppresses xterm's protocol replies; gate only user editing.
@@ -282,50 +284,34 @@ export class RunnerSession {
       || !this.references.capable || this.references.prepared) return false;
     if (control.config.plan || Object.entries(control.config.draft).some(([key, value]) =>
       !same(value, control.config.actual?.current[key as keyof typeof control.config.actual.current]))) return false;
+    if (!retained) return !idleReason(this);
     const { execution, attention } = observation;
-    return (execution.lifecycle_state === 'INTERACTIVE_READY' || retained) && execution.owned_execution_alive === false
-      && (retained || execution.workflow_kind === '') && attention.foreground_interaction_active === false
-      && attention.restart_confirmation_required === false && attention.termination_confirmation_active === false
-      && attention.account_setup_required === false
-      && (retained || attention.awaiting_user_command_reason === ''
-        && attention.suspension_status === 'inactive' && attention.suspension_reason === '')
-      && !snapshot.results.some(result => ['sending', 'queued', 'pending-interaction', 'outcome-unknown'].includes(result.state))
-      && (retained || commandNamed(snapshot, '/target')?.enabled === true && commandNamed(snapshot, '/files')?.enabled === true);
+    return !execution.owned_execution_alive && !attention.foreground_interaction_active
+      && !attention.restart_confirmation_required && !attention.termination_confirmation_active && !attention.account_setup_required;
   }
   get tabView(): RunnerView {
     let activity: NonNullable<RunnerView['activity']> = this.control.work.presentedActivity;
     if (['completed', 'failed', 'interrupted'].includes(activity)) activity = 'idle';
-    const observation = this.control.snapshot.observation;
+    const { state, observation } = this.control.snapshot;
     if (this.terminationIssue || this.view.status === 'failed' || this.view.status === 'exited'
       && (!!this.view.detail || typeof this.view.exitCode === 'number' && this.view.exitCode !== 0)) activity = 'failed';
     else if (this.view.status === 'exited') activity = 'unknown';
-    else if (this.view.status === 'starting' || this.control.snapshot.state === 'connecting'
-      || this.control.recovery.busy) activity = 'starting';
-    else if (!this.control.observationFresh || !observation) activity = 'unknown';
-    if (this.view.status === 'running' && !this.control.recovery.busy && this.control.observationFresh && observation) {
-      if (observation.attention.foreground_interaction_active || observation.attention.suspension_status !== 'inactive'
-        || observation.attention.restart_confirmation_required || observation.attention.termination_confirmation_active
-        || observation.attention.account_setup_required || observation.attention.awaiting_user_command_reason) activity = 'attention';
-      else if (observation.execution.owned_execution_alive === true) activity = 'running';
-    }
-    if (activity === 'idle') {
-      if (this.control.observationFresh && observation) {
-        const { execution, attention } = observation;
-        activity = attention.foreground_interaction_active || attention.suspension_status !== 'inactive'
-          || attention.restart_confirmation_required || attention.termination_confirmation_active
-          || attention.account_setup_required || attention.awaiting_user_command_reason ? 'attention'
-            : execution.owned_execution_alive === true ? 'running'
-              : execution.lifecycle_state === 'INTERACTIVE_READY' && execution.workflow_kind === ''
-                && execution.owned_execution_alive === false ? 'idle' : 'unknown';
-      } else activity = 'unknown';
-    }
-    if (this.view.status === 'running' && !this.control.recovery.busy && this.control.snapshot.state === 'ready'
-      && this.control.observationFresh && observation && (observation.run_mode === 'issue-run'
-        || this.control.work.presentedCurrent?.work?.run_mode === 'issue-run')) {
+    else if (state === 'disconnected') activity = 'unknown';
+    else if (this.view.status === 'starting' || state === 'connecting' || this.control.recovery.busy) activity = 'starting';
+    else if (!observation) activity = 'unknown';
+    else if (observation.run_mode === 'issue-run') {
       activity = issueSidebarActivity(this.control.work.presentedCurrent, observation);
+    } else {
+      const { execution, attention } = observation;
+      if (attention.foreground_interaction_active || attention.suspension_status !== 'inactive'
+        || attention.restart_confirmation_required || attention.termination_confirmation_active
+        || attention.account_setup_required || attention.awaiting_user_command_reason) activity = 'attention';
+      else if (execution.owned_execution_alive) activity = 'running';
+      else if (activity === 'idle' && (execution.lifecycle_state !== 'INTERACTIVE_READY' || execution.workflow_kind !== ''))
+        activity = 'unknown';
     }
     const issueUserActionRequired = activity === 'attention' && this.view.status === 'running'
-      && this.control.observationFresh && !!observation && observation.run_mode === 'issue-run'
+      && !!observation && observation.run_mode === 'issue-run'
       && !observation.attention.restart_confirmation_required && !observation.attention.termination_confirmation_active
       && !observation.attention.account_setup_required
       && issueUserAction(this.control.work.presentedCurrent, observation) === 'required';
@@ -333,10 +319,11 @@ export class RunnerSession {
   }
   reserve(token: symbol) {
     if (this.disposed || this.view.closing || this.reservation || this.quick.restorationActive
-      || this.control.config.busy || this.control.config.uncertain
+      || this.control.config.busy || this.control.config.uncertain || this.quick.interactionBusy
       || this.control.recovery.busy
       || this.control.work.blocked || this.control.work.busy
       || this.view.submitting || this.view.draft || this.references.prepared) return false;
+    if (this.view.status === 'running' && !this.input.canSubmit) return false;
     this.reservation = token;
     this.control.assignmentLocked = true;
     this.changed();
@@ -523,8 +510,6 @@ export class RunnerSession {
     const ready = () => {
       if (this.disposed || this.view.closing || this.view.status !== 'running' || this.reservation)
         throw new HubError(msg('runtime.session.ownershipChanged'));
-      const reason = idleReason(this, true);
-      if (reason) throw new HubError(msg('runtime.entry.unsent', { reason }));
     };
     ready();
     if (this.issueTargetUnset) throw new HubError(msg('config.chooseTarget'));
@@ -533,9 +518,8 @@ export class RunnerSession {
     try {
       const result = await submitConfiguredWork<WorkAttempt | BriefResult>(this.control.config, this.control.work, {}, draft, async () => {
         this.control.assignmentLocked = false;
-        await this.control.fresh(true); ready();
         await this.references.preflight();
-        await this.control.fresh(true); ready();
+        ready();
         this.references.assertReadyForDelivery();
         return this.references.deliveryLease;
       }, briefRun ? lease => this.control.brief.submit(draft, lease) : undefined,

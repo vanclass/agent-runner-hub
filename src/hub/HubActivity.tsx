@@ -61,13 +61,14 @@ export function hubActivityKey(selections?: SelectionActivity, config?: ConfigAc
   return undefined;
 }
 
-export function HubActivity({ selections, config, entryStatus }: {
-  selections?: SelectionActivity; config?: ConfigActivity; entryStatus?: HubText;
+export function HubActivity({ selections, config, entryStatus, communication }: {
+  selections?: SelectionActivity; config?: ConfigActivity; entryStatus?: HubText; communication?: HubText;
 }) {
   useHubTranslation();
   const key = hubActivityKey(selections, config);
   return <div className="hub-activity" role="status" aria-live="polite" aria-atomic="true">
-    {key ? <span className="hub-activity-message">{t('activity.label')} {t(key)}</span>
+    {communication ? <span className="hub-activity-message" title={tr(communication)}>{t('activity.label')} {tr(communication)}</span>
+      : key ? <span className="hub-activity-message">{t('activity.label')} {t(key)}</span>
       : entryStatus && <span className="hub-activity-message" title={tr(entryStatus)}>{t('activity.label')} {tr(entryStatus)}</span>}
   </div>;
 }

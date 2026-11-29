@@ -9,7 +9,6 @@ const TOPICS: &[(&str, &str, &str)] = &[
     ("generated_images.changed", "runner", "generated_images"),
     ("brief.changed", "runner", "brief"),
     ("run.changed", "runner", "run"),
-    ("provider.codex.notification", "provider", "codex"),
 ];
 
 #[derive(Clone, Debug, Serialize)]
@@ -41,13 +40,6 @@ fn payload_for(topic: &str, payload: &Value) -> Option<Value> {
                 && payload["count"].as_u64().is_some_and(|n| n <= SAFE_INTEGER)
                 && request.is_none_or(positive)).then(|| payload.clone())
         }
-        "provider.codex.notification" => {
-            let text = |v: &Value| v.as_str().is_some_and(|s| !s.is_empty());
-            (["execution_id", "instance_id", "thread_id", "turn_id"].iter().all(|key| text(&payload[*key]))
-                && positive(&payload["launch_generation"]) && positive(&payload["provider_sequence"])
-                && text(&payload["notification"]["method"]) && payload["notification"]["params"].is_object())
-                .then(|| payload.clone())
-        }
         _ => None,
     }
 }
@@ -76,7 +68,6 @@ impl Protocol {
         self.events.subscribe = !self.events.topics.is_empty();
         if self.events.subscribe {
             self.snapshot.state = "connecting".into();
-            self.snapshot.observation = None;
             self.snapshot.observation_current = false;
         }
     }
@@ -151,12 +142,16 @@ impl Protocol {
             // Try once until a fresh observation establishes a new baseline.
             self.events.subscribe = !self.events.retried;
             self.events.retried = true;
-            return Ok(Some(Notification { topic: "events.incomplete".into(), payload: json!({}) }));
+            return Ok(None);
         }
         self.events.sequence = expected.ok_or("Runner event sequence exhausted")?;
         if topic == "runner.observation.changed" {
-            self.events.observe = true;
             self.snapshot.observation_current = false;
+            // A queued observe that has not reached Runner already covers this invalidation.
+            if !self.pending.values().any(|request|
+                request.kind == RequestKind::Observe && self.written_bytes <= request.wire_start) {
+                self.events.observe = true;
+            }
             return Ok(None);
         }
         Ok(payload.map(|payload| Notification { topic: topic.into(), payload }))

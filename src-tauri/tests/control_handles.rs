@@ -156,6 +156,14 @@ while True:
         send(request_id=request_id,status='accepted',phase='completed',**image,offset=offset,data_base64=base64.b64encode(png[offset:end]).decode(),next_offset=end if end<len(png) else None)
         continue
     if packet['operation']=='command':
+        if packet['command'] in ['/unknown','/briefly','/disabled','/d arg']:
+            send(request_id=request_id,status='rejected',phase='completed',code='COMMAND_UNAVAILABLE')
+            continue
+        if reject_observation and packet['command']=='/live-after-observe-failure':
+            send(request_id=request_id,status='accepted',phase='completed')
+            continue
+        if reject_observation:
+            break
         if packet['command'] in json.loads(os.environ['HUB_SLASH_COMMANDS']):
             assert packet['command'] not in seen_commands, 'duplicate command request'
             seen_commands.append(packet['command'])
@@ -192,7 +200,7 @@ fn exact_handle_allowlist_authenticated_roundtrip_and_eof_uncertainty() {
 }
 #[test]
 #[ignore = "Requires HUB_CONTROL_PYTHON pointing to a direct Python interpreter on Windows"]
-fn authenticated_observation_rejection_preserves_diagnostics_and_disconnects() {
+fn authenticated_observation_rejection_preserves_diagnostics_and_control() {
     authenticated_roundtrip(true);
 }
 fn authenticated_roundtrip(observation_failure: bool) {
@@ -307,12 +315,18 @@ fn authenticated_roundtrip(observation_failure: bool) {
         assert!(Instant::now() < deadline); thread::sleep(Duration::from_millis(10));
     }
     for text in ["/brief\rbody", "/brief\nbody", "/brief\0body", "/brief\u{1b}body", "/brief\u{7f}body",
-        "/brief\u{84}body", "\u{feff}/status", "prefix /status", "/unknown", "/briefly", "/disabled", "/d arg"] {
+        "/brief\u{84}body", "\u{feff}/status", "prefix /status"] {
         let before = serde_json::to_string(&client.snapshot().results).unwrap();
         assert!(matches!(client.command(text.into()).unwrap(), control::features::Admission::NotSent { .. }));
         assert_eq!(serde_json::to_string(&client.snapshot().results).unwrap(), before);
     }
     assert!(matches!(client.command(format!("/brief {}", "x".repeat(4096))).unwrap(), control::features::Admission::NotSent { .. }));
+    for text in ["/unknown", "/briefly", "/disabled", "/d arg"] {
+        let control::features::Admission::Submitted { id, .. } = client.command(text.into()).unwrap() else { panic!("Command not delivered") };
+        while !client.snapshot().results.iter().any(|r| r.id == id && r.state == "rejected") {
+            assert!(Instant::now() < deadline); thread::sleep(Duration::from_millis(10));
+        }
+    }
     for text in slash_commands {
         let admission = client.command(text.into()).unwrap();
         let control::features::Admission::Submitted { id, .. } = admission else { panic!("{admission:?}") };
@@ -403,6 +417,21 @@ fn authenticated_roundtrip(observation_failure: bool) {
     let stage = || control::features::Request::Brief(control::brief::Request::Stage { api_version:1, body:"unsupported".into() });
     assert!(matches!(client.feature(stage()), control::features::Admission::NotSent { .. }));
     client.command("/status".into()).unwrap();
+    if observation_failure {
+        while client.snapshot().observation_failure.is_none() {
+            assert!(Instant::now() < deadline); thread::sleep(Duration::from_millis(10));
+        }
+        let snapshot = client.snapshot();
+        assert_eq!(snapshot.state, "ready");
+        assert!(snapshot.observation.is_some() && !snapshot.observation_current);
+        assert!(snapshot.detail.is_none());
+        let control::features::Admission::Submitted { id, .. } = client.command("/live-after-observe-failure".into()).unwrap()
+            else { panic!("Healthy connection rejected command delivery") };
+        while !client.snapshot().results.iter().any(|r| r.id == id && r.state == "accepted") {
+            assert!(Instant::now() < deadline); thread::sleep(Duration::from_millis(10));
+        }
+        client.command("/status".into()).unwrap();
+    }
     while client.snapshot().state != "disconnected" && Instant::now() < deadline { thread::sleep(Duration::from_millis(10)); }
     assert_eq!(client.snapshot().state, "disconnected");
     assert_eq!(client.snapshot().features.generation, ready.features.generation);
@@ -412,7 +441,7 @@ fn authenticated_roundtrip(observation_failure: bool) {
         assert_eq!(failure.status, "failure");
         assert_eq!(failure.phase.as_deref(), Some("completed"));
         assert_eq!(failure.code.as_deref(), Some("DISPATCH_FAILED"));
-        assert!(snapshot.detail.unwrap().contains("DISPATCH_FAILED"));
+        assert!(!snapshot.detail.unwrap().contains("DISPATCH_FAILED"));
         assert!(!serde_json::to_string(&client.snapshot()).unwrap().contains("private fixture diagnostic"));
     } else { assert!(client.snapshot().observation_failure.is_none()); }
     assert_eq!(client.snapshot().results.last().unwrap().state, "outcome-unknown");

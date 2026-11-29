@@ -1,6 +1,6 @@
 import { msg, errorText, HubError, type HubText } from './i18n';
 import { selectFiles, selectFolder } from '../../.project-config/managed/web-app-desktop/io/nativeIO';
-import { commandNamed, controlTiming, clipboardMaxBytes, type RunnerControl } from './runnerControl';
+import { controlTiming, clipboardMaxBytes, type RunnerControl } from './runnerControl';
 import { LocalPreviews } from './localPreviews';
 import { previewFormat } from './previewCatalog';
 
@@ -216,12 +216,7 @@ export class RunnerReferenceSelection {
     if (result.state !== 'accepted' || !result.inventory) throw new HubError(msg('runtime.references.inventoryUnverified'));
     return result.inventory;
   }
-  private ready() {
-    if (!this.control.observationFresh || !commandNamed(this.control.snapshot, '/files')?.enabled
-      || this.control.snapshot.observation?.attention.foreground_interaction_active)
-      throw new HubError(msg('runtime.references.finishInteraction'));
-  }
-  private async stableInventory(lease?: symbol, reuseCurrent = false) {
+  private async stableInventory(lease?: symbol) {
     const pageSize = this.control.snapshot.references?.capability?.inventory_page_size ?? 0;
     const scan = async () => {
       const references: Reference[] = [];
@@ -245,11 +240,8 @@ export class RunnerReferenceSelection {
           throw new HubError(msg('runtime.references.inventoryNoProgress'));
       }
     };
-    await this.control.fresh(reuseCurrent); this.ready();
     const first = await scan();
-    await this.control.fresh(reuseCurrent); this.ready();
     const second = await scan();
-    await this.control.fresh(reuseCurrent); this.ready();
     if (JSON.stringify(first) !== JSON.stringify(second))
       throw new HubError(msg('runtime.references.samplesChanged'));
     this.pendingSet = second;
@@ -299,7 +291,7 @@ export class RunnerReferenceSelection {
     this.submission = { lease, candidates: selected, verified: false }; this.changed();
     if (selected.some(item => !['staged', 'registered'].includes(this.state(item))))
       throw new HubError(msg('runtime.references.cancelFailed'));
-    const before = await this.stableInventory(lease, true);
+    const before = await this.stableInventory(lease);
     if (requireEmpty && before.length) throw new HubError(msg('runtime.references.assignmentPending'));
     const excluded = this.candidates.filter(item => item.cancelRequested || inactive(this.state(item)))
       .map(item => this.referenceId(item)).filter((id): id is string => !!id);
@@ -327,7 +319,7 @@ export class RunnerReferenceSelection {
       }
     } finally { this.registering = false; this.changed(); }
     // Empty selection performs no registration; the lease-protected inventory is still applicable.
-    const after = selected.length ? await this.stableInventory(lease, true) : before;
+    const after = selected.length ? await this.stableInventory(lease) : before;
     const intended = selected.map(item => this.referenceId(item)!);
     const expected = [...this.otherPending.map(item => item.reference_id), ...intended];
     if (new Set(intended).size !== intended.length || intended.some(id => !after.some(item => item.reference_id === id))
@@ -337,8 +329,7 @@ export class RunnerReferenceSelection {
   }
   assertReadyForDelivery() {
     if (!this.capable) return;
-    this.ready();
-    if (!this.submission?.verified || this.unresolvedResults())
+    if (!this.submission?.verified || !this.control.ownsAttachments(this.submission.lease) || this.unresolvedResults())
       throw new HubError(msg('runtime.references.verificationIncomplete'));
   }
   async reconcile(key: number) {

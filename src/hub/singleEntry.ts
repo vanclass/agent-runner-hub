@@ -22,22 +22,17 @@ type EntryAttempt = { session: RunnerSession; token: symbol; text: string; draft
   selection: RunnerReferenceSelection; attempt?: WorkAttempt; command?: CommandAttempt;
   brief?: { result: BriefResult; lease?: symbol } };
 
-// /target availability is Runner-owned proof that retained Task/Issue authority
-// has been released. /files additionally excludes recovery and auto-resume.
-export function idleReason(session: RunnerSession, allowReferences = false) {
+// Runner's /target and /files projections establish a released, idle surface for reassignment.
+export function idleReason(session: RunnerSession) {
   const control = session.control, snapshot = control.snapshot, observation = snapshot.observation;
   if (control.brief.blocked || control.brief.busy) return msg('runtime.entry.controlUnsettled');
   if (!control.observationFresh || !observation) return msg('runtime.entry.freshUnavailable');
-  if (!allowReferences && session.references.prepared) return msg('runtime.entry.referencesPrepared');
-  const { execution, attention } = observation;
-  if (execution.lifecycle_state !== 'INTERACTIVE_READY' || execution.owned_execution_alive !== false
-    || execution.workflow_kind !== '') return msg('runtime.entry.authorityActive');
-  if (attention.foreground_interaction_active !== false || attention.restart_confirmation_required !== false
-    || attention.termination_confirmation_active !== false || attention.account_setup_required !== false
-    || attention.awaiting_user_command_reason !== '' || attention.suspension_status !== 'inactive'
-    || attention.suspension_reason !== '') return msg('runtime.entry.attentionUnsettled');
-  if (control.sending || snapshot.results.some(result =>
-    ['sending', 'queued', 'pending-interaction', 'outcome-unknown'].includes(result.state))) return msg('runtime.entry.controlUnsettled');
+  if (session.references.prepared) return msg('runtime.entry.referencesPrepared');
+  if (observation.attention.account_setup_required || observation.attention.awaiting_user_command_reason)
+    return msg('runtime.entry.attentionUnsettled');
+  if (control.sending || control.commandUnresolved || snapshot.results.some(result =>
+    ['sending', 'queued', 'pending-interaction', 'outcome-unknown'].includes(result.state)))
+    return msg('runtime.entry.controlUnsettled');
   if (!commandNamed(snapshot, '/target')?.enabled || !commandNamed(snapshot, '/files')?.enabled)
     return msg('runtime.entry.releaseUnconfirmed');
   return '';
@@ -112,18 +107,12 @@ export class SingleEntry {
       let session: RunnerSession | undefined;
       if (this.allocationPolicy !== 'always-new') {
         for (const candidate of this.list()) {
-          if (candidate.assignmentReserved) continue;
-          if (candidate.control.work.current && candidate.control.work.supported && !candidate.control.work.busy) {
-            try { await candidate.control.work.refreshStatus(); } catch { continue; }
-          }
           if (!candidate.assignmentAvailable) continue;
-          try { await candidate.control.fresh(); } catch { continue; }
-          if (provider && candidate.control.config.observedAgentId !== provider) continue;
-          const reason = idleReason(candidate);
-          if (reason || !candidate.assignmentAvailable) continue;
           if (this.allocationPolicy === 'reuse-same-mode'
             && (!defaults.runMode || this.affiliation(candidate.view.id) !== defaults.runMode)) continue;
-          if (!candidate.reserve(token)) continue;
+          try { await candidate.control.fresh(true); } catch { continue; }
+          if (provider && candidate.control.config.observedAgentId !== provider || idleReason(candidate)
+            || !candidate.reserve(token)) continue;
           session = candidate;
           break;
         }
@@ -142,14 +131,11 @@ export class SingleEntry {
       this.changed();
       await launched;
       if (session.view.status !== 'running') throw new HubError(session.view.detail || msg('runtime.entry.launchFailed'));
-      await session.control.fresh();
+      await session.control.fresh(true);
       const reason = idleReason(session);
       if (reason) throw new HubError(msg('runtime.entry.unsent', { reason }));
-      await session.references.verifyAssignment();
-      const inventoryReason = idleReason(session);
-      if (inventoryReason || !session.ownsAssignment(token)) throw new HubError(msg('runtime.entry.unsent',
-        { reason: inventoryReason || msg('runtime.entry.inputUnsettled') }));
       if (!briefRun && isRunnerCommand(text)) {
+        await session.references.verifyAssignment();
         if (this.attachments.candidates.some(item => !item.submitted && !['cancelled', 'removed'].includes(this.attachments.state(item))))
           throw new HubError(msg('attachments.instructionOnly'));
         attempted = true;
@@ -162,7 +148,6 @@ export class SingleEntry {
         this.observe();
         return;
       }
-      if (!briefRun && !session.control.work.supported) throw new HubError(msg('work.unavailable'));
       const destination = session;
       const { control } = destination, { config } = control;
       if (provider && config.observedAgentId !== provider) {
@@ -170,22 +155,17 @@ export class SingleEntry {
         if (!result?.confirmed) throw new HubError(result?.reason || config.error
           || msg('config.requestFailed', { code: result?.code ?? 'CONFIG_PROVIDER_REJECTED' }));
         const snapshot = await control.fresh(config.observedAgentId === provider);
-        if (!destination.ownsAssignment(token) || snapshot.observation?.selection.agent_id !== provider
-          || config.observedAgentId !== provider) throw new HubError(msg('config.identityChanged'));
+        if (!destination.ownsAssignment(token) || snapshot.observation?.selection.agent_id !== provider)
+          throw new HubError(msg('config.identityChanged'));
       }
       this.attachments.bind(destination.control);
       const submission = submitConfiguredWork<WorkAttempt | BriefResult>(session.control.config, session.control.work, defaults, text, async () => {
-        await destination.control.fresh(true);
-        const finalReason = idleReason(destination);
-        if (finalReason || !destination.ownsAssignment(token)) throw new HubError(msg('runtime.entry.unsent',
-          { reason: finalReason || msg('runtime.entry.inputUnsettled') }));
+        if (!destination.ownsAssignment(token)) throw new HubError(msg('runtime.entry.inputUnsettled'));
         destination.control.assignmentLocked = false;
         await this.attachments.preflight(true);
-        await destination.control.fresh(true);
         this.attachments.assertReadyForDelivery();
-        const attachmentReason = idleReason(destination, true);
-        if (attachmentReason || !destination.ownsAssignment(token, this.attachments.deliveryLease)) throw new HubError(msg('runtime.entry.unsent',
-          { reason: attachmentReason || msg('runtime.entry.inputUnsettled') }));
+        if (!destination.ownsAssignment(token, this.attachments.deliveryLease))
+          throw new HubError(msg('runtime.entry.inputUnsettled'));
         this.phase = 'writing';
         this.detail = msg('work.observing', { name: destination.view.name });
         this.changed();

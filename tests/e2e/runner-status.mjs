@@ -19,6 +19,7 @@ export function registerRunnerStatus({ test, expect, transport, configure, creat
         status: required ? 'idle' : state, interpreter: state === 'running'
           ? { invocation_id: `invocation-${rev}`, instance_id: 'server', launch_generation: 2,
               thread_id: 'thread', turn_id: `turn-${rev}` } : null, ...change };
+      return window.__nativeFixture.publish('pty-1');
     }, { state, rev, change, workAlive });
     await pair('running', 5);
     await expect(marker).toHaveAccessibleName('Running');
@@ -98,6 +99,7 @@ export function registerRunnerStatus({ test, expect, transport, configure, creat
       s.control.observation.issue_run_user_action = { schema_version: 'issue-run-user-action-v1',
         status: 'required', issue_run_id: 'ir-failure', state_revision: 1,
         requirements: [{ kind: 'approval', request_key: '', request_version: '' }] };
+      return window.__nativeFixture.publish('pty-1');
     });
     const marker = page.locator('.runner-row').first().locator('.status-dot');
     await expect(marker).toHaveClass('status-dot attention');

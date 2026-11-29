@@ -49,6 +49,7 @@ export function Workspace({ runner, session, installation, entry, onSelectRunner
         <div className="composer"><textarea aria-label={t('composer.runnerInstructions')} disabled rows={3} />
         </div><p className="composer-note">{t('workspace.attachmentsUnavailable')}</p></section>}
     <HubActivity selections={singleEntry ? entry.selections : undefined}
-      config={singleEntry ? undefined : session?.control.config} entryStatus={entryStatus} />
+      config={singleEntry ? undefined : session?.control.config} entryStatus={entryStatus}
+      communication={session?.communicationDiagnostic} />
   </main>;
 }

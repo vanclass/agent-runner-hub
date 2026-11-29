@@ -295,7 +295,7 @@ export class RunnerWork {
   get supported() {
     return this.supports('work.submit');
   }
-  supports(operation: WorkRequest['operation'], mode = this.runMode) {
+  supports(operation: WorkRequest['operation'], mode: string | null | undefined = this.runMode) {
     const cap = this.capability;
     return !this.closed && cap?.version === 1
       && Array.isArray(cap.operations) && Array.isArray(cap.run_modes)
@@ -433,7 +433,8 @@ export class RunnerWork {
   }
   private request(request: WorkRequest, attempt?: WorkAttempt, attachmentLease?: symbol): Promise<FeatureResult> {
     const identity = this.transport.identity();
-    if (!this.supports(request.operation) || !identity || !same(identity, this.identity)
+    const mode = request.operation === 'work.submit' ? null : this.runMode;
+    if (!this.supports(request.operation, mode) || !identity || !same(identity, this.identity)
       || !this.transport.available(request.operation, attachmentLease) || this.waiting
       || request.operation === 'work.list' && !this.discoverySupported)
       throw new HubError(msg('work.unavailable'));
@@ -478,7 +479,7 @@ export class RunnerWork {
     if (this.blocked || this.busy || !instruction.trim() || instruction.includes('\0') || instruction.trimStart().startsWith('/'))
       throw new HubError(msg('work.unavailable'));
     const identity = this.transport.identity();
-    if (!identity || !this.supported) throw new HubError(msg('work.unavailable'));
+    if (!identity) throw new HubError(msg('work.unavailable'));
     const attempt: WorkAttempt = { identity: copy(identity), instruction, uncertain: false, notSent: true };
     this.attempts.push(attempt);
     this.pendingStart = { attempt, coverageInterrupted: false };

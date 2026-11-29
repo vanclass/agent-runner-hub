@@ -1,12 +1,12 @@
 use super::*;
 
 #[test]
-fn unavailable_full_observation_blocks_previously_supported_recovery() {
+fn unavailable_full_observation_preserves_recovery_transport() {
     let mut p = capable();
     let request = features::Request::Recovery(recovery::Request::Recover { api_version: 1, reference: reference() });
     assert!(p.snapshot.features.supports(&request));
     p.snapshot.observation = None; p.observed_at = None;
-    assert!(p.feature_request(request, "private").is_err());
+    assert!(p.feature_request(request, "private").is_ok());
 }
 fn lifecycle(reference: recovery::Reference) -> Value {
     let mut result = packet(1, "accepted", "completed");

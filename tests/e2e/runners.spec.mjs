@@ -117,7 +117,7 @@ async function transport(page, freshTarget, referenceOptions) {
     const exit = (id, code = 0, control, result = {}) =>
       sessions.get(id).channel.onmessage({ type: 'exit', id, code, error: null, settled: true, control, ...result });
     const topics = ['runner.observation.changed', 'work.changed', 'recovery.changed', 'generated_images.changed',
-      'brief.changed', 'run.changed', 'provider.codex.notification'];
+      'brief.changed', 'run.changed'];
     const notify = (id, topic, payload = {}) => sessions.get(id).channel.onmessage({ type: 'control', id,
       update: { kind: 'notification', notification: { topic, payload: structuredClone(payload) } } });
     const publish = async (id, refresh = false) => {
@@ -270,7 +270,7 @@ async function transport(page, freshTarget, referenceOptions) {
           commands.push(args);
           const control = sessions.get(args.id).control;
           control.results = [{ id: commands.length, command: args.command, state: 'queued', changed: true }];
-          if (referenceOptions.quickConfirm && args.command === '/provider') {
+          if (referenceOptions?.quickConfirm && args.command === '/provider') {
             control.results[0].state = 'pending-interaction';
             control.observation.attention.foreground_interaction_active = true;
           }
@@ -1291,8 +1291,13 @@ test('workspace drops an uncertain Single Entry submission on reopening', async 
 });
 
 test('Single Entry creates when no eligible idle Runner exists', async ({ page }) => {
-  await transport(page); await configure(page); await create(page);
-  await page.evaluate(() => { window.__nativeFixture.sessions.get('pty-1').control.observation.execution.owned_execution_alive = true; });
+  await transport(page, undefined, { captureHubLog: true }); await configure(page); await create(page);
+  await page.evaluate(async () => {
+    const view = window.__nativeFixture.sessions.get('pty-1').control.observation;
+    view.execution.owned_execution_alive = true;
+    view.commands.find(command => command.text === '/target').enabled = false;
+    await window.__nativeFixture.publish('pty-1');
+  });
   await page.waitForFunction(() => {
     const f = window.__nativeFixture;
     return f.observed.get('pty-1') === JSON.stringify(f.sessions.get('pty-1').control);
@@ -1301,14 +1306,14 @@ test('Single Entry creates when no eligible idle Runner exists', async ({ page }
   await page.evaluate(() => window.__nativeFixture.readyNew());
   await page.locator('textarea[data-instruction]').press('Enter');
   await assignedEntry(page);
-  await expect(page.locator('.hub-log-records').filter({ hasText: 'interaction.commandSubmitted' })).toBeVisible();
+  await expect(page.locator('.hub-activity')).toContainText('Command submitted through authenticated control');
   expect(await page.evaluate(() => window.__nativeFixture.count())).toBe(3);
   expect((await page.evaluate(() => window.__nativeFixture.commands)).map(w => w.id)).toEqual(['pty-2']);
 });
 
 for (const exclusion of ['suspended', 'disconnected', 'retained', 'unknown', 'foreground', 'confirmation', 'incomplete-evidence', 'unverified']) {
   test(`Single Entry excludes ${exclusion} Runner`, async ({ page }) => {
-    await transport(page); await configure(page); await create(page); await create(page);
+    await transport(page, undefined, { captureHubLog: true }); await configure(page); await create(page); await create(page);
     await page.evaluate(async kind => {
       const c = window.__nativeFixture.sessions.get('pty-1').control;
       if (kind === 'suspended') c.observation.attention.suspension_status = 'active';
@@ -1317,8 +1322,10 @@ for (const exclusion of ['suspended', 'disconnected', 'retained', 'unknown', 'fo
       if (kind === 'unknown') c.results = [{ id: 1, command: '/model', state: 'outcome-unknown' }];
       if (kind === 'foreground') c.observation.attention.foreground_interaction_active = true;
       if (kind === 'confirmation') c.observation.attention.restart_confirmation_required = true;
-      if (kind === 'incomplete-evidence') delete c.observation.attention.termination_confirmation_active;
+      if (kind === 'incomplete-evidence') c.observation = null;
       if (kind === 'unverified') c.unverified = true;
+      if (['suspended', 'foreground', 'confirmation'].includes(kind))
+        c.observation.commands.find(command => command.text === '/files').enabled = false;
       await window.__nativeFixture.publish('pty-1');
     }, exclusion);
     await page.waitForFunction(() => {
@@ -1332,7 +1339,7 @@ for (const exclusion of ['suspended', 'disconnected', 'retained', 'unknown', 'fo
     await entry(page);
     await page.locator('textarea[data-instruction]').press('Enter');
   await assignedEntry(page);
-  await expect(page.locator('.hub-log-records').filter({ hasText: 'interaction.commandSubmitted' })).toBeVisible();
+  await expect(page.locator('.hub-activity')).toContainText('Command submitted through authenticated control');
     expect((await page.evaluate(() => window.__nativeFixture.commands)).map(w => w.id)).toEqual(['pty-2']);
   });
 }
@@ -1393,10 +1400,17 @@ test('Single Entry process exit during readiness leaves the instruction unsent',
 });
 
 test('Single Entry excludes delivered terminal input from explicit idle reuse', async ({ page }) => {
-  await transport(page); await configure(page); await create(page); await create(page); await entry(page);
+  await transport(page, undefined, { captureHubLog: true }); await configure(page); await create(page); await create(page); await entry(page);
   await page.locator('textarea[data-instruction]').press('Enter');
   await assignedEntry(page);
-  await expect(page.locator('.hub-log-records').filter({ hasText: 'interaction.commandSubmitted' })).toBeVisible();
+  await expect(page.locator('.hub-activity')).toContainText('Command submitted through authenticated control');
+  await page.evaluate(async () => {
+    const fixture = window.__nativeFixture;
+    const origin = fixture.sessions.get('pty-1').control;
+    Object.assign(origin.results[0], { state: 'accepted', phase: 'completed' });
+    origin.observation.commands.find(command => command.text === '/files').enabled = false;
+    await fixture.publish('pty-1');
+  });
   await page.getByRole('textbox', { name: 'Single Entry instructions' }).fill('/status');
   await page.locator('textarea[data-instruction]').press('Enter');
   await assignedEntry(page);
@@ -1410,20 +1424,20 @@ test('Single Entry uses authenticated command control on VT terminals', async ({
   await entry(page, '/status');
   await page.locator('textarea[data-instruction]').press('Enter');
   await assignedEntry(page);
-  await expect(page.locator('.hub-log-records').filter({ hasText: 'interaction.commandSubmitted' })).toBeVisible();
+  await expect(page.locator('.hub-activity')).toContainText('Command submitted through authenticated control');
   const writes = await page.evaluate(() => window.__nativeFixture.writes);
   expect(writes).toHaveLength(0);
   expect(await page.evaluate(() => window.__nativeFixture.commands)).toEqual([{ id: 'pty-1', command: '/status' }]);
 });
 
 test('Single Entry creates its first Runner and rapid concurrent calls deliver once', async ({ page }) => {
-  await transport(page); await configure(page);
+  await transport(page, undefined, { captureHubLog: true }); await configure(page);
   await page.evaluate(() => window.__nativeFixture.readyNew());
   await page.getByRole('textbox', { name: 'Single Entry instructions' }).fill('/status');
   await page.locator('textarea[data-instruction]').focus();
   await page.keyboard.down('Enter'); await page.keyboard.down('Enter'); await page.keyboard.up('Enter');
   await assignedEntry(page);
-  await expect(page.locator('.hub-log-records').filter({ hasText: 'interaction.commandSubmitted' })).toBeVisible();
+  await expect(page.locator('.hub-activity')).toContainText('Command submitted through authenticated control');
   expect(await page.evaluate(() => window.__nativeFixture.count())).toBe(2);
   expect(await page.evaluate(() => window.__nativeFixture.writes)).toHaveLength(0);
   expect(await page.evaluate(() => window.__nativeFixture.commands)).toHaveLength(1);
@@ -1465,7 +1479,8 @@ async function assignedEntry(page) {
 
 async function entry(page, text = '/status') {
   await page.evaluate(() => { for (const { control } of window.__nativeFixture.sessions.values()) {
-    const s = control.observation.selection;
+    const s = control.observation?.selection;
+    if (!s) continue;
     s.next_model = s.model; s.next_reasoning_effort = s.reasoning_effort; s.next_service_tier = s.service_tier;
   } });
   await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
@@ -1478,14 +1493,17 @@ async function entry(page, text = '/status') {
 test('Single Entry skips a Runner with prepared references and verifies the chosen empty inventory', async ({ page }) => {
   await transport(page, undefined, { auto: true }); await configure(page); await create(page);
   await drop(page, ['/fixture/image.png']);
-  await expect(page.getByText(/Registered · completed Runner receipt/)).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Open attachment image.png' })).toBeVisible();
   await create(page); await entry(page);
   await page.locator('textarea[data-instruction]').press('Enter');
   await assignedEntry(page);
-  await expect(page.locator('.hub-log-records').filter({ hasText: 'interaction.commandSubmitted' })).toBeVisible();
+  await expect(page.locator('.hub-activity')).toContainText('Command submitted through authenticated control');
   expect(await page.evaluate(() => window.__nativeFixture.commands.map(item => item.id))).toEqual(['pty-2']);
+  expect(await page.evaluate(() => window.__nativeFixture.observationReads)).toEqual([]);
   expect(await page.evaluate(() => window.__nativeFixture.referenceRequests.filter(item => item.request.operation === 'references.list').map(item => item.id))).toEqual(['pty-2']);
-  expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').items.length)).toBe(1);
+  expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').items.length)).toBe(0);
+  await page.locator('.runner-row').filter({ hasText: 'Runner 1' }).locator('.nav-row').click();
+  await expect(page.getByRole('button', { name: 'Open attachment image.png' })).toBeVisible();
 });
 
 
@@ -1512,7 +1530,7 @@ test('Single Entry reserves authenticated command admission once across tabs', a
   await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
   await expect(page.getByRole('textbox', { name: 'Single Entry instructions', exact: true })).toBeDisabled();
   await page.evaluate(() => window.__nativeFixture.resumeWrites());
-  await expect(page.locator('.hub-log-records').filter({ hasText: 'interaction.commandSubmitted' })).toBeVisible();
+  await expect(page.locator('.hub-activity')).toContainText('Command submitted through authenticated control');
   await expect(page.getByRole('textbox', { name: 'Single Entry instructions', exact: true })).toHaveValue('');
   const writes = await page.evaluate(() => window.__nativeFixture.writes);
   expect(writes).toHaveLength(0);

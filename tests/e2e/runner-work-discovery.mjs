@@ -13,8 +13,6 @@ export function registerRunnerDiscovery({ test, expect, transport, configure, cr
       await created.launched;
       const control = created.session.control;
       control.images.mount();
-      window.__providerEvents = [];
-      control.providerEvents.subscribe(event => window.__providerEvents.push(event?.notification.method ?? 'coverage-lost'));
     });
     const sample = () => page.evaluate(() => {
       const control = window.__eventSession.control, fixture = window.__nativeFixture;
@@ -48,15 +46,11 @@ export function registerRunnerDiscovery({ test, expect, transport, configure, cr
       fixture.notify(id, 'work.changed', { change: 'created', work });
       fixture.notify(id, 'brief.changed', { action: 'staged', count: 1, revision: 2 });
       fixture.notify(id, 'brief.changed', { action: 'cleared', count: 0, revision: 1 });
-      fixture.notify(id, 'provider.codex.notification', { execution_id: 'exec', instance_id: 'server',
-        launch_generation: 1, thread_id: 'thread', turn_id: 'turn', provider_sequence: 10,
-        notification: { method: 'turn/completed', params: {} } });
       fixture.notify(id, 'generated_images.changed');
       fixture.notify(id, 'recovery.changed');
     }, { ...image, imageId });
     await expect.poll(sample).toMatchObject({ work: 1, images: 2, recovery: 2, activity: 'running',
       staged: 1, preview: imageId, recoveryTask: '17', model: 'm1' });
-    expect(await page.evaluate(() => window.__providerEvents)).toEqual(['turn/completed']);
     await page.evaluate(async () => {
       const fixture = window.__nativeFixture, id = window.__eventSession.control.sessionId, native = fixture.sessions.get(id);
       Object.assign(native, { subscription: null, incomplete: true });

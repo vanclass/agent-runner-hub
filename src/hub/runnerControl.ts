@@ -10,7 +10,7 @@ import { RunnerTypedRun } from './RunnerTypedRun';
 import { supportsRun, type RunRequest } from './runnerRunContract';
 import { RunnerRecovery } from './RunnerRecovery';
 import type { FeatureSnapshot, FeatureAdmission, InteractionRequest } from './runnerConfigContract';
-import { controlUpdate, RunnerProviderEvents, type RunnerNotification } from './RunnerEvents';
+import { controlUpdate, type RunnerNotification } from './RunnerEvents';
 
 // Hub observation and delivery policy; native FIFO deadlines remain native-owned.
 // Python str.isspace(), including its extra information separators and excluding BOM.
@@ -85,7 +85,6 @@ export class RunnerControl {
   readonly brief: RunnerBrief;
   readonly typedRun: RunnerTypedRun;
   readonly recovery: RunnerRecovery;
-  readonly providerEvents = new RunnerProviderEvents();
   snapshot: ControlSnapshot = { state: 'connecting', results: [] };
   sending = false;
   private assignment = false;
@@ -99,6 +98,30 @@ export class RunnerControl {
     if (this.closing !== value) { this.closing = value; this.scheduleViews(); }
   }
   private commandAttempt?: CommandAttempt;
+  private refreshDiagnostic: HubText = '';
+  private get observationDiagnostic(): HubText {
+    const failure = this.snapshot.observationFailure;
+    return failure ? msg('runtime.entry.observeFailed', {
+      request: failure.requestId, code: failure.code ?? failure.status,
+    }) : this.refreshDiagnostic;
+  }
+  get communicationDiagnostic(): HubText {
+    const { state, detail } = this.snapshot;
+    if (state === 'disconnected') return detail || msg('runtime.control.unavailable');
+    const command = this.commandAttempt;
+    if (command?.admission.state === 'not-sent') return command.admission.detail;
+    if (command?.state === 'unknown') return msg('runtime.session.deliveryFailure', {
+      diagnostic: command.result?.code || (command.admission.state === 'outcome-unknown' ? command.admission.detail : ''),
+    });
+    if (command?.result?.code === 'DISPATCH_FAILED') return msg('runtime.entry.commandFailed', { code: command.result.code });
+    if (this.observationDiagnostic) return this.observationDiagnostic;
+    const run = this.typedRun.settlement;
+    if (run?.state === 'not-sent' || run?.state === 'unknown') return run.detail;
+    const work = this.work.progress;
+    if (work?.state === 'not-sent') return msg('runtime.entry.unsent', { reason: work.code ?? msg('work.unavailable') });
+    if (work?.state === 'outcome-unknown') return msg('runtime.session.deliveryFailure', { diagnostic: work.code ?? '' });
+    return '';
+  }
   get commandPending() { return this.commandAttempt?.state === 'pending'; }
   get commandUnresolved() { return !!this.commandAttempt && ['pending', 'unknown'].includes(this.commandAttempt.state); }
   hidden = new Set<string>();
@@ -168,7 +191,7 @@ export class RunnerControl {
       identity: () => this.id && this.snapshot.features
         ? { session: this.id, generation: this.snapshot.features.generation } : undefined,
       available: (operation, lease) => !this.stopped && (!this.tabClosing || operation === 'work.list') && this.snapshot.state === 'ready'
-        && this.snapshot.observation?.selection.agent_id !== 'none'
+        && (operation !== 'work.list' || this.snapshot.observation?.selection.agent_id !== 'none')
         && !this.recovery.busy
         && !this.brief.busy
         && !(['work.status', 'work.observe'].includes(operation) || operation === 'work.submit' && lease && lease === this.attachmentLease
@@ -194,14 +217,21 @@ export class RunnerControl {
       await this.when(() => this.snapshot.state !== 'connecting' ? true : undefined, controlTiming.connectMs);
     const available = () => this.snapshot.state === 'ready' && !this.work.busy && !this.config.busy;
     if (reuseCurrent && this.observationFresh && available()) return this.snapshot;
-    const after = this.snapshot.observationSerial ?? 0;
+    const after = this.snapshot.observationSerial ?? 0, failed = this.snapshot.observationFailure?.requestId;
     if (this.snapshot.state === 'ready' && this.id) {
-      await invoke('runner_refresh_observation', { id: this.id });
-      const snapshot = await this.when(() => available() && this.snapshot.observationCurrent
-        && (this.snapshot.observationSerial ?? 0) > after ? this.snapshot : undefined, controlTiming.refreshMs);
+      try { await invoke('runner_refresh_observation', { id: this.id }); }
+      catch (reason) { this.refreshDiagnostic = String(reason); this.changed(); throw reason; }
+      const snapshot = await this.when(() => this.snapshot.state === 'disconnected'
+        || this.snapshot.observationFailure && this.snapshot.observationFailure.requestId !== failed
+        ? false : available() && this.snapshot.observationCurrent
+          && (this.snapshot.observationSerial ?? 0) > after ? this.snapshot : undefined, controlTiming.refreshMs);
       if (snapshot) return snapshot;
+      if (snapshot === undefined) {
+        this.refreshDiagnostic = msg('runtime.control.freshUnavailable');
+        this.changed();
+      }
     }
-    throw new HubError(this.snapshot.detail || msg('runtime.control.freshUnavailable'));
+    throw new HubError(this.snapshot.detail || this.observationDiagnostic || msg('runtime.control.freshUnavailable'));
   }
   get observationFresh() {
     return this.snapshot.state === 'ready' && this.snapshot.observationCurrent === true
@@ -222,7 +252,7 @@ export class RunnerControl {
     }
     const previous = this.snapshot;
     this.snapshot = snapshot;
-    this.providerEvents.coverage(this.covers('provider.codex.notification'));
+    if (snapshot.observationSerial !== previous.observationSerial) this.refreshDiagnostic = '';
     const subscriptionChanged = (snapshot.subscription ?? null) !== (previous.subscription ?? null);
     const workCovered = this.covers('work.changed');
     if (subscriptionChanged || workCovered !== !!previous.coverage?.includes('work.changed'))
@@ -264,7 +294,7 @@ export class RunnerControl {
       case 'generated_images.changed': this.images.invalidate(); break;
       case 'brief.changed': this.brief.receiveBrief(payload); break;
       case 'run.changed': this.typedRun.receive(payload.run); this.brief.updateRun(); break;
-      case 'provider.codex.notification': this.providerEvents.receive(payload); return;
+      default: return;
     }
     this.changed();
   }
@@ -303,7 +333,7 @@ export class RunnerControl {
     return this.recovery.busy || this.otherControlBusyWithoutRecovery;
   }
   private get otherControlBusyWithoutRecovery() {
-    return !!this.snapshot.observation?.attention.foreground_interaction_active
+    return this.observationFresh && !!this.snapshot.observation?.attention.foreground_interaction_active
       || this.sending || this.commandUnresolved || this.typedRun.pending || this.typedRun.uncertain || this.referenceAdmissions > 0
       || this.snapshot.results.some(result => ['sending', 'queued', 'pending-interaction'].includes(result.state))
       || (this.snapshot.references?.results.some(result => ['sending', 'queued', 'pending-interaction'].includes(result.state)) ?? false);
@@ -328,28 +358,19 @@ export class RunnerControl {
   private commandSession(text: string) {
     if (this.stopped || !this.id || this.snapshot.state !== 'ready') throw new HubError(msg('runtime.control.unavailable'));
     if (this.busy) throw new HubError(msg('runtime.control.finishPending'));
-    if (/[\x00-\x08\n\r\x0e-\x1b\x7f-\x84\x86-\x9f]/.test(text)) throw new HubError(msg('runtime.control.unavailable'));
+    if (!isRunnerCommand(text) || /[\x00-\x08\n\r\x0e-\x1b\x7f-\x84\x86-\x9f]/.test(text))
+      throw new HubError(msg('runtime.control.unavailable'));
     return this.id;
   }
   runTyped(draft: string, text: string) {
     const session = this.commandSession(draft);
     const features = this.snapshot.features;
-    if (this.snapshot.observation?.run_mode !== 'issue-run' || !commandNamed(this.snapshot, '/run')
-      || !features || !supportsRun(features.run)) throw new HubError(msg('runtime.control.unavailable'));
+    if (!features || !supportsRun(features.run)) throw new HubError(msg('runtime.control.unavailable'));
     // Runner applies the live Run gate, including its fresh IssueRun text admission.
     return this.typedRun.submit({ session, generation: features.generation }, draft, text);
   }
   async command(text: string) {
     const id = this.commandSession(text);
-    // Python str.isspace() boundaries used by Runner; match identity only, never arguments.
-    const candidate = runnerCommandCandidate(text);
-    const commands = flattenCommands(this.snapshot.observation?.commands ?? []);
-    const matches = commands.flatMap(command => [command.text, ...command.aliases]
-      .filter(name => name.startsWith('/') && candidate.startsWith(name)
-        && (candidate.length === name.length || runnerWhitespace.test(candidate[name.length])))
-      .map(name => ({ command, name })));
-    const command = matches.sort((a, b) => b.name.length - a.name.length)[0]?.command;
-    if (!command?.visible || !command.enabled) throw new HubError(msg('runtime.control.unavailable'));
     this.sending = true; this.changed();
     try {
       const admission = await invoke<FeatureAdmission>('runner_command', { id, command: text });
@@ -391,7 +412,8 @@ export class RunnerControl {
     const id = attempt.admission.id;
     const result = this.snapshot.results.find(result => result.id === id);
     if (result) attempt.result = result;
-    if (result?.phase === 'completed' && ['accepted', 'rejected', 'failure'].includes(result.state))
+    if (result && (['rejected', 'failure'].includes(result.state)
+      || result.state === 'accepted' && result.phase === 'completed'))
       attempt.state = 'completed';
     else if (result?.state === 'outcome-unknown' || this.snapshot.state === 'disconnected') attempt.state = 'unknown';
   }
@@ -436,7 +458,6 @@ export class RunnerControl {
     this.images.stop();
     this.sending = false;
     clearTimeout(this.startup);
-    this.providerEvents.close();
     const final = finalSnapshot ?? this.snapshot;
     const message = final.detail ?? (final.observation ? detail
       : msg('runtime.control.compatibility', { detail }));

@@ -1,4 +1,4 @@
-import { controlTiming, flattenCommands, type CommandAttempt, type RunnerControl } from './runnerControl';
+import { controlTiming, type CommandAttempt, type RunnerControl } from './runnerControl';
 import { errorText, HubError, msg, type HubText } from './i18n';
 import { isSessionProvider, record, same, validDesired, type ConfigAccount, type ConfigDesired, type ConfigSettings,
   type InteractionAction } from './runnerConfigContract';
@@ -279,8 +279,7 @@ export class RunnerQuickConfig {
         return;
       }
       const observed = await this.control.fresh(config.observedAgentId === agentId);
-      if (!this.control.observationFresh || config.observedAgentId !== agentId
-        || observed.observation?.selection.agent_id !== agentId) throw new HubError(msg('config.identityChanged'));
+      if (observed.observation?.selection.agent_id !== agentId) throw new HubError(msg('config.identityChanged'));
       if (!restoration) await this.adoptProvider(owner);
       return true;
     } catch (reason) { this.detail = errorText(reason); }
@@ -313,10 +312,8 @@ export class RunnerQuickConfig {
   }
 
   get continuationEnabled() {
-    const command = flattenCommands(this.control.snapshot.observation?.commands ?? [])
-      .find(candidate => candidate.text === this.continuationCommand && candidate.visible);
     return this.available && (!this.restorationConfirmation || this.canRestore())
-      && !!command?.enabled && !!this.control.snapshot.features?.interaction;
+      && !!this.continuationCommand && !!this.control.snapshot.features?.interaction;
   }
 
   async openContinuation() {
@@ -387,7 +384,7 @@ export class RunnerQuickConfig {
       this.detail = msg('config.requestFailed', { code: result?.code ?? result?.ownerStatus ?? 'INTERACTION_CANCELLED' });
       return;
     }
-    try { await this.control.fresh(); }
+    try { if (!this.control.snapshot.observation) await this.control.fresh(true); }
     catch (reason) {
       if (continuation.restoration) this.restorationFinished = true;
       throw reason;

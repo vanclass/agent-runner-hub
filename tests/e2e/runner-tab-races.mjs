@@ -249,14 +249,16 @@ test('runner removal retires tab before delayed close and isolates neighbor', as
       const owner = window.__owner = new RunnerSessions({ allocationPolicy: 'reuse-idle' });
       const created = owner.create('/fixture/install'); await created.launched;
       await created.session.control.fresh(); window.__original = created.session;
-      window.__oldId = created.session.view.id; owner.close(window.__oldId);
+      window.__oldId = created.session.view.id;
     });
+    await expect.poll(() => page.evaluate(() => window.__original.reusableIdle)).toBe(true);
+    await page.evaluate(() => window.__owner.close(window.__oldId));
     await expect.poll(() => page.evaluate(() => window.__original.reusableIdle)).toBe(true);
     await page.evaluate(async () => {
       const owner = window.__owner; owner.entry.setDraft('/status'); await owner.entry.submit('/fixture/install');
       const result = window.__nativeFixture.sessions.get('pty-1').control.results.find(r => r.command === '/status');
       Object.assign(result, { state: 'accepted', phase: 'completed' });
-      await window.__original.control.fresh();
+      await window.__nativeFixture.publish('pty-1');
     });
     await expect.poll(() => page.evaluate(() => window.__owner.entry.phase)).toBe('delivered');
     const result = await page.evaluate(async () => {
