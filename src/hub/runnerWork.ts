@@ -24,7 +24,7 @@ export type WorkObservation = {
 export type WorkAttempt = { identity: ConfigIdentity; readonly instruction?: string; submissionId?: number; submission?: FeatureResult; observationId?: string;
   status?: FeatureResult; work?: WorkObservation; uncertain: boolean; notSent: boolean; notified?: boolean };
 export type WorkActivity = 'idle' | 'running' | 'attention' | 'completed' | 'failed' | 'interrupted' | 'unknown';
-export function issueUserAction(attempt: WorkAttempt | undefined, observation: RunnerObservation) {
+function issueActionSignal(attempt: WorkAttempt | undefined, observation: RunnerObservation) {
   const signal = observation.issue_run_user_action;
   const work = attempt?.work;
   const unbound = signal?.status === 'not_required' && signal.issue_run_id === '' && signal.state_revision === null
@@ -38,17 +38,21 @@ export function issueUserAction(attempt: WorkAttempt | undefined, observation: R
         ? r.request_key === '' && r.request_version === ''
         : ['dialogue', 'human_request'].includes(r.kind) && nonempty(r.request_key) && nonempty(r.request_version)))
     || (signal.status === 'required' ? !signal.requirements.length : !!signal.requirements.length)
-    // Work discovery and the authenticated user-action projection sample independently.
     || work && !unbound && (work.run_mode !== 'issue-run'
-      || work.work_id && (work.work_id.kind !== 'issue' || work.work_id.id !== signal.issue_run_id)
-      || work.owner_revision > Number(signal.state_revision))) return 'unknown';
-  return signal.status;
+      || work.work_id && (work.work_id.kind !== 'issue' || work.work_id.id !== signal.issue_run_id))) return undefined;
+  return signal;
+}
+function workAheadOfIssueAction(work: WorkObservation | undefined, revision: number | null) {
+  return work !== undefined && revision !== null && work.owner_revision > revision;
+}
+export function issueUserAction(attempt: WorkAttempt | undefined, observation: RunnerObservation) {
+  const signal = issueActionSignal(attempt, observation);
+  return signal && !workAheadOfIssueAction(attempt?.work, signal.state_revision) ? signal.status : 'unknown';
 }
 const nonempty = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
-function issueExecution(observation: RunnerObservation, action: ReturnType<typeof issueUserAction>) {
+function issueExecution(observation: RunnerObservation, wait: ReturnType<typeof issueActionSignal>) {
   const signal = observation.issue_run_execution;
-  const wait = observation.issue_run_user_action;
-  if (!signal || !wait || action === 'unknown' || signal.schema_version !== 'issue-run-execution-v1'
+  if (!signal || !wait || wait.status === 'unknown' || signal.schema_version !== 'issue-run-execution-v1'
     || signal.issue_run_id !== wait.issue_run_id) return undefined;
   // The producer can prove a committed wait while native execution is indeterminate.
   if (signal.status === 'unknown' && signal.state_revision === null && signal.interpreter === null) return 'unknown';
@@ -61,21 +65,28 @@ function issueExecution(observation: RunnerObservation, action: ReturnType<typeo
   return ['idle', 'unknown', 'unsupported'].includes(signal.status) && signal.interpreter === null
     ? signal.status : undefined;
 }
+export type IssueSidebarActivity = 'idle' | 'running' | 'attention' | 'user-action' | 'unknown' | 'synchronizing';
+
 /** Presentation only: IssueRun foreground ownership is not a user-handoff signal. */
-export function issueSidebarActivity(attempt: WorkAttempt | undefined, observation: RunnerObservation): WorkActivity {
+export function issueSidebarActivity(attempt: WorkAttempt | undefined, observation: RunnerObservation): IssueSidebarActivity {
   if (observation.run_mode !== 'issue-run') return 'unknown';
   const { execution, attention } = observation;
   if (attention.restart_confirmation_required || attention.termination_confirmation_active
     || attention.account_setup_required) return 'attention';
-  const userAction = issueUserAction(attempt, observation);
+  const signal = issueActionSignal(attempt, observation);
   const hasActivity = observation.issue_run_execution !== undefined;
-  const interpreter = issueExecution(observation, userAction);
+  const interpreter = issueExecution(observation, signal);
   if (hasActivity && interpreter === undefined) return 'unknown';
-  if (userAction === 'required') return 'attention';
-  if (observation.issue_run_user_action !== undefined && userAction === 'unknown') return 'unknown';
-  if (interpreter === 'running' || !hasActivity && execution.owned_execution_alive === true) return 'running';
-  if (hasActivity && interpreter !== 'idle') return 'unknown';
+  if (observation.issue_run_user_action !== undefined && (!signal || signal.status === 'unknown')) return 'unknown';
+  if (hasActivity && interpreter !== 'idle' && interpreter !== 'running' && signal?.status !== 'required') return 'unknown';
   const work = attempt?.work;
+  // A coherent observation can trail Work discovery for the same IssueRun.
+  if (signal && workAheadOfIssueAction(work, signal.state_revision)) {
+    return work?.work_id && !attempt?.uncertain && !attempt?.notSent
+      && work.state !== 'unknown' && work.outcome !== 'unknown' ? 'synchronizing' : 'unknown';
+  }
+  if (signal?.status === 'required') return 'user-action';
+  if (interpreter === 'running' || !hasActivity && execution.owned_execution_alive === true) return 'running';
   // Work v1 conflates automatic next_action and user dialogue in incomplete.
   if (attention.awaiting_user_command_reason || attention.suspension_status !== 'inactive'
     || attention.suspension_reason) return 'unknown';

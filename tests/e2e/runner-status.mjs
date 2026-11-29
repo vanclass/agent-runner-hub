@@ -25,14 +25,39 @@ export function registerRunnerStatus({ test, expect, transport, configure, creat
     await expect(marker).toHaveAccessibleName('Running');
     await expect(marker).toHaveCSS('color', 'rgb(59, 130, 246)');
     await expect(marker.locator('path')).toHaveAttribute('d', 'm10 8 6 4-6 4Z');
+    const publishWork = (revision, changes = {}) => page.evaluate(async ({ revision, changes }) => {
+      const { terminalWork } = await import('/tests/fixtures/work.ts');
+      const native = window.__nativeFixture;
+      const fixture = native.sessions.get('pty-1').feature;
+      const work = terminalWork(1, revision, {
+        run_mode: 'issue-run', work_id: { kind: 'issue', id: 'ir-live' }, owner_revision: revision,
+        started_event_id: 6, ...changes,
+      });
+      const change = fixture.observations.has(work.observation_id) ? 'updated' : 'created';
+      fixture.observations.set(work.observation_id, work);
+      native.notify('pty-1', 'work.changed', { work, change });
+    }, { revision, changes });
+    await publishWork(6);
+    await expect(marker).toHaveAccessibleName('Running');
+    await pair('running', 6);
+    await expect(marker).toHaveAccessibleName('Running');
+    await publishWork(7);
+    await expect(marker).toHaveAccessibleName('Running');
     await pair('discussion', 7);
     await expect(marker).toHaveAccessibleName('IssueRun needs your response or approval');
     await expect(marker).toHaveCSS('color', 'rgb(255, 214, 0)');
     await expect(marker.locator('path')).toHaveAttribute('d', 'M12 7v6m0 4h.01');
+    await publishWork(8);
+    await expect(marker).toHaveAccessibleName('IssueRun needs your response or approval');
     await pair('unknown', 8);
     await expect(marker).toHaveClass('status-dot unknown');
     await pair('running', 9);
     await expect(marker).toHaveAccessibleName('Running');
+    await publishWork(10);
+    await pair('unknown', 9);
+    await expect(marker).toHaveAccessibleName('Status unknown');
+    await pair('running', 9);
+    await expect(marker).toHaveAccessibleName('Status unknown');
     await pair('human_request', 10, { status: 'unknown', state_revision: null }, true);
     await expect(marker).toHaveAccessibleName('IssueRun needs your response or approval');
     await expect(marker).toHaveCSS('color', 'rgb(255, 214, 0)');
@@ -50,6 +75,10 @@ export function registerRunnerStatus({ test, expect, transport, configure, creat
     }
     await pair('unsupported', 14);
     await expect(marker).toHaveClass('status-dot unknown');
+    await pair('running', 14);
+    await expect(marker).toHaveAccessibleName('Running');
+    await publishWork(15, { state: 'succeeded', outcome: 'succeeded', terminal: true });
+    await expect(marker).toHaveAccessibleName('Running');
     await pair('idle', 15);
     await expect(marker).toHaveAccessibleName('Verified idle');
     const workFallback = await page.evaluate(async () => {
@@ -140,9 +169,11 @@ export function registerRunnerStatus({ test, expect, transport, configure, creat
     const marker = page.locator('.runner-row').first().locator('.status-dot');
     const baseline = await marker.boundingBox();
     await page.evaluate(() => {
-      const s = window.__nativeFixture.sessions.get('pty-1');
+      const native = window.__nativeFixture;
+      const s = native.sessions.get('pty-1');
       s.control.observation.run_mode = 'issue-run';
       s.feature.config.current.run_mode = 'issue-run';
+      return native.publish('pty-1');
     });
     await expect(marker).toHaveClass('status-dot idle');
     await expect(marker).toHaveCSS('color', 'rgb(34, 197, 94)');
@@ -154,23 +185,24 @@ export function registerRunnerStatus({ test, expect, transport, configure, creat
       changes = { id: workId, ...changes };
       await page.evaluate(async changes => {
         const { terminalWork } = await import('/tests/fixtures/work.ts');
-        const s = window.__nativeFixture.sessions.get('pty-1');
+        const native = window.__nativeFixture;
+        const s = native.sessions.get('pty-1');
         s.feature.config.current.run_mode = 'issue-run';
         Object.assign(s.control.observation, { run_mode: 'issue-run' });
         Object.assign(s.control.observation.execution, { lifecycle_state: 'INTERACTIVE_READY',
           owned_execution_alive: false, workflow_kind: '', ...changes.execution });
-        Object.assign(s.control.observation.attention, { foreground_interaction_active: false,
+        Object.assign(s.control.observation.attention, { foreground_interaction_active: !changes.released,
           suspension_status: 'inactive', suspension_reason: '', awaiting_user_command_reason: '',
           restart_confirmation_required: false, termination_confirmation_active: false,
           account_setup_required: false, ...changes.attention });
-        s.feature.observations.set(`terminal:${changes.id}`, terminalWork(changes.id, changes.event, {
+        const work = terminalWork(changes.id, changes.event, {
           run_mode: 'issue-run', work_id: { kind: 'issue', id: 'ir-status' }, owner: 'issue_lifecycle',
-          state: 'active', started_event_id: 1, owner_revision: 1, ...changes.work }));
+          state: 'active', started_event_id: 1, owner_revision: 1, ...changes.work });
+        const change = s.feature.observations.has(work.observation_id) ? 'updated' : 'created';
+        s.feature.observations.set(work.observation_id, work);
+        await native.publish('pty-1');
+        native.notify('pty-1', 'work.changed', { work, change });
       }, changes);
-      await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1')
-        .feature.requests.filter(r => r.operation === 'work.list').at(-1)?.after_event_id ?? 0)).toBeGreaterThanOrEqual(changes.event);
-      await page.evaluate(changes => { window.__nativeFixture.sessions.get('pty-1')
-        .control.observation.attention.foreground_interaction_active = !changes.released; }, changes);
     };
     // Preparation alone is unverified; started Work is independently observable.
     for (const [event, state] of [[1, 'instruction_admitted'], [2, 'active'], [3, 'active']]) {
@@ -201,9 +233,11 @@ export function registerRunnerStatus({ test, expect, transport, configure, creat
     await expect(page.locator('.terminal-host textarea')).toHaveAttribute('readonly', '');
     let event = 8;
     const signal = async (status, requirements = [], extra = {}) => page.evaluate(({ status, requirements, extra }) => {
-      const c = window.__nativeFixture.sessions.get('pty-1').control;
+      const native = window.__nativeFixture;
+      const c = native.sessions.get('pty-1').control;
       c.observation.issue_run_user_action = { schema_version: 'issue-run-user-action-v1', status,
         issue_run_id: 'ir-status', state_revision: 1, requirements, ...extra };
+      return native.publish('pty-1');
     }, { status, requirements, extra });
     await publish({ event: ++event, execution: { owned_execution_alive: true }, work: { owner_revision: 1 } });
     for (const kind of ['clarification', 'approval', 'dialogue', 'human_request']) {
@@ -219,10 +253,13 @@ export function registerRunnerStatus({ test, expect, transport, configure, creat
       await expect(marker.locator('svg path')).toHaveAttribute('d', 'M12 7v6m0 4h.01');
       expect(await marker.boundingBox()).toEqual(baseline);
       if (kind === 'clarification') {
-        for (const [state, age, expected] of [['connecting', 0, 'starting'], ['ready', 999999, 'unknown'],
-          ['ready', 0, 'attention']]) {
-          await page.evaluate(({ state, age }) => Object.assign(window.__nativeFixture.sessions.get('pty-1').control,
-            { state, age }), { state, age });
+        for (const [state, unverified, expected] of [['connecting', false, 'starting'], ['ready', true, 'attention'],
+          ['ready', false, 'attention']]) {
+          await page.evaluate(({ state, unverified }) => {
+            const native = window.__nativeFixture;
+            Object.assign(native.sessions.get('pty-1').control, { state, unverified });
+            return native.publish('pty-1');
+          }, { state, unverified });
           await expect(marker).toHaveClass(`status-dot ${expected}`);
         }
       }
@@ -271,16 +308,21 @@ export function registerRunnerStatus({ test, expect, transport, configure, creat
       expect(await marker.boundingBox()).toEqual(baseline);
       await signal('not_required', [], { issue_run_id: '', state_revision: null });
       await expect(marker).toHaveClass('status-dot idle');
-      await page.evaluate(() => { window.__nativeFixture.sessions.get('pty-1')
-        .control.observation.execution.owned_execution_alive = true; });
+      await page.evaluate(() => {
+        const native = window.__nativeFixture;
+        native.sessions.get('pty-1').control.observation.execution.owned_execution_alive = true;
+        return native.publish('pty-1');
+      });
       await expect(marker).toHaveClass('status-dot running');
       await expect(marker).toHaveAttribute('aria-label', 'Running');
     }
     for (const requirement of ['restart_confirmation_required', 'termination_confirmation_active', 'account_setup_required']) {
       await page.evaluate(requirement => {
-        const attention = window.__nativeFixture.sessions.get('pty-1').control.observation.attention;
+        const native = window.__nativeFixture;
+        const attention = native.sessions.get('pty-1').control.observation.attention;
         Object.assign(attention, { restart_confirmation_required: false, termination_confirmation_active: false,
           account_setup_required: false, [requirement]: true });
+        return native.publish('pty-1');
       }, requirement);
       await expect(marker).toHaveClass('status-dot attention');
     }
@@ -293,11 +335,10 @@ export function registerRunnerStatus({ test, expect, transport, configure, creat
         submissions: s.feature.requests.filter(r => r.operation === 'work.submit') };
     });
     expect(safety).toEqual({ writes: [], commands: [], recoveries: [], submissions: [] });
-    await page.evaluate(() => { window.__nativeFixture.sessions.get('pty-1').control.age = 999999; });
-    await expect(marker).toHaveClass('status-dot unknown');
     await page.evaluate(() => {
-      const c = window.__nativeFixture.sessions.get('pty-1').control;
-      c.state = 'ready'; c.age = 0; delete c.observation;
+      const native = window.__nativeFixture;
+      delete native.sessions.get('pty-1').control.observation;
+      return native.publish('pty-1');
     });
     await expect.poll(() => page.evaluate(() => JSON.parse(window.__nativeFixture.observed.get('pty-1') ?? '{}')
       .observation)).toBeUndefined();
@@ -310,7 +351,11 @@ export function registerRunnerStatus({ test, expect, transport, configure, creat
     await expect(draft).toHaveValue('Retain this draft while observation is unavailable');
     expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1')
       .feature.requests.filter(r => r.operation === 'work.submit'))).toEqual([]);
-    await page.evaluate(() => { window.__nativeFixture.sessions.get('pty-1').control.state = 'disconnected'; });
+    await page.evaluate(() => {
+      const native = window.__nativeFixture;
+      native.sessions.get('pty-1').control.state = 'disconnected';
+      return native.publish('pty-1');
+    });
     await expect(marker).toHaveClass('status-dot unknown');
   });
   test('runner status releases completed TaskRun after historical unknown without losing unread', async ({ page }) => {
