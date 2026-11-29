@@ -1,3 +1,4 @@
+import { chooseQuick, expectQuickChoice } from './quick-settings-actions.mjs';
 import { chooseAppPreference } from './application-menu.mjs';
 export function registerRunnerTabs({ test, expect, transport, configure, create }) {
   const row = (page, name) => page.locator('.runner-row').filter({ has: page.getByText(name, { exact: true }) });
@@ -9,8 +10,8 @@ export function registerRunnerTabs({ test, expect, transport, configure, create 
   async function ready(page, options = {}) {
     await transport(page, undefined, { auto: true, work: true, ...options });
     await configure(page);
-    await expect(page.getByRole('combobox', { name: 'Requested Model', exact: true }).getByRole('option', { name: 'm0', exact: true })).toBeAttached();
-    await page.getByRole('combobox', { name: 'Requested Run Mode', exact: true }).selectOption(JSON.stringify('task-run'));
+    await expectQuickChoice(page, 'Model', 'm0');
+    await chooseQuick(page, 'Run Mode', 'Task Run');
   }
   async function assign(page) {
     await page.getByRole('textbox', { name: 'Single Entry instructions', exact: true }).fill('observe exactly this work');
@@ -182,7 +183,7 @@ export function registerRunnerTabs({ test, expect, transport, configure, create 
   });
   test('runner tabs report preference cleanup failure and retry stale settings at startup', async ({ page }) => {
     await ready(page); await create(page);
-    await page.getByRole('combobox', { name: 'Requested Run Mode', exact: true }).selectOption(JSON.stringify('issue-run'));
+    await chooseQuick(page, 'Run Mode', 'Issue Run');
     const id = await page.evaluate(() => {
       const id = JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).tabs[0].id;
       const saved = Storage.prototype.setItem;

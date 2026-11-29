@@ -161,12 +161,7 @@
     "restorationUncertain": "러너가 실행되었습니다. 컨텍스트 복원을 확인할 수 없습니다. {{detail}}"
   },
   "panel": {
-    "runnerManagement": "Runner 관리",
-    "title": "작업 설정",
-    "execution": "실행 모드",
-    "model": "모델 설정",
-    "fast": "Fast",
-    "retained": "저장된 값 유지: {{value}} · 이 모델에서 사용할 수 없습니다. 적용 전에 지원되는 값을 선택하세요."
+    "runnerManagement": "Runner 관리"
   },
   "setup": {
     "title": "AgentRunner 연결하기",
@@ -252,10 +247,7 @@
     "status": "Runner 작업"
   },
   "config": {
-    "effectiveProvider": "실제 Provider: {{provider}}",
-    "startupProvider": "설정된 시작 Provider: {{provider}}",
     "providerNone": "없음",
-    "providerUnavailable": "확인할 수 없음",
     "testAccountFailed": "{{diagnostic}}. 현재 Runner 설치의 설정 > 테스트 설정에서 테스트 계정을 설정하세요.",
     "finalInspectFailed": "확인된 영수증은 보존했으나 최종 조회에 실패했습니다: {{diagnostic}}",
     "confirmation": "지원되는 Runner 상호작용 제어에서 명시적으로 확인한 뒤 다시 조회하고 계획하세요. 미지원 소유자는 입력을 차단합니다.",
@@ -268,10 +260,8 @@
     "stalePlan": "Runner 상태가 변경되었거나 계획이 오래되었습니다. 다시 조회하고 명시적으로 새 계획을 만드세요.",
     "unsupported": "이 Runner는 지원되는 가드 기반 세션 설정을 제공하지 않습니다. options_revision을 지원하는 Runner로 업데이트하거나 선택하세요.",
     "notReady": "Runner 제어 채널이 준비되지 않았습니다.",
-    "unlisted": "검증된 후보에 없음",
     "incomplete": "완전하고 일관된 후보 목록을 확인하지 못했습니다. 준비된 다른 Runner를 선택하거나 Hub를 다시 열어 후보를 불러오세요.",
     "chooseTarget": "검증된 후보에서 설정을 선택하세요. 새 Runner에는 아직 선택된 Target이 없습니다.",
-    "rootHelp": "Direct 모드의 작업 경로를 절대 경로로 지정하세요. 경로 접근과 Pure Direct 정책은 Runner가 계획 및 적용 시 검증합니다.",
     "defaultsUnresolved": "저장된 기본값의 identity 또는 조합을 검증하지 못했습니다: {{fields}}. 임의로 대체하지 않았습니다.",
     "reasoning": "추론 수준",
     "root": "Direct / Pure Direct 작업 경로",
@@ -473,8 +463,7 @@
     "attachmentsUnavailable": "연결된 프로세스가 없습니다. 첨부를 사용할 수 없습니다."
   },
   "common": {
-    "singleEntry": "Single Entry",
-    "notConnected": "연결되지 않음"
+    "singleEntry": "Single Entry"
   },
   "quick": {
     "label": "Runner 빠른 설정",
@@ -532,14 +521,10 @@
     "renameNamed": "{{name}} 이름 변경"
   },
   "entry": {
-    "defaultsLabel": "Single Entry 기본 설정",
-    "selectAccount": "계정 선택",
+    "clearAccount": "계정 선택 지우기",
     "useRunner": "Runner의 검증된 설정 사용",
-    "defaultsHelp": "요청한 설정을 로컬에 저장한 뒤 할당된 Runner의 인증 API로 검증하고 적용한 후 작업을 제출합니다. 지원되는 확인 절차는 Hub 상호작용 제어를 사용합니다.",
     "instructions": "Single Entry 지시문",
-    "placeholder": "지시문 작성…",
-    "field": "요청 {{field}}",
-    "restored": "복원된 기본 설정은 요청값입니다. 전송 전에 배정된 Runner의 최신 설정과 다시 대조합니다."
+    "placeholder": "지시문 작성…"
   },
   "recovery": {
     "auto": {

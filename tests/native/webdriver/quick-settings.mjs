@@ -56,9 +56,21 @@ export function quickSettings(runnerRoot) {
           'Quick settings have not finished verifying the previous operation');
         return visibleConfiguration(browser, connection);
       };
+      const layout = () => browser.execute(() => {
+        const bar = document.querySelector('.runner-quick-settings');
+        const row = bar?.getBoundingClientRect(), composer = document.querySelector('.composer')?.getBoundingClientRect();
+        return { fields: bar?.querySelectorAll('.quick-grid > button').length,
+          aligned: !!row && !!composer && row.left === composer.left && row.width === composer.width
+            && row.bottom <= composer.top,
+          panel: !!document.querySelector('.task-panel, .task-panel-toggle, .task-panel-body') };
+      });
       try {
+        const singleEntryLayout = await layout();
+        assert.deepEqual(singleEntryLayout, { fields: 7, aligned: true, panel: false });
         await hub.addRunner();
         connection = await visibleConnection(browser, runnerRoot);
+        const runnerLayout = await layout();
+        assert.deepEqual(runnerLayout, singleEntryLayout);
         const features = connection.snapshot.features.sessionConfig.operations;
         if (!['session_config.providers', 'session_config.select_provider'].every(operation => features.includes(operation)))
           throw new BlockedPrerequisite('Configured Runner has no authenticated Provider selection capability');
@@ -183,7 +195,8 @@ export function quickSettings(runnerRoot) {
         return { authenticated: true, providers: providers.length, accounts: accounts.length, models: models.length,
           reasoningCommitted: true, reasoningVerificationMs, effectiveConfirmed: true,
           switchedAccount, switchedModel, fastToggled, switchedProvider, noneInspectionNotSentAndCatalogRestored: switchedProvider,
-          modeChanged: true, targetChanged: true, invalidRootRejected: true, contextLocation: 'target' };
+          modeChanged: true, targetChanged: true, invalidRootRejected: true, contextLocation: 'target',
+          sharedLayout: { singleEntry: singleEntryLayout, runner: runnerLayout } };
       } finally { await stopWatching(browser); }
     },
   });

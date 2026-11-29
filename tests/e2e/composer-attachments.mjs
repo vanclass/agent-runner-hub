@@ -1,3 +1,4 @@
+import { quickField, chooseQuick } from './quick-settings-actions.mjs';
 import { appTrigger } from './application-menu.mjs';
 import { PNG } from 'pngjs';
 import { registerAttachmentOutcomes } from './attachment-outcomes.mjs';
@@ -22,7 +23,7 @@ export function registerComposerAttachments({ test, expect, transport, configure
   async function ready(page, options = {}) {
     await transport(page, undefined, { work: true, clipboard: true, auto: true, ...options });
     await configure(page); await create(page);
-    await expect(page.getByRole('combobox', { name: 'Requested Model', exact: true })).toBeEnabled();
+    await expect(quickField(page, 'Model')).toBeEnabled();
   }
   async function send(page, text = 'submit final attachments') {
     const hub = new HubActions(testBrowser(page, expect));
@@ -64,7 +65,7 @@ export function registerComposerAttachments({ test, expect, transport, configure
   });
   for (const outcome of ['unknown', 'rejected']) test(`IssueRun retains original image and draft on ${outcome}`, async ({ page }) => {
     await ready(page, { workMode: outcome });
-    await page.getByRole('combobox', { name: 'Requested Run Mode', exact: true }).selectOption(JSON.stringify('issue-run'));
+    await chooseQuick(page, 'Run Mode', 'Issue Run');
     await paste(page);
     const input = page.locator('textarea[data-instruction]');
     const draft = 'Original IssueRun draft\nWith an image';
@@ -87,7 +88,7 @@ export function registerComposerAttachments({ test, expect, transport, configure
   });
   test('IssueRun confirmed start retires image and permits a new draft without terminal input modes', async ({ page }) => {
     await ready(page);
-    await page.getByRole('combobox', { name: 'Requested Run Mode', exact: true }).selectOption(JSON.stringify('issue-run'));
+    await chooseQuick(page, 'Run Mode', 'Issue Run');
     const input = page.locator('textarea[data-instruction]');
     await paste(page);
     await input.fill('Investigate the elapsed timer\nPreserve the paused work.');
@@ -229,7 +230,7 @@ export function registerComposerAttachments({ test, expect, transport, configure
     const previousListeners = await page.evaluate(() => window.__nativeFixture.dragListeners());
     await drop(page, ['/fixture/folder']);
     await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
-    await page.getByRole('combobox', { name: 'Requested Run Mode', exact: true }).selectOption(JSON.stringify('task-run'));
+    await chooseQuick(page, 'Run Mode', 'Task Run');
     await expect.poll(() => page.evaluate(() => window.__nativeFixture.dragListeners().length)).toBe(4);
     expect(await page.evaluate(ids => window.__nativeFixture.dragListeners().filter(id => ids.includes(id)), previousListeners)).toEqual(previousListeners);
     await drop(page, ['/fixture/image.png']); await paste(page, 'single-entry');

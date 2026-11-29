@@ -1,3 +1,4 @@
+import { quickField, chooseQuick, expectQuickChoice } from './quick-settings-actions.mjs';
 import { drop } from './composer-attachments.mjs';
 
 export function registerRunnerDiscovery({ test, expect, transport, configure, create, records, generatedFixture }) {
@@ -79,9 +80,8 @@ export function registerRunnerDiscovery({ test, expect, transport, configure, cr
       await transport(page, undefined, { auto: true, work: true, workMode: 'dispatch',
         workOperations: ['work.list', 'work.submit', operation] });
       await configure(page);
-      await expect(page.getByRole('combobox', { name: 'Requested Model', exact: true })
-        .getByRole('option', { name: 'm0', exact: true })).toBeAttached();
-      await page.getByRole('combobox', { name: 'Requested Run Mode', exact: true }).selectOption(JSON.stringify('task-run'));
+      await expectQuickChoice(page, 'Model', 'm0');
+      await chooseQuick(page, 'Run Mode', 'Task Run');
       if (!singleEntry) await create(page);
       const draft = page.getByRole('textbox', { name: `${singleEntry ? 'Single Entry' : 'Runner'} instructions`, exact: true });
       await draft.evaluate(element => {
@@ -193,8 +193,8 @@ export function registerRunnerDiscovery({ test, expect, transport, configure, cr
     test(`runner discovery ${route} respects GUI input ownership and discovers sequential inactive completion`, async ({ page }, info) => {
       await transport(page, undefined, { auto: true, work: true });
       await configure(page);
-      await expect(page.getByRole('combobox', { name: 'Requested Model', exact: true }).getByRole('option', { name: 'm0', exact: true })).toBeAttached();
-      await page.getByRole('combobox', { name: 'Requested Run Mode', exact: true }).selectOption(JSON.stringify('task-run'));
+      await expectQuickChoice(page, 'Model', 'm0');
+      await chooseQuick(page, 'Run Mode', 'Task Run');
       await create(page);
       const own = row(page, 'Runner 1');
       for (let n = 1; n <= 2; n++) {
@@ -248,8 +248,8 @@ export function registerRunnerDiscovery({ test, expect, transport, configure, cr
   test('runner discovery API route keeps one execution and one unread notification', async ({ page }) => {
     await transport(page, undefined, { auto: true, work: true });
     await configure(page);
-    await expect(page.getByRole('combobox', { name: 'Requested Model', exact: true }).getByRole('option', { name: 'm0', exact: true })).toBeAttached();
-    await page.getByRole('combobox', { name: 'Requested Run Mode', exact: true }).selectOption(JSON.stringify('task-run'));
+    await expectQuickChoice(page, 'Model', 'm0');
+    await chooseQuick(page, 'Run Mode', 'Task Run');
     const instruction = page.getByRole('textbox', { name: 'Single Entry instructions', exact: true });
     await instruction.fill('single API work');
     await instruction.evaluate(editor => {
@@ -296,8 +296,8 @@ export function registerRunnerDiscovery({ test, expect, transport, configure, cr
     await expect.poll(() => page.evaluate(() => window.__readHeld)).toBe(true);
     await expect(page.locator('.task-panel .shortcut-bar')).toHaveCount(0);
 
-    await page.getByRole('combobox', { name: 'Requested Account', exact: true }).focus();
-    await expect(page.getByRole('combobox', { name: 'Requested Account', exact: true })).toBeEnabled();
+    await quickField(page, 'Account').focus();
+    await expect(quickField(page, 'Account')).toBeEnabled();
     await drop(page, ['/fixture/image.png']);
     await expect(page.locator('.generated-images summary')).toHaveCount(0);
     await page.getByRole('button', { name: 'Refresh images', exact: true }).click();

@@ -1,13 +1,14 @@
+import { quickField, chooseQuick, expectQuickChoice } from './quick-settings-actions.mjs';
 export function registerRunnerPromotion({ test, expect, transport, configure, create, generatedFixture }) {
   test('tab replacement scopes completed work and images to its native owner', async ({ page }) => {
     await transport(page, undefined, { auto: true, work: true, ...generatedFixture() });
     await configure(page);
-    await expect(page.getByRole('combobox', { name: 'Requested Model', exact: true }).getByRole('option', { name: 'm0', exact: true })).toBeAttached();
-    await page.getByRole('combobox', { name: 'Requested Run Mode', exact: true }).selectOption(JSON.stringify('issue-run'));
+    await expectQuickChoice(page, 'Model', 'm0');
+    await chooseQuick(page, 'Run Mode', 'Issue Run');
     await create(page);
     await expect(page.locator('.generated-images summary')).toHaveCount(0);
     await expect(page.locator('.generated-image-preview img')).toBeVisible();
-    await expect(page.getByRole('combobox', { name: 'Requested Run Mode', exact: true })).toBeEnabled();
+    await expect(quickField(page, 'Run Mode')).toBeEnabled();
     await page.locator('textarea[data-instruction]').fill('old tab work');
     await page.locator('textarea[data-instruction]').press('Enter');
     await expect.poll(() => page.evaluate(() => [...window.__nativeFixture.sessions.values()].map(s => s.feature.work).filter(Boolean)), { timeout: 35000 }).toEqual(expect.arrayContaining([expect.objectContaining({ started_event_id: expect.any(Number), work_id: expect.any(Object) })]));
@@ -42,9 +43,9 @@ export function registerRunnerPromotion({ test, expect, transport, configure, cr
       const n = window.__nativeFixture.sessions.get(id); n.feature.mode = 'started';
       n.images.push({ ...n.images[0], imageId: 'f'.repeat(32), sourceSequence: 3 });
     }, nativeId);
-    await page.getByRole('combobox', { name: 'Requested Run Mode', exact: true }).focus();
-    await page.getByRole('combobox', { name: 'Requested Run Mode', exact: true }).selectOption(JSON.stringify('task-run'));
-    await expect(page.getByRole('combobox', { name: 'Requested Run Mode', exact: true })).toBeEnabled();
+    await quickField(page, 'Run Mode').focus();
+    await chooseQuick(page, 'Run Mode', 'Task Run');
+    await expect(quickField(page, 'Run Mode')).toBeEnabled();
     await expect(page.locator('.config-progress[aria-busy="true"]')).toHaveCount(0);
     await page.getByRole('textbox', { name: 'Runner instructions', exact: true }).fill('new tab work');
     await page.locator('textarea[data-instruction]').press('Enter');

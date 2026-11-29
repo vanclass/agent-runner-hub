@@ -1,16 +1,17 @@
+import { quickField, chooseQuick, expectQuickChoice } from './quick-settings-actions.mjs';
 const instruction = '개구리 이미지를 보여줄래?';
 import { drop } from './composer-attachments.mjs';
 export function registerInstructionPresentation({ test, expect, transport, configure, create }) {
   const entries = page => page.locator('.runner-instruction');
   const composer = page => page.getByRole('textbox', { name: 'Runner instructions', exact: true });
   const send = async page => {
-    await expect(page.getByRole('combobox', { name: 'Requested Run Mode', exact: true })).toBeEnabled();
+    await expect(quickField(page, 'Run Mode')).toBeEnabled();
     await composer(page).press('Enter');
   };
   async function ready(page, options = {}) {
     await transport(page, undefined, { auto: true, work: true, ...options }); await configure(page);
-    await expect(page.getByRole('combobox', { name: 'Requested Model', exact: true }).getByRole('option', { name: 'm0', exact: true })).toBeAttached();
-    await page.getByRole('combobox', { name: 'Requested Run Mode', exact: true }).selectOption(JSON.stringify('task-run'));
+    await expectQuickChoice(page, 'Model', 'm0');
+    await chooseQuick(page, 'Run Mode', 'Task Run');
   }
   test('instruction presentation counts reference receipts independently of repeated files output', async ({ page }) => {
     await ready(page); await create(page);
@@ -68,8 +69,7 @@ export function registerInstructionPresentation({ test, expect, transport, confi
       expect(before.commands).toEqual([]); expect(before.references).toEqual([]); expect(before.work).toEqual([]);
       await page.evaluate(id => { window.__nativeFixture.sessions.get(id).control.state = 'ready'; }, sessionId);
       await page.waitForFunction(id => JSON.parse(window.__nativeFixture.observed.get(id) || '{}').state === 'ready', sessionId);
-      await expect(page.getByRole('combobox', { name: 'Requested Model', exact: true })
-        .getByRole('option', { name: 'm0', exact: true })).toBeAttached();
+      await expectQuickChoice(page, 'Model', 'm0');
       await expect(composer(page)).toBeEnabled(); await composer(page).fill('/files'); await send(page);
       await expect.poll(() => page.evaluate(() => window.__nativeFixture.commands))
         .toEqual([{ id: sessionId, command: '/files' }]);

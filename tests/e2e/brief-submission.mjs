@@ -1,3 +1,4 @@
+import { quickField, chooseQuick, expectQuickChoice } from './quick-settings-actions.mjs';
 import { drop } from './composer-attachments.mjs';
 
 async function publishIssueExecution(page, issueRunId = 'issue-fixture') {
@@ -42,17 +43,17 @@ export function registerBriefSubmission({ test, expect, transport, configure, cr
   async function ready(page, tab, options = {}) {
     await transport(page, undefined, { auto: true, work: true, brief: 'accepted', ...options });
     await configure(page);
-    await expect(page.getByRole('combobox', { name: 'Requested Model', exact: true }).getByRole('option', { name: 'm0', exact: true })).toBeAttached();
+    await expectQuickChoice(page, 'Model', 'm0');
     if (tab) await create(page);
-    const mode = page.getByRole('combobox', { name: 'Requested Run Mode', exact: true });
+    const mode = quickField(page, 'Run Mode');
     await mode.focus();
     await expect(mode).toBeEnabled();
-    await mode.selectOption(JSON.stringify('issue-run'));
+    await chooseQuick(page, 'Run Mode', 'Issue Run');
   }
   test('Runner keyboard submission follows a confirmed same-session IssueRun change', async ({ page }) => {
     await ready(page, true, { runResult: 'pending' });
-    const mode = page.getByRole('combobox', { name: 'Requested Run Mode' });
-    await mode.selectOption(JSON.stringify('task-run'));
+    const mode = quickField(page, 'Run Mode');
+    await chooseQuick(page, 'Run Mode', 'Task Run');
     const body = '  Same session 한글\n  exact Brief  ';
     await input(page).fill(body);
     await drop(page, ['/fixture/original.png']);
@@ -64,10 +65,10 @@ export function registerBriefSubmission({ test, expect, transport, configure, cr
       session.control.unverified = false;
       return fixture.observationReads.length;
     });
-    await expect(mode).toHaveValue(JSON.stringify('task-run'));
+    await expect(mode).toHaveText('Task Run');
     await input(page).press('Control+Enter');
     await feedback(page, true, 'brief.pending');
-    await expect(mode).toHaveValue(JSON.stringify('issue-run'));
+    await expect(mode).toHaveText('Issue Run');
     await expect(input(page)).toHaveAccessibleName('Brief');
     expect(await page.evaluate(() => window.__nativeFixture.observationReads.slice(-1))).toEqual(['pty-1']);
     expect(await page.evaluate(() => window.__nativeFixture.observationReads.length)).toBeGreaterThan(refreshCount);
@@ -90,7 +91,7 @@ export function registerBriefSubmission({ test, expect, transport, configure, cr
 
   test('Runner keyboard submission keeps a confirmed unset Target and retains the unsent draft', async ({ page }) => {
     await ready(page, true);
-    await page.getByRole('combobox', { name: 'Requested Run Mode' }).selectOption(JSON.stringify('task-run'));
+    await chooseQuick(page, 'Run Mode', 'Task Run');
     const publishTarget = target => page.evaluate(async target => {
       const fixture = window.__nativeFixture;
       fixture.sessions.get('pty-1').feature.config.current.target = target;
@@ -120,8 +121,7 @@ export function registerBriefSubmission({ test, expect, transport, configure, cr
 
   test('Runner keyboard submission uses the verified bound Target when there is no explicit request', async ({ page }) => {
     await ready(page, true);
-    await page.getByRole('combobox', { name: 'Requested Run Mode' }).selectOption(JSON.stringify('task-run'));
-    await page.getByRole('combobox', { name: 'Requested Project / Target' }).selectOption('');
+    await chooseQuick(page, 'Run Mode', 'Task Run');
     await input(page).fill('Use the existing Target');
     await input(page).press('Enter');
     await expect(input(page)).toHaveValue('');
@@ -267,7 +267,7 @@ export function registerBriefSubmission({ test, expect, transport, configure, cr
         expect(evidence.mode).toBe('issue-run');
         expect(evidence.work.filter(r => r.operation === 'work.submit')).toEqual([]);
         expect(evidence.writes).toEqual([]); expect(evidence.commands).toEqual([]);
-        await expect(page.getByRole('combobox', { name: 'Requested Run Mode', exact: true })).toBeEnabled({ timeout: 35000 });
+        await expect(quickField(page, 'Run Mode')).toBeEnabled({ timeout: 35000 });
         await input(page).fill('ordinary Send remains unavailable'); await input(page).press('Enter');
         if (!tab) await page.keyboard.press('Control+Shift+Home');
         await feedback(page, tab, 'work.unavailable');
@@ -293,8 +293,8 @@ export function registerBriefSubmission({ test, expect, transport, configure, cr
         await expect(input(page)).toBeEnabled({ timeout: 35000 });
         expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').run.requests)).toEqual([]);
         expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').briefRequests ?? [])).toEqual([]);
-        const mode = page.getByRole('combobox', { name: 'Requested Run Mode', exact: true });
-        await expect(mode).toBeEnabled({ timeout: 35000 }); await mode.selectOption(JSON.stringify('task-run'));
+        const mode = quickField(page, 'Run Mode');
+        await expect(mode).toBeEnabled({ timeout: 35000 }); await chooseQuick(page, 'Run Mode', 'Task Run');
         await input(page).fill('ordinary work after unsupported Run'); await input(page).press('Enter');
         await expect.poll(() => page.evaluate(() => [...window.__nativeFixture.sessions.values()].map(s => s.feature.work).filter(Boolean)), { timeout: 35000 }).toEqual(expect.arrayContaining([expect.objectContaining({ started_event_id: expect.any(Number), work_id: expect.any(Object) })]));
         expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests
@@ -384,7 +384,7 @@ export function registerBriefSubmission({ test, expect, transport, configure, cr
     });
     test(`composer Enter ${path} shares Send and preserves editing composition and mode guards`, async ({ page }) => {
       await ready(page, tab);
-      await page.getByRole('combobox', { name: 'Requested Run Mode', exact: true }).selectOption(JSON.stringify('task-run'));
+      await chooseQuick(page, 'Run Mode', 'Task Run');
       await input(page).fill('first'); await input(page).press('Shift+Enter');
       await page.keyboard.type('second'); await expect(input(page)).toHaveValue('first\nsecond');
       await input(page).press('Home'); await expect(input(page)).toBeFocused();
@@ -401,7 +401,7 @@ export function registerBriefSubmission({ test, expect, transport, configure, cr
         .toMatchObject([{ instruction: 'Target\nOwner: Workspace\nProject: agent-workspace\n\nfirst\nsecond' }]);
       expect(await page.evaluate(() => window.__nativeFixture.writes)).toEqual([]);
       if (!tab) await page.keyboard.press('Control+Shift+Home');
-      await page.getByRole('combobox', { name: 'Requested Run Mode', exact: true }).selectOption(JSON.stringify('issue-run'));
+      await chooseQuick(page, 'Run Mode', 'Issue Run');
     });
     for (const [runResult, label] of [['human', 'brief.attention'], ['paused', 'brief.attention'],
       ['not-started', 'brief.notStarted'], ['returned', 'brief.ownerReturned'],

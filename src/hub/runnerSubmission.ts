@@ -52,36 +52,39 @@ export function prepareTaskRunInstruction(instruction: string, target: EntryDefa
 export async function submitConfiguredWork<T = WorkAttempt>(config: RunnerConfigService, work: RunnerWork,
   defaults: EntryDefaults, instruction: string, admit: () => Promise<symbol | void>,
   deliver?: (lease?: symbol) => Promise<T>, onWorkAttempt?: (attempt: WorkAttempt) => void,
-  useCurrentTarget = false): Promise<T> {
-  if ((!deliver && !work.supports('work.submit', defaults.runMode)) || work.blocked || work.busy)
+  useCurrentSettings = false): Promise<T> {
+  if ((!deliver && !useCurrentSettings && !work.supports('work.submit', defaults.runMode)) || work.blocked || work.busy)
     throw new HubError(msg('work.unavailable'));
   if (config.busy || config.uncertain) throw new HubError(msg('config.partial'));
-  const account = defaults.accountIdentity;
-  if (!account) throw new HubError(msg('config.defaultsUnresolved', { fields: 'accountIdentity' }));
+  const requestedAccount = useCurrentSettings ? undefined : defaults.accountIdentity;
+  if (!useCurrentSettings && !requestedAccount) throw new HubError(msg('config.defaultsUnresolved', { fields: 'accountIdentity' }));
   const providerRevision = config.providerRevision;
   config.resetDraft();
-  const retained = config.optionsFor(account);
-  await config.inspect(account, true);
+  const retained = config.optionsFor(requestedAccount);
+  await config.inspect(requestedAccount, true);
   const resolve = () => {
     if (!config.catalog || !config.actual) throw new HubError(config.error || msg('config.incomplete'));
-    const runMode = defaults.runMode ?? config.actual.current.run_mode;
+    const runMode = (useCurrentSettings ? undefined : defaults.runMode) ?? config.actual.current.run_mode;
     const taskRun = runMode === 'task-run';
     // TaskRun owns identity and tier resolution in its instruction, including session-pair fallback.
-    const mapped = entryDefaultsToDesired(taskRun ? { ...defaults, target: undefined, model: undefined } : defaults, config.catalog, runMode);
+    const requested = taskRun ? { ...defaults, target: undefined, model: undefined } : defaults;
+    const mapped = useCurrentSettings ? { desired: {}, unresolved: [] } : entryDefaultsToDesired(requested, config.catalog, runMode);
+    if (useCurrentSettings && !deliver && !work.supports('work.submit', runMode)) throw new HubError(msg('work.unavailable'));
     if (mapped.unresolved.length) throw new HubError(msg('config.defaultsUnresolved', { fields: mapped.unresolved.join(', ') }));
-    const bound = taskRun && useCurrentTarget && !defaults.target && config.actual.availability.target === true
+    const bound = taskRun && useCurrentSettings && config.actual.availability.target === true
       ? config.catalog.options.targets.find(target => target.id === config.actual?.current.target) : undefined;
     const target = bound ? { binding_state: 'bound', owner: bound.owner, project: bound.project } : defaults.target;
-    return { runMode, mapped, prepared: taskRun ? prepareTaskRunInstruction(instruction, target, config.catalog) : instruction };
+    return { runMode, mapped, account: config.actual.current.account,
+      prepared: taskRun ? prepareTaskRunInstruction(instruction, target, config.catalog) : instruction };
   };
   let intent;
   try { intent = resolve(); }
   catch (reason) {
     if (!retained || config.catalog?.options !== retained.options) throw reason;
-    await config.inspect(account);
+    await config.inspect(requestedAccount);
     intent = resolve();
   }
-  const { runMode, mapped, prepared } = intent;
+  const { runMode, mapped, prepared } = intent, account = requestedAccount ?? intent.account;
   config.setDraft(mapped.desired);
   await config.createPlan();
   const plan = config.plan;
@@ -96,7 +99,7 @@ export async function submitConfiguredWork<T = WorkAttempt>(config: RunnerConfig
   } else await config.verifyPlanSettings();
   const inspection = config.actual;
   if (!inspection || inspection.setup_required || inspection.current.run_mode !== runMode
-    || inspection.effective.agent_id !== account.agent_id
+    || inspection.effective.agent_id !== account.agent_id || !same(inspection.current.account, account)
     || !Object.entries(mapped.desired).every(([key, value]) =>
     same(inspection.current[key as keyof typeof inspection.current], value))) throw new HubError(msg('config.stalePlan'));
   const attachmentLease = await admit();

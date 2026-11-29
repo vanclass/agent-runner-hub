@@ -1,83 +1,52 @@
+import { chooseQuick, expectQuickChoice, quickField, setQuickRoot } from './quick-settings-actions.mjs';
 import { drop } from './composer-attachments.mjs';
 export function registerSessionConfigUI({ test, expect, transport, configure }) {
-  const field = (page, name) => page.getByRole('combobox', { name: 'Requested ' + name, exact: true });
   const composer = page => page.locator('textarea[data-instruction]');
   const send = page => composer(page).press('Enter');
   async function open(page, options = {}) {
     await transport(page, undefined, { auto: true, work: true, ...options }); await configure(page);
-    await expect(field(page, 'Model').getByRole('option', { name: 'm0', exact: true })).toBeAttached();
+    await expectQuickChoice(page, 'Model', 'm0');
     await page.getByRole('button', { name: 'New Runner', exact: true }).click();
-    await page.getByRole('combobox', { name: 'Requested Run Mode', exact: true }).focus();
-    await expect(page.getByRole('combobox', { name: 'Requested Run Mode', exact: true })).toBeEnabled();
-    await page.getByRole('combobox', { name: 'Requested Run Mode', exact: true }).selectOption(JSON.stringify('task-run'));
+    await quickField(page, 'Run Mode').focus();
+    await expect(quickField(page, 'Run Mode')).toBeEnabled();
   }
-  test('session submission applies exact tab selections once before work, with no exposed commands', async ({ page }, info) => {
-    await open(page);
+  test('session submission uses confirmed Quick Settings on its own tab', async ({ page }) => {
+    await open(page, { quick: true });
     await page.getByRole('button', { name: 'New Runner', exact: true }).click();
-    await page.locator('.runner-row').first().locator('.nav-row').click();
-    await expect(field(page, 'Model')).toBeEnabled();
-
-    await field(page, 'Account').selectOption(JSON.stringify({ agent_id: 'codex', profile_name: 'first' }));
-    await expect(field(page, 'Model').getByRole('option', { name: 'm2', exact: true })).toBeAttached();
-    await field(page, 'Model').selectOption({ label: 'm2' });
-    await field(page, 'Reasoning effort').selectOption('high');
-    await page.getByRole('checkbox', { name: 'Fast', exact: true }).check();
-    await field(page, 'Project / Target').selectOption({ label: 'Exact' });
-    await page.getByRole('combobox', { name: 'Requested Run Mode', exact: true }).selectOption(JSON.stringify('direct-run'));
-    await page.getByRole('textbox', { name: 'Requested Direct / Pure Direct Root', exact: true }).fill('C:/explicit-root');
-    await expect(page.locator('.task-panel .runner-controls, .task-panel .runner-config, .task-panel .command-button')).toHaveCount(0);
-    expect(await page.evaluate(() => [...window.__nativeFixture.sessions.values()].every(s =>
-      s.feature.config.requests.every(r => r.operation === 'session_config.inspect')
-      && s.feature.requests.every(r => r.operation === 'work.list')))).toBe(true);
-    await page.evaluate(() => {
-      const f = window.__nativeFixture.sessions.get('pty-1').feature;
-      f.config.holdOperation = 'session_config.apply';
-    });
-    const geometry = await page.locator('.workspace').evaluate(node =>
-      [...node.children].map(child => ({ cls: child.className, y: child.getBoundingClientRect().y, height: child.getBoundingClientRect().height })));
-    await composer(page).fill('exact once\n안녕 🌍'); await send(page);
-    await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.config.requests
-      .some(r => r.operation === 'session_config.apply'))).toBe(true);
-    await expect(page.locator('.hub-activity')).not.toContainText('Settings application verified.');
-    for (const width of [1280, 1101, 1100, 900, 801, 800, 640]) {
-      await page.setViewportSize({ width, height: 800 });
-      const edges = await page.locator('.workspace').evaluate(node => ({
-        input: node.querySelector('.composer').getBoundingClientRect().left,
-        sentence: node.querySelector('.hub-activity-message').getBoundingClientRect().left,
-        height: node.querySelector('.hub-activity').getBoundingClientRect().height
-      }));
-      expect(edges.sentence).toBe(edges.input); expect(edges.height).toBe(22);
-    }
-    await page.setViewportSize({ width: 1280, height: 800 });
-    expect(await page.locator('.workspace').evaluate(node =>
-      [...node.children].map(child => ({ cls: child.className, y: child.getBoundingClientRect().y, height: child.getBoundingClientRect().height })))).toEqual(geometry);
-    expect(await page.locator('.hub-activity').evaluate(node => ({
-      previous: node.previousElementSibling.className, whiteSpace: getComputedStyle(node).whiteSpace,
-      height: node.getBoundingClientRect().height, messages: node.querySelectorAll('.hub-activity-message').length
-    }))).toEqual({ previous: 'composer-area runner-composer', whiteSpace: 'nowrap', height: 22, messages: 1 });
-    await page.locator('.runner-row').nth(1).locator('.nav-row').click();
-    await expect(page.locator('.hub-activity')).toBeEmpty();
-    await composer(page).fill('independent draft');
-    expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-2').feature.requests.filter(r => r.operation !== 'work.list'))).toEqual([]);
-    await page.evaluate(() => {
-      const f = window.__nativeFixture.sessions.get('pty-1').feature;
-      f.config.holdOperation = ''; f.config.complete();
-    });
-    await expect(composer(page)).toHaveValue('independent draft');
-    await page.locator('.runner-row').first().locator('.nav-row').click();
-    await expect(composer(page)).toHaveValue('', { timeout: 30000 });
-    await expect(page.locator('.hub-activity')).toHaveText('Hub Settings application verified.');
-    const result = await page.evaluate(() => {
-      const n = window.__nativeFixture, f = n.sessions.get('pty-1').feature;
-      return { current: f.config.current, work: f.requests, other: n.sessions.get('pty-2').feature.requests,
-        effects: f.features.results.filter(r => ['session_config.apply', 'work.submit'].includes(r.operation)).map(r => r.operation), writes: n.writes };
-    });
-    expect(result.current).toEqual({ target: 'project:Exact', account: { agent_id: 'codex', profile_name: 'first' },
+    await page.locator('.runner-row').filter({ hasText: 'Runner 1' }).locator('.nav-row').click();
+    const terminal = page.locator('.xterm-rows');
+    await expect(terminal).toContainText(/pty-\d+:/);
+    const owner = (await terminal.innerText()).match(/pty-\d+/)[0];
+    await chooseQuick(page, 'Model', 'm2');
+    await chooseQuick(page, 'Reasoning effort', 'high');
+    await page.getByRole('button', { name: 'Fast off', exact: true }).click();
+    await chooseQuick(page, 'Project / Target', 'Exact');
+    await chooseQuick(page, 'Run Mode', 'Direct Run');
+    await setQuickRoot(page, 'C:/explicit-root');
+    const read = () => page.evaluate(owner => {
+      const { sessions, writes } = window.__nativeFixture;
+      const records = [...sessions.entries()].map(([id, session]) => {
+        const { config, requests } = session.feature;
+        return { settings: config.current, applies: config.requests.filter(r => r.operation.endsWith('.apply')), requests };
+      });
+      const index = [...sessions.keys()].indexOf(owner);
+      return { tabs: [records[index], ...records.filter((_, position) => position !== index)], writes };
+    }, owner);
+    await expect(quickField(page, 'Direct / Pure Direct Root')).toHaveText('C:/explicit-root');
+    const before = await read();
+    await composer(page).fill('exact once\n안녕 🌍');
+    await send(page);
+    await expect(composer(page)).toHaveValue('');
+    const { tabs: [submitted, peer], writes } = await read();
+    expect(submitted.settings).toEqual({ target: 'project:Exact', account: { agent_id: 'codex', profile_name: 'first' },
       model: { id: 'm2', reasoning_effort: 'high' }, service_tier: 'fast', run_mode: 'direct-run', root: 'C:/explicit-root' });
-    expect(result.work.filter(r => r.operation === 'work.submit')).toEqual([{ operation: 'work.submit', api_version: 1, instruction: 'exact once\n안녕 🌍' }]);
-    expect(result.effects).toEqual(['session_config.apply', 'work.submit']);
-    expect(result.other.filter(r => r.operation !== 'work.list')).toEqual([]); expect(result.writes).toEqual([]);
-    await info.attach('tab-submission', { body: await page.screenshot(), contentType: 'image/png' });
+    expect(submitted.applies).toEqual(before.tabs[0].applies);
+    expect(submitted.requests.filter(r => r.operation === 'work.submit')).toEqual([
+      { operation: 'work.submit', api_version: 1, instruction: 'exact once\n안녕 🌍' },
+    ]);
+    expect(peer.applies).toEqual([]);
+    expect(peer.requests.filter(r => r.operation === 'work.submit')).toEqual([]);
+    expect(writes).toEqual([]);
   });
   test('session submission verifies a no-op without Apply and rejects duplicate Enter', async ({ page }) => {
     await open(page); await composer(page).fill('once');
@@ -90,45 +59,43 @@ export function registerSessionConfigUI({ test, expect, transport, configure }) 
     expect(result.applies).toEqual([]); expect(result.submits).toHaveLength(1);
   });
   for (const fault of ['invalid', 'confirmation_required', 'partial', 'final-inspection', 'unknown-config', 'root', 'unsupported']) {
-    test('session submission preserves unsent draft on ' + fault, async ({ page }) => {
+    test('Runner Quick Settings keep the draft and surface ' + fault, async ({ page }) => {
       await open(page);
-      await field(page, 'Run Mode').selectOption(JSON.stringify(fault === 'root' ? 'direct-run' : 'issue-run'));
-      if (['partial', 'final-inspection'].includes(fault))
-        await field(page, 'Project / Target').selectOption({ label: 'Exact' });
       await page.evaluate(async fault => {
-        const f = window.__nativeFixture.sessions.get('pty-1').feature.config;
-        if (['invalid', 'confirmation_required'].includes(fault)) f.planStatus = fault;
-        if (fault === 'partial') f.applyOutcome = 'partial';
-        if (fault === 'final-inspection') { f.applyOutcome = 'partial'; f.postApplyFailure = true; }
-        if (fault === 'unknown-config') f.applyOutcome = 'unknown';
+        const config = window.__nativeFixture.sessions.get('pty-1').feature.config;
+        if (['invalid', 'confirmation_required'].includes(fault)) config.planStatus = fault;
+        if (fault === 'root') config.planStatus = 'invalid';
+        if (['partial', 'final-inspection'].includes(fault)) config.applyOutcome = 'partial';
+        if (fault === 'final-inspection') config.postApplyFailure = true;
+        if (fault === 'unknown-config') config.applyOutcome = 'unknown';
         if (fault === 'unsupported') {
-          f.features.sessionConfig.operations = f.features.sessionConfig.operations.filter(op => op !== 'session_config.inspect');
+          config.features.sessionConfig.operations = config.features.sessionConfig.operations.filter(op => op !== 'session_config.inspect');
           await window.__nativeFixture.publish('pty-1', true);
         }
       }, fault);
-      if (fault === 'unsupported') await expect(page.locator('.hub-activity')).toContainText(/unsupported|does not support/i);
-      await composer(page).fill('keep me'); await send(page);
-      await expect(composer(page)).toBeEnabled();
+      await composer(page).fill('keep me');
+      if (fault === 'root') {
+        await chooseQuick(page, 'Run Mode', 'Direct Run');
+        await setQuickRoot(page, 'relative');
+        await expect(quickField(page, 'Run Mode')).toHaveText('Task Run');
+      } else if (fault === 'unsupported') {
+        await expect(quickField(page, 'Model')).toHaveAttribute('aria-disabled', 'true');
+      } else if (['partial', 'final-inspection'].includes(fault)) {
+        await chooseQuick(page, 'Account', 'second');
+        await chooseQuick(page, 'Account', 's2');
+      } else {
+        await chooseQuick(page, 'Run Mode', 'Issue Run');
+      }
       await expect(composer(page)).toHaveValue('keep me');
-      if (['invalid', 'confirmation_required'].includes(fault)) {
-        await expect(page.locator('.hub-activity')).toContainText(fault === 'invalid'
-          ? 'The settings request was rejected.' : 'Runner needs user confirmation.');
-        await expect(page.locator('.config-plan, .config-evidence, .config-receipt')).toHaveCount(0);
-        await expect(page.getByRole('button', { name: 'Apply reviewed plan', exact: true })).toHaveCount(0);
-        await expect(page.locator('.task-panel .shortcut-bar, .task-panel .command-button')).toHaveCount(0);
-        expect(await page.evaluate(() => window.__nativeFixture.commands)).toEqual([]);
-        expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.config.requests
-          .some(r => r.operation === 'session_config.plan'))).toBe(true);
-      }
-      expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests.filter(r => r.operation !== 'work.list'))).toEqual([]);
-      if (['partial', 'final-inspection'].includes(fault)) {
+      if (fault === 'confirmation_required')
+        await expect(page.locator('.runner-quick-settings')).toContainText('explicit confirmation');
+      if (['partial', 'final-inspection'].includes(fault))
         await expect(page.locator('.hub-activity')).toContainText('Only some settings were applied.');
-        await expect(page.locator('.config-receipt, .config-evidence')).toHaveCount(0);
-      }
       if (['invalid', 'confirmation_required', 'root', 'unsupported'].includes(fault))
-        expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.config.requests.filter(r => r.operation.endsWith('.apply')))).toEqual([]);
-      await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
-      await expect(page.getByRole('textbox', { name: 'Single Entry instructions', exact: true })).toHaveValue('');
+        expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.config.requests
+          .filter(r => r.operation.endsWith('.apply')))).toEqual([]);
+      expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests
+        .filter(r => r.operation !== 'work.list'))).toEqual([]);
     });
   }
   for (const mode of ['rejected', 'unknown']) {
@@ -149,7 +116,7 @@ export function registerSessionConfigUI({ test, expect, transport, configure }) 
   }
   test('session submission fences late configuration after owning process exit', async ({ page }) => {
     await open(page);
-    await page.getByRole('combobox', { name: 'Requested Run Mode', exact: true }).selectOption(JSON.stringify('issue-run'));
+    await chooseQuick(page, 'Run Mode', 'Issue Run');
     await page.evaluate(() => { window.__nativeFixture.sessions.get('pty-1').feature.config.holdOperation = 'session_config.apply'; });
     await composer(page).fill('never replay'); await send(page);
     await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.config.requests

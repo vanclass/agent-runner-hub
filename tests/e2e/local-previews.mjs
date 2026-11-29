@@ -1,3 +1,4 @@
+import { chooseQuick } from './quick-settings-actions.mjs';
 import { PNG } from 'pngjs';
 import { HubActions } from '../native/webdriver/hub-actions.mjs';
 import { testBrowser } from './test-browser.mjs';
@@ -28,7 +29,7 @@ export function registerLocalPreviews({ test, expect, ready, paste, requests, dr
       await ready(page, options); await reader(page);
       if (entry) {
         await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
-        await page.getByRole('combobox', { name: 'Requested Run Mode', exact: true }).selectOption(JSON.stringify('task-run'));
+        await chooseQuick(page, 'Run Mode', 'Task Run');
       }
     }
     test('local preview ' + label + ' exact cancellation, paste identity, original preflight and uncertain/confirmed delivery', async ({ page }, info) => {

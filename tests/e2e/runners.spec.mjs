@@ -1,3 +1,4 @@
+import { quickField, chooseQuick, expectQuickChoice } from './quick-settings-actions.mjs';
 import { openAppEntry, chooseAppPreference } from './application-menu.mjs';
 import { test, expect } from '../../.project-config/managed/web-app-testing/fixture.mjs';
 import { PNG } from 'pngjs';
@@ -17,7 +18,7 @@ import { registerRunnerNavigation } from './runner-navigation.mjs';
 import { registerRunnerAddDirectory } from './runner-add-directory.mjs';
 import { registerRunnerRestarts } from './runner-restarts.mjs';
 import { registerInstallationSetup } from './installation-setup.mjs';
-import { registerTaskPanel } from './task-panel.mjs';
+import { registerQuickSettingsLayout } from './quick-settings-layout.mjs';
 import { registerLogViewport } from './log-viewport.mjs';
 import { registerHubSelectionUI } from './hub-selection-ui.mjs';
 import { registerComposerAttachments, drop } from './composer-attachments.mjs';
@@ -444,7 +445,7 @@ async function transport(page, freshTarget, referenceOptions) {
 }
 
 registerSessionConfigUI({ test, expect, transport, configure });
-registerTaskPanel({ test, expect, transport, configure, create, generatedFixture });
+registerQuickSettingsLayout({ test, expect, transport, configure, create, generatedFixture });
 registerSingleEntryWork({ test, expect, transport, configure, create });
 registerHubShortcuts({ test, expect, transport, configure, create, foreground });
 registerBriefSubmission({ test, expect, transport, configure, create });
@@ -816,7 +817,7 @@ test('live Hub language and theme preserve Runner output, ownership, settings, c
   await transport(page, undefined, { clipboard: true, auto: true, ...generatedFixture() });
   await configure(page); await create(page);
   const id = await page.locator('.runner-row').first().getAttribute('data-runner-id');
-  const target = await page.getByRole('combobox', { name: 'Requested Project / Target', exact: true }).inputValue();
+  const target = await quickField(page, 'Project / Target').textContent();
   await page.getByRole('textbox', { name: 'Runner instructions', exact: true }).fill('draft /status 그대로');
   await drop(page, ['/fixture/image.png']);
   await expect(page.getByRole('button', { name: 'Open attachment image.png', exact: true })).toBeVisible();
@@ -824,7 +825,7 @@ test('live Hub language and theme preserve Runner output, ownership, settings, c
   await expect(page.getByRole('img', { name: 'Verified generated image', exact: true })).toBeVisible();
   await chooseAppPreference(page, 'settings', 'language', 'ko');
   await page.keyboard.press('Escape');
-  await expect(page.getByRole('combobox', { name: '요청 프로젝트 / 대상', exact: true })).toHaveValue(target);
+  await expect(quickField(page, '프로젝트 / 대상')).toHaveText(target);
   await expect(page.getByRole('textbox', { name: 'Runner 지시문', exact: true })).toHaveValue('draft /status 그대로');
   await expect(page.getByRole('button', { name: '첨부 파일 image.png 열기', exact: true })).toBeVisible();
   await expect(page.getByRole('img', { name: '검증된 생성 이미지', exact: true })).toBeVisible();
@@ -844,13 +845,13 @@ test('Single Entry preferences restore all safe selections and revalidate them b
   test.setTimeout(60000);
   await transport(page, undefined, { work: true, auto: true });
   await configure(page); await create(page); await entry(page, 'private instruction never saved');
-  await expect(page.getByRole('combobox', { name: 'Requested Account', exact: true }).getByRole('option', { name: 'codex / first', exact: true })).toBeAttached();
+  await expectQuickChoice(page, 'Account', 'first');
 
-  await page.getByRole('combobox', { name: 'Requested Account', exact: true }).selectOption(JSON.stringify({ agent_id: 'codex', profile_name: 'first' }));
-  await expect(page.getByRole('combobox', { name: 'Requested Model', exact: true })).toBeEnabled();
-  await page.getByRole('combobox', { name: 'Requested Model', exact: true }).selectOption({ label: 'm2' });
-  await page.getByRole('combobox', { name: 'Requested Run Mode', exact: true }).selectOption(JSON.stringify('issue-run'));
-  await page.getByRole('combobox', { name: 'Requested Project / Target', exact: true }).selectOption(JSON.stringify({ binding_state: 'bound', owner: 'Project', project: 'Exact' }));
+  await chooseQuick(page, 'Account', 'first');
+  await expect(quickField(page, 'Model')).toBeEnabled();
+  await chooseQuick(page, 'Model', 'm2');
+  await chooseQuick(page, 'Run Mode', 'Issue Run');
+  await chooseQuick(page, 'Project / Target', 'Exact');
   const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.preferences.v1')));
   expect(Object.keys(saved.singleEntry).sort()).toEqual(['accountIdentity', 'allocationPolicy', 'initialized', 'model', 'runMode', 'target']);
   expect(JSON.stringify(saved)).not.toContain('private instruction');
@@ -858,7 +859,7 @@ test('Single Entry preferences restore all safe selections and revalidate them b
   await expect(page.getByText('Restored defaults are requests only.', { exact: false })).toBeVisible();
   await expect(page.getByRole('textbox', { name: 'Single Entry instructions', exact: true })).toHaveValue('');
   await expect.poll(() => page.evaluate(() => window.__nativeFixture.acknowledgements.length)).toBeGreaterThan(0);
-  await expect(page.getByRole('combobox', { name: 'Requested Account', exact: true })).toBeEnabled();
+  await expect(quickField(page, 'Account')).toBeEnabled();
   await page.getByRole('textbox', { name: 'Single Entry instructions', exact: true }).fill('confirmed after restart');
   await page.locator('textarea[data-instruction]').press('Enter');
   await expect.poll(() => page.evaluate(() => [...window.__nativeFixture.sessions.values()].map(s => s.feature.work).filter(Boolean)), { timeout: 35000 }).toEqual(expect.arrayContaining([expect.objectContaining({ started_event_id: expect.any(Number), work_id: expect.any(Object) })]));
@@ -872,28 +873,28 @@ test('Single Entry preferences restore all safe selections and revalidate them b
 
 test('Single Entry toggles Fast without a default-tier button and preserves retained defaults', async ({ page }) => {
   await transport(page, undefined, { auto: true, work: true }); await configure(page);
-  await expect(page.getByRole('combobox', { name: 'Requested Model', exact: true }).getByRole('option', { name: 'm0', exact: true })).toBeAttached();
-  const model = page.getByRole('combobox', { name: 'Requested Model', exact: true });
+  await expectQuickChoice(page, 'Model', 'm0');
+  const model = quickField(page, 'Model');
   await expect(model).toBeEnabled();
-  await model.selectOption({ label: 'm0' });
-  await page.getByRole('combobox', { name: 'Requested Reasoning effort', exact: true }).selectOption('high');
-  await page.getByRole('combobox', { name: 'Requested Run Mode', exact: true }).selectOption(JSON.stringify('issue-run'));
-  await page.getByRole('checkbox', { name: 'Fast', exact: true }).check();
+  await chooseQuick(page, 'Model', 'm0');
+  await chooseQuick(page, 'Reasoning effort', 'high');
+  await chooseQuick(page, 'Run Mode', 'Issue Run');
+  await page.getByRole('button', { name: 'Fast off', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Use default tier', exact: true })).toHaveCount(0);
-  await page.getByRole('checkbox', { name: 'Fast', exact: true }).uncheck();
+  await page.getByRole('button', { name: 'Fast on', exact: true }).click();
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.preferences.v1')).singleEntry.model)).toEqual({ model: 'm0', reasoning_effort: 'high', service_tier: 'default', agent_id: 'codex' });
-  await page.getByRole('checkbox', { name: 'Fast', exact: true }).check();
-  await model.selectOption({ label: 'm1' });
-  await expect(page.getByRole('checkbox', { name: 'Fast', exact: true })).toBeChecked();
-  await expect(page.getByRole('checkbox', { name: 'Fast', exact: true })).toBeDisabled();
-  await expect(page.getByRole('status').filter({ hasText: 'Saved value retained: fast' })).toBeVisible();
+  await page.getByRole('button', { name: 'Fast off', exact: true }).click();
+  await chooseQuick(page, 'Account', 'second');
+  await expect(quickField(page, 'Model')).toHaveText('m0');
+  await expect(page.locator('.quick-fast')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('.quick-fast')).toHaveAttribute('aria-disabled', 'true');
   await chooseAppPreference(page, 'settings', 'language', 'ko');
   await page.keyboard.press('Escape');
   await expect(page.getByRole('button', { name: '기본 서비스 등급 사용', exact: true })).toHaveCount(0);
   const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.preferences.v1')).singleEntry);
-  expect(saved.model).toEqual({ model: 'm1', reasoning_effort: 'high', service_tier: 'fast', agent_id: 'codex' });
+  expect(saved.model).toEqual({ model: 'm0', reasoning_effort: 'high', service_tier: 'fast', agent_id: 'codex' });
   expect(saved.runMode).toBe('issue-run');
-  await expect(page.getByRole('checkbox', { name: 'Fast', exact: true })).toBeDisabled();
+  await expect(page.locator('.quick-fast')).toHaveAttribute('aria-disabled', 'true');
   expect(await page.evaluate(() => window.__nativeFixture.writes)).toEqual([]);
 });
 
@@ -1063,16 +1064,14 @@ async function foreground(page, id, active) {
   await page.waitForTimeout(600);
 }
 async function createWork(page) {
-  await expect(page.getByRole('combobox', { name: 'Requested Model', exact: true })
-    .getByRole('option', { name: 'm0', exact: true })).toBeAttached();
+  await expectQuickChoice(page, 'Model', 'm0');
   await create(page);
-  await page.getByRole('combobox', { name: 'Requested Run Mode', exact: true }).focus();
-  await page.getByRole('combobox', { name: 'Requested Run Mode', exact: true }).selectOption(JSON.stringify('task-run'));
+  await quickField(page, 'Run Mode').focus();
+  await chooseQuick(page, 'Run Mode', 'Task Run');
 }
 async function createPrepared(page) {
   if (!await page.locator('.runner-row').count()) {
-    await expect(page.getByRole('combobox', { name: 'Requested Model', exact: true })
-      .getByRole('option', { name: 'm0', exact: true })).toBeAttached();
+    await expectQuickChoice(page, 'Model', 'm0');
   }
   const prepared = () => page.evaluate(() => {
     const f = window.__nativeFixture, id = `pty-${f.count()}`;
@@ -1549,37 +1548,17 @@ test('process exit retains final output without restoring command controls', asy
 
 
 
-test('Runner panels expose selection fields without command shortcuts in both languages', async ({ page }) => {
-  await transport(page, undefined, { auto: true, work: true }); await configure(page);
-  await expect(page.getByRole('combobox', { name: 'Requested Model', exact: true }).getByRole('option', { name: 'm0', exact: true })).toBeAttached();
-  await create(page); await create(page);
-  for (const language of ['en', 'ko']) {
-    await chooseAppPreference(page, 'settings', 'language', language);
+test('Runner Quick Settings expose localized fields', async ({ page }) => {
+  await transport(page, undefined, { auto: true, work: true });
+  await configure(page);
+  await create(page);
+  for (const [locale, field] of [['en', 'Model'], ['ko', '모델']]) {
+    await chooseAppPreference(page, 'settings', 'language', locale);
     await page.keyboard.press('Escape');
-    for (const row of [0, 1]) {
-      await page.locator('.runner-row').nth(row).locator('.nav-row').click();
-      await expect(page.locator('.task-panel .command-button, .task-panel .shortcut-bar, .task-panel .shortcut-editor')).toHaveCount(0);
-      const panel = page.locator('.task-panel');
-      const fields = language === 'en'
-        ? ['Requested Account', 'Requested Run Mode', 'Requested Project / Target', 'Requested Model', 'Requested Reasoning effort']
-        : ['요청 계정', '요청 실행 모드', '요청 프로젝트 / 대상', '요청 모델', '요청 추론 수준'];
-      const mode = panel.getByRole('combobox', { name: fields[1], exact: true });
-      await panel.getByRole('combobox', { name: fields[0], exact: true }).focus();
-      await expect(mode).toBeEnabled();
-      for (const value of ['task-run', 'issue-run', 'pure-direct-run', 'direct-run']) {
-        await mode.selectOption(JSON.stringify(value));
-        const direct = value.includes('direct-run');
-        await expect(panel.locator('select')).toHaveCount(direct ? 4 : 5);
-        expect(await panel.getByRole('combobox').evaluateAll(nodes => nodes.map(node => node.getAttribute('aria-label'))))
-          .toEqual(direct ? fields.filter((_, index) => index !== 2) : fields);
-        const root = language === 'en' ? 'Requested Direct / Pure Direct Root' : '요청 Direct / Pure Direct 작업 경로';
-        await expect(panel.getByRole('textbox', { name: root, exact: true })).toHaveCount(direct ? 1 : 0);
-      }
-    }
+    await expectQuickChoice(page, field, 'm0');
+    await expect(page.locator('.task-panel')).toHaveCount(0);
   }
-  expect(await page.evaluate(() => window.__nativeFixture.commands)).toEqual([]);
 });
-
 test('two terminal sessions survive keyed views and keep independent output, input, drafts and geometry', async ({ page }, testInfo) => {
   await transport(page); await configure(page); await create(page);
   expect((await page.locator('.terminal-host').boundingBox()).height).toBeGreaterThan(180);

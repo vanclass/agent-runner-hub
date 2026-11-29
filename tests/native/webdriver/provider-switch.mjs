@@ -82,7 +82,8 @@ async function readChoices(hub, connection, provider, startup) {
     labels = await hub.providerLabels();
     account = await hub.field('account');
     model = await hub.field('model');
-    if (!labels[0]?.endsWith(label) || !account || !model || account.disabled || model.disabled) return false;
+    if (!labels[0]?.endsWith(label) || !account || !model
+      || provider !== 'none' && (account.disabled || model.disabled)) return false;
     const accounts = account.options.filter(o => o.value && !o.disabled).map(o => o.value);
     const models = model.options.filter(o => o.value && !o.disabled).map(o => o.value);
     if (provider === 'none' ? accounts.length || models.length : !accounts.length || !models.length) return false;

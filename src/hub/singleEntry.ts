@@ -1,5 +1,5 @@
 import { msg, errorText, HubError, type HubText } from './i18n';
-import { HubSelections } from './HubSelections';
+import { HubSelections, type EntryCatalogAccess } from './HubSelections';
 import type { RunnerSession } from './RunnerSessions';
 import { commandNamed, isRunnerCommand, type RunnerObservation, type CommandAttempt } from './runnerControl';
 import { submitConfiguredWork } from './runnerSubmission';
@@ -52,7 +52,6 @@ export class SingleEntry {
   get defaults() { return this.selections.defaults; }
   get catalog() { return this.selections.catalog; }
   get loadingOptions() { return this.selections.loadingOptions; }
-  get restoredDefaults() { return this.selections.restoredDefaults; }
   phase: EntryPhase = 'editing';
   detail: HubText = '';
   runnerId?: string;
@@ -64,12 +63,13 @@ export class SingleEntry {
     private readonly changed: () => void, defaults: EntryDefaults = {},
     saveDefaults: (value: EntryDefaults) => void = () => {},
     optionsSource: () => RunnerSession | undefined = () => this.list()[0],
-    private readonly affiliation: (id: string) => string | undefined = () => undefined) {
+    private readonly affiliation: (id: string) => string | undefined = () => undefined,
+    catalogs?: EntryCatalogAccess) {
     this.selections = new HubSelections(() => optionsSource()?.control.config, changed, defaults, saveDefaults, () => this.editable,
       service => {
         const control = optionsSource()?.control;
         return control?.config === service && control.observationFresh ? control.snapshot.observation : undefined;
-      });
+      }, undefined, undefined, false, catalogs);
     this.attachments = new RunnerReferenceSelection(undefined, changed);
   }
   get allocationPolicy() { return this.defaults.allocationPolicy ?? 'always-new'; }
@@ -91,7 +91,6 @@ export class SingleEntry {
     this.changed();
   }
   setDefault<K extends keyof EntryDefaults>(key: K, value: EntryDefaults[K]) { this.selections.setDefault(key, value); }
-  inspectOptions() { return this.selections.inspectOptions(); }
   async submit(location?: string, focus: (id: string) => void = () => {}, briefRun = false) {
     if (!this.editable || !this.draft.trim()) return;
     if (this.loadingOptions && (briefRun || !isRunnerCommand(this.draft))) {
@@ -99,7 +98,7 @@ export class SingleEntry {
     }
     if (briefRun && this.defaults.runMode !== 'issue-run') return;
     const text = this.draft, defaults = copy(this.defaults), token = Symbol('Single Entry submission');
-    const provider = briefRun || !isRunnerCommand(text) ? defaults.accountIdentity?.agent_id : undefined;
+    const provider = briefRun || !isRunnerCommand(text) ? defaults.provider ?? defaults.accountIdentity?.agent_id : undefined;
     const draftRevision = this.draftRevision, selection = this.attachments;
     try { this.attachments.freeze(); } catch (reason) { this.detail = errorText(reason); this.changed(); return; }
     this.submissionToken = token;
@@ -165,6 +164,15 @@ export class SingleEntry {
       }
       if (!briefRun && !session.control.work.supported) throw new HubError(msg('work.unavailable'));
       const destination = session;
+      const { control } = destination, { config } = control;
+      if (provider && config.observedAgentId !== provider) {
+        const result = await config.selectProvider(provider);
+        if (!result?.confirmed) throw new HubError(result?.reason || config.error
+          || msg('config.requestFailed', { code: result?.code ?? 'CONFIG_PROVIDER_REJECTED' }));
+        const snapshot = await control.fresh(config.observedAgentId === provider);
+        if (!destination.ownsAssignment(token) || snapshot.observation?.selection.agent_id !== provider
+          || config.observedAgentId !== provider) throw new HubError(msg('config.identityChanged'));
+      }
       this.attachments.bind(destination.control);
       const submission = submitConfiguredWork<WorkAttempt | BriefResult>(session.control.config, session.control.work, defaults, text, async () => {
         await destination.control.fresh(true);

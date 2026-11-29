@@ -1,3 +1,4 @@
+import { quickField, chooseQuick, expectQuickChoice, setQuickRoot } from './quick-settings-actions.mjs';
 import { appTrigger, openAppEntry } from './application-menu.mjs';
 export function registerHubShortcuts({ test, expect, transport, configure, create, foreground }) {
   const home = page => page.keyboard.press('Control+Shift+Home');
@@ -5,9 +6,9 @@ export function registerHubShortcuts({ test, expect, transport, configure, creat
   async function ready(page, options = {}) {
     await transport(page, undefined, { auto: true, work: true, ...options });
     await configure(page);
-    await expect(page.getByRole('combobox', { name: 'Requested Model', exact: true }).getByRole('option', { name: 'm0', exact: true })).toBeAttached();
-    await page.getByRole('combobox', { name: 'Requested Run Mode', exact: true }).selectOption(JSON.stringify('direct-run'));
-    await page.getByRole('textbox', { name: 'Requested Direct / Pure Direct Root', exact: true }).fill('C:/explicit-root');
+    await expectQuickChoice(page, 'Model', 'm0');
+    await chooseQuick(page, 'Run Mode', 'Direct Run');
+    await setQuickRoot(page, 'C:/explicit-root');
   }
   async function remap(page) {
     await openAppEntry(page, 'settings', 'shortcuts');
@@ -62,7 +63,7 @@ export function registerHubShortcuts({ test, expect, transport, configure, creat
     expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests.filter(r => r.operation === 'work.submit').length)).toBe(1);
     await home(page); await remap(page); await page.reload();
     await expect(page.locator('.spare-status')).toHaveCount(0);
-    await expect(page.getByRole('combobox', { name: 'Requested Model', exact: true })).toBeEnabled();
+    await expect(quickField(page, 'Model')).toBeEnabled();
     await page.locator('.composer textarea').fill('custom shortcut once');
     await expect(page.locator('textarea[data-instruction]')).toBeEnabled();
     await page.keyboard.press('Control+Enter');

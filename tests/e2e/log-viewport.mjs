@@ -1,3 +1,4 @@
+import { chooseQuick, expectQuickChoice, setQuickRoot } from './quick-settings-actions.mjs';
 export function registerLogViewport({ test, expect, transport, configure, create }) {
   for (const single of [false, true]) test(`shared composer viewport ${single ? 'Single Entry' : 'Runner'}`, async ({ page }, info) => {
     await transport(page, undefined, { work: true, auto: true }); await configure(page); await create(page);
@@ -29,7 +30,7 @@ export function registerLogViewport({ test, expect, transport, configure, create
   });
   for (const height of [550, 800]) test(`Runner composer preserves visible log at ${height}`, async ({ page }, info) => {
     await transport(page, undefined, { work: true, auto: true }); await configure(page); await create(page);
-    await page.getByRole('combobox', { name: 'Requested Run Mode', exact: true }).selectOption(JSON.stringify('task-run'));
+    await chooseQuick(page, 'Run Mode', 'Task Run');
     await page.setViewportSize({ width: 1100, height });
     const input = page.getByRole('textbox', { name: 'Runner instructions', exact: true });
     await expect(input).toBeEnabled();
@@ -88,9 +89,9 @@ export function registerLogViewport({ test, expect, transport, configure, create
   }
   test('completed log viewport retains scrollback after exit and tab switching', async ({ page }, info) => {
     await transport(page, undefined, { work: true, auto: true, workMode: 'succeeded' }); await configure(page);
-    await expect(page.getByRole('combobox', { name: 'Requested Model', exact: true }).getByRole('option', { name: 'm0', exact: true })).toBeAttached();
-    await page.getByRole('combobox', { name: 'Requested Run Mode', exact: true }).selectOption(JSON.stringify('direct-run'));
-    await page.getByRole('textbox', { name: 'Requested Direct / Pure Direct Root', exact: true }).fill('C:/explicit-root');
+    await expectQuickChoice(page, 'Model', 'm0');
+    await chooseQuick(page, 'Run Mode', 'Direct Run');
+    await setQuickRoot(page, 'C:/explicit-root');
     await page.getByRole('textbox', { name: 'Single Entry instructions', exact: true }).fill('representative DirectRun');
     await page.locator('textarea[data-instruction]').press('Enter');
     await expect.poll(() => page.evaluate(() => [...window.__nativeFixture.sessions.values()].map(s => s.feature.work).filter(Boolean)), { timeout: 35000 }).toEqual(expect.arrayContaining([expect.objectContaining({ started_event_id: expect.any(Number), work_id: expect.any(Object) })]));

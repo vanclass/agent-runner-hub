@@ -1,4 +1,4 @@
-import { t, useHubTranslation, type MessageKey } from './i18n';
+import { t, tr, useHubTranslation, type HubText, type MessageKey } from './i18n';
 import type { HubSelections } from './HubSelections';
 import type { RunnerConfigService } from './RunnerConfigService';
 import { isPlan } from './runnerConfigContract';
@@ -61,10 +61,13 @@ export function hubActivityKey(selections?: SelectionActivity, config?: ConfigAc
   return undefined;
 }
 
-export function HubActivity({ selections, config }: { selections?: SelectionActivity; config?: ConfigActivity }) {
+export function HubActivity({ selections, config, entryStatus }: {
+  selections?: SelectionActivity; config?: ConfigActivity; entryStatus?: HubText;
+}) {
   useHubTranslation();
   const key = hubActivityKey(selections, config);
   return <div className="hub-activity" role="status" aria-live="polite" aria-atomic="true">
-    {key && <span className="hub-activity-message">{t('activity.label')} {t(key)}</span>}
+    {key ? <span className="hub-activity-message">{t('activity.label')} {t(key)}</span>
+      : entryStatus && <span className="hub-activity-message" title={tr(entryStatus)}>{t('activity.label')} {tr(entryStatus)}</span>}
   </div>;
 }

@@ -1,3 +1,4 @@
+import { quickField, chooseQuick, expectQuickChoice, quickRoot, setQuickRoot } from './quick-settings-actions.mjs';
 import { appItem, chooseAppPreference } from './application-menu.mjs';
 export function registerRunnerNavigation({ test, expect, transport, configure, create }) {
   const modes = ['pure-direct-run', 'direct-run', 'task-run', 'issue-run'];
@@ -89,23 +90,24 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     await publish(page, 'pty-1', 'issue-run'); await display(page, 'run-mode');
     await expect(domain(page, 'issue-run').locator('.runner-row')).toHaveAttribute('data-runner-id', id);
     await expect.poll(() => ids(page)).toEqual([other, id]);
-    const mode = page.getByRole('combobox', { name: 'Requested Run Mode', exact: true });
+    const mode = quickField(page, 'Run Mode');
     await expect(domain(page, 'direct-run')).toHaveCount(0);
     const text = page.locator('.composer textarea');
     const moved = page.locator(`[data-runner-id="${id}"] .nav-row`);
     await editDraft(moved, 'move this', ' existing Runner');
     const before = await page.evaluate(() => ({ native: [...window.__nativeFixture.sessions.keys()], closed: window.__nativeFixture.closed }));
-    await mode.selectOption(JSON.stringify('direct-run'));
+    await chooseQuick(page, 'Run Mode', 'Direct Run');
+    await setQuickRoot(page, 'C:/navigation-root');
     await expect(domain(page, 'direct-run').locator('.runner-row.active')).toHaveAttribute('data-runner-id', id);
     await expect(page.locator(`[data-runner-id="${id}"]`)).toHaveCount(1);
     await expect(domain(page, 'issue-run')).toHaveCount(0);
-    await expect(mode).toHaveValue(JSON.stringify('direct-run'));
+    await expect(mode).toHaveText('Direct Run');
     await page.evaluate(async () => {
       const fixture = window.__nativeFixture;
       fixture.sessions.get('pty-1').feature.config.current.run_mode = 'issue-run';
       await fixture.publish('pty-1');
     });
-    await expect(mode).toHaveValue(JSON.stringify('issue-run'));
+    await expect(mode).toHaveText('Issue Run');
     await expect(domain(page, 'direct-run').locator('.runner-row.active')).toHaveAttribute('data-runner-id', id);
     await expect(text).toHaveValue('move this existing Runner');
     await expect.poll(() => ids(page)).toEqual([id, other]);
@@ -122,7 +124,7 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     await expect(editor).toHaveValue('Single Entry draft');
     await page.locator(`[data-runner-id="${other}"] .nav-row`).click();
     await expect(editor).toHaveValue('Peer Runner draft');
-    expect(await deliveryCounts()).toEqual(beforeEdits);
+    expect(await deliveryCounts()).toEqual({ ...beforeEdits, apply: beforeEdits.apply + 1 });
     await moved.click();
     await expect(page.locator('.xterm-rows')).toContainText('pty-1: 안녕 🌍');
     expect(await page.evaluate(() => ({ native: [...window.__nativeFixture.sessions.keys()], closed: window.__nativeFixture.closed }))).toEqual(before);
@@ -138,21 +140,21 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests
       .filter(r => r.operation === 'work.submit'))).toEqual([]);
     await page.locator(`[data-runner-id="${other}"] .nav-row`).click();
-    await expect(mode).toHaveValue(JSON.stringify('task-run'));
+    await expect(mode).toHaveText('Task Run');
     await page.locator(`[data-runner-id="${id}"] .nav-row`).click();
     await expect(text).toHaveValue('move this existing Runner');
     await info.attach('immediate-tab-mode-move', { body: await page.screenshot(), contentType: 'image/png' });
   });
   async function checkPureDirectPlus(page, expectedRoot) {
     await transport(page, undefined, { auto: true, work: true }); await configure(page);
-    const mode = page.getByRole('combobox', { name: 'Requested Run Mode', exact: true });
-    const root = page.getByRole('textbox', { name: 'Requested Direct / Pure Direct Root', exact: true });
-    const target = page.getByRole('combobox', { name: 'Requested Project / Target', exact: true });
+    const mode = quickField(page, 'Run Mode');
+    const root = quickRoot(page);
+    const target = quickField(page, 'Project / Target');
     if (expectedRoot) {
-      await mode.selectOption(JSON.stringify('direct-run'));
-      await root.fill(expectedRoot);
+      await chooseQuick(page, 'Run Mode', 'Direct Run');
+      await setQuickRoot(page, expectedRoot);
     }
-    await mode.selectOption(JSON.stringify('issue-run'));
+    await chooseQuick(page, 'Run Mode', 'Issue Run');
     await page.evaluate(() => {
       const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
       const spareStartup = new Promise(resolve => { window.__releaseNavigationSpare = resolve; });
@@ -173,7 +175,7 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     });
     await page.getByRole('button', { name: 'New Runner', exact: true }).click();
     await expect(page.locator('.runner-row.active')).toBeVisible();
-    await expect(mode).toHaveValue(JSON.stringify('issue-run'));
+    await expect(mode).toHaveText('Task Run');
     await publish(page, 'pty-1', 'pure-direct-run');
     await display(page, 'run-mode');
     const pure = domain(page, 'pure-direct-run');
@@ -187,10 +189,11 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     const checkRequestedSettings = async () => {
       await expect(selected).toHaveAttribute('data-runner-id', id);
       await expect(page.locator(`[data-runner-id="${id}"]`)).toHaveCount(1);
-      await expect(mode).toHaveValue(JSON.stringify('pure-direct-run'));
-      await expect(root).toBeVisible();
-      await expect(root).toHaveValue(expectedRoot);
-      await expect(target).toHaveCount(0);
+      await expect(mode).toHaveText('Task Run');
+      await expect(root).toHaveCount(0);
+      await expect(target).toBeVisible();
+      expect(await page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.preferences.v1')).singleEntry.root))
+        .toBe(expectedRoot || undefined);
     };
     await test.step('Verify the new UUID and requested settings while inspection is pending', async () => {
       await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.get('pty-3')?.feature.config
@@ -204,7 +207,7 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     });
     await test.step('Verify the same UUID and requested settings after options settle', async () => {
       await expect(mode).toBeEnabled();
-      await expect(mode.locator('option:enabled').filter({ hasText: /^Pure Direct Run$/ })).toHaveCount(1);
+      await expectQuickChoice(page, 'Run Mode', 'Pure Direct Run');
       await checkRequestedSettings();
     });
     expect(await page.evaluate(() => [...window.__nativeFixture.sessions.values()].every(s =>
@@ -374,7 +377,7 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     const ownership = await page.evaluate(() => ({ tabs: JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).tabs,
       native: [...window.__nativeFixture.sessions.keys()], closed: window.__nativeFixture.closed }));
     const preferences = () => page.evaluate(() => localStorage.getItem('agent-runner-hub.preferences.v1'));
-    await expect(page.getByRole('combobox', { name: 'Requested Run Mode', exact: true })).toBeEnabled();
+    await expect(quickField(page, 'Run Mode')).toBeEnabled();
     const requestedBefore = await preferences();
     await mouseMove(page, rows.nth(2), rows.nth(0), false, info);
     await expect.poll(() => ids(task)).toEqual([original[2], original[0], original[1]]);
@@ -442,10 +445,10 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
   });
 
   test('navigation cross-domain pointer drops update only the dragged UUID and restore placement', async ({ page }, info) => {
-    await transport(page, undefined, { auto: true, work: true }); await configure(page);
-    const mode = page.getByRole('combobox', { name: 'Requested Run Mode', exact: true });
-    const root = page.getByRole('textbox', { name: 'Requested Direct / Pure Direct Root', exact: true });
-    const target = page.getByRole('combobox', { name: 'Requested Project / Target', exact: true });
+    await transport(page, undefined, { auto: true, work: true, quick: true }); await configure(page);
+    const mode = quickField(page, 'Run Mode');
+    const root = quickField(page, 'Direct / Pure Direct Root');
+    const target = quickField(page, 'Project / Target');
     const activeId = () => page.locator('.runner-row.active').getAttribute('data-runner-id');
     const row = id => page.locator(`[data-runner-id="${id}"]`);
     const select = id => row(id).locator('.nav-row').click();
@@ -464,8 +467,8 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
 
     await create(page);
     const moved = await activeId();
-    await mode.selectOption(JSON.stringify('direct-run'));
-    await root.fill('C:/drag-root');
+    await chooseQuick(page, 'Run Mode', 'Direct Run');
+    await setQuickRoot(page, 'C:/drag-root');
     await publish(page, 'pty-1', 'direct-run');
     await expect.poll(async () => (await presentation()).executedModes).toContain('direct-run');
     await page.locator('.composer textarea').fill('cross-domain draft');
@@ -475,7 +478,8 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     await create(page);
     const purePeer = await activeId();
     const purePeerPty = await selectedPty(page);
-    await mode.selectOption(JSON.stringify('pure-direct-run'));
+    await chooseQuick(page, 'Run Mode', 'Pure Direct Run');
+    await setQuickRoot(page, 'C:/peer-root');
     await display(page, 'run-mode');
     await select(moved);
     await expect(mode).toBeEnabled();
@@ -494,9 +498,9 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     await expect(domain(page, 'direct-run')).toHaveCount(0);
     await expect(row(moved)).toHaveCount(1);
     expect(await activeId()).toBe(moved);
-    await expect(mode).toHaveValue(JSON.stringify('task-run'));
-    await expect(target).toBeVisible();
-    await expect(root).toHaveCount(0);
+    await expect(mode).toHaveText('Direct Run');
+    await expect(target).toHaveCount(0);
+    await expect(root).toHaveText('C:/drag-root');
     expect((await settings())[moved]).toEqual({ ...previous[moved], runMode: 'task-run' });
 
     await select(taskPeer);
@@ -507,11 +511,11 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     await expect.poll(() => ids(domain(page, 'pure-direct-run'))).toEqual([purePeer, moved]);
     expect(await ids(domain(page, 'task-run'))).toEqual([taskPeer]);
     expect(await activeId()).toBe(taskPeer);
-    await expect(mode).toHaveValue(JSON.stringify('task-run'));
+    await expect(mode).toHaveText('Task Run');
     expect(await settings()).toEqual({ ...previous, [moved]: { ...previous[moved], runMode: 'pure-direct-run' } });
     await select(moved);
-    await expect(mode).toHaveValue(JSON.stringify('pure-direct-run'));
-    await expect(root).toHaveValue('C:/drag-root');
+    await expect(mode).toHaveText('Direct Run');
+    await expect(root).toHaveText('C:/drag-root');
     await expect(target).toHaveCount(0);
     await expect(page.locator('.composer textarea')).toHaveValue('cross-domain draft');
     await expect(page.locator('.xterm-rows')).toContainText('pty-1: 안녕 🌍');
@@ -534,8 +538,8 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     await expect.poll(() => ids(domain(page, 'task-run'))).toEqual([purePeer, taskPeer]);
     await expect(domain(page, 'direct-run')).toHaveCount(0);
     await select(moved);
-    await expect(mode).toHaveValue(JSON.stringify('pure-direct-run'));
-    await expect(root).toHaveValue('C:/drag-root');
+    await expect(mode).toHaveText('Pure Direct Run');
+    await expect(root).toHaveText('C:/drag-root');
     expect(await presentation()).toEqual(changedMembership);
   });
 

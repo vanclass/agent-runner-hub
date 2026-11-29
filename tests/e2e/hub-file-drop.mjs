@@ -1,3 +1,4 @@
+import { quickField } from './quick-settings-actions.mjs';
 import { appItem, openAppEntry, chooseAppPreference } from './application-menu.mjs';
 import { readFileSync } from 'node:fs';
 export function registerHubFileDrop({ test, expect, transport, configure, create }) {
@@ -11,7 +12,7 @@ export function registerHubFileDrop({ test, expect, transport, configure, create
       native.invoke = (command, args) => command === 'hub_log' ? Promise.resolve({ records, issue: null }) : original(command, args);
     });
     await configure(page); await create(page);
-    await expect(page.getByRole('combobox', { name: 'Requested Model', exact: true })).toBeEnabled();
+    await expect(quickField(page, 'Model')).toBeEnabled();
   }
   async function event(page, type, selector = '.toolbar', paths = ['/fixture/image.png']) {
     await page.locator(selector).evaluate((node, { type, paths }) => {
@@ -24,7 +25,7 @@ export function registerHubFileDrop({ test, expect, transport, configure, create
     await ready(page);
     const listeners = await page.evaluate(() => window.__nativeFixture.dragListeners());
     expect(listeners).toHaveLength(4);
-    for (const selector of ['.toolbar', '.sidebar', '.terminal-host', '.attachment-composer', '.task-panel']) {
+    for (const selector of ['.toolbar', '.sidebar', '.terminal-host', '.attachment-composer', '.runner-quick-settings']) {
       await event(page, 'drop', selector, ['/fixture/folder']);
     }
     await expect(page.locator('.attachment-chip')).toHaveCount(5);

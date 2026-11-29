@@ -294,6 +294,7 @@ export class RunnerQuickConfig {
   }
 
   private supersedeRestorationConfirmation() {
+    this.restorationFinished = true;
     if (!this.restorationConfirmation) return;
     this.supersededConfirmation = this.restorationConfirmation;
     this.restorationConfirmation = undefined;

@@ -1,12 +1,13 @@
+import { quickField, chooseQuick, expectQuickChoice, setQuickRoot } from './quick-settings-actions.mjs';
 import { openAppEntry, chooseAppPreference } from './application-menu.mjs';
 export function registerRunnerAddDirectory({ test, expect, transport, configure, create }) {
   const add = page => page.locator('.add-runner');
-  const root = page => page.locator('.task-panel .directory-field');
+  const root = page => page.locator('.quick-popover .directory-field');
   const home = page => page.getByRole('button', { name: 'Single Entry', exact: true }).click();
   async function ready(page) {
     await transport(page, undefined, { auto: true, work: true });
     await configure(page);
-    await expect(page.getByRole('combobox', { name: 'Requested Model', exact: true }).getByRole('option', { name: 'm0', exact: true })).toBeAttached();
+    await expectQuickChoice(page, 'Model', 'm0');
   }
   async function picker(page) {
     await page.evaluate(() => {
@@ -83,8 +84,9 @@ export function registerRunnerAddDirectory({ test, expect, transport, configure,
       await page.getByLabel('AgentRunner location', { exact: true }).fill('/fixture/install');
       await page.getByRole('button', { name: 'Verify and Start', exact: true }).click();
       await expect(page.locator('.spare-status')).toHaveCount(0);
-      await expect(page.getByRole('combobox', { name: 'Requested Model', exact: true }).getByRole('option', { name: 'm0', exact: true })).toBeAttached();
-      await page.getByRole('combobox', { name: 'Requested Run Mode', exact: true }).selectOption(JSON.stringify('direct-run'));
+      await expectQuickChoice(page, 'Model', 'm0');
+      await chooseQuick(page, 'Run Mode', 'Direct Run');
+      await setQuickRoot(page, '/fixture/original');
       await picker(page);
       await chooseAppPreference(page, 'settings', 'language', language);
       await chooseAppPreference(page, 'view', 'theme', theme);
@@ -103,23 +105,19 @@ export function registerRunnerAddDirectory({ test, expect, transport, configure,
       await fields.first().locator('button').click();
       await expect(fields.first().locator('input')).toHaveValue('/fixture/chosen folder');
       await page.keyboard.press('Escape');
+      const rootLabel = language === 'en' ? 'Direct / Pure Direct Root' : 'Direct / Pure Direct 작업 경로';
+      await quickField(page, rootLabel).click();
       await root(page).locator('button').click();
-      await expect(root(page).locator('input')).toHaveValue('/fixture/chosen folder');
+      await expect(quickField(page, rootLabel)).toHaveText('/fixture/chosen folder');
       expect(await page.evaluate(() => window.__directoryPicker.resolves)).toBe(0);
-      await root(page).locator('input').fill('/fixture/install');
-      await root(page).locator('button').click();
       await expect(add(page)).toBeEnabled();
       await page.getByRole('navigation').locator('.single-entry').focus();
       await page.keyboard.press('Tab'); await page.keyboard.press('Tab'); await expect(add(page)).toBeFocused();
       await page.keyboard.press('Enter');
       await expect(page.locator('.runner-row')).toHaveCount(1);
-      const runMode = page.locator('.task-panel .execution-settings select').first();
-      await runMode.focus();
-      await expect(runMode).toBeEnabled();
-      await runMode.selectOption(JSON.stringify('pure-direct-run'));
+      await chooseQuick(page, language === 'en' ? 'Run Mode' : '실행 모드', 'Pure Direct Run');
       await root(page).locator('button').click();
-      await expect(root(page).locator('input')).toHaveValue('/fixture/chosen folder');
-      expect(await page.evaluate(() => [...window.__nativeFixture.sessions.values()].flatMap(s => s.feature?.requests ?? []).filter(r => /session_config\.(plan|apply)$/.test(r.operation)).length)).toBe(0);
+      await expect(quickField(page, language === 'en' ? 'Run Mode' : '실행 모드')).toHaveText('Pure Direct Run');
       await info.attach(`directory-fields-${language}-${theme}`, { body: await page.screenshot(), contentType: 'image/png' });
     });
   }
@@ -143,31 +141,32 @@ export function registerRunnerAddDirectory({ test, expect, transport, configure,
     await expect(page.locator('.runner-location input')).toHaveValue('/fixture/install');
     expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain('/wrong tab');
   });
-  test('add directory: Single Entry and configuration pickers discard newer drafts tab switches and process exit', async ({ page }) => {
+  test('add directory: Quick Settings discard picker results after edits, tab switches and process exit', async ({ page }) => {
     await ready(page); await picker(page);
-    await expect(page.getByRole('combobox', { name: 'Requested Model', exact: true }).getByRole('option', { name: 'm0', exact: true })).toBeAttached();
-    await page.getByRole('combobox', { name: 'Requested Run Mode', exact: true }).selectOption(JSON.stringify('direct-run'));
-    await root(page).locator('input').fill('/entry original');
+    await chooseQuick(page, 'Run Mode', 'Direct Run');
+    await setQuickRoot(page, '/entry original');
+    const rootField = quickField(page, 'Direct / Pure Direct Root');
+    await rootField.click();
     await delayed(page, root(page));
-    await page.getByRole('combobox', { name: 'Requested Run Mode', exact: true }).selectOption(JSON.stringify('pure-direct-run'));
-    await page.evaluate(() => window.__directoryPicker.finish('/stale mode'));
-    await expect(root(page).locator('input')).toHaveValue('/entry original');
-    await create(page);
-    await page.getByRole('combobox', { name: 'Requested Run Mode', exact: true }).focus();
-    await page.getByRole('combobox', { name: 'Requested Run Mode', exact: true }).selectOption(JSON.stringify('direct-run'));
-    await root(page).locator('input').fill('/config original');
-    await delayed(page, root(page));
-    await root(page).locator('input').fill('/config newer');
+    await root(page).locator('input').fill('/newer draft');
     await page.evaluate(() => window.__directoryPicker.finish('/stale typed'));
-    await expect(root(page).locator('input')).toHaveValue('/config newer');
-    await delayed(page, root(page)); await home(page);
+    await expect(root(page).locator('input')).toHaveValue('/newer draft');
+    await page.keyboard.press('Escape');
+    await create(page);
+    await chooseQuick(page, 'Run Mode', 'Direct Run');
+    await delayed(page, root(page));
+    await home(page);
     await page.evaluate(() => window.__directoryPicker.fail(new Error('late wrong-tab error')));
-    await expect(root(page).locator('input')).toHaveValue('/entry original');
+    await expect(rootField).toHaveText('/entry original');
     await expect(page.getByRole('alert').filter({ hasText: 'late wrong-tab error' })).toHaveCount(0);
     await page.locator('.runner-row .nav-row').click();
-    await expect(root(page).locator('input')).toHaveValue('/config newer');
+    await chooseQuick(page, 'Run Mode', 'Direct Run');
     await delayed(page, root(page));
-    await page.evaluate(() => { const f = window.__nativeFixture; f.exit('pty-1', 0, f.sessions.get('pty-1').control); window.__directoryPicker.finish('/ended'); });
-    await expect(root(page).locator('input')).toHaveValue('/config newer');
+    await page.evaluate(() => {
+      const fixture = window.__nativeFixture;
+      fixture.exit('pty-1', 0, fixture.sessions.get('pty-1').control);
+      window.__directoryPicker.finish('/ended');
+    });
+    expect(await page.evaluate(() => localStorage.getItem('agent-runner-hub.preferences.v1'))).not.toContain('/ended');
   });
 }

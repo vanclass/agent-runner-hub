@@ -1,3 +1,4 @@
+import { chooseQuick, expectQuickChoice } from './quick-settings-actions.mjs';
 import { PNG } from 'pngjs';
 import { chooseAppPreference, openAppEntry, appItem } from './application-menu.mjs';
 
@@ -181,8 +182,8 @@ export function registerPtyViewport({ test, expect, transport, configure, create
       };
     });
     await configure(page); if (!single) await create(page);
-    await expect(page.getByRole('combobox', { name: 'Requested Model', exact: true }).getByRole('option', { name: 'm0', exact: true })).toBeAttached();
-    await page.getByRole('combobox', { name: 'Requested Run Mode', exact: true }).selectOption(JSON.stringify('task-run'));
+    await expectQuickChoice(page, 'Model', 'm0');
+    await chooseQuick(page, 'Run Mode', 'Task Run');
     const input = page.locator('textarea[data-instruction]');
     await expect(input).toBeEnabled();
     const draft = '원본 submitted instruction\n' + (long ? '한국어 English multiline\n'.repeat(12) : '') + 'English multiline 끝';

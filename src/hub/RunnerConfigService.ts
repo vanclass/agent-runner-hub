@@ -63,6 +63,17 @@ export class RunnerConfigService {
       || account.agent_id !== this.observedAgentId) return;
     return this.optionCatalogs.options(scope, account, partial);
   }
+  sharedOptions(provider: string, account?: ConfigAccount) {
+    const scope = this.scope;
+    if (scope) return this.optionCatalogs.options(scope,
+      account?.agent_id === provider ? account : { agent_id: provider, profile_name: '' }, true);
+  }
+  sharesOptionsWith(service: RunnerConfigService) {
+    return this.scope !== undefined && this.scope === service.scope;
+  }
+  sharedOptionsError(account?: ConfigAccount) {
+    return this.scope ? this.optionCatalogs.error(this.scope, this.optionKey(account)) : '';
+  }
   providerOutcomeUnknown = false;
   draft: ConfigDesired = {};
   plan?: ConfigPlan;

@@ -201,10 +201,11 @@ for (const unbound of [false, true]) test(`verified same-session readiness recov
     const resources = performance.getEntriesByType('resource').map(entry => entry.name);
     const { default: React } = await import(resources.find(url => /\/react\.js\?/.test(url)));
     const { default: { createRoot } } = await import(resources.find(url => /\/react-dom_client\.js\?/.test(url)));
-    const { HubSelectionSettings } = await import('/src/hub/SingleEntryComposer.tsx');
+    const { SingleEntryQuickSettings } = await import('/src/hub/RunnerQuickSettings.tsx');
     const host = document.createElement('div'); host.id = 'recovered-settings'; document.body.append(host);
+    Object.assign(host.style, { position: 'fixed', bottom: '16px', left: '16px', width: '560px', zIndex: '100' });
     const root = createRoot(host);
-    const render = () => root.render(React.createElement(HubSelectionSettings, { entry: selections }));
+    const render = () => root.render(React.createElement(SingleEntryQuickSettings, { selections }));
     let observation, editable = true;
     if (unbound) { fixture.current.target = ''; fixture.changed(); fixture.hold = true; }
     const selections = new HubSelections(() => service, render, {}, () => {}, () => editable, () => observation);
@@ -226,10 +227,11 @@ for (const unbound of [false, true]) test(`verified same-session readiness recov
   else expect(result.defaults.model.model).toBe('m0');
   expect(result.after).toBe(result.requests);
   const settings = page.locator('#recovered-settings');
-  const account = settings.getByRole('combobox', { name: 'Requested Account', exact: true });
+  const account = settings.getByRole('button', { name: /^Account · / });
   await expect(account).toBeEnabled();
-  await account.selectOption({ label: 'codex / first' });
-  await expect(account).toHaveValue(JSON.stringify({ agent_id: 'codex', profile_name: 'first' }));
+  await account.dispatchEvent('click');
+  await settings.getByRole('dialog').getByRole('button', { name: 'first', exact: true }).dispatchEvent('click');
+  await expect(account).toHaveText('first');
 });
 
 for (const available of [true, false]) {

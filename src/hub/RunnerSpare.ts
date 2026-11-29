@@ -3,6 +3,7 @@ import type { RunnerSession } from './RunnerSessions';
 import { idleReason } from './singleEntry';
 import type { RunnerInstallation } from './runnerInstallation';
 import type { RestartTarget } from './RunnerRestarts';
+import type { ConfigAccount } from './runnerConfigContract';
 
 type SpareSnapshot = Readonly<{
   state: 'unavailable' | 'preparing' | 'ready' | 'disposed';
@@ -11,7 +12,7 @@ type SpareSnapshot = Readonly<{
 }>;
 export type SpareEvent = { operation: 'spare-prepared' | 'spare-failed'; detail?: HubText };
 type Slot = { session: RunnerSession; generation: number; launched: boolean; prepared?: boolean; restarting?: boolean;
-  settleRestart?: () => void;
+  settleRestart?: () => void; catalogProviderChanged?: boolean;
   timer?: ReturnType<typeof setTimeout> };
 
 // Owns only speculative session lifetime. RunnerSession and the native registry still own all PTY resources.
@@ -39,6 +40,40 @@ export class RunnerSpare {
     // Read-only catalog ownership survives inspection's temporary assignment lock.
     return slot?.launched && !slot.restarting && slot.session.control.snapshot.state === 'ready'
       ? slot.session : undefined;
+  }
+  loadCatalog(provider: string, account?: ConfigAccount) {
+    const session = this.optionsSource, slot = this.slot;
+    if (!session || !slot || !session.control.observationFresh || !session.control.config.providers
+      || this.snapshot.state !== 'ready' && !this.catalogOnly(slot) || session.control.busy) return;
+    if (session.control.config.observedAgentId !== provider) slot.catalogProviderChanged = true;
+    return this.inspectCatalog(session, provider, account);
+  }
+  private catalogOnly(slot: Slot) {
+    return slot.catalogProviderChanged || slot.session.control.config.observedAgentId === 'none'
+      && slot.session.control.config.supports('select_provider');
+  }
+  private async inspectCatalog(session: RunnerSession, provider: string, account?: ConfigAccount) {
+    const token = Symbol('Single Entry catalog');
+    if (!session.reserve(token)) throw new HubError(msg('config.notReady'));
+    try {
+      const { control } = session, { config } = control;
+      if (config.observedAgentId !== provider) {
+        const result = await config.selectProvider(provider);
+        if (!result?.confirmed) throw new HubError(result?.reason || config.error
+          || msg('config.requestFailed', { code: result?.code ?? 'CONFIG_PROVIDER_REJECTED' }));
+        const snapshot = await control.fresh(config.observedAgentId === provider);
+        if (snapshot.observation?.selection.agent_id !== provider || config.observedAgentId !== provider)
+          throw new HubError(msg('config.identityChanged'));
+      }
+      if (this.optionsSource !== session) throw new HubError(msg('config.identityChanged'));
+      const current = await config.inspect(undefined, true);
+      if (!current?.catalog) throw new HubError(current?.error || msg('config.incomplete'));
+      if (account && !config.optionsFor(account) && current.catalog.options.accounts.some(choice =>
+        choice.agent_id === account.agent_id && choice.profile_name === account.profile_name)) {
+        const destination = await config.inspect(account, true);
+        if (!destination?.catalog) throw new HubError(destination?.error || msg('config.incomplete'));
+      }
+    } finally { session.release(token); }
   }
   setInstallation(installation: RunnerInstallation | null) {
     if (this.current.state === 'disposed') return;
@@ -108,7 +143,15 @@ export class RunnerSpare {
     }
     if (slot.launched && session.control.observationFresh && session.control.snapshot.observation) {
       const reason = this.canonicalReason(session);
-      if (reason) { this.fail(reason); return; }
+      if (reason) {
+        if (this.catalogOnly(slot)) {
+          clearTimeout(slot.timer);
+          this.current = { ...this.current, state: 'unavailable', detail: msg('spare.unavailable', { reason }) };
+          this.changed();
+          return;
+        }
+        this.fail(reason); return;
+      }
       if (!this.readinessReason(session)) {
         clearTimeout(slot.timer);
         this.current = { ...this.current, state: 'ready', detail: msg('spare.ready') };

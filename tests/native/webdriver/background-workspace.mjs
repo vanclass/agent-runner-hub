@@ -63,10 +63,15 @@ export function backgroundWorkspace(runnerRoot) {
       assert.equal(await tabs.active(), first);
       assert.deepEqual(identity(await visibleConnection(browser, runnerRoot)), identity(firstConnection));
       await hub.wait(async () => (await observations.active())?.activity === 'idle', 'Runner did not reach authoritative idle');
-      await hub.wait(async () => (await hub.field('mode'))?.options?.some(option =>
-        option.value === 'pure-direct-run' && !option.disabled), 'Requested mode catalog unavailable');
-      await hub.edit('mode', 'pure-direct-run');
-      assert.equal((await settings.savedTab(first)).runMode, 'pure-direct-run');
+      let savedMode;
+      await hub.wait(async () => {
+        const mode = await hub.field('mode');
+        savedMode = mode?.options?.find(option => !option.disabled && option.value !== mode.value
+          && ['task-run', 'issue-run'].includes(option.value))?.value;
+        return !!savedMode;
+      }, 'No alternate Task or Issue Run mode available');
+      await hub.edit('mode', savedMode);
+      await hub.wait(async () => (await settings.savedTab(first))?.runMode === savedMode, 'Confirmed mode was not saved');
 
       await hub.draft('runner', '/help');
       await hub.submit('runner');
@@ -126,7 +131,7 @@ export function backgroundWorkspace(runnerRoot) {
       const connection = await visibleConnection(browser, runnerRoot);
       assert.equal(connection.tab, first);
       await hub.openConfiguration();
-      await hub.wait(async () => (await hub.field('mode'))?.value === 'pure-direct-run', 'Saved tab mode was not restored');
+      await hub.wait(async () => (await hub.field('mode'))?.value === savedMode, 'Saved tab mode was not restored');
 
       await tabs.requestRemoval(second);
       assert.ok(await tabs.removalPrompt());

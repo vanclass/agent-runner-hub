@@ -161,12 +161,7 @@
     "restorationUncertain": "Runner launched. Context restoration is unconfirmed. {{detail}}"
   },
   "panel": {
-    "runnerManagement": "Runner management",
-    "title": "Task settings",
-    "execution": "Execution Mode",
-    "model": "Model Settings",
-    "fast": "Fast",
-    "retained": "Saved value retained: {{value}} · unavailable for this model. Select a supported value before applying."
+    "runnerManagement": "Runner management"
   },
   "setup": {
     "title": "Connect your AgentRunner",
@@ -252,10 +247,7 @@
     "status": "Runner work"
   },
   "config": {
-    "effectiveProvider": "Effective Provider: {{provider}}",
-    "startupProvider": "Configured Startup Provider: {{provider}}",
     "providerNone": "None",
-    "providerUnavailable": "Unavailable",
     "testAccountFailed": "{{diagnostic}}. Configure the test account under Settings > Test settings in the opened Runner installation.",
     "finalInspectFailed": "Confirmed receipts were retained, but final inspection failed: {{diagnostic}}",
     "confirmation": "Use the supported Runner interaction controls for explicit confirmation, then inspect and plan again. Unsupported owners block input.",
@@ -268,10 +260,8 @@
     "stalePlan": "Runner state changed or the plan is stale. Inspect and explicitly create a new plan.",
     "unsupported": "This Runner does not offer supported guarded session configuration. Update or select a Runner with options_revision support.",
     "notReady": "Runner control is not ready.",
-    "unlisted": "Not in verified options",
     "incomplete": "A complete, consistent candidate list is unavailable. Select another ready Runner or reopen the Hub to load choices again.",
     "chooseTarget": "Choose settings from the verified candidates. This new Runner has no selected Target.",
-    "rootHelp": "Choose an explicit absolute working directory for Direct modes. Runner validates access and Pure Direct policy during plan and apply.",
     "defaultsUnresolved": "Saved defaults lack a verified identity or combination: {{fields}}. Nothing was substituted.",
     "reasoning": "Reasoning effort",
     "root": "Direct / Pure Direct Root",
@@ -473,8 +463,7 @@
     "attachmentsUnavailable": "No connected process. Attachments are unavailable."
   },
   "common": {
-    "singleEntry": "Single Entry",
-    "notConnected": "Not connected"
+    "singleEntry": "Single Entry"
   },
   "quick": {
     "label": "Runner quick settings",
@@ -532,14 +521,10 @@
     "renameNamed": "Rename {{name}}"
   },
   "entry": {
-    "defaultsLabel": "Single Entry defaults",
-    "selectAccount": "Select an account",
+    "clearAccount": "Clear account",
     "useRunner": "Use Runner's verified setting",
-    "defaultsHelp": "Requested settings are saved locally, then resolved and applied through the allocated Runner’s authenticated API before submission. Supported confirmations use Hub interaction controls.",
     "instructions": "Single Entry instructions",
-    "placeholder": "Write an instruction…",
-    "field": "Requested {{field}}",
-    "restored": "Restored defaults are requests only. They are checked again against fresh settings in the assigned Runner before sending."
+    "placeholder": "Write an instruction…"
   },
   "recovery": {
     "auto": {

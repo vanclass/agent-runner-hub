@@ -1,3 +1,4 @@
+import { chooseQuick } from './quick-settings-actions.mjs';
 export function registerInstructionHistory({ test, expect, transport, configure, create }) {
   test('instruction history starts empty when the same idle session gets a new tab', async ({ page }) => {
     await transport(page, undefined, { work: true, auto: true });
@@ -64,7 +65,7 @@ export function registerInstructionHistory({ test, expect, transport, configure,
     await configure(page);
     await create(page);
     await create(page);
-    await page.getByRole('combobox', { name: 'Requested Project / Target', exact: true }).selectOption({ label: 'Exact' });
+    await chooseQuick(page, 'Project / Target', 'Exact');
 
     const input = page.locator('textarea[data-instruction]');
     const single = page.getByRole('button', { name: 'Single Entry', exact: true });

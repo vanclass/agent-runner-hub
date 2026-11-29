@@ -1,10 +1,11 @@
+import { chooseQuick } from './quick-settings-actions.mjs';
 export function registerComposerSubmission({ test, expect, transport, configure, create }) {
   for (const single of [false, true]) for (const variant of ['complete', 'owner', 'project', 'missing', 'fields', 'unavailable', 'mismatch'])
     test(`TaskRun prepared instruction ${single ? 'Single Entry' : 'Runner'} ${variant}`, async ({ page }) => {
       await transport(page, undefined, { work: true, auto: true, workMode: variant === 'mismatch' ? 'rejected' : 'started' }); await configure(page); await create(page);
       if (single) await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
-      await page.getByRole('combobox', { name: 'Requested Run Mode', exact: true }).selectOption(JSON.stringify('task-run'));
-      await page.getByRole('combobox', { name: 'Requested Project / Target', exact: true }).selectOption({ label: 'Exact' });
+      await chooseQuick(page, 'Run Mode', 'Task Run');
+      await chooseQuick(page, 'Project / Target', 'Exact');
       if (variant === 'unavailable') await page.evaluate(async () => {
         for (const [id, session] of window.__nativeFixture.sessions) {
           if (!session.feature) continue;
@@ -55,7 +56,7 @@ export function registerComposerSubmission({ test, expect, transport, configure,
       };
     }, outcome);
     await configure(page); await create(page);
-    await page.getByRole('combobox', { name: 'Requested Run Mode', exact: true }).selectOption(JSON.stringify('task-run'));
+    await chooseQuick(page, 'Run Mode', 'Task Run');
     if (single) await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
     const input = page.locator('textarea[data-instruction]');
     const height = () => input.evaluate(n => n.getBoundingClientRect().height);

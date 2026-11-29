@@ -4,16 +4,24 @@ import type { EntryDefaults } from './singleEntry';
 import type { RunnerConfigService } from './RunnerConfigService';
 import type { OptionCatalog } from './RunnerOptionCatalogs';
 import { copy, same, isSessionProvider, type ConfigCatalog, type ConfigDesired, type ConfigInspect, type ConfigSettings } from './runnerConfigContract';
-import { configToEntryDefaults, currentProviderDefaults } from './runnerConfigDefaults';
+import { configToEntryDefaults, currentProviderDefaults, savedProvider } from './runnerConfigDefaults';
+import type { ConfigAccount, SessionProvider } from './runnerConfigContract';
 import type { RunnerObservation } from './runnerControl';
 import { runModes } from './runnerWork';
 import type { RunMode } from './RunnerNavigation';
+
+export type EntryCatalogAccess = {
+  matching: (provider: SessionProvider, source: RunnerConfigService) => RunnerConfigService | undefined;
+  loadSpare: (provider: SessionProvider, account?: ConfigAccount) => Promise<void> | undefined;
+};
 
 /** Owns saved requests independently of the Runner's actual settings. */
 export class HubSelections {
   defaults: EntryDefaults;
   get catalog() {
     const source = this.source();
+    if (this.entryCatalogs && this.defaults.provider)
+      return source?.sharedOptions(this.defaults.provider, this.defaults.accountIdentity);
     const service = this.inspectionEdits ? source : this.catalogSource;
     if (source && service !== source) return;
     return service?.optionsFor(this.defaults.accountIdentity) ?? service?.currentCatalog;
@@ -38,25 +46,32 @@ export class HubSelections {
     private readonly observation: (service: RunnerConfigService) => RunnerObservation | undefined = () => undefined,
     private readonly initialMode?: RunMode,
     private readonly commitTabMode?: (mode: RunMode) => void,
-    readonly restoreOnConnect = false) {
+    readonly restoreOnConnect = false, private readonly entryCatalogs?: EntryCatalogAccess) {
     this.defaults = projectEntryDefaults(defaults) ?? {};
     this.restoredDefaults = Object.keys(this.defaults).some(key => key !== 'allocationPolicy'
       && (initialMode === undefined || key !== 'root'));
     if (initialMode !== undefined) this.defaults.runMode = initialMode;
+    if (entryCatalogs) {
+      const provider = savedProvider(this.defaults);
+      if (provider) this.defaults.provider = provider;
+    }
   }
   get editable() { return this.canEdit(); }
   get effectiveAgentId() {
-    return this.source()?.observedAgentId;
+    return this.defaults.provider && this.entryCatalogs ? this.defaults.provider : this.source()?.observedAgentId;
   }
-  get configuredStartupAgentId() {
-    const service = this.source();
-    return service && this.observation(service)?.configured_startup_agent_id;
-  }
+  get providerOptions() { return this.source()?.providers?.providers.filter(p => isSessionProvider(p.agent_id)); }
+  get providersLoading() { return this.source()?.providersRefreshing ?? false; }
+  get providersError() { return this.source()?.providersError ?? ''; }
   get initialized() {
     return this.restoredDefaults || Object.keys(this.defaults).some(key => !['allocationPolicy', 'root'].includes(key)
       && (this.initialMode === undefined || key !== 'runMode'));
   }
   initialize() {
+    if (this.entryCatalogs && this.defaults.provider) {
+      this.loadRequestedOptions(this.defaults.provider, this.entryCatalogs);
+      return;
+    }
     const service = this.source();
     const unsupported = msg('config.unsupported');
     if (same(this.detail, unsupported) && !service?.inspectionUnsupported) {
@@ -106,7 +121,63 @@ export class HubSelections {
     this.defaults = { ...snapshot, provider };
     this.save(copy(this.defaults));
   }
+  selectProvider(provider: string) {
+    if (!this.entryCatalogs || !this.editable || !isSessionProvider(provider)
+      || !this.providerOptions?.some(option => option.agent_id === provider && option.available)
+      || this.defaults.provider === provider) return;
+    const providerPreferences = this.savedProviders();
+    const previous = this.defaults.provider;
+    const { accountIdentity, model } = this.defaults;
+    if (previous) providerPreferences[previous] = {
+      accountIdentity: accountIdentity?.agent_id === previous ? accountIdentity : null,
+      model: model?.agent_id === previous ? model : null,
+    };
+    const picks = providerPreferences[provider];
+    this.defaults = { ...this.defaults, provider, providerPreferences, initialized: true,
+      accountIdentity: picks?.accountIdentity ?? undefined, model: picks?.model ?? undefined };
+    this.catalogFailure = undefined;
+    this.detail = '';
+    this.save(copy(this.defaults));
+    this.changed();
+  }
+
+  private catalogFailure?: { provider: SessionProvider; account?: ConfigAccount; source: RunnerConfigService };
+  private loadRequestedOptions(provider: SessionProvider, access: EntryCatalogAccess) {
+    const source = this.source(), catalog = this.catalog, account = this.defaults.accountIdentity;
+    const missing = !catalog?.accountsAvailable || !!account && catalog.options.accounts.some(choice => same(choice, account))
+      && catalog.inspection.model_catalog_status === 'missing';
+    const failed = this.catalogFailure;
+    if (!source || !missing || !this.editable || this.loadingOptions || this.inspectionEdits
+      || failed && failed.provider === provider && same(failed.account, account) && failed.source === source) return;
+    const matching = access.matching(provider, source);
+    const exact = catalog?.accountsAvailable ? account : undefined;
+    this.loadingOptions = true;
+    const pending = matching ? matching.lookupOptions(exact) : access.loadSpare(provider, exact);
+    if (!pending) {
+      this.loadingOptions = false;
+      this.detail = matching?.sharedOptionsError(exact) || this.detail;
+      return;
+    }
+    this.detail = '';
+    void this.settleRequestedOptions(pending, { provider, account, source }, matching, exact);
+  }
+  private async settleRequestedOptions(pending: Promise<void>, identity: NonNullable<HubSelections['catalogFailure']>,
+    matching?: RunnerConfigService, exact?: ConfigAccount) {
+    let failure: HubText = '';
+    try { await pending; failure = matching?.sharedOptionsError(exact) || ''; }
+    catch (reason) { failure = errorText(reason); }
+    finally {
+      this.loadingOptions = false;
+      if (this.defaults.provider === identity.provider && same(this.defaults.accountIdentity, identity.account)
+        && this.source() === identity.source && failure) {
+        this.catalogFailure = identity;
+        this.detail = failure;
+      }
+      this.changed();
+    }
+  }
   private observeProvider(service: RunnerConfigService) {
+    if (this.entryCatalogs) return;
     const provider = service.observedAgentId;
     const sameSource = this.providerSource === service;
     if (sameSource && this.providerRevision === service.providerRevision) return;
@@ -136,6 +207,24 @@ export class HubSelections {
   }
   setDefault<K extends keyof EntryDefaults>(key: K, value: EntryDefaults[K]) {
     this.updateDefault(key, value);
+  }
+  changeRequested(desired: ConfigDesired) {
+    if (desired.account) this.setDefault('accountIdentity', desired.account);
+    else if (desired.run_mode) this.updateDefault('runMode', desired.run_mode, undefined, desired.root);
+    else if (desired.root !== undefined) this.setDefault('root', desired.root);
+    else if (desired.target !== undefined) {
+      const target = this.catalog?.options.targets.find(option => option.id === desired.target);
+      if (target) this.setDefault('target', { binding_state: 'bound', owner: target.owner, project: target.project });
+      else if (!desired.target) this.setDefault('target', undefined);
+    } else {
+      const { model } = this.defaults, provider = this.effectiveAgentId;
+      const id = desired.model?.id ?? model?.model;
+      const effort = desired.model?.reasoning_effort ?? model?.reasoning_effort;
+      const tier = desired.service_tier ?? model?.service_tier;
+      if (isSessionProvider(provider) && id && effort && tier) this.setDefault('model', {
+        agent_id: provider, model: id, reasoning_effort: effort, service_tier: tier,
+      });
+    }
   }
   refreshConfirmedCatalog() {
     this.attemptedCatalog = undefined;
@@ -180,12 +269,6 @@ export class HubSelections {
     if (providerCommit) {
       const saved = this.savedProviders();
       if (isSessionProvider(provider)) {
-        if (providerChanged && this.commitTabMode) {
-          const picks = saved[provider];
-          if (picks?.accountIdentity !== undefined) defaults.accountIdentity = picks.accountIdentity ?? undefined;
-          if (picks?.model !== undefined) defaults.model = picks.model ?? undefined;
-          else if (!same(defaults.accountIdentity, current?.account)) defaults.model = undefined;
-        }
         saved[provider] = { accountIdentity: defaults.accountIdentity ?? null, model: defaults.model ?? null };
         if (this.commitTabMode) defaults.provider = provider;
       }
@@ -203,11 +286,11 @@ export class HubSelections {
     this.save(copy(this.defaults));
     this.changed();
   }
-  private updateDefault<K extends keyof EntryDefaults>(key: K, value: EntryDefaults[K], commitOrder?: () => void) {
+  private updateDefault<K extends keyof EntryDefaults>(key: K, value: EntryDefaults[K], commitOrder?: () => void, root?: string) {
     if (!this.editable) return;
     if (key === 'runMode' && this.commitTabMode
       && (value === undefined || !this.source())) return;
-    const projected = projectEntryDefaults({ ...this.defaults, [key]: value,
+    const projected = projectEntryDefaults({ ...this.defaults, [key]: value, ...(root !== undefined && { root }),
       ...(!['allocationPolicy', 'root'].includes(key) ? { initialized: true } : {}) });
     if (!projected || value !== undefined && !this.choiceAllowed(key, value)) return;
     const provider = this.effectiveAgentId;
@@ -215,17 +298,21 @@ export class HubSelections {
       const saved = this.savedProviders();
       saved[provider] = { ...saved[provider], [key]: projected[key] ?? null };
       projected.providerPreferences = saved;
-      if (this.commitTabMode) projected.provider = provider;
+      if (this.commitTabMode || this.entryCatalogs) projected.provider = provider;
     }
     this.inspectionEdits?.add(key);
     const committedMode = key === 'runMode' && (commitOrder || projected.runMode !== this.defaults.runMode)
       ? projected.runMode as RunMode : undefined;
     this.defaults = projected;
+    if (this.entryCatalogs && key === 'accountIdentity') {
+      this.catalogFailure = undefined;
+      this.detail = '';
+    }
     if (committedMode) this.commitTabMode?.(committedMode);
     commitOrder?.();
     this.save(copy(projected));
     this.changed();
-    if (key === 'accountIdentity') void this.inspectOptions();
+    if (key === 'accountIdentity' && !this.entryCatalogs) void this.inspectOptions();
   }
   private choiceAllowed(key: keyof EntryDefaults, value: unknown) {
     if (key === 'allocationPolicy' || key === 'root') return true;
@@ -276,6 +363,7 @@ export class HubSelections {
     try {
       if (lookup) await lookup;
       if (settings) await settings;
+      if (this.entryCatalogs && before.provider !== this.defaults.provider) return;
       const effective = service.currentCatalog;
       const catalog = service.optionsFor(account) ?? effective;
       if (!this.editable || this.source() !== service || this.attempted !== service || revision !== service.providerRevision) {
@@ -321,7 +409,10 @@ export class HubSelections {
         if (!verified || !catalog.options.run_modes.includes('task-run')
           || !['target', 'account', 'run_mode', 'model', 'service_tier'].every(key => available[key] === true))
           throw new HubError(msg('config.incomplete'));
-        const initial: EntryDefaults = { ...verified, initialized: true, runMode: 'task-run' };
+        const provider = service.observedAgentId;
+        const initial: EntryDefaults = { ...verified, initialized: true,
+          ...(!this.commitTabMode && { runMode: 'task-run' }),
+          ...(this.entryCatalogs && isSessionProvider(provider) && { provider }) };
         if (this.initialMode !== undefined) delete initial.root;
         // Account edits invalidate dependent model defaults, including explicit account clears.
         for (const key of edits) delete initial[key];

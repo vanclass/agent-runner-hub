@@ -1,3 +1,4 @@
+import { chooseQuick, expectQuickChoice, quickField } from './quick-settings-actions.mjs';
 import { appItem, openAppMenu, openAppEntry, chooseAppPreference } from './application-menu.mjs';
 export function registerWG2({ test, expect, transport, configure }) {
   for (const display of ['unified', 'run-mode']) for (const scenario of ['always-new', 'reuse-idle', 'reuse-same-mode', 'missing', 'busy']) {
@@ -33,10 +34,9 @@ export function registerWG2({ test, expect, transport, configure }) {
   }
   for (const theme of ['Light', 'Black']) test(`WG2 ${theme} rendered persistence and account rejection`, async ({ page }, info) => {
     await transport(page, undefined, { work: true, auto: true }); await configure(page);
-    const account = page.getByRole('combobox', { name: 'Requested Account', exact: true });
+    const account = quickField(page, 'Account');
     await expect(account).toBeEnabled();
-    await expect(account.getByRole('option', { name: 'Select an account', exact: true })).toBeAttached();
-    await account.selectOption('');
+    await chooseQuick(page, 'Account', 'Clear account');
     await chooseAppPreference(page, 'view', 'theme', theme.toLowerCase());
     await openAppEntry(page, 'runner', 'allocation');
     const policy = appItem(page, 'allocation');
@@ -45,8 +45,8 @@ export function registerWG2({ test, expect, transport, configure }) {
     await appItem(page, 'reuse-same-mode').click();
     await info.attach(`${theme}-allocation`, { body: await page.screenshot(), contentType: 'image/png' });
     await page.keyboard.press('Escape'); await page.reload();
-    await expect(account.getByRole('option', { name: 'codex / first', exact: true })).toBeAttached();
-    await expect(account).toBeEnabled(); await expect(account).toHaveValue('');
+    await expectQuickChoice(page, 'Account', 'first');
+    await expect(account).toBeEnabled(); await expect(account).toHaveText('—');
     await expect(page.getByText('Runner control channel is not ready', { exact: false })).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Refresh available choices' })).toHaveCount(0);
     await page.getByRole('textbox', { name: 'Single Entry instructions', exact: true }).fill('unresolved account');

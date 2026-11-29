@@ -128,9 +128,6 @@ export function configurationSelection(runnerRoot, directRoot) {
           if (surface === 'Runner') await hub.addRunner();
           await hub.wait(async () => (await hub.providerLabels()).includes(`Effective Provider: ${providerLabel(provider)}`),
             'Effective Provider unavailable: ' + surface);
-          const startupLabel = providerLabel(process.env.HUB_EXPECTED_STARTUP_PROVIDER ?? provider);
-          await hub.wait(async () => (await hub.providerLabels()).includes(`Configured Startup Provider: ${startupLabel}`),
-            'Configured Startup Provider unavailable: ' + surface);
         }
         const after = await inspection(browser, connection);
         assert.equal(after.result.reply.revision, before.result.reply.revision, 'Hub draft must not apply native configuration');

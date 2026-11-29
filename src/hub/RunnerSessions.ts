@@ -42,8 +42,7 @@ export class RunnerSession {
   hubSelections?: HubSelections;
   private observedSettings?: { generation: number; mode?: RunMode; target?: EntryDefaults['target'] | null };
   get requestedRunMode() {
-    return this.hubSelections?.defaults.runMode
-      ?? (this.control.observationFresh ? this.control.snapshot.observation?.run_mode : undefined);
+    return this.control.observationFresh ? this.control.snapshot.observation?.run_mode : undefined;
   }
   private submittedAttempt?: { attempt: WorkAttempt; draft: string };
   private submittedCommand?: { attempt: CommandAttempt; draft: string };
@@ -518,8 +517,7 @@ export class RunnerSession {
     return this.control.observationFresh && observation?.run_mode === 'issue-run'
       && observation.target.binding_state === 'unset' && observation.target.owner === '' && observation.target.project === '';
   }
-  private async submitInstruction(draft: string, defaults: EntryDefaults, briefRun = false) {
-    if (this.hubSelections?.loadingOptions) throw new HubError(msg('config.notReady'));
+  private async submitInstruction(draft: string, briefRun = false) {
     const ready = () => {
       if (this.disposed || this.view.closing || this.view.status !== 'running' || this.reservation)
         throw new HubError(msg('runtime.session.ownershipChanged'));
@@ -527,12 +525,11 @@ export class RunnerSession {
       if (reason) throw new HubError(msg('runtime.entry.unsent', { reason }));
     };
     ready();
-    if (this.issueTargetUnset && !defaults.target && (defaults.runMode ?? 'issue-run') === 'issue-run')
-      throw new HubError(msg('config.chooseTarget'));
+    if (this.issueTargetUnset) throw new HubError(msg('config.chooseTarget'));
     let attempt: WorkAttempt | undefined;
     this.control.assignmentLocked = true;
     try {
-      const result = await submitConfiguredWork<WorkAttempt | BriefResult>(this.control.config, this.control.work, defaults, draft, async () => {
+      const result = await submitConfiguredWork<WorkAttempt | BriefResult>(this.control.config, this.control.work, {}, draft, async () => {
         this.control.assignmentLocked = false;
         await this.control.fresh(true); ready();
         await this.references.preflight();
@@ -606,8 +603,7 @@ export class RunnerSession {
           && !this.control.config.currentCatalog) throw new HubError(msg('config.notReady'));
         if (briefRun && this.requestedRunMode !== 'issue-run') return;
         this.composerCompact = true;
-        const defaults = copy(this.hubSelections?.defaults ?? {});
-        await this.submitInstruction(draft, defaults, briefRun);
+        await this.submitInstruction(draft, briefRun);
         return;
       }
       this.composerCompact = true;
@@ -764,8 +760,22 @@ export class RunnerSessions {
     this.savedSelections = { ...savedSelections };
     this.entry = new SingleEntry(() => [...this.sessions.values()],
       (location, token, provider) => this.allocate(location, token, undefined, provider), () => this.changed(), defaults, saveDefaults,
-      () => this.spare.optionsSource ?? [...this.sessions.values()].find(s => s.assignmentAvailable),
-      id => this.navigation.snapshot.affinities[id]);
+      () => this.spare.optionsSource ?? [...this.sessions.values()].find(s => this.entryCatalogSession(s)),
+      id => this.navigation.snapshot.affinities[id], {
+        matching: (provider, source) => {
+          const spare = this.spare.optionsSource;
+          if (spare?.control.config.observedAgentId === provider && spare.control.observationFresh)
+            return spare.control.config;
+          return [...this.sessions.values()].find(s => this.entryCatalogSession(s) && !s.control.busy
+            && s.control.config.sharesOptionsWith(source) && s.control.config.observedAgentId === provider)?.control.config;
+        },
+        loadSpare: (provider, account) => this.spare.loadCatalog(provider, account),
+      });
+  }
+  private entryCatalogSession(session: RunnerSession) {
+    const root = this.spare.snapshot.installation?.root;
+    return !!root && RunnerOptionCatalogs.rootKey(session.tab.installationRoot) === RunnerOptionCatalogs.rootKey(root)
+      && session.control.observationFresh && session.control.config.inspectionApplicable && !session.view.closing;
   }
   getSelections(id?: string) { return id ? this.selections.get(id) : undefined; }
   private prepareSavedOptions(root: string, defaults: EntryDefaults) {
@@ -775,7 +785,7 @@ export class RunnerSessions {
   private bindSelections(session: RunnerSession, retained?: EntryDefaults, initialMode?: RunMode, restore = false) {
     const id = session.view.id, saved = this.savedSelections[id];
     if (saved) this.prepareSavedOptions(session.tab.installationRoot, saved);
-    const defaults = retained ?? saved ?? this.entry.defaults;
+    const defaults = retained ?? saved ?? {};
     const selections = new HubSelections(() => session.control.snapshot.state === 'ready'
       && !session.control.recovery.busy ? session.control.config : undefined,
     this.changed, defaults, (value, observed) => {
@@ -800,7 +810,10 @@ export class RunnerSessions {
     this.restorationScheduled = true;
     queueMicrotask(() => {
       this.restorationScheduled = false;
-      if (!this.disposed) for (const session of this.sessions.values()) void session.quick.restoreSaved();
+      if (this.disposed) return;
+      for (const session of this.sessions.values()) {
+        if (session.quick.restorationPending) void session.quick.restoreSaved();
+      }
     });
   }
   private readonly changed = () => {

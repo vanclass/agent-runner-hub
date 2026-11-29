@@ -6,7 +6,6 @@ import { Workspace } from './Workspace';
 import { useHubFileDrop, runnerAttachmentsDisabled, entryAttachmentsDisabled } from './hubFileDrop';
 import { HubLog } from './HubLog';
 import { createHubLogCapture } from './HubLogCapture';
-import { TaskPanel } from './TaskPanel';
 import { HubPreferences } from './preferences';
 import { NotificationSoundPlayer } from './notificationSoundPlayback';
 import { HubWorkNotifications } from './HubWorkNotifications';
@@ -175,11 +174,8 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
           retry: () => sessions.retryFailure(selectedId),
           dismiss: () => sessions.dismissFailure(selectedId),
         } : undefined}
-        installation={installation} hubLog={hubLog} selections={sessions.getSelections(selectedId ?? undefined)}
+        installation={installation} hubLog={hubLog}
         entry={sessions.entry} onSelectRunner={setSelectedId} />
-      <TaskPanel entry={sessions.entry} selections={sessions.getSelections(selectedId ?? undefined)}
-        control={sessions.get(selectedId ?? undefined)?.control}
-        scope={selectedId ?? 'single-entry'} />
     </div>
     {setupRequired && <InstallationDialog installation={installation} onVerified={appPreferences.onVerified}
       onClose={() => {}} setup={appPreferences} />}

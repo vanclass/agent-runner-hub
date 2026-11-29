@@ -1,3 +1,4 @@
+import { quickField, chooseQuick } from './quick-settings-actions.mjs';
 export function registerAttachmentOutcomes({ test, expect, ready, paste, requests, send, drop }) {
   test('attachment outcomes other pending references require explicit review of complete inventory', async ({ page }) => {
     await ready(page);
@@ -8,7 +9,7 @@ export function registerAttachmentOutcomes({ test, expect, ready, paste, request
     await expect(page.getByRole('button', { name: 'Include other pending references', exact: true })).toBeEnabled();
     expect(await requests(page)).toEqual([]);
     await page.getByRole('button', { name: 'Include other pending references', exact: true }).click();
-    await expect(page.getByRole('combobox', { name: 'Requested Run Mode', exact: true })).toBeEnabled();
+    await expect(quickField(page, 'Run Mode')).toBeEnabled();
     await expect(page.getByRole('textbox', { name: 'Runner instructions', exact: true })).toBeEnabled();
     await page.getByRole('textbox', { name: 'Runner instructions', exact: true }).press('Enter');
     await expect.poll(() => page.evaluate(() => [...window.__nativeFixture.sessions.values()].map(s => s.feature.work).filter(Boolean)), { timeout: 35000 }).toEqual(expect.arrayContaining([expect.objectContaining({ started_event_id: expect.any(Number), work_id: expect.any(Object) })]));
@@ -17,7 +18,7 @@ export function registerAttachmentOutcomes({ test, expect, ready, paste, request
   test('attachment outcomes Single Entry unknown admission cannot release or rebind its selection', async ({ page }) => {
     await ready(page, { unknownAdmission: true });
     await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
-    await page.getByRole('combobox', { name: 'Requested Run Mode', exact: true }).selectOption(JSON.stringify('task-run'));
+    await chooseQuick(page, 'Run Mode', 'Task Run');
     await paste(page, 'single-entry');
     await page.getByRole('textbox', { name: 'Single Entry instructions', exact: true }).fill('retain exact destination');
     await page.locator('textarea[data-instruction]').press('Enter');
@@ -48,7 +49,7 @@ export function registerAttachmentOutcomes({ test, expect, ready, paste, request
       await ready(page, { workMode: 'unknown' });
       if (entry) {
         await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
-        await page.getByRole('combobox', { name: 'Requested Run Mode', exact: true }).selectOption(JSON.stringify('task-run'));
+        await chooseQuick(page, 'Run Mode', 'Task Run');
       }
       await paste(page, entry ? 'single-entry' : 'runner');
       const input = page.getByRole('textbox', { name: entry ? 'Single Entry instructions' : 'Runner instructions', exact: true });

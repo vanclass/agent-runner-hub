@@ -1,3 +1,4 @@
+import { quickField, chooseQuick, expectQuickChoice, setQuickRoot } from './quick-settings-actions.mjs';
 import { appItem, openAppMenu, chooseAppPreference } from './application-menu.mjs';
 import { registerInstructionPresentation } from './instruction-presentation.mjs';
 import { drop } from './composer-attachments.mjs';
@@ -83,17 +84,13 @@ export function registerSingleEntryWork({ test, expect, transport, configure, cr
     await transport(page, undefined, { auto: true, work: true, ...options });
     await configure(page);
     await expect(page.locator('.spare-status')).toHaveCount(0);
-    await expect(page.getByRole('combobox', { name: 'Requested Model', exact: true }).getByRole('option', { name: 'm0', exact: true })).toBeAttached();
+    await expectQuickChoice(page, 'Model', 'm0');
   }
   test('Single Entry promotes its Provider-refreshed hidden spare and submits with that account', async ({ page }) => {
-    await ready(page);
-    await page.evaluate(() => {
-      const spare = window.__nativeFixture.sessions.get('pty-1');
-      spare.feature.config.current.account = { agent_id: 'claude', profile_name: 'first' };
-      spare.feature.config.current.model = { id: 'm1', reasoning_effort: 'high' };
-    });
-    await expect(page.locator('.account-settings')).toContainText('Effective Provider: Claude');
-    await expect(page.getByRole('combobox', { name: 'Requested Model', exact: true })).toHaveValue(/m1/);
+    await ready(page, { quick: true });
+    await chooseQuick(page, 'Provider', 'Claude');
+    await chooseQuick(page, 'Account', 'first');
+    await expectQuickChoice(page, 'Model', 'm1');
     const editor = page.locator('textarea[data-instruction]');
     await editor.fill('Check the promoted Claude Runner');
     await assign(page);
@@ -105,7 +102,7 @@ export function registerSingleEntryWork({ test, expect, transport, configure, cr
   });
   test('work Single Entry clears on fresh matching Discussion before the Work start marker', async ({ page }) => {
     await ready(page, { workMode: 'dispatch' });
-    await page.getByRole('combobox', { name: 'Requested Run Mode', exact: true }).selectOption(JSON.stringify('issue-run'));
+    await chooseQuick(page, 'Run Mode', 'Issue Run');
     await drop(page, ['/fixture/discussion.png']);
     const origin = page.getByRole('textbox', { name: 'Brief', exact: true });
     await origin.fill('Discuss this exact image');
@@ -145,7 +142,7 @@ export function registerSingleEntryWork({ test, expect, transport, configure, cr
   });
   test('work Single Entry defaults to a promoted spare focuses immediately and submits exactly once', async ({ page }, info) => {
     await ready(page);
-    await page.getByRole('combobox', { name: 'Requested Run Mode', exact: true }).selectOption(JSON.stringify('issue-run'));
+    await chooseQuick(page, 'Run Mode', 'Issue Run');
     await drop(page, ['/fixture/ordinary.png']);
     await expect(page.getByRole('checkbox', { name: 'Reuse an eligible idle Runner' })).toHaveCount(0);
     await page.locator('textarea[data-instruction]').fill('one instruction\n안녕 🌍');
@@ -181,7 +178,7 @@ export function registerSingleEntryWork({ test, expect, transport, configure, cr
   });
   test('work Single Entry explicit reuse preserves the selected visible process while always-new ignores it', async ({ page }) => {
     await ready(page); await create(page);
-    await expect(page.getByRole('combobox', { name: 'Requested Account', exact: true })).toBeEnabled();
+    await expect(quickField(page, 'Account')).toBeEnabled();
     await home(page);
 
     await chooseAppPreference(page, 'runner', 'allocation', 'reuse-idle');
@@ -276,7 +273,7 @@ export function registerSingleEntryWork({ test, expect, transport, configure, cr
     expect(state.terminal).toBe(false); expect(state.outcome).toBe('unknown');
   });
   test('work Single Entry session exit after dispatch retains uncertainty and never replays', async ({ page }) => {
-    await ready(page);
+    await ready(page, { workMode: 'dispatch' });
     await page.evaluate(() => { window.__nativeFixture.sessions.get('pty-1').feature.holdSubmit = true; });
     await page.locator('textarea[data-instruction]').fill('uncertain once'); await assign(page);
     await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests.filter(r => r.operation === 'work.submit').length), { timeout: 35000 }).toBe(1);
@@ -296,7 +293,7 @@ export function registerSingleEntryWork({ test, expect, transport, configure, cr
   for (const language of ['en', 'ko']) {
     test('work Single Entry keeps pending configuration interaction gated in ' + language, async ({ page }) => {
       await ready(page);
-      await page.getByRole('combobox', { name: 'Requested Run Mode', exact: true }).selectOption(JSON.stringify('issue-run'));
+      await chooseQuick(page, 'Run Mode', 'Issue Run');
       await page.evaluate(() => { window.__nativeFixture.sessions.get('pty-1').feature.config.holdOperation = 'session_config.apply'; });
       await page.locator('textarea[data-instruction]').fill('unsent during terminal interaction'); await assign(page);
       await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.features.results
@@ -328,17 +325,17 @@ export function registerSingleEntryWork({ test, expect, transport, configure, cr
     });
     test('work Single Entry catalogs configure exact account model Direct Root in ' + language, async ({ page }, info) => {
       await ready(page, { captureHubLog: true });
-      await expect(page.getByRole('combobox', { name: 'Requested Model', exact: true }).getByRole('option', { name: 'm0', exact: true })).toBeAttached();
+      await expectQuickChoice(page, 'Model', 'm0');
 
-      await expect(page.getByRole('combobox', { name: 'Requested Account', exact: true })).toBeEnabled();
-      await page.getByRole('combobox', { name: 'Requested Account', exact: true }).selectOption(JSON.stringify({ agent_id: 'codex', profile_name: 'second' }));
-      await expect(page.getByRole('combobox', { name: 'Requested Model', exact: true })).toBeEnabled();
-      await page.getByRole('combobox', { name: 'Requested Model', exact: true }).selectOption({ label: 's2' });
-      await page.getByRole('combobox', { name: 'Requested Reasoning effort', exact: true }).selectOption('high');
-      await page.getByRole('checkbox', { name: 'Fast', exact: true }).check();
-      await page.getByRole('combobox', { name: 'Requested Project / Target', exact: true }).selectOption(JSON.stringify({ binding_state: 'bound', owner: 'Project', project: 'Exact' }));
-      await page.getByRole('combobox', { name: 'Requested Run Mode', exact: true }).selectOption(JSON.stringify('direct-run'));
-      await page.getByRole('textbox', { name: 'Requested Direct / Pure Direct Root', exact: true }).fill('C:/explicit-root');
+      await expect(quickField(page, 'Account')).toBeEnabled();
+      await chooseQuick(page, 'Account', 'second');
+      await expect(quickField(page, 'Model')).toBeEnabled();
+      await chooseQuick(page, 'Model', 's2');
+      await chooseQuick(page, 'Reasoning effort', 'high');
+      await page.getByRole('button', { name: 'Fast off', exact: true }).click();
+      await chooseQuick(page, 'Project / Target', 'Exact');
+      await chooseQuick(page, 'Run Mode', 'Direct Run');
+      await setQuickRoot(page, 'C:/explicit-root');
       await page.locator('textarea[data-instruction]').fill('configured once');
       await assign(page);
       await expect.poll(() => page.evaluate(() => [...window.__nativeFixture.sessions.values()].map(s => s.feature.work).filter(Boolean)), { timeout: 35000 }).toEqual(expect.arrayContaining([expect.objectContaining({ started_event_id: expect.any(Number), work_id: expect.any(Object) })]));
@@ -382,9 +379,9 @@ export function registerSingleEntryWork({ test, expect, transport, configure, cr
         if (fault === 'inventory') s.items.push({ reference_id: 'a'.repeat(32), display_index: 1, display_name: 'pending', kind: 'file' });
       }, fault);
       if (fault === 'partial') {
-        await expect(page.getByRole('combobox', { name: 'Requested Model', exact: true }).getByRole('option', { name: 'm0', exact: true })).toBeAttached();
-        await page.getByRole('combobox', { name: 'Requested Run Mode', exact: true }).selectOption(JSON.stringify('issue-run'));
-        await page.getByRole('combobox', { name: 'Requested Project / Target', exact: true }).selectOption(JSON.stringify({ binding_state: 'bound', owner: 'Project', project: 'Exact' }));
+        await expectQuickChoice(page, 'Model', 'm0');
+        await chooseQuick(page, 'Run Mode', 'Issue Run');
+        await chooseQuick(page, 'Project / Target', 'Exact');
       }
       if (fault === 'legacy-account') {
         await page.evaluate(() => localStorage.setItem('agent-runner-hub.preferences.v1', JSON.stringify({ version: 1, language: 'en', theme: 'light', singleEntry: { account: 'first' } })));

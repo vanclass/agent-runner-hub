@@ -9,16 +9,13 @@ import { RunnerObservations } from './runner-observations.mjs';
 import { RunnerTabs } from './runner-tabs.mjs';
 import { RunnerTerminal } from './terminal-buffer.mjs';
 
-const configuration = {
-  account: ['.account-settings select', JSON.parse, JSON.stringify],
-  mode: ['.execution-settings label:first-of-type select', JSON.parse, JSON.stringify],
-  target: ['.execution-settings label:nth-of-type(2) select', JSON.parse, JSON.stringify],
-  model: ['.model-settings label:nth-of-type(1) select', JSON.parse, JSON.stringify],
-  reasoning: ['.model-settings label:nth-of-type(2) select', String, String],
-  fast: ['.model-settings .fast-option input'],
-  directRoot: ['.execution-settings .directory-input input']
-};
-
+const configuration = { provider: 1, account: 2, model: 3, reasoning: 4, fast: 5, mode: 6, target: 7, directRoot: 7 };
+const row = '.runner-quick-settings';
+const popup = row + ' .quick-popover';
+const trigger = name => row + ' .quick-grid > button:nth-child(' + configuration[name] + ')';
+const providers = { Codex: 'codex', Claude: 'claude', None: 'none' };
+const modes = { 'Pure Direct Run': 'pure-direct-run', 'Direct Run': 'direct-run', 'Task Run': 'task-run',
+  'Issue Run': 'issue-run', 'Subagent Run': 'subagent-run' };
 export class HubActions {
   constructor(browser) {
     this.browser = browser;
@@ -37,7 +34,7 @@ export class HubActions {
   }
 
   async openConfiguration() {
-    if (await this.dom.state('.task-panel.collapsed')) await this.dom.click('.task-panel-toggle');
+    await this.wait(() => this.dom.state(row), 'Quick Settings unavailable');
   }
 
   installationPath(location) {
@@ -81,37 +78,70 @@ export class HubActions {
   }
 
   async field(name) {
-    const [suffix, decode] = configuration[name];
-    const state = await this.dom.state('.task-panel ' + suffix);
+    const controls = await this.browser.execute(selector => Array.from(document.querySelectorAll(selector), node => ({
+      text: node.textContent, aria: node.getAttribute('aria-label'),
+      disabled: node.getAttribute('aria-disabled') === 'true', pressed: node.getAttribute('aria-pressed') === 'true',
+    })), row + ' .quick-grid > button');
+    const state = controls[configuration[name] - 1];
     if (!state) return null;
-    const parse = value => decode && value ? decode(value) : value || null;
-    return { ...state, value: name === 'fast' ? state.checked : parse(state.value),
-      options: state.options?.map(option => ({ ...option, value: parse(option.value) })) ?? null };
+    const provider = providers[controls[0].text];
+    const decode = value => {
+      if (!value || value === '—' || value === 'Clear account' || value.startsWith('Use Runner')) return null;
+      if (name === 'account') return { agent_id: provider, profile_name: value };
+      if (name === 'model') return { agent_id: provider, model: value,
+        reasoning_effort: controls[3].text, service_tier: controls[4].pressed ? 'fast' : 'default' };
+      if (name === 'mode') return modes[value] ?? value;
+      if (name === 'target') return value.toLowerCase() === 'workspace'
+        ? { binding_state: 'bound', owner: 'Workspace', project: '' }
+        : { binding_state: 'bound', owner: 'Project', project: value };
+      return value;
+    };
+    if (name === 'fast') return { ...state, value: state.pressed };
+    if (name === 'directRoot') return { ...state, value: decode(state.text) };
+    if (state.disabled) return { ...state, value: decode(state.text), options: [] };
+    await this.dom.click(trigger(name));
+    const options = await this.browser.execute(selector => Array.from(document.querySelectorAll(selector), node => ({
+      label: node.lastElementChild.firstChild.textContent, disabled: node.getAttribute('aria-disabled') === 'true',
+      selected: node.getAttribute('aria-current') === 'true',
+    })), popup + ' .quick-option');
+    if (await this.dom.state(popup)) await this.dom.key(popup, 'Escape');
+    return { ...state, value: decode(state.text), options: options.map(option => ({ ...option, value: decode(option.label) })) };
   }
 
   async providerLabels() {
-    return this.browser.execute(() => Array.from(
-      document.querySelectorAll('.task-panel .account-settings .scope-note'), node => node.textContent));
+    const state = await this.dom.state(trigger('provider'));
+    return state ? ['Effective Provider: ' + state.text] : [];
   }
 
   async edit(name, value) {
-    const [suffix, , encode] = configuration[name];
-    const selector = '.task-panel ' + suffix;
-    const encoded = value == null ? '' : encode ? encode(value) : value;
-    let state;
-    await this.wait(async () => {
-      state = await this.dom.state(selector);
-      return state && !state.disabled && !state.readOnly
-        && (!state.options || state.options.some(option => option.value === encoded && !option.disabled));
-    }, 'Requested Hub control or option unavailable: ' + name);
+    if (name === 'directRoot') {
+      const input = popup + ' .directory-input input';
+      if (!await this.dom.state(input)) await this.dom.click(trigger(name));
+      await this.dom.changeValue(input, value);
+      await this.dom.click(popup + ' form > button[type=submit]');
+      return;
+    }
     if (name === 'fast') {
-      if (state.checked !== value) await this.dom.click(selector);
-    } else await this.dom.changeValue(selector, encoded);
+      if ((await this.field(name)).value !== value) await this.dom.click(trigger(name));
+      return;
+    }
+    const comparable = item => name === 'model' ? item?.model : item;
+    const optionIndex = async () => (await this.field(name))?.options.findIndex(option =>
+      !option.disabled && JSON.stringify(comparable(option.value)) === JSON.stringify(comparable(value))) ?? -1;
+    let index;
+    await this.wait(async () => (index = await optionIndex()) >= 0, 'Quick Settings choice unavailable: ' + name);
+    await this.dom.click(trigger(name));
+    await this.dom.click(popup + ' .quick-option:nth-of-type(' + (index + 1) + ')');
+    if (name === 'model' && await this.dom.state(popup + ' select')) {
+      await this.dom.changeValue(popup + ' label:nth-of-type(1) select', value.reasoning_effort);
+      await this.dom.changeValue(popup + ' label:nth-of-type(2) select', value.service_tier);
+      await this.dom.click(popup + ' form > button[type=submit]');
+    }
   }
-
   async selectProviderAccount(provider, account) {
     if (account?.agent_id !== provider) throw new TypeError('Account must be qualified by the requested Provider');
-    // The panel scopes its choices to the effective Provider. A different startup Provider has no UI switch.
+    const label = Object.keys(providers).find(name => providers[name] === provider);
+    if ((await this.dom.state(trigger('provider')))?.text !== label) await this.edit('provider', label);
     const current = await this.field('account');
     const accounts = current?.options.filter(option => !option.disabled && option.value) ?? [];
     if (accounts.length && !accounts.some(option => option.value.agent_id === provider)) {
