@@ -29,6 +29,23 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
   const effects = entry => entry.config.filter(r =>
     ['session_config.select_provider', 'session_config.plan', 'session_config.apply'].includes(r.operation));
 
+  test('a restored Runner with only allocation policy initializes from authenticated current settings', async ({ page }) => {
+    const allocationPolicy = 'reuse-idle';
+    await restore(page, [{ allocationPolicy }]);
+    await runner(page, 0).click();
+    await expect.poll(async () => (await preferences(page)).runnerSelections[tabId(0)]).toMatchObject({
+      initialized: true,
+      allocationPolicy,
+      target: { binding_state: 'bound', owner: 'Workspace' },
+      accountIdentity: { agent_id: 'codex', profile_name: 'first' },
+      model: { agent_id: 'codex', model: 'm0', reasoning_effort: 'medium', service_tier: 'default' },
+      runMode: 'task-run',
+    });
+    await expect(page.locator('textarea[data-instruction]')).toBeEnabled();
+    const [restored] = await evidence(page);
+    expect(effects(restored)).toEqual([]);
+  });
+
   test('startup restoration keeps independent requests through reload and applies only the submitting tab', async ({ page }) => {
     const first = saved('codex', 'first', 'm2', { runMode: 'issue-run', target: project });
     const second = saved('codex', 'second', 's2', { runMode: 'pure-direct-run', root: 'D:/Explicit Root' });

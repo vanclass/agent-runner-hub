@@ -40,7 +40,7 @@ export class HubSelections {
     private readonly commitTabMode?: (mode: RunMode) => void,
     readonly restoreOnConnect = false) {
     this.defaults = projectEntryDefaults(defaults) ?? {};
-    this.restoredDefaults = this.restoreOnConnect || Object.keys(this.defaults).some(key => key !== 'allocationPolicy'
+    this.restoredDefaults = Object.keys(this.defaults).some(key => key !== 'allocationPolicy'
       && (initialMode === undefined || key !== 'root'));
     if (initialMode !== undefined) this.defaults.runMode = initialMode;
   }
@@ -301,6 +301,8 @@ export class HubSelections {
       }
       if (initialize) {
         if (!actual || !actual.current.target) {
+          // A newly loaded shared catalog may still need a same-session settings read.
+          if (!actual && !current) this.attemptedCatalog = undefined;
           this.catalogSource = service;
           this.detail = msg(actual ? 'config.chooseTarget' : 'config.incomplete');
           return;
@@ -311,11 +313,11 @@ export class HubSelections {
           return;
         }
         const available = actual.availability;
-        const current = configToEntryDefaults(actual.current, catalog, observation);
-        if (!current || !catalog.options.run_modes.includes('task-run')
+        const verified = configToEntryDefaults(actual.current, catalog, observation);
+        if (!verified || !catalog.options.run_modes.includes('task-run')
           || !['target', 'account', 'run_mode', 'model', 'service_tier'].every(key => available[key] === true))
           throw new HubError(msg('config.incomplete'));
-        const initial: EntryDefaults = { ...current, initialized: true, runMode: 'task-run' };
+        const initial: EntryDefaults = { ...verified, initialized: true, runMode: 'task-run' };
         if (this.initialMode !== undefined) delete initial.root;
         // Account edits invalidate dependent model defaults, including explicit account clears.
         for (const key of edits) delete initial[key];
