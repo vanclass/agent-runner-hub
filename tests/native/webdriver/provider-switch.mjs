@@ -6,9 +6,21 @@ import { HubActions } from './hub-actions.mjs';
 import { readyInstalledHub, visibleConnection, ownedConnection, inspectRequest, inspection, planRequest, stopWatching } from './runner-flow.mjs';
 import { executionReleased, workSubmissions } from './runner-observations.mjs';
 import { mountedRunner } from './mounted-runner.mjs';
+import { sameInstallation } from './config-contract.mjs';
 
 const providerLabels = { codex: 'Codex', claude: 'Claude', none: 'None' };
 const directMode = 'direct-run';
+
+export function verifyProviderWorkSettings({ current }, desired) {
+  assert.deepEqual(current.account, desired.account, 'Configured account');
+  assert.equal(current.model.id, desired.model.id, 'Configured model');
+  assert.equal(current.model.reasoning_effort, desired.model.reasoning_effort, 'Configured reasoning effort');
+  assert.equal(current.service_tier, desired.service_tier, 'Configured service tier');
+  assert.equal(current.run_mode, desired.run_mode, 'Configured Run Mode');
+  assert.ok(sameInstallation(current.root, desired.root), 'Configured Direct Root');
+  return { model: current.model.id, reasoningEffort: current.model.reasoning_effort,
+    serviceTier: current.service_tier, runMode: current.run_mode, root: current.root };
+}
 
 async function directPreference(runnerRoot) {
   const file = path.join(runnerRoot, 'local', 'config', 'direct-policy.json');
@@ -179,11 +191,12 @@ async function submitProbe(hub, connection, provider, surface, preference) {
   await hub.edit('model', option);
   await hub.wait(async () => (await hub.field('model'))?.value?.model === option.model,
     surface + ': Quick Settings did not confirm the model');
-  const { result: plan } = await planRequest(hub.browser, connection, {
+  const desired = {
     run_mode: directMode, root, account,
     model: { id: option.model, reasoning_effort: option.reasoning_effort },
     service_tier: option.service_tier,
-  });
+  };
+  const { result: plan } = await planRequest(hub.browser, connection, desired);
   const impact = plan.reply?.impact?.direct_root_preference;
   if (plan.state !== 'accepted' || plan.reply?.plan_status !== 'ready'
     || !['unchanged', 'official_owner_update'].includes(impact)) {
@@ -203,7 +216,17 @@ async function submitProbe(hub, connection, provider, surface, preference) {
   }
   await hub.wait(async () => (await hub.field('directRoot'))?.value?.replaceAll('\\', '/').toLowerCase()
     === root.replaceAll('\\', '/').toLowerCase(), surface + ': Quick Settings did not confirm the Direct Root');
-  const instruction = `Reply with exactly VERIFIED_${surface.toUpperCase().replace('-', '_')}. Use no tools and modify nothing.`;
+  let configured;
+  if (surface === 'runner') {
+    await hub.wait(async () => (await mountedRunner(hub.browser, 'quick-state'))?.quick,
+      'Runner Quick Settings application did not settle');
+    const { result } = await inspection(hub.browser, connection);
+    configured = { inspectionRequest: result.id, ...verifyProviderWorkSettings(result.reply, desired) };
+    assert.deepEqual(await readFile(preference.file), preference.bytes, 'Saved Direct Root changed before submission');
+    console.log('HUB_PROVIDER_CONFIGURATION ' + JSON.stringify(configured));
+  }
+  const marker = surface === 'runner' ? 'VERIFIED_RUNNER_312_FINAL' : 'VERIFIED_SINGLE_ENTRY';
+  const instruction = `Reply with exactly ${marker}. Use no tools and modify nothing.`;
   await hub.draft(surface, instruction);
   assert.equal((await hub.instructionState(surface)).value, instruction);
   const before = new Set(workSubmissions(await hub.observations.snapshot(connection)).map(r => r.id));
@@ -275,7 +298,6 @@ async function submitProbe(hub, connection, provider, surface, preference) {
   assert.equal(selection.account, account.profile_name);
   assert.equal(selection.model, option.model);
   assert.equal(selection.reasoning_effort, option.reasoning_effort);
-  assert.equal(selection.service_tier, option.service_tier);
   assert.equal(snapshot.observation.run_mode, directMode);
   assert.equal(snapshot.observation.context_location?.kind, 'direct_root');
   assert.equal(snapshot.observation.context_location.path.replaceAll('\\', '/').toLowerCase(),
@@ -283,13 +305,27 @@ async function submitProbe(hub, connection, provider, surface, preference) {
   assert.equal(result.state, 'succeeded');
   assert.equal(result.outcome, 'succeeded');
   if (surface === 'single-entry') await hub.selectSingleEntry();
+  let editor;
   await hub.wait(async () => {
-    const editor = await hub.instructionState(surface);
-    return editor?.value === '' && !editor.disabled && !editor.readOnly;
+    editor = await hub.instructionState(surface);
+    return editor?.value === '' && editor.disabled === false && editor.readOnly === false;
   }, surface + ': Originating draft did not clear and settle');
+  if (surface === 'runner') {
+    const settled = await mountedRunner(hub.browser, 'submission-state', { session: destination.session, instruction });
+    assert.equal(settled?.generation, destination.generation);
+    assert.equal(settled.submitting, false);
+    assert.equal(settled.work.length, 1, 'Only one Work attempt may survive composer settlement');
+    assert.equal(settled.work[0].requestId, result.submission_request_id);
+    assert.equal(settled.work[0].matchesInstruction, true);
+  }
   return { provider, testAccountVerified: true, model: selection.model, request: result.submission_request_id,
     receiptState: receipt?.state ?? 'unobserved', runMode: directMode, directRootVerified: true, admitted: 1,
-    started: result.started_event_id, workId: result.work_id, outcome: result.outcome,
+    marker, configured, workAttempts: attempts.length,
+    started: result.started_event_id, workId: result.work_id, state: result.state, outcome: result.outcome,
+    composer: { value: editor.value, disabled: editor.disabled, readOnly: editor.readOnly },
+    execution: { lifecycleState: snapshot.observation.execution.lifecycle_state,
+      ownedExecutionAlive: snapshot.observation.execution.owned_execution_alive,
+      workflowKind: snapshot.observation.execution.workflow_kind },
     executionId: result.execution_id, terminal: result.terminal, draftCleared: true, submissionSettled: true,
     session: destination.session, generation: destination.generation, released: true };
 }

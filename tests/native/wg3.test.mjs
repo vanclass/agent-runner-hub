@@ -7,12 +7,34 @@ import { readyInstalledHub, ownedConnection, finalReceipt, inspection, inspectRe
 import { RunnerObservations, workObservations, workSubmissions } from './webdriver/runner-observations.mjs';
 import { HubActions } from './webdriver/hub-actions.mjs';
 import { mountedRunner } from './webdriver/mounted-runner.mjs';
+import { verifyProviderWorkSettings } from './webdriver/provider-switch.mjs';
 
 const connection = { session: 'owned-session', generation: 7,
   snapshot: { state: 'ready', features: { generation: 7, results: [], runnerRoot: 'C:/isolated' } } };
 const admission = { state: 'submitted', generation: 7, id: 42 };
 const completed = { id: 42, feature: 'session_config', operation: 'session_config.inspect', phase: 'completed', state: 'accepted' };
 const snapshot = results => ({ state: 'ready', features: { generation: 7, results } });
+
+test('Provider work verifies configured settings when effective speed is unverified', () => {
+  const desired = { account: { agent_id: 'claude', profile_name: 'test' },
+    model: { id: 'opus', reasoning_effort: 'xhigh' }, service_tier: 'default',
+    run_mode: 'direct-run', root: 'D:/temp/direct-root' };
+  const reply = { current: { ...desired, root: 'd:\\temp\\direct-root' },
+    effective: { service_tier: 'unverified' } };
+  assert.deepEqual(verifyProviderWorkSettings(reply, desired), { model: 'opus', reasoningEffort: 'xhigh',
+    serviceTier: 'default', runMode: 'direct-run', root: reply.current.root });
+  for (const [change, label] of [
+    [{ account: { ...desired.account, profile_name: 'other' } }, 'account'],
+    [{ model: { ...desired.model, id: 'sonnet' } }, 'model'],
+    [{ model: { ...desired.model, reasoning_effort: 'high' } }, 'reasoning effort'],
+    [{ service_tier: 'fast' }, 'service tier'],
+    [{ run_mode: 'task-run' }, 'Run Mode'],
+    [{ root: 'D:/temp/other' }, 'Direct Root'],
+  ]) {
+    assert.throws(() => verifyProviderWorkSettings({ current: { ...reply.current, ...change },
+      effective: { service_tier: 'default' } }, desired), new RegExp(`Configured ${label}`));
+  }
+});
 
 test('a configured Provider account already selected in Quick Settings needs no edit', async () => {
   const account = { agent_id: 'claude', profile_name: 'test' };
