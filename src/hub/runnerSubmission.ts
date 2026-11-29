@@ -51,7 +51,8 @@ export function prepareTaskRunInstruction(instruction: string, target: EntryDefa
 /** Both entry points use the destination's authenticated configuration and work owners. */
 export async function submitConfiguredWork<T = WorkAttempt>(config: RunnerConfigService, work: RunnerWork,
   defaults: EntryDefaults, instruction: string, admit: () => Promise<symbol | void>,
-  deliver?: (lease?: symbol) => Promise<T>, onWorkAttempt?: (attempt: WorkAttempt) => void): Promise<T> {
+  deliver?: (lease?: symbol) => Promise<T>, onWorkAttempt?: (attempt: WorkAttempt) => void,
+  useCurrentTarget = false): Promise<T> {
   if ((!deliver && !work.supports('work.submit', defaults.runMode)) || work.blocked || work.busy)
     throw new HubError(msg('work.unavailable'));
   if (config.busy || config.uncertain) throw new HubError(msg('config.partial'));
@@ -68,7 +69,10 @@ export async function submitConfiguredWork<T = WorkAttempt>(config: RunnerConfig
     // TaskRun owns identity and tier resolution in its instruction, including session-pair fallback.
     const mapped = entryDefaultsToDesired(taskRun ? { ...defaults, target: undefined, model: undefined } : defaults, config.catalog, runMode);
     if (mapped.unresolved.length) throw new HubError(msg('config.defaultsUnresolved', { fields: mapped.unresolved.join(', ') }));
-    return { runMode, mapped, prepared: taskRun ? prepareTaskRunInstruction(instruction, defaults.target, config.catalog) : instruction };
+    const bound = taskRun && useCurrentTarget && !defaults.target && config.actual.availability.target === true
+      ? config.catalog.options.targets.find(target => target.id === config.actual?.current.target) : undefined;
+    const target = bound ? { binding_state: 'bound', owner: bound.owner, project: bound.project } : defaults.target;
+    return { runMode, mapped, prepared: taskRun ? prepareTaskRunInstruction(instruction, target, config.catalog) : instruction };
   };
   let intent;
   try { intent = resolve(); }
@@ -98,7 +102,7 @@ export async function submitConfiguredWork<T = WorkAttempt>(config: RunnerConfig
   const attachmentLease = await admit();
   if (providerRevision !== config.providerRevision || config.observedAgentId !== account.agent_id)
     throw new HubError(msg('config.stalePlan'));
-  if (deliver && (defaults.runMode !== 'issue-run' || inspection.current.run_mode !== 'issue-run'))
+  if (deliver && inspection.current.run_mode !== 'issue-run')
     throw new HubError(msg('brief.unavailable'));
   return deliver ? deliver(attachmentLease || undefined)
     : work.submit(prepared, attachmentLease || undefined, onWorkAttempt) as Promise<T>;

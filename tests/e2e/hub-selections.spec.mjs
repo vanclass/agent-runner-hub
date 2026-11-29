@@ -1,6 +1,35 @@
 import { test, expect } from '../../.project-config/managed/web-app-testing/fixture.mjs';
 
 const key = 'agent-runner-hub.preferences.v1';
+test('observed Runner changes persist only the affected requests and skip the explicit mode commit', async ({ page }) => {
+  await page.goto('/');
+  const evidence = await page.evaluate(async () => {
+    const { HubSelections } = await import('/src/hub/HubSelections.ts');
+    const { HubPreferences } = await import('/src/hub/preferences.ts');
+    const store = new HubPreferences();
+    const tab = '10000000-0000-4000-8000-000000000001', peer = '10000000-0000-4000-8000-000000000002';
+    const target = { binding_state: 'bound', owner: 'Project', project: 'Owner/Exact' };
+    const saved = { runMode: 'task-run', root: 'D:/Explicit Root', provider: 'codex',
+      accountIdentity: { agent_id: 'codex', profile_name: 'first' },
+      model: { agent_id: 'codex', model: 'm2', reasoning_effort: 'high', service_tier: 'fast' } };
+    store.saveRunner(peer, saved);
+    const commits = [], writes = [];
+    const owner = new HubSelections(() => undefined, () => {}, saved, next => {
+      writes.push(next); store.saveRunner(tab, next);
+    }, undefined, undefined, undefined, mode => commits.push(mode));
+    owner.reconcileObserved('issue-run', undefined);
+    owner.reconcileObserved(undefined, target);
+    owner.reconcileObserved(undefined, undefined);
+    owner.reconcileObserved(undefined, null);
+    return { saved, writes, commits, target, reloaded: new HubPreferences().value };
+  });
+  const updated = { ...evidence.saved, runMode: 'issue-run' };
+  expect(evidence.writes).toEqual([updated, { ...updated, target: evidence.target }, updated]);
+  expect(evidence.commits).toEqual([]);
+  expect(Object.values(evidence.reloaded.runnerSelections)).toEqual([evidence.saved, updated]);
+  expect(evidence.reloaded.singleEntry).toEqual({});
+});
+
 test('configuration receipts retain refusal across inspection and respect promotion baseline', async ({ page }) => {
   await page.goto('/');
   const result = await page.evaluate(async () => {

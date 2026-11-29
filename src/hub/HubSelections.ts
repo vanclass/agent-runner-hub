@@ -9,7 +9,7 @@ import type { RunnerObservation } from './runnerControl';
 import { runModes } from './runnerWork';
 import type { RunMode } from './RunnerNavigation';
 
-/** Saved requests win; only new selections adopt verified current Runner defaults. */
+/** Owns saved requests independently of the Runner's actual settings. */
 export class HubSelections {
   defaults: EntryDefaults;
   get catalog() {
@@ -33,7 +33,7 @@ export class HubSelections {
   private inspectionEdits?: Set<keyof EntryDefaults>;
   constructor(private readonly source: () => RunnerConfigService | undefined,
     private readonly changed: () => void, defaults: EntryDefaults = {},
-    private readonly save: (value: EntryDefaults) => void = () => {},
+    private readonly save: (value: EntryDefaults, observed?: boolean) => void = () => {},
     private readonly canEdit: () => boolean = () => true,
     private readonly observation: (service: RunnerConfigService) => RunnerObservation | undefined = () => undefined,
     private readonly initialMode?: RunMode,
@@ -140,6 +140,18 @@ export class HubSelections {
   refreshConfirmedCatalog() {
     this.attemptedCatalog = undefined;
     this.changed();
+  }
+  reconcileObserved(runMode: RunMode | undefined, target: EntryDefaults['target'] | null) {
+    if (runMode === undefined && target === undefined) return;
+    const next = { ...this.defaults };
+    if (runMode !== undefined) next.runMode = runMode;
+    if (target === null) delete next.target;
+    else if (target !== undefined) next.target = target;
+    // An in-flight initialization must not seed a Target that was just cleared.
+    if (target !== undefined) this.inspectionEdits?.add('target');
+    if (same(next, this.defaults)) return;
+    this.defaults = next;
+    this.save(copy(next), true);
   }
   synchronizeConfirmed(service: RunnerConfigService, committed: ConfigDesired, current?: ConfigSettings,
     catalog?: ConfigCatalog, providerChanged = false) {

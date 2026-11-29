@@ -7,7 +7,7 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
   });
   const preferences = page => page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.preferences.v1')));
   const runner = (page, index) => page.locator('.runner-row').nth(index).locator('.nav-row');
-  async function restore(page, choices, options = {}, recovery = []) {
+  async function restore(page, choices, options = {}, recovery = [], previous = []) {
     await transport(page, undefined, { auto: true, work: true, quick: true, ...options });
     await page.addInitScript(({ tabs, selections }) => {
       if (sessionStorage.getItem('startup-seeded')) return;
@@ -17,7 +17,7 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
       localStorage.setItem('agent-runner-hub.preferences.v1', JSON.stringify({ version: 1, language: 'en',
         theme: 'light', confirmRunnerRemoval: true, singleEntry: { runMode: 'issue-run' }, runnerSelections: selections }));
     }, { tabs: choices.map((_, index) => ({ id: tabId(index), name: 'Saved ' + index, createdOrder: index + 1,
-      installationRoot: '/fixture/install', launchOnOpen: true, recovery: recovery[index] })),
+      installationRoot: '/fixture/install', launchOnOpen: true, recovery: recovery[index], lastVerified: previous[index] })),
       selections: Object.fromEntries(choices.flatMap((value, index) => value ? [[tabId(index), value]] : [])) });
     await page.goto('/');
     await expect(page.locator('.runner-row')).toHaveCount(choices.length);
@@ -29,131 +29,50 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
   const effects = entry => entry.config.filter(r =>
     ['session_config.select_provider', 'session_config.plan', 'session_config.apply'].includes(r.operation));
 
-  test('startup restoration applies each saved Provider and configuration on its own Runner', async ({ page }) => {
+  test('startup restoration keeps independent requests through reload and applies only the submitting tab', async ({ page }) => {
     const first = saved('codex', 'first', 'm2', { runMode: 'issue-run', target: project });
-    const legacy = saved('codex', 'second', 's2', { runMode: 'pure-direct-run', root: 'D:/Explicit Root' });
-    delete legacy.provider;
-    const third = saved('claude', 'first', 'm4', { runMode: 'task-run' });
-    const matching = saved('codex', 'first', 'm0', { runMode: 'task-run',
-      model: { agent_id: 'codex', model: 'm0', reasoning_effort: 'medium', service_tier: 'default' } });
-    await restore(page, [first, legacy, third, null, matching], {
-      startupConfig: { 'pty-1': { provider: 'claude' }, 'pty-2': { provider: 'claude' } },
-    });
-
-    const verify = async () => {
-      await expect.poll(async () => (await evidence(page)).slice(0, 4).map(({ settings }) => settings)).toEqual([
-        { target: 'project:Exact', account: first.accountIdentity, model: { id: 'm2', reasoning_effort: 'high' },
-          service_tier: 'fast', run_mode: 'issue-run', root: '' },
-        { target: 'workspace', account: legacy.accountIdentity, model: { id: 's2', reasoning_effort: 'high' },
-          service_tier: 'fast', run_mode: 'pure-direct-run', root: 'D:/Explicit Root' },
-        { target: 'workspace', account: third.accountIdentity, model: { id: 'm4', reasoning_effort: 'high' },
-          service_tier: 'fast', run_mode: 'task-run', root: '' },
-        { target: 'workspace', account: first.accountIdentity, model: { id: 'm0', reasoning_effort: 'medium' },
-          service_tier: 'default', run_mode: 'task-run', root: '' },
-      ]);
-      const entries = await evidence(page);
-      expect(entries.flatMap(e => e.config).filter(r => r.operation === 'session_config.providers')).toHaveLength(1);
-      expect(entries.slice(0, 5).map(e => effects(e).map(r => r.operation))).toEqual([
-        ['session_config.select_provider', 'session_config.plan', 'session_config.apply'],
-        ['session_config.select_provider', 'session_config.plan', 'session_config.apply'],
-        ['session_config.select_provider', 'session_config.plan', 'session_config.apply'],
-        [],
-        [],
-      ]);
-      expect(entries[1].config.find(r => r.operation === 'session_config.plan').desired.account).toEqual(legacy.accountIdentity);
-      expect(entries[2].config.find(r => r.operation === 'session_config.plan').desired.run_mode).toBeUndefined();
-      expect(entries.flatMap(e => e.work).some(r => r.operation === 'work.submit')).toBe(false);
-    };
-    await verify();
-    await expect.poll(async () => (await preferences(page)).runnerSelections[tabId(1)].provider).toBe('codex');
-    expect((await preferences(page)).runnerSelections[tabId(3)]).toBeUndefined();
-    await runner(page, 3).click();
-    await expect(page.getByRole('combobox', { name: 'Requested Run Mode' })).toHaveValue(JSON.stringify('issue-run'));
-    await runner(page, 2).click();
-    await page.evaluate(async () => {
-      for (const id of window.__nativeFixture.sessions.keys()) await window.__nativeFixture.publish(id, true);
-    });
-    await verify();
+    const second = saved('codex', 'second', 's2', { runMode: 'pure-direct-run', root: 'D:/Explicit Root' });
+    await restore(page, [first, second], { startupConfig: { 'pty-2': { provider: 'claude' } } }, [],
+      [{ runMode: 'issue-run', target: project, workflowKind: '' }]);
+    await runner(page, 0).click();
+    const mode = page.getByRole('combobox', { name: 'Requested Run Mode' });
+    await expect(mode).toHaveValue(JSON.stringify('issue-run'));
+    const input = page.locator('textarea[data-instruction]');
+    await expect(input).toBeEnabled();
+    const startup = await evidence(page);
+    expect(startup.slice(0, 2).map(e => e.settings.run_mode)).toEqual(['task-run', 'task-run']);
+    expect(startup.flatMap(effects)).toEqual([]);
+    expect((await preferences(page)).runnerSelections).toEqual({ [tabId(0)]: first, [tabId(1)]: second });
     await page.reload();
-    await verify();
+    await runner(page, 0).click();
+    await expect(mode).toHaveValue(JSON.stringify('issue-run'));
+    await expect(input).toBeEnabled();
+    await input.fill('Use saved tab settings');
+    await input.press('Enter');
+    await expect(input).toHaveValue('');
+    const [submitted, peer] = await evidence(page);
+    expect(submitted.settings).toMatchObject({ run_mode: 'issue-run', target: 'project:Exact',
+      model: { id: 'm2', reasoning_effort: 'high' }, service_tier: 'fast' });
+    expect(effects(submitted).map(r => r.operation)).toEqual(['session_config.plan', 'session_config.apply']);
+    expect(effects(peer)).toEqual([]);
+    expect(peer.work.filter(request => request.operation === 'work.submit')).toEqual([]);
+    expect((await preferences(page)).singleEntry).toEqual({ runMode: 'issue-run' });
   });
 
-  test('startup restoration waits for recovery release and exposes independent failures without replay', async ({ page }) => {
+
+  test('startup restoration keeps saved requests while exact work recovery proceeds', async ({ page }) => {
     const reference = { version: 1, family: 'task-run', repository_namespace: 'project-exact',
       task_number: '42', task_workload_id: 'exact-work-42' };
-    const selection = saved('codex', 'first', 'm2', { target: project });
-    await restore(page, [selection, selection, selection, selection, selection], {
+    const selection = saved('codex', 'first', 'm2', { target: project, runMode: 'issue-run' });
+    const unresolved = { ...selection, provider: 'claude', runMode: 'future-run' };
+    await restore(page, [selection, unresolved], {
       recoveryContexts: [{ reference, runMode: 'task-run', disposition: 'suspended' }],
-      startupConfig: { 'pty-2': { applyOutcome: 'partial' }, 'pty-3': { applyOutcome: 'rejected' },
-        'pty-4': { applyOutcome: 'unknown' } },
     }, [{ state: 'eligible', runMode: 'task-run', reference }]);
     await expect.poll(async () => (await evidence(page))[0]?.recovery.some(r => r.operation === 'recovery.recover')).toBe(true);
-    await expect.poll(async () => (await evidence(page)).slice(0, 5).map(e => effects(e).length)).toEqual([0, 2, 2, 2, 2]);
-    for (const [index, message] of [[1, /Some settings committed/], [2, /rejected/i], [3, /could not confirm the outcome/]]) {
-      await runner(page, index).click();
-      await expect(page.getByRole('region', { name: 'Runner quick settings' }).getByRole('status')).toContainText(message);
-    }
-    await page.evaluate(async () => {
-      const f = window.__nativeFixture, session = f.sessions.get('pty-1');
-      session.connectedRecovery = undefined;
-      const { execution, attention, commands } = session.control.observation;
-      execution.lifecycle_state = 'INTERACTIVE_READY';
-      attention.suspension_status = 'inactive';
-      attention.awaiting_user_command_reason = '';
-      for (const command of commands) if (['/target', '/files'].includes(command.text)) command.enabled = true;
-      await f.notify('pty-1', 'recovery.changed', {});
-      for (const id of f.sessions.keys()) await f.publish(id, true);
-    });
-    await expect.poll(async () => (await evidence(page))[0].settings.model.id).toBe('m2');
-    expect((await evidence(page)).slice(0, 5).map(e => effects(e).length)).toEqual([2, 2, 2, 2, 2]);
-    expect(Object.values((await preferences(page)).runnerSelections)).toEqual(Array(5).fill(selection));
-  });
-
-  test('startup restoration resumes only after accepted Runner confirmation', async ({ page }) => {
-    const selection = saved('claude', 'first', 'm2');
-    await restore(page, [selection], { quickConfirm: true, quickAccept: true,
-      startupConfig: { 'pty-1': { providerRejection: 'CONFIG_CONFIRMATION_REQUIRED' } } });
-    await runner(page, 0).click();
-    const bar = page.getByRole('region', { name: 'Runner quick settings' });
-    const open = bar.getByRole('button', { name: /\/provider/ });
-    await expect(open).toBeVisible();
-    await page.getByRole('combobox', { name: 'Requested Run Mode' }).selectOption(JSON.stringify('issue-run'));
-    await expect(open).toBeVisible();
-    expect(effects((await evidence(page))[0]).map(r => r.operation)).toEqual(['session_config.select_provider']);
-    await open.click();
-    await expect(bar.getByText('Release Provider context?')).toBeVisible();
-    expect(effects((await evidence(page))[0])).toHaveLength(1);
-    await bar.getByRole('button', { name: 'Release context', exact: true }).click();
-    await expect(bar.getByRole('button', { name: 'Provider · Claude' })).toBeVisible();
-    await expect(bar.getByRole('button', { name: 'Model · m2' })).toBeVisible();
-    expect((await evidence(page))[0].settings.run_mode).toBe('issue-run');
-    expect(effects((await evidence(page))[0]).map(r => r.operation)).toEqual([
-      'session_config.select_provider', 'session_config.select_provider', 'session_config.plan', 'session_config.apply',
-    ]);
-  });
-
-  test('startup restoration retains conflicting legacy and unsupported requests', async ({ page }) => {
-    const conflict = saved('codex', 'first', 'm2', { target: project });
-    delete conflict.provider;
-    conflict.model.agent_id = 'claude';
-    const cleared = { provider: 'codex', target: project, providerPreferences: {
-      codex: { accountIdentity: null, model: null }, claude: { accountIdentity: { agent_id: 'claude', profile_name: 'first' } },
-    } };
-    const unavailable = saved('claude', 'first', 'm2');
-    await restore(page, [conflict, cleared, unavailable], { startupConfig: {
-      'pty-3': { providerRejection: 'CONFIG_PROVIDER_UNAVAILABLE' },
-    } });
-    await expect.poll(async () => (await evidence(page)).slice(0, 3).map(e => effects(e).map(r => r.operation))).toEqual([
-      ['session_config.plan', 'session_config.apply'],
-      ['session_config.plan', 'session_config.apply'],
-      ['session_config.select_provider'],
-    ]);
-    await runner(page, 0).click();
-    const bar = page.getByRole('region', { name: 'Runner quick settings' });
-    await expect(bar.getByRole('status')).toContainText(/verified identity or combination.*model/);
-    await runner(page, 2).click();
-    await expect(bar.getByRole('status')).toContainText('CONFIG_PROVIDER_UNAVAILABLE');
-    expect(Object.values((await preferences(page)).runnerSelections)).toEqual([conflict, cleared, unavailable]);
+    await runner(page, 1).click();
+    await expect(page.locator('textarea[data-instruction]')).toBeEnabled();
+    expect((await evidence(page)).flatMap(effects)).toEqual([]);
+    expect((await preferences(page)).runnerSelections).toEqual({ [tabId(0)]: selection, [tabId(1)]: unresolved });
   });
 
   test('shared Hub catalogs serve Single Entry, a new Runner tab, and repeated quick menus', async ({ page }) => {

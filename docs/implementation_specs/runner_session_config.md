@@ -66,13 +66,13 @@ On hidden-idle promotion, the service retains all applications, receipts, actual
 
 ## Restoring saved Runner tabs
 
-After a saved tab reconnects, `RunnerSessions` waits for the destination's authenticated readiness and recovery decision. Retained recovery ownership, execution, suspension, account setup and unsettled interactions or operations defer restoration. Eligible tabs proceed independently on state changes.
+On startup or replacement, `RunnerSessions` restores each tab's saved requests in `HubSelections`. The new session's first authenticated observation establishes its own baseline and leaves those requests intact. Saved requests are resolved when that tab submits. Exact work recovery follows its independent Runner recovery contract.
 
-`RunnerQuickConfig` first selects the saved Provider through the existing authenticated Provider command and confirms the effective Provider from a fresh observation. It then resolves the exact account pair and its models, reasoning and service tiers through `RunnerOptionCatalogs`. The destination's own `RunnerConfigService` inspects settings, plans compatible changes together and verifies Apply against authenticated inspection. The projection uses the same Target identity and explicit Direct Root rules as `runnerConfigDefaults.ts`. Matching settings need no Apply. Saved requests remain intact when fields are unsupported or an operation is partial, rejected or uncertain.
+`RunnerSessions` compares subsequent fresh authenticated observations within the same live native session. A changed Run Mode must be supported by the current session configuration catalog. A changed Target preserves the exact owner and project identity of a verified binding. Verified unset clears the Target request. Missing, unavailable, or malformed Target evidence leaves the previous verified baseline and request intact.
 
-Runner-owned confirmations use the existing quick settings and interaction controls. Startup waits for an accepted interaction before reevaluating the current saved snapshot. Repeated observations and navigation do not replay a settled attempt. This path issues configuration commands only. Work submission and TaskRun metadata retain their existing owners.
+`HubSelections` persists just the changed request fields through the existing per-tab preference writer. Account, Provider, model, reasoning, Fast, Root, and allocation requests retain their independent settings. The observation baseline is memory-only and scoped to the session. Navigation affinity keeps its own explicit Hub-mode and confirmed-start inputs.
 
-The browser cases in `tests/e2e/runner-quick-settings.mjs` exercise startup with synthetic authenticated responses. Installed Provider acceptance requires separate evidence.
+The browser cases in `tests/e2e/runner-quick-settings.mjs` exercise startup, replacement preferences, and configuration on submission with synthetic authenticated responses.
 
 ## UI and evidence destinations
 

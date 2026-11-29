@@ -24,12 +24,10 @@ export function RunnerComposer({ session }: { session: RunnerSession }) {
   }
   return <ComposerPresentation text={text} compact={session.composerCompact} className="runner-composer">
     <ComposerAttachments selection={session.references} disabled={runnerAttachmentsDisabled(session)}>
-      <InstructionTextarea key={session.view.id} aria-label={t(session.hubSelections?.defaults.runMode === 'issue-run' ? 'brief.input' : 'composer.runnerInstructions')} value={text} rows={3} disabled={!available || pending}
+      <InstructionTextarea key={session.view.id} aria-label={t(session.requestedRunMode === 'issue-run' ? 'brief.input' : 'composer.runnerInstructions')} value={text} rows={3} disabled={!available || pending}
         readOnly={typedRun.pending} aria-busy={typedRun.pending || undefined}
         history={session.instructionHistory} edit={value => session.setDraft(value)}
-        submit={briefRun => {
-          if (!briefRun || session.hubSelections?.defaults.runMode === 'issue-run') void submit(briefRun);
-        }}
+        submit={briefRun => void submit(briefRun)}
         placeholder={t('composer.placeholder')} />
     </ComposerAttachments>
   </ComposerPresentation>;

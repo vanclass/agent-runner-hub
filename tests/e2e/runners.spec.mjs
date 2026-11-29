@@ -227,8 +227,11 @@ async function transport(page, freshTarget, referenceOptions) {
           if (session.inputReady) await session.inputReady;
           const current = session.feature?.config.current;
           if (current && session.control.observation) {
-            Object.assign(session.control.observation, { run_mode: current.run_mode, target: { binding_state: 'bound',
-              owner: current.target === 'workspace' ? 'Workspace' : 'Project', project: current.target === 'workspace' ? '' : 'Exact' } });
+            const target = current.target === '' ? { binding_state: 'unset', owner: '', project: '' }
+              : current.target === 'workspace' ? { binding_state: 'bound', owner: 'Workspace', project: '' }
+                : current.target === 'project:Exact' ? { binding_state: 'bound', owner: 'Project', project: 'Exact' }
+                  : { binding_state: 'unavailable', owner: '', project: '' };
+            Object.assign(session.control.observation, { run_mode: current.run_mode, target });
             Object.assign(session.control.observation.selection, { agent_id: current.account.agent_id, account: current.account.profile_name,
               model: current.model.id, reasoning_effort: current.model.reasoning_effort, service_tier: current.service_tier,
               source: 'configuration', next_model: current.model.id, next_reasoning_effort: current.model.reasoning_effort,

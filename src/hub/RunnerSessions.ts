@@ -16,9 +16,10 @@ import { RunnerRestarts, type RestartTarget, type RestartOutcome } from './Runne
 import { launchFailure, type RunnerInstallation } from './runnerInstallation';
 import { copy, same } from './runnerConfigContract';
 import { RunnerOptionCatalogs } from './RunnerOptionCatalogs';
-import { issueSidebarActivity, issueUserAction, type WorkAttempt } from './runnerWork';
+import { issueSidebarActivity, issueUserAction, runModes, type WorkAttempt } from './runnerWork';
 import type { BriefResult } from './RunnerBrief';
 import { HubSelections } from './HubSelections';
+import { projectEntryDefaults } from './preferences';
 import { RunnerQuickConfig } from './RunnerQuickConfig';
 import { InstructionHistory } from './instructionHistory';
 import { terminalPalettes, type TerminalTheme } from './terminalTheme';
@@ -39,6 +40,11 @@ export class RunnerSession {
     fontFamily: 'Consolas, "Malgun Gothic", Menlo, monospace',
     minimumContrastRatio: 4.5, theme: terminalPalettes.light });
   hubSelections?: HubSelections;
+  private observedSettings?: { generation: number; mode?: RunMode; target?: EntryDefaults['target'] | null };
+  get requestedRunMode() {
+    return this.hubSelections?.defaults.runMode
+      ?? (this.control.observationFresh ? this.control.snapshot.observation?.run_mode : undefined);
+  }
   private submittedAttempt?: { attempt: WorkAttempt; draft: string };
   private submittedCommand?: { attempt: CommandAttempt; draft: string };
   private submittedRun?: { tabId: string; draft: string; revision: number };
@@ -167,7 +173,7 @@ export class RunnerSession {
       () => !this.disposed && !this.reservation && !this.view.closing && this.view.status === 'running'
         && !this.view.submitting && !this.submissionUncertain
         && !this.control.snapshot.observation?.execution.owned_execution_alive,
-      () => { if (!this.disposed) this.changed(); }, () => this.canRestoreSelections());
+      () => { if (!this.disposed) this.changed(); });
     const historicalModes = [this.tabRecord?.recoveryHint?.runMode, this.tabRecord?.lastVerified?.runMode]
       .filter((mode): mode is string => !!mode);
     this.control.recovery.restore(this.tabRecord?.recovery, restored && this.tabRecord?.launchOnOpen === true, historicalModes);
@@ -187,15 +193,33 @@ export class RunnerSession {
   }
   private update(change: Partial<RunnerView>) { this.view = { ...this.view, ...change }; this.changed(); }
   private captureVerified() {
-    const observation = this.control.snapshot.observation;
+    const { observation, features } = this.control.snapshot;
     const recovery = this.control.recovery;
     if (!this.tabRecord || !observation || !this.control.observationFresh || recovery.busy
       || recovery.saved?.reference && !recovery.saved.runMode) return;
+    if (features?.generation && this.hubSelections)
+      this.reconcileObservedSettings(features.generation, observation.run_mode, observation.target);
     // Fresh settings do not confirm historical work recovery or retire its retained hint.
     this.tabRecord = { ...this.tabRecord, lastVerified: {
       target: { ...observation.target }, runMode: observation.run_mode,
       workflowKind: observation.execution.workflow_kind,
     } };
+  }
+  private reconcileObservedSettings(generation: number, runMode: string, target: EntryDefaults['target']) {
+    const baseline = this.observedSettings?.generation === generation
+      ? this.observedSettings : (this.observedSettings = { generation });
+    const mode = runModes.find(mode => mode === runMode);
+    const supported = this.control.config.currentCatalog?.options.run_modes.includes(runMode);
+    const changedMode = baseline.mode !== undefined && supported && mode !== baseline.mode ? mode : undefined;
+    if (mode && (baseline.mode === undefined || supported || this.reservation)) baseline.mode = mode;
+
+    const verified = target?.binding_state === 'unset' && target.owner === '' && target.project === '' ? null
+      : target?.binding_state === 'bound' && (target.owner === 'Workspace' || target.owner === 'Project' && target.project)
+        ? projectEntryDefaults({ target })?.target : undefined;
+    const changedTarget = baseline.target !== undefined && !same(baseline.target, verified) ? verified : undefined;
+    if (verified !== undefined) baseline.target = verified;
+    // A Single Entry assignment can configure this session using its own requests.
+    if (!this.reservation) this.hubSelections?.reconcileObserved(changedMode, changedTarget);
   }
   private protocolChanged() {
     if (this.input && this.view.canSubmit !== this.input.canSubmit) this.update({ canSubmit: this.input.canSubmit });
@@ -225,16 +249,6 @@ export class RunnerSession {
       && !this.view.draft && this.view.status === 'running' && this.input.canSubmit;
   }
   get assignmentReserved() { return !!this.reservation; }
-  private canRestoreSelections() {
-    const { control } = this;
-    // Exact retained references belong to recovery. Legacy mode hints describe
-    // presentation only, so a settled mode decision still requires live idle proof.
-    return !this.disposed && !this.reservation && !this.view.closing && this.view.status === 'running'
-      && !this.view.submitting && !this.submissionUncertain && !control.tabClosing && !control.attachmentLocked
-      && !control.snapshot.deliveryIncomplete && !control.work.busy && !control.work.blocked
-      && !control.recovery.busy && !control.recovery.saved?.reference
-      && !idleReason(this);
-  }
   private get idleForClose() { return this.safeIdle(); }
   private get retainedWorkloadSettled() {
     if (!this.control.observationFresh) return false;
@@ -410,6 +424,7 @@ export class RunnerSession {
     }
   }
   promote(tab: RunnerTabRecord, changed: () => void) {
+    this.observedSettings = undefined;
     if (this.disposed || this.tabRecord) throw new HubError(msg('spare.unavailable', { reason: msg('spare.changed') }));
     this.instructionHistory.reset();
     if (this.presentationRetired) {
@@ -506,7 +521,7 @@ export class RunnerSession {
         this.references.assertReadyForDelivery();
         return this.references.deliveryLease;
       }, briefRun ? lease => this.control.brief.submit(draft, lease) : undefined,
-      submitted => { attempt = submitted; });
+      submitted => { attempt = submitted; }, true);
       if ('brief' in result) {
         if (result.status === 'completed') {
           if (this.view.draft === draft) {
@@ -534,7 +549,6 @@ export class RunnerSession {
     if (this.reservation) throw new HubError(msg('runtime.session.entryReserved'));
     if (this.foregroundInteraction) throw new HubError(msg('interaction.foregroundBlocked'));
     if (this.submissionUncertain) throw new HubError(msg('runtime.session.previousUnknown'));
-    if (briefRun && (this.hubSelections?.defaults.runMode !== 'issue-run' || this.foregroundInteraction)) return;
     const draft = this.view.draft ?? '';
     const ordinary = briefRun || !isRunnerCommand(draft);
     if (!draft.trim()) return;
@@ -557,19 +571,27 @@ export class RunnerSession {
         return;
       }
     }
-    const defaults = copy(this.hubSelections?.defaults ?? {});
     if (ordinary && !this.foregroundInteraction) this.references.freeze();
     let delivered = false;
-    this.composerCompact = true;
     this.update({ submitting: true });
     try {
-      if (ordinary) await this.control.fresh(true);
+      if (ordinary) {
+        await this.control.fresh(true);
+        this.captureVerified();
+      }
       if (this.foregroundInteraction) throw new HubError(msg('interaction.foregroundBlocked'));
       if (this.reservation) throw new HubError(msg('runtime.session.entryReserved'));
       if (ordinary && !this.foregroundInteraction) {
+        const observedMode = this.control.snapshot.observation?.run_mode;
+        if (observedMode && this.observedSettings?.mode && this.observedSettings.mode !== observedMode
+          && !this.control.config.currentCatalog) throw new HubError(msg('config.notReady'));
+        if (briefRun && this.requestedRunMode !== 'issue-run') return;
+        this.composerCompact = true;
+        const defaults = copy(this.hubSelections?.defaults ?? {});
         await this.submitInstruction(draft, defaults, briefRun);
         return;
       }
+      this.composerCompact = true;
       if (this.disposed || this.view.status !== 'running')
         throw new HubError(msg('runtime.session.inputUnavailable'));
       const attempt = await this.control.command(draft);
@@ -737,11 +759,11 @@ export class RunnerSessions {
     const defaults = retained ?? saved ?? this.entry.defaults;
     const selections = new HubSelections(() => session.control.snapshot.state === 'ready'
       && !session.control.recovery.busy ? session.control.config : undefined,
-    this.changed, defaults, value => {
+    this.changed, defaults, (value, observed) => {
       if (this.sessions.get(id) !== session) return;
-      session.control.config.setDraft({});
       this.saveSelections(id, value);
       this.savedSelections[id] = value;
+      if (!observed) session.control.config.setDraft({});
     }, () => this.sessions.get(id) === session && session.view.status === 'running'
       && !session.control.recovery.busy && !session.control.assignmentLocked && !session.view.closing
       && !session.view.submitting && !session.submissionUncertain,
@@ -753,15 +775,6 @@ export class RunnerSessions {
   }
   readonly getSnapshot = () => this.snapshot;
   readonly subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
-  private restorationScheduled = false;
-  private scheduleSelectionRestoration() {
-    if (this.restorationScheduled || ![...this.sessions.values()].some(session => session.quick.restorationPending)) return;
-    this.restorationScheduled = true;
-    queueMicrotask(() => {
-      this.restorationScheduled = false;
-      if (!this.disposed) for (const session of this.sessions.values()) void session.quick.restoreSaved();
-    });
-  }
   private readonly changed = () => {
     if (this.disposed) return;
     for (const [id, item] of this.retired) {
@@ -788,7 +801,6 @@ export class RunnerSessions {
       });
     }
     for (const item of this.retired.values()) this.navigation.observe(undefined, item.session.control.work);
-    this.scheduleSelectionRestoration();
     const saved = !this.restored || this.workspace.save([...this.sessions.values()].map(session => session.tab), this.navigation.snapshot);
     this.publish();
     return saved;

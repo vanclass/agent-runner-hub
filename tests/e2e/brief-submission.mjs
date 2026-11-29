@@ -26,6 +26,19 @@ export function registerBriefSubmission({ test, expect, transport, configure, cr
   }
   const input = page => page.locator('.composer-area textarea[data-instruction]');
   const home = page => page.getByRole('button', { name: 'Single Entry', exact: true }).click();
+  async function expectKeyboardDelivery(page, body, instruction) {
+    const actual = await page.evaluate(() => {
+      const fixture = window.__nativeFixture, { feature, run, briefRequests } = fixture.sessions.get('pty-1');
+      return { briefRequests, run: run.requests.filter(r => r.operation === 'run.invoke'),
+        work: feature.requests.filter(r => r.operation === 'work.submit'),
+        apply: feature.config.requests.filter(r => r.operation === 'session_config.apply'),
+        target: feature.config.current.target, mode: feature.work.run_mode,
+        commands: fixture.commands, writes: fixture.writes };
+    });
+    expect(actual).toMatchObject({ briefRequests: [{ operation: 'brief.stage', api_version: 1, body }],
+      run: [{ operation: 'run.invoke', api_version: 1 }], work: [{ instruction }],
+      mode: 'issue-run', target: 'workspace', apply: [], commands: [], writes: [] });
+  }
   async function ready(page, tab, options = {}) {
     await transport(page, undefined, { auto: true, work: true, brief: 'accepted', ...options });
     await configure(page);
@@ -36,6 +49,91 @@ export function registerBriefSubmission({ test, expect, transport, configure, cr
     await expect(mode).toBeEnabled();
     await mode.selectOption(JSON.stringify('issue-run'));
   }
+  test('Runner keyboard submission follows a confirmed same-session IssueRun change', async ({ page }) => {
+    await ready(page, true, { runResult: 'pending' });
+    const mode = page.getByRole('combobox', { name: 'Requested Run Mode' });
+    await mode.selectOption(JSON.stringify('task-run'));
+    const body = '  Same session 한글\n  exact Brief  ';
+    await input(page).fill(body);
+    await drop(page, ['/fixture/original.png']);
+    const refreshCount = await page.evaluate(async () => {
+      const fixture = window.__nativeFixture, session = fixture.sessions.get('pty-1');
+      session.control.unverified = true;
+      await fixture.publish('pty-1');
+      session.feature.config.current.run_mode = 'issue-run';
+      session.control.unverified = false;
+      return fixture.observationReads.length;
+    });
+    await expect(mode).toHaveValue(JSON.stringify('task-run'));
+    await input(page).press('Control+Enter');
+    await feedback(page, true, 'brief.pending');
+    await expect(mode).toHaveValue(JSON.stringify('issue-run'));
+    await expect(input(page)).toHaveAccessibleName('Brief');
+    expect(await page.evaluate(() => window.__nativeFixture.observationReads.slice(-1))).toEqual(['pty-1']);
+    expect(await page.evaluate(() => window.__nativeFixture.observationReads.length)).toBeGreaterThan(refreshCount);
+    await expect(input(page)).toHaveValue(body);
+    await expect(page.locator('.attachment-chip')).toHaveCount(1);
+    await page.evaluate(() => { window.__nativeFixture.sessions.get('pty-1').run.mode = 'started'; });
+    await expect(input(page)).toHaveValue('');
+    await expect(page.locator('.attachment-chip')).toHaveCount(0);
+    await page.evaluate(() => {
+      const session = window.__nativeFixture.sessions.get('pty-1');
+      if (session.items.length !== 1) throw new Error('The started Runner must still own the registered attachment.');
+      session.items = [];
+    });
+    const instruction = '  Exact Discussion\n  body  ';
+    await input(page).fill(instruction);
+    await input(page).press('Enter');
+    await expect(input(page)).toHaveValue('');
+    await expectKeyboardDelivery(page, body, instruction);
+  });
+
+  test('Runner keyboard submission keeps a confirmed unset Target and retains the unsent draft', async ({ page }) => {
+    await ready(page, true);
+    await page.getByRole('combobox', { name: 'Requested Run Mode' }).selectOption(JSON.stringify('task-run'));
+    const publishTarget = target => page.evaluate(async target => {
+      const fixture = window.__nativeFixture;
+      fixture.sessions.get('pty-1').feature.config.current.target = target;
+      await fixture.publish('pty-1');
+    }, target);
+    const savedTarget = () => page.evaluate(() => {
+      const id = document.querySelector('.runner-row.active').dataset.runnerId;
+      return JSON.parse(localStorage.getItem('agent-runner-hub.preferences.v1')).runnerSelections[id].target ?? null;
+    });
+    await publishTarget('project:Exact');
+    const exact = { binding_state: 'bound', owner: 'Project', project: 'Exact' };
+    await expect.poll(savedTarget).toEqual(exact);
+    await publishTarget('unknown');
+    expect(await savedTarget()).toEqual(exact);
+    await publishTarget('');
+    await expect.poll(savedTarget).toBeNull();
+    await input(page).fill('Requires a Target');
+    await input(page).press('Enter');
+    await feedback(page, true, 'config.defaultsUnresolved');
+    await expect(input(page)).toHaveValue('Requires a Target');
+    expect(await page.evaluate(() => {
+      const { feature, briefRequests, run } = window.__nativeFixture.sessions.get('pty-1');
+      return [feature.config.current.target, feature.config.requests.filter(r => r.operation === 'session_config.apply'),
+        feature.requests.filter(r => r.operation === 'work.submit'), briefRequests ?? [], run.requests];
+    })).toEqual(['', [], [], [], []]);
+  });
+
+  test('Runner keyboard submission uses the verified bound Target when there is no explicit request', async ({ page }) => {
+    await ready(page, true);
+    await page.getByRole('combobox', { name: 'Requested Run Mode' }).selectOption(JSON.stringify('task-run'));
+    await page.getByRole('combobox', { name: 'Requested Project / Target' }).selectOption('');
+    await input(page).fill('Use the existing Target');
+    await input(page).press('Enter');
+    await expect(input(page)).toHaveValue('');
+    expect(await page.evaluate(() => {
+      const { feature } = window.__nativeFixture.sessions.get('pty-1');
+      return { work: feature.requests.filter(r => r.operation === 'work.submit'),
+        configure: feature.config.requests.filter(r => r.operation === 'session_config.apply') };
+    })).toMatchObject({ configure: [], work: [
+      { instruction: 'Target\nOwner: Workspace\nProject: agent-workspace\n\nUse the existing Target' },
+    ] });
+  });
+
   test('Brief Run Single Entry retains its image after a late grant until matching native start', async ({ page }) => {
     await ready(page, false, { runResult: 'pending' });
     await page.clock.install();
@@ -300,7 +398,7 @@ export function registerBriefSubmission({ test, expect, transport, configure, cr
       await input(page).press('Enter');
       await expect.poll(() => page.evaluate(() => [...window.__nativeFixture.sessions.values()].map(s => s.feature.work).filter(Boolean)), { timeout: 35000 }).toEqual(expect.arrayContaining([expect.objectContaining({ started_event_id: expect.any(Number), work_id: expect.any(Object) })]));
       expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests.filter(r => r.operation === 'work.submit')))
-        .toMatchObject([{ instruction: 'first\nsecond' }]);
+        .toMatchObject([{ instruction: 'Target\nOwner: Workspace\nProject: agent-workspace\n\nfirst\nsecond' }]);
       expect(await page.evaluate(() => window.__nativeFixture.writes)).toEqual([]);
       if (!tab) await page.keyboard.press('Control+Shift+Home');
       await page.getByRole('combobox', { name: 'Requested Run Mode', exact: true }).selectOption(JSON.stringify('issue-run'));
@@ -311,8 +409,14 @@ export function registerBriefSubmission({ test, expect, transport, configure, cr
       ['unsupported', 'brief.unavailable']]) {
       test(`Brief Run ${path} retains ownership after ${runResult}`, async ({ page }) => {
         await ready(page, tab, { runResult });
+        const waitsForCorrelatedStart = runResult === 'malformed' || runResult === 'crossed';
+        if (waitsForCorrelatedStart) await page.clock.install();
         await input(page).fill('retained invocation'); await input(page).press('Control+Enter');
         if (!tab) await page.keyboard.press('Control+Shift+Home');
+        if (waitsForCorrelatedStart) {
+          await feedback(page, tab, 'brief.pending');
+          await page.clock.fastForward(66000);
+        }
         await feedback(page, tab, label);
         await expect(input(page)).toHaveValue('retained invocation');
         if (runResult !== 'unsupported') await page.keyboard.press('Control+Enter');
@@ -336,9 +440,17 @@ export function registerBriefSubmission({ test, expect, transport, configure, cr
   }
   test('Brief Run never falls through to PTY when foreground ownership changes during verification', async ({ page }) => {
     await ready(page, true);
-    await input(page).fill('Brief must stay out of PTY'); await input(page).press('Control+Enter');
     await page.evaluate(() => {
-      window.__nativeFixture.sessions.get('pty-1').control.observation.attention.foreground_interaction_active = true;
+      window.__nativeFixture.sessions.get('pty-1').feature.config.holdOperation = 'session_config.plan';
+    });
+    await input(page).fill('Brief must stay out of PTY'); await input(page).press('Control+Enter');
+    await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1')
+      .feature.config.requests.some(request => request.operation === 'session_config.plan'))).toBe(true);
+    await page.evaluate(async () => {
+      const fixture = window.__nativeFixture, session = fixture.sessions.get('pty-1');
+      session.control.observation.attention.foreground_interaction_active = true;
+      await fixture.publish('pty-1');
+      session.feature.config.complete();
     });
     await expect(page.locator('.runner-row.active .nav-row')).toHaveAccessibleName(/Suspended \/ needs attention/);
     await expect(input(page)).toBeDisabled();

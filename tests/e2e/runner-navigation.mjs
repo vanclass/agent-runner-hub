@@ -17,10 +17,12 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
       const { terminalWork } = await import('/tests/fixtures/work.ts');
       const f = window.__nativeFixture.sessions.get(pty).feature;
       const event = Math.max(0, ...[...f.observations.values()].map(w => w.event_id)) + 1;
-      f.observations.set(`terminal:${event}`, terminalWork(event, event, { run_mode: mode,
+      const work = terminalWork(event, event, { run_mode: mode,
         started_event_id: started ? event : 0, state: started || outcome === 'unknown' ? outcome : 'rejected',
         admission: started ? 'admitted' : outcome === 'unknown' ? 'unknown' : 'rejected',
-        terminal: true, outcome: started || outcome === 'unknown' ? outcome : 'rejected' }));
+        terminal: true, outcome: started || outcome === 'unknown' ? outcome : 'rejected' });
+      f.observations.set(work.observation_id, work);
+      f.push(work, 'created');
     }, { pty, mode, started, outcome });
   }
   test('navigation confirmed unknown outcome creates domain and current affinity retained after reload', async ({ page }, info) => {
@@ -74,6 +76,8 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
       return {
         work: [...fixture.sessions.values()].flatMap(session => session.feature.requests)
           .filter(request => request.operation === 'work.submit').length,
+        apply: [...fixture.sessions.values()].flatMap(session => session.feature.config.requests)
+          .filter(request => request.operation === 'session_config.apply').length,
         commands: fixture.commands.length,
         writes: fixture.writes.length,
       };
@@ -96,6 +100,13 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     await expect(page.locator(`[data-runner-id="${id}"]`)).toHaveCount(1);
     await expect(domain(page, 'issue-run')).toHaveCount(0);
     await expect(mode).toHaveValue(JSON.stringify('direct-run'));
+    await page.evaluate(async () => {
+      const fixture = window.__nativeFixture;
+      fixture.sessions.get('pty-1').feature.config.current.run_mode = 'issue-run';
+      await fixture.publish('pty-1');
+    });
+    await expect(mode).toHaveValue(JSON.stringify('issue-run'));
+    await expect(domain(page, 'direct-run').locator('.runner-row.active')).toHaveAttribute('data-runner-id', id);
     await expect(text).toHaveValue('move this existing Runner');
     await expect.poll(() => ids(page)).toEqual([id, other]);
     await single.click();
@@ -118,10 +129,10 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     await page.evaluate(() => {
       const f = window.__nativeFixture.sessions.get('pty-1').feature;
       const old = f.observations.get('terminal:1');
-      f.observations.set('terminal:1', { ...old, event_id: old.event_id + 1, owner_revision: old.owner_revision + 1 });
+      const work = { ...old, event_id: old.event_id + 1, owner_revision: old.owner_revision + 1 };
+      f.observations.set(work.observation_id, work);
+      f.push(work, 'updated');
     });
-    await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests
-      .filter(r => r.operation === 'work.list').some(r => r.after_event_id >= 2))).toBe(true);
     await expect(domain(page, 'direct-run').locator('.runner-row.active')).toHaveAttribute('data-runner-id', id);
     await expect(domain(page, 'issue-run')).toHaveCount(0);
     expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests
@@ -184,7 +195,6 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     await test.step('Verify the new UUID and requested settings while inspection is pending', async () => {
       await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.get('pty-3')?.feature.config
         .features.results.find(result => result.operation === 'session_config.inspect')?.phase)).toBe('queued');
-      await expect(mode).toBeDisabled();
       await checkRequestedSettings();
     });
     await page.evaluate(() => {
@@ -220,10 +230,14 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
         if (source === 'retired') {
           const { session, launched } = owner.create(location); await launched;
           await session.control.fresh();
-          window.__retiredRunner = session; owner.close(session.view.id);
+          window.__retiredRunner = session;
         }
       }, source);
-      if (source === 'retired') await expect.poll(() => page.evaluate(() => window.__retiredRunner.reusableIdle)).toBe(true);
+      if (source === 'retired') {
+        await expect.poll(() => page.evaluate(() => window.__retiredRunner.reusableIdle)).toBe(true);
+        await page.evaluate(() => window.__domainOwner.close(window.__retiredRunner.view.id));
+        await expect.poll(() => page.evaluate(() => window.__retiredRunner.reusableIdle)).toBe(true);
+      }
       if (source === 'spare') await expect.poll(() => page.evaluate(() => window.__domainOwner.spareSnapshot.state)).toBe('ready');
       const initial = await page.evaluate(async source => {
         const owner = window.__domainOwner, installation = window.__domainInstallation;
@@ -559,11 +573,12 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
       const attempt = window.__tryDrop = () => owner.dropRunner([], 'run-mode', drop);
       const initial = read();
       const supported = choices.catalog.options.run_modes;
-      choices.catalog.options.run_modes = supported.filter(mode => mode !== 'issue-run');
+      const index = supported.indexOf('issue-run');
+      supported.splice(index, 1);
       const unsupportedEligible = owner.canDropRunner(id, 'task-run', 'issue-run');
       attempt();
       const afterUnsupported = read();
-      choices.catalog.options.run_modes = supported;
+      supported.splice(index, 0, 'issue-run');
       const locked = session.reserve(token);
       const lockedEligible = owner.canDropRunner(id, 'task-run', 'issue-run');
       attempt();

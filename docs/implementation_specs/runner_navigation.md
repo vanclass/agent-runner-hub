@@ -20,6 +20,8 @@ Domain-local add passes the domain's mode through the usual fresh or reused sess
 
 An accepted Run Mode edit in Task Settings updates that UUID's affinity before the settings commit can publish the new view. The same selected UUID appears immediately in the destination, including a previously absent domain. The session, terminal, composer draft and work remain with the tab. Rejected edits and passive options refreshes do not move it.
 
+A direct Runner session configuration change can reconcile the tab's saved request through authenticated observation. Existing affinity stays in its display domain until an explicit Hub mode change or a confirmed start updates it. See [Runner session configuration](runner_session_config.md#restoring-saved-runner-tabs).
+
 ## Ordering and interaction
 
 Sidebar shows an insertion line before a row or at the end of the hovered list. RunnerNavigation verifies the captured UUID lists against the current source and destination membership and order, then checks the insertion anchor. Within one domain, including unified display, a drop writes only the presentation order. Shortcuts and selection after removal use the same flattened order.

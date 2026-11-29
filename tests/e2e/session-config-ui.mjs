@@ -164,8 +164,11 @@ export function registerSessionConfigUI({ test, expect, transport, configure }) 
   test('session foreground ownership gates the composer without configuration, work or PTY admission', async ({ page }) => {
     await open(page);
     await composer(page).fill('foreground answer');
-    await page.evaluate(() => { window.__nativeFixture.sessions.get('pty-1').control.observation.attention.foreground_interaction_active = true; });
-    await page.waitForFunction(() => JSON.parse(window.__nativeFixture.observed.get('pty-1')).observation.attention.foreground_interaction_active);
+    await page.evaluate(async () => {
+      const fixture = window.__nativeFixture;
+      fixture.sessions.get('pty-1').control.observation.attention.foreground_interaction_active = true;
+      await fixture.publish('pty-1');
+    });
     const before = await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.config.requests.length);
     await expect(composer(page)).toBeDisabled();
     await composer(page).dispatchEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true });
@@ -176,9 +179,12 @@ export function registerSessionConfigUI({ test, expect, transport, configure }) 
     expect(await page.evaluate(() => window.__nativeFixture.writes)).toEqual([]);
     await page.locator('.xterm-helper-textarea').press('ArrowDown');
     expect(await page.evaluate(() => window.__nativeFixture.writes)).toEqual([]);
-    await page.evaluate(() => { window.__nativeFixture.sessions.get('pty-1').control.observation.attention.foreground_interaction_active = false; });
-    await page.waitForFunction(() => !JSON.parse(window.__nativeFixture.observed.get('pty-1')).observation.attention.foreground_interaction_active);
-    await page.waitForTimeout(600);
+    await page.evaluate(async () => {
+      const fixture = window.__nativeFixture;
+      fixture.sessions.get('pty-1').control.observation.attention.foreground_interaction_active = false;
+      await fixture.publish('pty-1');
+    });
+    await expect(composer(page)).toBeEnabled();
     const writes = await page.evaluate(() => window.__nativeFixture.writes.length);
     await page.locator('.xterm-helper-textarea').press('a');
     expect(await page.evaluate(() => window.__nativeFixture.writes.length)).toBe(writes);
