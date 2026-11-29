@@ -17,7 +17,7 @@ import { issueSidebarLifecycle } from '../../tests/native/webdriver/issue-sideba
 import { domInteractions } from '../../tests/native/webdriver/dom-interactions.mjs';
 import { attachmentWorkCase } from '../../tests/native/webdriver/attachment-work.mjs';
 import { backgroundWorkspace } from '../../tests/native/webdriver/background-workspace.mjs';
-import { providerSwitchCase } from '../../tests/native/webdriver/provider-switch.mjs';
+import { providerSwitchCase, providerWorkCase } from '../../tests/native/webdriver/provider-switch.mjs';
 import { menuPresentation } from '../../tests/native/webdriver/menu-presentation.mjs';
 import { quickSettings } from '../../tests/native/webdriver/quick-settings.mjs';
 import { runnerIssueSubmission } from '../../tests/native/webdriver/runner-issue-submission.mjs';
@@ -58,15 +58,18 @@ export async function runProbe(args, { smoke = false } = {}) {
     runnerIssueSubmission(runnerRoot, false, true));
   cases.push(semanticWorkCase(runnerRoot, root, 'runner-quick'));
   cases.push(providerSwitchCase(runnerRoot));
-  cases.push(providerSwitchCase(runnerRoot, root));
+  const providerWork = [providerWorkCase(runnerRoot, 'runner'), providerWorkCase(runnerRoot, 'single-entry')];
+  cases.push(...providerWork);
   if (help) {
     console.log('npm run test:native:probe -- [--case <id>] [--runner-root <absolute existing Runner installation>] [--target-dir <absolute Cargo cache>]');
     console.log('Repeat --case to select cases. Without selectors the npm entry runs the displayed smoke cases; the direct hub.mjs entry runs the installation/configuration/read-only cases.');
     for (const spec of cases) console.log('  ' + spec.id + ' (' + spec.presentation + ')');
+    console.log('  provider-work (both Quick Settings work cases)');
     console.log('See tools/native-probe/README.md for case prerequisites and Provider work effects.');
     return;
   }
-  const selected = ids.length ? ids.map(id => {
+  const selected = ids.length ? ids.flatMap(id => {
+    if (id === 'provider-work') return providerWork;
     const spec = cases.find(c => c.id === id);
     if (!spec) throw new Error('Unknown case: ' + id + '; see --help');
     return spec;

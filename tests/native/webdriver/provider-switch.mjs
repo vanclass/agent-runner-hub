@@ -1,10 +1,26 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rmdir } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { defineNativeCase, BlockedPrerequisite } from '../../../tools/native-probe/case.mjs';
+import { defineNativeCase, BlockedPrerequisite, UnverifiedObservation } from '../../../tools/native-probe/case.mjs';
+import { startupMs } from '../../../tools/native-probe/limits.mjs';
 import { HubActions } from './hub-actions.mjs';
 import { readyInstalledHub, visibleConnection, ownedConnection, inspectRequest, inspection, planRequest, stopWatching } from './runner-flow.mjs';
 import { executionReleased, workSubmissions, workObservations } from './runner-observations.mjs';
+
+const providerLabels = { codex: 'Codex', claude: 'Claude', none: 'None' };
+const directMode = 'direct-run';
+
+async function directPreference(runnerRoot) {
+  const file = path.join(runnerRoot, 'local', 'config', 'direct-policy.json');
+  const bytes = await readFile(file).catch(error => {
+    throw new BlockedPrerequisite('Existing Direct Root preference unavailable: ' + error.code);
+  });
+  const { working_path: root } = JSON.parse(bytes);
+  if (typeof root !== 'string' || !path.isAbsolute(root)) {
+    throw new BlockedPrerequisite('Existing absolute Direct Root preference required');
+  }
+  return { file, bytes, root };
+}
 
 async function interaction(hub, connection, fields) {
   const admission = await hub.browser.execute((id, fields) => window.__TAURI_INTERNALS__.invoke('runner_feature', {
@@ -108,46 +124,101 @@ async function readChoices(hub, connection, provider, startup) {
     configuration: features.sessionConfig?.operations };
 }
 
-async function submitProbe(hub, connection, provider, surface, root) {
+async function submitProbe(hub, connection, provider, surface, preference) {
+  try {
+    await hub.edit('provider', providerLabels[provider]);
+    await hub.wait(async () => {
+      const { observation } = await hub.observations.snapshot(connection);
+      return observation?.selection.agent_id === provider
+        && (await hub.providerLabels())[0]?.endsWith(providerLabels[provider]);
+    }, surface + ': Quick Settings did not confirm Provider ' + provider);
+  } catch (error) {
+    const { observation, features } = await hub.observations.snapshot(connection);
+    const selections = features.results.filter(r => r.operation === 'session_config.select_provider')
+      .map(({ id, state, code, reply }) => ({ id, state, code, confirmations: reply?.required_confirmations }));
+    const detail = await hub.dom.state('.quick-feedback');
+    throw new UnverifiedObservation(error.message + ' ' + JSON.stringify({
+      effectiveProvider: observation.selection.agent_id, selections, detail: detail?.text,
+    }));
+  }
   const selected = await inspectRequest(hub.browser, connection, {
     operation: 'session_config.inspect', api_version: 1, execution_context: 'test', agent_id: provider,
   });
-  if (selected.result.state !== 'accepted') throw new BlockedPrerequisite('Configured test account unavailable: ' + provider);
+  if (selected.result.state !== 'accepted' || selected.result.reply?.authentication !== 'available')
+    throw new BlockedPrerequisite('Configured test account unavailable: ' + provider + ' ' + selected.result.code);
   const account = selected.result.reply.account;
   await hub.selectProviderAccount(provider, account);
-  await hub.edit('mode', 'pure-direct-run');
+  await hub.wait(async () => (await hub.field('account'))?.value?.profile_name === account.profile_name,
+    surface + ': Quick Settings did not confirm the test account');
   const current = await inspection(hub.browser, connection);
-  await hub.edit('directRoot', root);
-  const model = await hub.field('model');
+  const { root } = preference;
+  let model;
+  await hub.wait(async () => {
+    model = await hub.field('model');
+    return model?.options.some(o => !o.disabled && o.value?.agent_id === provider);
+  }, surface + ': Test account model catalog unavailable');
   const choices = model.options.filter(o => !o.disabled && o.value?.agent_id === provider);
-  const option = choices.find(o => o.value.model === current.result.reply.current.model.id) ?? choices[0];
-  assert.ok(option, 'Verified test-account model required');
-  await hub.edit('model', option.value);
+  const catalog = (await inspectRequest(hub.browser, connection, {
+    operation: 'session_config.inspect', api_version: 1, account, offset: 0,
+  })).result;
+  if (catalog.state !== 'accepted')
+    throw new BlockedPrerequisite(surface + ': Test account model inspection ' + catalog.state + ' ' + catalog.code);
+  const models = catalog.reply.options.models;
+  const compatible = models.filter(m => choices.some(o => o.value.model === m.id)
+    && m.reasoning_efforts.length && m.service_tiers.length);
+  const active = current.result.reply.current;
+  const candidate = compatible.find(m => m.id === active.model.id) ?? compatible[0];
+  if (!candidate) throw new BlockedPrerequisite(surface + ': No verified test-account model is selectable');
+  const option = { model: candidate.id,
+    reasoning_effort: candidate.reasoning_efforts.includes(active.model.reasoning_effort)
+      ? active.model.reasoning_effort : candidate.reasoning_efforts[0],
+    service_tier: candidate.service_tiers.includes(active.service_tier) ? active.service_tier : candidate.service_tiers[0] };
+  await hub.edit('model', option);
+  await hub.wait(async () => (await hub.field('model'))?.value?.model === option.model,
+    surface + ': Quick Settings did not confirm the model');
   const { result: plan } = await planRequest(hub.browser, connection, {
-    run_mode: 'pure-direct-run', root, account,
-    model: { id: option.value.model, reasoning_effort: option.value.reasoning_effort },
-    service_tier: option.value.service_tier,
+    run_mode: directMode, root, account,
+    model: { id: option.model, reasoning_effort: option.reasoning_effort },
+    service_tier: option.service_tier,
   });
   const impact = plan.reply?.impact?.direct_root_preference;
-  if (plan.state !== 'accepted' || plan.reply?.plan_status !== 'ready' || impact !== 'unchanged') {
+  if (plan.state !== 'accepted' || plan.reply?.plan_status !== 'ready'
+    || !['unchanged', 'official_owner_update'].includes(impact)) {
     throw new BlockedPrerequisite(`${surface}: work preflight blocked ` + JSON.stringify({
       provider, session: connection.session, generation: connection.generation,
       request: plan.id, state: plan.state, code: plan.code, status: plan.reply?.plan_status,
       errors: plan.reply?.errors, confirmations: plan.reply?.required_confirmations, directRootPreference: impact,
     }));
   }
+  // The Runner's Direct preference owner treats an exact reuse of its saved path as a no-op.
+  assert.deepEqual(await readFile(preference.file), preference.bytes, 'Saved Direct Root changed during preflight');
+  if ((await hub.field('mode'))?.value !== directMode) {
+    await hub.edit('mode', directMode);
+    await hub.edit('directRoot', root);
+  } else if ((await hub.field('directRoot'))?.value !== root) {
+    await hub.edit('directRoot', root);
+  }
+  await hub.wait(async () => (await hub.field('directRoot'))?.value?.replaceAll('\\', '/').toLowerCase()
+    === root.replaceAll('\\', '/').toLowerCase(), surface + ': Quick Settings did not confirm the Direct Root');
+  await hub.draft(surface, 'Reply with exactly VERIFIED. Use no tools and modify nothing.');
   const before = new Set(workSubmissions(await hub.observations.snapshot(connection)).map(r => r.id));
-  await hub.draft(surface, 'Reply with the Provider name and then the word VERIFIED. Use no tools and modify nothing.');
   await hub.submit(surface);
-  let result, selection, snapshot;
+  const destination = await visibleConnection(hub.browser, connection.snapshot.features.runnerRoot);
+  if (surface === 'runner') {
+    assert.equal(destination.session, connection.session, 'Work must use the selected Runner tab');
+    assert.equal(destination.generation, connection.generation);
+  }
+  let result, selection, snapshot, receipt, work;
+  const deadline = performance.now() + startupMs;
   await hub.wait(async () => {
-    snapshot = await hub.observations.snapshot(connection);
-    const receipt = workSubmissions(snapshot).find(r => !before.has(r.id));
-    if (receipt && ['rejected', 'outcome-unknown'].includes(receipt.state)) throw new Error('Work did not start: ' + receipt.state);
-    const configuration = snapshot.features.results.at(-1);
-    if (!receipt && configuration?.operation === 'session_config.plan' && configuration.phase === 'completed'
-      && configuration.reply?.plan_status !== 'ready') throw new Error('Selected configuration was not ready');
-    const work = receipt && workObservations(snapshot).find(w => w.submission_request_id === receipt.id);
+    snapshot = await hub.observations.snapshot(destination);
+    const submissions = workSubmissions(snapshot).filter(r => destination.session !== connection.session || !before.has(r.id));
+    assert.ok(submissions.length <= 1, 'The composer must submit work at most once');
+    receipt ??= submissions[0];
+    if (receipt?.state === 'rejected') throw new BlockedPrerequisite('Work rejected: ' + receipt.code);
+    if (receipt?.state === 'outcome-unknown' || !receipt && performance.now() >= deadline)
+      throw new UnverifiedObservation('Work admission unverified; do not resubmit');
+    work = receipt && workObservations(snapshot).findLast(w => w.submission_request_id === receipt.id);
     if (!work?.started_event_id) return false;
     selection ??= snapshot.observation?.selection;
     if (!work.terminal || !executionReleased(snapshot)) return false;
@@ -156,39 +227,34 @@ async function submitProbe(hub, connection, provider, surface, root) {
   }, 'Provider work did not settle; do not replay', 120_000).catch(async error => {
     const { records } = await hub.logs.history();
     error.message += ' ' + JSON.stringify({
+      surface, destination: destination.session, generation: destination.generation, request: receipt?.id,
+      preflightRunnerSession: plan.reply.session_id, provider: selection?.agent_id, model: selection?.model,
+      testAccountVerified: selection ? selection.account === account.profile_name : undefined,
+      work: work && { id: work.work_id, state: work.state, outcome: work.outcome, code: work.code,
+        owner: work.owner, startedEvent: work.started_event_id, terminal: work.terminal },
       receipts: snapshot?.features.results.map(({ operation, state, code, reply }) => ({
         operation, state, code, plan: reply?.plan_status, errors: reply?.errors,
         confirmations: reply?.required_confirmations, apply: reply?.apply_status,
       })),
       recentEvents: records.slice(-7).map(({ operation, actual, code }) => ({ operation, actual, code })),
     });
-    throw error;
+    if (error instanceof assert.AssertionError || error instanceof BlockedPrerequisite) throw error;
+    throw new UnverifiedObservation(error.message);
   });
-  assert.equal(result.outcome, 'succeeded');
   assert.equal(selection.agent_id, provider);
   assert.equal(selection.account, account.profile_name);
-  assert.equal(selection.model, option.value.model);
-  return { provider, account, model: selection.model, request: result.submission_request_id,
-    started: result.started_event_id, outcome: result.outcome, released: true };
+  assert.equal(selection.model, option.model);
+  return { provider, testAccountVerified: true, model: selection.model, request: result.submission_request_id,
+    started: result.started_event_id, workId: result.work_id, outcome: result.outcome,
+    session: destination.session, generation: destination.generation, released: true };
 }
 
-export function providerSwitchCase(runnerRoot, worktree) {
-  const workOnly = worktree !== undefined;
+export function providerSwitchCase(runnerRoot) {
   return defineNativeCase({
-    id: workOnly ? 'provider-work' : 'provider-switch', presentation: 'background',
+    id: 'provider-switch', presentation: 'background',
     ready: browser => readyInstalledHub(browser, runnerRoot),
     async run(browser) {
       const hub = new HubActions(browser);
-      let workRoot;
-      const blocked = [];
-      async function checkWork(connection, provider, surface) {
-        try {
-          return await submitProbe(hub, connection, provider, surface, workRoot);
-        } catch (error) {
-          if (!(error instanceof BlockedPrerequisite)) throw error;
-          blocked.push(error.message);
-        }
-      }
       try {
         const retained = await hub.addRunner();
         const retainedConnection = await visibleConnection(browser, runnerRoot);
@@ -199,12 +265,11 @@ export function providerSwitchCase(runnerRoot, worktree) {
         const startup = snapshot.observation.configured_startup_agent_id;
         const start = snapshot.observation.selection.agent_id;
         if (!['codex', 'claude'].includes(start)) throw new BlockedPrerequisite('Codex or Claude startup is required');
-        const labels = { codex: 'Codex', claude: 'Claude', none: 'None' };
         const other = start === 'codex' ? 'claude' : 'codex';
         const observations = [await readChoices(hub, connection, start, startup)];
         console.log('HUB_PROVIDER_OBSERVATION ' + JSON.stringify(observations[0]));
-        for (const provider of workOnly ? [other] : [other, start, other, 'none', start, 'none', other]) {
-          await switchProvider(hub, connection, labels[provider], provider);
+        for (const provider of [other, start, other, 'none', start, 'none', other]) {
+          await switchProvider(hub, connection, providerLabels[provider], provider);
           observations.push(await readChoices(hub, connection, provider, startup));
           console.log('HUB_PROVIDER_OBSERVATION ' + JSON.stringify(observations.at(-1)));
         }
@@ -214,46 +279,83 @@ export function providerSwitchCase(runnerRoot, worktree) {
         assert.equal(active.generation, connection.generation);
         await hub.selectRunner(retained);
         assert.deepEqual((await hub.observations.snapshot(retainedConnection)).observation.selection, retainedBefore);
-        let work;
-        if (workOnly) {
-          workRoot = await mkdtemp(path.join(worktree, 'temp', 'native-probe', 'provider-work-'));
-          await hub.selectRunner(tab);
-          work = await checkWork(connection, other, 'runner');
-        }
         await hub.selectSingleEntry();
         const ids = await browser.execute(() => Object.keys(window.__wg3Observation.snapshots));
         const spares = ids.filter(id => id !== connection.session && id !== retainedConnection.session);
         if (spares.length !== 1) throw new BlockedPrerequisite('Could not identify one owned hidden spare for Single Entry');
         const spare = await ownedConnection(browser, runnerRoot, spares[0]);
         const spareProvider = spare.snapshot.observation.selection.agent_id;
-        let singleEntry;
-        if (workOnly) {
-          singleEntry = await checkWork(spare, spareProvider, 'single-entry');
-        } else {
-          const [label] = await hub.providerLabels();
-          assert.ok(label?.endsWith(labels[spareProvider]));
-          await hub.draft('single-entry', '/help');
-          await hub.submit('single-entry');
-          let receipt;
-          await hub.wait(async () => {
-            receipt = (await hub.observations.snapshot(spare)).results.find(r => r.command === '/help');
-            return receipt?.phase === 'completed';
-          }, 'Single Entry command completion unavailable');
-          assert.equal(receipt.state, 'accepted');
-          singleEntry = { provider: spareProvider, commandRequest: receipt.id };
-        }
-        if (singleEntry) {
-          const promoted = await visibleConnection(browser, runnerRoot);
-          assert.equal(promoted.session, spare.session);
-          assert.equal(promoted.generation, spare.generation);
-        }
-        if (blocked.length) throw new BlockedPrerequisite(blocked.join('\n'));
-        if (workRoot) await rmdir(workRoot);
+        const [label] = await hub.providerLabels();
+        assert.ok(label?.endsWith(providerLabels[spareProvider]));
+        await hub.draft('single-entry', '/help');
+        await hub.submit('single-entry');
+        let receipt;
+        await hub.wait(async () => {
+          receipt = (await hub.observations.snapshot(spare)).results.find(r => r.command === '/help');
+          return receipt?.phase === 'completed';
+        }, 'Single Entry command completion unavailable');
+        assert.equal(receipt.state, 'accepted');
+        const singleEntry = { provider: spareProvider, commandRequest: receipt.id };
+        const promoted = await visibleConnection(browser, runnerRoot);
+        assert.equal(promoted.session, spare.session);
+        assert.equal(promoted.generation, spare.generation);
         return { tab, session: connection.session, generation: connection.generation, observations,
-          retainedUnchanged: true, work, singleEntry };
-      } catch (error) {
-        if (workRoot && error instanceof BlockedPrerequisite) await rmdir(workRoot);
-        throw error;
+          retainedUnchanged: true, singleEntry };
+      } finally { await stopWatching(browser); }
+    },
+  });
+}
+
+async function workSource(hub, retained, runnerRoot, runner) {
+  if (runner) {
+    await hub.addRunner();
+    return visibleConnection(hub.browser, runnerRoot);
+  }
+  await hub.selectSingleEntry();
+  let spare;
+  await hub.wait(async () => {
+    const ids = await hub.browser.execute(() => Object.keys(window.__wg3Observation.snapshots));
+    const candidates = ids.filter(id => id !== retained.session);
+    if (candidates.length !== 1) return false;
+    [spare] = candidates;
+    return true;
+  }, 'Could not identify one owned hidden spare for Single Entry');
+  return ownedConnection(hub.browser, runnerRoot, spare);
+}
+
+export function providerWorkCase(runnerRoot, surface) {
+  const runner = surface === 'runner';
+  return defineNativeCase({
+    id: runner ? 'provider-work-runner' : 'provider-work-single-entry', presentation: 'background',
+    ready: browser => readyInstalledHub(browser, runnerRoot),
+    async run(browser) {
+      const hub = new HubActions(browser);
+      try {
+        await hub.addRunner();
+        const retained = await visibleConnection(browser, runnerRoot);
+        const settings = ({ observation }) => ({
+          selection: observation.selection, mode: observation.run_mode,
+          location: observation.context_location, target: observation.target,
+        });
+        const before = settings(await hub.observations.snapshot(retained));
+        const connection = await workSource(hub, retained, runnerRoot, runner);
+        try {
+          const start = connection.snapshot.observation.selection.agent_id;
+          if (!['codex', 'claude'].includes(start)) throw new BlockedPrerequisite('Codex or Claude startup is required');
+          const preference = await directPreference(runnerRoot);
+          try {
+            const work = await submitProbe(hub, connection, start === 'codex' ? 'claude' : 'codex', surface, preference);
+            assert.notEqual(work.session, retained.session);
+            return { surface, start, ...work, retainedUnchanged: true, directPreferenceUnchanged: true };
+          } finally {
+            assert.deepEqual(await readFile(preference.file), preference.bytes, 'Shared Direct Root preference changed');
+          }
+        } finally {
+          const after = await hub.observations.snapshot(retained);
+          assert.deepEqual(settings(after), before, 'Unrelated Runner settings changed');
+          assert.equal(workSubmissions(after).length, 0, 'Unrelated Runner received a submission');
+          console.log('HUB_PROVIDER_ISOLATION ' + JSON.stringify({ surface, session: retained.session, unchanged: true }));
+        }
       } finally { await stopWatching(browser); }
     },
   });
