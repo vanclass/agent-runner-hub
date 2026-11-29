@@ -44,13 +44,10 @@ export class HubSelections {
     private readonly save: (value: EntryDefaults, observed?: boolean) => void = () => {},
     private readonly canEdit: () => boolean = () => true,
     private readonly observation: (service: RunnerConfigService) => RunnerObservation | undefined = () => undefined,
-    private readonly initialMode?: RunMode,
     private readonly commitTabMode?: (mode: RunMode) => void,
     readonly restoreOnConnect = false, private readonly entryCatalogs?: EntryCatalogAccess) {
     this.defaults = projectEntryDefaults(defaults) ?? {};
-    this.restoredDefaults = Object.keys(this.defaults).some(key => key !== 'allocationPolicy'
-      && (initialMode === undefined || key !== 'root'));
-    if (initialMode !== undefined) this.defaults.runMode = initialMode;
+    this.restoredDefaults = Object.keys(this.defaults).some(key => key !== 'allocationPolicy');
     if (entryCatalogs) {
       const provider = savedProvider(this.defaults);
       if (provider) this.defaults.provider = provider;
@@ -64,8 +61,7 @@ export class HubSelections {
   get providersLoading() { return this.source()?.providersRefreshing ?? false; }
   get providersError() { return this.source()?.providersError ?? ''; }
   get initialized() {
-    return this.restoredDefaults || Object.keys(this.defaults).some(key => !['allocationPolicy', 'root'].includes(key)
-      && (this.initialMode === undefined || key !== 'runMode'));
+    return this.restoredDefaults || Object.keys(this.defaults).some(key => !['allocationPolicy', 'root'].includes(key));
   }
   initialize() {
     if (this.entryCatalogs && this.defaults.provider) {
@@ -198,19 +194,12 @@ export class HubSelections {
       model: picks?.model ?? (model && !isSessionProvider(model.agent_id) ? model : undefined) };
     this.refreshProvider = true;
   }
-  canSetTabMode(mode: RunMode) {
-    return !!(this.commitTabMode && this.editable && this.source()
-      && this.choiceAllowed('runMode', mode));
-  }
-  setTabMode(mode: RunMode, commitOrder: () => void) {
-    if (this.canSetTabMode(mode)) this.updateDefault('runMode', mode, commitOrder);
-  }
   setDefault<K extends keyof EntryDefaults>(key: K, value: EntryDefaults[K]) {
     this.updateDefault(key, value);
   }
   changeRequested(desired: ConfigDesired) {
     if (desired.account) this.setDefault('accountIdentity', desired.account);
-    else if (desired.run_mode) this.updateDefault('runMode', desired.run_mode, undefined, desired.root);
+    else if (desired.run_mode) this.updateDefault('runMode', desired.run_mode, desired.root);
     else if (desired.root !== undefined) this.setDefault('root', desired.root);
     else if (desired.target !== undefined) {
       const target = this.catalog?.options.targets.find(option => option.id === desired.target);
@@ -286,10 +275,9 @@ export class HubSelections {
     this.save(copy(this.defaults));
     this.changed();
   }
-  private updateDefault<K extends keyof EntryDefaults>(key: K, value: EntryDefaults[K], commitOrder?: () => void, root?: string) {
+  private updateDefault<K extends keyof EntryDefaults>(key: K, value: EntryDefaults[K], root?: string) {
     if (!this.editable) return;
-    if (key === 'runMode' && this.commitTabMode
-      && (value === undefined || !this.source())) return;
+    if (key === 'runMode' && this.commitTabMode) return;
     const projected = projectEntryDefaults({ ...this.defaults, [key]: value, ...(root !== undefined && { root }),
       ...(!['allocationPolicy', 'root'].includes(key) ? { initialized: true } : {}) });
     if (!projected || value !== undefined && !this.choiceAllowed(key, value)) return;
@@ -301,15 +289,11 @@ export class HubSelections {
       if (this.commitTabMode || this.entryCatalogs) projected.provider = provider;
     }
     this.inspectionEdits?.add(key);
-    const committedMode = key === 'runMode' && (commitOrder || projected.runMode !== this.defaults.runMode)
-      ? projected.runMode as RunMode : undefined;
     this.defaults = projected;
     if (this.entryCatalogs && key === 'accountIdentity') {
       this.catalogFailure = undefined;
       this.detail = '';
     }
-    if (committedMode) this.commitTabMode?.(committedMode);
-    commitOrder?.();
     this.save(copy(projected));
     this.changed();
     if (key === 'accountIdentity' && !this.entryCatalogs) void this.inspectOptions();
@@ -413,7 +397,6 @@ export class HubSelections {
         const initial: EntryDefaults = { ...verified, initialized: true,
           ...(!this.commitTabMode && { runMode: 'task-run' }),
           ...(this.entryCatalogs && isSessionProvider(provider) && { provider }) };
-        if (this.initialMode !== undefined) delete initial.root;
         // Account edits invalidate dependent model defaults, including explicit account clears.
         for (const key of edits) delete initial[key];
         if (edits.has('accountIdentity')) delete initial.model;

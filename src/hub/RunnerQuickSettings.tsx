@@ -1,8 +1,8 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { msg, t, tr, useHubTranslation, type HubText } from './i18n';
-import { DirectoryInput } from './DirectoryInput';
+import { DirectRootForm } from './DirectoryInput';
 import { runModeLabel } from './runModeLabel';
-import { same, validDesired, type ConfigAccount, type ConfigSettings, type ConfigDesired, type ConfigModelOption,
+import { isDirectRunMode as direct, same, validDesired, type ConfigAccount, type ConfigSettings, type ConfigDesired, type ConfigModelOption,
   type ProviderOption } from './runnerConfigContract';
 import type { OptionCatalog } from './RunnerOptionCatalogs';
 import type { HubSelections } from './HubSelections';
@@ -11,7 +11,6 @@ import type { RunnerQuickConfig } from './RunnerQuickConfig';
 import './runnerQuickSettings.css';
 
 type Field = 'provider' | 'account' | 'model' | 'reasoning' | 'mode' | 'location';
-const direct = (mode?: string) => mode === 'direct-run' || mode === 'pure-direct-run';
 
 type QuickSettingsProps = {
   scope: string; providerRevision?: number; provider?: string;
@@ -212,16 +211,9 @@ function QuickSettings({ scope, providerRevision, provider, current, shown, mode
       option(choice.agent_id, choice.label, choice.agent_id === provider, () => { close(true); selectProvider(choice.agent_id); },
         !choice.available ? choice.disabled_reason || t('quick.unavailable')
           : !supported('select_provider') ? t('config.unsupported') : ''));
-    if (directory) return <form onSubmit={event => {
-      event.preventDefault();
-      if (canEdit && directory.value.trim()) apply({ ...(directory.mode && { run_mode: directory.mode }), root: directory.value });
-    }}>
-      <DirectoryInput label={t('config.root')} value={directory.value} disabled={!canEdit}
-        scope={scope} isCurrent={() => canEdit}
-        onPick={value => apply({ ...(directory.mode && { run_mode: directory.mode }), root: value })}
-        onChange={value => setDirectory(previous => previous && { ...previous, value })} />
-      <button type="submit" disabled={!canEdit || !directory.value.trim()}>{t('quick.apply')}</button>
-    </form>;
+    if (directory) return <DirectRootForm value={directory.value} disabled={!canEdit} scope={scope}
+      onApply={value => apply({ ...(directory.mode && { run_mode: directory.mode }), root: value })}
+      onChange={value => setDirectory(previous => previous && { ...previous, value })} />;
     if (modelDraft) return <form onSubmit={event => {
       event.preventDefault();
       if (canEdit && modelDraft.effort && modelDraft.tier) apply({ ...(account && { account }),

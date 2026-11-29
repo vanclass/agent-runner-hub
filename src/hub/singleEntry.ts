@@ -69,7 +69,7 @@ export class SingleEntry {
       service => {
         const control = optionsSource()?.control;
         return control?.config === service && control.observationFresh ? control.snapshot.observation : undefined;
-      }, undefined, undefined, false, catalogs);
+      }, undefined, false, catalogs);
     this.attachments = new RunnerReferenceSelection(undefined, changed);
   }
   get allocationPolicy() { return this.defaults.allocationPolicy ?? 'always-new'; }

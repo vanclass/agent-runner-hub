@@ -6,11 +6,20 @@ export function registerWG2({ test, expect, transport, configure }) {
       await transport(page, undefined, { work: true, auto: true }); await page.goto('/');
       const result = await page.evaluate(async ({ display, scenario }) => {
         const { RunnerSessions } = await import('/src/hub/RunnerSessions.ts');
+        const { resolveRunnerInstallation } = await import('/src/hub/runnerInstallation.ts');
         const owner = new RunnerSessions({ allocationPolicy: ['missing', 'busy'].includes(scenario) ? 'reuse-same-mode' : scenario,
           runMode: 'task-run', accountIdentity: { agent_id: 'codex', profile_name: 'first' },
           target: { binding_state: 'bound', owner: 'Workspace', project: '' } });
         const issue = owner.create('/fixture/install', undefined, 'issue-run'); await issue.launched;
         const task = owner.create('/fixture/install', undefined, scenario === 'missing' ? 'issue-run' : 'task-run'); await task.launched;
+        owner.setInstallation(await resolveRunnerInstallation('/fixture/install'));
+        await new Promise(resolve => {
+          const ready = () => {
+            if (owner.spareSnapshot.state === 'ready') { unsubscribe(); resolve(); }
+          };
+          const unsubscribe = owner.subscribe(ready);
+          ready();
+        });
         await Promise.all([issue.session.control.fresh(), task.session.control.fresh()]);
         if (!issue.session.assignmentAvailable || !task.session.assignmentAvailable)
           throw Error('fixture candidates not ready');
@@ -23,7 +32,7 @@ export function registerWG2({ test, expect, transport, configure }) {
         const result = { phase: owner.entry.phase, detail: owner.entry.detail,
           selected: selected === issue.session.view.id ? 'issue' : selected === task.session.view.id ? 'task' : 'new',
           unchanged: [issue.session, task.session].every((s, i) => s.view.id === selected || JSON.stringify(s.control.config.actual) === before[i]),
-          submits: [...window.__nativeFixture.sessions.values()].flatMap(s => s.feature.requests).filter(r => r.operation === 'work.submit').length };
+          submits: [...window.__nativeFixture.sessions.values()].flatMap(s => s.feature?.requests ?? []).filter(r => r.operation === 'work.submit').length };
         if (scenario === 'busy') task.session.release(token);
         await owner.dispose(); return result;
       }, { display, scenario });

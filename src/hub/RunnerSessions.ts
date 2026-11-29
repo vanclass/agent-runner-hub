@@ -3,7 +3,7 @@ import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { openPty, type Pty } from '../../.project-config/managed/web-app-desktop/terminal/bridge';
 import { RunnerInput } from './runnerInput';
-import { RunnerControl, commandNamed, isRunnerCommand, typedRunArguments, type ControlSnapshot, type CommandAttempt } from './runnerControl';
+import { RunnerControl, commandNamed, controlTiming, isRunnerCommand, typedRunArguments, type ControlSnapshot, type CommandAttempt } from './runnerControl';
 import { RunnerReferenceSelection } from './referenceSelection';
 import type { RunnerView } from './model';
 import { SingleEntry, idleReason, type EntryDefaults } from './singleEntry';
@@ -14,7 +14,7 @@ import { RunnerNavigation, type DomainDisplay, type RunnerDrop, type RunMode } f
 import { RunnerSpare, type SpareEvent } from './RunnerSpare';
 import { RunnerRestarts, type RestartTarget, type RestartOutcome } from './RunnerRestarts';
 import { launchFailure, type RunnerInstallation } from './runnerInstallation';
-import { copy, same } from './runnerConfigContract';
+import { copy, isDirectRunMode, same } from './runnerConfigContract';
 import { RunnerOptionCatalogs } from './RunnerOptionCatalogs';
 import { issueSidebarActivity, issueUserAction, runModes, type WorkAttempt } from './runnerWork';
 import type { BriefResult } from './RunnerBrief';
@@ -24,6 +24,8 @@ import { RunnerQuickConfig } from './RunnerQuickConfig';
 import { InstructionHistory } from './instructionHistory';
 import { terminalPalettes, type TerminalTheme } from './terminalTheme';
 import '@xterm/xterm/css/xterm.css';
+
+type PickRunRoot = (runner: RunnerView, mode: RunMode, root: string) => Promise<string | undefined>;
 
 const recoveryMessages = {
   absent: 'lifecycle.recoveryOutcome.absent',
@@ -782,7 +784,7 @@ export class RunnerSessions {
     this.optionCatalogs.prepare(root, [defaults.accountIdentity, defaults.providerPreferences?.codex?.accountIdentity,
       defaults.providerPreferences?.claude?.accountIdentity]);
   }
-  private bindSelections(session: RunnerSession, retained?: EntryDefaults, initialMode?: RunMode, restore = false) {
+  private bindSelections(session: RunnerSession, retained?: EntryDefaults, restore = false) {
     const id = session.view.id, saved = this.savedSelections[id];
     if (saved) this.prepareSavedOptions(session.tab.installationRoot, saved);
     const defaults = retained ?? saved ?? {};
@@ -796,11 +798,10 @@ export class RunnerSessions {
     }, () => this.sessions.get(id) === session && session.view.status === 'running'
       && !session.control.recovery.busy && !session.control.assignmentLocked && !session.view.closing
       && !session.view.submitting && !session.submissionUncertain,
-    () => session.control.observationFresh ? session.control.snapshot.observation : undefined, initialMode,
-    mode => this.navigation.setRequestedMode(id, session.control.work, mode), restore && !!saved);
+    () => session.control.observationFresh ? session.control.snapshot.observation : undefined,
+    mode => this.navigation.confirmMode(id, session.control.work, mode), restore && !!saved);
     this.selections.set(id, selections);
     session.hubSelections = selections;
-    if (initialMode) this.navigation.setRequestedMode(id, session.control.work, initialMode);
   }
   readonly getSnapshot = () => this.snapshot;
   readonly subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
@@ -853,18 +854,46 @@ export class RunnerSessions {
   }
   get(id?: string) { return id ? this.sessions.get(id) : undefined; }
   canDropRunner(id: string, source: RunnerDrop['source']['domain'], destination: RunnerDrop['destination']['domain']) {
-    return source === destination || (destination !== 'runner' && this.getSelections(id)?.canSetTabMode(destination) === true);
+    const session = this.get(id);
+    return source === destination || !!(session && destination !== 'runner' && this.canChangeMode(session, destination));
   }
-  dropRunner(fixtures: readonly RunnerView[], display: DomainDisplay, drop: RunnerDrop) {
+  async dropRunner(fixtures: readonly RunnerView[], display: DomainDisplay, drop: RunnerDrop, pickRoot?: PickRunRoot) {
     const runners = [...fixtures, ...this.snapshot];
     const { id, source, destination } = drop;
     if (source.domain === destination.domain) {
       this.navigation.reorder(runners, display, drop);
       return;
     }
-    if (display !== 'run-mode' || destination.domain === 'runner') return;
-    const commitOrder = this.navigation.prepareDropOrder(runners, display, drop);
-    if (commitOrder) this.getSelections(id)?.setTabMode(destination.domain, commitOrder);
+    const session = this.get(id);
+    if (!session || display !== 'run-mode' || destination.domain === 'runner') return;
+    const prepare = () => this.navigation.prepareDropOrder([...fixtures, ...this.snapshot], display, drop);
+    const commitOrder = prepare();
+    if (commitOrder) await this.changeMode(session, destination.domain, pickRoot,
+      () => commitOrder([...fixtures, ...this.snapshot]), () => !!prepare());
+  }
+  private canChangeMode(session: RunnerSession, mode: RunMode) {
+    const { quick, control: { config } } = session;
+    const modes = config.currentCatalog?.options.run_modes;
+    return !quick.restorationActive && quick.available && config.inspectionApplicable
+      && config.supports('plan') && config.supports('apply')
+      && config.actual?.availability.run_mode !== false && (!modes || modes.includes(mode));
+  }
+  private async changeMode(session: RunnerSession, mode: RunMode, pickRoot?: PickRunRoot,
+    confirmed?: () => void, current = () => true) {
+    const id = session.view.id;
+    const eligible = () => this.get(id) === session && this.canChangeMode(session, mode) && current();
+    if (!eligible()) return;
+    const { control } = session;
+    const observation = control.snapshot.observation;
+    if (!observation) return;
+    let root: string | undefined;
+    if (isDirectRunMode(mode) && mode !== observation.run_mode) {
+      const location = observation.context_location;
+      const nativeId = control.sessionId;
+      root = await pickRoot?.(session.view, mode, location?.kind === 'direct_root' ? location.path : '');
+      if (!root?.trim() || nativeId !== control.sessionId || !eligible()) return;
+    }
+    await session.quick.change({ run_mode: mode, ...(root !== undefined && { root }) }, undefined, confirmed);
   }
   restartAll() {
     if (this.disposed || this.restarts.pending) return false;
@@ -973,7 +1002,7 @@ export class RunnerSessions {
       this.retired.set(id, { session: replacement, root, state: 'restarting' });
       replacement.retireTab(); replacement.hide();
     }
-    else { this.sessions.set(id, replacement); this.bindSelections(replacement, defaults, undefined, true); }
+    else { this.sessions.set(id, replacement); this.bindSelections(replacement, defaults, true); }
     this.changed();
     const replacementOwned = () => !this.disposed
       && (hidden ? this.retired.get(id)?.session : this.sessions.get(id)) === replacement;
@@ -1073,7 +1102,7 @@ export class RunnerSessions {
       const session = new RunnerSession(tab, this.changed, true, this.optionCatalogs);
       session.setTheme(this.terminalTheme);
       this.sessions.set(tab.id, session);
-      this.bindSelections(session, undefined, undefined, tab.launchOnOpen);
+      this.bindSelections(session, undefined, tab.launchOnOpen);
       this.order = Math.max(this.order, tab.createdOrder);
     }
     this.changed();
@@ -1081,7 +1110,7 @@ export class RunnerSessions {
       if (tab.launchOnOpen) void this.sessions.get(tab.id)?.open(tab.installationRoot);
     }
   }
-  create(location: string, token?: symbol, initialMode?: RunMode) {
+  create(location: string, token?: symbol, mode?: RunMode, pickRoot?: PickRunRoot) {
     if (this.disposed) throw new HubError(msg('spare.closed'));
     this.restore();
     const order = ++this.order;
@@ -1089,12 +1118,12 @@ export class RunnerSessions {
       installationRoot: location, launchOnOpen: true }, this.changed, false, this.optionCatalogs);
     session.setTheme(this.terminalTheme);
     this.sessions.set(session.view.id, session);
-    this.bindSelections(session, undefined, initialMode);
+    this.bindSelections(session);
     if (token && !session.reserve(token)) throw new HubError(msg('runtime.session.reservationFailed'));
     this.changed();
-    return { session, launched: session.open(location) };
+    return { session, launched: this.configureNewMode(session, session.open(location), mode, pickRoot) };
   }
-  allocate(location: string, token?: symbol, initialMode?: RunMode, provider?: string) {
+  allocate(location: string, token?: symbol, mode?: RunMode, provider?: string, pickRoot?: PickRunRoot) {
     if (this.disposed) throw new HubError(msg('spare.closed'));
     for (const [id, item] of this.retired) {
       if (item.state !== 'idle' || item.root !== location || !item.session.reusableIdle) continue;
@@ -1109,18 +1138,18 @@ export class RunnerSessions {
       session.promote({ id: crypto.randomUUID(), createdOrder: order, name: `Runner ${order}`,
         installationRoot: location, launchOnOpen: true }, this.changed);
       this.sessions.set(session.view.id, session);
-      this.bindSelections(session, undefined, initialMode);
+      this.bindSelections(session);
       this.changed();
-      return { session, launched: Promise.resolve() };
+      return { session, launched: this.configureNewMode(session, Promise.resolve(), mode, pickRoot) };
     }
     if (this.spare.snapshot.state === 'ready' && this.spare.snapshot.installation?.root === location
       && (!provider || this.spare.optionsSource?.control.config.observedAgentId === provider)) {
-      const session = this.promoteSpare(token, initialMode);
-      return { session, launched: Promise.resolve(), promoted: true };
+      const session = this.promoteSpare(token);
+      return { session, launched: this.configureNewMode(session, Promise.resolve(), mode, pickRoot), promoted: true };
     }
-    return this.create(location, token, initialMode);
+    return this.create(location, token, mode, pickRoot);
   }
-  promoteSpare(token?: symbol, initialMode?: RunMode) {
+  promoteSpare(token?: symbol) {
     if (this.disposed) throw new HubError(msg('spare.closed'));
     const installationRoot = this.spare.snapshot.installation?.root;
     if (!installationRoot) throw new HubError(msg('spare.verify'));
@@ -1132,11 +1161,23 @@ export class RunnerSessions {
       installationRoot, launchOnOpen: true };
     session.promote(tab, this.changed);
     this.sessions.set(tab.id, session);
-    this.bindSelections(session, undefined, initialMode);
+    this.bindSelections(session);
     this.lifecycle({ operation: 'spare-promoted', runner: tab.name });
     this.changed();
     this.spare.replenish();
     return session;
+  }
+  private async configureNewMode(session: RunnerSession, launched: Promise<void>, mode?: RunMode, pickRoot?: PickRunRoot) {
+    if (!mode) return launched;
+    const { control } = session;
+    control.assignmentLocked = true;
+    try {
+      await launched;
+      if (session.view.status !== 'running') return;
+      await control.when(() => control.observationFresh ? true : undefined, controlTiming.connectMs);
+    } finally { control.assignmentLocked = false; }
+    if (!this.canChangeMode(session, mode)) throw new HubError(msg('quick.unavailable'));
+    await this.changeMode(session, mode, pickRoot);
   }
   intentionalShutdown() {
     if (this.disposed) return;

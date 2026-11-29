@@ -16,7 +16,7 @@ test('observed Runner changes persist only the affected requests and skip the ex
     const commits = [], writes = [];
     const owner = new HubSelections(() => undefined, () => {}, saved, next => {
       writes.push(next); store.saveRunner(tab, next);
-    }, undefined, undefined, undefined, mode => commits.push(mode));
+    }, undefined, undefined, mode => commits.push(mode));
     owner.reconcileObserved('issue-run', undefined);
     owner.reconcileObserved(undefined, target);
     owner.reconcileObserved(undefined, undefined);

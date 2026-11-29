@@ -47,6 +47,8 @@ export type ConfigPlan = { api_version: 1; revision: string; desired: ConfigDesi
   atomic: false; errors: string[]; required_confirmations: string[]; impact: Record<string, string>;
   plan_status: 'ready' | 'invalid' | 'confirmation_required'; plan_id?: string | null };
 export type ConfigStep = 'account' | 'model' | 'service_tier' | 'run_mode' | 'target';
+export const isDirectRunMode = (mode?: string) => mode === 'direct-run' || mode === 'pure-direct-run';
+
 export type ConfigReceipt = { setting: ConfigStep; outcome: 'success' | 'rejected' | 'cancelled' | 'failed' | 'unknown' | 'not_attempted';
   committed?: ConfigDesired | null; owner_status?: string | null; code?: string | null; codes?: string[] | null };
 export type ConfigApply = { api_version: 1; apply_status: 'applied' | 'partial' | 'rejected' | 'cancelled' | 'failed' | 'unknown';

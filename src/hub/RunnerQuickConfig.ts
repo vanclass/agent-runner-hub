@@ -191,7 +191,7 @@ export class RunnerQuickConfig {
     }
   }
 
-  async change(desired: ConfigDesired, reasoningAccount?: ConfigAccount) {
+  async change(desired: ConfigDesired, reasoningAccount?: ConfigAccount, onModeConfirmed?: () => void) {
     if (!this.available) return;
     this.supersedeRestorationConfirmation();
     const { config } = this.control;
@@ -222,7 +222,10 @@ export class RunnerQuickConfig {
       const verified = reasoningAccount || noOp ? await config.verifyPlanSettings() : undefined;
       if (reasoningAccount && verified && !reasoningMatches(verified)) throw new HubError(msg('config.stalePlan'));
       if (noOp && verified) {
-        if (owner === this.selections()) owner?.synchronizeConfirmed(config, desired, verified.current, catalog);
+        if (owner && owner === this.selections()) {
+          if (desired.run_mode && desired.run_mode === verified.current.run_mode) onModeConfirmed?.();
+          owner.synchronizeConfirmed(config, desired, verified.current, catalog);
+        }
         config.resetDraft();
         return;
       }
@@ -236,6 +239,8 @@ export class RunnerQuickConfig {
           for (const key of verified) Object.assign(committed, { [key]: step.committed[key] });
         }
         if (application.result.apply_status === 'applied') Object.assign(committed, application.plan.desired);
+        if (!application.result.outcome_unknown && desired.run_mode && committed.run_mode === desired.run_mode)
+          onModeConfirmed?.();
         if (Object.keys(committed).length) owner?.synchronizeConfirmed(config, committed,
           { ...application.before, ...committed }, catalog);
       });

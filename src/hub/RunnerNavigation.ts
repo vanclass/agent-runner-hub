@@ -49,7 +49,7 @@ export class RunnerNavigation {
       this.value.affinities[id] = context as RunMode;
     }
   }
-  setRequestedMode(id: string, work: RunnerWork, mode: RunMode) {
+  confirmMode(id: string, work: RunnerWork, mode: RunMode) {
     this.observe(id, work);
     this.value.affinities[id] = mode;
   }
@@ -81,10 +81,15 @@ export class RunnerNavigation {
     };
     if (!matches(source) || !matches(destination) || !source.ids.includes(id)
       || before === id || (before !== null && !destination.ids.includes(before))) return;
-    const inserted = destination.ids.filter(candidate => candidate !== id);
-    inserted.splice(before === null ? inserted.length : inserted.indexOf(before), 0, id);
-    const order = domains.flatMap(domain => domain.id === destination.domain
-      ? inserted : domain.runners.map(row => row.id).filter(candidate => candidate !== id));
-    return () => { this.value.order = order; };
+    return (latest = runners) => {
+      const current = this.project(latest, display);
+      const order = current.flatMap(domain => domain.runners.map(row => row.id)).filter(candidate => candidate !== id);
+      const peers = current.find(domain => domain.id === destination.domain)?.runners.filter(row => row.id !== id) ?? [];
+      const anchor = peers.find(row => row.id === before);
+      const tail = peers.at(-1);
+      const index = anchor ? order.indexOf(anchor.id) : tail ? order.indexOf(tail.id) + 1 : order.length;
+      order.splice(index, 0, id);
+      this.value.order = order;
+    };
   }
 }

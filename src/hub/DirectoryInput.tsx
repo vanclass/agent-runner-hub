@@ -42,3 +42,17 @@ export function DirectoryInput({ label, value, onChange, onPick = onChange, disa
     {error && <p role="alert" className="runner-error">{t('directory.failed', { reason: tr(error) })}</p>}
   </div>;
 }
+
+export function DirectRootForm({ value, onChange, onApply, disabled = false, scope }: {
+  value: string; onChange: (value: string) => void; onApply: (value: string) => void;
+  disabled?: boolean; scope: unknown;
+}) {
+  return <form onSubmit={event => {
+    event.preventDefault();
+    if (!disabled && value.trim()) onApply(value);
+  }}>
+    <DirectoryInput label={t('config.root')} value={value} disabled={disabled} scope={scope}
+      isCurrent={() => !disabled} onChange={onChange} onPick={onApply} />
+    <button type="submit" disabled={disabled || !value.trim()}>{t('quick.apply')}</button>
+  </form>;
+}

@@ -11,7 +11,7 @@ test('navigation projects restored context and provisional tabs without inventin
     const tabs = ['restored', 'unknown', 'added'].map((id, createdOrder) => ({ id, createdOrder }));
     nav.restore({ executedModes: ['pure-direct-run'], order: [], affinities: { unknown: 'future-mode' } });
     const empty = nav.project([], 'run-mode');
-    nav.observe('restored', work, 'direct-run'); nav.setRequestedMode('added', work, 'issue-run');
+    nav.observe('restored', work, 'direct-run'); nav.confirmMode('added', work, 'issue-run');
     const initial = nav.project(tabs, 'run-mode');
     const saved = nav.snapshot; const restored = new RunnerNavigation(() => {}); restored.restore(saved);
     work.close(); return { empty, initial, saved, reloaded: restored.project(tabs, 'run-mode'),
@@ -41,7 +41,7 @@ test('navigation work presentation excludes settings, rejection and delayed prio
     fixture.changed(); await work.refreshInventory(); nav.observe('old', work); const rejected = nav.snapshot;
     fixture.observations.set('terminal:2', terminalWork(2, 2, { run_mode: 'task-run', terminal: true, state: 'unknown', outcome: 'unknown' }));
     await work.refreshInventory(); nav.observe('old', work); work.beginPresentation();
-    nav.setRequestedMode('new', work, 'direct-run'); nav.observe('new', work);
+    nav.confirmMode('new', work, 'direct-run'); nav.observe('new', work);
     fixture.observations.set('terminal:2', terminalWork(2, 3, { run_mode: 'task-run', started_event_id: 2,
       terminal: true, state: 'unknown', outcome: 'unknown', owner_revision: 1 }));
     await work.refreshInventory(); nav.observe('new', work); const reused = nav.snapshot;
@@ -196,7 +196,7 @@ test('navigation stale drag snapshot rejects removal, membership change and canc
     const { RunnerWork } = await import('/src/hub/runnerWork.ts');
     const work = new RunnerWork({ identity: () => undefined, available: () => false,
       submit: async () => ({ state: 'not-sent', detail: '' }) }, () => {});
-    nav.setRequestedMode('b', work, 'issue-run'); work.close(); const afterIntent = writes;
+    nav.confirmMode('b', work, 'issue-run'); work.close(); const afterIntent = writes;
     nav.reorder(tabs, 'run-mode', drop);
     const staleCrossDomain = !prepare(move);
     return { order: nav.snapshot.order, writes, afterIntent, prepared, rejects, beforeMove, afterPrepare, staleCrossDomain };
