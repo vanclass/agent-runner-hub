@@ -1,5 +1,6 @@
 import { msg, errorText, HubError, type HubText } from './i18n';
 import type { ConnectedRunMode } from './RunnerRecovery';
+import { RunnerOptionCatalogs } from './RunnerOptionCatalogs';
 import { copy, same, record, isInspection, isTestSelection, isSessionProvider, sameInstallation, isPlan, isApply, validatePage, uniqueOptions, validDesired,
   type ConfigAccount, type ConfigCapability, type ConfigCatalog, type ConfigDesired, type ConfigIdentity,
   type ConfigInspect, type ConfigPlan, type ConfigApply, type ConfigSettings, type ConfigRequest, type FeatureSnapshot,
@@ -28,31 +29,40 @@ export class RunnerConfigService {
   progress?: FeatureResult;
   actual?: ConfigInspect;
   catalog?: ConfigCatalog;
-  private readonly optionCatalogs = new Map<string, ConfigCatalog>();
   private observedAccount?: string;
   private observedSettings?: string;
   private accountSetupRequired?: boolean;
   private inspectedSettings?: string;
   private optionsEpoch = 0;
-  private readonly failedOptions = new Set<string>();
-  private optionsRead?: { key: string; epoch: number; claimed?: boolean; promise: Promise<ConfigCatalog | undefined> };
-  providersRefreshing = false;
+  private backgroundCollection = false;
+  private foregroundCatalogKey?: string;
+  private settingsReadEpoch?: number;
   // Keep read progress separate while native continues to own admission and FIFO.
   private backgroundWait?: ConfigWait;
-  optionsError: HubText = '';
-  providersError: HubText = '';
   get currentCatalog() {
-    return this.optionsFor();
+    return this.optionsFor(undefined, true);
   }
-  private optionKey(account?: ConfigAccount) {
-    return JSON.stringify([this.observedAgentId, account?.profile_name ?? this.observedAccount]);
+  private get scope() {
+    const root = this.snapshot?.runnerRoot;
+    if (!this.capability) return;
+    return JSON.stringify([root ? RunnerOptionCatalogs.rootKey(root) : this.identity?.session,
+      this.capability.version, [...this.capability.operations].sort()]);
   }
-  optionsFor(account?: ConfigAccount) {
-    if (!this.inspectionApplicable || this.providerOutcomeUnknown || account && account.agent_id !== this.observedAgentId) return;
-    const catalog = this.optionCatalogs.get(this.optionKey(account));
-    if (catalog && same(catalog.identity, this.identity)) return catalog;
+  private get currentAccount(): ConfigAccount | undefined {
+    if (this.observedAgentId && this.observedAccount !== undefined)
+      return { agent_id: this.observedAgentId, profile_name: this.observedAccount };
+    if (this.actual?.current.account.agent_id === this.observedAgentId) return this.actual?.current.account;
   }
-  providers?: ProviderCatalog;
+  private optionKey(account = this.currentAccount) {
+    return account ? RunnerOptionCatalogs.accountKey(account)
+      : JSON.stringify([this.observedAgentId, null, this.identity?.session]);
+  }
+  optionsFor(account = this.currentAccount, partial = false) {
+    const scope = this.scope;
+    if (!scope || !account || !this.inspectionApplicable || this.providerOutcomeUnknown
+      || account.agent_id !== this.observedAgentId) return;
+    return this.optionCatalogs.options(scope, account, partial);
+  }
   providerOutcomeUnknown = false;
   draft: ConfigDesired = {};
   plan?: ConfigPlan;
@@ -83,7 +93,8 @@ export class RunnerConfigService {
   private snapshot?: FeatureSnapshot;
   private receipts = new Map<number, FeatureResult>();
   private waiting?: ConfigWait;
-  constructor(private readonly transport: ConfigTransport, private readonly changed: () => void) {}
+  constructor(private readonly transport: ConfigTransport, private readonly changed: () => void,
+    private readonly optionCatalogs = new RunnerOptionCatalogs(changed)) {}
   get busy() { return !['idle', 'closed'].includes(this.activity); }
   get modeRestorationActive() { return this.restoringMode; }
   get latestApplication() { return this.applications.at(-1); }
@@ -112,8 +123,7 @@ export class RunnerConfigService {
       this.draftVersion++;
       this.actual = undefined;
       this.catalog = undefined;
-      this.updateProviderSelection();
-      this.providersError = '';
+      this.providerRecoveryError = '';
       this.plan = undefined;
       this.planned = undefined;
       const { account, model, service_tier, ...independent } = this.draft;
@@ -128,10 +138,9 @@ export class RunnerConfigService {
       if (background && (previousAgentId !== this.observedAgentId || background.request.operation === 'session_config.inspect'))
         background.finish(this.unknown(background.request, background.id, true));
       this.optionsEpoch++;
-      this.optionsError = '';
       this.observedAccount = account;
-      if (setupCompleted) this.optionCatalogs.delete(this.optionKey());
-      this.failedOptions.delete(this.optionKey());
+      if (setupCompleted && this.scope && this.currentAccount)
+        this.optionCatalogs.setupCompleted(this.scope, this.currentAccount);
     }
     this.observedSettings = settings;
     this.accountSetupRequired = setupRequired;
@@ -148,12 +157,13 @@ export class RunnerConfigService {
       && Array.isArray(cap.operations) && cap.operations.includes('session_config.inspect') ? cap : undefined;
     // Native ready snapshots publish capabilities from a completed authenticated observation.
     this.inspectionUnsupported = !!identity && !this.supports('inspect');
+    if (!previousCapability && this.scope) {
+      this.optionCatalogs.retry(this.scope, this.optionKey());
+      this.optionCatalogs.retry(this.scope, 'providers');
+    }
     if (!this.capability) {
       if (previousCapability) this.effectiveRevision++;
-      this.actual = undefined; this.catalog = undefined; this.providers = undefined;
-      this.optionCatalogs.clear();
-      this.failedOptions.clear();
-      this.optionsError = this.providersError = '';
+      this.actual = undefined; this.catalog = undefined;
       if (previousCapability) this.optionsEpoch++;
       this.plan = undefined; this.planned = undefined;
     }
@@ -192,9 +202,6 @@ export class RunnerConfigService {
     this.capability = undefined;
     this.actual = undefined;
     this.catalog = undefined;
-    this.optionCatalogs.clear();
-    this.failedOptions.clear();
-    this.providers = undefined;
     this.plan = undefined;
     this.planned = undefined;
     const wait = this.waiting;
@@ -282,38 +289,44 @@ export class RunnerConfigService {
       this.providerOutcomeUnknown = receipt.state !== 'not-sent' && receipt.admission !== 'rejected';
       if (this.providerOutcomeUnknown) {
         this.optionsEpoch++;
-        this.providersError = '';
+        this.providerRecoveryError = '';
       }
       this.error = msg(this.providerOutcomeUnknown ? 'config.receiptUnknown' : 'config.notSent');
     } catch (reason) { this.error = errorText(reason); }
     finally { if (!this.closed) this.activity = 'idle'; this.changed(); }
   }
-  private updateProviderSelection() {
-    if (!this.providers || !this.observedAgentId || !this.providers.providers.some(p => p.agent_id === this.observedAgentId)) {
-      this.providers = undefined;
-      return;
-    }
-    this.providers = { ...this.providers, current_agent_id: this.observedAgentId,
-      providers: this.providers.providers.map(p => ({ ...p, selected: p.agent_id === this.observedAgentId })) };
+  get providers(): ProviderCatalog | undefined {
+    const current = this.observedAgentId, scope = this.scope;
+    if (!current || !scope || !this.supports('providers')) return;
+    const choices = this.optionCatalogs.providers(scope);
+    if (!choices?.some(option => option.agent_id === current)) return;
+    return { api_version: 1, current_agent_id: current,
+      providers: choices.map(option => ({ ...option, selected: option.agent_id === current })) };
   }
-  private async loadProviders() {
+  private providerRecoveryError: HubText = '';
+  get providersError() {
+    return this.providerRecoveryError || (this.scope ? this.optionCatalogs.error(this.scope, 'providers') : '');
+  }
+  get providersRefreshing() {
+    return this.providerOutcomeUnknown ? this.backgroundCollection
+      : !!this.scope && !!this.optionCatalogs.pending(this.scope, 'providers');
+  }
+  private async loadProviders(scope: string) {
     const revision = this.providerRevision;
-    this.providersRefreshing = true;
+    if (!this.canLoadOptions || scope !== this.scope) return;
+    this.backgroundCollection = true;
     try {
       const receipt = await this.request({ operation: 'session_config.providers', api_version: 1 }, true);
-      if (this.closed || revision !== this.providerRevision) return;
+      if (this.closed || scope !== this.scope || revision !== this.providerRevision) return;
       const reply = this.completion(receipt);
       if (receipt.state !== 'accepted')
         throw new HubError(msg('config.requestFailed', { code: receipt.code ?? 'CONFIG_PROVIDER_INSPECTION_FAILED' }));
       if (!isProviderCatalog(reply)
         || reply.current_agent_id !== this.observedAgentId) throw new HubError(msg('config.identityChanged'));
-      this.providers = copy(reply);
+      this.optionCatalogs.publishProviders(scope, reply.providers);
       this.providerOutcomeUnknown = false;
-      this.providersError = '';
-    } catch (reason) {
-      if (!this.closed && revision === this.providerRevision) this.providersError = errorText(reason);
     }
-    finally { this.providersRefreshing = false; this.changed(); }
+    finally { this.backgroundCollection = false; this.changed(); }
   }
   private async page(identity: ConfigIdentity, account?: ConfigAccount, offset = 0, guard?: string, background = false) {
     this.assertIdentity(identity);
@@ -373,42 +386,71 @@ export class RunnerConfigService {
     try {
       const identity = this.transport.identity();
       if (!identity) throw new HubError(msg('config.notReady'));
-      const observedAgentId = this.observedAgentId;
-      const selected = account?.agent_id === observedAgentId ? account : undefined;
-      const retained = reuseOptions ? this.optionsFor(selected) : undefined;
-      let catalog = retained;
       const epoch = this.optionsEpoch;
-      const read = this.optionsRead;
-      if (!catalog && read?.epoch === epoch && read.key === this.optionKey(selected)) {
-        read.claimed = true;
-        catalog = await read.promise;
-        if (selected && !same(catalog?.inspection.model_options_account, selected)) catalog = undefined;
-        if (!catalog && read.key === this.optionKey() && this.optionsError) throw new HubError(this.optionsError);
-      }
-      catalog ??= await this.collect(identity, selected);
-      if (!catalog) throw new HubError(msg('config.incomplete'));
+      const selected = account?.agent_id === this.observedAgentId ? account : undefined;
+      const catalog = await this.inspectCatalog(identity, selected, reuseOptions, refreshSettings);
       this.assertIdentity(identity);
       if (version !== this.draftVersion) throw new HubError(msg('config.draftChanged'));
       if (providerRevision !== this.providerRevision || epoch !== this.optionsEpoch)
         throw new HubError(msg('config.identityChanged'));
-      if (!retained) {
-        this.observeInspection(catalog.inspection);
-        this.reconcileInspection(catalog.inspection);
-        this.storeOptions(catalog);
-      } else if (!this.actual || refreshSettings || this.inspectedSettings !== this.observedSettings) {
-        const actual = await this.page(identity);
-        if (epoch !== this.optionsEpoch || version !== this.draftVersion)
-          throw new HubError(msg('config.identityChanged'));
-        this.observeInspection(actual);
-        this.reconcileInspection(actual);
-      }
       this.catalog = catalog;
       return { catalog };
     } catch (reason) {
       this.error = errorText(reason);
       return { error: this.error };
     }
-    finally { if (!this.closed) this.activity = 'idle'; this.changed(); }
+    finally { this.foregroundCatalogKey = undefined; if (!this.closed) this.activity = 'idle'; this.changed(); }
+  }
+  private async inspectCatalog(identity: ConfigIdentity, selected: ConfigAccount | undefined,
+    reuseOptions: boolean, refreshSettings: boolean): Promise<ConfigCatalog> {
+    const account = selected ?? this.currentAccount, scope = this.scope, epoch = this.optionsEpoch;
+    const key = account && RunnerOptionCatalogs.accountKey(account);
+    const pending = scope && key ? this.optionCatalogs.pending(scope, key) : undefined;
+    if (pending) {
+      this.foregroundCatalogKey = key;
+      await pending;
+    }
+    if (epoch !== this.optionsEpoch || scope !== this.scope) throw new HubError(msg('config.identityChanged'));
+    let retained = reuseOptions || pending ? this.optionsFor(account) : undefined;
+    if (scope && key && !retained) {
+      let collected: ConfigCatalog | undefined;
+      await this.optionCatalogs.load(scope, key, async () => {
+        const version = this.optionCatalogs.observationVersion(scope);
+        const result = await this.collect(identity, selected);
+        if (result && epoch === this.optionsEpoch && scope === this.scope) {
+          collected = result;
+          this.acceptCollection(scope, result, version);
+        }
+      }, true);
+      if (epoch !== this.optionsEpoch || scope !== this.scope) throw new HubError(msg('config.identityChanged'));
+      if (collected) return collected;
+      retained = this.optionsFor(account);
+      const error = this.optionCatalogs.error(scope, key);
+      if (!retained) throw new HubError(error || msg('config.incomplete'));
+    }
+    return this.finishInspection(identity, scope, epoch, selected, retained, refreshSettings);
+  }
+  private async finishInspection(identity: ConfigIdentity, scope: string | undefined, epoch: number,
+    selected: ConfigAccount | undefined, retained: ReturnType<RunnerConfigService['optionsFor']>,
+    refreshSettings: boolean): Promise<ConfigCatalog> {
+    if (!retained) {
+      const version = this.optionCatalogs.observationVersion(scope);
+      const collected = await this.collect(identity, selected);
+      if (!collected || epoch !== this.optionsEpoch) throw new HubError(msg('config.identityChanged'));
+      this.acceptCollection(scope, collected, version);
+      return collected;
+    }
+    if (!this.actual || refreshSettings || this.inspectedSettings !== this.observedSettings) {
+      const actual = await this.page(identity);
+      if (epoch !== this.optionsEpoch) throw new HubError(msg('config.identityChanged'));
+      this.observeVerifiedPage(actual);
+      this.reconcileInspection(actual);
+    }
+    const applicable = this.optionsFor(selected);
+    if (!applicable || !this.actual) throw new HubError(msg('config.incomplete'));
+    return { identity: copy(identity), account: copy(selected), options: applicable.options,
+      inspection: { ...this.actual, model_options_account: applicable.inspection.model_options_account,
+        model_catalog_status: applicable.inspection.model_catalog_status } };
   }
   private async collect(identity: ConfigIdentity, selected?: ConfigAccount, background?: () => boolean) {
       const cap = this.capability;
@@ -450,60 +492,85 @@ export class RunnerConfigService {
       }
     }
   }
-  private storeOptions(catalog: ConfigCatalog) {
+  private acceptCollection(scope: string | undefined, catalog: ConfigCatalog, version: number, observe = true) {
     const { model_options_account: account } = catalog.inspection;
-    if (account.agent_id !== this.observedAgentId) return;
-    if (catalog.inspection.model_catalog_status === 'unavailable'
-      && this.optionsFor(account)?.inspection.model_catalog_status === 'available') return;
-    const key = this.optionKey(account);
-    this.optionCatalogs.set(key, catalog);
-    this.failedOptions.delete(key);
-    if (key === this.optionKey()) this.optionsError = '';
+    if (scope && scope === this.scope && account.agent_id === this.observedAgentId)
+      this.optionCatalogs.publish(scope, account, catalog.options, catalog.inspection.model_catalog_status, version);
+    if (!observe) return;
+    this.observeInspection(catalog.inspection);
+    this.reconcileInspection(catalog.inspection);
   }
-  get optionsRefreshing() { return this.optionsRead?.key === this.optionKey(); }
+  get optionsRefreshing() {
+    return !!this.scope && !!this.optionCatalogs.pending(this.scope, this.optionKey());
+  }
+  get optionsError() {
+    return this.scope ? this.optionCatalogs.error(this.scope, this.optionKey()) : '';
+  }
   private get canLoadOptions() {
-    return !this.closed && !this.busy && !this.optionsRead && !this.providersRefreshing
+    return !this.closed && !this.busy && !this.backgroundCollection
       && !this.backgroundWait && this.transport.backgroundAvailable();
   }
   prepareOptions() {
-    if (!this.canLoadOptions || !this.observedAgentId) return;
-    if (this.supports('providers') && !this.providersError && (!this.providers || this.providerOutcomeUnknown))
-      void this.loadProviders();
-    else this.lookupOptions();
+    const scope = this.scope, root = this.snapshot?.runnerRoot, provider = this.observedAgentId;
+    if (!scope || !this.canLoadOptions || !provider) return;
+    if (this.providerOutcomeUnknown) {
+      if (!this.providerRecoveryError) void this.loadProviders(scope).catch(reason => {
+        this.providerRecoveryError = errorText(reason); this.changed();
+      });
+      return;
+    }
+    if (this.supports('providers') && !this.providers && !this.providersError
+      && !this.optionCatalogs.pending(scope, 'providers')) {
+      void this.optionCatalogs.load(scope, 'providers', () => this.loadProviders(scope));
+      return;
+    }
+    if (this.lookupOptions()) return;
+    if (root && this.currentCatalog) for (const account of this.optionCatalogs.preparedAccounts(root, provider)) {
+      if (this.currentCatalog.options.accounts.some(candidate => same(candidate, account))
+        && !this.optionsFor(account)) this.lookupOptions(account);
+      if (this.backgroundCollection) break;
+    }
   }
-  lookupOptions(account?: ConfigAccount) {
-    if (!this.inspectionApplicable) return;
-    if (account && account.agent_id !== this.observedAgentId) return;
-    if (this.optionsFor(account)) return;
-    const key = this.optionKey(account);
-    if (this.optionsRead?.epoch === this.optionsEpoch && key === this.optionsRead.key) return this.optionsRead.promise;
-    if (this.canLoadOptions && !this.providerOutcomeUnknown && !this.failedOptions.has(key))
-      return this.startOptionsRead(account);
-  }
-  private startOptionsRead(account?: ConfigAccount) {
+  lookupOptions(selected?: ConfigAccount, retry = false) {
+    const account = selected ?? this.currentAccount, scope = this.scope;
     const identity = this.transport.identity();
-    if (!identity) return;
-    const epoch = this.optionsEpoch;
+    if (!identity || !scope || !this.observedAgentId || !this.inspectionApplicable || this.providerOutcomeUnknown
+      || account && account.agent_id !== this.observedAgentId || this.optionsFor(account)) return;
     const key = this.optionKey(account);
-    const promise = this.collect(identity, account, () => epoch === this.optionsEpoch
-      && (this.optionsRead?.claimed === true || !this.busy && this.transport.backgroundAvailable()))
-      .then(catalog => {
-        if (this.closed || epoch !== this.optionsEpoch || this.providerOutcomeUnknown) return;
-        if (!catalog) return;
-        if (catalog.inspection.effective.account !== this.observedAccount)
+    const pending = this.optionCatalogs.pending(scope, key);
+    if (pending) return pending;
+    if (!this.canLoadOptions || !retry && this.optionCatalogs.error(scope, key)) return;
+    const epoch = this.optionsEpoch;
+    const applicable = () => !this.closed && scope === this.scope && epoch === this.optionsEpoch && !this.providerOutcomeUnknown;
+    this.backgroundCollection = true;
+    return this.optionCatalogs.load(scope, key, async () => {
+      try {
+        if (!applicable() || this.foregroundCatalogKey !== key && !this.transport.backgroundAvailable()) return;
+        const version = this.optionCatalogs.observationVersion(scope);
+        const catalog = await this.collect(identity, selected,
+          () => applicable() && (this.foregroundCatalogKey === key || !this.busy && this.transport.backgroundAvailable()));
+        if (!catalog || !applicable()) return;
+        if (account && !same(catalog.inspection.model_options_account, account)
+          || this.observedAccount !== undefined && catalog.inspection.effective.account !== this.observedAccount)
           throw new HubError(msg('config.identityChanged'));
-        this.storeOptions(catalog);
-        if (!this.busy && !this.plan) this.observeInspection(catalog.inspection);
-        return catalog;
-      }).catch(reason => {
-        if (!this.closed && epoch === this.optionsEpoch) {
-          this.failedOptions.add(key);
-          if (key === this.optionKey()) this.optionsError = errorText(reason);
-        }
-        return undefined;
-      }).finally(() => { this.optionsRead = undefined; this.changed(); });
-    this.optionsRead = { key, epoch, promise };
-    return promise;
+        this.acceptCollection(scope, catalog, version, this.foregroundCatalogKey === key || !this.busy && !this.plan);
+      } catch (reason) {
+        if (applicable()) throw reason;
+      } finally { this.backgroundCollection = false; this.changed(); }
+    }, retry);
+  }
+  lookupSettings(refresh = false) {
+    const identity = this.transport.identity(), epoch = this.optionsEpoch;
+    if (!identity || !this.inspectionApplicable || !this.canLoadOptions
+      || !refresh && (this.actual || this.settingsReadEpoch === epoch)) return;
+    this.settingsReadEpoch = epoch;
+    this.backgroundCollection = true;
+    return this.page(identity, undefined, 0, undefined, true).then(actual => {
+      if (this.closed || epoch !== this.optionsEpoch || this.busy) return;
+      this.observeVerifiedPage(actual);
+    }).catch(() => {
+      // Defaults remain unresolved until a verified observation is available.
+    }).finally(() => { this.backgroundCollection = false; this.changed(); });
   }
   setDraft(change: ConfigDesired) {
     if (this.closed) return;
@@ -590,7 +657,7 @@ export class RunnerConfigService {
       || latest.revision !== plan.revision || latest.effective.agent_id !== this.catalog?.inspection.effective.agent_id
       || !size || !validatePage(latest, latest, 0, size))
       throw new HubError(msg('config.stalePlan'));
-    if (!retained) this.observeInspection(latest);
+    if (!retained) this.observeVerifiedPage(latest);
     return latest;
   }
   async apply(onConfirmed?: (application: ConfigApplication) => void) {
@@ -632,8 +699,7 @@ export class RunnerConfigService {
         try {
           const observed = await this.page(identity);
           if (providerRevision !== this.providerRevision) throw new HubError(msg('config.stalePlan'));
-          this.observeInspection(observed);
-          this.reuseVerifiedPage(identity, observed);
+          this.observeVerifiedPage(observed);
           application.inspection = observed;
           if (application.verification !== 'unknown') application.verification = 'verified';
         } catch (reason) {
@@ -645,14 +711,17 @@ export class RunnerConfigService {
       this.plan = undefined; this.planned = undefined; this.error = errorText(reason);
     } finally { if (!this.closed) this.activity = 'idle'; this.changed(); }
   }
-  private reuseVerifiedPage(identity: ConfigIdentity, observed: ConfigInspect) {
-    const size = this.capability?.options_page_size;
-    if (!size || !validatePage(observed, observed, 0, size) || !uniqueOptions(observed.options)
-      || !same(observed.model_options_account, observed.current.account)) return;
-    if (observed.options_page.next_offset !== null) return;
-    const options = copy(observed.options);
-    options.accounts = options.accounts.filter(account => account.agent_id === this.observedAgentId);
-    if (!isSessionProvider(this.observedAgentId)) options.models = [];
-    this.storeOptions({ identity: copy(identity), inspection: observed, options });
+  private observeVerifiedPage(observed: ConfigInspect) {
+    const previous = this.actual;
+    this.observeInspection(observed);
+    const size = this.capability?.options_page_size, scope = this.scope;
+    if (!scope || !size || !isSessionProvider(this.observedAgentId)
+      || !validatePage(observed, observed, 0, size) || !uniqueOptions(observed.options)
+      || !same(observed.model_options_account, observed.current.account)
+      || observed.model_options_account.agent_id !== this.observedAgentId) return;
+    const optionsChanged = previous?.options_page.offset === 0
+      && same(previous.model_options_account, observed.model_options_account)
+      && previous.options_revision !== observed.options_revision;
+    this.optionCatalogs.observePage(scope, observed, optionsChanged);
   }
 }

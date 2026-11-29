@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import type { ReferenceAdmission, ReferenceRequest, ReferenceSnapshot } from './referenceSelection';
 import { RunnerImages } from './runnerImages';
 import { RunnerConfigService } from './RunnerConfigService';
+import type { RunnerOptionCatalogs } from './RunnerOptionCatalogs';
 import { RunnerWork } from './runnerWork';
 import { RunnerBrief } from './RunnerBrief';
 import { RunnerTypedRun } from './RunnerTypedRun';
@@ -123,7 +124,7 @@ export class RunnerControl {
   releaseAttachments(lease: symbol) {
     if (this.attachmentLease === lease) { this.attachmentLease = undefined; this.changed(); }
   }
-  constructor(private readonly emit: () => boolean | void) {
+  constructor(private readonly emit: () => boolean | void, catalogs?: RunnerOptionCatalogs) {
     const changed = this.changed;
     const run = (id: string, request: RunRequest) =>
       invoke<FeatureAdmission>('runner_feature', { id, request: { feature: 'run', request } });
@@ -162,7 +163,7 @@ export class RunnerControl {
         && !this.brief.blocked && !this.images.busy
         && !this.snapshot.features?.results.some(result => ['sending', 'queued', 'pending-interaction'].includes(result.state)),
       submit: (id, request) => invoke<FeatureAdmission>('runner_feature', { id, request: { feature: 'session_config', request } }),
-    }, changed);
+    }, changed, catalogs);
     this.work = new RunnerWork({
       identity: () => this.id && this.snapshot.features
         ? { session: this.id, generation: this.snapshot.features.generation } : undefined,

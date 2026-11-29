@@ -1,4 +1,5 @@
 import type { RunnerObservation } from './runnerControl';
+import type { OptionCatalog } from './RunnerOptionCatalogs';
 import type { WorkCapability, WorkRequest } from './runnerWork';
 import type { RecoveryCapability, RecoveryRequest } from './RunnerRecovery';
 import type { RunCapability, RunRequest } from './runnerRunContract';
@@ -171,7 +172,7 @@ export function uniqueOptions(options: ConfigOptions) {
     && new Set(options.models.map(m => m.id)).size === options.models.length
     && new Set(options.run_modes).size === options.run_modes.length;
 }
-export function validDesired(desired: ConfigDesired, current: ConfigSettings, catalog: ConfigCatalog) {
+export function validDesired(desired: ConfigDesired, current: ConfigSettings, catalog: OptionCatalog) {
   const final = { ...current, ...desired }, { options } = catalog;
   if (desired.target !== undefined && !options.targets.some(t => t.id === final.target)) return false;
   if (desired.run_mode !== undefined && !options.run_modes.includes(final.run_mode)) return false;

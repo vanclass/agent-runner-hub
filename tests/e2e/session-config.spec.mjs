@@ -1,5 +1,82 @@
 import { test, expect } from '../../.project-config/managed/web-app-testing/fixture.mjs';
 
+test('shared option collection joins overlapping sessions without borrowing settings evidence', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { RunnerOptionCatalogs } = await import('/src/hub/RunnerOptionCatalogs.ts');
+    const { createConfigHarness } = await import('/tests/fixtures/sessionConfig.ts');
+    const catalogs = new RunnerOptionCatalogs();
+    const a = createConfigHarness('a', 1, catalogs), b = createConfigHarness('b', 2, catalogs);
+    b.fixture.current.run_mode = 'issue-run'; b.fixture.revision = 'c'.repeat(64); b.fixture.changed();
+    a.fixture.hold = true; a.service.prepareOptions(); b.service.prepareOptions();
+    const demand = b.service.inspect(undefined, true);
+    const overlap = [a.fixture.requests.length, b.fixture.requests.length];
+    a.fixture.hold = false; a.fixture.complete(); await demand;
+    return { overlap, a: a.fixture.requests.map(r => r.offset), b: b.fixture.requests.map(r => r.offset),
+      shared: a.service.currentCatalog.options === b.service.currentCatalog.options,
+      local: [b.service.catalog.identity.session, b.service.actual.current.run_mode, b.service.actual.revision],
+      model: b.service.currentCatalog.options.models[0] };
+  });
+  expect(result).toMatchObject({ overlap: [1, 0], a: [0, 2, 4], b: [0], shared: true,
+    local: ['b', 'issue-run', 'c'.repeat(64)],
+    model: { id: 'm0', reasoning_efforts: ['medium', 'high'], service_tiers: ['default', 'fast'] } });
+});
+
+test('startup warms saved accounts through the matching effective Provider and reuses them on return', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { RunnerOptionCatalogs } = await import('/src/hub/RunnerOptionCatalogs.ts');
+    const { createConfigHarness } = await import('/tests/fixtures/sessionConfig.ts');
+    const catalogs = new RunnerOptionCatalogs();
+    const { fixture, service } = createConfigHarness('a', 1, catalogs);
+    const [first, second, claude] = fixture.accounts;
+    catalogs.prepare('d:\\Runner', [second, claude]);
+    const collect = async () => { service.prepareOptions(); await service.lookupOptions(); };
+    await collect();
+    service.prepareOptions(); await service.lookupOptions(second);
+    const startup = fixture.requests.map(r => [r.account?.profile_name ?? 'current', r.offset]);
+    const wrongProvider = service.optionsFor(claude) ?? await service.lookupOptions(claude);
+    fixture.current.account = claude; fixture.changed(); await collect();
+    const claudeOptions = service.currentCatalog.options;
+    fixture.current.account = second; fixture.changed(); await collect();
+    const secondModel = service.currentCatalog.options.models[0].id;
+    fixture.current.account = first; fixture.changed(); await collect();
+    return { startup, wrongProvider, claudeAccounts: claudeOptions.accounts,
+      common: service.currentCatalog.options.targets === claudeOptions.targets,
+      secondModel, firstModel: service.currentCatalog.options.models[0].id,
+      requests: fixture.requests.length, onlyReads: fixture.requests.every(r => r.operation === 'session_config.inspect') };
+  });
+  expect(result).toEqual({ startup: [['current', 0], ['current', 2], ['current', 4], ['second', 0], ['second', 2], ['second', 4]],
+    wrongProvider: undefined, claudeAccounts: [{ agent_id: 'claude', profile_name: 'first' }],
+    common: true, secondModel: 's0', firstModel: 'm0', requests: 9, onlyReads: true });
+});
+
+test('a session verification page updates complete options for peers without enumerating again', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { RunnerOptionCatalogs } = await import('/src/hub/RunnerOptionCatalogs.ts');
+    const { createConfigHarness } = await import('/tests/fixtures/sessionConfig.ts');
+    const catalogs = new RunnerOptionCatalogs();
+    const a = createConfigHarness('a', 1, catalogs), b = createConfigHarness('b', 2, catalogs);
+    await a.service.lookupOptions();
+    const inspect = b.fixture.inspection.bind(b.fixture);
+    b.fixture.inspection = (...args) => {
+      const page = inspect(...args);
+      page.options_page.totals.models = 1;
+      page.options_page.next_offset = 2;
+      page.options.models = [{ id: 'updated', reasoning_efforts: ['high'], service_tiers: ['default'] }];
+      return page;
+    };
+    await b.service.inspect(undefined, true, true);
+    return { models: a.service.currentCatalog.options.models, peerStillObserved: a.service.actual.current.model.id,
+      pages: [a.fixture.requests.map(r => r.offset), b.fixture.requests.map(r => r.offset)] };
+  });
+  expect(result).toEqual({
+    models: [{ id: 'updated', reasoning_efforts: ['high'], service_tiers: ['default'] }],
+    peerStillObserved: 'm0', pages: [[0, 2, 4], [0]],
+  });
+});
+
 test('late inspection and plan replies cannot cross a Provider change and return', async ({ page }) => {
   await page.goto('/');
   const result = await page.evaluate(async () => {
@@ -249,11 +326,11 @@ test('unbound native startup preserves verified choices without choosing a targe
     fixture.current.target = '';
     fixture.changed();
     const observation = () => ({ target: { binding_state: 'unset', owner: '', project: '' },
-      selection: service.currentCatalog?.inspection.effective });
+      selection: service.actual?.effective });
     const selections = new HubSelections(() => service, () => {}, {}, () => {}, () => true, observation);
     await selections.inspectOptions();
     const before = structuredClone(selections.defaults), available = !!selections.catalog;
-    const catalog = service.currentCatalog, current = catalog.inspection.current;
+    const catalog = service.currentCatalog, current = service.actual.current;
     const uncertain = configToEntryDefaults(current, catalog, { ...observation(), target: { binding_state: 'bound', owner: 'Project', project: 'Exact' } });
     const unknown = configToEntryDefaults({ ...current, target: 'project:missing' }, catalog, observation());
     selections.setDefault('target', { binding_state: 'bound', owner: 'Project', project: 'Exact' });

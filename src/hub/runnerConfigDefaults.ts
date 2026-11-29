@@ -1,8 +1,10 @@
 import type { EntryDefaults } from './singleEntry';
 import type { RunnerObservation } from './runnerControl';
+import type { OptionCatalog } from './RunnerOptionCatalogs';
 import { same, type ConfigCatalog, type ConfigDesired, type ConfigSettings } from './runnerConfigContract';
 
-export function entryDefaultsToDesired(defaults: EntryDefaults, catalog: ConfigCatalog, currentMode = catalog.inspection.current.run_mode) {
+export function entryDefaultsToDesired(defaults: EntryDefaults, catalog: OptionCatalog | ConfigCatalog,
+  currentMode = 'identity' in catalog ? catalog.inspection.current.run_mode : undefined) {
   const desired: ConfigDesired = {}, unresolved: (keyof EntryDefaults)[] = [];
   const { options } = catalog;
   if (defaults.target) {
@@ -31,14 +33,14 @@ export function entryDefaultsToDesired(defaults: EntryDefaults, catalog: ConfigC
     else unresolved.push('runMode');
   }
   if (defaults.root !== undefined) {
-    if (['direct-run', 'pure-direct-run'].includes(desired.run_mode ?? currentMode)) desired.root = defaults.root;
+    if (['direct-run', 'pure-direct-run'].includes(desired.run_mode ?? currentMode ?? '')) desired.root = defaults.root;
   }
-  if (['direct-run', 'pure-direct-run'].includes(desired.run_mode ?? currentMode)
+  if (['direct-run', 'pure-direct-run'].includes(desired.run_mode ?? currentMode ?? '')
     && !defaults.root) unresolved.push('root');
   return { desired, unresolved };
 }
 
-export function currentProviderDefaults(settings: ConfigSettings, catalog: ConfigCatalog, observation?: RunnerObservation) {
+export function currentProviderDefaults(settings: ConfigSettings, catalog: OptionCatalog, observation?: RunnerObservation) {
   const model = catalog.options.models.find(m => m.id === settings.model.id);
   if (!catalog.options.accounts.some(a => same(a, settings.account))
     || !observation || observation.selection.agent_id !== settings.account.agent_id
@@ -50,7 +52,7 @@ export function currentProviderDefaults(settings: ConfigSettings, catalog: Confi
       ? { model: model.id, reasoning_effort: settings.model.reasoning_effort,
         service_tier: settings.service_tier, agent_id: settings.account.agent_id } : undefined };
 }
-export function configToEntryDefaults(settings: ConfigSettings, catalog: ConfigCatalog, observation?: RunnerObservation): EntryDefaults | undefined {
+export function configToEntryDefaults(settings: ConfigSettings, catalog: OptionCatalog, observation?: RunnerObservation): EntryDefaults | undefined {
   const target = catalog.options.targets.find(t => t.id === settings.target);
   const unbound = settings.target === '' && observation?.target?.binding_state === 'unset'
     && observation.target.owner === '' && observation.target.project === '';

@@ -21,7 +21,9 @@ export function HubSelectionSettings({ entry, observedAgentId, configuredStartup
   const defaults = entry.defaults, catalog = entry.catalog, options = catalog?.options;
   const provider = observedAgentId ?? entry.effectiveAgentId;
   const providerOptions = isSessionProvider(provider) && provider === catalog?.inspection.effective.agent_id ? options : undefined;
-  const models = same(defaults.accountIdentity, catalog?.inspection.model_options_account) ? providerOptions?.models : [];
+  const modelCatalog = same(defaults.accountIdentity, catalog?.inspection.model_options_account)
+    && catalog?.inspection.model_catalog_status === 'available';
+  const models = modelCatalog ? providerOptions?.models : [];
   const compatible = !!provider && defaults.model?.agent_id === provider ? defaults.model : undefined;
   const blocked = !entry.editable || entry.loadingOptions;
   const select = <K extends keyof EntryDefaults>(key: K, title: string, values: { value: EntryDefaults[K]; label: string }[]) => {
@@ -30,11 +32,13 @@ export function HubSelectionSettings({ entry, observedAgentId, configuredStartup
       : key === 'accountIdentity' ? `${defaults.accountIdentity?.agent_id} / ${defaults.accountIdentity?.profile_name}`
         : key === 'target' ? defaults.target?.project || 'workspace'
           : key === 'runMode' ? runModeLabel(String(current ?? '')) : String(current ?? '');
+    const known = key === 'model' ? modelCatalog : key === 'accountIdentity' ? catalog?.accountsAvailable : !!options;
     return <label className="setting"><span>{title}</span><select aria-label={t('entry.field', { field: title })}
-      disabled={blocked} value={selected} onChange={e => entry.setDefault(key, e.target.value ? JSON.parse(e.target.value) : undefined)}>
+      disabled={!entry.editable || entry.loadingOptions && !known}
+      value={selected} onChange={e => entry.setDefault(key, e.target.value ? JSON.parse(e.target.value) : undefined)}>
       <option value="" disabled={key === 'runMode'}>{key === 'accountIdentity' ? t('entry.selectAccount') : key === 'runMode' ? title : t('entry.useRunner')}</option>
       {selected && !values.some(v => JSON.stringify(v.value) === selected) &&
-        <option value={selected} title={retained} disabled>{retained}{options && ` · ${t('config.unlisted')}`}</option>}
+        <option value={selected} title={retained} disabled>{retained}{known && ` · ${t('config.unlisted')}`}</option>}
       {values.map(v => <option key={JSON.stringify(v.value)} value={JSON.stringify(v.value)}>{v.label}</option>)}
     </select></label>;
   };
@@ -54,7 +58,7 @@ export function HubSelectionSettings({ entry, observedAgentId, configuredStartup
         value: { binding_state: 'bound', owner: v.owner, project: v.project }, label: v.project || v.id })) ?? [])}
     {['pure-direct-run', 'direct-run'].includes(defaults.runMode ?? '') && <>
     <DirectoryInput label={t('entry.field', { field: t('config.root') })} scope={defaults}
-      isCurrent={() => entry.defaults === defaults && entry.editable && !entry.loadingOptions}
+      isCurrent={() => entry.defaults === defaults && entry.editable}
       disabled={!entry.editable || !['pure-direct-run', 'direct-run'].includes(defaults.runMode ?? '')}
       value={defaults.root ?? ''} onChange={value => entry.setDefault('root', value || undefined)} />
     <p className="scope-note">{t('config.rootHelp')}</p></>}

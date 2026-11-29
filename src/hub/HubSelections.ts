@@ -2,7 +2,8 @@ import { msg, errorText, HubError, type HubText } from './i18n';
 import { projectEntryDefaults } from './preferences';
 import type { EntryDefaults } from './singleEntry';
 import type { RunnerConfigService } from './RunnerConfigService';
-import { copy, same, isSessionProvider, type ConfigCatalog, type ConfigDesired, type ConfigSettings } from './runnerConfigContract';
+import type { OptionCatalog } from './RunnerOptionCatalogs';
+import { copy, same, isSessionProvider, type ConfigCatalog, type ConfigDesired, type ConfigInspect, type ConfigSettings } from './runnerConfigContract';
 import { configToEntryDefaults, currentProviderDefaults } from './runnerConfigDefaults';
 import type { RunnerObservation } from './runnerControl';
 import { runModes } from './runnerWork';
@@ -11,13 +12,20 @@ import type { RunMode } from './RunnerNavigation';
 /** Saved requests win; only new selections adopt verified current Runner defaults. */
 export class HubSelections {
   defaults: EntryDefaults;
-  catalog?: ConfigCatalog;
+  get catalog() {
+    const source = this.source();
+    const service = this.inspectionEdits ? source : this.catalogSource;
+    if (source && service !== source) return;
+    return service?.optionsFor(this.defaults.accountIdentity) ?? service?.currentCatalog;
+  }
   loadingOptions = false;
   detail: HubText = '';
   readonly restoredDefaults: boolean;
   private attempted?: RunnerConfigService;
   private attemptedRevision?: number;
-  private attemptedCatalog?: ConfigCatalog;
+  private attemptedCatalog?: OptionCatalog;
+  private attemptedActual?: ConfigInspect;
+  private catalogSource?: RunnerConfigService;
   private providerSource?: RunnerConfigService;
   private providerRevision?: number;
   private provider?: string;
@@ -55,11 +63,11 @@ export class HubSelections {
     }
     if (!service || !service.supports('inspect') || this.attempted && this.attempted !== service) {
       this.attempted = undefined;
-      this.catalog = undefined;
+      this.catalogSource = undefined;
     }
     if (this.attempted && service?.providerRevision !== this.attemptedRevision) {
       this.attempted = undefined;
-      this.catalog = undefined;
+      this.catalogSource = undefined;
     }
     if (this.inspectionEdits || !this.editable || !service) return;
     if (!service.supports('inspect')) {
@@ -74,12 +82,13 @@ export class HubSelections {
     if (this.observation(service)?.attention?.foreground_interaction_active) return;
     const current = service.currentCatalog;
     if (!current && service.optionsError) {
-      this.catalog = undefined;
       this.detail = service.optionsError;
       return;
     }
-    const recovered = current && !this.catalog && service.actual
-      && configToEntryDefaults(service.actual.current, current, this.observation(service));
+    const actual = service.actual;
+    const recovered = (this.refreshProvider || !this.initialized) && (actual !== this.attemptedActual
+      || !this.catalogSource && actual && current && configToEntryDefaults(actual.current, current, this.observation(service))
+        && ['target', 'account', 'run_mode', 'model', 'service_tier'].every(key => actual.availability[key] === true));
     if (current && this.attempted === service && this.attemptedCatalog === current && !recovered) return;
     void this.loadOptions();
   }
@@ -112,7 +121,7 @@ export class HubSelections {
     this.refreshProvider = true;
   }
   canSetTabMode(mode: RunMode) {
-    return !!(this.commitTabMode && this.editable && !this.loadingOptions && this.source()
+    return !!(this.commitTabMode && this.editable && this.source()
       && this.choiceAllowed('runMode', mode));
   }
   setTabMode(mode: RunMode, commitOrder: () => void) {
@@ -121,8 +130,7 @@ export class HubSelections {
   setDefault<K extends keyof EntryDefaults>(key: K, value: EntryDefaults[K]) {
     this.updateDefault(key, value);
   }
-  refreshConfirmedCatalog(service: RunnerConfigService) {
-    this.catalog = service.optionsFor(this.defaults.accountIdentity);
+  refreshConfirmedCatalog() {
     this.attemptedCatalog = undefined;
     this.changed();
   }
@@ -165,7 +173,7 @@ export class HubSelections {
   private updateDefault<K extends keyof EntryDefaults>(key: K, value: EntryDefaults[K], commitOrder?: () => void) {
     if (!this.editable) return;
     if (key === 'runMode' && this.commitTabMode
-      && (this.loadingOptions || value === undefined || !this.source())) return;
+      && (value === undefined || !this.source())) return;
     const projected = projectEntryDefaults({ ...this.defaults, [key]: value,
       ...(!['allocationPolicy', 'root'].includes(key) ? { initialized: true } : {}) });
     if (!projected || value !== undefined && !this.choiceAllowed(key, value)) return;
@@ -205,9 +213,9 @@ export class HubSelections {
   }
   inspectOptions() {
     this.attemptedCatalog = undefined;
-    return this.loadOptions();
+    return this.loadOptions(true);
   }
-  private async loadOptions() {
+  private async loadOptions(retry = false) {
     if (!this.editable || this.inspectionEdits) return;
     const service = this.source();
     if (service?.busy) { this.attempted = undefined; return; }
@@ -219,21 +227,21 @@ export class HubSelections {
     const retained = service.optionsFor(account);
     const needsDestination = account && current?.options.accounts.some(candidate => same(candidate, account))
       && !same(account, current.inspection.model_options_account);
-    const lookup = !current ? service.lookupOptions()
-      : needsDestination && !retained ? service.lookupOptions(account) : undefined;
-    if ((!current || needsDestination && !retained) && !lookup) {
-      this.catalog = current;
-      return;
-    }
+    const lookup = needsDestination && !retained ? service.lookupOptions(account, retry)
+      : !current || current.inspection.model_catalog_status === 'missing' ? service.lookupOptions(undefined, retry) : undefined;
+    const needsProviderDefaults = this.refreshProvider && (!before.accountIdentity || !before.model);
+    const settings = current && (initialize || needsProviderDefaults)
+      ? service.lookupSettings(retry && !this.catalogSource) : undefined;
+    if (!current && !lookup) return;
     this.attempted = service;
     this.attemptedCatalog = current;
     const revision = this.attemptedRevision = service?.providerRevision;
     const edits = this.inspectionEdits = new Set<keyof EntryDefaults>();
     this.loadingOptions = !!lookup && !retained;
-    this.catalog = retained ?? current;
     if (this.loadingOptions) { this.detail = msg('config.inspecting'); this.changed(); }
     try {
-      const refreshed = lookup && await lookup;
+      if (lookup) await lookup;
+      if (settings) await settings;
       const effective = service.currentCatalog;
       const catalog = service.optionsFor(account) ?? effective;
       if (!this.editable || this.source() !== service || this.attempted !== service || revision !== service.providerRevision) {
@@ -249,8 +257,8 @@ export class HubSelections {
         this.detail = msg('config.incomplete');
         return;
       }
-      if (!edits.has('accountIdentity')) this.catalog = catalog;
       const actual = service.actual;
+      this.attemptedActual = actual;
       if (this.refreshProvider) {
         const provider = service.observedAgentId;
         const picks = isSessionProvider(provider) ? this.defaults.providerPreferences?.[provider] : undefined;
@@ -262,8 +270,14 @@ export class HubSelections {
         this.refreshProvider = false;
       }
       if (initialize) {
-        if (!actual?.current.target) {
-          this.detail = msg('config.chooseTarget');
+        if (!actual || !actual.current.target) {
+          this.catalogSource = service;
+          this.detail = msg(actual ? 'config.chooseTarget' : 'config.incomplete');
+          return;
+        }
+        if (catalog.inspection.model_catalog_status !== 'available') {
+          this.catalogSource = service;
+          this.detail = service.optionsError || msg('config.incomplete');
           return;
         }
         const available = actual.availability;
@@ -282,11 +296,12 @@ export class HubSelections {
         this.defaults = projected;
         this.save(copy(projected));
       }
-      this.detail = lookup && !refreshed && retained ? msg('config.incomplete')
+      this.catalogSource = service;
+      this.detail = service.optionsError && catalog.inspection.model_catalog_status === 'missing' ? service.optionsError
         : before.accountIdentity && !same(before.accountIdentity, catalog.inspection.model_options_account)
           ? msg('config.defaultsUnresolved', { fields: 'accountIdentity' }) : '';
     } catch (reason) {
-      this.catalog = undefined;
+      this.catalogSource = undefined;
       this.detail = this.source() === service ? errorText(reason) : msg('config.incomplete');
     } finally {
       if (edits.has('accountIdentity')) this.attemptedCatalog = undefined;

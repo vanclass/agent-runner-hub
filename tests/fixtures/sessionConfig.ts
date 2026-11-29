@@ -1,4 +1,5 @@
 import { RunnerConfigService } from '../../src/hub/RunnerConfigService';
+import type { RunnerOptionCatalogs } from '../../src/hub/RunnerOptionCatalogs';
 import { copy, same, type ConfigRequest, type ConfigInspect, type ConfigDesired,
   type FeatureSnapshot, type FeatureResult, type ConfigPlan } from '../../src/hub/runnerConfigContract';
 
@@ -149,12 +150,12 @@ export class ConfigFixture {
   }
 }
 
-export function createConfigHarness(session = 'fixture-a', generation = 1) {
+export function createConfigHarness(session = 'fixture-a', generation = 1, catalogs?: RunnerOptionCatalogs) {
   const fixture = new ConfigFixture(session, generation);
   const identity = { session, generation };
   const service = new RunnerConfigService({ identity: () => identity, available: () => true,
     backgroundAvailable: () => true,
-    submit: (session, request) => fixture.submit(session, request) }, () => {});
+    submit: (session, request) => fixture.submit(session, request) }, () => {}, catalogs);
   fixture.changed = () => service.observe(session, 'ready', copy(fixture.features), fixture.current.account.agent_id,
     fixture.current.account.profile_name, JSON.stringify(fixture.current));
   fixture.changed();

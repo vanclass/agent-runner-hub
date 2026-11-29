@@ -1,4 +1,34 @@
 export function registerQuickSettings({ test, expect, transport, configure, create, chooseAppPreference }) {
+  test('shared Hub catalogs serve Single Entry, a new Runner tab, and repeated quick menus', async ({ page }) => {
+    await transport(page, undefined, { work: true, auto: true, quick: true });
+    await configure(page);
+    const model = page.getByRole('combobox', { name: 'Requested Model', exact: true });
+    const mode = page.getByRole('combobox', { name: 'Requested Run Mode', exact: true });
+    await expect(model.getByRole('option', { name: 'm4', exact: true })).toBeAttached();
+    await mode.selectOption(JSON.stringify('issue-run'));
+    await create(page);
+    await create(page);
+    const bar = page.getByRole('region', { name: 'Runner quick settings' });
+    await expect(model.getByRole('option', { name: 'm4', exact: true })).toBeAttached();
+    const counts = () => page.evaluate(() => {
+      const requests = [...window.__nativeFixture.sessions.values()].flatMap(s => s.feature.config.requests);
+      return {
+        pages: requests.filter(r => r.operation === 'session_config.inspect' && r.offset > 0).map(r => r.offset),
+        providers: requests.filter(r => r.operation === 'session_config.providers').length,
+      };
+    });
+    for (const label of ['Runner 1', 'Runner 2']) {
+      await page.locator('.runner-row').filter({ hasText: label }).click();
+      await bar.getByRole('button', { name: 'Model · m0', exact: true }).click();
+      await expect(bar.getByRole('dialog').getByRole('button', { name: 'm4', exact: true })).toBeVisible();
+      await page.keyboard.press('Escape');
+    }
+    await mode.selectOption(JSON.stringify('task-run'));
+    await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
+    await expect(mode).toHaveValue(JSON.stringify('issue-run'));
+    expect(await counts()).toEqual({ pages: [2, 4], providers: 1 });
+  });
+
   async function setup(page, quickConfirm = false) {
     await transport(page, undefined, { work: true, auto: true, quick: true, quickConfirm });
     await configure(page);

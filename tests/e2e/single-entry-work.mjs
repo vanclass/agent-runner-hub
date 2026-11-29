@@ -301,8 +301,12 @@ export function registerSingleEntryWork({ test, expect, transport, configure, cr
       await page.locator('textarea[data-instruction]').fill('unsent during terminal interaction'); await assign(page);
       await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.features.results
         .some(r => r.operation === 'session_config.apply' && r.state === 'queued'))).toBe(true);
-      await page.evaluate(() => { const fixture = window.__nativeFixture.sessions.get('pty-1').feature;
-        Object.assign(fixture.features.results.find(r => r.operation === 'session_config.apply'), { state: 'pending-interaction', phase: 'awaiting_interaction' }); });
+      await page.evaluate(() => {
+        const fixture = window.__nativeFixture.sessions.get('pty-1').feature;
+        Object.assign(fixture.features.results.find(r => r.operation === 'session_config.apply'),
+          { state: 'pending-interaction', phase: 'awaiting_interaction' });
+        fixture.changed();
+      });
       await page.waitForFunction(() => JSON.parse(window.__nativeFixture.observed.get('pty-1')).features.results
         .some(r => r.operation === 'session_config.apply' && r.state === 'pending-interaction'));
       await openAppMenu(page, 'runner');

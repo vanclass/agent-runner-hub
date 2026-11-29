@@ -83,7 +83,7 @@ export class RunnerQuickConfig {
         });
       }
       if (!this.confirmations.length) {
-        if (owner === this.selections()) owner?.refreshConfirmedCatalog(config);
+        if (owner === this.selections()) owner?.refreshConfirmedCatalog();
         if (config.error && !this.detail) this.detail = config.error;
       }
     } catch (reason) { this.detail = errorText(reason); }
@@ -121,7 +121,7 @@ export class RunnerQuickConfig {
     if (config.inspectionApplicable) await config.inspect(undefined, true);
     if (owner === this.selections()) {
       owner?.synchronizeConfirmed(config, {}, config.actual?.current, config.catalog, true);
-      owner?.refreshConfirmedCatalog(config);
+      owner?.refreshConfirmedCatalog();
     }
   }
 

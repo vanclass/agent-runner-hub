@@ -73,7 +73,7 @@ export async function submitConfiguredWork<T = WorkAttempt>(config: RunnerConfig
   let intent;
   try { intent = resolve(); }
   catch (reason) {
-    if (!retained || config.catalog !== retained) throw reason;
+    if (!retained || config.catalog?.options !== retained.options) throw reason;
     await config.inspect(account);
     intent = resolve();
   }

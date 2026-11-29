@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { t, tr, useHubTranslation } from './i18n';
 import { DirectoryInput } from './DirectoryInput';
 import { runModeLabel } from './runModeLabel';
-import { same, validDesired, type ConfigAccount, type ConfigCatalog, type ConfigDesired, type ConfigModelOption } from './runnerConfigContract';
+import { same, validDesired, type ConfigAccount, type ConfigSettings, type ConfigDesired, type ConfigModelOption } from './runnerConfigContract';
 import type { RunnerSession } from './RunnerSessions';
 import type { RunnerQuickConfig } from './RunnerQuickConfig';
 import './runnerQuickSettings.css';
@@ -27,7 +27,10 @@ export function RunnerQuickSettings({ session }: { session: RunnerSession }) {
   const related = catalog && effective && same(catalog.inspection.model_options_account,
     { agent_id: effective.agent_id, profile_name: effective.account });
   const actual = config.actual;
-  const current = related ? { ...(actual ?? catalog.inspection).current,
+  const current: ConfigSettings | undefined = related ? {
+    target: catalog.options.targets.find(target => target.owner === observation.target.owner
+      && target.project === observation.target.project)?.id ?? '',
+    root: location?.kind === 'direct_root' ? location.path : '',
     account: catalog.inspection.model_options_account, run_mode: observation.run_mode,
     model: { id: effective.next_model ?? effective.model, reasoning_effort: effective.next_reasoning_effort ?? effective.reasoning_effort },
     service_tier: effective.next_service_tier ?? effective.service_tier } : undefined;
@@ -37,7 +40,7 @@ export function RunnerQuickSettings({ session }: { session: RunnerSession }) {
   const canEdit = !!effective?.agent_id && effective.agent_id !== 'none'
     && quick.available && config.supports('plan') && config.supports('apply');
   const configReason = canEdit ? '' : t(pending ? 'config.inspecting' : 'quick.unavailable');
-  const supported = (key: string) => (actual ?? catalog?.inspection)?.availability[key] !== false;
+  const supported = (key: string) => actual?.availability[key] !== false;
   const providers = config.providerOutcomeUnknown ? undefined : config.providers;
   const providerLabel = providers?.providers.find(p => p.agent_id === effective?.agent_id)?.label
     ?? (effective?.agent_id === 'codex' ? 'Codex' : effective?.agent_id === 'claude' ? 'Claude'
@@ -123,7 +126,7 @@ export function RunnerQuickSettings({ session }: { session: RunnerSession }) {
     </button>;
   }
 
-  function selectModel(model: ConfigModelOption, current: ConfigCatalog['inspection']['current'], destination?: ConfigAccount) {
+  function selectModel(model: ConfigModelOption, current: ConfigSettings, destination?: ConfigAccount) {
     const effort = model.reasoning_efforts.includes(current.model.reasoning_effort) ? current.model.reasoning_effort : '';
     const tier = model.service_tiers.includes(current.service_tier) ? current.service_tier : '';
     if (effort && tier) apply({ ...(destination && { account: destination }), model: { id: model.id, reasoning_effort: effort } });
@@ -204,8 +207,11 @@ export function RunnerQuickSettings({ session }: { session: RunnerSession }) {
   const fastLabel = t(!advertised ? 'quick.fastUnavailable' : !fastSupported ? 'quick.fastUnsupported'
     : effective?.service_tier === 'fast' ? 'quick.fastActive' : 'quick.fastInactive');
   const options = field && contents();
-  const optionError = field === 'provider' ? config.providersError : config.optionsError;
-  const loaded = field === 'provider' ? !!providers : !!(related && (!account || config.optionsFor(account)));
+  const needsModels = field === 'model' || field === 'reasoning' || !!account;
+  const loaded = field === 'provider' ? !!providers
+    : !!(related && (needsModels ? config.optionsFor(account)?.inspection.model_catalog_status === 'available'
+      : field !== 'account' || catalog.accountsAvailable));
+  const optionError = !loaded && (field === 'provider' ? config.providersError : config.optionsError);
   const loading = field === 'provider' ? config.providersRefreshing : config.optionsRefreshing;
   return <section className="runner-quick-settings" aria-label={t('quick.label')} aria-busy={pending}>
     <div className="quick-scroll">
@@ -223,7 +229,7 @@ export function RunnerQuickSettings({ session }: { session: RunnerSession }) {
       {options}
       {optionError && <p role="status">{tr(optionError)}</p>}
       {!optionError && (!options || Array.isArray(options) && options.length === 0) &&
-        <p role="status">{loading || !loaded && !account && !!effective?.agent_id ? t('config.inspecting')
+        <p role="status">{loading ? t('config.inspecting')
           : loaded ? t('quick.noOptions') : t('quick.unavailable')}</p>}
     </div>}
     {!!quick.confirmations.length && <div className="quick-feedback" role="status">

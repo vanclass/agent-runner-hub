@@ -15,6 +15,7 @@ import { RunnerSpare, type SpareEvent } from './RunnerSpare';
 import { RunnerRestarts, type RestartTarget, type RestartOutcome } from './RunnerRestarts';
 import { launchFailure, type RunnerInstallation } from './runnerInstallation';
 import { copy, same } from './runnerConfigContract';
+import { RunnerOptionCatalogs } from './RunnerOptionCatalogs';
 import { issueSidebarActivity, issueUserAction, type WorkAttempt } from './runnerWork';
 import type { BriefResult } from './RunnerBrief';
 import { HubSelections } from './HubSelections';
@@ -149,7 +150,7 @@ export class RunnerSession {
   }
 
   constructor(tab: RunnerTabRecord | Pick<RunnerTabRecord, 'installationRoot'>,
-    private changed: () => boolean | void, restored = false) {
+    private changed: () => boolean | void, restored = false, catalogs?: RunnerOptionCatalogs) {
     this.tabRecord = 'id' in tab ? tab : undefined;
     this.installationRoot = tab.installationRoot;
     // Empty display fields remain private until the workspace assigns a tab at promotion.
@@ -161,7 +162,7 @@ export class RunnerSession {
         this.connected ||= this.control.snapshot.state === 'ready';
         this.captureVerified(); this.observeSubmission(); this.syncTerminalInput(); return this.changed();
       }
-    });
+    }, catalogs);
     this.quick = new RunnerQuickConfig(this.control, () => this.hubSelections,
       () => !this.disposed && !this.reservation && !this.view.closing && this.view.status === 'running'
         && !this.view.submitting && !this.submissionUncertain
@@ -675,12 +676,13 @@ export class RunnerSessions {
   readonly restarts = new RunnerRestarts(() => this.changed());
   private consumers = 0;
   private terminalTheme: TerminalTheme = 'light';
+  private readonly optionCatalogs = new RunnerOptionCatalogs(() => this.changed());
   private readonly spare = new RunnerSpare(
     (installationRoot, changed) => {
       const session = new RunnerSession({ installationRoot }, () => {
         this.navigation.observe(undefined, session.control.work);
         changed();
-      });
+      }, false, this.optionCatalogs);
       return session;
     }, () => this.changed(),
     (session, root) => this.retainRestartFailure(session, root), event => this.lifecycle(event));
@@ -693,7 +695,10 @@ export class RunnerSessions {
   }
   setInstallation(installation: RunnerInstallation | null) {
     if (this.disposed) return;
-    if (installation) this.restore();
+    if (installation) {
+      this.prepareSavedOptions(installation.root, this.entry.defaults);
+      this.restore();
+    }
     this.spare.setInstallation(installation);
   }
   readonly entry: SingleEntry;
@@ -710,8 +715,13 @@ export class RunnerSessions {
       id => this.navigation.snapshot.affinities[id]);
   }
   getSelections(id?: string) { return id ? this.selections.get(id) : undefined; }
+  private prepareSavedOptions(root: string, defaults: EntryDefaults) {
+    this.optionCatalogs.prepare(root, [defaults.accountIdentity, defaults.providerPreferences?.codex?.accountIdentity,
+      defaults.providerPreferences?.claude?.accountIdentity]);
+  }
   private bindSelections(session: RunnerSession, retained?: EntryDefaults, initialMode?: RunMode) {
     const id = session.view.id, saved = this.savedSelections[id];
+    if (saved) this.prepareSavedOptions(session.tab.installationRoot, saved);
     const defaults = retained ?? saved ?? this.entry.defaults;
     const selections = new HubSelections(() => session.control.snapshot.state === 'ready'
       && !session.control.recovery.busy ? session.control.config : undefined,
@@ -880,7 +890,7 @@ export class RunnerSessions {
       throw new HubError(msg('restart.cleanupFailed'));
     }
     if (!owns()) return 'removed';
-    const replacement = new RunnerSession(tab, this.changed, !hidden);
+    const replacement = new RunnerSession(tab, this.changed, !hidden, this.optionCatalogs);
     replacement.setTheme(this.terminalTheme);
     replacement.setDraft(session.view.draft ?? '');
     if (hidden) {
@@ -984,7 +994,7 @@ export class RunnerSessions {
     }
     this.navigation.restore(this.workspace.presentation);
     for (const tab of tabs) {
-      const session = new RunnerSession(tab, this.changed, true);
+      const session = new RunnerSession(tab, this.changed, true, this.optionCatalogs);
       session.setTheme(this.terminalTheme);
       this.sessions.set(tab.id, session);
       this.bindSelections(session);
@@ -1000,7 +1010,7 @@ export class RunnerSessions {
     this.restore();
     const order = ++this.order;
     const session = new RunnerSession({ id: crypto.randomUUID(), createdOrder: order, name: `Runner ${order}`,
-      installationRoot: location, launchOnOpen: true }, this.changed);
+      installationRoot: location, launchOnOpen: true }, this.changed, false, this.optionCatalogs);
     session.setTheme(this.terminalTheme);
     this.sessions.set(session.view.id, session);
     this.bindSelections(session, undefined, initialMode);
