@@ -45,6 +45,7 @@ export class RunnerImages {
   private working = false;
   private listing?: Promise<void>;
   private dirty = true;
+  private inventoryRevision = 0;
   private scope = 0;
   private attributionUnavailable = false;
   get attributionAvailable() { return !this.attributionUnavailable; }
@@ -59,7 +60,14 @@ export class RunnerImages {
   }
   constructor(private readonly changed: () => void) {}
   start(id: string) { this.id = id; }
-  invalidate() { this.dirty = true; }
+  invalidate() { this.inventoryRevision++; this.dirty = true; }
+  receive(payload: Record<string, unknown>) {
+    if (this.stopped || this.attributionUnavailable || !this.ready || !this.supported
+      || !Array.isArray(payload.images)) return;
+    this.inventoryRevision++;
+    this.applyInventory(payload as Inventory);
+    this.tick();
+  }
   get busy() { return this.working; }
   get preview() { return previews.get(this.owner); }
   get selected() { return this.items.find(image => image.imageId === this.selectedId); }
@@ -103,6 +111,7 @@ export class RunnerImages {
   private async discover(manual: boolean) {
     const id = this.id;
     const scope = this.scope;
+    const revision = this.inventoryRevision;
     if (this.attributionUnavailable) {
       this.state = 'unavailable'; this.detail = msg('runtime.images.scopeUnavailable'); this.changed(); return;
     }
@@ -110,23 +119,33 @@ export class RunnerImages {
     this.dirty = false;
     this.working = true; this.state = 'loading'; this.detail = msg('runtime.images.discovering');
     this.changed();
+    let applied = false;
     try {
       const inventory = await invoke<Inventory>('runner_images_list', { id });
-      if (this.stopped || this.id !== id || scope !== this.scope || !this.ready || !this.supported || this.dirty) return;
-      const items = inventory.images;
-      this.warning = inventory.incomplete ? msg('runtime.images.incomplete', { diagnostic: inventory.incomplete.detail }) : undefined;
-      const previous = this.selected;
-      const added = items.filter(image => !this.items.some(previous => same(previous, image)));
-      const hadItems = this.items.length > 0;
-      this.items = items;
-      if (hadItems && added.length) this.selectedId = added[added.length - 1].imageId;
-      else if (!this.selected) this.selectedId = items[0]?.imageId;
-      if (!previous || !this.selected || !same(previous, this.selected)) release(this.owner);
-      this.state = items.length ? 'available' : inventory.incomplete ? 'unavailable' : 'empty';
-      this.detail = items.length ? msg(this.preview ? 'runtime.images.verified' : 'runtime.images.previews') : msg('runtime.images.empty');
-    } catch (reason) { if (scope === this.scope) this.failure(reason); }
-    finally { this.working = false; }
-    if (!this.dirty && !this.stopped && this.active && this.selected && (manual || !this.preview) && this.state === 'available') void this.load();
+      if (!this.stopped && this.id === id && scope === this.scope && this.ready && this.supported
+        && revision === this.inventoryRevision) {
+        this.applyInventory(inventory);
+        applied = true;
+      }
+    } catch (reason) {
+      if (scope === this.scope && revision === this.inventoryRevision) this.failure(reason);
+    } finally { this.working = false; }
+    if (revision !== this.inventoryRevision) this.tick();
+    else if (applied && this.active && this.selected && (manual || !this.preview)) void this.load();
+  }
+  private applyInventory(inventory: Inventory) {
+    this.dirty = false;
+    const items = inventory.images;
+    this.warning = inventory.incomplete ? msg('runtime.images.incomplete', { diagnostic: inventory.incomplete.detail }) : undefined;
+    const previous = this.selected;
+    const added = items.filter(image => !this.items.some(previous => same(previous, image)));
+    const hadItems = this.items.length > 0;
+    this.items = items;
+    if (hadItems && added.length) this.selectedId = added[added.length - 1].imageId;
+    else if (!this.selected) this.selectedId = items[0]?.imageId;
+    if (!previous || !this.selected || !same(previous, this.selected)) release(this.owner);
+    this.state = items.length ? 'available' : inventory.incomplete ? 'unavailable' : 'empty';
+    this.detail = items.length ? msg(this.preview ? 'runtime.images.verified' : 'runtime.images.previews') : msg('runtime.images.empty');
   }
   private async load() {
     const id = this.id, selected = this.selected;
@@ -144,11 +163,10 @@ export class RunnerImages {
       retain(this.owner, { url, bytes: selected.byteLength, image: selected, changed: this.changed });
       this.state = 'available'; this.detail = msg('runtime.images.verified');
     } catch (reason) {
-      if (scope === this.scope && this.selectedId === selected.imageId) this.failure(reason);
+      if (scope === this.scope && this.selected && same(selected, this.selected)) this.failure(reason);
     } finally {
       this.working = false; reads--; this.changed();
-      if (scope !== this.scope) this.tick();
-      if (!this.stopped && this.active && this.selectedId !== selected.imageId) void this.load();
+      if (scope !== this.scope || !this.selected || !same(selected, this.selected)) this.tick();
     }
   }
   private failure(reason: unknown) {

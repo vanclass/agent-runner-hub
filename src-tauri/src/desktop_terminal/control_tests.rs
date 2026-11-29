@@ -71,13 +71,16 @@ fn event_coverage_precedes_baseline_and_gap_restarts_delivery() {
     p.written_bytes = p.queued_bytes;
     let mut event = hello();
     event.as_object_mut().unwrap().extend(json!({"event":"notification","subscription_id":2,"sequence":1,
-        "source":{"kind":"runner","owner":"observation"},"event_type":"runner.observation.changed","payload":{}})
+        "source":{"kind":"runner","owner":"observation"},"event_type":"runner.observation.changed",
+        "payload":{"observation":observation()}})
         .as_object().unwrap().clone());
+    event["payload"]["observation"]["selection"]["model"] = json!("pushed");
     p.notification(event.clone()).unwrap();
     initial["request_id"] = json!(3);
     p.response(initial.clone()).unwrap();
-    assert!(!p.snapshot.observation_current);
-    p.follow_up("private-key").unwrap().unwrap();
+    assert!(p.snapshot.observation_current);
+    assert_eq!(p.snapshot.observation.as_ref().unwrap().selection.model, "pushed");
+    assert!(p.follow_up("private-key").unwrap().is_none());
     event["sequence"] = json!(3);
     assert!(p.notification(event.clone()).unwrap().is_none());
     assert!(p.snapshot.coverage.is_empty() && p.snapshot.delivery_incomplete);
@@ -88,20 +91,22 @@ fn event_coverage_precedes_baseline_and_gap_restarts_delivery() {
     reply["request_id"] = json!(id);
     reply["subscription_id"] = json!(id);
     p.response(reply).unwrap();
-    initial["request_id"] = json!(4);
-    p.response(initial).unwrap();
     assert!(p.snapshot.delivery_incomplete && !p.snapshot.observation_current);
     let baseline: Value = serde_json::from_slice(&p.follow_up("private-key").unwrap().unwrap()).unwrap();
+    assert_eq!(baseline["operation"], "observe");
+    initial["request_id"] = baseline["request_id"].clone();
+    p.response(initial).unwrap();
+    assert!(p.snapshot.observation_current && !p.snapshot.delivery_incomplete);
     event["subscription_id"] = json!(id);
     event["event_type"] = json!("events.incomplete");
     event["sequence"] = json!(1);
     assert!(p.notification(event).unwrap().is_none());
     assert!(p.snapshot.delivery_incomplete && p.snapshot.coverage.is_empty());
-    assert!(p.follow_up("private-key").unwrap().is_none());
-    assert_eq!(baseline["operation"], "observe");
+    let retry: Value = serde_json::from_slice(&p.follow_up("private-key").unwrap().unwrap()).unwrap();
+    assert_eq!(retry["operation"], "events.subscribe");
 }
 #[test]
-fn observation_invalidation_shares_an_observe_that_has_not_reached_runner() {
+fn observation_events_publish_each_new_snapshot_and_keep_explicit_observe() {
     let mut p = Protocol::new(42, "expected".into());
     p.hello(&hello()).unwrap();
     p.request(None, "private-key").unwrap();
@@ -117,16 +122,29 @@ fn observation_invalidation_shares_an_observe_that_has_not_reached_runner() {
     subscribed["event_types"] = json!(["runner.observation.changed"]);
     p.response(subscribed).unwrap();
     p.follow_up("private-key").unwrap().unwrap();
+    p.written_bytes = p.queued_bytes;
     let mut event = hello();
     event.as_object_mut().unwrap().extend(json!({"subscription_id":2,"sequence":1,
-        "source":{"kind":"runner","owner":"observation"},"event_type":"runner.observation.changed","payload":{}})
+        "source":{"kind":"runner","owner":"observation"},"event_type":"runner.observation.changed",
+        "payload":{"observation":observation()}})
         .as_object().unwrap().clone());
-    p.notification(event).unwrap();
+    p.notification(event.clone()).unwrap();
+    let serial = p.snapshot.observation_serial;
     let mut full = packet(3, "accepted", "completed");
     full["observation"] = observation();
     p.response(full).unwrap();
     assert!(p.snapshot.observation_current);
     assert!(p.follow_up("private-key").unwrap().is_none());
+    event["sequence"] = json!(2);
+    p.notification(event).unwrap();
+    assert_eq!(p.snapshot.observation_serial, serial + 1);
+    assert!(p.snapshot.observation_current && p.observed_at.is_some());
+    assert!(p.follow_up("private-key").unwrap().is_none());
+    p.request(None, "private-key").unwrap();
+    let mut explicit = packet(4, "accepted", "completed");
+    explicit["observation"] = observation();
+    p.response(explicit).unwrap();
+    assert_eq!(p.snapshot.observation_serial, serial + 2);
 }
 #[test]
 fn authenticated_observation_updates_providers_independently() {

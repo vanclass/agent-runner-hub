@@ -65,6 +65,7 @@ export class RunnerRecovery {
   private verifiedReference?: RecoveryReference;
   private revision = 0;
   private dirty = true;
+  private deferred?: Record<string, unknown>;
   private protectedEmptyMode?: string;
   private historicalModes: readonly string[] = [];
   code?: string;
@@ -91,7 +92,13 @@ export class RunnerRecovery {
     this.code = this.history = this.protectedEmptyMode = undefined;
     this.invalidate();
   }
-  invalidate() { this.revision++; this.dirty = true; }
+  invalidate() { this.revision++; this.dirty = true; this.deferred = undefined; }
+  receive(reply: Record<string, unknown>) {
+    if (this.closed) return;
+    this.revision++;
+    if (this.busy) this.deferred = reply;
+    else this.applyConnected(this.connectedResult(reply));
+  }
   legacy() { this.outcome = 'unverified'; this.code = 'RECOVERY_MODE_UNVERIFIED'; }
   observe(snapshot: FeatureSnapshot | undefined, ready: boolean, available: boolean, liveMode?: string,
     interactionRequired = false) {
@@ -121,6 +128,11 @@ export class RunnerRecovery {
       });
       return;
     }
+    if (this.deferred) {
+      const reply = this.deferred;
+      this.deferred = undefined;
+      this.applyConnected(this.connectedResult(reply));
+    }
     if (available && this.supportsCurrent(snapshot) && this.dirty)
       void this.refreshConnected();
   }
@@ -139,7 +151,9 @@ export class RunnerRecovery {
   }
   private async readConnected(generation: number) {
     const result = await this.request({ operation: 'recovery.current', api_version: 1 }, generation);
-    const reply = this.accepted(result);
+    return this.connectedResult(this.accepted(result));
+  }
+  private connectedResult(reply?: Record<string, unknown>) {
     if (reply?.connected_version !== 1 || !isConnectedMode(reply.run_mode)) return { reply };
     const runMode = reply.run_mode;
     if (reply.reference_status === 'absent' && !reply.code && reply.reference == null && reply.lifecycle == null)
@@ -188,8 +202,12 @@ export class RunnerRecovery {
     const revision = this.revision;
     this.dirty = false;
     this.verifiedReference = undefined;
-    const { context, reply } = await this.readConnected(generation);
+    const connected = await this.readConnected(generation);
     if (!this.valid(epoch, generation) || revision !== this.revision) return;
+    this.applyConnected(connected);
+  }
+  private applyConnected({ context, reply }: ReturnType<RunnerRecovery['connectedResult']>) {
+    this.dirty = false;
     const unresolvedReference = this.saved?.reference && (this.protectedEmptyMode !== undefined
       || !this.saved.runMode || this.saved.state === 'attempting' || this.saved.state === 'partial');
     this.verifiedReference = context && 'reference' in context ? context.reference : undefined;
@@ -292,14 +310,16 @@ export class RunnerRecovery {
     const revision = this.revision;
     const { context } = await this.readConnected(generation);
     if (!this.valid(epoch, generation)) return;
-    if (context?.runMode !== runMode || !('reference' in context)) {
+    const connected = revision === this.revision ? context : this.connectedResult(this.deferred).context;
+    if (connected?.runMode !== runMode || !('reference' in connected)) {
       this.fail('partial', 'RECOVERY_CONNECTED_CONTEXT_UNVERIFIED');
       return;
     }
-    if (this.commit(context)) {
+    if (this.commit(connected)) {
       this.outcome = 'recovered';
-      this.verifiedReference = context.reference;
-      if (revision === this.revision) this.dirty = false;
+      this.verifiedReference = connected.reference;
+      this.deferred = undefined;
+      this.dirty = false;
       this.protectedEmptyMode = undefined;
     }
   }
@@ -310,14 +330,19 @@ export class RunnerRecovery {
       return;
     }
     if (!this.valid(epoch, generation)) return;
+    const revision = this.revision;
     const { context } = await this.readConnected(generation);
     if (!this.valid(epoch, generation)) return;
-    if (context?.runMode !== runMode || 'reference' in context) {
+    const connected = revision === this.revision ? context : this.connectedResult(this.deferred).context;
+    if (connected?.runMode !== runMode || 'reference' in connected) {
       this.fail('unverified', 'RECOVERY_MODE_UNVERIFIED');
       return;
     }
-    if (this.commit(context)) {
+    if (this.commit(connected)) {
       this.outcome = 'mode-restored';
+      if (this.deferred) this.dirty = false;
+      this.deferred = undefined;
+      this.verifiedReference = undefined;
       this.protectedEmptyMode = undefined;
     }
   }
@@ -325,6 +350,7 @@ export class RunnerRecovery {
     if (this.busy) this.fail(this.restoring ? 'partial' : 'unverified', 'RECOVERY_CONNECTION_ENDED');
     this.epoch++;
     this.closed = true;
+    this.deferred = undefined;
     this.verifiedReference = undefined;
     this.capturing = undefined;
     this.pending = this.restoring = false;

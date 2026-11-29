@@ -203,6 +203,8 @@ struct Protocol {
     pending: BTreeMap<u64, Pending>, snapshot: Snapshot,
     observed_at: Option<Instant>,
     events: events::Delivery,
+    observation_event_request: u64,
+    #[cfg(windows)] images: std::sync::Arc<generated_images::Images>,
     #[cfg(windows)] image_capability: Option<generated_images::Capability>,
 }
 impl Protocol {
@@ -212,7 +214,9 @@ impl Protocol {
         snapshot.features.generation = GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         snapshot.presentation_generation = snapshot.features.generation;
         Self { pid, session, connection: None, next: 0, pending: BTreeMap::new(),
-            snapshot, observed_at: None, events: events::Delivery::default(), queued_bytes: 0, written_bytes: 0,
+            snapshot, observed_at: None, events: events::Delivery::default(),
+            observation_event_request: 0, queued_bytes: 0, written_bytes: 0,
+            #[cfg(windows)] images: Default::default(),
             #[cfg(windows)] image_capability: None }
     }
     fn identity_matches(&self, packet: &Value) -> bool {
@@ -257,6 +261,8 @@ impl Protocol {
         self.snapshot.observation = None;
         self.observed_at = None;
         self.retire_delivery();
+        #[cfg(windows)]
+        self.images.clear();
         self.events = events::Delivery::default();
         Ok(())
     }
@@ -379,15 +385,16 @@ impl Protocol {
             self.subscription_reply(id, &packet);
             return Ok(());
         }
-        if observing && finished {
+        let superseded = id <= self.observation_event_request;
+        let observation_code = (observing && finished && state != "accepted").then(|| result_code(&packet)).flatten();
+        if matches!(observation_code.as_deref(), Some("AUTHENTICATION_FAILED" | "SESSION_IDENTITY_MISMATCH"
+            | "UNSUPPORTED_VERSION" | "INVALID_REQUEST" | "REQUEST_ID_NOT_INCREASING")) {
+            return Err("Runner rejected the observation protocol");
+        }
+        if observing && finished && !superseded {
             if state != "accepted" {
-                let code = result_code(&packet);
-                if matches!(code.as_deref(), Some("AUTHENTICATION_FAILED" | "SESSION_IDENTITY_MISMATCH"
-                    | "UNSUPPORTED_VERSION" | "INVALID_REQUEST" | "REQUEST_ID_NOT_INCREASING")) {
-                    return Err("Runner rejected the observation protocol");
-                }
                 self.snapshot.observation_failure = Some(ObservationFailure {
-                    request_id: id, status: status.into(), phase: phase.map(str::to_owned), code,
+                    request_id: id, status: status.into(), phase: phase.map(str::to_owned), code: observation_code,
                 });
                 self.snapshot.observation_current = false;
             } else {
@@ -400,8 +407,8 @@ impl Protocol {
                 self.snapshot.observation_serial += 1;
                 self.observed_at = if unavailable { None } else { Some(Instant::now()) };
             }
-            self.snapshot.state = "ready".into();
         }
+        if observing && finished { self.snapshot.state = "ready".into(); }
         #[cfg(windows)]
         if finished {
             if let Some((request, completion)) = &pending.image {
@@ -410,7 +417,7 @@ impl Protocol {
                 let _ = completion.send(result);
             }
         }
-        if finished && (pending.command.is_some() || pending.reference.is_some())
+        if finished && !superseded && (pending.command.is_some() || pending.reference.is_some())
             && (!packet["observation"].is_null() || packet["observation_unavailable"] == true) {
             if packet["observation"]["observation_unavailable"] == true || packet["observation_unavailable"] == true {
                 self.snapshot.observation = None;
@@ -462,7 +469,7 @@ impl Protocol {
         else if state == "pending-interaction" { self.pending.get_mut(&id).unwrap().awaiting_interaction = true; }
         if observing && finished && state == "accepted" {
             self.discover_capabilities(&packet["capabilities"]);
-            self.complete_observation();
+            if !superseded { self.complete_observation(); }
             self.discover_events(&packet["capabilities"]);
         }
         Ok(())

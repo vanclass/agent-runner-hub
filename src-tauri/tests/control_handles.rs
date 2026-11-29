@@ -54,14 +54,21 @@ previous=0
 seen_commands=[]
 topic='runner.observation.changed'
 source=dict(kind='runner',owner='observation')
-event_cap=dict(version=1,event_types={topic:source})
+images_topic='generated_images.changed'
+images_source=dict(kind='runner',owner='generated_images')
+event_cap=dict(version=1,event_types={topic:source,images_topic:images_source})
 subscription=None
 sequence=0
-def invalidate():
+def publish(event_type, source, payload):
     global sequence
     if subscription is not None:
         sequence+=1
-        send(event='notification',event_type=topic,source=source,subscription_id=subscription,sequence=sequence,payload={})
+        send(event='notification',event_type=event_type,source=source,subscription_id=subscription,sequence=sequence,payload=payload)
+def observation():
+    return dict(run_mode='issue-run',target=dict(binding_state='unbound',owner='',project=''),
+        selection=dict(account='',model='fixture',reasoning_effort='medium',service_tier='default',source='configuration',next_model='fixture',next_reasoning_effort='medium',next_service_tier='default'),
+        execution=dict(lifecycle_state='INTERACTIVE_READY',owned_execution_alive=False,workflow_kind=''),
+        attention=dict(foreground_interaction_active=foreground is not None,restart_confirmation_required=False,termination_confirmation_active=False,account_setup_required=False,awaiting_user_command_reason='',suspension_status='',suspension_reason=''),commands=[dict(id=c,text=c,aliases=['/d'] if c=='/disabled' else [],parent_id=None,visible=True,enabled=c!='/disabled',disabled_reason='',description='',children=[]) for c in ['/status','/brief','/target','/disabled']])
 while True:
     if b'\n' not in buffer:
         chunk=os.read(reader,4096)
@@ -75,10 +82,10 @@ while True:
     assert request_id>previous
     previous=request_id
     if packet['operation']=='events.subscribe':
-        assert packet['api_version']==1 and packet['event_types']==[topic]
+        assert packet['api_version']==1 and packet['event_types']==[topic,images_topic]
         subscription=request_id
         sequence=0
-        send(request_id=request_id,status='accepted',phase='completed',api_version=1,subscription_id=subscription,event_types=[topic])
+        send(request_id=request_id,status='accepted',phase='completed',api_version=1,subscription_id=subscription,event_types=[topic,images_topic])
         continue
     send(request_id=request_id,status='accepted',phase='queued')
     if packet['operation']=='recovery.observe':
@@ -125,7 +132,6 @@ while True:
         elif packet['body']=='unknown':
             send(request_id=request_id,status='failure',phase='completed',staging_status='unknown',outcome_unknown=True)
             brief_cap['operations']=[]
-            invalidate()
         else:
             assert packet['body']=='  한글 🌍\n    second\t \n\n'
             staged+=1
@@ -174,23 +180,21 @@ while True:
             initiating=request_id
             foreground=dict(state='active',interaction_id='exact-revision',kind='selection',prompt='Canonical target',context='Pipe fixture',actions=['select','cancel'],text_input=None,
                 choices=[dict(choice_id='visible-choice',label='Visible choice',description='Canonical description',enabled=True,disabled_reason='')])
-            invalidate()
+            publish(topic, source, dict(observation=observation()))
+            publish(images_topic, images_source, dict(status='accepted', images=images[:1], total_count=1))
             continue
         time.sleep(.2)
         assert seen_commands==json.loads(os.environ['HUB_SLASH_COMMANDS'])
         if os.environ.get('HUB_CONTROL_OBSERVATION_FAILURE')=='1':
             reject_observation=True
-            invalidate()
             continue
         break
+    if packet['operation']=='observe':
+        assert foreground is None, 'observation event must not trigger a follow-up observe'
     if reject_observation and packet['operation']=='observe':
         send(request_id=request_id,status='failure',phase='completed',failure_code='DISPATCH_FAILED',message='private fixture diagnostic')
         continue
-    observation=dict(run_mode='issue-run',target=dict(binding_state='unbound',owner='',project=''),
-        selection=dict(account='',model='fixture',reasoning_effort='medium',service_tier='default',source='configuration',next_model='fixture',next_reasoning_effort='medium',next_service_tier='default'),
-        execution=dict(lifecycle_state='INTERACTIVE_READY',owned_execution_alive=False,workflow_kind=''),
-        attention=dict(foreground_interaction_active=False,restart_confirmation_required=False,termination_confirmation_active=False,account_setup_required=False,awaiting_user_command_reason='',suspension_status='',suspension_reason=''),commands=[dict(id=c,text=c,aliases=['/d'] if c=='/disabled' else [],parent_id=None,visible=True,enabled=c!='/disabled',disabled_reason='',description='',children=[]) for c in ['/status','/brief','/target','/disabled']])
-    send(request_id=request_id,status='accepted',phase='completed',observation=observation,capabilities=dict(recovery=recovery_cap,generated_images=image_cap,brief=brief_cap,run=run_cap,interaction=interaction_cap,session_config=config_cap,event_delivery=event_cap))
+    send(request_id=request_id,status='accepted',phase='completed',observation=observation(),capabilities=dict(recovery=recovery_cap,generated_images=image_cap,brief=brief_cap,run=run_cap,interaction=interaction_cap,session_config=config_cap,event_delivery=event_cap))
 "#;
 
 #[test]
@@ -266,7 +270,7 @@ fn authenticated_roundtrip(observation_failure: bool) {
     assert!(!public.contains(&private_key), "Private launch key reached public snapshot");
     for private in ["key", "process_id", "session_id", "connection_id"] { assert!(!public.contains(private)); }
     assert!(ready.generated_images_supported);
-    assert_eq!(ready.coverage, ["runner.observation.changed"]);
+    assert_eq!(ready.coverage, ["runner.observation.changed", "generated_images.changed"]);
     let exact: control::recovery::Reference = serde_json::from_value(serde_json::json!({
         "version":1,"family":"direct-run","session_id":"retained-pipe","generation_id":"generation-1",
         "thread_id":"thread-1","resume_id":"","source_exec_run_id":"exec-1"})).unwrap();
@@ -344,12 +348,13 @@ fn authenticated_roundtrip(observation_failure: bool) {
         assert!(Instant::now() < deadline); thread::sleep(Duration::from_millis(10));
     }
     while client.snapshot().observation_serial == observed {
-        assert!(Instant::now() < deadline, "Foreground invalidation did not refresh the observation");
+        assert!(Instant::now() < deadline, "Foreground event did not update the observation");
         thread::sleep(Duration::from_millis(10));
     }
     let refreshed = client.snapshot();
     assert!(refreshed.observation_serial > observed, "foreground commands must not starve observation");
     assert!(refreshed.observation_current);
+    assert!(refreshed.observation.unwrap().attention.foreground_interaction_active);
     assert_eq!(refreshed.results.last().unwrap().state, "pending-interaction");
     for request in [control::interaction::Request::Observe { api_version:1 },
         control::interaction::Request::Respond { api_version:1, interaction_id:"exact-revision".into(),
@@ -368,6 +373,8 @@ fn authenticated_roundtrip(observation_failure: bool) {
         assert!(Instant::now() < deadline); thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(client.snapshot().results[0].state,"rejected");
+    let pushed = client.image_read(&"a".repeat(32)).unwrap();
+    assert!(pushed.bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
     let inventory = client.images_list().unwrap();
     assert!(inventory.incomplete.unwrap().detail.contains("GENERATED_IMAGE_RESOLVER_UNAVAILABLE"));
     let images = inventory.images;
@@ -411,6 +418,7 @@ fn authenticated_roundtrip(observation_failure: bool) {
     }
     assert_eq!(client.snapshot().results.len(), 1);
     assert_eq!(client.snapshot().results[0].state, "rejected");
+    client.observe().unwrap();
     while client.snapshot().features.brief.is_some() {
         assert!(Instant::now() < deadline); thread::sleep(Duration::from_millis(10));
     }
@@ -418,6 +426,7 @@ fn authenticated_roundtrip(observation_failure: bool) {
     assert!(matches!(client.feature(stage()), control::features::Admission::NotSent { .. }));
     client.command("/status".into()).unwrap();
     if observation_failure {
+        client.observe().unwrap();
         while client.snapshot().observation_failure.is_none() {
             assert!(Instant::now() < deadline); thread::sleep(Duration::from_millis(10));
         }

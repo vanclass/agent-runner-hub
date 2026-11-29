@@ -48,6 +48,26 @@ fn cap() -> Capability {
         "lifetime":"owning_control_connection","read_only":true})).unwrap()
 }
 #[test]
+fn pushed_inventory_supersedes_a_list_and_enables_verified_read() {
+    let (image, bytes) = fixture();
+    let images = Images::default();
+    let pushed = json!({"status":"rejected","code":"GENERATED_IMAGE_RESOLVER_UNAVAILABLE",
+        "total_count":1,"images":[wire(&image)]});
+    let result = images.list(|_| {
+        images.publish(event_inventory(&pushed, &cap()).unwrap());
+        Ok(Reply::Page { images: vec![], total: 0, next: None, incomplete: None })
+    }, || true).unwrap();
+    assert_eq!(result.images, [image.clone()]);
+    assert!(result.incomplete.unwrap().detail.contains("GENERATED_IMAGE_RESOLVER_UNAVAILABLE"));
+    let verified = images.read(&image.image_id, |_| Ok(Reply::Chunk { bytes: bytes.clone(), next: None }),
+        || true).unwrap();
+    assert_eq!(verified.bytes, bytes);
+    let mut duplicate = pushed;
+    duplicate["images"] = json!([wire(&image), wire(&image)]);
+    duplicate["total_count"] = json!(2);
+    assert!(event_inventory(&duplicate, &cap()).is_none());
+}
+#[test]
 fn malformed_gif_structure_and_metadata_fail_even_with_matching_transport_hash() {
     let (image, bytes) = gif_fixture();
     for index in 0..bytes.len() {
@@ -200,7 +220,7 @@ fn final_length_hash_png_and_session_lifetime_gate_publication() {
     assert!(a.read(&image.image_id, |_| { alive.set(false); Ok(Reply::Chunk { bytes: bytes.clone(), next: None }) }, || alive.get()).is_err());
     assert!(a.read(&image.image_id, |_| Ok(Reply::Chunk { bytes: bytes[..17].to_vec(), next: None }), || true).is_err());
     a.clear(); assert!(a.read(&image.image_id, |_| panic!(), || true).is_err());
-    catalog(&b, &image); a.clear(); assert_eq!(b.catalog.lock().unwrap().len(), 1);
+    catalog(&b, &image); a.clear(); assert_eq!(b.catalog.lock().unwrap().inventory.as_ref().unwrap().images.len(), 1);
 }
 
 #[test]
@@ -230,7 +250,7 @@ fn malformed_independent_metadata_does_not_hide_valid_images_but_pagination_stay
     packet["next_offset"] = json!(1);
     assert!(response(&Request::List { offset:0 }, &cap(), &packet, "rejected").is_err());
     assert!(images.list(|_| panic!("expired session must not send"), || false).is_err());
-    assert!(images.catalog.lock().unwrap().is_empty());
+    assert!(images.catalog.lock().unwrap().inventory.is_none());
 }
 
 #[test]

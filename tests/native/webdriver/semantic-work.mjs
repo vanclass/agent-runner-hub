@@ -103,6 +103,19 @@ async function semanticWork(browser, hub, connection, workRoot, route, presentat
   const priorSnapshots = await Promise.all(observedSessions.map(id => observeSession(browser, id)));
   const priorBySession = new Map(observedSessions.map((id, index) =>
     [id, new Set(workSubmissions(priorSnapshots[index]).map(result => result.id))]));
+  const checkSidebar = !single && !quick && !presentation;
+  if (checkSidebar) await browser.execute(tab => {
+    const row = [...document.querySelectorAll('.runner-row')].find(row => row.dataset.runnerId === tab);
+    const states = [];
+    const sample = () => {
+      const state = row.querySelector('.status-dot')?.classList[1];
+      if (state && states.at(-1)?.state !== state) states.push({ state, at: performance.now() });
+    };
+    const observer = new MutationObserver(sample);
+    sample();
+    observer.observe(row, { subtree: true, attributes: true, childList: true, attributeFilter: ['class'] });
+    window.__sidebarWork = { states, observer };
+  }, connection.tab);
   await hub.submit(surface);
   const entered = presentation ? await geometry(browser) : undefined;
   connection = await visibleConnection(browser);
@@ -116,6 +129,11 @@ async function semanticWork(browser, hub, connection, workRoot, route, presentat
     if (submitted?.state === 'rejected') throw new BlockedPrerequisite('Read-only work rejected: ' + submitted.code);
     if (submitted?.state === 'outcome-unknown') throw new UnverifiedObservation('Work effect unknown; do not replay');
     completed = submitted && workObservations(snapshot).find(work => work.submission_request_id === submitted.id && work.terminal);
+    if (submitted && !completed) {
+      const mounted = await mountedRunner(browser, 'state');
+      if (mounted?.identity.session === connection.session && mounted.work?.submission_request_id === submitted.id
+        && mounted.work.terminal) completed = mounted.work;
+    }
     if (presentation && !instructionPublication) {
       const buffer = await terminal.buffer();
       if (buffer.full.replace(/\s/g, '').includes(instruction.replace(/\s/g, '')))
@@ -146,6 +164,21 @@ async function semanticWork(browser, hub, connection, workRoot, route, presentat
       assert.equal(verified.current.root, quickSettings.current.root);
       const providerConfirmation = await cancelProviderRelease(browser, hub, connection, verified.effective.agent_id);
       return { ...result, executionReleased: true, quickModeAndRootPreserved: true, providerConfirmation };
+    }
+    if (checkSidebar) {
+      await hub.wait(() => browser.execute(() => window.__sidebarWork.states.at(-1)?.state === 'idle'),
+        'Settled execution did not return the sidebar to verified Idle');
+      const states = await browser.execute(() => {
+        const { states, observer } = window.__sidebarWork;
+        observer.disconnect();
+        delete window.__sidebarWork;
+        return states;
+      });
+      const running = states.findIndex(entry => entry.state === 'running');
+      const lastRunning = states.findLastIndex(entry => entry.state === 'running');
+      if (running < 0 || states.slice(running, lastRunning).some(entry => entry.state === 'unknown'))
+        throw new UnverifiedObservation('Sidebar did not stay authoritative during the work: ' + JSON.stringify(states));
+      return { ...result, executionReleased: true, sidebarTransitions: states };
     }
     return { ...result, executionReleased: true };
   }

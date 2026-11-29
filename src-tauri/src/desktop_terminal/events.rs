@@ -21,8 +21,7 @@ fn payload_for(topic: &str, payload: &Value) -> Option<Value> {
     const SAFE_INTEGER: u64 = 9_007_199_254_740_991;
     let positive = |v: &Value| v.as_u64().is_some_and(|n| (1..=SAFE_INTEGER).contains(&n));
     match topic {
-        "runner.observation.changed" | "recovery.changed" | "generated_images.changed" =>
-            payload.as_object()?.is_empty().then(|| json!({})),
+        "recovery.changed" => super::recovery::Response::connected_event(payload),
         "work.changed" => {
             let action = payload["change"].as_str()?;
             let work: super::work::Observation = serde_json::from_value(payload["work"].clone()).ok()?;
@@ -131,30 +130,50 @@ impl Protocol {
         }
         let topic = packet["event_type"].as_str().unwrap_or_default();
         let source = &packet["source"];
-        let payload = payload_for(topic, &packet["payload"]);
         let expected = self.events.sequence.checked_add(1);
-        if topic == "events.incomplete" || expected.is_none() || expected != packet["sequence"].as_u64()
-            || packet.get("request_id").is_some() || packet.get("key").is_some()
-            || payload.is_none() || !self.events.topics.iter().any(|name| name == topic)
-            || !TOPICS.iter().any(|(name, kind, owner)| *name == topic
-                && source == &json!({"kind":kind, "owner":owner})) {
+        let valid = expected.is_some() && expected == packet["sequence"].as_u64()
+            && packet.get("request_id").is_none() && packet.get("key").is_none()
+            && self.events.topics.iter().any(|name| name == topic)
+            && TOPICS.iter().any(|(name, kind, owner)| *name == topic
+                && source == &json!({"kind":kind, "owner":owner}));
+        let event = valid.then(|| self.apply_event(topic, &packet["payload"])).flatten();
+        let Some(event) = event else {
             self.retire_delivery();
             // Try once until a fresh observation establishes a new baseline.
             self.events.subscribe = !self.events.retried;
             self.events.retried = true;
             return Ok(None);
-        }
+        };
         self.events.sequence = expected.ok_or("Runner event sequence exhausted")?;
+        Ok(event)
+    }
+
+    fn apply_event(&mut self, topic: &str, payload: &Value) -> Option<Option<Notification>> {
         if topic == "runner.observation.changed" {
-            self.snapshot.observation_current = false;
-            // A queued observe that has not reached Runner already covers this invalidation.
-            if !self.pending.values().any(|request|
-                request.kind == RequestKind::Observe && self.written_bytes <= request.wire_start) {
-                self.events.observe = true;
+            let value = &payload["observation"];
+            let observation = if value["observation_unavailable"] == true { None } else {
+                Some(serde_json::from_value(value.clone()).ok()?)
+            };
+            self.snapshot.observation = observation;
+            self.snapshot.observation_serial += 1;
+            self.snapshot.observation_failure = None;
+            self.observed_at = self.snapshot.observation.as_ref().map(|_| std::time::Instant::now());
+            // Already-transmitted requests may return a view sampled before the event.
+            if let Some((&id, _)) = self.pending.iter().rev()
+                .find(|(_, request)| self.written_bytes > request.wire_start) {
+                self.observation_event_request = id;
             }
-            return Ok(None);
+            self.complete_observation();
+            return Some(None);
         }
-        Ok(payload.map(|payload| Notification { topic: topic.into(), payload }))
+        #[cfg(windows)]
+        if topic == "generated_images.changed" {
+            let inventory = super::generated_images::event_inventory(payload, self.image_capability.as_ref()?)?;
+            let payload = serde_json::to_value(&inventory).ok()?;
+            self.images.publish(inventory);
+            return Some(Some(Notification { topic: topic.into(), payload }));
+        }
+        Some(Some(Notification { topic: topic.into(), payload: payload_for(topic, payload)? }))
     }
 
     pub(super) fn retire_delivery(&mut self) {

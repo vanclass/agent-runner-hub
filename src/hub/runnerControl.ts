@@ -290,8 +290,8 @@ export class RunnerControl {
     if (!this.covers(topic)) return;
     switch (topic) {
       case 'work.changed': this.work.receive(payload); break;
-      case 'recovery.changed': this.recovery.invalidate(); break;
-      case 'generated_images.changed': this.images.invalidate(); break;
+      case 'recovery.changed': this.recovery.receive(payload); break;
+      case 'generated_images.changed': this.images.receive(payload); break;
       case 'brief.changed': this.brief.receiveBrief(payload); break;
       case 'run.changed': this.typedRun.receive(payload.run); this.brief.updateRun(); break;
       default: return;

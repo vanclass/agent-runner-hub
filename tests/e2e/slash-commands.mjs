@@ -27,7 +27,7 @@ export function registerSlashCommands({ test, expect, transport, configure, crea
     await transport(page, undefined, { auto: true, work: true, brief: 'accepted', captureHubLog: true });
     await configure(page);
     await create(page);
-    await page.evaluate(fault => {
+    await page.evaluate(async fault => {
       const fixture = window.__nativeFixture;
       const host = document.querySelector('.terminal-host');
       const tab = document.querySelector('.runner-row.active').dataset.runnerId;
@@ -64,6 +64,7 @@ export function registerSlashCommands({ test, expect, transport, configure, crea
         }
         return admission;
       };
+      await fixture.publish(fixture.typedSessionId);
     }, fault);
     await expect.poll(() => page.evaluate(() => {
       const fixture = window.__nativeFixture;
@@ -85,6 +86,7 @@ export function registerSlashCommands({ test, expect, transport, configure, crea
     const f = window.__nativeFixture;
     const results = f.sessions.get(f.typedSessionId).control.features.results;
     Object.assign(results.find(result => result.id === f.typedReceipt.id), f.typedReceipt);
+    return f.publish(f.typedSessionId);
   });
 
   test('typed Run clears and reopens the focused editor at the matching receipt', async ({ page }) => {
@@ -104,6 +106,7 @@ export function registerSlashCommands({ test, expect, transport, configure, crea
       const f = window.__nativeFixture;
       f.emit(f.typedSessionId, '\x1b[?9001l\x1b[?2004l');
       f.sessions.get(f.typedSessionId).control.features.results.push({ ...f.typedReceipt, id: f.typedReceipt.id + 1 });
+      return f.publish(f.typedSessionId);
     });
     await expect(input).toHaveAttribute('readonly', '');
     await expect(input).toHaveValue(' \t/run\t' + args);

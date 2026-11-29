@@ -106,8 +106,18 @@ fn connected_capability_and_completed_direct_evidence_are_additive() {
     reply["reference"] = evidence["reference"].clone();
     reply["lifecycle"] = evidence;
     assert!(request.response(&reply).is_ok());
+    let event = |reply: &Value| json!({"status": reply["status"], "connected_version": reply["connected_version"],
+        "run_mode": reply["run_mode"], "reference_status": reply["reference_status"],
+        "reference": reply["reference"], "lifecycle": reply["lifecycle"], "code": ""});
+    assert!(recovery::Response::connected_event(&event(&reply)).is_some());
     reply["run_mode"] = json!("direct-run");
     assert!(request.response(&reply).is_err());
+    assert!(recovery::Response::connected_event(&event(&reply)).is_none());
+    for status in ["unverified", "identity_conflict"] {
+        let event = json!({"status":"accepted","connected_version":1,"run_mode":null,
+            "reference_status":status,"reference":null,"lifecycle":null,"code":"RECOVERY_EVIDENCE_CHANGED"});
+        assert!(recovery::Response::connected_event(&event).is_some());
+    }
 }
 fn request() -> features::Request {
     features::Request::Recovery(recovery::Request::Recover { api_version: 1, reference: reference() })

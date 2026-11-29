@@ -138,7 +138,8 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
     expect(submitted.settings).toMatchObject({ run_mode: 'issue-run', target: 'project:Exact',
       model: { id: 'm2', reasoning_effort: 'high' }, service_tier: 'fast' });
     expect(startupEffects[0].filter(r => r.operation === 'session_config.apply')).toHaveLength(1);
-    expect(effects(submitted)).toEqual(startupEffects[0]);
+    expect(effects(submitted)).toEqual([...startupEffects[0],
+      { operation: 'session_config.plan', api_version: 1, desired: {} }]);
     expect(effects(peer)).toEqual(startupEffects[1]);
     expect(submitted.work.filter(request => request.operation === 'work.submit')).toHaveLength(1);
     expect(peer.settings).toMatchObject({ run_mode: 'pure-direct-run', root: 'D:/Explicit Root',
@@ -170,7 +171,7 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
       attention.suspension_status = 'inactive';
       attention.awaiting_user_command_reason = '';
       for (const command of commands) if (['/target', '/files'].includes(command.text)) command.enabled = true;
-      await f.notify('pty-1', 'recovery.changed', {});
+      f.notify('pty-1', 'recovery.changed', f.connectedRecovery(session));
       for (const id of f.sessions.keys()) await f.publish(id, true);
     });
     await expect.poll(async () => (await evidence(page))[0].settings.model.id).toBe('m2');

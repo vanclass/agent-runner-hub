@@ -70,6 +70,7 @@ impl Request {
         reply.historical_replay = packet.get("historical_replay").and_then(|value| serde_json::from_value(value.clone()).ok());
         if reply.reference.as_ref().is_some_and(|r| !r.valid()) { return Err("Invalid recovery reference"); }
         if matches!(self, Self::Current { .. }) {
+            if packet["phase"] != "completed" { return Err("Incomplete connected recovery observation"); }
             reply.validate_current(packet)?;
             return Ok(reply);
         }
@@ -118,9 +119,18 @@ pub struct Capability {
     pub eligibility_version: Option<u32>, pub families: Vec<String>,
 }
 impl Response {
+    pub(super) fn connected_event(packet: &Value) -> Option<Value> {
+        let reply: Self = serde_json::from_value(packet.clone()).ok()?;
+        if reply.reference.as_ref().is_some_and(|r| !r.valid()) || !packet["code"].is_string() {
+            return None;
+        }
+        reply.validate_current(packet).ok()?;
+        Some(packet.clone())
+    }
+
     fn validate_current(&self, packet: &Value) -> Result<(), &'static str> {
         let status = self.reference_status.as_deref().ok_or("Missing connected status")?;
-        if packet["status"] != "accepted" || packet["phase"] != "completed" || self.connected_version != Some(1)
+        if packet["status"] != "accepted" || self.connected_version != Some(1)
             || !matches!(status, "present" | "absent" | "unverified" | "identity_conflict" | "unsupported") {
             return Err("Invalid connected recovery observation");
         }

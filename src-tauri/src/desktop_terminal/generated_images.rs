@@ -91,10 +91,7 @@ fn nullable_offset(value: &Value) -> Result<Option<u64>> {
     if value.is_null() { Ok(None) } else { value.as_u64().map(Some).ok_or_else(|| Failure::failed("Malformed image continuation")) }
 }
 pub fn response(request: &Request, cap: &Capability, packet: &Value, state: &str) -> Result<Reply> {
-    let partial = state == "rejected" && matches!(request, Request::List { .. })
-        && packet["code"].as_str().is_some_and(|code| matches!(code,
-            "GENERATED_IMAGE_RESOLVER_UNAVAILABLE" | "GENERATED_IMAGE_CONTRACT_INVALID"
-            | "GENERATED_IMAGE_CAPACITY_EXCEEDED" | "GENERATED_IMAGE_SOURCE_UNVERIFIED" | "GENERATED_IMAGE_UNAVAILABLE"));
+    let partial = matches!(request, Request::List { .. }) && collection_rejected(packet, state);
     if state != "accepted" && !partial {
         return Err(if packet["code"] == "GENERATED_IMAGE_UNAVAILABLE" { Failure::unavailable() }
             else { Failure::failed("Runner rejected image retrieval") });
@@ -142,14 +139,43 @@ pub fn response(request: &Request, cap: &Capability, packet: &Value, state: &str
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Verified { pub image: Metadata, pub bytes: Vec<u8> }
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct Inventory { pub images: Vec<Metadata>, pub incomplete: Option<Failure> }
+
+fn collection_rejected(packet: &Value, status: &str) -> bool {
+    status == "rejected" && matches!(packet["code"].as_str(), Some(
+        "GENERATED_IMAGE_RESOLVER_UNAVAILABLE" | "GENERATED_IMAGE_CONTRACT_INVALID"
+        | "GENERATED_IMAGE_CAPACITY_EXCEEDED" | "GENERATED_IMAGE_SOURCE_UNVERIFIED" | "GENERATED_IMAGE_UNAVAILABLE"))
+}
+
+pub(super) fn event_inventory(packet: &Value, cap: &Capability) -> Option<Inventory> {
+    let status = packet["status"].as_str()?;
+    let partial = collection_rejected(packet, status);
+    let rows = packet["images"].as_array()?;
+    let count = rows.len() as u64;
+    if (status != "accepted" && !partial) || count > MAX_IMAGES || packet["total_count"].as_u64() != Some(count) {
+        return None;
+    }
+    let images = rows.iter().map(|row| Metadata::read(row, cap)).collect::<Result<Vec<_>>>().ok()?;
+    let mut ids = HashSet::new();
+    images.iter().all(|image| ids.insert(&image.image_id))
+        .then(|| Inventory { images, incomplete: partial.then(|| Failure::collection(packet)) })
+}
 #[derive(Default)]
-pub struct Images { catalog: Mutex<Vec<Metadata>>, operation: Mutex<()> }
+struct Catalog { revision: u64, inventory: Option<Inventory> }
+#[derive(Default)]
+pub struct Images { catalog: Mutex<Catalog>, operation: Mutex<()> }
 impl Images {
-    pub fn clear(&self) { self.catalog.lock().unwrap().clear(); }
+    pub fn clear(&self) { self.replace(None); }
+    pub(super) fn publish(&self, inventory: Inventory) { self.replace(Some(inventory)); }
+    fn replace(&self, inventory: Option<Inventory>) {
+        let mut catalog = self.catalog.lock().unwrap();
+        catalog.revision += 1;
+        catalog.inventory = inventory;
+    }
     pub fn list(&self, mut send: impl FnMut(Request) -> Result<Reply>, alive: impl Fn() -> bool) -> Result<Inventory> {
         let _operation = self.operation.try_lock().map_err(|_| Failure::failed("Image retrieval is already loading"))?;
+        let revision = self.catalog.lock().unwrap().revision;
         let result = (|| {
             let mut images = Vec::new();
             let mut ids = HashSet::new();
@@ -174,12 +200,18 @@ impl Images {
             if !alive() { return Err(Failure::unavailable()); }
             Ok(Inventory { images, incomplete })
         })();
-        *self.catalog.lock().unwrap() = result.as_ref().map(|result| result.images.clone()).unwrap_or_default();
+        let mut catalog = self.catalog.lock().unwrap();
+        if catalog.revision != revision {
+            return catalog.inventory.clone().ok_or_else(Failure::unavailable);
+        }
+        catalog.inventory = result.as_ref().ok().cloned();
         result
     }
     pub fn read(&self, id: &str, mut send: impl FnMut(Request) -> Result<Reply>, alive: impl Fn() -> bool) -> Result<Verified> {
         let _operation = self.operation.try_lock().map_err(|_| Failure::failed("Image retrieval is already loading"))?;
-        let image = self.catalog.lock().unwrap().iter().find(|image| image.image_id == id).cloned().ok_or_else(Failure::unavailable)?;
+        let image = self.catalog.lock().unwrap().inventory.as_ref()
+            .and_then(|inventory| inventory.images.iter().find(|image| image.image_id == id))
+            .cloned().ok_or_else(Failure::unavailable)?;
         let mut bytes = Vec::with_capacity(image.byte_length as usize);
         let mut offset = 0;
         loop {

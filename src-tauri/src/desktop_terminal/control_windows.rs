@@ -68,8 +68,11 @@ impl Launch {
         let (send, receive) = mpsc::sync_channel::<(Request, Admission)>(32);
         let worker_state = state.clone();
         let worker_stop = stopped.clone();
+        let images = Arc::<Images>::default();
+        let worker_images = images.clone();
         let worker = thread::spawn(move || {
             let mut protocol = Protocol::new(pid, self.session);
+            protocol.images = worker_images;
             protocol.snapshot.features.runner_root = self.runner_root;
             let snapshot = |protocol: &Protocol| {
                 let mut snapshot = publish(&worker_state, protocol);
@@ -83,14 +86,14 @@ impl Launch {
             // The key is retained only by this native worker for authenticated requests.
             unsafe { self.key.as_bytes_mut().fill(0); }
         });
-        Arc::new(Client { state, stopped, send, images: Images::default(), worker: Mutex::new(Some(worker)) })
+        Arc::new(Client { state, stopped, send, images, worker: Mutex::new(Some(worker)) })
     }
 }
 
 pub struct Client {
     state: Arc<Mutex<Published>>, stopped: Arc<AtomicBool>, send: mpsc::SyncSender<(Request, Admission)>,
     worker: Mutex<Option<thread::JoinHandle<()>>>,
-    images: Images,
+    images: Arc<Images>,
 }
 impl Client {
     pub fn observe(&self) -> Result<(), String> {
@@ -223,10 +226,10 @@ fn serve(read: &OwnedHandle, write: &OwnedHandle, protocol: &mut Protocol, key: 
                     protocol.successor_hello(&packet)?;
                     snapshot(protocol);
                 } else if packet["event"] == "notification" {
-                    let current = protocol.snapshot.observation_current;
+                    let serial = protocol.snapshot.observation_serial;
                     let subscription = protocol.snapshot.subscription;
                     let event = protocol.notification(packet)?;
-                    if protocol.snapshot.observation_current != current || protocol.snapshot.subscription != subscription {
+                    if protocol.snapshot.observation_serial != serial || protocol.snapshot.subscription != subscription {
                         snapshot(protocol);
                     }
                     if let Some(notification) = event { notify(Update::Notification { notification }); }

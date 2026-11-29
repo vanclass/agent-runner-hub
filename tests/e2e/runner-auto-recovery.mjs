@@ -148,26 +148,29 @@ export function registerAutoRecovery({ test, expect, transport }) {
       await seed(page, [unresolved], { recoveryContexts: [original, verified] },
         legacy ? [{ lastVerified: { runMode: 'direct-run', workflowKind: '',
           target: { binding_state: 'bound', owner: 'Project', project: 'Retained' } } }] : []);
-      const reports = status => page.evaluate(status =>
-        window.__nativeFixture.sessions.get('pty-1')?.feature.features.results.filter(result =>
-          result.operation === 'recovery.current' && result.reply.reference_status === status).length ?? 0, status);
+      const currentRequests = () => page.evaluate(() =>
+        window.__nativeFixture.sessions.get('pty-1')?.recoveries?.filter(r => r.operation === 'recovery.current').length ?? 0);
+      const initial = await currentRequests();
       for (const status of ['absent', 'unverified', 'identity_conflict']) {
         await page.evaluate(status => {
-          window.__nativeFixture.sessions.get('pty-1').currentStatus = status;
-          window.__nativeFixture.notify('pty-1', 'recovery.changed');
+          const fixture = window.__nativeFixture, session = fixture.sessions.get('pty-1');
+          session.currentStatus = status;
+          fixture.notify('pty-1', 'recovery.changed', fixture.connectedRecovery(session));
         }, status);
-        await expect.poll(() => reports(status), { timeout: 8_000 }).toBeGreaterThan(0);
         expect((await saved(page)).tabs[0].recovery).toEqual(unresolved);
+        expect(await currentRequests()).toBe(initial);
       }
       expect(await calls(page)).toEqual([]);
       await page.evaluate(verified => {
         const session = window.__nativeFixture.sessions.get('pty-1');
         session.currentStatus = undefined;
         session.connectedRecovery = verified;
-        window.__nativeFixture.notify('pty-1', 'recovery.changed');
+        const fixture = window.__nativeFixture;
+        fixture.notify('pty-1', 'recovery.changed', fixture.connectedRecovery(session));
       }, verified);
       const restored = { reference: verified.reference, runMode: verified.runMode, state: 'eligible' };
       await expect.poll(async () => (await saved(page)).tabs[0].recovery, { timeout: 8_000 }).toEqual(restored);
+      expect(await currentRequests()).toBe(initial);
       await page.reload();
       await expect.poll(async () => (await calls(page)).map(call => call.reference)).toEqual([verified.reference]);
       await expect.poll(async () => (await saved(page)).tabs[0].recovery).toEqual(restored);

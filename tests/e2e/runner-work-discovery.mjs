@@ -20,10 +20,11 @@ export function registerRunnerDiscovery({ test, expect, transport, configure, cr
       return { work: session.feature.requests.length, images: session.imageLists ?? 0,
         recovery: session.recoveries?.length ?? 0, observe: fixture.observationReads.length,
         snapshots: fixture.snapshotReads.length, staged: control.brief.stagedCount,
-        preview: control.images.preview?.image.imageId,
+        preview: control.images.preview?.image.imageId, imageState: control.images.state,
+        imageWarning: !!control.images.warning,
         recoveryTask: control.recovery.connectedReference?.task_number,
         model: control.snapshot.observation?.selection.model,
-        activity: control.work.activity, options: session.feature.config.requests.length };
+        busyImages: control.images.busy, activity: control.work.activity, options: session.feature.config.requests.length };
     });
     await expect.poll(sample).toMatchObject({ work: 1, images: 1, recovery: 1, observe: 0, snapshots: 0 });
     await page.clock.install();
@@ -46,10 +47,10 @@ export function registerRunnerDiscovery({ test, expect, transport, configure, cr
       fixture.notify(id, 'work.changed', { change: 'created', work });
       fixture.notify(id, 'brief.changed', { action: 'staged', count: 1, revision: 2 });
       fixture.notify(id, 'brief.changed', { action: 'cleared', count: 0, revision: 1 });
-      fixture.notify(id, 'generated_images.changed');
-      fixture.notify(id, 'recovery.changed');
+      fixture.notify(id, 'generated_images.changed', { images: native.images, incomplete: null });
+      fixture.notify(id, 'recovery.changed', fixture.connectedRecovery(native));
     }, { ...image, imageId });
-    await expect.poll(sample).toMatchObject({ work: 1, images: 2, recovery: 2, activity: 'running',
+    await expect.poll(sample).toMatchObject({ work: 1, images: 1, recovery: 1, observe: 0, activity: 'running',
       staged: 1, preview: imageId, recoveryTask: '17', model: 'm1' });
     await page.evaluate(async () => {
       const fixture = window.__nativeFixture, id = window.__eventSession.control.sessionId, native = fixture.sessions.get(id);
@@ -64,7 +65,37 @@ export function registerRunnerDiscovery({ test, expect, transport, configure, cr
       Object.assign(fixture.sessions.get(id), { subscription: 2, incomplete: false });
       await fixture.publish(id);
     });
-    await expect.poll(sample).toMatchObject({ work: 2, images: 3, recovery: 3, activity: 'completed', snapshots: 0 });
+    await expect.poll(sample).toMatchObject({ work: 2, images: 2, recovery: 2, activity: 'completed', busyImages: false, snapshots: 0 });
+    await page.evaluate(async () => {
+      const control = window.__eventSession.control, fixture = window.__nativeFixture;
+      const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
+      const id = control.sessionId, native = fixture.sessions.get(id);
+      let release, started;
+      const gated = new Promise(resolve => { release = resolve; });
+      const startedBoth = new Promise(resolve => { started = resolve; });
+      const replied = [];
+      bridge.invoke = async (command, args, ...rest) => {
+        const result = await invoke(command, args, ...rest);
+        if (args?.id === id && (command === 'runner_images_list'
+          || command === 'runner_feature' && args.request.request.operation === 'recovery.current')) {
+          replied.push(command);
+          if (replied.length === 2) started();
+          await gated;
+        }
+        return result;
+      };
+      const queries = [control.images.refresh(true), control.recovery.refreshConnected()];
+      await startedBoth;
+      native.connectedRecovery.reference.task_number = '18';
+      native.images = [];
+      fixture.notify(id, 'generated_images.changed', { images: [], incomplete: { detail: 'Collection unavailable' } });
+      fixture.notify(id, 'recovery.changed', fixture.connectedRecovery(native));
+      bridge.invoke = invoke;
+      release();
+      await Promise.all(queries);
+    });
+    await expect.poll(sample).toMatchObject({ images: 3, recovery: 3, recoveryTask: '18',
+      preview: undefined, imageState: 'unavailable', imageWarning: true });
   });
   const row = (page, name) => page.locator('.runner-row').filter({ has: page.getByText(name, { exact: true }) });
   const home = page => page.getByRole('button', { name: 'Single Entry', exact: true }).click();

@@ -118,6 +118,17 @@ async function transport(page, freshTarget, referenceOptions) {
       sessions.get(id).channel.onmessage({ type: 'exit', id, code, error: null, settled: true, control, ...result });
     const topics = ['runner.observation.changed', 'work.changed', 'recovery.changed', 'generated_images.changed',
       'brief.changed', 'run.changed'];
+    const recoveryLifecycle = c => ({ reference: c.reference, run_mode: c.runMode, lifecycle_version: 1,
+      authoritative: true, ownership: 'available', disposition: c.disposition,
+      eligibility: c.ineligible ? 'ineligible' : 'eligible' });
+    const connectedRecovery = session => {
+      const connected = session.connectedRecovery;
+      const reference_status = session.currentStatus ?? (connected ? 'present' : 'absent');
+      return { status: 'accepted', connected_version: 1, reference_status,
+        run_mode: session.feature.config.current.run_mode, code: '',
+        reference: reference_status === 'present' ? connected?.reference : null,
+        lifecycle: reference_status === 'present' && connected ? recoveryLifecycle(connected) : null };
+    };
     const notify = (id, topic, payload = {}) => sessions.get(id).channel.onmessage({ type: 'control', id,
       update: { kind: 'notification', notification: { topic, payload: structuredClone(payload) } } });
     const publish = async (id, refresh = false) => {
@@ -244,6 +255,7 @@ async function transport(page, freshTarget, referenceOptions) {
           }
           observed.set(args.id, JSON.stringify(sessions.get(args.id).control));
           return structuredClone({ ...session.control, observationSerial: ++serial,
+            observationAgeMs: session.control.observation ? 0 : null,
             observationCurrent: !!session.control.observation && !session.control.unverified && !session.incomplete,
             subscription: session.subscription === undefined ? 1 : session.subscription,
             coverage: session.subscription === null ? [] : topics, deliveryIncomplete: !!session.incomplete });
@@ -311,20 +323,13 @@ async function transport(page, freshTarget, referenceOptions) {
             const outcome = referenceOptions.recoveryResults?.[args.id] ?? 'recovered';
             const reference = request.reference;
             if (referenceOptions.recoveryContexts) {
-              const session = sessions.get(args.id), run_mode = fixture.config.current.run_mode;
+              const session = sessions.get(args.id);
               const exact = referenceOptions.recoveryContexts.find(c => JSON.stringify(c.reference) === JSON.stringify(request.reference));
-              const lifecycle = c => ({ reference: c.reference, run_mode: c.runMode, lifecycle_version: 1,
-                authoritative: true, ownership: 'available', disposition: c.disposition,
-                eligibility: c.ineligible ? 'ineligible' : 'eligible' });
               let reply, state = 'accepted';
               if (request.operation === 'recovery.current') {
-                const connected = session.connectedRecovery;
-                const reference_status = session.currentStatus ?? (connected ? 'present' : 'absent');
-                reply = { connected_version: 1, reference_status, run_mode,
-                  reference: reference_status === 'present' ? connected?.reference : null,
-                  lifecycle: reference_status === 'present' && connected ? lifecycle(connected) : null };
+                reply = connectedRecovery(session);
               } else if (exact && request.operation === 'recovery.observe') {
-                reply = { ...lifecycle(exact), ...exact.observation };
+                reply = { ...recoveryLifecycle(exact), ...exact.observation };
               }
               else if (exact && outcome === 'recovered') {
                 fixture.config.current.run_mode = exact.runMode;
@@ -426,7 +431,7 @@ async function transport(page, freshTarget, referenceOptions) {
         if (['runner_command', 'runner_feature', 'runner_reference'].includes(command)) void publish(args.id);
       }
     };
-    window.__nativeFixture = { sessions, observed, observationReads, snapshotReads, publish, notify,
+    window.__nativeFixture = { sessions, observed, observationReads, snapshotReads, publish, notify, connectedRecovery,
       writes, resizes, acknowledgements, closed, commands, emit, exit,
       referenceRequests, finishReference: (...args) => { finishReference(...args); void publish(args[0]); },
       staged, clipboardReads, imageCloses, deliveredSets, revokedUrls,
