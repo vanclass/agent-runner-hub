@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { defineNativeCase, BlockedPrerequisite, UnverifiedObservation } from '../../../tools/native-probe/case.mjs';
-import { startupMs } from '../../../tools/native-probe/limits.mjs';
 import { HubActions } from './hub-actions.mjs';
 import { readyInstalledHub, visibleConnection, ownedConnection, inspectRequest, inspection, planRequest, stopWatching } from './runner-flow.mjs';
 import { executionReleased, workSubmissions } from './runner-observations.mjs';
@@ -149,9 +148,12 @@ async function submitProbe(hub, connection, provider, surface, preference) {
     throw new BlockedPrerequisite('Configured test account unavailable: ' + provider + ' ' + selected.result.code);
   const account = selected.result.reply.account;
   await hub.selectProviderAccount(provider, account);
-  await hub.wait(async () => (await hub.field('account'))?.value?.profile_name === account.profile_name,
-    surface + ': Quick Settings did not confirm the test account');
+  await hub.wait(async () => {
+    const shown = (await hub.field('account'))?.value;
+    return shown?.agent_id === provider && shown.profile_name === account.profile_name;
+  }, surface + ': Quick Settings did not confirm the test account');
   const current = await inspection(hub.browser, connection);
+  if (surface === 'runner') assert.deepEqual(current.result.reply.current.account, account);
   const { root } = preference;
   let model;
   await hub.wait(async () => {
@@ -211,39 +213,52 @@ async function submitProbe(hub, connection, provider, surface, preference) {
     assert.equal(destination.session, connection.session, 'Work must use the selected Runner tab');
     assert.equal(destination.generation, connection.generation);
   }
-  let result, selection, snapshot, receipt, work, started;
-  const deadline = performance.now() + startupMs;
+  let result, selection, snapshot, receipt, work, started, state, attempts, rejection;
   await hub.wait(async () => {
     snapshot = await hub.observations.snapshot(destination);
-    const submissions = workSubmissions(snapshot).filter(r => destination.session !== connection.session || !before.has(r.id));
+    const submissions = workSubmissions(snapshot).filter(r => destination.session !== connection.session
+      || destination.generation !== connection.generation || !before.has(r.id));
     assert.ok(submissions.length <= 1, 'The composer must submit work at most once');
-    receipt ??= submissions[0];
-    if (receipt?.state === 'rejected') throw new BlockedPrerequisite('Work rejected: ' + receipt.code);
-    if (receipt?.state === 'outcome-unknown' || !receipt && performance.now() >= deadline)
-      throw new UnverifiedObservation('Work admission unverified; do not resubmit');
-    // Hub merges authenticated notifications and authoritative replies on the originating attempt.
-    const state = await mountedRunner(hub.browser, 'submission-state', destination.session);
-    const attempt = receipt && state?.work.find(w => w.requestId === receipt.id);
+    receipt = submissions[0] ?? receipt;
+    state = await mountedRunner(hub.browser, 'submission-state', { session: destination.session, instruction });
+    if (state?.generation !== destination.generation) return false;
+    attempts = state.work.filter(({ identity }) => identity.session === destination.session
+      && identity.generation === destination.generation);
+    assert.ok(attempts.length <= 1, 'The originating composer must make at most one Work attempt');
+    const attempt = attempts.find(item => item.matchesInstruction);
     work = attempt?.evidence;
-    if (!work || attempt.uncertain) return false;
-    assert.equal(work.submission_request_id, receipt.id);
+    if (receipt && attempt?.requestId) assert.equal(receipt.id, attempt.requestId);
+    if (receipt?.state === 'rejected' || (attempt?.notSent && attempt.receiptState) || work?.admission === 'rejected') {
+      rejection = new BlockedPrerequisite('Work not admitted: ' + (work?.code || attempt?.receiptCode || receipt?.code));
+      return true;
+    }
+    if (!work || attempt.uncertain || attempt.notSent) return false;
+    assert.ok(Number.isSafeInteger(attempt.requestId) && attempt.requestId > 0);
+    assert.equal(work.origin, 'api');
+    assert.equal(work.submission_request_id, attempt.requestId);
+    assert.equal(work.observation_id, 'api:' + attempt.requestId);
     if (work.started_event_id <= 0) return false;
     assert.equal(work.admission, 'admitted');
     assert.equal(work.run_mode, directMode);
     assert.equal(work.work_id?.kind, 'direct_turn');
     assert.ok(work.work_id.id);
+    assert.ok(work.execution_id);
     started ??= work;
     assert.deepEqual(work.work_id, started.work_id);
     assert.equal(work.started_event_id, started.started_event_id);
+    assert.equal(work.execution_id, started.execution_id);
     selection ??= snapshot.observation?.selection;
     if (!work.terminal || !executionReleased(snapshot)) return false;
     result = work;
     return true;
-  }, 'Provider work did not settle; do not replay', 120_000).catch(async error => {
+  }, 'Provider work did not settle; do not replay', 120_000).then(() => {
+    if (rejection) throw rejection;
+  }).catch(async error => {
     const { records } = await hub.logs.history();
     error.message += ' ' + JSON.stringify({
       surface, destination: destination.session, generation: destination.generation, request: receipt?.id,
-      preflightRunnerSession: plan.reply.session_id, provider: selection?.agent_id, model: selection?.model,
+      attempts: attempts?.map(({ evidence, ...attempt }) => attempt),
+      submitting: state?.submitting, provider: selection?.agent_id, model: selection?.model,
       testAccountVerified: selection ? selection.account === account.profile_name : undefined,
       work: work && { id: work.work_id, state: work.state, outcome: work.outcome, code: work.code,
         owner: work.owner, startedEvent: work.started_event_id, terminal: work.terminal },
@@ -259,6 +274,12 @@ async function submitProbe(hub, connection, provider, surface, preference) {
   assert.equal(selection.agent_id, provider);
   assert.equal(selection.account, account.profile_name);
   assert.equal(selection.model, option.model);
+  assert.equal(selection.reasoning_effort, option.reasoning_effort);
+  assert.equal(selection.service_tier, option.service_tier);
+  assert.equal(snapshot.observation.run_mode, directMode);
+  assert.equal(snapshot.observation.context_location?.kind, 'direct_root');
+  assert.equal(snapshot.observation.context_location.path.replaceAll('\\', '/').toLowerCase(),
+    root.replaceAll('\\', '/').toLowerCase());
   assert.equal(result.state, 'succeeded');
   assert.equal(result.outcome, 'succeeded');
   if (surface === 'single-entry') await hub.selectSingleEntry();
@@ -267,6 +288,7 @@ async function submitProbe(hub, connection, provider, surface, preference) {
     return editor?.value === '' && !editor.disabled && !editor.readOnly;
   }, surface + ': Originating draft did not clear and settle');
   return { provider, testAccountVerified: true, model: selection.model, request: result.submission_request_id,
+    receiptState: receipt?.state ?? 'unobserved', runMode: directMode, directRootVerified: true, admitted: 1,
     started: result.started_event_id, workId: result.work_id, outcome: result.outcome,
     executionId: result.execution_id, terminal: result.terminal, draftCleared: true, submissionSettled: true,
     session: destination.session, generation: destination.generation, released: true };

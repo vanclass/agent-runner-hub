@@ -5,12 +5,30 @@ import { outcome, BlockedPrerequisite, UnverifiedObservation } from '../../tools
 import { readyInstalledHub, ownedConnection, finalReceipt, inspection, inspectRequest,
   watchObservations, stopWatching, visibleConnection } from './webdriver/runner-flow.mjs';
 import { RunnerObservations, workObservations, workSubmissions } from './webdriver/runner-observations.mjs';
+import { HubActions } from './webdriver/hub-actions.mjs';
+import { mountedRunner } from './webdriver/mounted-runner.mjs';
 
 const connection = { session: 'owned-session', generation: 7,
   snapshot: { state: 'ready', features: { generation: 7, results: [], runnerRoot: 'C:/isolated' } } };
 const admission = { state: 'submitted', generation: 7, id: 42 };
 const completed = { id: 42, feature: 'session_config', operation: 'session_config.inspect', phase: 'completed', state: 'accepted' };
 const snapshot = results => ({ state: 'ready', features: { generation: 7, results } });
+
+test('a configured Provider account already selected in Quick Settings needs no edit', async () => {
+  const account = { agent_id: 'claude', profile_name: 'test' };
+  const edits = [];
+  const hub = {
+    dom: { state: async () => ({ text: 'Claude' }) },
+    field: async () => ({ value: account, options: [{ value: account, disabled: true }] }),
+    edit: async (...args) => { edits.push(args); },
+  };
+  await HubActions.prototype.selectProviderAccount.call(hub, 'claude', account);
+  assert.deepEqual(edits, []);
+  hub.field = async () => ({ value: { ...account, profile_name: 'other' },
+    options: [{ value: account, disabled: false }] });
+  await HubActions.prototype.selectProviderAccount.call(hub, 'claude', account);
+  assert.deepEqual(edits, [['account', account]]);
+});
 
 test('Work outcomes stay separate from submission receipts and connection state', async () => {
   const request = { id: 42, feature: 'work', operation: 'work.submit', state: 'accepted' };
@@ -46,6 +64,18 @@ test('visible tab selects its bound PTY even when a spare is observed first', as
       waitUntil: async predicate => assert.ok(await predicate()) };
     const result = await visibleConnection(browser);
     assert.equal(result.session, 'target'); assert.equal(result.tab, 'tab-2');
+    const identity = { session: result.session, generation: result.generation };
+    const evidence = { origin: 'api', submission_request_id: 42, observation_id: 'api:42',
+      state: 'succeeded', started_event_id: 2, execution_id: 'execution' };
+    session.control.snapshot = result.snapshot;
+    session.control.brief = {};
+    session.control.work = { attempts: [{ identity, instruction: 'once', submissionId: 42, work: evidence,
+      notSent: false, uncertain: false }] };
+    assert.deepEqual(workSubmissions(result.snapshot), []);
+    const origin = await mountedRunner(browser, 'submission-state', { session: 'target', instruction: 'once' });
+    assert.equal(origin.generation, identity.generation);
+    assert.deepEqual(origin.work, [{ identity, requestId: 42, matchesInstruction: true,
+      uncertain: false, notSent: false, receiptState: undefined, receiptCode: undefined, evidence }]);
   } finally { Object.assign(globalThis, previous); }
 });
 

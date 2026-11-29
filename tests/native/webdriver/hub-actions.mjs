@@ -143,6 +143,7 @@ export class HubActions {
     const label = Object.keys(providers).find(name => providers[name] === provider);
     if ((await this.dom.state(trigger('provider')))?.text !== label) await this.edit('provider', label);
     const current = await this.field('account');
+    if (current?.value?.agent_id === provider && current.value.profile_name === account.profile_name) return;
     const accounts = current?.options.filter(option => !option.disabled && option.value) ?? [];
     if (accounts.length && !accounts.some(option => option.value.agent_id === provider)) {
       throw new BlockedPrerequisite('Requested Provider is outside the current Hub account catalog');
