@@ -132,8 +132,19 @@ for (const language of ['en', 'ko']) for (const theme of ['light', 'black']) {
     async function enterFlyout(row, choice) {
       const branch = await item(row).boundingBox();
       const child = await flyout.boundingBox();
-      await page.mouse.move(child.x + 4, branch.y + branch.height / 2, { steps: 12 });
+      const edge = branch.x + branch.width;
+      const y = branch.y + branch.height / 2;
+      expect(child.x).toBeGreaterThan(edge);
+      const paddingX = (edge + child.x) / 2;
+      expect(await parent.evaluate((panel, { x, y }) => document.elementFromPoint(x, y) === panel,
+        { x: paddingX, y })).toBe(true);
+      await page.mouse.move(paddingX, y, { steps: 16 });
+      await expect(item(row)).toHaveAttribute('aria-expanded', 'true');
+      await expect(flyout).toBeVisible();
+      await page.mouse.move(child.x + 4, y, { steps: 4 });
       await moveTo(page, item(choice));
+      await expect(item(row)).toHaveAttribute('aria-expanded', 'true');
+      expect(await item(choice).evaluate(element => element.matches(':hover'))).toBe(true);
     }
 
     for (const id of ['runner', 'view', 'settings', 'help']) await moveTo(page, trigger(id));

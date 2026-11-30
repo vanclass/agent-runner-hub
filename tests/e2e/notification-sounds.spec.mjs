@@ -104,6 +104,38 @@ test('notification sound previews switch, replay and stop without saving on dism
   expect(await selections(page)).toBeUndefined();
 });
 
+for (const navigation of ['hover', 'click']) {
+  test(`notification sound selector survives pointer exit from ${navigation} navigation`, async ({ page }) => {
+    await installSoundTransport(page);
+    await page.locator('[data-menu-trigger="settings"]').click();
+    const branch = appItem(page, 'notification-sounds');
+    if (navigation === 'hover') await branch.hover();
+    else await branch.click();
+    const category = appItem(page, 'userRequest');
+    await category.click();
+    const dialog = page.getByRole('dialog', { name: 'User Request Sound' });
+    await dialog.getByRole('option', { name: fixtures[0] }).click();
+    await expect.poll(() => starts(page)).toHaveLength(1);
+    await page.clock.install();
+
+    const nav = page.locator('.application-menu');
+    await nav.evaluate(element => {
+      element.addEventListener('pointerleave', event => {
+        if (event.isTrusted && event.pointerType === 'mouse') element.dataset.mouseLeft = 'true';
+      });
+    });
+    await page.mouse.move(-1, 0);
+    await expect(nav).toHaveAttribute('data-mouse-left', 'true');
+    await page.clock.runFor(250);
+    await expect(dialog.getByRole('listbox')).toBeFocused();
+    expect(await page.evaluate(() => window.audioCalls.map(call => call.type))).toEqual(['start']);
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await expect(category).toBeFocused();
+    expect(await selections(page)).toBeUndefined();
+  });
+}
+
 test('notification sound discovery, fixed geometry and category persistence through Settings', async ({ page }) => {
   await installSoundTransport(page);
   await openSettings(page);

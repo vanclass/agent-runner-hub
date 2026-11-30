@@ -153,10 +153,17 @@ export function ApplicationMenu({ workspace, ...props }: ApplicationPreferences 
     if (path) open(next); else focusTrigger(next);
   }
 
+  function hasOpenDialog() {
+    return !!root.current?.querySelector('dialog[open]');
+  }
+
   function queuePointerDismiss(event: PointerEvent) {
     if (event.pointerType !== 'mouse' || event.buttons || !path?.mouse || submenu === 'retention'
-      || pointerDismiss.current !== undefined) return;
-    pointerDismiss.current = window.setTimeout(close, menuLeaveDelay);
+      || pointerDismiss.current !== undefined || hasOpenDialog()) return;
+    pointerDismiss.current = window.setTimeout(() => {
+      pointerDismiss.current = undefined;
+      if (!hasOpenDialog()) close();
+    }, menuLeaveDelay);
   }
 
   function onPanelPointerMove(event: PointerEvent<HTMLDivElement>) {
@@ -168,7 +175,15 @@ export function ApplicationMenu({ workspace, ...props }: ApplicationPreferences 
     if (branch) {
       row?.focus();
       setPath({ ...path, flyout: branch });
-    } else goBack();
+      return;
+    }
+    if (!row) {
+      const activeRow = event.currentTarget.querySelector('[aria-expanded="true"]')?.getBoundingClientRect();
+      // The parent receives hits in the padding between the open row and its flyout.
+      if (activeRow && event.clientX >= activeRow.right
+        && event.clientY >= activeRow.top && event.clientY < activeRow.bottom) return;
+    }
+    goBack();
   }
 
   function editorItem(id: Editor, label: MessageKey, icon: string, value?: string, title?: string) {
