@@ -3,10 +3,11 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { foundation, ASTRO } from './foundation.mjs';
-import { verifyAstroOutput } from './astro-output.mjs';
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
-const runtimes = { web: 'browser', 'windows-tauri': 'Tauri2', 'android-tauri': 'Tauri2', 'windows-electron': 'Electron' };
+const runtimes = {
+  'windows-tauri': 'Tauri2',
+};
 const identity = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:/@+\-]{0,159}$/.test(value);
 async function read(root, relative) {
   const file = path.join(root, relative), stat = await fs.lstat(file);
@@ -45,16 +46,9 @@ export async function captureReleaseInputs(root, target) {
     }
     if (choice === ASTRO && (foundationResource?.identity !== 'WebApp.AstroTS'
         || !/^[a-f0-9]{64}$/.test(foundationResource.digest))) throw new Error('Applied Astro Foundation identity unavailable.');
-    let versionPath = runtime === 'Tauri2' ? 'src-tauri/tauri.conf.json' : 'package.json';
+    let versionPath = 'package.json';
+    if (runtime === 'Tauri2') versionPath = 'src-tauri/tauri.conf.json';
     let source = await read(root, versionPath);
-    if (target.id === 'android-tauri') {
-      const overlayPath = 'src-tauri/tauri.android.conf.json';
-      const overlay = await read(root, overlayPath).catch(error => {
-        if (error.code === 'ENOENT') return null;
-        throw error;
-      });
-      if (overlay && Object.hasOwn(overlay.value, 'version')) { source = overlay; versionPath = overlayPath; }
-    }
     const productVersion = source.value.version;
     if (!identity(productVersion)) throw new Error('Product version unavailable.');
     return { status: 'verified', project, bindingSha256: binding.sha256, selectionSha256: manifest.sha256,
@@ -91,9 +85,6 @@ export async function writeReleaseEvidence(attempt, result, resultBytes, capture
   if (capture?.before.status === 'verified' && JSON.stringify(capture.before) === JSON.stringify(capture.after)) {
     try {
       const { status, ...inputs } = capture.before;
-      if (inputs.selection.foundation === ASTRO &&
-          (result.outputFormat !== 'Astro 6 static HTML and assets'
-           || await verifyAstroOutput(attempt.output) !== result.integrity)) throw new Error('Astro publication mismatch.');
       const products = result.target === 'web' ? null : await read(attempt.output, 'products.json');
       if (!products || products.value.version === inputs.productVersion) {
         evidence = { ...base, ...inputs, status: 'verified', nativeStatus: 'success', product: 'app',

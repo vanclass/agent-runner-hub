@@ -6,9 +6,10 @@ import { npm } from '../project.mjs';
 import { executable, command } from './process.mjs';
 import { runtimeSelection } from './selection.mjs';
 
-export const targetTriple = process.platform === 'darwin'
-  ? (process.arch === 'arm64' ? 'aarch64-apple-darwin' : 'x86_64-apple-darwin')
-  : 'x86_64-pc-windows-msvc';
+export const targetTriple = (
+  process.platform === 'win32' ? 'x86_64-pc-windows-msvc' :
+  undefined
+);
 const exists = file => fs.stat(file).then(s => s.isFile(), () => false);
 
 function versionAtLeast(value, minimum) {
@@ -78,40 +79,44 @@ export async function windowsTools(root, signal, { inspectWebview = true } = {})
 }
 
 export async function inspectNative(root, signal, { buildSystem = false, expectedPlatform } = {}) {
-  const selection = await runtimeSelection(root, buildSystem);
+  let host, hint, tooling, supported = false;
+  if (expectedPlatform === 'win32') {
+    host = 'Windows x64';
+    hint = 'Windows x64 host required for MSVC/NSIS packaging.';
+    tooling = 'Windows / Tauri 2 requires Rust/Cargo, MSVC, Windows SDK and WebView2.';
+    supported = process.platform === expectedPlatform && process.arch === 'x64';
+  }
+  const selection = await runtimeSelection(root, buildSystem, tooling);
   if (!selection.enabled) return { ...selection, ready: false, preparable: false };
-  const macos = process.platform === 'darwin';
-  if (!(macos && ['arm64', 'x64'].includes(process.arch) || process.platform === 'win32' && process.arch === 'x64')
-      || expectedPlatform && expectedPlatform !== process.platform) return {
+  if (!supported) return {
     enabled: true, ready: false, preparable: false, verificationStatus: 'unavailable',
-    hints: [expectedPlatform === 'darwin' ? 'macOS arm64/Intel host required for app/dmg packaging.'
-      : expectedPlatform === 'win32' ? 'Windows x64 host required for MSVC/NSIS packaging.'
-      : 'Native desktop development requires Windows x64 or macOS arm64/Intel.'] };
+    requirements: [{ id: 'build-host', action: 'unavailable',
+      values: { host } }], hints: [hint] };
   const web = await inspectEnvironment(root, signal);
   const hints = [...web.hints], requirements = [];
-  const requireTool = (id, condition, message, action) => {
-    if (!condition) { hints.push(message); requirements.push({ id, action, message }); }
+  const requireTool = (id, condition, message, action, values = {}) => {
+    if (!condition) { hints.push(message); requirements.push({ id, action, message, values }); }
   };
   const folder = path.join(root, '.project-config/managed/web-app-tauri');
   let recipe;
   try { recipe = JSON.parse(await fs.readFile(path.join(folder, 'cli-package.json'), 'utf8')); }
-  catch (error) { return { enabled: true, ready: false, preparable: false, hints: ['Apply current Tauri resources: ' + error.message] }; }
+  catch (error) { return { enabled: false, ready: false, preparable: false, hints: ['Apply current Tauri resources: ' + error.message],
+    requirements: [{ id: 'runner-runtime-tool', action: 'selection', diagnostic: error.message, values: { runtime: 'Tauri 2' } }] }; }
   const rustup = await executable('rustup');
   const rustc = await executable('rustc');
   const cargo = await executable('cargo');
   let rustToolchain;
   let rustArguments = [];
-  const tools = macos ? await (await import('./macos-environment.mjs')).macosTools(root, signal)
-    : await windowsTools(root, signal);
-  if (macos) {
-    requireTool('xcode-clt', tools.ready, 'Install Xcode Command Line Tools with xcode-select --install, finish the Apple installer/license prompts, then retry Prepare.', 'external');
-  } else {
-  requireTool('msvc', tools.cpp, 'Install Microsoft C++ Build Tools with Desktop development with C++ (x64/x86 MSVC). Administrator/installer consent may be required; do not elevate from this menu.', 'external');
-  requireTool('sdk', tools.sdk, 'Install Windows 10/11 SDK with x64 headers, libraries and resource compiler in Visual Studio Installer. Finish any requested restart, then retry Prepare.', 'external');
-  requireTool('webview2', tools.webview, 'Install Microsoft Edge WebView2 Evergreen Runtime for this user or machine. Installer consent/privileges may be required; finish installation/restart and retry.', 'external');
+  let tools;
+  if (expectedPlatform === 'win32') {
+    tools = await windowsTools(root, signal);
+    requireTool('msvc', tools.cpp, 'Install Microsoft C++ Build Tools with Desktop development with C++ (x64/x86 MSVC). Administrator/installer consent may be required; do not elevate from this menu.', 'external');
+    requireTool('sdk', tools.sdk, 'Install Windows 10/11 SDK with x64 headers, libraries and resource compiler in Visual Studio Installer. Finish any requested restart, then retry Prepare.', 'external');
+    requireTool('webview2', tools.webview, 'Install Microsoft Edge WebView2 Evergreen Runtime for this user or machine. Installer consent/privileges may be required; finish installation/restart and retry.', 'external');
   }
-  requireTool('rust', rustc && cargo, 'Install Rust/Cargo (rustup) for ' + targetTriple + '; finish the installer, open a fresh terminal and retry Prepare. Compatible installations are reused.', 'external');
-  let rustVersion, cargoVersion, host, targetReady = false;
+  const rustRequirement = { target: targetTriple, minimum: recipe.runnerTauri.minimumRust };
+  requireTool('rust', rustc && cargo, 'Install Rust/Cargo (rustup) for ' + targetTriple + '; finish the installer, open a fresh terminal and retry Prepare. Compatible installations are reused.', 'external', rustRequirement);
+  let rustVersion, cargoVersion, rustHost, targetReady = false;
   if (rustc && cargo) {
     let rust = await command(rustc, ['--version', '--verbose'], root, signal);
     let cargoResult = await command(cargo, ['--version'], root, signal);
@@ -129,22 +134,27 @@ export async function inspectNative(root, signal, { buildSystem = false, expecte
     if (rustup && !rustToolchain) {
       const active = await command(rustup, ['show', 'active-toolchain'], root, signal);
       rustToolchain = active.code === 0 ? active.stdout.match(/^(\S+)/)?.[1] : undefined;
-      if (!rustToolchain) throw new Error('Cannot identify the verified active Rust toolchain. Resolve rustup state and retry Prepare.');
-      rustArguments = ['+' + rustToolchain];
+      requireTool('rust-toolchain', rustToolchain,
+        'Cannot identify the verified active Rust toolchain. Resolve rustup state and retry Prepare.', 'external',
+        { toolchain: 'stable-' + targetTriple });
+      if (rustToolchain) rustArguments = ['+' + rustToolchain];
     }
     rustVersion = rust.output.match(/rustc (\d+\.\d+\.\d+)/)?.[1];
-    host = rust.output.match(/host: ([^\s]+)/)?.[1];
+    rustHost = rust.output.match(/host: ([^\s]+)/)?.[1];
     cargoVersion = cargoResult.output.match(/cargo (\d+\.\d+\.\d+)/)?.[1];
     requireTool('rust-version', rust.code === 0 && cargoResult.code === 0
       && versionAtLeast(rustVersion, recipe.runnerTauri.minimumRust)
       && versionAtLeast(cargoVersion, recipe.runnerTauri.minimumRust),
-      'Rust/Cargo must start and Rust must be >= ' + recipe.runnerTauri.minimumRust + '. Prepare ' + targetTriple + ', then retry.', rustup ? 'rustup-toolchain' : 'external');
-    requireTool('rust-host', host === targetTriple,
-      'Prepare Rust host ' + targetTriple + '; selected only for the child process.', rustup ? 'rustup-toolchain' : 'external');
+      'Rust/Cargo must start and Rust must be >= ' + recipe.runnerTauri.minimumRust + '. Prepare ' + targetTriple + ', then retry.', rustup ? 'rustup-toolchain' : 'external',
+      { ...rustRequirement, toolchain: rustToolchain || 'stable-' + targetTriple });
+    requireTool('rust-host', rustHost === targetTriple,
+      'Prepare Rust host ' + targetTriple + '; selected only for the child process.', rustup ? 'rustup-toolchain' : 'external',
+      { ...rustRequirement, toolchain: rustToolchain || 'stable-' + targetTriple });
     const library = await command(rustc, [...rustArguments, '--print', 'target-libdir', '--target', targetTriple], root, signal);
     targetReady = library.code === 0 && (await fs.readdir(library.output).catch(() => []))
       .some(name => /^libstd.*\.rlib$/.test(name));
-    requireTool('rust-target', targetReady, 'Install the Rust standard library target: rustup target add ' + targetTriple + '.', rustup ? 'rustup-target' : 'external');
+    requireTool('rust-target', targetReady, 'Install the Rust standard library target: rustup target add ' + targetTriple + '.', rustup ? 'rustup-target' : 'external',
+      { target: targetTriple, toolchain: rustToolchain || 'stable-' + targetTriple });
   }
   const cliRoot = path.join(folder, 'cache/cli');
   let cli;
@@ -166,17 +176,19 @@ export async function inspectNative(root, signal, { buildSystem = false, expecte
           || !build.stdout.includes('--no-sign') || !dev.stdout.includes('--no-watch')) cli = undefined;
     }
   } catch { signal.throwIfAborted(); }
-  requireTool('tauri-cli', cli, 'Prepare the project-local Tauri 2 CLI dependencies. Application package settings and lockfiles are preserved.', 'npm-cli');
-  const nsis = buildSystem && !macos ? await (await import('./nsis.mjs')).inspectNsis(root, signal) : undefined;
+  requireTool('tauri-cli', cli, 'Prepare the project-local Tauri 2 CLI dependencies. Application package settings and lockfiles are preserved.', 'npm-cli',
+    { folder: cliRoot, version: recipe.devDependencies['@tauri-apps/cli'] });
+  let nsis;
+  nsis = buildSystem && expectedPlatform === 'win32' ? await (await import('./nsis.mjs')).inspectNsis(root, signal) : undefined;
   if (nsis) requireTool('nsis', nsis.ready, nsis.hint || 'Prepare verified NSIS tools.', 'nsis');
   return { enabled: true, ready: web.ready && requirements.length === 0,
     preparable: Boolean((!web.ready && web.preparable) || requirements.some(r => r.action !== 'external')),
     hints, requirements, web, recipe, cliRoot, cli, rustup, rustc, cargo, rustToolchain, nsis, packaging: buildSystem,
     platform: process.platform, targetTriple, expectedPlatform,
     developerEnvironment: tools.developerEnvironment,
-    versions: { rust: rustVersion, cargo: cargoVersion, host, msvc: tools.msvcVersion,
-      sdk: tools.sdkVersion, webview2: tools.webviewVersion, xcode: tools.xcodeVersion,
-      macosSdk: tools.macosSdk, tauriCli: recipe.devDependencies['@tauri-apps/cli'] } };
+    versions: { rust: rustVersion, cargo: cargoVersion, host: rustHost,
+      msvc: tools.msvcVersion, sdk: tools.sdkVersion, webview2: tools.webviewVersion,
+      tauriCli: recipe.devDependencies['@tauri-apps/cli'] } };
 }
 
 export async function prepareFrontend(root, environment, signal, stage, allowed) {

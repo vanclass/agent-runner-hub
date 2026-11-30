@@ -3,7 +3,6 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { treeHash } from './project.mjs';
 import { writeReleaseEvidence } from './release-evidence.mjs';
-import { verifyAstroOutput } from './astro-output.mjs';
 
 export async function beginResult(local) {
   await fs.mkdir(local, { recursive: true });
@@ -19,7 +18,6 @@ export async function beginResult(local) {
 }
 
 export async function verifyOutput(output, base = '/', foundation = 'ViteVanillaTS') {
-  if (foundation === 'AstroTS') return verifyAstroOutput(output);
   let javascript = 0;
   async function visit(folder) {
     for (const name of await fs.readdir(folder)) {

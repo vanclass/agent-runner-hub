@@ -17,6 +17,17 @@ function selectable(targets) {
 function menuLines(targets, selected, presentation) {
   if (presentation) return presentation.lines(targets, selected);
   const lines = ['Web App Build System', ''];
+  if (targets.length === 1) {
+    const target = targets[0];
+    lines.push('  ' + target.label);
+    lines.push('      Readiness: ' + groups.find(([, state]) => state === target.hostReadiness)?.[0]);
+    for (const hint of target.hints || []) lines.push('      ' + hint);
+    lines.push(target.selectionShortcut ? 'Enter: Build ' + target.label : '');
+    lines.push(target.preparable ? 'P: Prepare Environment' : '');
+    lines[lines.length - 1] += '   C: Windows certificates';
+    lines.push('B / Q / Esc: Back / Exit    Ctrl+C: Cancel');
+    return lines;
+  }
   for (const [heading, state] of groups) {
     lines.push(heading);
     const group = targets.filter(target => target.hostReadiness === state);
@@ -32,7 +43,8 @@ function menuLines(targets, selected, presentation) {
     lines.push('');
   }
   lines.push('Number / Enter: Build selected target (prepare if required)');
-  lines.push('Up / Down: Select target   P: Prepare Environment   C: Windows certificates');
+  lines.push('Up / Down: Select target   P: Prepare Environment');
+  lines[lines.length - 1] += '   C: Windows certificates';
   lines.push('B / Q / Esc: Back / Exit    Ctrl+C: Cancel');
   return lines;
 }
@@ -63,9 +75,13 @@ function viewport(targets, selected, dimensions, presentation) {
   if (capacity < 4) return [clip(all[focus].trimStart(), width)];
   const body = all.slice(2, -3), room = capacity - 3;
   const start = Math.max(0, Math.min(focus - 2 - Math.floor(room / 2), body.length - room));
-  const footer = presentation?.footer || (width >= 80
-    ? 'Up/Down Select | Enter/# Build | P Prepare | C Certificates | B/Q/Esc Back | Ctrl+C Cancel'
-    : width >= 30 ? 'Up/Down Enter/# P C B/Esc Ctrl+C' : 'Up/Down # P B ^C');
+  let shortcut = '';
+  shortcut = width >= 80 ? ' | C Certificates' : ' C';
+  const footer = presentation?.footer || (targets.length === 1
+    ? 'Enter Build | P Prepare' + shortcut + ' | B/Q/Esc Back | Ctrl+C Cancel'
+    : width >= 80
+    ? 'Up/Down Select | Enter/# Build | P Prepare' + shortcut + ' | B/Q/Esc Back | Ctrl+C Cancel'
+    : width >= 30 ? 'Up/Down Enter/# P' + shortcut + ' B/Esc Ctrl+C' : 'Up/Down # P B ^C');
   return [all[0], ...body.slice(start, start + room),
     (start ? 'More above | ' : '') + (start + room < body.length ? 'More below' : ''), footer]
     .map(line => clip(line, width));

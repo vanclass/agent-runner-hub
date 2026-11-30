@@ -1,8 +1,8 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-const toolingHint = 'Desktop development/packaging requires Rust/Cargo. Windows needs MSVC, C++ tools, Windows SDK and WebView2; macOS needs Xcode Command Line Tools and its native Rust target.';
-
-export async function runtimeSelection(root, buildSystem = false, hint = toolingHint) {
+export async function runtimeSelection(root, buildSystem, hint) {
+  const requirement = { id: buildSystem ? 'runner-runtime-tool' : 'runner-runtime',
+    action: 'selection', values: { runtime: 'Tauri 2' } };
   try {
     const manifest = JSON.parse(await fs.readFile(path.join(root, '.project-config/components.json'), 'utf8'));
     if (manifest.schema_version !== 1 || manifest.kind !== 'project_management') throw new Error('Invalid Project manifest.');
@@ -16,10 +16,11 @@ export async function runtimeSelection(root, buildSystem = false, hint = tooling
     if (!runtime || !tool) return { enabled: false, hints: [
       'Select Web App > Runtimes > Tauri 2' + (buildSystem ? ' and Tools > Web App Build System' : '')
       + ', then Review/Apply in Project Settings.',
-      hint] };
+      hint], requirements: [requirement] };
     return { enabled: true, hints: [] };
   } catch (error) {
     return { enabled: false, hints: ['Restore the portable .project-config/components.json manifest and Apply Tauri 2 selection'
-      + (buildSystem ? ' with Web App Build System' : '') + ': ' + error.message, hint] };
+      + (buildSystem ? ' with Web App Build System' : '') + ': ' + error.message, hint],
+    requirements: [{ ...requirement, diagnostic: error.message }] };
   }
 }

@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
-import path from 'node:path';
 import { createHash } from 'node:crypto';
+import path from 'node:path';
 import { treeHash } from '../project.mjs';
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');

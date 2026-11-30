@@ -157,7 +157,6 @@ export async function lockMatches(root, packageJson) {
 
 export async function configuration(root, choice) {
   choice ||= await foundation(root, { requireApplied: true });
-  if (choice === ASTRO) return (await import('./astro.mjs')).configuration(root);
   const vitePath = createRequire(path.join(root, 'package.json')).resolve('vite');
   const localVite = path.join(root, 'node_modules', 'vite');
   const viteRoot = await fs.realpath(localVite);

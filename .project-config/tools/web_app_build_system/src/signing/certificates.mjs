@@ -43,8 +43,12 @@ export function requireCertificate(list, selected) {
 }
 
 
+export async function savedCertificate(local) {
+  return signingSelection((await localSettings(local)).windowsSigning);
+}
+
 export async function certificateStatus(root, local, signal) {
-  const selected = signingSelection((await localSettings(local)).windowsSigning);
+  const selected = await savedCertificate(local);
   if (!selected) return { status: 'unsigned', selected: null };
   try {
     const certificate = requireCertificate(await certificates(root, signal), selected);

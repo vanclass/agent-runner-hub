@@ -67,8 +67,9 @@ export async function certificateMenu(root, local, lines, signal, choose) {
 }
 
 export async function certificateCli(root, local, args, signal) {
-  const { certificateStatus } = await import('./certificates.mjs');
+  const { certificateStatus, savedCertificate } = await import('./certificates.mjs');
   const action = args[1];
+  if (action === 'selection' && args.length === 2) return { selected: await savedCertificate(local) };
   if (action === 'list' && args.length === 2) return certificates(root, signal);
   if (action === 'status' && args.length === 2) return certificateStatus(root, local, signal);
   if (action === 'remove' && args.length === 2) {

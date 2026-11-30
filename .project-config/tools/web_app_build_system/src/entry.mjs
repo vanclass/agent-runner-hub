@@ -60,7 +60,9 @@ async function run(target, options, interactive = true) {
 try {
   if (!args.length) await menu(root, local, lines, run, lifetime.signal);
   else if (args[0] === '--help') {
-    console.log('Web App Build System\n  --list\n  --build <target> [--prepare]\n  --prepare <target>\n  --certificate list | status | remove\n  --certificate select <thumbprint> <RFC3161-url>\nWithout arguments: interactive menu (redirected line input supported).');
+    console.log('Web App Build System\n  --list\n  --build <target> [--prepare]\n  --prepare <target>');
+    console.log('  --certificate list | status | remove\n  --certificate select <thumbprint> <RFC3161-url>');
+    console.log('Without arguments: interactive menu (redirected line input supported).');
   } else if (args[0] === '--targets-json' && args.length === 1) {
     console.log(JSON.stringify(await targetCatalog(root, lifetime.signal)));
   } else if (args[0] === '--desktop-targets' && args.length === 2) {
@@ -82,7 +84,8 @@ try {
       value.allowDependencyInstall = args[1] === 'on';
     });
   } else if (args[0] === '--certificate') {
-    stage('Checking certificate settings', 'Using this project’s selection and CurrentUser Personal store.');
+    stage('Checking certificate settings', args[1] === 'selection'
+      ? 'Reading this project’s saved selection.' : 'Using this project’s selection and CurrentUser Personal store.');
     console.log(JSON.stringify(await certificateCli(root, local, args, lifetime.signal), null, 2));
   } else {
     const valid = args[0] === '--list' && args.length === 1

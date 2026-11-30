@@ -37,7 +37,7 @@ export async function executeTarget(root, local, target, signal, stage, { prepar
       environment = await adapter.prepare(root, environment, signal, stage, config.allowDependencyInstall);
     }
     signal.throwIfAborted();
-    if (automatic && !environment.ready) throw new Error(environment.hints.join('\n'));
+    if (!environment.ready) throw new PreparationBlocked(environment.hints.join('\n'));
     if (prepareOnly) return { verificationStatus: 'environment-ready' };
     const attempt = await beginResult(local);
     try {

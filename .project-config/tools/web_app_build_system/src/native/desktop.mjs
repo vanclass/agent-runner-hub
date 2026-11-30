@@ -13,8 +13,7 @@ export async function desktopFeatures(root) {
     .filter(([id]) => desired.includes(id) && applied.includes(id)).map(([, feature]) => feature);
 }
 
-export async function stageDesktop(root, destination, config, platform) {
-  if (platform === 'android') return;
+export async function stageDesktop(root, destination, config) {
   const features = await desktopFeatures(root);
   if (!features.length) return;
   config.build ||= {};
