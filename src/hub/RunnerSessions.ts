@@ -54,7 +54,7 @@ export class RunnerSession {
   private readonly receipts = new Map<SubmissionReceipt, { selection?: RunnerReferenceSelection; restore: (staged?: boolean) => void }>();
   private draftRevision = 0;
 
-  readonly fit = new FitAddon();
+  private readonly fit = new FitAddon();
   readonly input: RunnerInput;
   readonly control: RunnerControl;
   readonly quick: RunnerQuickConfig;
@@ -64,7 +64,9 @@ export class RunnerSession {
   private cleanup?: Promise<void>;
   private closing?: Promise<boolean>;
   private pending: Uint8Array[] = [];
-  private resizeTimer?: ReturnType<typeof setTimeout>;
+  private terminalHost?: HTMLElement;
+  private openingGeometry = false;
+  private fitting = false;
   private disposed = false;
   unexpectedExit = false;
   private reservation?: symbol;
@@ -189,12 +191,6 @@ export class RunnerSession {
     this.input = new RunnerInput(this.terminal, text => this.queue(new TextEncoder().encode(text)),
       () => this.protocolChanged());
     this.terminal.onWriteParsed(() => this.protocolChanged());
-    this.terminal.onResize(({ cols, rows }) => {
-      clearTimeout(this.resizeTimer);
-      this.resizeTimer = setTimeout(() => {
-        if (this.view.status === 'running') void this.pty?.resize(cols, rows).catch(reason => this.error(reason));
-      }, 30);
-    });
   }
   private update(change: Partial<RunnerView>) { this.view = { ...this.view, ...change }; this.changed(); }
   private captureVerified() {
@@ -353,6 +349,7 @@ export class RunnerSession {
   }
   private async launch(location: string) {
     this.nativeState = 'opening';
+    this.openingGeometry = true;
     try {
       const earlyControl: { id: string; update: unknown }[] = [];
       const request = { runnerLocation: location, cols: this.terminal.cols, rows: this.terminal.rows };
@@ -391,7 +388,7 @@ export class RunnerSession {
       this.control.start(pty.id);
       for (const { id, update } of earlyControl) if (id === pty.id) this.control.receive(update);
       for (const bytes of this.pending.splice(0)) await pty.write(bytes);
-      await pty.resize(this.terminal.cols, this.terminal.rows);
+      await pty.resize(request.cols, request.rows);
     } catch (reason) {
       if (this.pty) {
         if (!this.disposed && !this.exitObserved && !this.view.closing)
@@ -404,6 +401,9 @@ export class RunnerSession {
       if (this.disposed) return;
       this.control.stop(msg('runtime.control.launchFailed'));
       this.update({ status: 'failed', detail: failure.detail });
+    } finally {
+      this.openingGeometry = false;
+      this.fitAttached();
     }
   }
   promote(tab: RunnerTabRecord, changed: () => void) {
@@ -597,18 +597,52 @@ export class RunnerSession {
     finally { if (!this.disposed) this.update({ closing: true }); }
   }
   closeFailure(reason: unknown) { this.update({ detail: errorText(reason) }); }
+  private measuredGeometry() {
+    const host = this.terminalHost;
+    if (!host?.clientWidth || !host.clientHeight || !host.isConnected) return;
+    const size = this.fit.proposeDimensions();
+    if (!size || !Number.isInteger(size.cols) || !Number.isInteger(size.rows)
+      || size.cols === this.terminal.cols && size.rows === this.terminal.rows) return;
+    return size;
+  }
+  private fitAttached() {
+    if (this.disposed || this.view.closing || this.openingGeometry || this.fitting) return;
+    const size = this.measuredGeometry();
+    if (!size) return;
+    const pty = this.view.status === 'running' ? this.pty : undefined;
+    if (!pty) { this.terminal.resize(size.cols, size.rows); return; }
+    this.fitting = true;
+    // Finish writes already queued in xterm before changing its geometry.
+    // ConPTY may still have older output in flight: resize RPCs carry no stream fence.
+    this.terminal.write('', () => { void this.resizeAttached(pty); });
+  }
+  private async resizeAttached(pty: Pty) {
+    try {
+      if (this.disposed || this.view.closing || this.view.status !== 'running' || this.pty !== pty) return;
+      const size = this.measuredGeometry();
+      if (!size) return;
+      this.terminal.resize(size.cols, size.rows);
+      await pty.resize(size.cols, size.rows);
+    } catch (reason) {
+      this.error(reason);
+    } finally {
+      this.fitting = false;
+      this.fitAttached();
+    }
+  }
   attach(container: HTMLElement) {
     if (this.terminal.element) container.appendChild(this.terminal.element);
     else this.terminal.open(container);
     this.syncTerminalInput();
     this.syncTerminalBackground();
-    const fit = () => {
-      if (container.clientWidth > 0 && container.clientHeight > 0) this.fit.fit();
-    };
-    const observer = new ResizeObserver(fit);
+    this.terminalHost = container;
+    const observer = new ResizeObserver(() => this.fitAttached());
     observer.observe(container);
-    fit();
-    return () => observer.disconnect();
+    this.fitAttached();
+    return () => {
+      observer.disconnect();
+      if (this.terminalHost === container) this.terminalHost = undefined;
+    };
   }
   setTheme(theme: TerminalTheme) {
     this.terminal.options.theme = terminalPalettes[theme];
@@ -627,7 +661,7 @@ export class RunnerSession {
     this.receipts.clear();
     this.failedDrafts.dispose();
     this.references.dispose();
-    clearTimeout(this.resizeTimer);
+    this.terminalHost = undefined;
     this.pending = [];
     this.input.dispose();
     this.terminal.dispose();

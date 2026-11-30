@@ -24,6 +24,60 @@ function contrast(a, b) {
 }
 
 export function registerPtyViewport({ test, expect, transport, configure, create }) {
+  test('Runner terminal preserves launch and queued output geometry across attachment', async ({ page }) => {
+    await transport(page, undefined, { work: true, auto: true });
+    await page.goto('/');
+    const startup = await page.evaluate(async () => {
+      const { RunnerSession } = await import('/src/hub/RunnerSessions.ts');
+      const session = new RunnerSession({ installationRoot: '/fixture/install' }, () => {});
+      const host = document.createElement('div');
+      host.style.cssText = 'position:fixed; width:800px; height:400px;';
+      document.body.append(host);
+      const fixture = { session, host, detach: session.attach(host), order: [] };
+      window.__terminalGeometry = fixture;
+      const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
+      const opening = new Promise(resolve => { fixture.release = resolve; });
+      native.invoke = async (command, args) => {
+        if (command === 'pty_ack' || command === 'pty_resize')
+          fixture.order.push({ command, cols: session.terminal.cols, ...args });
+        const result = await invoke(command, args);
+        if (command === 'pty_open') { fixture.request = args.request; await opening; }
+        return result;
+      };
+      fixture.launched = session.open('/fixture/install');
+      host.style.width = '460px';
+      return [session.terminal.cols, session.terminal.rows];
+    });
+    const snapshot = () => page.evaluate(() => {
+      const { session, order, request } = window.__terminalGeometry;
+      return { order, request, size: [session.terminal.cols, session.terminal.rows] };
+    });
+    await expect.poll(async () => (await snapshot()).order[0]?.command).toBe('pty_ack');
+    expect(await snapshot()).toMatchObject({ request: { cols: startup[0], rows: startup[1] }, size: startup });
+    await page.evaluate(async () => {
+      const fixture = window.__terminalGeometry;
+      fixture.release();
+      await fixture.launched;
+    });
+    await expect.poll(async () => (await snapshot()).size[0]).toBeLessThan(startup[0]);
+    const detachedSize = (await snapshot()).size;
+    await page.evaluate(() => {
+      const { host, detach } = window.__terminalGeometry;
+      detach();
+      host.style.width = '640px';
+    });
+    expect((await snapshot()).size).toEqual(detachedSize);
+    await page.evaluate(() => {
+      const fixture = window.__terminalGeometry;
+      fixture.order.length = 0;
+      window.__nativeFixture.emit('pty-1', 'old geometry\r\n');
+      fixture.detach = fixture.session.attach(fixture.host);
+    });
+    await expect.poll(async () => (await snapshot()).order.map(({ command }) => command))
+      .toEqual(['pty_ack', 'pty_resize']);
+    expect((await snapshot()).order[0].cols).toBe(detachedSize[0]);
+    await page.evaluate(() => window.__terminalGeometry.session.dispose());
+  });
   test('Runner terminal theme viewport', async ({ page }, info) => {
     await transport(page, undefined, { work: true, auto: true });
     await page.addInitScript(sample => {

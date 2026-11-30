@@ -2,7 +2,7 @@
 
 ## Session lifetime and identity
 
-`src/hub/RunnerSessions.ts` owns each Runner's terminal, PTY connection, input ordering, protocol parser, draft, and observed process state. `Hub.tsx` owns selection and composes the views. A keyed `Workspace.tsx` can unmount: `RunnerTerminal.tsx` detaches its geometry observer, preserving terminal scrollback. Selecting the tab reattaches the same xterm parser and fits that existing terminal. Inactive terminals continue parsing and acknowledging output; selection never launches or closes a process.
+`src/hub/RunnerSessions.ts` owns each Runner's terminal, PTY connection, input ordering, protocol parser, draft, and observed process state. `Hub.tsx` owns selection and composes the views. A keyed `Workspace.tsx` can unmount. `RunnerTerminal.tsx` detaches its geometry observer, preserving the session's current size and scrollback. Selecting the tab reattaches the same xterm parser. Inactive terminals continue parsing and acknowledging output. Selection never launches or closes a process.
 
 Single Entry uses its central output for [Hub event history](hub_logs.md). This is a distinct Hub-lifetime recorder and app-local store, not a Runner terminal buffer or workspace-restoration payload. Switching Runner views leaves capture active; process and command authority remains with the existing session/control owners.
 
@@ -21,6 +21,8 @@ The Runner workspace contains the session's original PTY output in xterm, genera
 Semantic records establish accepted presentation, not physical terminal publication. Runner's Console sink feeds `OutputPublicationQueue`; the retained renderer writes the physical Windows terminal transaction before acknowledging its publication plan. Terminal wrapping, transient row replacement and viewport advancement make the full xterm buffer and its currently visible rows different observations. A string outside the viewport can remain available in scrollback.
 
 The session-owned terminal preserves scrollback, resizing, selection, colors and tab identity across workspace attachment. Internal protocol replies remain enabled while user-origin bytes are blocked by `RunnerInput`. Hub does not subscribe to semantic presentation; the underlying native protocol remains available unchanged. Close/dispose retains the existing canonical PTY termination owner.
+
+During PTY startup, xterm keeps the dimensions supplied to native open. After startup, attachment or spare promotion measures the visible host. A running session finishes writes already queued in xterm before fitting and dispatching its resize request. While a request is in flight, later measurements coalesce into the latest attached size. Detached terminals retain their dimensions until a host is attached again. The Windows ConPTY resize call submits a separate signal and exposes no ordered redraw position in the original VT stream. Output still in native transit can cross the Hub's local fit boundary.
 
 ### Terminal theme and viewport
 
