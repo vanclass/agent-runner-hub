@@ -509,7 +509,7 @@
     "empty": "추적 중인 계정 없음",
     "fiveHour": "5시간",
     "weekly": "주간",
-    "resetCredits": "초기화 크레딧",
+    "resetCredits": "초기화권",
     "balance": "크레딧 잔액",
     "lastObserved": "마지막 관측: {{time}}",
     "resetsAt": "초기화 예정: {{time}}",
