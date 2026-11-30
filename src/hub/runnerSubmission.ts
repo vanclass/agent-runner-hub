@@ -2,17 +2,16 @@ import { HubError, msg } from './i18n';
 import type { EntryDefaults } from './singleEntry';
 import type { RunnerConfigService } from './RunnerConfigService';
 import type { RunnerWork } from './runnerWork';
-import { entryDefaultsToDesired } from './runnerConfigDefaults';
+import { configuredTarget, entryDefaultsToDesired, observedSettings, settingChanges } from './runnerConfigDefaults';
 import { same } from './runnerConfigContract';
 import { isInputDelivery, type WorkAttempt } from './runnerWork';
-import type { RunnerControl, CommandAttempt } from './runnerControl';
+import type { RunnerControl, RunnerObservation, CommandAttempt } from './runnerControl';
 import type { BriefResult } from './RunnerBrief';
 import type { RunnerTypedRun } from './RunnerTypedRun';
-import type { ConfigCatalog } from './runnerConfigContract';
 import type { RunnerReferenceSelection } from './referenceSelection';
 
 /** Inspect only Runner's leading block; keep explicit metadata for Runner admission. */
-export function prepareTaskRunInstruction(instruction: string, target: EntryDefaults['target'], catalog?: Pick<ConfigCatalog, 'options'>): string {
+export function prepareTaskRunInstruction(instruction: string, target: EntryDefaults['target']): string {
   // Python str.strip whitespace, excluding BOM (accepted only on the heading).
   const strip = (text: string) => text.replace(/^(?:[^\S\uFEFF]|[\x1c-\x1f\x85])+|(?:[^\S\uFEFF]|[\x1c-\x1f\x85])+$/g, '');
   const lines = instruction.match(/[^\r\n\v\f\x1c-\x1e\x85\u2028\u2029]*(?:\r\n|[\r\n\v\f\x1c-\x1e\x85\u2028\u2029]|$)/g) ?? [];
@@ -35,11 +34,8 @@ export function prepareTaskRunInstruction(instruction: string, target: EntryDefa
 
   const missing = ['owner', 'project'].filter(key => !fields.has(key));
   if (!missing.length) return instruction;
-  const matches = (catalog?.options.targets ?? []).filter(option => target?.binding_state === 'bound'
-    && option.owner === target.owner && option.project === target.project);
-  if (matches.length !== 1) throw new HubError(msg('config.defaultsUnresolved', { fields: 'target' }));
-  const selected = matches[0];
-  const values = { owner: selected.owner, project: selected.owner === 'Workspace' ? 'agent-workspace' : selected.project };
+  if (!target || !configuredTarget(target)) throw new HubError(msg('config.defaultsUnresolved', { fields: 'target' }));
+  const values = { owner: target.owner, project: target.owner === 'Workspace' ? 'agent-workspace' : target.project };
   const eol = instruction.match(/\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]/)?.[0] ?? '\n';
   const additions = missing.map(key => `${key === 'owner' ? 'Owner' : 'Project'}: ${values[key as keyof typeof values]}${eol}`).join('');
   if (!leading) {
@@ -139,54 +135,53 @@ export class FailedSubmissionDrafts {
 /** Single Entry applies the captured settings on its reserved destination. */
 export async function submitConfiguredWork<T = WorkAttempt>(config: RunnerConfigService, work: RunnerWork,
   defaults: EntryDefaults, instruction: string, admit: () => Promise<symbol | void>,
-  deliver?: (lease?: symbol) => Promise<T>): Promise<T> {
+  deliver?: (lease?: symbol) => Promise<T>, observation?: RunnerObservation): Promise<T> {
   if (config.busy || config.uncertain) throw new HubError(msg('config.partial'));
   const requestedAccount = defaults.accountIdentity;
   if (!requestedAccount) throw new HubError(msg('config.defaultsUnresolved', { fields: 'accountIdentity' }));
   const providerRevision = config.providerRevision;
   config.resetDraft();
-  const retained = config.optionsFor(requestedAccount);
-  await config.inspect(requestedAccount, true);
-  const resolve = () => {
-    if (!config.catalog || !config.actual) throw new HubError(config.error || msg('config.incomplete'));
-    const runMode = defaults.runMode ?? config.actual.current.run_mode;
-    const taskRun = runMode === 'task-run';
-    // TaskRun owns identity and tier resolution in its instruction, including session-pair fallback.
-    const requested = taskRun ? { ...defaults, target: undefined, model: undefined } : defaults;
-    const mapped = entryDefaultsToDesired(requested, config.catalog, runMode);
-    if (mapped.unresolved.length) throw new HubError(msg('config.defaultsUnresolved', { fields: mapped.unresolved.join(', ') }));
-    return { runMode, mapped,
-      prepared: taskRun ? prepareTaskRunInstruction(instruction, defaults.target, config.catalog) : instruction };
-  };
-  let intent;
-  try { intent = resolve(); }
-  catch (reason) {
-    if (!retained || config.catalog?.options !== retained.options) throw reason;
-    await config.inspect(requestedAccount);
-    intent = resolve();
+  const initial = observation ?? await config.readSettings();
+  let current = 'current' in initial ? initial.current : observedSettings(initial);
+  let setupRequired = 'current' in initial ? initial.setup_required : initial.attention.account_setup_required;
+  const runMode = defaults.runMode ?? current.run_mode;
+  const taskRun = runMode === 'task-run';
+  // TaskRun resolves Target and execution settings through its own instruction admission.
+  const requested = taskRun ? { ...defaults, target: undefined, model: undefined } : defaults;
+  const { desired, unresolved } = entryDefaultsToDesired(requested, config.observedAgentId, current.run_mode);
+  if (unresolved.length) throw new HubError(msg('config.defaultsUnresolved', { fields: unresolved.join(', ') }));
+  const prepared = taskRun ? prepareTaskRunInstruction(instruction, defaults.target) : instruction;
+  const changes = settingChanges(desired, current);
+  if (Object.keys(changes).length) {
+    config.setDraft(changes);
+    await config.createPlan();
+    const plan = config.plan;
+    if (!config.canApply || !plan) throw new HubError(config.error || (plan?.errors.length
+      ? msg('config.requestFailed', { code: plan.errors.join(', ') }) : msg('config.confirmation')));
+    if (plan.steps.length || Object.keys(plan.changes).length) {
+      const previous = config.latestApplication;
+      await config.apply();
+      const application = config.latestApplication;
+      if (application === previous || application?.result?.apply_status !== 'applied'
+        || application.verification !== 'verified' || !application.inspection)
+        throw new HubError(config.error || msg('config.requestFailed', { code: application !== previous && application?.result
+          ? application.result.code ?? application.result.results.find(step => step.code)?.code ?? application.result.apply_status
+          : 'CONFIG_APPLY_UNVERIFIED' }));
+      current = application.inspection.current;
+      setupRequired = application.inspection.setup_required;
+    } else {
+      const verified = await config.verifyPlanSettings();
+      current = verified.current;
+      setupRequired = verified.setup_required;
+    }
   }
-  const { runMode, mapped, prepared } = intent, account = requestedAccount;
-  config.setDraft(mapped.desired);
-  await config.createPlan();
-  const plan = config.plan;
-  if (!config.canApply || plan?.plan_status !== 'ready' || plan.errors.length || plan.required_confirmations.length)
-    throw new HubError(config.error || msg('config.confirmation'));
-  if (Object.keys(plan.changes).length) {
-    await config.apply();
-    const application = config.latestApplication;
-    if (config.uncertain || config.error || application?.result?.apply_status !== 'applied'
-      || application.verification !== 'verified' || !application.inspection)
-      throw new HubError(config.error || msg('config.partial'));
-  } else await config.verifyPlanSettings();
-  const inspection = config.actual;
-  if (!inspection || inspection.setup_required || inspection.current.run_mode !== runMode
-    || inspection.effective.agent_id !== account.agent_id || !same(inspection.current.account, account)
-    || !Object.entries(mapped.desired).every(([key, value]) =>
-    same(inspection.current[key as keyof typeof inspection.current], value))) throw new HubError(msg('config.stalePlan'));
-  const attachmentLease = await admit();
-  if (providerRevision !== config.providerRevision || config.observedAgentId !== account.agent_id)
+  if (config.uncertain || setupRequired || current.run_mode !== runMode
+    || !same(current.account, requestedAccount) || Object.keys(settingChanges(desired, current)).length)
     throw new HubError(msg('config.stalePlan'));
-  if (deliver && inspection.current.run_mode !== 'issue-run')
+  const attachmentLease = await admit();
+  if (providerRevision !== config.providerRevision || config.observedAgentId !== requestedAccount.agent_id)
+    throw new HubError(msg('config.stalePlan'));
+  if (deliver && current.run_mode !== 'issue-run')
     throw new HubError(msg('brief.unavailable'));
   return deliver ? deliver(attachmentLease || undefined)
     : work.submit(prepared, attachmentLease || undefined) as Promise<T>;

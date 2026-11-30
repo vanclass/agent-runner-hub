@@ -181,26 +181,21 @@ test('missing Provider evidence keeps only independent configuration choices', a
   expect(result.requests.every(r => r.operation === 'session_config.inspect')).toBe(true);
 });
 
-for (const changedRevision of [false, true]) test('configured no-op submission uses canonical revision after complete paging: ' + changedRevision, async ({ page }) => {
+test('configured no-op submission uses the first settings page even when later options fail', async ({ page }) => {
   await page.goto('/');
-  const result = await page.evaluate(async changedRevision => {
+  const result = await page.evaluate(async () => {
     const { createConfigHarness } = await import('/tests/fixtures/sessionConfig.ts');
     const { submitConfiguredWork } = await import('/src/hub/runnerSubmission.ts');
     const { fixture, service } = createConfigHarness();
-    const plan = fixture.plan.bind(fixture);
-    fixture.plan = desired => {
-      if (changedRevision) fixture.revision = 'd'.repeat(64);
-      return plan(desired);
-    };
+    fixture.fault = 'missing';
     const submissions = [];
     const work = { supports: () => true, blocked: false, busy: false,
       submit: async text => { submissions.push(text); return {}; } };
     await submitConfiguredWork(service, work, { accountIdentity: fixture.current.account, runMode: 'task-run',
       model: { model: 'm0', reasoning_effort: 'medium', service_tier: 'default' } }, 'Target\nOwner: Project\nProject: Explicit\nGoal\none', async () => undefined);
     return { requests: fixture.requests.map(r => r.operation), submissions };
-  }, changedRevision);
-  expect(result.requests).toEqual(['session_config.inspect', 'session_config.inspect', 'session_config.inspect', 'session_config.plan',
-    ...(changedRevision ? ['session_config.inspect'] : [])]);
+  });
+  expect(result.requests).toEqual(['session_config.inspect']);
   expect(result.submissions).toEqual(['Target\nOwner: Project\nProject: Explicit\nGoal\none']);
 });
 
@@ -246,7 +241,7 @@ test('Provider None discovers Providers and defers every inspection until activa
   expect(result).toEqual({ inactive: ['session_config.providers'], switched: { confirmed: true, changed: true }, active: 'codex' });
 });
 
-test('configured submission joins equivalent background options and preserves canonical admission', async ({ page }) => {
+test('configured submission with matching observed settings proceeds during an unfinished catalog read', async ({ page }) => {
   await page.goto('/');
   const result = await page.evaluate(async () => {
     const { createConfigHarness } = await import('/tests/fixtures/sessionConfig.ts');
@@ -257,20 +252,20 @@ test('configured submission joins equivalent background options and preserves ca
       submit: async text => { submitted.push(text); } };
     fixture.hold = true;
     service.prepareOptions();
-    const pending = submitConfiguredWork(service, work, { accountIdentity: fixture.current.account, runMode: 'task-run' },
-      'Target\nOwner: Workspace\nProject: agent-workspace\nGoal\none', async () => undefined);
+    const observation = { selection: fixture.inspection().effective, run_mode: 'task-run',
+      target: { binding_state: 'bound', owner: 'Workspace', project: '' }, attention: { account_setup_required: false } };
+    await submitConfiguredWork(service, work, { accountIdentity: fixture.current.account, runMode: 'task-run' },
+      'Target\nOwner: Workspace\nProject: agent-workspace\nGoal\none', async () => undefined, undefined, observation);
     const held = { requested: fixture.requests.length, loading: service.optionsRefreshing, foreground: service.busy };
     fixture.hold = false;
     fixture.complete();
-    await pending;
-    return { held, requests: fixture.requests.map(r => r.operation), submitted };
+    return { held, submitted };
   });
-  expect(result.held).toEqual({ requested: 1, loading: true, foreground: true });
-  expect(result.requests).toEqual(['session_config.inspect', 'session_config.inspect', 'session_config.inspect', 'session_config.plan']);
+  expect(result.held).toEqual({ requested: 1, loading: true, foreground: false });
   expect(result.submitted).toEqual(['Target\nOwner: Workspace\nProject: agent-workspace\nGoal\none']);
 });
 
-test('warm configured submission reuses exact option pages before planning', async ({ page }, info) => {
+test('warm configured submission reuses matching authenticated settings without another request', async ({ page }, info) => {
   await page.goto('/');
   const result = await page.evaluate(async () => {
     const { createConfigHarness } = await import('/tests/fixtures/sessionConfig.ts');
@@ -291,7 +286,7 @@ test('warm configured submission reuses exact option pages before planning', asy
   });
   await info.attach('submission-requests', { body: JSON.stringify(result), contentType: 'application/json' });
   expect(result.delivered).toBe(true);
-  expect(result.requests).toEqual(['session_config.plan']);
+  expect(result.requests).toEqual([]);
 });
 
 test('a settings observation retains choices and leaves a reviewed plan for authoritative stale rejection', async ({ page }) => {
@@ -372,7 +367,7 @@ test('session config verifies destination pages and preserves exact plan/apply e
     const destination = service.catalog.options.models.map(m => m.id);
     const unchanged = fixture.current.account.profile_name;
     await service.createPlan();
-    const invalid = !service.plan;
+    const invalid = service.plan?.plan_status === 'invalid' && service.plan.errors.includes('CONFIG_MODEL_INVALID');
     service.setDraft({ model: { id: 's0', reasoning_effort: 'high' }, service_tier: 'fast',
       run_mode: 'direct-run', root: 'C:/explicit-root', target: 'project:Exact' });
     await service.createPlan();
@@ -520,10 +515,11 @@ test('saved defaults map exact candidate IDs and refuse to infer account identit
     const { entryDefaultsToDesired, configToEntryDefaults } = await import('/src/hub/runnerConfigDefaults.ts');
     const defaults = { target: { binding_state: 'bound', owner: 'Project', project: 'Exact' }, account: 'second',
       model: { model: 'm0', reasoning_effort: 'high', service_tier: 'fast', agent_id: 'codex' }, runMode: 'direct-run' };
-    const unproven = entryDefaultsToDesired(defaults, service.catalog);
+    const unproven = entryDefaultsToDesired(defaults, service.observedAgentId, 'task-run');
     const observation = { selection: service.actual.effective };
-    const matchingLabel = entryDefaultsToDesired({ ...defaults, account: 'first' }, service.catalog);
-    const explicitIds = entryDefaultsToDesired({ model: defaults.model, target: defaults.target, runMode: defaults.runMode }, service.catalog);
+    const matchingLabel = entryDefaultsToDesired({ ...defaults, account: 'first' }, service.observedAgentId, 'task-run');
+    const explicitIds = entryDefaultsToDesired({ model: defaults.model, target: defaults.target, runMode: defaults.runMode },
+      service.observedAgentId, 'task-run');
     const saved = configToEntryDefaults(service.actual.current, service.catalog, observation);
     return { unproven, matchingLabel, explicitIds, saved };
   });

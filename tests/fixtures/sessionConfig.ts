@@ -55,11 +55,16 @@ export class ConfigFixture {
     const changes = Object.fromEntries(Object.entries(desired).filter(([key, value]) => !same(this.current[key as keyof typeof this.current], value))
       .map(([key, value]) => [key, { from: this.current[key as keyof typeof this.current], to: value }]));
     const steps = ['account', 'model', 'service_tier', 'run_mode', 'target'].filter(k => k in changes || k === 'run_mode' && 'root' in changes);
+    const errors = this.planStatus === 'invalid' ? ['CONFIG_MODEL_INVALID'] : [];
+    if (changes.account && !desired.model && desired.account?.profile_name === 'second'
+      && !this.current.model.id.startsWith('s')) errors.push('CONFIG_MODEL_INVALID');
+    if (desired.run_mode && !this.inspection().options.run_modes.includes(desired.run_mode)) errors.push('CONFIG_RUN_MODE_INVALID');
+    const status = errors.length ? 'invalid' : this.planStatus as ConfigPlan['plan_status'];
     return { api_version: 1, desired: copy(desired), revision: this.revision, changes, steps: steps as ConfigPlan['steps'], atomic: false,
-      errors: this.planStatus === 'invalid' ? ['CONFIG_MODEL_INVALID'] : [],
+      errors,
       required_confirmations: this.planStatus === 'confirmation_required' ? ['release_context_in_runner_terminal'] : [],
-      impact: { existing_work: 'preserved', execution_settings: 'next_execution' }, plan_status: this.planStatus as ConfigPlan['plan_status'],
-      ...(this.planStatus === 'ready' ? { plan_id: 'c'.repeat(64) } : {}) };
+      impact: { existing_work: 'preserved', execution_settings: 'next_execution' }, plan_status: status,
+      ...(status === 'ready' ? { plan_id: 'c'.repeat(64) } : {}) };
   }
   async submit(session: string, request: ConfigRequest) {
     if (session !== this.session) throw new Error('foreign session');
@@ -122,8 +127,9 @@ export class ConfigFixture {
         ...(result.code === 'CONFIG_CONFIRMATION_REQUIRED' ? { interaction_owner: 'runner_terminal',
           required_confirmations: ['release_provider_context_in_runner_terminal'] } : {}) };
     } else if (request.operation === 'session_config.plan') {
-      result.reply = this.plan(request.desired);
-      if (this.planStatus !== 'ready') result.state = 'rejected';
+      const plan = this.plan(request.desired);
+      result.reply = plan;
+      if (plan.plan_status !== 'ready') result.state = 'rejected';
     } else {
       const plan = this.plan(request.desired);
       if (request.revision !== this.revision || request.plan_id !== 'c'.repeat(64)) {

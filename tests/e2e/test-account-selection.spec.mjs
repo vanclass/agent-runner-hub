@@ -113,6 +113,7 @@ test('explicit test consumer configures before one work submission through ordin
     const attempt = await submitConfiguredWork(config, work, defaults, 'Target\nOwner: Project\nProject: Explicit\nGoal\noriginal acceptance request', async () => {
       if (config.actual.effective.account !== selected.selection.account.profile_name) throw Error('Unverified effective account');
     });
+    await work.refreshStatus();
     work.close();
     return { attempt, submissions: fixture.requests.filter(r => r.operation === 'work.submit'), application: config.latestApplication };
   });

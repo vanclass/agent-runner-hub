@@ -176,7 +176,8 @@ export class SingleEntry {
     attachments.bind(control);
     const receipt = await submitConfiguredWork<SubmissionReceipt>(config, control.work, defaults, text,
       () => this.admitAttachments(attachments, session, token),
-      brief ? lease => control.brief.submit(text, lease) : undefined);
+      brief ? lease => control.brief.submit(text, lease) : undefined,
+      control.observationFresh ? control.snapshot.observation : undefined);
     if (!attachments.ownsPendingReferences) attachments.finishSubmission(false);
     return receipt;
   }

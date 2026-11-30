@@ -3,7 +3,7 @@ import { projectEntryDefaults } from './preferences';
 import type { EntryDefaults } from './singleEntry';
 import type { RunnerConfigService } from './RunnerConfigService';
 import type { OptionCatalog } from './RunnerOptionCatalogs';
-import { copy, same, isSessionProvider, type ConfigCatalog, type ConfigDesired, type ConfigInspect, type ConfigSettings } from './runnerConfigContract';
+import { copy, same, isSessionProvider, type ConfigDesired, type ConfigInspect } from './runnerConfigContract';
 import { configToEntryDefaults, currentProviderDefaults, savedProvider } from './runnerConfigDefaults';
 import type { ConfigAccount, SessionProvider } from './runnerConfigContract';
 import type { RunnerObservation } from './runnerControl';
@@ -143,6 +143,10 @@ export class HubSelections {
     const missing = !catalog?.accountsAvailable || !!account && catalog.options.accounts.some(choice => same(choice, account))
       && catalog.inspection.model_catalog_status === 'missing';
     const failed = this.catalogFailure;
+    if (!missing && failed) {
+      this.catalogFailure = undefined;
+      this.detail = '';
+    }
     if (!source || !missing || !this.editable || this.loadingOptions || this.inspectionEdits
       || failed && failed.provider === provider && same(failed.account, account) && failed.source === source) return;
     const matching = access.matching(provider, source);
@@ -231,26 +235,14 @@ export class HubSelections {
     this.defaults = next;
     this.save(copy(next), true);
   }
-  synchronizeConfirmed(service: RunnerConfigService, committed: ConfigDesired, current?: ConfigSettings,
-    catalog?: ConfigCatalog, providerChanged = false) {
+  synchronizeConfirmed(service: RunnerConfigService, committed: ConfigDesired, current?: ConfigDesired, providerChanged = false) {
     this.observeProvider(service);
     const defaults = copy(this.defaults);
     const provider = service.observedAgentId;
-    if (!this.initialized && current && catalog) {
-      // Apply can invalidate the live observation before its receipt reaches Hub.
-      // The inspected account is still scoped to the confirmed operation and Provider.
-      const effective = catalog.inspection.effective;
-      const selection = this.observation(service)?.selection ?? (effective.agent_id === provider ? effective : undefined);
-      const verified = currentProviderDefaults(current, catalog, selection);
-      if (verified) {
-        defaults.accountIdentity = verified.accountIdentity;
-        defaults.model = verified.model;
-      }
-    }
     const providerCommit = providerChanged || committed.account || committed.model || committed.service_tier;
-    if (providerCommit) {
-      defaults.accountIdentity = current?.account.profile_name ? current.account : undefined;
-      defaults.model = current?.model.id && isSessionProvider(provider) && current.account.agent_id === provider
+    if (providerCommit || !this.initialized && current?.account?.agent_id === provider) {
+      defaults.accountIdentity = current?.account?.profile_name ? current.account : undefined;
+      defaults.model = current?.model?.id && isSessionProvider(provider) && current.account?.agent_id === provider
         && current.model.reasoning_effort && current.service_tier
         ? { agent_id: provider, model: current.model.id, reasoning_effort: current.model.reasoning_effort,
           service_tier: current.service_tier } : undefined;
@@ -266,8 +258,9 @@ export class HubSelections {
     const mode = runModes.find(mode => mode === committed.run_mode);
     if (mode) defaults.runMode = mode;
     if (committed.root !== undefined) defaults.root = committed.root || undefined;
-    const target = catalog?.options.targets.find(t => t.id === committed.target);
-    if (target) defaults.target = { binding_state: 'bound', owner: target.owner, project: target.project };
+    if (committed.target === 'workspace') defaults.target = { binding_state: 'bound', owner: 'Workspace', project: '' };
+    else if (committed.target?.startsWith('project:'))
+      defaults.target = { binding_state: 'bound', owner: 'Project', project: committed.target.slice('project:'.length) };
     else if (committed.target === '') defaults.target = undefined;
     this.defaults = { ...defaults, initialized: true };
     this.refreshProvider = false;
@@ -407,9 +400,7 @@ export class HubSelections {
         this.save(copy(projected));
       }
       this.catalogSource = service;
-      this.detail = service.optionsError && catalog.inspection.model_catalog_status === 'missing' ? service.optionsError
-        : before.accountIdentity && !same(before.accountIdentity, catalog.inspection.model_options_account)
-          ? msg('config.defaultsUnresolved', { fields: 'accountIdentity' }) : '';
+      this.detail = service.optionsError && catalog.inspection.model_catalog_status === 'missing' ? service.optionsError : '';
     } catch (reason) {
       this.catalogSource = undefined;
       this.detail = this.source() === service ? errorText(reason) : msg('config.incomplete');

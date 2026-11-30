@@ -119,11 +119,11 @@ export function registerComposerSubmission({ test, expect, transport, configure,
         : 'Target\nOwner: Project\nProject: Exact\n\n' + (variant === 'fields' ? 'Goal\n' : '') + body;
       const input = page.locator('textarea[data-instruction]'); await input.fill(draft); await input.press('Enter');
       if (single) await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
-      if (['unavailable', 'mismatch'].includes(variant)) { await expect(input).toBeEnabled(); await expect(input).toHaveValue(draft); }
+      if (variant === 'mismatch') { await expect(input).toBeEnabled(); await expect(input).toHaveValue(draft); }
       else await expect(input).toHaveValue('', { timeout: 35000 });
       const evidence = () => page.evaluate(() => [...window.__nativeFixture.sessions.values()].flatMap(s => s.feature.requests
         .filter(r => r.operation === 'work.submit').map(r => r.instruction)));
-      await expect.poll(evidence).toEqual(variant === 'unavailable' ? [] : [expected]);
+      await expect.poll(evidence).toEqual([expected]);
       expect(await page.evaluate(() => window.__nativeFixture.writes)).toEqual([]);
       expect((await planCount()).slice(priorPlans).every(r => !('target' in r.desired) && !('model' in r.desired))).toBe(true);
     });

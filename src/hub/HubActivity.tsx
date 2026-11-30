@@ -46,7 +46,6 @@ export function hubActivityKey(selections?: SelectionActivity, config?: ConfigAc
     const key = typeof selections.detail === 'string' ? '' : selections.detail.key;
     switch (key) {
       case 'config.chooseTarget': return 'activity.chooseTarget';
-      case 'config.defaultsUnresolved': return 'activity.defaultsUnresolved';
       case 'config.incomplete': return 'activity.incomplete';
       case 'config.unsupported': return 'activity.unsupported';
       default: return 'activity.inspectionFailed';

@@ -187,6 +187,18 @@ async function transport(page, freshTarget, referenceOptions) {
             const startup = referenceOptions.startupConfig?.[id];
             if (startup) {
               if (startup.provider) fixture.config.current.account = fixture.config.accounts.find(a => a.agent_id === startup.provider);
+              if (startup.current) Object.assign(fixture.config.current, startup.current);
+              if (startup.fault) fixture.config.fault = startup.fault;
+              if (startup.planStatus) fixture.config.planStatus = startup.planStatus;
+              if (startup.omitTargets) {
+                const inspect = fixture.config.inspection.bind(fixture.config);
+                fixture.config.inspection = (...args) => {
+                  const page = inspect(...args);
+                  page.options.targets = [];
+                  page.options_page.totals.targets = 0;
+                  return page;
+                };
+              }
               if (startup.applyOutcome) fixture.config.applyOutcome = startup.applyOutcome;
               if (startup.providerRejection) fixture.config.providerRejection = startup.providerRejection;
             }
@@ -847,7 +859,7 @@ test('live Hub language and theme preserve Runner output, ownership, settings, c
 });
 
 
-test('Single Entry preferences restore all safe selections and revalidate them before delivery', async ({ page }) => {
+test('Single Entry preferences restore exact selections and apply changes before delivery', async ({ page }) => {
   test.setTimeout(60000);
   await transport(page, undefined, { work: true, auto: true });
   await configure(page); await create(page); await entry(page, 'private instruction never saved');
@@ -859,20 +871,28 @@ test('Single Entry preferences restore all safe selections and revalidate them b
   await chooseQuick(page, 'Run Mode', 'Issue Run');
   await chooseQuick(page, 'Project / Target', 'Exact');
   const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.preferences.v1')));
-  expect(Object.keys(saved.singleEntry).sort()).toEqual(['accountIdentity', 'allocationPolicy', 'initialized', 'model', 'runMode', 'target']);
+  expect(saved.singleEntry).toMatchObject({ initialized: true, runMode: 'issue-run', provider: 'codex',
+    accountIdentity: { agent_id: 'codex', profile_name: 'first' },
+    model: { agent_id: 'codex', model: 'm2' }, target: { binding_state: 'bound', owner: 'Project', project: 'Exact' } });
   expect(JSON.stringify(saved)).not.toContain('private instruction');
   await page.reload();
-  await expect(page.getByText('Restored defaults are requests only.', { exact: false })).toBeVisible();
-  await expect(page.getByRole('textbox', { name: 'Single Entry instructions', exact: true })).toHaveValue('');
+  await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
+  const input = page.locator('textarea[data-instruction]');
+  await expect(input).toHaveValue('');
+  await expect(quickField(page, 'Model')).toHaveText('m2');
+  await expect(quickField(page, 'Project / Target')).toHaveText('Exact');
   await expect.poll(() => page.evaluate(() => window.__nativeFixture.acknowledgements.length)).toBeGreaterThan(0);
   await expect(quickField(page, 'Account')).toBeEnabled();
-  await page.getByRole('textbox', { name: 'Single Entry instructions', exact: true }).fill('confirmed after restart');
-  await page.locator('textarea[data-instruction]').press('Enter');
+  await input.fill('confirmed after restart');
+  await input.press('Enter');
   await expect.poll(() => page.evaluate(() => [...window.__nativeFixture.sessions.values()].map(s => s.feature.work).filter(Boolean)), { timeout: 35000 }).toEqual(expect.arrayContaining([expect.objectContaining({ started_event_id: expect.any(Number), work_id: expect.any(Object) })]));
-  const current = await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.config.current);
+  const current = await page.evaluate(() => [...window.__nativeFixture.sessions.values()].find(session =>
+    session.feature.requests.some(request => request.operation === 'work.submit'
+      && request.instruction === 'confirmed after restart')).feature.config.current);
   expect(current.account).toEqual(saved.singleEntry.accountIdentity);
   expect(current.run_mode).toBe(saved.singleEntry.runMode);
   expect(current.model.id).toBe(saved.singleEntry.model.model);
+  expect(current.target).toBe('project:Exact');
   expect(await page.evaluate(() => window.__nativeFixture.writes)).toEqual([]);
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.preferences.v1')).singleEntry)).toEqual(saved.singleEntry);
 });

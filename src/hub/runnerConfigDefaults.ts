@@ -1,7 +1,7 @@
 import type { EntryDefaults } from './singleEntry';
 import type { RunnerObservation } from './runnerControl';
 import type { OptionCatalog } from './RunnerOptionCatalogs';
-import { isSessionProvider, same, validDesired, type ConfigCatalog, type ConfigDesired, type ConfigInspect,
+import { isDirectRunMode, isSessionProvider, same, type ConfigDesired,
   type ConfigSettings } from './runnerConfigContract';
 
 export function savedProvider(defaults: EntryDefaults) {
@@ -11,104 +11,54 @@ export function savedProvider(defaults: EntryDefaults) {
   return ids.size === 1 && isSessionProvider(id) ? id : undefined;
 }
 
-type RestoredField = keyof EntryDefaults | 'reasoning' | 'serviceTier';
-
-export function restorationDesired(defaults: EntryDefaults, catalog: ConfigCatalog, actual: ConfigInspect) {
-  const { current, availability } = actual;
-  const mapped = entryDefaultsToDesired({ ...defaults, model: undefined }, catalog, current.run_mode);
-  const { desired } = mapped;
-  const unresolved: RestoredField[] = mapped.unresolved;
-  const model = defaults.model;
-  if (model) {
-    const candidate = catalog.options.models.find(option => option.id === model.model);
-    const account = desired.account ?? current.account;
-    if (!candidate || model.agent_id !== account.agent_id || !same(account, catalog.inspection.model_options_account)
-      || unresolved.includes('accountIdentity')) unresolved.push('model');
-    else {
-      if (candidate.reasoning_efforts.includes(model.reasoning_effort))
-        desired.model = { id: candidate.id, reasoning_effort: model.reasoning_effort };
-      else unresolved.push('reasoning');
-      if (candidate.id === (desired.model?.id ?? current.model.id) && candidate.service_tiers.includes(model.service_tier))
-        desired.service_tier = model.service_tier;
-      else unresolved.push('serviceTier');
-    }
-  }
-  if (defaults.root && desired.root === undefined) unresolved.push('root');
-  if (desired.run_mode && desired.run_mode !== current.run_mode
-    && ['direct-run', 'pure-direct-run'].includes(desired.run_mode) && !desired.root) {
-    delete desired.run_mode;
-    unresolved.push('runMode');
-  }
-  const requested: [keyof ConfigDesired, RestoredField, string][] = [
-    ['account', 'accountIdentity', 'account'], ['model', 'model', 'model'], ['service_tier', 'serviceTier', 'service_tier'],
-    ['target', 'target', 'target'], ['run_mode', 'runMode', 'run_mode'], ['root', 'root', 'run_mode'],
-  ];
-  const changes: ConfigDesired = {};
-  for (const [key, field, capability] of requested) {
-    if (desired[key] === undefined || same(desired[key], current[key])) continue;
-    if (availability[capability] === false) unresolved.push(field);
-    else Object.assign(changes, { [key]: desired[key] });
-  }
-  if (changes.root && !validDesired({ root: changes.root,
-    ...(changes.run_mode ? { run_mode: changes.run_mode } : {}) }, current, catalog)) {
-    delete changes.root;
-    unresolved.push('root');
-  }
-  if (changes.run_mode && ['direct-run', 'pure-direct-run'].includes(changes.run_mode)
-    && !changes.root && desired.root !== current.root) {
-    delete changes.run_mode;
-    unresolved.push('runMode');
-  }
-  if (changes.service_tier && model?.model !== (changes.model?.id ?? current.model.id)) {
-    delete changes.service_tier;
-    unresolved.push('serviceTier');
-  }
-  const { target, run_mode, root, ...identity } = changes;
-  if (!validDesired(identity, current, catalog)) {
-    for (const [key, field] of requested.slice(0, 3)) {
-      if (changes[key] !== undefined) unresolved.push(field);
-      delete changes[key];
-    }
-  }
-  const expected = Object.fromEntries(requested.flatMap(([key]) => desired[key] !== undefined
-    && (Object.hasOwn(changes, key) || same(desired[key], current[key])) ? [[key, desired[key]]] : []));
-  return { changes, expected, unresolved: [...new Set(unresolved)] };
+export function configuredTarget(target: EntryDefaults['target']) {
+  if (target?.binding_state !== 'bound') return;
+  if (target.owner === 'Workspace' && ['', 'agent-workspace'].includes(target.project)) return 'workspace';
+  if (target.owner === 'Project' && target.project && target.project.trim() === target.project
+    && !/[\r\n\v\f\x1c-\x1e\x85\u2028\u2029]/.test(target.project)) return `project:${target.project}`;
 }
 
-export function entryDefaultsToDesired(defaults: EntryDefaults, catalog: OptionCatalog | ConfigCatalog,
-  currentMode = 'identity' in catalog ? catalog.inspection.current.run_mode : undefined) {
+export function observedSettings(observation: RunnerObservation) {
+  const { selection, target, context_location, run_mode } = observation;
+  return {
+    target: target.binding_state === 'unset' && !target.owner && !target.project ? '' : configuredTarget(target),
+    account: selection.agent_id ? { agent_id: selection.agent_id, profile_name: selection.account } : undefined,
+    model: { id: selection.next_model ?? selection.model, reasoning_effort: selection.next_reasoning_effort ?? selection.reasoning_effort },
+    service_tier: selection.next_service_tier ?? selection.service_tier,
+    run_mode, root: context_location?.kind === 'direct_root' ? context_location.path : undefined,
+  };
+}
+
+export function settingChanges(desired: ConfigDesired, current: ConfigDesired): ConfigDesired {
+  return Object.fromEntries(Object.entries(desired).filter(([key, value]) => !same(value, current[key as keyof ConfigDesired])));
+}
+
+export function entryDefaultsToDesired(defaults: EntryDefaults, provider?: string, currentMode?: string) {
   const desired: ConfigDesired = {}, unresolved: (keyof EntryDefaults)[] = [];
-  const { options } = catalog;
   if (defaults.target) {
-    const matches = options.targets.filter(t => defaults.target?.binding_state === 'bound'
-      && t.owner === defaults.target.owner && t.project === defaults.target.project);
-    if (matches.length === 1) desired.target = matches[0].id;
+    const target = configuredTarget(defaults.target);
+    if (target) desired.target = target;
     else unresolved.push('target');
   }
   if (defaults.accountIdentity !== undefined) {
-    if (options.accounts.some(a => same(a, defaults.accountIdentity))
-      && same(defaults.accountIdentity, catalog.inspection.model_options_account)) desired.account = defaults.accountIdentity;
+    if (defaults.accountIdentity.agent_id === provider) desired.account = defaults.accountIdentity;
     else unresolved.push('accountIdentity');
   }
   if (defaults.model) {
-    const model = options.models.find(m => m.id === defaults.model?.model);
-    if (defaults.model.agent_id && defaults.model.agent_id === catalog.inspection.effective.agent_id
-      && model && model.reasoning_efforts.includes(defaults.model.reasoning_effort)
-      && model.service_tiers.includes(defaults.model.service_tier)
-      && !unresolved.includes('accountIdentity')) {
-      desired.model = { id: model.id, reasoning_effort: defaults.model.reasoning_effort };
+    if (provider && defaults.model.agent_id === provider && !unresolved.includes('accountIdentity')) {
+      desired.model = { id: defaults.model.model, reasoning_effort: defaults.model.reasoning_effort };
       desired.service_tier = defaults.model.service_tier;
     } else unresolved.push('model');
   }
-  if (defaults.runMode !== undefined) {
-    if (options.run_modes.includes(defaults.runMode)) desired.run_mode = defaults.runMode;
-    else unresolved.push('runMode');
+  const mode = defaults.runMode;
+  if (mode !== undefined) desired.run_mode = mode;
+  if (isDirectRunMode(mode ?? currentMode)) {
+    if (defaults.root) desired.root = defaults.root;
+    else if (mode !== undefined && mode !== currentMode) {
+      delete desired.run_mode;
+      unresolved.push('root');
+    }
   }
-  if (defaults.root !== undefined) {
-    if (['direct-run', 'pure-direct-run'].includes(desired.run_mode ?? currentMode ?? '')) desired.root = defaults.root;
-  }
-  if (['direct-run', 'pure-direct-run'].includes(desired.run_mode ?? currentMode ?? '')
-    && !defaults.root) unresolved.push('root');
   return { desired, unresolved };
 }
 

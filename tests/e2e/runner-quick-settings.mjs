@@ -11,16 +11,17 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
   const runner = (page, index) => page.locator('.runner-row').nth(index).locator('.nav-row');
   async function restore(page, choices, options = {}, recovery = [], previous = []) {
     await transport(page, undefined, { auto: true, work: true, quick: true, ...options });
-    await page.addInitScript(({ tabs, selections }) => {
+    await page.addInitScript(({ tabs, selections, singleEntry }) => {
       if (sessionStorage.getItem('startup-seeded')) return;
       sessionStorage.setItem('startup-seeded', 'yes');
       localStorage.setItem('agent-runner-hub.installation', '/fixture/install');
       localStorage.setItem('agent-runner-hub.workspace.v1', JSON.stringify({ version: 1, tabs }));
       localStorage.setItem('agent-runner-hub.preferences.v1', JSON.stringify({ version: 1, language: 'en',
-        theme: 'light', confirmRunnerRemoval: true, singleEntry: { runMode: 'issue-run' }, runnerSelections: selections }));
+        theme: 'light', confirmRunnerRemoval: true, singleEntry, runnerSelections: selections }));
     }, { tabs: choices.map((_, index) => ({ id: tabId(index), name: 'Saved ' + index, createdOrder: index + 1,
       installationRoot: '/fixture/install', launchOnOpen: true, recovery: recovery[index], lastVerified: previous[index] })),
-      selections: Object.fromEntries(choices.flatMap((value, index) => value ? [[tabId(index), value]] : [])) });
+      selections: Object.fromEntries(choices.flatMap((value, index) => value ? [[tabId(index), value]] : [])),
+      singleEntry: options.singleEntry ?? { runMode: 'issue-run' } });
     await page.goto('/');
     await expect(page.locator('.runner-row')).toHaveCount(choices.length);
   }
@@ -30,6 +31,97 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
   })));
   const effects = entry => entry.config.filter(r =>
     ['session_config.select_provider', 'session_config.plan', 'session_config.apply'].includes(r.operation));
+
+  test('Single Entry accepts a saved Target absent from its options and delivers the exact TaskRun identity', async ({ page }) => {
+    const singleEntry = { provider: 'codex', accountIdentity: { agent_id: 'codex', profile_name: 'first' },
+      target: project, runMode: 'task-run' };
+    await restore(page, [null], { singleEntry, startupConfig: {
+      'pty-1': { omitTargets: true }, 'pty-2': { omitTargets: true }, 'pty-3': { omitTargets: true },
+    } });
+    await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
+    await expectQuickChoice(page, 'Account', 'first');
+    await expect(quickField(page, 'Project / Target')).toHaveText('Exact');
+    await expect(quickBar(page).getByRole('status')).toHaveCount(0);
+    const input = page.locator('textarea[data-instruction]');
+    await input.fill('Goal\nConfirm saved Target');
+    await input.press('Enter');
+    await expect.poll(async () => (await evidence(page)).flatMap(e => e.work
+      .filter(r => r.operation === 'work.submit').map(r => r.instruction)))
+      .toEqual(['Target\nOwner: Project\nProject: Exact\n\nGoal\nConfirm saved Target']);
+    expect((await evidence(page)).flatMap(effects)).toEqual([]);
+    expect((await preferences(page)).singleEntry).toEqual(singleEntry);
+  });
+
+  test('startup restoration accepts a matching model and applies a target/model change with incomplete options', async ({ page }) => {
+    const matching = { model: { agent_id: 'codex', model: 'm0', reasoning_effort: 'medium', service_tier: 'default' } };
+    const changed = saved('codex', 'first', 'm2', { target: project });
+    await restore(page, [matching, changed], { startupConfig: {
+      'pty-1': { fault: 'missing' }, 'pty-2': { fault: 'missing' },
+    } });
+    for (const [index, model] of ['m0', 'm2'].entries()) {
+      await runner(page, index).click();
+      await expect(quickField(page, 'Model')).toHaveText(model);
+      await expect(quickBar(page).getByRole('status')).toHaveCount(0);
+    }
+    const [first, second] = await evidence(page);
+    expect(effects(first)).toEqual([]);
+    expect(effects(second).map(r => r.operation)).toEqual(['session_config.plan', 'session_config.apply']);
+    expect(second.settings).toMatchObject({ target: 'project:Exact', model: { id: 'm2', reasoning_effort: 'high' }, service_tier: 'fast' });
+    expect((await preferences(page)).runnerSelections).toEqual({ [tabId(0)]: { ...matching, provider: 'codex' }, [tabId(1)]: changed });
+  });
+
+  for (const combined of [false, true]) test(`startup restoration accepts confirmed ${combined ? 'target and model' : 'model'} absent from options`, async ({ page }) => {
+    const requested = saved('codex', 'first', 'retained-model', combined ? { target: project } : {});
+    await restore(page, [requested], { startupConfig: { 'pty-1': { omitTargets: combined, current: {
+      model: { id: 'retained-model', reasoning_effort: 'high' }, service_tier: 'fast',
+      ...(combined && { target: 'project:Exact' }),
+    } } } });
+    await runner(page, 0).click();
+    await expect(quickField(page, 'Model')).toHaveText('retained-model');
+    await expect(quickBar(page).getByRole('status')).toHaveCount(0);
+    expect(effects((await evidence(page))[0])).toEqual([]);
+    expect((await preferences(page)).runnerSelections[tabId(0)]).toEqual(requested);
+  });
+
+  test('startup restoration rejection clears when Runner independently confirms the saved settings', async ({ page }) => {
+    const requested = saved('codex', 'first', 'm2', { target: project });
+    await restore(page, [requested], { startupConfig: { 'pty-1': { planStatus: 'invalid' } } });
+    await runner(page, 0).click();
+    await expect(quickBar(page).getByRole('status')).toContainText('CONFIG_MODEL_INVALID');
+    expect((await preferences(page)).runnerSelections[tabId(0)]).toEqual(requested);
+    await page.evaluate(async () => {
+      const fixture = window.__nativeFixture;
+      fixture.sessions.get('pty-1').feature.config.current.model = { id: 'm2', reasoning_effort: 'high' };
+      await fixture.publish('pty-1', true);
+    });
+    await expect(quickBar(page).getByRole('status')).toContainText('CONFIG_MODEL_INVALID');
+    await page.evaluate(async () => {
+      const fixture = window.__nativeFixture;
+      Object.assign(fixture.sessions.get('pty-1').feature.config.current, { target: 'project:Exact', service_tier: 'fast' });
+      await fixture.publish('pty-1', true);
+    });
+    await expect(quickField(page, 'Model')).toHaveText('m2');
+    await expect(quickBar(page).getByRole('status')).toHaveCount(0);
+    await expect(page.locator('.hub-activity')).not.toContainText('rejected');
+    expect(effects((await evidence(page))[0]).map(r => r.operation)).toEqual(['session_config.plan']);
+    expect((await preferences(page)).runnerSelections[tabId(0)]).toEqual(requested);
+  });
+
+  test('Quick Settings clears a restoration rejection after Runner applies the requested model', async ({ page }) => {
+    const requested = saved('codex', 'first', 'm2', {
+      model: { agent_id: 'codex', model: 'm2', reasoning_effort: 'medium', service_tier: 'default' },
+    });
+    await restore(page, [requested], { startupConfig: { 'pty-1': { planStatus: 'invalid' } } });
+    await runner(page, 0).click();
+    await expect(quickBar(page).getByRole('status')).toContainText('CONFIG_MODEL_INVALID');
+    await page.evaluate(() => { window.__nativeFixture.sessions.get('pty-1').feature.config.planStatus = 'ready'; });
+    await chooseQuick(page, 'Model', 'm2');
+    await expect(quickField(page, 'Model')).toHaveText('m2');
+    await expect(quickBar(page).getByRole('status')).toHaveCount(0);
+    expect(effects((await evidence(page))[0]).map(r => r.operation))
+      .toEqual(['session_config.plan', 'session_config.plan', 'session_config.apply']);
+    expect((await preferences(page)).runnerSelections[tabId(0)]).toMatchObject(requested);
+  });
 
   test('a restored Runner with only allocation policy initializes from authenticated current settings', async ({ page }) => {
     const allocationPolicy = 'reuse-idle';
@@ -138,8 +230,7 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
     expect(submitted.settings).toMatchObject({ run_mode: 'issue-run', target: 'project:Exact',
       model: { id: 'm2', reasoning_effort: 'high' }, service_tier: 'fast' });
     expect(startupEffects[0].filter(r => r.operation === 'session_config.apply')).toHaveLength(1);
-    expect(effects(submitted)).toEqual([...startupEffects[0],
-      { operation: 'session_config.plan', api_version: 1, desired: {} }]);
+    expect(effects(submitted)).toEqual(startupEffects[0]);
     expect(effects(peer)).toEqual(startupEffects[1]);
     expect(submitted.work.filter(request => request.operation === 'work.submit')).toHaveLength(1);
     expect(peer.settings).toMatchObject({ run_mode: 'pure-direct-run', root: 'D:/Explicit Root',
@@ -220,7 +311,7 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
     ]);
     await runner(page, 0).click();
     const bar = page.getByRole('region', { name: 'Runner quick settings' });
-    await expect(bar.getByRole('status')).toContainText(/verified identity or combination.*model/);
+    await expect(bar.getByRole('status')).toContainText(/Could not resolve saved settings.*model/);
     await runner(page, 2).click();
     await expect(bar.getByRole('status')).toContainText('CONFIG_PROVIDER_UNAVAILABLE');
     expect(Object.values((await preferences(page)).runnerSelections)).toEqual([conflict, cleared, unavailable]);

@@ -40,7 +40,7 @@ test('confirmed tab settings retain the verified account when Apply invalidates 
     const freshTab = new HubSelections(() => service, () => {});
     const cleared = new HubSelections(() => service, () => {}, { initialized: true });
     for (const selections of [freshTab, cleared])
-      selections.synchronizeConfirmed(service, { run_mode: 'issue-run' }, service.actual.current, service.catalog);
+      selections.synchronizeConfirmed(service, { run_mode: 'issue-run' }, service.actual.current);
     return { account: service.actual.current.account, fresh: freshTab.defaults, cleared: cleared.defaults };
   });
   expect(result.fresh).toMatchObject({ accountIdentity: result.account, runMode: 'issue-run' });
@@ -138,13 +138,13 @@ test('Hub Activity projects every category without diagnostics or admission succ
       unknown: application({}, undefined, 'unknown'), partial: application({}, { apply_status: 'partial' }, 'unavailable'),
       unavailable: application({}, { apply_status: 'applied' }, 'unavailable'),
       success: application({}, { apply_status: 'applied' }), accepted: application({ state: 'accepted' }),
-      errors: ['chooseTarget', 'defaultsUnresolved', 'incomplete', 'unsupported', 'requestFailed'].map(k => key({ detail: { key: 'config.' + k } })) };
+      errors: ['chooseTarget', 'incomplete', 'unsupported', 'requestFailed'].map(k => key({ detail: { key: 'config.' + k } })) };
   });
   expect(result.active).toEqual(Object.fromEntries(['inspecting', 'catalog', 'planning', 'applying', 'verifying'].map(k => [k, 'activity.' + k])));
   expect(result.requests).toEqual({ sending: 'activity.sending', queued: 'activity.queued', 'pending-interaction': 'activity.interaction' });
   expect(result).toMatchObject({ options: 'activity.options', outcomes: ['activity.notSent', 'activity.rejected', 'activity.failure'], unknown: 'activity.unknown', partial: 'activity.partial', unavailable: 'activity.finalUnavailable', success: 'activity.success', accepted: 'activity.verifying' });
   expect(result.idle).toBeUndefined();
-  expect(result.errors).toEqual(['chooseTarget', 'defaultsUnresolved', 'incomplete', 'unsupported', 'inspectionFailed'].map(k => 'activity.' + k));
+  expect(result.errors).toEqual(['chooseTarget', 'incomplete', 'unsupported', 'inspectionFailed'].map(k => 'activity.' + k));
 });
 for (const draft of [{ allocationPolicy: 'reuse-idle' }, { root: 'C:/explicit' }]) {
   test('current non-execution draft can initialize: ' + JSON.stringify(draft), async ({ page }) => {
@@ -187,13 +187,13 @@ for (const account of ['first', 'second', { obsolete: true }]) for (const extra 
         tabCommits.push(v); store.saveRunner(id, v);
       }, () => true, () => ({ selection: { agent_id: 'codex', account: fixture.current.account.profile_name } }));
       await tab.inspectOptions(); tab.initialize();
-      const restored = { defaults: choices.defaults, desired: entryDefaultsToDesired(choices.defaults, choices.catalog).desired,
+      const restored = { defaults: choices.defaults, desired: entryDefaultsToDesired(choices.defaults, service.observedAgentId).desired,
         raw, after: localStorage.getItem(key), commits: commits.length, issue: store.issue, tab: tab.defaults, tabCommits };
       const exact = choices.catalog.options.accounts[0];
       choices.setDefault('accountIdentity', exact);
       while (choices.loadingOptions) await new Promise(resolve => setTimeout(resolve, 0));
       return { ...restored, exact, saved: new HubPreferences().value.singleEntry,
-        explicitDesired: entryDefaultsToDesired(choices.defaults, choices.catalog).desired };
+        explicitDesired: entryDefaultsToDesired(choices.defaults, service.observedAgentId).desired };
     }, { key, account, extra });
     expect(result.defaults).toEqual({ initialized: true, ...extra });
     expect(result.desired).not.toHaveProperty('account'); expect(result.commits).toBe(0);
@@ -239,7 +239,7 @@ test('a removed saved account stays visible while interaction can choose a verif
   });
   expect(result.defaults.accountIdentity).toEqual({ agent_id: 'removed', profile_name: 'retained' });
   expect(result.accounts).toContainEqual({ agent_id: 'codex', profile_name: 'second' });
-  expect(result.commits).toEqual([]); expect(result.detail).toBeTruthy();
+  expect(result.commits).toEqual([]); expect(result.detail).toBe('');
 });
 
 test('Hub preference projection rejects sensitive per-tab runtime fields', async ({ page }) => {
@@ -364,7 +364,7 @@ test('Hub rejects incomplete availability and requires explicit Direct Root', as
     const selections = new HubSelections(() => service, () => {}, {}, v => commits.push(v), () => true, () => ({ selection: { agent_id: 'codex', account: fixture.current.account.profile_name } }));
     await selections.inspectOptions(); const blocked = { defaults: selections.defaults, commits: commits.length };
     fixture.inspection = inspection; await selections.inspectOptions();
-    return { blocked, unresolved: entryDefaultsToDesired({ ...selections.defaults, runMode: 'direct-run' }, selections.catalog).unresolved };
+    return { blocked, unresolved: entryDefaultsToDesired({ ...selections.defaults, runMode: 'direct-run' }, service.observedAgentId, 'task-run').unresolved };
   });
   expect(result.blocked).toEqual({ defaults: {}, commits: 0 }); expect(result.unresolved).toEqual(['root']);
 });

@@ -205,6 +205,7 @@ export class RunnerSession {
     const recovery = this.control.recovery;
     if (!this.tabRecord || !observation || !this.control.observationFresh || recovery.busy
       || recovery.saved?.reference && !recovery.saved.runMode) return;
+    this.quick.observeSettings(observation);
     if (features?.generation && this.hubSelections)
       this.reconcileObservedSettings(features.generation, observation.run_mode, observation.target);
     // Fresh settings do not confirm historical work recovery or retire its retained hint.
@@ -220,9 +221,8 @@ export class RunnerSession {
     const baseline = this.observedSettings?.generation === generation
       ? this.observedSettings : (this.observedSettings = { generation });
     const mode = runModes.find(mode => mode === runMode);
-    const supported = this.control.config.currentCatalog?.options.run_modes.includes(runMode);
-    const changedMode = baseline.mode !== undefined && supported && mode !== baseline.mode ? mode : undefined;
-    if (mode && (baseline.mode === undefined || supported || this.reservation)) baseline.mode = mode;
+    const changedMode = baseline.mode !== undefined && mode !== baseline.mode ? mode : undefined;
+    if (mode) baseline.mode = mode;
 
     const verified = target?.binding_state === 'unset' && target.owner === '' && target.project === '' ? null
       : target?.binding_state === 'bound' && (target.owner === 'Workspace' || target.owner === 'Project' && target.project)
@@ -546,16 +546,7 @@ export class RunnerSession {
     if (settings && !same(settings, submissionSettings(current))) throw new HubError(msg('config.stalePlan'));
     if (control.config.uncertain) throw new HubError(msg('config.partial'));
     if (this.references.hasUncertainMutation) throw new HubError(msg('runtime.references.unresolved'));
-    let prepared = text;
-    if (current.run_mode === 'task-run' && !brief) {
-      try { prepared = prepareTaskRunInstruction(text, current.target); }
-      catch {
-        const retained = (control.commandUnresolved || control.typedRun.pending || control.typedRun.uncertain)
-          ? control.config.currentCatalog : undefined;
-        const catalog = retained ?? (await control.config.inspect(undefined, true))?.catalog;
-        prepared = prepareTaskRunInstruction(text, current.target, catalog);
-      }
-    }
+    const prepared = current.run_mode === 'task-run' && !brief ? prepareTaskRunInstruction(text, current.target) : text;
     await selection.preflight();
     selection.assertReadyForDelivery();
     if (this.disposed || this.view.closing || this.foregroundInteraction)

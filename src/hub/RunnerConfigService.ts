@@ -1,7 +1,7 @@
 import { msg, errorText, HubError, type HubText } from './i18n';
 import type { ConnectedRunMode } from './RunnerRecovery';
 import { RunnerOptionCatalogs } from './RunnerOptionCatalogs';
-import { copy, same, record, isInspection, isTestSelection, isSessionProvider, sameInstallation, isPlan, isApply, validatePage, uniqueOptions, validDesired,
+import { copy, same, record, isInspection, isTestSelection, isSessionProvider, sameInstallation, isPlan, isApply, validatePage, uniqueOptions,
   type ConfigAccount, type ConfigCapability, type ConfigCatalog, type ConfigDesired, type ConfigIdentity,
   type ConfigInspect, type ConfigPlan, type ConfigApply, type ConfigSettings, type ConfigRequest, type FeatureSnapshot,
   type FeatureAdmission, type FeatureResult, type BoundTestSelection, type SessionProvider,
@@ -278,15 +278,14 @@ export class RunnerConfigService {
     return receipt.reply;
   }
   async selectProvider(agentId: string) {
-    const catalog = this.providers;
-    if (this.busy || this.closed || this.uncertain || this.providerOutcomeUnknown || !catalog
-      || catalog.current_agent_id !== this.observedAgentId || !this.transport.available()
-      || !catalog.providers.some(p => p.agent_id === agentId && p.available)) return;
+    const current = this.observedAgentId;
+    if (this.busy || this.uncertain || !current || !this.supports('select_provider') || !this.transport.available()) return;
+    if (agentId === current) return { confirmed: true, changed: false };
     this.error = '';
     this.activity = 'applying'; this.changed();
     try {
       const receipt = await this.request({ operation: 'session_config.select_provider', api_version: 1,
-        expected_agent_id: catalog.current_agent_id, agent_id: agentId });
+        expected_agent_id: current, agent_id: agentId });
       const reply = receipt.reply;
       if (receipt.phase === 'completed' && record(reply) && reply.api_version === 1) {
         if (receipt.state === 'accepted' && reply.current_agent_id === agentId && typeof reply.changed === 'boolean') {
@@ -633,9 +632,8 @@ export class RunnerConfigService {
     this.planned = undefined;
     const identity = this.transport.identity(), version = this.draftVersion, desired = copy(this.draft);
     const providerRevision = this.providerRevision;
-    if (!identity || !this.catalog || !this.actual || !same(identity, this.catalog.identity)
-      || !validDesired(desired, this.actual.current, this.catalog) || !this.transport.available()) {
-      this.error = msg('config.invalidCombination'); this.changed(); return;
+    if (!identity || !this.supports('plan') || !this.transport.available()) {
+      this.error = msg('config.notReady'); this.changed(); return;
     }
     this.activity = 'planning'; this.changed();
     try {
@@ -663,13 +661,19 @@ export class RunnerConfigService {
     const retained = this.actual?.revision === plan.revision ? this.actual : undefined;
     const latest = retained ?? await this.page(planned.identity);
     this.assertIdentity(planned.identity);
-    const size = this.capability?.options_page_size;
     if (this.plan !== plan || providerRevision !== this.providerRevision || planned.draftVersion !== this.draftVersion
-      || latest.revision !== plan.revision || latest.effective.agent_id !== this.catalog?.inspection.effective.agent_id
-      || !size || !validatePage(latest, latest, 0, size))
+      || latest.revision !== plan.revision || latest.effective.agent_id !== this.observedAgentId)
       throw new HubError(msg('config.stalePlan'));
     if (!retained) this.observeVerifiedPage(latest);
     return latest;
+  }
+  async readSettings() {
+    const identity = this.transport.identity();
+    if (!identity) throw new HubError(msg('config.notReady'));
+    if (this.actual && this.inspectedSettings === this.observedSettings) return this.actual;
+    const actual = await this.page(identity);
+    this.observeVerifiedPage(actual);
+    return actual;
   }
   async apply(onConfirmed?: (application: ConfigApplication) => void, stillApplicable?: () => boolean) {
     if (!this.canApply || !this.plan || !this.planned) return;

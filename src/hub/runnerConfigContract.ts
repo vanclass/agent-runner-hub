@@ -1,5 +1,4 @@
 import type { RunnerObservation } from './runnerControl';
-import type { OptionCatalog } from './RunnerOptionCatalogs';
 import type { WorkCapability, WorkRequest } from './runnerWork';
 import type { RecoveryCapability, RecoveryRequest } from './RunnerRecovery';
 import type { RunCapability, RunRequest } from './runnerRunContract';
@@ -173,17 +172,4 @@ export function uniqueOptions(options: ConfigOptions) {
     && new Set(options.accounts.map(a => JSON.stringify([a.agent_id, a.profile_name]))).size === options.accounts.length
     && new Set(options.models.map(m => m.id)).size === options.models.length
     && new Set(options.run_modes).size === options.run_modes.length;
-}
-export function validDesired(desired: ConfigDesired, current: ConfigSettings, catalog: OptionCatalog) {
-  const final = { ...current, ...desired }, { options } = catalog;
-  if (desired.target !== undefined && !options.targets.some(t => t.id === final.target)) return false;
-  if (desired.run_mode !== undefined && !options.run_modes.includes(final.run_mode)) return false;
-  if (desired.root !== undefined && (!final.root || !['direct-run', 'pure-direct-run'].includes(final.run_mode))) return false;
-  if (desired.account || desired.model || desired.service_tier) {
-    const model = options.models.find(m => m.id === final.model.id);
-    return final.account.agent_id === catalog.inspection.effective.agent_id
-      && same(final.account, catalog.inspection.model_options_account) && options.accounts.some(a => same(a, final.account))
-      && !!model && model.reasoning_efforts.includes(final.model.reasoning_effort) && model.service_tiers.includes(final.service_tier);
-  }
-  return true;
 }
