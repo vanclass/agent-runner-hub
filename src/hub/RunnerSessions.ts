@@ -164,7 +164,8 @@ export class RunnerSession {
   }
 
   constructor(tab: RunnerTabRecord | Pick<RunnerTabRecord, 'installationRoot'>,
-    private changed: () => boolean | void, restored = false, catalogs?: RunnerOptionCatalogs) {
+    private changed: () => boolean | void, restored = false, catalogs?: RunnerOptionCatalogs,
+    observeAccountUsage?: (payload: unknown) => void) {
     this.tabRecord = 'id' in tab ? tab : undefined;
     this.installationRoot = tab.installationRoot;
     // Empty display fields remain private until the workspace assigns a tab at promotion.
@@ -176,7 +177,7 @@ export class RunnerSession {
         this.connected ||= this.control.snapshot.state === 'ready';
         this.captureVerified(); this.observeSubmission(); this.syncTerminalInput(); return this.changed();
       }
-    }, catalogs);
+    }, catalogs, observeAccountUsage);
     this.quick = new RunnerQuickConfig(this.control, () => this.hubSelections,
       () => !this.disposed && !this.reservation && !this.view.closing && this.view.status === 'running'
         && !this.view.submitting && !this.submissionUncertain
@@ -669,7 +670,7 @@ export class RunnerSessions {
       const session = new RunnerSession({ installationRoot }, () => {
         this.navigation.observe(undefined, session.control.work);
         changed();
-      }, false, this.optionCatalogs);
+      }, false, this.optionCatalogs, this.observeAccountUsage);
       return session;
     }, () => this.changed(),
     (session, root) => this.retainRestartFailure(session, root), event => this.lifecycle(event));
@@ -694,7 +695,8 @@ export class RunnerSessions {
   constructor(defaults: EntryDefaults = {}, saveDefaults: (value: EntryDefaults) => void = () => {},
     savedSelections: Record<string, EntryDefaults> = {},
     private readonly saveSelections: (id: string, value: EntryDefaults) => void = () => {},
-    private readonly forgetSelection: (id: string) => void = () => {}) {
+    private readonly forgetSelection: (id: string) => void = () => {},
+    private readonly observeAccountUsage?: (payload: unknown) => void) {
     this.savedSelections = { ...savedSelections };
     this.entry = new SingleEntry(() => [...this.sessions.values()],
       (location, token, provider, mode) => {
@@ -941,7 +943,7 @@ export class RunnerSessions {
       throw new HubError(msg('restart.cleanupFailed'));
     }
     if (!owns()) return 'removed';
-    const replacement = new RunnerSession(tab, this.changed, !hidden, this.optionCatalogs);
+    const replacement = new RunnerSession(tab, this.changed, !hidden, this.optionCatalogs, this.observeAccountUsage);
     replacement.setTheme(this.terminalTheme);
     replacement.setDraft(session.view.draft ?? '');
     session.failedDrafts.transferTo(replacement.failedDrafts);
@@ -1046,7 +1048,7 @@ export class RunnerSessions {
     }
     this.navigation.restore(this.workspace.presentation);
     for (const tab of tabs) {
-      const session = new RunnerSession(tab, this.changed, true, this.optionCatalogs);
+      const session = new RunnerSession(tab, this.changed, true, this.optionCatalogs, this.observeAccountUsage);
       session.setTheme(this.terminalTheme);
       this.sessions.set(tab.id, session);
       this.bindSelections(session, undefined, tab.launchOnOpen);
@@ -1068,7 +1070,7 @@ export class RunnerSessions {
     this.restore();
     const order = ++this.order;
     const session = new RunnerSession({ id: crypto.randomUUID(), createdOrder: order, name: `Runner ${order}`,
-      installationRoot: location, launchOnOpen: true }, this.changed, false, this.optionCatalogs);
+      installationRoot: location, launchOnOpen: true }, this.changed, false, this.optionCatalogs, this.observeAccountUsage);
     session.setTheme(this.terminalTheme);
     this.addSession(session, initialMode);
     if (token && !session.reserve(token)) throw new HubError(msg('runtime.session.reservationFailed'));

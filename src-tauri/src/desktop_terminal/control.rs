@@ -30,6 +30,8 @@ pub mod interaction;
 pub mod presentation;
 #[path = "events.rs"]
 pub mod events;
+#[path = "account_usage.rs"]
+mod account_usage;
 #[cfg(windows)]
 #[path = "generated_images.rs"]
 pub mod generated_images;

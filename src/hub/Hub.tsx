@@ -9,6 +9,7 @@ import { createHubLogCapture } from './HubLogCapture';
 import { HubPreferences } from './preferences';
 import { NotificationSoundPlayer } from './notificationSoundPlayback';
 import { HubWorkNotifications } from './HubWorkNotifications';
+import { HubAccountUsage } from './HubAccountUsage';
 import { resolveTerminalTheme } from './terminalTheme';
 import { errorText, initializeHubLanguage, useHubTranslation, type HubText } from './i18n';
 import { ApplicationMenu, type ApplicationPreferences } from './ApplicationMenu';
@@ -29,10 +30,11 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
     return store;
   });
   const { t, tr } = useHubTranslation();
+  const [accountUsage] = useState(() => new HubAccountUsage());
   const [sessions] = useState(() => {
     const owner = new RunnerSessions(preferences.value.singleEntry,
       singleEntry => preferences.update({ singleEntry }), preferences.value.runnerSelections,
-      (id, value) => preferences.saveRunner(id, value), id => preferences.forgetRunner(id));
+      (id, value) => preferences.saveRunner(id, value), id => preferences.forgetRunner(id), accountUsage.receive);
     owner.setTerminalTheme(resolveTerminalTheme(preferences.terminalTheme, preferences.value.theme));
     return owner;
   });

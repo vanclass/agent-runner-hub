@@ -155,7 +155,8 @@ export class RunnerControl {
   releaseAttachments(lease: symbol) {
     if (this.attachmentLease === lease) { this.attachmentLease = undefined; this.changed(); }
   }
-  constructor(private readonly emit: () => boolean | void, catalogs?: RunnerOptionCatalogs) {
+  constructor(private readonly emit: () => boolean | void, catalogs?: RunnerOptionCatalogs,
+    private readonly observeAccountUsage?: (payload: unknown) => void) {
     const changed = this.changed;
     const run = (id: string, request: RunRequest) =>
       invoke<FeatureAdmission>('runner_feature', { id, request: { feature: 'run', request } });
@@ -298,6 +299,7 @@ export class RunnerControl {
   private receiveEvent({ topic, payload }: RunnerNotification) {
     if (!this.covers(topic)) return;
     switch (topic) {
+      case 'account.usage.changed': this.observeAccountUsage?.(payload); return;
       case 'work.changed': this.work.receive(payload); break;
       case 'recovery.changed': this.recovery.receive(payload); break;
       case 'generated_images.changed': this.images.receive(payload); break;

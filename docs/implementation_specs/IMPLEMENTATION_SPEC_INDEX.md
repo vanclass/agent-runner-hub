@@ -14,6 +14,8 @@
 
 ## 영역 등록부
 
+- [Hub account usage observations](account_usage.md) covers authenticated usage events, cross-session tracking, restoration and local account removal. Owners are [native projection](../../src-tauri/src/desktop_terminal/account_usage.rs) and the [Hub store](../../src/hub/HubAccountUsage.ts). Focused checks are the [Windows pipe fixture](../../src-tauri/tests/control_handles.rs) and [Chromium tests](../../tests/e2e/account-usage.mjs).
+
 - Hub-window file ingress and layout-neutral destination feedback: [Attachment selection and delivery](runner_terminals.md#structured-foreground-interactions); owners `../../src/hub/hubFileDrop.ts`, `../../src/hub/Hub.tsx` and `../../src/hub/Workspace.tsx`; focused checks `../../tests/e2e/hub-file-drop.mjs` through `../../tests/e2e/runners.spec.mjs`. Physical transfer evidence routes independently to [Windows file-drop acceptance](native_automation.md#windows-file-drop-acceptance-boundary).
 
 - Original PTY output and shared Single Entry/Runner composer sizing: [Runner output](runner_terminals.md#original-runner-terminal-output); owners `../../src/hub/RunnerTerminal.tsx`, `../../src/hub/runnerControl.ts`, `../../src/hub/RunnerSessions.ts`, `../../src/hub/RunnerComposer.tsx`, `../../src/hub/SingleEntryComposer.tsx` and `../../src/hub/ComposerPresentation.tsx`; focused checks `../../tests/e2e/pty-viewport.mjs`, `../../tests/e2e/log-viewport.mjs`, `../../tests/e2e/composer-submission.mjs` and `../../tests/native/webdriver/terminal-presentation.mjs`. Native protocol transport coverage remains in `../../src-tauri/src/desktop_terminal/presentation_tests.rs`.

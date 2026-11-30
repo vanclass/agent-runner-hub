@@ -33,10 +33,12 @@ import { registerComposerSubmission } from './composer-submission.mjs';
 import { registerInstructionHistory } from './instruction-history.mjs';
 import { registerHubFileDrop } from './hub-file-drop.mjs';
 import { registerGeneratedConsumer } from './generated-consumer.mjs';
+import { registerAccountUsage } from './account-usage.mjs';
 
 test.setTimeout(90_000);
 test.use({ navigationTimeout: 60_000 });
 registerGeneratedConsumer({ test, expect, transport, configure, generatedFixture });
+registerAccountUsage({ test, expect, transport, configure, create: createPrepared });
 registerPtyViewport({ test, expect, transport, configure, create: createWork });
 registerComposerSubmission({ test, expect, transport, configure, create: createWork });
 registerInstructionHistory({ test, expect, transport, configure, create: createWork });
@@ -118,6 +120,7 @@ async function transport(page, freshTarget, referenceOptions) {
       sessions.get(id).channel.onmessage({ type: 'exit', id, code, error: null, settled: true, control, ...result });
     const topics = ['runner.observation.changed', 'work.changed', 'recovery.changed', 'generated_images.changed',
       'brief.changed', 'run.changed'];
+    if (referenceOptions?.accountUsage) topics.push('account.usage.changed');
     const recoveryLifecycle = c => ({ reference: c.reference, run_mode: c.runMode, lifecycle_version: 1,
       authoritative: true, ownership: 'available', disposition: c.disposition,
       eligibility: c.ineligible ? 'ineligible' : 'eligible' });

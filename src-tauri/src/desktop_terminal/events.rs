@@ -1,4 +1,4 @@
-use super::{Protocol, RequestKind};
+use super::{Protocol, RequestKind, account_usage};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -9,6 +9,7 @@ const TOPICS: &[(&str, &str, &str)] = &[
     ("generated_images.changed", "runner", "generated_images"),
     ("brief.changed", "runner", "brief"),
     ("run.changed", "runner", "run"),
+    (account_usage::TOPIC, "runner", "account"),
 ];
 
 #[derive(Clone, Debug, Serialize)]
@@ -21,6 +22,7 @@ fn payload_for(topic: &str, payload: &Value) -> Option<Value> {
     const SAFE_INTEGER: u64 = 9_007_199_254_740_991;
     let positive = |v: &Value| v.as_u64().is_some_and(|n| (1..=SAFE_INTEGER).contains(&n));
     match topic {
+        account_usage::TOPIC => account_usage::project(payload),
         "recovery.changed" => super::recovery::Response::connected_event(payload),
         "work.changed" => {
             let action = payload["change"].as_str()?;

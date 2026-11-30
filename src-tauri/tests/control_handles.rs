@@ -56,7 +56,12 @@ topic='runner.observation.changed'
 source=dict(kind='runner',owner='observation')
 images_topic='generated_images.changed'
 images_source=dict(kind='runner',owner='generated_images')
-event_cap=dict(version=1,event_types={topic:source,images_topic:images_source})
+usage_topic='account.usage.changed'
+usage_source=dict(kind='runner',owner='account')
+event_types={topic:source,images_topic:images_source}
+if os.environ.get('HUB_CONTROL_OBSERVATION_FAILURE')!='1':
+    event_types[usage_topic]=usage_source
+event_cap=dict(version=1,event_types=event_types)
 subscription=None
 sequence=0
 def publish(event_type, source, payload):
@@ -82,10 +87,15 @@ while True:
     assert request_id>previous
     previous=request_id
     if packet['operation']=='events.subscribe':
-        assert packet['api_version']==1 and packet['event_types']==[topic,images_topic]
+        assert packet['api_version']==1 and packet['event_types']==list(event_types)
         subscription=request_id
         sequence=0
-        send(request_id=request_id,status='accepted',phase='completed',api_version=1,subscription_id=subscription,event_types=[topic,images_topic])
+        send(request_id=request_id,status='accepted',phase='completed',api_version=1,subscription_id=subscription,event_types=list(event_types))
+        if usage_topic in event_types:
+            publish(usage_topic,usage_source,dict(agent_id='codex',profile_name='Exact.Case',account_label='Display label',
+                observed_at_unix_us=1234567890123456,observations=dict(five_hour_remaining_percent='1.1234567890123456789',
+                    weekly_resets_at=123.5,five_hour_resets_at=None,available_reset_credits=0,extra_field='discard'),
+                extra_field='discard'))
         continue
     send(request_id=request_id,status='accepted',phase='queued')
     if packet['operation']=='recovery.observe':
@@ -256,7 +266,12 @@ fn authenticated_roundtrip(observation_failure: bool) {
     let second_session = second.get_argv().windows(2).find(|pair| pair[0] == "--session-id").unwrap()[1].to_string_lossy();
     assert_ne!(session, second_session);
     let mut child = pair.slave.spawn_command(command).unwrap();
-    let client: std::sync::Arc<control::Client> = launch.bind_with_updates(child.process_id().unwrap(), false, |_| {});
+    let (usage_tx, usage_rx) = std::sync::mpsc::channel();
+    let client: std::sync::Arc<control::Client> = launch.bind_with_updates(child.process_id().unwrap(), false, move |update| {
+        if let control::Update::Notification { notification } = update {
+            if notification.topic == "account.usage.changed" { let _ = usage_tx.send(notification.payload); }
+        }
+    });
     drop(pair.slave);
     let deadline = Instant::now() + Duration::from_secs(10);
     while client.snapshot().state == "connecting" && Instant::now() < deadline { thread::sleep(Duration::from_millis(10)); }
@@ -270,7 +285,16 @@ fn authenticated_roundtrip(observation_failure: bool) {
     assert!(!public.contains(&private_key), "Private launch key reached public snapshot");
     for private in ["key", "process_id", "session_id", "connection_id"] { assert!(!public.contains(private)); }
     assert!(ready.generated_images_supported);
-    assert_eq!(ready.coverage, ["runner.observation.changed", "generated_images.changed"]);
+    let mut coverage = vec!["runner.observation.changed", "generated_images.changed"];
+    if !observation_failure {
+        coverage.push("account.usage.changed");
+        let payload = usage_rx.recv_timeout(Duration::from_secs(2)).expect("Missing native account usage notification");
+        assert_eq!(payload, serde_json::json!({"agent_id":"codex", "profile_name":"Exact.Case",
+            "account_label":"Display label", "observed_at_unix_us":1234567890123456_i64,
+            "observations":{"five_hour_remaining_percent":"1.1234567890123456789", "weekly_resets_at":123.5,
+                "five_hour_resets_at":null, "available_reset_credits":0}}));
+    }
+    assert_eq!(ready.coverage, coverage);
     let exact: control::recovery::Reference = serde_json::from_value(serde_json::json!({
         "version":1,"family":"direct-run","session_id":"retained-pipe","generation_id":"generation-1",
         "thread_id":"thread-1","resume_id":"","source_exec_run_id":"exec-1"})).unwrap();
