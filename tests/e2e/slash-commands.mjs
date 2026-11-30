@@ -2,6 +2,38 @@
 import { drop } from './composer-attachments.mjs';
 
 export function registerSlashCommands({ test, expect, transport, configure, create, entry }) {
+  test('active work forwards ordered commands while earlier command receipts are pending', async ({ page }) => {
+    await transport(page, undefined, { work: true, auto: true });
+    await configure(page); await create(page);
+    await page.evaluate(async () => {
+      const fixture = window.__nativeFixture, session = fixture.sessions.get('pty-1');
+      session.control.observation.execution.owned_execution_alive = true;
+      fixture.emit('pty-1', '\x1b[?9001l\x1b[?2004l');
+      const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
+      bridge.invoke = async (command, args) => {
+        if (command !== 'runner_command') return invoke(command, args);
+        fixture.commands.push(args);
+        const id = 7000 + fixture.commands.length;
+        session.control.results.push({ id, command: args.command, state: 'queued', phase: 'queued' });
+        await fixture.publish(args.id);
+        return { state: 'submitted', id, generation: session.control.features.generation };
+      };
+      await fixture.publish('pty-1');
+    });
+    const input = page.locator('.runner-composer textarea');
+    const commands = [' /sta ', '/status', '/resume'];
+    for (const command of commands) { await input.fill(command); await input.press('Enter'); }
+    await input.fill('new draft during active work');
+    await expect.poll(() => page.evaluate(() => window.__nativeFixture.commands.map(c => c.command))).toEqual(commands);
+    await page.evaluate(() => {
+      const fixture = window.__nativeFixture, results = fixture.sessions.get('pty-1').control.results;
+      for (const result of results.reverse()) Object.assign(result, { phase: 'completed',
+        state: result.command === '/status' ? 'accepted' : 'rejected', code: 'FIXTURE_DISPOSITION' });
+      return fixture.publish('pty-1');
+    });
+    await expect(input).toHaveValue('new draft during active work');
+  });
+
   test('Single Entry slash command can reach admission while option loading is held', async ({ page }) => {
     await transport(page, undefined, { work: true, auto: true });
     await page.addInitScript(() => {
@@ -89,14 +121,15 @@ export function registerSlashCommands({ test, expect, transport, configure, crea
     return f.publish(f.typedSessionId);
   });
 
-  test('typed Run clears and reopens the focused editor at the matching receipt', async ({ page }) => {
+  test('typed Run keeps the focused editor editable before the matching receipt', async ({ page }) => {
     const input = await typedRun(page, 'held');
     const base = await height(input);
     const args = '  한글 "quoted" tail\t  '.repeat(50);
     await input.fill(' \t/run\t' + args);
     expect(await height(input)).toBeGreaterThan(base);
     await input.press('Enter');
-    await expect(input).toHaveAttribute('readonly', '');
+    await expect(input).toBeEditable();
+    await expect(input).toHaveValue('');
     expect(await height(input)).toBeCloseTo(base, 0);
     await input.press('Enter');
     await expect.poll(() => requestTrace(page)).toEqual({
@@ -108,15 +141,12 @@ export function registerSlashCommands({ test, expect, transport, configure, crea
       f.sessions.get(f.typedSessionId).control.features.results.push({ ...f.typedReceipt, id: f.typedReceipt.id + 1 });
       return f.publish(f.typedSessionId);
     });
-    await expect(input).toHaveAttribute('readonly', '');
-    await expect(input).toHaveValue(' \t/run\t' + args);
+    await expect(input).toBeEditable();
+    await page.keyboard.insertText('next 한글 draft');
     await releaseTypedReceipt(page);
-    await expect(input).toHaveValue('');
+    await expect(input).toHaveValue('next 한글 draft');
     await expect(input).toBeEditable();
     await expect(input).toBeFocused();
-    await input.press('Control+z');
-    await expect(input).toHaveValue('');
-    await page.keyboard.insertText('next 한글 draft');
     await page.evaluate(() => {
       const f = window.__nativeFixture;
       f.sessions.get(f.typedSessionId).control.features.results.find(r => r.id === f.typedReceipt.id).reply.run.dispatch_status = 'returned';
@@ -138,18 +168,17 @@ export function registerSlashCommands({ test, expect, transport, configure, crea
       await input.press('Enter');
       const trace = { requests: [{ operation: 'run.invoke', api_version: 1, text }], staged: [], commands: [], writes: [] };
       await expect.poll(() => requestTrace(page)).toEqual(trace);
-      await expect(input).toHaveValue(draft);
       if (fault === 'not-sent' || fault === 'rejected') {
+        await expect(input).toHaveValue(draft);
         await expect(input).toBeEditable();
         expect(await height(input)).toBeCloseTo(base, 0);
         await input.fill(draft + 'edited');
         expect(await height(input)).toBeGreaterThan(base);
         await input.press('Control+z');
         await expect(input).toHaveValue(draft);
-        await input.press('Control+z');
-        await expect(input).toHaveValue('');
       } else {
-        await expect(input).toBeDisabled();
+        await expect(input).toHaveValue('');
+        await expect(input).toBeEditable();
         expect(await height(input)).toBeCloseTo(base, 0);
         await input.dispatchEvent('keydown', { key: 'Enter', bubbles: true });
       }
@@ -209,9 +238,9 @@ export function registerSlashCommands({ test, expect, transport, configure, crea
     await expect(selections).toHaveCount(0);
     await input.fill('/run one delivery');
     await input.press('Enter');
-    await expect(input).toHaveAttribute('readonly', '');
-    await drop(page, ['/fixture/ignored-pending-drop.txt']);
-    await expect(selections).toHaveCount(0);
+    await expect(input).toBeEditable();
+    await drop(page, ['/fixture/next-pending-drop.txt']);
+    await expect.poll(selectedPaths).toEqual(['/fixture/next-pending-drop.txt']);
 
     for (const { open, draft, path } of owners) {
       await open.click();
@@ -222,7 +251,7 @@ export function registerSlashCommands({ test, expect, transport, configure, crea
     await tab(submittingId).click();
     await expect(input).toHaveValue('');
     await expect(input).toBeEditable();
-    await expect(selections).toHaveCount(0);
+    await expect.poll(selectedPaths).toEqual(['/fixture/next-pending-drop.txt']);
     for (const { open, draft, path } of owners) {
       await open.click();
       await expect(editor).toHaveValue(draft);
@@ -287,7 +316,6 @@ export function registerSlashCommands({ test, expect, transport, configure, crea
         await page.waitForTimeout(650);
         const input = page.getByRole('textbox', { name: path === 'Runner' ? 'Runner instructions' : 'Single Entry instructions', exact: true });
         if (path === 'Single Entry') await entry(page, text); else await input.fill(text);
-        const button = input;
         await input.press('Enter');
         if (path === 'Single Entry') {
           await expect(page.getByRole('main', { name: 'Runner workspace', exact: true })).toBeVisible();
@@ -300,8 +328,8 @@ export function registerSlashCommands({ test, expect, transport, configure, crea
         }
         await expect.poll(() => page.evaluate(() => window.__nativeFixture.commands.map(c => c.command))).toEqual([text]);
         if (fault === 'queued' || fault === 'disconnect') {
-          await expect(input).toHaveValue(text);
-          await expect(input).toBeDisabled();
+          await expect(input).toHaveValue('');
+          await expect(input).toBeEditable();
           await page.evaluate(fault => {
             const fixture = window.__nativeFixture, c = fixture.sessions.get('pty-1').control;
             if (fault === 'disconnect') c.state = 'disconnected'; else c.results[0].state = 'outcome-unknown';
@@ -309,14 +337,13 @@ export function registerSlashCommands({ test, expect, transport, configure, crea
           }, fault);
           await page.waitForTimeout(650);
         }
-        await expect(input).toHaveValue(fault === 'completed' ? '' : text);
+        const uncertain = ['outcome-unknown', 'transport-error', 'queued', 'disconnect'].includes(fault);
+        await expect(input).toHaveValue(fault === 'completed' || uncertain ? '' : text);
         if (fault === 'transport-error')
           await expect(page.locator('.hub-activity')).toContainText('Delivery outcome unknown');
-        if (['outcome-unknown', 'transport-error', 'queued', 'disconnect'].includes(fault)) {
-          await expect(input).toBeDisabled();
-          if (path === 'Single Entry') await expect(button).toBeDisabled();
+        if (uncertain) {
+          await expect(input).toBeEditable();
           await input.dispatchEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true });
-          if (path === 'Single Entry') await button.dispatchEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true });
           await page.waitForTimeout(600);
         } else if (fault !== 'completed') {
           if (path === 'Runner') await expect(input).toBeEnabled();
@@ -335,15 +362,15 @@ export function registerSlashCommands({ test, expect, transport, configure, crea
             return fixture.publish('pty-1');
           });
           await page.waitForTimeout(650);
-          await expect(input).toBeDisabled();
+          await expect(input).toBeEditable();
+          await input.fill('draft after the uncertain command');
           await page.evaluate(() => {
             const fixture = window.__nativeFixture, result = fixture.sessions.get('pty-1').control.results[0];
             result.state = 'rejected'; result.phase = 'completed';
             return fixture.publish('pty-1');
           });
-          if (path === 'Runner') await expect(input).toBeEnabled();
-          else await expect(input).toBeEnabled();
-          await expect(input).toHaveValue(text);
+          await expect(input).toBeEditable();
+          await expect(input).toHaveValue('draft after the uncertain command');
         }
       });
     }

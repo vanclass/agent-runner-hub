@@ -86,6 +86,12 @@ async function semanticWork(browser, hub, connection, workRoot, route, presentat
     if (!supported) throw new BlockedPrerequisite('Installed Runner does not offer Pure Direct for isolated semantic work acceptance');
     await hub.edit('mode', 'pure-direct-run');
     await hub.edit('directRoot', workRoot);
+    if (!single) await hub.wait(async () => {
+      const { observation } = await hub.observations.snapshot(connection);
+      const location = observation?.context_location;
+      return observation?.run_mode === 'pure-direct-run' && location?.kind === 'direct_root'
+        && location.path.replaceAll('\\', '/').toLowerCase() === workRoot.replaceAll('\\', '/').toLowerCase();
+    }, 'The Runner did not confirm the requested Pure Direct mode and root');
   }
   const instruction = single
     ? 'Reply HUB_SINGLE_ENTRY_ACCEPTANCE. No tools or file/settings changes.'
@@ -125,7 +131,7 @@ async function semanticWork(browser, hub, connection, workRoot, route, presentat
     const snapshot = await hub.observations.snapshot(connection);
     submitted ??= workSubmissions(snapshot).find(r => !priorBySession.get(connection.session)?.has(r.id));
     if (!submitted && performance.now() > admissionDeadline)
-      throw new UnverifiedObservation('Original work admission was not observed; do not resubmit');
+      return true;
     if (submitted?.state === 'rejected') throw new BlockedPrerequisite('Read-only work rejected: ' + submitted.code);
     if (submitted?.state === 'outcome-unknown') throw new UnverifiedObservation('Work effect unknown; do not replay');
     completed = submitted && workObservations(snapshot).find(work => work.submission_request_id === submitted.id && work.terminal);
@@ -147,7 +153,8 @@ async function semanticWork(browser, hub, connection, workRoot, route, presentat
     if (error instanceof BlockedPrerequisite) throw error;
     throw new UnverifiedObservation(error.message);
   });
-  assert.ok(submitted && completed.started_event_id > 0, 'Canonical work start must be observed');
+  if (!submitted) throw new UnverifiedObservation('Original work admission was not observed; do not resubmit');
+  assert.ok(completed?.started_event_id > 0, 'Canonical work start must be observed');
   assert.equal(completed.outcome, 'succeeded', 'Actual read-only Provider work must succeed');
   const identity = { tab: connection.tab, session: connection.session, generation: connection.generation };
   const result = { originalRequestId: submitted.id, started: completed.started_event_id,

@@ -1,4 +1,5 @@
 import type { HubText } from './i18n';
+import { isInputDelivery } from './runnerWork';
 import type { RunnerSessions } from './RunnerSessions';
 import type { HubEvent, HubLog } from './HubLog';
 
@@ -50,6 +51,11 @@ export function createHubLogCapture(log: HubLog) {
       const run = session.control.typedRun.settlement;
       if (run) once(`${instance}:typed-run:${identity(run)}`, event('delivery', 'typed-run', run.state,
         run.state === 'accepted' ? 'request_accepted' : code(run.detail) || run.state));
+      for (const result of snapshot.results) {
+        if (result.phase === 'completed' || result.state === 'outcome-unknown')
+          once(`${instance}:command:${snapshot.features?.generation}:${result.id}:${result.state}`,
+            event('delivery', 'command', result.state, diagnosticCode(result.code) || result.state));
+      }
       for (const application of session.control.config.applications) {
         const receipt = application.receipt;
         const outcome = application.result?.outcome_unknown ? 'unknown' : application.result?.apply_status
@@ -60,6 +66,10 @@ export function createHubLogCapture(log: HubLog) {
       for (const attempt of session.control.work.attempts) {
         const work = attempt.work, key = `${instance}:work:${identity(attempt)}`;
         if (work) {
+          if (isInputDelivery(work)) {
+            once(`${key}:input:${work.state}`, event('delivery', 'work-input', work.state, diagnosticCode(work.code) || work.state));
+            continue;
+          }
           if (work.admission === 'admitted') once(`${key}:admitted`, event('task', 'work-admitted', 'admitted'));
           if (work.started_event_id > 0) once(`${key}:started`, event('task', 'work-started', 'started'));
           if (work.terminal || ['unknown', 'incomplete', 'interrupted', 'rejected'].includes(work.state))

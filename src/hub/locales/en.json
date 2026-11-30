@@ -134,7 +134,6 @@
     "storageFailed": "Hub log storage is unavailable ({{code}}). Existing history is preserved. Check app-local storage before restarting."
   },
   "interaction": {
-    "foregroundBlocked": "Runner requires foreground attention. Structured interaction support in Hub is deferred.",
     "commandSubmitted": "Command submitted through authenticated control. Check its final receipt.",
     "runDelivered": "Runner accepted the Run request."
   },
@@ -239,9 +238,10 @@
     "reuseIdle": "Reuse any idle Runner",
     "allocationHelp": "Always create a new Runner by default. Reuse checks the exact visible Runner again before assignment.",
     "configuring": "Allocated {{name}} · verifying requested settings…",
-    "observing": "{{name}} · submitted once; waiting for Runner admission and start evidence…",
     "started": "{{name}} · Runner verified start (event {{event}}). Full output is in its tab.",
     "liveStarted": "{{name}} · Discussion has started. Full output is in its tab.",
+    "inputDelivered": "Follow-up delivered.",
+    "inputRejected": "Follow-up rejected by Runner: {{code}}.",
     "retained": "Runner work: {{state}}. Ownership retained; do not resend. Continue in the owning Runner tab.",
     "rejected": "Instruction unsent or admission rejected: {{code}}. Draft retained.",
     "unavailable": "Work is unavailable, busy or owns unfinished work. Verify that Runner supports submit, status and API/terminal discovery, or review the existing work. Instruction was not resubmitted.",
@@ -333,12 +333,8 @@
     },
     "session": {
       "ownershipChanged": "Runner input ownership changed. Instruction unsent.",
-      "notRunning": "This Runner process is not running.",
-      "submissionPending": "Input submission is already pending for this Runner.",
-      "entryReserved": "Single Entry holds this Runner. Resolve its assignment first.",
-      "previousUnknown": "Previous PTY delivery outcome is unknown. Check this Runner directly; Hub will not replay the instruction.",
       "inputUnavailable": "Runner input is unavailable. Instruction unsent.",
-      "deliveryUnknown": "PTY delivery outcome unknown. Draft retained; check the Runner terminal. Hub will not retry.",
+      "deliveryUnknown": "Run delivery is unconfirmed. Check the Runner terminal for the outcome.",
       "reservationFailed": "New Runner reservation failed.",
       "deliveryFailure": "Delivery outcome unknown: {{diagnostic}}. Not retried."
     },

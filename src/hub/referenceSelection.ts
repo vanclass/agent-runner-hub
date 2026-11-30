@@ -21,7 +21,7 @@ type CandidateState = 'capturing' | 'staged' | 'registering' | 'queued' | 'pendi
   | 'registered' | 'removing' | 'removed' | 'rejected' | 'failed' | 'cancelled' | 'outcome-unknown';
 export type Candidate = { key: number; path: string; sessionId?: string; source?: 'clipboard';
   phase: CandidateState; requestId?: number; removalId?: number; cancelRequested?: boolean; removalBlocked?: boolean;
-  reconciled?: boolean; submitted?: boolean; thumbnail?: string; image?: Blob; detail?: HubText };
+  reconciled?: boolean; submitted?: boolean; retryRequired?: boolean; thumbnail?: string; image?: Blob; detail?: HubText };
 const pending = (state: string) => ['sending', 'queued', 'pending-interaction'].includes(state);
 const identity = (items: Reference[]) => items.map(item => item.reference_id).join(',');
 const inactive = (state: string) => ['removed', 'cancelled'].includes(state);
@@ -40,7 +40,6 @@ export class RunnerReferenceSelection {
   private picking = 0;
   private disposed = false;
   private submission?: { lease: symbol; candidates: Candidate[]; verified: boolean };
-  private frozen = false;
   readonly previews: LocalPreviews;
   constructor(private owner: RunnerControl | undefined, private readonly changed: () => void) {
     this.previews = new LocalPreviews(changed);
@@ -66,10 +65,49 @@ export class RunnerReferenceSelection {
     this.candidates.forEach(item => { item.sessionId = undefined; item.path = item.image ? '' : item.path; });
     return true;
   }
-  freeze() { if (this.locked || this.picking || this.staging) throw new HubError(msg('runtime.references.finishEditing')); this.frozen = true; }
+  takeDraft() {
+    if (this.locked || this.picking || this.staging || this.registering || this.listing)
+      throw new HubError(msg('runtime.references.finishEditing'));
+    const selection = new RunnerReferenceSelection(this.owner, this.changed);
+    selection.takeFrom(this, item => !item.retryRequired, false, false);
+    return selection;
+  }
+  retainFailed(source: RunnerReferenceSelection) {
+    this.takeFrom(source, item => source.state(item) === 'outcome-unknown'
+      || item.requestId !== undefined && !inactive(source.state(item)), true);
+  }
+  takeFrom(source: RunnerReferenceSelection, include: (item: Candidate) => boolean = () => true,
+    retryRequired = false, preview = true) {
+    if (source.owner && source.owner !== this.owner) throw new HubError(msg('runtime.references.originChanged'));
+    const moved = source.candidates.filter(candidate => !candidate.submitted && include(candidate));
+    for (const candidate of moved) {
+      candidate.retryRequired = retryRequired;
+      source.releasePreview(candidate);
+      candidate.key = ++this.sequence;
+      candidate.sessionId ??= this.owner?.sessionId;
+      this.candidates.push(candidate);
+      if (preview && candidate.image) candidate.thumbnail = URL.createObjectURL(candidate.image);
+      else if (preview && previewFormat(candidate.path)?.category === 'image') this.previews.load(candidate.key, candidate.path);
+    }
+    source.candidates = source.candidates.filter(item => !moved.includes(item));
+    if (!retryRequired && source.otherPending.length) {
+      this.otherPending = source.otherPending;
+      this.reviewedOthers = source.reviewedOthers;
+      source.otherPending = []; source.reviewedOthers = '';
+    }
+  }
+  get hasDraft() {
+    return this.candidates.some(item => !item.submitted && !item.retryRequired && !inactive(this.state(item)));
+  }
+  get hasUncertainMutation() {
+    return this.candidates.some(item => this.state(item) === 'outcome-unknown');
+  }
+  get ownsPendingReferences() {
+    return !!this.submission && (this.submission.candidates.length > 0 || this.otherPending.length > 0);
+  }
   get capable() { return !!this.owner?.snapshot.references?.capability; }
   get removable() { return !!this.control.snapshot.references?.removalCapability; }
-  get locked() { return this.frozen || !!this.submission; }
+  get locked() { return !!this.submission; }
   get deliveryLease() { return this.submission?.verified ? this.submission.lease : undefined; }
   get paths() { return this.candidates.map(item => item.path); }
   get results() { return this.owner?.snapshot.references?.results ?? []; }
@@ -282,7 +320,7 @@ export class RunnerReferenceSelection {
         throw new HubError(msg('runtime.control.referenceUnavailable'));
       return;
     }
-    if (this.unresolvedResults() || this.candidates.some(item => this.state(item) === 'outcome-unknown'))
+    if (this.unresolvedResults() || this.hasUncertainMutation)
       throw new HubError(msg('runtime.references.unresolved'));
     if (this.candidates.some(item => !item.cancelRequested && item.removalId !== undefined && this.state(item) === 'removed'))
       throw new HubError(msg('runtime.references.cancelFailed'));
@@ -341,12 +379,11 @@ export class RunnerReferenceSelection {
       if (this.state(candidate) !== 'removed') return;
     } else if (!['rejected', 'failed'].includes(this.state(candidate))) return;
     candidate.requestId = undefined; candidate.removalId = undefined;
-    candidate.cancelRequested = false; candidate.reconciled = false;
+    candidate.cancelRequested = false; candidate.reconciled = false; candidate.retryRequired = false;
     candidate.phase = 'staged'; candidate.detail = undefined;
     this.changed();
   }
   finishSubmission(delivered: boolean, discardDelivered = false) {
-    this.frozen = false;
     const submission = this.submission;
     if (!submission) return;
     if (delivered) {

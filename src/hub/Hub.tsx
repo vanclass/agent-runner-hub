@@ -3,7 +3,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { RunnerSessions } from './RunnerSessions';
 import { Sidebar } from './Sidebar';
 import { Workspace } from './Workspace';
-import { useHubFileDrop, runnerAttachmentsDisabled, entryAttachmentsDisabled } from './hubFileDrop';
+import { useHubFileDrop, runnerAttachmentsDisabled } from './hubFileDrop';
 import { HubLog } from './HubLog';
 import { createHubLogCapture } from './HubLogCapture';
 import { HubPreferences } from './preferences';
@@ -103,7 +103,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
   const dropSession = sessions.get(selectedId ?? undefined) ?? sessions.getFailure(selectedId ?? undefined);
   const fileDrop = useHubFileDrop(dropHost, selectedId === null ? {
     key: 'single-entry', selection: sessions.entry.attachments,
-    disabled: () => setupRequired || entryAttachmentsDisabled(sessions.entry),
+    disabled: () => setupRequired,
   } : dropSession ? {
     key: selectedId, selection: dropSession.references,
     disabled: () => setupRequired || runnerAttachmentsDisabled(dropSession),
@@ -138,7 +138,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
       preferences.saveNotificationSound(category, sound);
       setSoundSelections(preferences.notificationSounds);
     } },
-    allocationPolicy: sessions.entry.allocationPolicy, reuseEditable: sessions.entry.editable,
+    allocationPolicy: sessions.entry.allocationPolicy,
     onAllocationPolicy: value => sessions.entry.setDefault('allocationPolicy', value),
     onShortcutsSave: value => {
       preferences.update({ shortcuts: value });

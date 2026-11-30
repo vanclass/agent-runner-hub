@@ -13,7 +13,8 @@ export type WorkCapability = { version: 1; operations: string[]; run_modes: stri
 export type WorkObservation = {
   observation_id: string; origin: 'api' | 'terminal'; submission_request_id: number | null; run_mode: string;
   state: 'dispatching' | 'instruction_admitted' | 'execution_started' | 'active' | 'suspended' | 'incomplete'
-    | 'succeeded' | 'failed' | 'interrupted' | 'unknown' | 'rejected';
+    | 'succeeded' | 'failed' | 'interrupted' | 'unknown' | 'rejected'
+    | 'accepted' | 'pending' | 'delivered' | 'uncertain';
   admission: 'pending' | 'admitted' | 'rejected' | 'unknown';
   work_id: { kind: string; id: string; role_id?: string; workload_name?: string; original_session_id?: string } | null; execution_id: string;
   result?: unknown;
@@ -24,6 +25,9 @@ export type WorkObservation = {
 export type WorkAttempt = { identity: ConfigIdentity; readonly instruction?: string; submissionId?: number; submission?: FeatureResult; observationId?: string;
   status?: FeatureResult; work?: WorkObservation; uncertain: boolean; notSent: boolean; notified?: boolean };
 export type WorkActivity = 'idle' | 'running' | 'attention' | 'completed' | 'failed' | 'interrupted' | 'unknown';
+export function isInputDelivery(work?: WorkObservation) {
+  return work?.work_id?.kind === 'direct_input' || work?.work_id?.kind === 'task_input';
+}
 function issueActionSignal(attempt: WorkAttempt | undefined, observation: RunnerObservation) {
   const signal = observation.issue_run_user_action;
   const work = attempt?.work;
@@ -87,13 +91,21 @@ function validWork(value: unknown, original?: number, allowUnknown = false): val
     || Number(value.started_event_id) > Number(value.event_id) || !Number.isSafeInteger(value.owner_revision)
     || Number(value.owner_revision) < 0 || typeof value.run_mode !== 'string' || !value.run_mode
     || !allowUnknown && !runModes.includes(value.run_mode as typeof runModes[number])) return false;
-  return ['dispatching', 'instruction_admitted', 'execution_started', 'active', 'suspended', 'incomplete', 'succeeded',
-    'failed', 'interrupted', 'unknown', 'rejected'].includes(String(value.state))
+  const input = record(value.work_id) && (value.work_id.kind === 'task_input' && value.run_mode === 'task-run'
+    || value.work_id.kind === 'direct_input' && ['direct-run', 'pure-direct-run'].includes(value.run_mode));
+  const deliveryState = { accepted: 'pending', pending: 'pending', delivered: 'succeeded',
+    rejected: 'rejected', uncertain: 'unknown', unknown: 'unknown' };
+  const validState = input ? typeof value.state === 'string' && Object.hasOwn(deliveryState, value.state)
+    && value.outcome === deliveryState[value.state as keyof typeof deliveryState] && value.started_event_id === 0
+    && value.admission === 'admitted' && value.terminal === ['delivered', 'rejected'].includes(value.state)
+    : ['dispatching', 'instruction_admitted', 'execution_started', 'active', 'suspended', 'incomplete', 'succeeded',
+      'failed', 'interrupted', 'unknown', 'rejected'].includes(String(value.state));
+  return validState
     && ['pending', 'admitted', 'rejected', 'unknown'].includes(String(value.admission))
     && ['pending', 'succeeded', 'failed', 'interrupted', 'incomplete', 'unknown', 'rejected'].includes(String(value.outcome))
     && typeof value.terminal === 'boolean' && ['code', 'owner', 'execution_id'].every(k => typeof value[k] === 'string')
     && (value.work_id === null || record(value.work_id) && (allowUnknown && !runModes.includes(value.run_mode as typeof runModes[number])
-      || ['direct_turn', 'task', 'issue', 'subagent_turn'].includes(String(value.work_id.kind)))
+      || input || ['direct_turn', 'task', 'issue', 'subagent_turn'].includes(String(value.work_id.kind)))
       && typeof value.work_id.kind === 'string' && !!value.work_id.kind
       && typeof value.work_id.id === 'string' && !!value.work_id.id
       && ['role_id', 'workload_name', 'original_session_id'].every(k => (value.work_id as Record<string, unknown>)[k] === undefined
@@ -118,9 +130,8 @@ export class RunnerWork {
   private inventoryVerified = false;
   private coverage = false;
   private deferredWork: WorkObservation[] = [];
-  private wakeStart?: () => void;
-  private pendingStart?: { attempt: WorkAttempt; coverageInterrupted: boolean; checkedRevision?: number };
-  private refreshing?: { attempt: WorkAttempt; revision: number; result: Promise<FeatureResult> };
+  private readonly pendingDelivery = new Map<WorkAttempt, number | undefined>();
+  private refreshing?: { attempt: WorkAttempt; result: Promise<FeatureResult> };
   private discoveryPaused = false;
   private viewed = false;
   unread = false;
@@ -145,7 +156,19 @@ export class RunnerWork {
     }
     return latest;
   }
-  get current() { return this.latest(this.attempts); }
+  get current() { return this.latest(this.attempts.filter(attempt => !isInputDelivery(attempt.work))); }
+  hasExecution(mode: string) {
+    return this.attempts.some(attempt => attempt.work?.run_mode === mode && !attempt.work.terminal
+      && ['execution_started', 'active'].includes(attempt.work.state)
+      && this.hasConfirmedStart(attempt));
+  }
+  delivery(attempt: WorkAttempt, observation?: RunnerObservation) {
+    const work = attempt.work;
+    if (this.hasConfirmedStart(attempt) || observation && this.hasLiveIssueStart(attempt, observation)
+      || work?.state === 'delivered' && !attempt.uncertain) return 'delivered';
+    if (attempt.notSent || !attempt.uncertain && (work?.admission === 'rejected' || work?.terminal)) return 'rejected';
+    return attempt.uncertain ? 'unknown' : 'pending';
+  }
   hasLiveObservation(attempt: WorkAttempt) {
     return this.liveObservations.has(attempt);
   }
@@ -170,7 +193,7 @@ export class RunnerWork {
         .every(id => typeof id === 'string' && id.length > 0);
   }
   get presentedAttempts() {
-    return this.attempts.filter(a => !this.previousAttempts.has(a)
+    return this.attempts.filter(a => !isInputDelivery(a.work) && !this.previousAttempts.has(a)
       && (!a.work || a.work.event_id > this.presentationAfter));
   }
   beginPresentation() {
@@ -185,12 +208,12 @@ export class RunnerWork {
   }
   coverageChanged(covered: boolean) {
     this.inventoryUnverified ||= this.coverage && !covered;
-    if (this.pendingStart && (this.coverage || covered)) this.pendingStart.coverageInterrupted = true;
+    if (this.coverage || covered)
+      for (const attempt of this.pendingDelivery.keys()) this.pendingDelivery.set(attempt, undefined);
     this.coverage = covered;
     this.coverageRevision++;
     this.inventoryVerified = false;
     this.inventoryDirty = covered;
-    this.wakeStart?.();
   }
   syncInventory() {
     if (!this.inventoryDirty || this.discoveryPaused || this.busy || this.inventory
@@ -207,7 +230,6 @@ export class RunnerWork {
     const revision = this.coverageRevision;
     this.inventory = this.readInventory(revision).finally(() => {
       this.inventory = undefined;
-      this.wakeStart?.();
       this.changed();
     });
     return this.inventory;
@@ -221,12 +243,11 @@ export class RunnerWork {
     if (revision !== this.coverageRevision) throw new HubError(msg('work.unavailable'));
     this.inventoryVerified = true;
     this.inventoryUnverified = false;
-    this.wakeStart?.();
   }
   get busy() { return !!this.waiting; }
   get writing() { return this.waiting?.request.operation === 'work.submit'; }
   get activity(): WorkActivity {
-    const attempt = this.latest(this.attempts.filter(a => !a.notSent && (a.uncertain || !a.work?.terminal))) ?? this.current;
+    const attempt = this.latest(this.attempts.filter(a => !isInputDelivery(a.work) && !a.notSent && (a.uncertain || !a.work?.terminal))) ?? this.current;
     return this.activityFor(attempt);
   }
   private activityFor(attempt?: WorkAttempt): WorkActivity {
@@ -278,7 +299,6 @@ export class RunnerWork {
     const receipt = snapshot?.results.find(r => r.id === wait?.id && r.feature === 'work' && r.operation === wait?.request.operation);
     if (receipt) { this.progress = copy(receipt); if (settled(receipt)) wait?.finish(copy(receipt)); }
     if (state === 'disconnected') this.close();
-    this.wakeStart?.();
   }
   receive(payload: Record<string, unknown>) {
     if (!this.identity || !['created', 'updated'].includes(String(payload.change)) || !isWork(payload.work)) return;
@@ -365,6 +385,7 @@ export class RunnerWork {
     if (previous && (previous.started_event_id > 0 && work.started_event_id !== previous.started_event_id
       || previous.admission === 'admitted' && work.admission !== 'admitted' || work.owner_revision < previous.owner_revision
       || previous.work_id && !same(previous.work_id, work.work_id)
+      || isInputDelivery(previous) && previous.terminal && previous.state !== work.state
       || work.event_id === previous.event_id && !same(work, previous))) {
       this.confirmedStarts.delete(attempt); attempt.uncertain = true; return;
     }
@@ -378,11 +399,11 @@ export class RunnerWork {
     if (work.started_event_id > 0) this.confirmedStarts.add(attempt);
     else this.confirmedStarts.delete(attempt);
     attempt.uncertain = work.outcome === 'unknown' || work.admission === 'unknown';
-    if (work.terminal && !attempt.notified && ['succeeded', 'failed', 'interrupted', 'incomplete', 'rejected'].includes(work.outcome)) {
+    if (!isInputDelivery(work) && work.terminal && !attempt.notified
+      && ['succeeded', 'failed', 'interrupted', 'incomplete', 'rejected'].includes(work.outcome)) {
       attempt.notified = true;
       this.unread ||= !this.viewed && this.presentedAttempts.includes(attempt);
     }
-    this.wakeStart?.();
     this.changed();
   }
   private request(request: WorkRequest, attempt?: WorkAttempt, attachmentLease?: symbol): Promise<FeatureResult> {
@@ -429,42 +450,26 @@ export class RunnerWork {
       }, () => finish(unknown()));
     });
   }
-  async submit(instruction: string, attachmentLease?: symbol, onAttempt?: (attempt: WorkAttempt) => void) {
-    if (this.blocked || this.busy || !instruction.trim() || instruction.includes('\0') || instruction.trimStart().startsWith('/'))
+  async submit(instruction: string, attachmentLease?: symbol) {
+    if (this.busy || !instruction.trim() || instruction.includes('\0') || instruction.trimStart().startsWith('/'))
       throw new HubError(msg('work.unavailable'));
     const identity = this.transport.identity();
     if (!identity) throw new HubError(msg('work.unavailable'));
     const attempt: WorkAttempt = { identity: copy(identity), instruction, uncertain: false, notSent: true };
     this.attempts.push(attempt);
-    this.pendingStart = { attempt, coverageInterrupted: false };
-    onAttempt?.(attempt);
     try {
       const result = await this.request({ operation: 'work.submit', api_version: 1, instruction }, attempt, attachmentLease);
       attempt.submission = copy(result);
       if (result.state === 'not-sent' || result.admission === 'rejected') { attempt.notSent = true; return attempt; }
       attempt.notSent = false;
       if (!attempt.submissionId || !attempt.work) attempt.uncertain = true;
-      await this.awaitStart(attempt);
+      this.pendingDelivery.set(attempt, this.coverage ? this.coverageRevision : undefined);
+      this.changed();
       return attempt;
     } catch (reason) {
       if (attempt.submissionId || !attempt.notSent) attempt.uncertain = true;
       throw reason;
-    } finally {
-      if (attempt.notSent && this.pendingStart?.attempt === attempt) this.pendingStart = undefined;
     }
-  }
-  private async awaitStart(attempt: WorkAttempt) {
-    const done = () => this.closed || attempt.uncertain || !attempt.work || attempt.work.started_event_id > 0
-      || attempt.work.terminal || ['suspended', 'incomplete', 'failed', 'unknown'].includes(attempt.work.state);
-    if (!done() && !this.coverage && this.pendingStart?.attempt === attempt)
-      this.pendingStart.coverageInterrupted = true;
-    const interrupted = () => this.pendingStart?.attempt === attempt && this.pendingStart.coverageInterrupted;
-    if (!done() && !interrupted()) await new Promise<void>(resolve => {
-      const finish = () => { clearTimeout(timer); this.wakeStart = undefined; resolve(); };
-      const timer = setTimeout(finish, deliveryTimeoutMs);
-      this.wakeStart = () => { if (done() || interrupted()) finish(); };
-    });
-    if (interrupted()) await this.syncSubmission();
   }
   async refreshStatus() {
     const attempt = this.current;
@@ -482,44 +487,30 @@ export class RunnerWork {
       return { operation: 'work.status', api_version: 1, submission_request_id: attempt.submissionId };
   }
   syncSubmission() {
-    const pending = this.pendingStart;
-    if (!pending) return;
-    const { attempt } = pending;
-    if (this.hasConfirmedStart(attempt) || attempt.work?.terminal
-      || !attempt.uncertain && attempt.work?.admission === 'rejected') {
-      this.pendingStart = undefined;
-      return;
+    for (const [attempt, checked] of this.pendingDelivery) {
+      const state = this.delivery(attempt);
+      if (state === 'delivered' || state === 'rejected') { this.pendingDelivery.delete(attempt); continue; }
+      if (checked === this.coverageRevision || this.busy || this.refreshing) continue;
+      const request = this.refreshRequest(attempt);
+      if (!request || !this.transport.available(request.operation)) continue;
+      this.pendingDelivery.set(attempt, this.coverageRevision);
+      return this.refresh(attempt, request);
     }
-    if (!pending.coverageInterrupted) return;
-    const request = this.refreshRequest(attempt);
-    if (!request) return;
-    if (this.refreshing) {
-      if (this.refreshing.attempt !== attempt) return;
-      if (this.refreshing.revision === this.coverageRevision) pending.checkedRevision = this.coverageRevision;
-      return this.refreshing.result;
-    }
-    // A read that leaves the start unresolved is bounded to this coverage revision.
-    if (pending.checkedRevision === this.coverageRevision || this.busy
-      || !this.transport.available(request.operation)) return;
-    pending.checkedRevision = this.coverageRevision;
-    return this.refresh(attempt, request);
   }
   private refresh(attempt: WorkAttempt, request?: WorkRequest) {
     if (!request) return;
     if (this.refreshing) return this.refreshing.attempt === attempt ? this.refreshing.result : undefined;
     if (this.busy) return;
-    const revision = this.coverageRevision;
     const result = this.request(request).finally(() => {
       this.refreshing = undefined;
       this.changed();
     });
-    this.refreshing = { attempt, revision, result };
+    this.refreshing = { attempt, result };
     return result;
   }
   close() {
     if (this.closed) return;
     this.closed = true;
-    this.wakeStart?.();
     this.capability = undefined;
     const wait = this.waiting;
     if (wait) wait.finish({ id: wait.id ?? 0, feature: 'work', operation: wait.request.operation,

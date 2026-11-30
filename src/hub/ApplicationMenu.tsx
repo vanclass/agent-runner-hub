@@ -20,7 +20,7 @@ type Display = typeof domainOptions[number]['value'];
 
 export type ApplicationPreferences = {
   installation: RunnerInstallation | null; onVerified: (value: RunnerInstallation) => void;
-  allocationPolicy: Allocation; reuseEditable: boolean; onAllocationPolicy: (value: Allocation) => void;
+  allocationPolicy: Allocation; onAllocationPolicy: (value: Allocation) => void;
   confirmRemoval: boolean; onConfirmRemoval: (value: boolean) => void;
   theme: Theme; onTheme: (value: Theme) => void;
   terminalTheme: TerminalThemePreference; onTerminalTheme: (value: TerminalThemePreference) => void;
@@ -162,7 +162,7 @@ export function ApplicationMenu({ workspace, ...props }: ApplicationPreferences 
     runner: () => <>
       {editorItem('installation', 'location.installation', '⌂', displayPath, location)}
       {choiceItem('allocation', 'work.allocationPolicy', '⇄', allocationOptions, props.allocationPolicy,
-        props.onAllocationPolicy, !props.reuseEditable, t('work.allocationHelp'))}
+        props.onAllocationPolicy, false, t('work.allocationHelp'))}
       <MenuItem id="removal" label={t('tabs.confirmPreference')} checked={props.confirmRemoval}
         value={t(props.confirmRemoval ? 'menu.on' : 'menu.off')} onSelect={() => props.onConfirmRemoval(!props.confirmRemoval)} />
     </>,
@@ -188,7 +188,7 @@ export function ApplicationMenu({ workspace, ...props }: ApplicationPreferences 
     if (submenu === 'retention') return <RetentionPopover value={props.retentionDays}
       onApply={value => { props.onRetentionDays(value); goBack(); }} onCancel={goBack} />;
     if (submenu === 'allocation') return choiceItem('allocation', 'work.allocationPolicy', '', allocationOptions,
-      props.allocationPolicy, props.onAllocationPolicy, !props.reuseEditable);
+      props.allocationPolicy, props.onAllocationPolicy);
     if (submenu === 'theme') return choiceItem('theme', 'preferences.theme', '', themes, props.theme, props.onTheme);
     if (submenu === 'terminal-theme') return choiceItem('terminal-theme', 'preferences.terminalTheme', '', terminalThemes,
       props.terminalTheme, props.onTerminalTheme);

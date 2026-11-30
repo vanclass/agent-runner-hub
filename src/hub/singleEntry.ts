@@ -1,11 +1,9 @@
 import { msg, errorText, HubError, type HubText } from './i18n';
 import { HubSelections, type EntryCatalogAccess } from './HubSelections';
 import type { RunnerSession } from './RunnerSessions';
-import { commandNamed, isRunnerCommand, type RunnerObservation, type CommandAttempt } from './runnerControl';
-import { submitConfiguredWork } from './runnerSubmission';
+import { commandNamed, controlTiming, isRunnerCommand, type RunnerObservation } from './runnerControl';
+import { SubmissionQueue, submissionOutcome, submitConfiguredWork, type SubmissionReceipt } from './runnerSubmission';
 import { copy, type ConfigAccount, type SessionProvider } from './runnerConfigContract';
-import type { WorkAttempt } from './runnerWork';
-import type { BriefResult } from './RunnerBrief';
 import { RunnerReferenceSelection } from './referenceSelection';
 import { InstructionHistory } from './instructionHistory';
 
@@ -16,11 +14,12 @@ export type EntryDefaults = { target?: Target; model?: Model; accountIdentity?: 
   provider?: SessionProvider; providerPreferences?: ProviderPreferences;
   runMode?: string; root?: string; allocationPolicy?: 'always-new' | 'reuse-idle' | 'reuse-same-mode'; initialized?: true };
 
-export type EntryPhase = 'editing' | 'preparing' | 'writing' | 'incomplete' | 'delivered' | 'unknown';
+type EntrySubmission = {
+  text: string; defaults: EntryDefaults; brief: boolean; command: boolean;
+  selection?: RunnerReferenceSelection; revision: number; token: symbol;
+};
+type EntryReceipt = { submission: EntrySubmission; session: RunnerSession };
 
-type EntryAttempt = { session: RunnerSession; token: symbol; text: string; draftRevision: number;
-  selection: RunnerReferenceSelection; attempt?: WorkAttempt; command?: CommandAttempt;
-  brief?: { result: BriefResult; lease?: symbol } };
 
 // Runner's /target and /files projections establish a released, idle surface for reassignment.
 export function idleReason(session: RunnerSession) {
@@ -43,16 +42,15 @@ export class SingleEntry {
   readonly instructionHistory = new InstructionHistory();
   composerCompact = false;
   readonly selections: HubSelections;
-  attachments: RunnerReferenceSelection;
+  readonly attachments: RunnerReferenceSelection;
   get defaults() { return this.selections.defaults; }
   get catalog() { return this.selections.catalog; }
-  get loadingOptions() { return this.selections.loadingOptions; }
-  phase: EntryPhase = 'editing';
   detail: HubText = '';
   runnerId?: string;
-  private submissionToken?: symbol;
+  private readonly submissions = new SubmissionQueue();
+  private reported?: symbol;
   private draftRevision = 0;
-  private active?: EntryAttempt;
+  private readonly receipts = new Map<SubmissionReceipt, EntryReceipt>();
   constructor(private readonly list: () => readonly RunnerSession[],
     private readonly create: (location: string, token: symbol, provider?: string) => { session: RunnerSession; launched: Promise<void>; promoted?: boolean },
     private readonly changed: () => void, defaults: EntryDefaults = {},
@@ -60,249 +58,154 @@ export class SingleEntry {
     optionsSource: () => RunnerSession | undefined = () => this.list()[0],
     private readonly affiliation: (id: string) => string | undefined = () => undefined,
     catalogs?: EntryCatalogAccess) {
-    this.selections = new HubSelections(() => optionsSource()?.control.config, changed, defaults, saveDefaults, () => this.editable,
+    this.selections = new HubSelections(() => optionsSource()?.control.config, changed, defaults, saveDefaults, () => true,
       service => {
         const control = optionsSource()?.control;
         return control?.config === service && control.observationFresh ? control.snapshot.observation : undefined;
       }, undefined, false, catalogs);
     this.attachments = new RunnerReferenceSelection(undefined, changed);
   }
+
+  private async allocate(submission: EntrySubmission, location?: string) {
+    const { defaults, command, token } = submission;
+    const provider = command ? undefined : defaults.provider ?? defaults.accountIdentity?.agent_id;
+    const policy = defaults.allocationPolicy ?? 'always-new';
+    if (policy !== 'always-new') for (const candidate of this.list()) {
+      if (!candidate.assignmentAvailable || policy === 'reuse-same-mode'
+        && (!defaults.runMode || this.affiliation(candidate.view.id) !== defaults.runMode)) continue;
+      try { await candidate.control.fresh(true); } catch { continue; }
+      if (provider && candidate.control.config.observedAgentId !== provider || idleReason(candidate)
+        || !candidate.reserve(token)) continue;
+      return { session: candidate, provider, reused: true };
+    }
+    if (!location) throw new HubError(msg('runtime.entry.noEligible'));
+    return { ...this.create(location, token, provider), provider, reused: false };
+  }
   get allocationPolicy() { return this.defaults.allocationPolicy ?? 'always-new'; }
-  get pending() { return this.phase === 'preparing' || this.phase === 'writing'; }
-  get progress() { return this.pending && this.active?.session.control.brief.busy
-    ? this.active.session.control.brief.detail : this.detail; }
-  get editable() { return this.phase === 'editing' || this.phase === 'delivered'; }
+
   private clearDraft() {
     this.draft = '';
     this.draftRevision++;
     this.instructionHistory.reset();
   }
   setDraft(value: string) {
-    if (!this.editable) return;
     this.composerCompact = false;
     if (value !== this.draft) this.draftRevision++;
     this.draft = value;
-    this.phase = 'editing';
     this.changed();
   }
   setDefault<K extends keyof EntryDefaults>(key: K, value: EntryDefaults[K]) { this.selections.setDefault(key, value); }
-  async submit(location?: string, focus: (id: string) => void = () => {}, briefRun = false) {
-    if (!this.editable || !this.draft.trim()) return;
-    if (this.loadingOptions && (briefRun || !isRunnerCommand(this.draft))) {
-      this.detail = msg('config.notReady'); this.changed(); return;
-    }
-    if (briefRun && this.defaults.runMode !== 'issue-run') return;
-    const text = this.draft, defaults = copy(this.defaults), token = Symbol('Single Entry submission');
-    const provider = briefRun || !isRunnerCommand(text) ? defaults.provider ?? defaults.accountIdentity?.agent_id : undefined;
-    const draftRevision = this.draftRevision, selection = this.attachments;
-    try { this.attachments.freeze(); } catch (reason) { this.detail = errorText(reason); this.changed(); return; }
-    this.submissionToken = token;
-    this.composerCompact = true;
-    this.phase = 'preparing';
-    this.detail = msg('runtime.entry.checking');
-    this.runnerId = undefined;
-    this.changed();
-    let attempted = false;
+  async submit(location?: string, focus: (id: string) => void = () => {}, brief = false) {
+    const text = this.draft;
+    if (!text.trim()) return;
+    const defaults = copy(this.defaults), command = !brief && isRunnerCommand(text);
+    let selection: RunnerReferenceSelection | undefined;
     try {
-      let session: RunnerSession | undefined;
-      if (this.allocationPolicy !== 'always-new') {
-        for (const candidate of this.list()) {
-          if (!candidate.assignmentAvailable) continue;
-          if (this.allocationPolicy === 'reuse-same-mode'
-            && (!defaults.runMode || this.affiliation(candidate.view.id) !== defaults.runMode)) continue;
-          try { await candidate.control.fresh(true); } catch { continue; }
-          if (provider && candidate.control.config.observedAgentId !== provider || idleReason(candidate)
-            || !candidate.reserve(token)) continue;
-          session = candidate;
-          break;
-        }
-      }
-      let launched: Promise<void> | undefined;
-      if (!session) {
-        if (!location) throw new HubError(msg('runtime.entry.noEligible'));
-        const created = this.create(location, token, provider);
-        session = created.session;
-        launched = created.launched;
-      }
-      this.active = { session, token, text, draftRevision, selection };
-      this.runnerId = session.view.id;
-      focus(this.runnerId);
-      this.detail = msg('work.configuring', { name: session.view.name });
-      this.changed();
-      await launched;
-      if (session.view.status !== 'running') throw new HubError(session.view.detail || msg('runtime.entry.launchFailed'));
-      await session.control.fresh(true);
-      const reason = idleReason(session);
-      if (reason) throw new HubError(msg('runtime.entry.unsent', { reason }));
-      if (!briefRun && isRunnerCommand(text)) {
-        await session.references.verifyAssignment();
-        if (this.attachments.candidates.some(item => !item.submitted && !['cancelled', 'removed'].includes(this.attachments.state(item))))
-          throw new HubError(msg('attachments.instructionOnly'));
-        attempted = true;
-        const result = await session.deliver(token, text);
-        const command = result.attempt;
-        attempted = !!command && command.state !== 'not-sent';
-        this.active.command = command;
-        this.phase = !attempted ? 'incomplete' : command?.state === 'pending' ? 'writing' : 'unknown';
-        this.detail = result.detail;
-        this.observe();
-        return;
-      }
-      const destination = session;
-      const { control } = destination, { config } = control;
-      if (provider && config.observedAgentId !== provider) {
-        const result = await config.selectProvider(provider);
-        if (!result?.confirmed) throw new HubError(result?.reason || config.error
-          || msg('config.requestFailed', { code: result?.code ?? 'CONFIG_PROVIDER_REJECTED' }));
-        const snapshot = await control.fresh(config.observedAgentId === provider);
-        if (!destination.ownsAssignment(token) || snapshot.observation?.selection.agent_id !== provider)
-          throw new HubError(msg('config.identityChanged'));
-      }
-      this.attachments.bind(destination.control);
-      const submission = submitConfiguredWork<WorkAttempt | BriefResult>(session.control.config, session.control.work, defaults, text, async () => {
-        if (!destination.ownsAssignment(token)) throw new HubError(msg('runtime.entry.inputUnsettled'));
-        destination.control.assignmentLocked = false;
-        await this.attachments.preflight(true);
-        this.attachments.assertReadyForDelivery();
-        if (!destination.ownsAssignment(token, this.attachments.deliveryLease))
-          throw new HubError(msg('runtime.entry.inputUnsettled'));
-        this.phase = 'writing';
-        this.detail = msg('work.observing', { name: destination.view.name });
-        this.changed();
-        return this.attachments.deliveryLease;
-      }, briefRun ? lease => {
-        attempted = true;
-        return destination.control.brief.submit(text, lease);
-      } : undefined, attempt => {
-        if (this.active?.token === token) {
-          this.active.attempt = attempt;
-          attempted = true;
-        }
-      });
-      if (briefRun) {
-        const result = await submission as BriefResult;
-        const active = this.active;
-        if (!active || active.token !== token) return;
-        active.brief = { result, lease: selection.deliveryLease };
-        attempted = result.staged || result.status === 'unknown';
-        this.detail = destination.control.brief.detail;
-        this.phase = attempted || result.status === 'completed' ? 'unknown' : 'incomplete';
-        if (attempted || result.status === 'completed') this.observeBrief(active);
-        return;
-      }
-      const attempt = await submission as WorkAttempt;
-      const active = this.active;
-      if (active?.token !== token || active.attempt !== attempt) return;
-      const started = attempt.work?.started_event_id;
-      if (attempt.notSent || attempt.work?.admission === 'rejected' && !attempt.work.started_event_id) {
-        attempted = false;
-        this.phase = 'incomplete';
-        this.detail = msg('work.rejected', { code: attempt.work?.code || attempt.submission?.code || '' });
-      } else if (started && session.control.work.hasConfirmedStart(attempt)) {
-        this.settleDelivered(active, msg('work.started', { name: session.view.name, event: started }));
-      } else {
-        this.phase = 'unknown';
-        this.detail = msg('work.retained', { state: attempt.work?.state || 'unknown' });
-      }
+      if (command && this.attachments.hasDraft) throw new HubError(msg('attachments.instructionOnly'));
+      if (!command) selection = this.attachments.takeDraft();
     } catch (reason) {
-      if (this.submissionToken !== token || attempted && this.active?.token !== token) return;
-      this.phase = attempted ? 'unknown' : 'incomplete';
+      this.detail = errorText(reason); this.changed(); return;
+    }
+    this.composerCompact = true; this.clearDraft();
+    const submission = { text, defaults, selection, brief, command, revision: this.draftRevision, token: Symbol('Single Entry submission') };
+    const pending = this.submissions.enqueue(() => this.deliver(submission, location, focus));
+    this.changed();
+    await pending;
+    this.changed();
+  }
+
+  private async deliver(submission: EntrySubmission, location: string | undefined, focus: (id: string) => void) {
+    const { token, selection } = submission;
+    let session: RunnerSession | undefined;
+    this.reported = token;
+    this.detail = msg('runtime.entry.checking'); this.changed();
+    try {
+      const assigned = await this.allocate(submission, location);
+      session = assigned.session;
+      this.runnerId = session.view.id;
+      if (this.draftRevision === submission.revision) focus(this.runnerId);
+      this.detail = msg('work.configuring', { name: session.view.name }); this.changed();
+      if ('launched' in assigned) await assigned.launched;
+      if (session.view.status !== 'running') throw new HubError(session.view.detail || msg('runtime.entry.launchFailed'));
+      const control = session.control;
+      if (submission.command && !assigned.reused) {
+        const ready = await control.when(() => control.snapshot.state === 'ready' ? true : undefined, controlTiming.connectMs);
+        if (!ready) throw new HubError(msg('runtime.control.unavailable'));
+      } else await control.fresh(true);
+      const reason = assigned.reused ? idleReason(session) : '';
+      if (reason) throw new HubError(msg('runtime.entry.unsent', { reason }));
+      const receipt = await this.dispatch(submission, session, assigned.provider);
+      this.receipts.set(receipt, { submission, session });
+      this.detail = submissionOutcome(session.control, receipt, session.view.name).detail;
+      this.observe();
+      if (this.receipts.has(receipt) && !selection?.ownsPendingReferences) session.release(token);
+    } catch (reason) {
+      this.settle(submission, session, false);
       this.detail = errorText(reason);
     } finally {
-      if (!attempted && this.submissionToken === token) this.settleUnsent(token);
-      if (this.active?.token === token) this.active.session.control.assignmentLocked = false;
       this.changed();
     }
   }
-  private settleUnsent(token: symbol) {
-    if (this.submissionToken !== token || this.active && this.active.token !== token) return;
-    const active = this.active;
-    this.active = undefined;
-    this.attachments.finishSubmission(false);
-    if (!this.attachments.unbind()) {
-      this.active = active;
-      this.detail = msg('runtime.references.unresolved'); return;
+
+  private async dispatch(submission: EntrySubmission, session: RunnerSession, provider?: string) {
+    const { text, command, brief, defaults, token, selection } = submission;
+    const { control } = session, { config } = control;
+    if (session.foregroundInteraction || !session.ownsAssignment(token))
+      throw new HubError(msg('runtime.entry.inputUnsettled'));
+    if (command) {
+      await session.references.verifyAssignment();
+      const { attempt, detail } = await session.deliver(token, text);
+      if (!attempt) throw new HubError(detail);
+      return attempt;
     }
-    this.phase = 'editing';
-    active?.session.release(token);
-    this.changed();
+    if (provider && config.observedAgentId !== provider) {
+      const result = await config.selectProvider(provider);
+      if (!result?.confirmed) throw new HubError(result?.reason || config.error
+        || msg('config.requestFailed', { code: result?.code ?? 'CONFIG_PROVIDER_REJECTED' }));
+      const snapshot = await control.fresh(config.observedAgentId === provider);
+      if (!session.ownsAssignment(token) || snapshot.observation?.selection.agent_id !== provider)
+        throw new HubError(msg('config.identityChanged'));
+    }
+    const attachments = selection!;
+    attachments.bind(control);
+    const receipt = await submitConfiguredWork<SubmissionReceipt>(config, control.work, defaults, text,
+      () => this.admitAttachments(attachments, session, token),
+      brief ? lease => control.brief.submit(text, lease) : undefined);
+    if (!attachments.ownsPendingReferences) attachments.finishSubmission(false);
+    return receipt;
   }
-  private observeBrief(active: EntryAttempt) {
-    const brief = active.brief;
-    if (!brief) return;
-    const { control } = active.session;
-    const owner = control.brief;
-    const { result, lease } = brief;
-    if (owner.result !== result || active.selection.deliveryLease !== lease) return;
-    if (result.status === 'unknown') {
-      void owner.reconcile(result, lease);
-      return;
-    }
-    this.detail = owner.detail;
-    if (result.status === 'rejected') {
-      if (!result.staged) {
-        this.phase = 'incomplete';
-        this.settleUnsent(active.token);
-      }
-      return;
-    }
-    const observation = control.snapshot.observation;
-    if (control.observationFresh && observation && owner.hasLiveIssueStart(result, observation)) {
-      this.settleDelivered(active, owner.detail);
-    }
+
+  private async admitAttachments(selection: RunnerReferenceSelection, session: RunnerSession, token: symbol) {
+    if (!session.ownsAssignment(token)) throw new HubError(msg('runtime.entry.inputUnsettled'));
+    session.control.assignmentLocked = false;
+    await selection.preflight(true);
+    selection.assertReadyForDelivery();
+    if (!session.ownsAssignment(token, selection.deliveryLease) || session.foregroundInteraction)
+      throw new HubError(msg('runtime.entry.inputUnsettled'));
+    return selection.deliveryLease;
   }
-  private settleDelivered(active: EntryAttempt, detail: HubText) {
-    if (this.active !== active || this.submissionToken !== active.token) return;
-    this.active = undefined;
-    this.phase = 'delivered';
-    this.detail = detail;
-    if (this.draftRevision === active.draftRevision && this.draft === active.text) this.clearDraft();
-    active.selection.finishSubmission(true, true);
-    active.selection.unbind();
-    active.session.release(active.token);
-    this.changed();
+
+  private settle(submission: EntrySubmission, session: RunnerSession | undefined, delivered: boolean, restore = true) {
+    const { selection, token } = submission;
+    selection?.finishSubmission(delivered, true);
+    if (!delivered) {
+      const current = restore && this.draftRevision === submission.revision && !this.attachments.hasDraft;
+      if (current) this.draft = submission.text;
+      if (selection && current && selection.unbind()) this.attachments.takeFrom(selection);
+      else if (selection && session) session.references.retainFailed(selection);
+    }
+    selection?.dispose();
+    session?.release(token);
   }
+
   observe() {
-    if (this.phase === 'incomplete' && this.active) this.settleUnsent(this.active.token);
-    const active = this.active, attempt = active?.attempt;
-    if (this.phase === 'unknown' && active?.brief) {
-      this.observeBrief(active);
-      return;
+    for (const [receipt, item] of this.receipts) {
+      const { submission, session } = item;
+      const { state, detail } = submissionOutcome(session.control, receipt, session.view.name);
+      if (this.reported === submission.token) this.detail = detail;
+      if (state === 'pending' || state === 'unknown') continue;
+      this.receipts.delete(receipt);
+      this.settle(submission, session, state === 'delivered', !('brief' in receipt && receipt.staged));
     }
-    const command = active?.command;
-    if (active && command && ['writing', 'unknown'].includes(this.phase)) {
-      if (command.state === 'unknown') this.phase = 'unknown';
-      if (command.state !== 'completed') return;
-      if (command.result?.state === 'accepted') {
-        this.active = undefined;
-        this.phase = 'delivered';
-        if (this.draft === active.text) this.clearDraft();
-        this.attachments.finishSubmission(false);
-        active.session.release(active.token);
-      } else {
-        this.phase = 'incomplete';
-        this.detail = msg('work.rejected', { code: command.result?.code || '' });
-        this.settleUnsent(active.token);
-      }
-      this.changed(); return;
-    }
-    if (!active || !attempt) return;
-    const { control, view } = active.session;
-    const observation = control.snapshot.observation;
-    if ((this.phase === 'writing' || this.phase === 'unknown') && observation && control.observationFresh
-      && control.work.hasLiveIssueStart(attempt, observation)) {
-      this.settleDelivered(active, msg('work.liveStarted', { name: view.name }));
-      return;
-    }
-    if (this.phase !== 'unknown') return;
-    if (!attempt.uncertain && (attempt.notSent || attempt.work?.admission === 'rejected' && !attempt.work.started_event_id)) {
-      this.phase = 'incomplete';
-      this.detail = msg('work.rejected', { code: attempt.work?.code || attempt.submission?.code || '' });
-      this.settleUnsent(active.token);
-      return;
-    }
-    const started = attempt.work?.started_event_id;
-    if (started && control.work.hasConfirmedStart(attempt))
-      this.settleDelivered(active, msg('work.started', { name: view.name, event: started }));
   }
 }

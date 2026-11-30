@@ -2,14 +2,9 @@ import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 're
 import { watchFileDrop } from './composerFileDrop';
 import type { RunnerReferenceSelection } from './referenceSelection';
 import type { RunnerSession } from './RunnerSessions';
-import type { SingleEntry } from './singleEntry';
 
 export function runnerAttachmentsDisabled(session: RunnerSession) {
-  return !!session.view.closing || !!session.view.submitting || session.control.commandPending
-    || session.control.typedRun.pending || session.assignmentReserved || session.submissionUncertain;
-}
-export function entryAttachmentsDisabled(entry: SingleEntry) {
-  return entry.pending || entry.phase === 'unknown';
+  return !!session.view.closing || session.view.status !== 'running';
 }
 
 type Destination = { key: string; selection: RunnerReferenceSelection; disabled: () => boolean };

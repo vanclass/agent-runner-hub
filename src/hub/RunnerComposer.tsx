@@ -8,24 +8,14 @@ import { runnerAttachmentsDisabled } from './hubFileDrop';
 export function RunnerComposer({ session }: { session: RunnerSession }) {
   useHubTranslation();
   const text = session.view.draft ?? '';
-  const pending = !!session.view.submitting || session.control.commandPending || session.control.assignmentLocked
-    || session.quick.interactionBusy || session.control.config.busy;
-  const started = session.control.work.current;
-  const typedRun = session.control.typedRun;
-  const canDraft = session.view.canSubmit || typedRun.pending || session.typedRunCanEdit
-    || !!started && started.work?.run_mode === 'issue-run'
-    && session.control.work.hasConfirmedStart(started);
-  const available = !session.view.closing && session.view.status === 'running' && canDraft
-    && !session.assignmentReserved && !session.foregroundInteraction && !session.submissionUncertain;
+  const available = !session.view.closing && session.view.status === 'running';
   async function submit(briefRun = false) {
-    if (session.view.submitting) return;
     try { await session.submit(briefRun); }
     catch { /* The session publishes delivery failures to the Hub log. */ }
   }
   return <ComposerPresentation text={text} compact={session.composerCompact} className="runner-composer">
     <ComposerAttachments selection={session.references} disabled={runnerAttachmentsDisabled(session)}>
-      <InstructionTextarea key={session.view.id} aria-label={t(session.requestedRunMode === 'issue-run' ? 'brief.input' : 'composer.runnerInstructions')} value={text} rows={3} disabled={!available || pending}
-        readOnly={typedRun.pending} aria-busy={typedRun.pending || undefined}
+      <InstructionTextarea key={session.view.id} aria-label={t(session.requestedRunMode === 'issue-run' ? 'brief.input' : 'composer.runnerInstructions')} value={text} rows={3} disabled={!available}
         history={session.instructionHistory} edit={value => session.setDraft(value)}
         submit={briefRun => void submit(briefRun)}
         placeholder={t('composer.placeholder')} />

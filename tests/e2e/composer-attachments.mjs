@@ -71,19 +71,20 @@ export function registerComposerAttachments({ test, expect, transport, configure
     const draft = 'Original IssueRun draft\nWith an image';
     await input.fill(draft); await input.press('Enter');
     await expect.poll(() => page.evaluate(() => window.__nativeFixture.deliveredSets.length)).toBe(1);
-    await expect(input).toHaveValue(draft);
-    await expect(page.locator('.attachment-chip')).toHaveCount(1);
-    if (outcome === 'rejected') { await expect(input).toBeEnabled(); return; }
-    await expect(input).toBeDisabled();
+    await expect(input).toBeEditable();
+    if (outcome === 'rejected') {
+      await expect(input).toHaveValue(draft);
+      await expect(page.locator('.attachment-chip')).toHaveCount(1);
+      return;
+    }
+    await expect(input).toHaveValue('');
+    await input.fill('New draft before late matching start');
+    await drop(page, ['/fixture/next.txt']);
     await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
     await page.evaluate(() => { window.__nativeFixture.sessions.get('pty-1').feature.mode = 'started'; });
     await page.locator('.runner-row .nav-row').first().click();
-    await expect(input).toHaveValue('');
-    await expect(page.locator('.attachment-chip')).toHaveCount(0);
-    await expect(input).toBeEnabled();
-    await input.fill('New draft after late matching start');
-    await input.press('Enter');
-    await expect(input).toHaveValue('New draft after late matching start');
+    await expect(input).toHaveValue('New draft before late matching start');
+    await expect(page.locator('.attachment-chip .attachment-open')).toHaveAttribute('title', '/fixture/next.txt');
     expect(await page.evaluate(() => window.__nativeFixture.deliveredSets.length)).toBe(1);
   });
   test('IssueRun confirmed start retires image and permits a new draft without terminal input modes', async ({ page }) => {
@@ -98,7 +99,6 @@ export function registerComposerAttachments({ test, expect, transport, configure
     await page.evaluate(() => window.__nativeFixture.emit('pty-1', '\x1b[?9001l\x1b[?2004l'));
     await expect(input).toBeEnabled();
     await input.fill('Independent next draft');
-    await input.press('Enter');
     await expect(input).toHaveValue('Independent next draft');
     await expect(input).toBeEnabled();
     await paste(page);

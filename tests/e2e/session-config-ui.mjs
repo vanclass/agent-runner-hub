@@ -105,23 +105,25 @@ export function registerSessionConfigUI({ test, expect, transport, configure }) 
       const original = 'Task: Fix the login error\nOwner: body\nReasoning: HIGH\n';
       await composer(page).fill(original); await send(page);
       await expect.poll(() => page.evaluate(() => [...window.__nativeFixture.sessions.values()].map(s => s.feature.work).filter(Boolean)), { timeout: 35000 }).toEqual(expect.arrayContaining([expect.objectContaining({ state: mode === 'rejected' ? 'rejected' : 'unknown' })]));
-      await expect(composer(page)).toHaveValue(original);
+      await expect(composer(page)).toHaveValue(mode === 'rejected' ? original : '');
       if (mode === 'unknown') {
-        await expect(composer(page)).toBeDisabled();
+        await expect(composer(page)).toBeEditable();
+        await composer(page).fill('Independent draft');
         await page.evaluate(() => { const f = window.__nativeFixture.sessions.get('pty-1').feature; f.mode = 'started'; });
         // Canonical Work observation reconciles late starts without a manual refresh action.
-        await expect(composer(page)).toHaveValue('');
+        await expect(composer(page)).toHaveValue('Independent draft');
       }
       expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests.filter(r => r.operation === 'work.submit'))).toHaveLength(1);
     });
   }
   test('session submission fences late configuration after owning process exit', async ({ page }) => {
     await open(page);
-    await chooseQuick(page, 'Run Mode', 'Issue Run');
     await page.evaluate(() => { window.__nativeFixture.sessions.get('pty-1').feature.config.holdOperation = 'session_config.apply'; });
+    await chooseQuick(page, 'Run Mode', 'Issue Run');
+    await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.features.results
+      .some(r => r.operation === 'session_config.apply' && r.state === 'queued'))).toBe(true);
     await composer(page).fill('never replay'); await send(page);
-    await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.config.requests
-      .some(r => r.operation === 'session_config.apply'))).toBe(true);
+    await expect(composer(page)).toHaveValue('');
     await page.evaluate(() => { const n = window.__nativeFixture; n.exit('pty-1', 0, n.sessions.get('pty-1').control); });
     await expect(composer(page)).toBeDisabled();
     await expect(page.getByText('Process exited (0)', { exact: true })).toHaveCount(0);
@@ -129,7 +131,7 @@ export function registerSessionConfigUI({ test, expect, transport, configure }) 
     await expect(composer(page)).toHaveValue('never replay');
     expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests.filter(r => r.operation !== 'work.list'))).toEqual([]);
   });
-  test('session foreground ownership gates the composer without configuration, work or PTY admission', async ({ page }) => {
+  test('session foreground ownership defers queued composer dispatch', async ({ page }) => {
     await open(page);
     await composer(page).fill('foreground answer');
     await page.evaluate(async () => {
@@ -138,9 +140,10 @@ export function registerSessionConfigUI({ test, expect, transport, configure }) 
       await fixture.publish('pty-1');
     });
     const before = await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.config.requests.length);
-    await expect(composer(page)).toBeDisabled();
-    await composer(page).dispatchEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true });
-    await expect(composer(page)).toHaveValue('foreground answer');
+    await expect(composer(page)).toBeEditable();
+    await send(page);
+    await expect(composer(page)).toHaveValue('');
+    await composer(page).fill('New draft while dispatch waits');
     expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.config.requests.length)).toBe(before);
     expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests.filter(r => r.operation !== 'work.list'))).toEqual([]);
     expect(await page.evaluate(() => window.__nativeFixture.referenceRequests)).toEqual([]);
@@ -152,7 +155,9 @@ export function registerSessionConfigUI({ test, expect, transport, configure }) 
       fixture.sessions.get('pty-1').control.observation.attention.foreground_interaction_active = false;
       await fixture.publish('pty-1');
     });
-    await expect(composer(page)).toBeEnabled();
+    await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests
+      .filter(r => r.operation === 'work.submit').length)).toBe(1);
+    await expect(composer(page)).toHaveValue('New draft while dispatch waits');
     const writes = await page.evaluate(() => window.__nativeFixture.writes.length);
     await page.locator('.xterm-helper-textarea').press('a');
     expect(await page.evaluate(() => window.__nativeFixture.writes.length)).toBe(writes);

@@ -260,14 +260,14 @@ test('runner removal retires tab before delayed close and isolates neighbor', as
       Object.assign(result, { state: 'accepted', phase: 'completed' });
       await window.__nativeFixture.publish('pty-1');
     });
-    await expect.poll(() => page.evaluate(() => window.__owner.entry.phase)).toBe('delivered');
+    await expect.poll(() => page.evaluate(() => window.__original.control.commandUnresolved)).toBe(false);
     const result = await page.evaluate(async () => {
       const owner = window.__owner;
-      const evidence = { phase: owner.entry.phase, same: owner.get(owner.entry.runnerId) === window.__original,
+      const evidence = { same: owner.get(owner.entry.runnerId) === window.__original,
         newId: owner.entry.runnerId !== window.__oldId, count: window.__nativeFixture.count() };
       await owner.dispose(); return evidence;
     });
-    expect(result).toEqual({ phase: 'delivered', same: true, newId: true, count: 1 });
+    expect(result).toEqual({ same: true, newId: true, count: 1 });
   });
   test('settled exit with an output failure removes without requesting termination', async ({ page }) => {
     await transport(page, undefined, { auto: true, work: true }); await configure(page); await create(page);

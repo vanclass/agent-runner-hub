@@ -101,6 +101,8 @@ export class RunnerControl {
     if (this.closing !== value) { this.closing = value; this.scheduleViews(); }
   }
   private commandAttempt?: CommandAttempt;
+  private readonly commandAttempts = new Map<number, CommandAttempt>();
+  private unidentifiedCommand = false;
   private refreshDiagnostic: HubText = '';
   private get observationDiagnostic(): HubText {
     const failure = this.snapshot.observationFailure;
@@ -125,8 +127,9 @@ export class RunnerControl {
     if (work?.state === 'outcome-unknown') return msg('runtime.session.deliveryFailure', { diagnostic: work.code ?? '' });
     return '';
   }
-  get commandPending() { return this.commandAttempt?.state === 'pending'; }
-  get commandUnresolved() { return !!this.commandAttempt && ['pending', 'unknown'].includes(this.commandAttempt.state); }
+  get commandUnresolved() {
+    return this.unidentifiedCommand || this.commandAttempts.size > 0;
+  }
   hidden = new Set<string>();
   order: string[] = [];
   private id?: string;
@@ -141,7 +144,9 @@ export class RunnerControl {
   get attachmentLocked() { return !!this.attachmentLease; }
   ownsAttachments(lease?: symbol) { return !!lease && lease === this.attachmentLease; }
   reserveAttachments() {
-    if (this.stopped || this.busy || this.snapshot.state !== 'ready')
+    if (this.stopped || this.tabClosing || this.snapshot.state !== 'ready'
+      || this.assignmentLocked || this.attachmentLocked || this.config.busy || this.recovery.busy
+      || this.snapshot.observation?.attention.foreground_interaction_active)
       throw new HubError(msg('runtime.control.finishAttachments'));
     this.attachmentLease = Symbol('attachment submission');
     this.changed();
@@ -168,7 +173,8 @@ export class RunnerControl {
       identity: () => this.id && this.snapshot.features
         ? { session: this.id, generation: this.snapshot.features.generation } : undefined,
       available: (lease, statusOnly) => !this.stopped && !this.tabClosing && this.snapshot.state === 'ready'
-        && (statusOnly || !this.otherControlBusyExceptAttachments && !this.assignmentLocked)
+        && (statusOnly || !this.assignmentLocked && !this.recovery.busy && !this.config.busy
+          && !this.snapshot.observation?.attention.foreground_interaction_active)
         && (!this.attachmentLease || this.attachmentLease === lease),
       stage: (id, body) => invoke<FeatureAdmission>('runner_feature', { id,
         request: { feature: 'brief', request: { operation: 'brief.stage', api_version: 1, body } } }),
@@ -196,12 +202,10 @@ export class RunnerControl {
       available: (operation, lease) => !this.stopped && (!this.tabClosing || operation === 'work.list') && this.snapshot.state === 'ready'
         && (operation !== 'work.list' || this.snapshot.observation?.selection.agent_id !== 'none')
         && !this.recovery.busy
-        && !this.brief.busy
-        && !(['work.status', 'work.observe'].includes(operation) || operation === 'work.submit' && lease && lease === this.attachmentLease
-          ? this.otherControlBusyExceptAttachments : this.otherControlBusy)
-        && (operation !== 'work.list' || !this.assignmentLocked)
-        && !this.config.busy && (!this.images.busy || this.tabClosing && operation === 'work.list')
-        && (operation !== 'work.submit' || !this.config.uncertain),
+        && (operation === 'work.submit' ? (!this.attachmentLease || this.ownsAttachments(lease))
+          && !this.snapshot.observation?.attention.foreground_interaction_active
+          : operation !== 'work.list' || !this.otherControlBusy && !this.assignmentLocked)
+        && !this.config.busy && (operation === 'work.submit' || !this.images.busy || this.tabClosing && operation === 'work.list'),
       submit: (id, request) => invoke<FeatureAdmission>('runner_feature', { id, request: { feature: 'work', request } }),
     }, changed);
   }
@@ -284,6 +288,8 @@ export class RunnerControl {
       observation?.run_mode,
       observation?.attention.foreground_interaction_active || observation?.attention.account_setup_required);
     void this.work.syncSubmission();
+    const brief = this.brief.result;
+    if (brief?.status === 'unknown') void this.brief.reconcile(brief, this.attachmentLease);
     if (!snapshot.deliveryIncomplete) this.work.syncInventory();
     this.images.observe(snapshot.generatedImagesSupported === true, snapshot.state === 'ready' && !snapshot.deliveryIncomplete,
       this.busy || !!observation?.attention.foreground_interaction_active);
@@ -311,7 +317,10 @@ export class RunnerControl {
       this.syncing = true;
       queueMicrotask(() => {
         this.syncing = false;
-        if (!this.stopped) this.syncViews();
+        if (!this.stopped) {
+          for (const listener of this.listeners) listener();
+          this.syncViews();
+        }
       });
     }
   }
@@ -358,22 +367,25 @@ export class RunnerControl {
     [ordered[index], ordered[next]] = [ordered[next], ordered[index]];
     this.order = ordered; this.changed();
   }
-  private commandSession(text: string) {
+  private commandSession(text: string, composer = false) {
     if (this.stopped || !this.id || this.snapshot.state !== 'ready') throw new HubError(msg('runtime.control.unavailable'));
-    if (this.busy) throw new HubError(msg('runtime.control.finishPending'));
+    if (composer ? this.tabClosing || this.recovery.busy || this.attachmentLocked
+      || this.snapshot.observation?.attention.foreground_interaction_active : this.busy)
+      throw new HubError(msg('runtime.control.finishPending'));
     if (!isRunnerCommand(text) || /[\x00-\x08\n\r\x0e-\x1b\x7f-\x84\x86-\x9f]/.test(text))
       throw new HubError(msg('runtime.control.unavailable'));
     return this.id;
   }
   runTyped(draft: string, text: string) {
-    const session = this.commandSession(draft);
+    const session = this.commandSession(draft, true);
     const features = this.snapshot.features;
     if (!features || !supportsRun(features.run)) throw new HubError(msg('runtime.control.unavailable'));
     // Runner applies the live Run gate, including its fresh IssueRun text admission.
     return this.typedRun.submit({ session, generation: features.generation }, draft, text);
   }
-  async command(text: string) {
-    const id = this.commandSession(text);
+  async command(text: string, composer = false) {
+    const id = this.commandSession(text, composer);
+    const generation = this.snapshot.features?.generation;
     this.sending = true; this.changed();
     try {
       const admission = await invoke<FeatureAdmission>('runner_command', { id, command: text });
@@ -381,12 +393,18 @@ export class RunnerControl {
         : admission.state === 'not-sent' ? 'not-sent' : 'unknown' };
       this.commandAttempt = attempt;
       this.sending = false;
+      if (admission.state === 'submitted') {
+        if (this.id === id && generation === admission.generation && generation === this.snapshot.features?.generation)
+          this.commandAttempts.set(admission.id, attempt);
+        else { attempt.state = 'unknown'; this.unidentifiedCommand = true; }
+      } else if (admission.state === 'outcome-unknown') this.unidentifiedCommand = true;
       this.observeCommand(); this.changed();
       return attempt;
     }
     catch (reason) {
       const attempt: CommandAttempt = { admission: { state: 'outcome-unknown', detail: String(reason) }, state: 'unknown' };
       this.commandAttempt = attempt;
+      this.unidentifiedCommand = true;
       this.sending = false; this.changed(); return attempt;
     }
   }
@@ -410,19 +428,26 @@ export class RunnerControl {
     return result || { state: unavailable.state, code: unavailable.detail, reply: undefined };
   }
   private observeCommand() {
-    const attempt = this.commandAttempt;
-    if (!attempt || attempt.admission.state !== 'submitted') return;
-    const id = attempt.admission.id;
-    const result = this.snapshot.results.find(result => result.id === id);
-    if (result) attempt.result = result;
-    if (result && (['rejected', 'failure'].includes(result.state)
-      || result.state === 'accepted' && result.phase === 'completed'))
-      attempt.state = 'completed';
-    else if (result?.state === 'outcome-unknown' || this.snapshot.state === 'disconnected') attempt.state = 'unknown';
+    for (const [id, attempt] of this.commandAttempts) {
+      if (attempt.admission.state !== 'submitted' || attempt.admission.generation !== this.snapshot.features?.generation) {
+        attempt.state = 'unknown';
+        this.commandAttempts.delete(id);
+        continue;
+      }
+      const result = this.snapshot.results.find(result => result.id === id);
+      if (result) attempt.result = result;
+      if (result && (['rejected', 'failure', 'not-sent'].includes(result.state)
+        || result.state === 'accepted' && result.phase === 'completed')) {
+        attempt.state = 'completed';
+        this.commandAttempts.delete(id);
+      } else if (result?.state === 'outcome-unknown' || this.snapshot.state === 'disconnected') attempt.state = 'unknown';
+    }
   }
   async stageImage(blob: Blob, lease?: symbol) {
     const id = this.id;
-    if (this.stopped || !id || this.otherControlBusyExceptAttachments || this.assignmentLocked
+    const blocked = () => this.tabClosing || this.recovery.busy || this.config.busy || this.assignmentLocked
+      || this.snapshot.observation?.attention.foreground_interaction_active;
+    if (this.stopped || !id || blocked()
       || this.attachmentLease !== lease || !this.snapshot.clipboardStaging || !this.snapshot.references?.capability)
       throw new HubError(msg('runtime.control.clipboardRequires'));
     if (blob.type !== 'image/png' || !blob.size || blob.size > clipboardMaxBytes)
@@ -430,7 +455,7 @@ export class RunnerControl {
     const png = new Uint8Array(await blob.arrayBuffer());
     if (![137, 80, 78, 71, 13, 10, 26, 10].every((byte, index) => png[index] === byte))
       throw new HubError(msg('runtime.control.clipboardInvalid'));
-    if (this.stopped || id !== this.id || this.otherControlBusyExceptAttachments || this.assignmentLocked
+    if (this.stopped || id !== this.id || blocked()
       || this.attachmentLease !== lease || this.snapshot.state !== 'ready')
       throw new HubError(msg('runtime.control.ownerUnavailable'));
     const path = await invoke<string>('runner_stage_clipboard', { id, png: Array.from(png) });

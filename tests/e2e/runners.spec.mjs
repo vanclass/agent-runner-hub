@@ -168,6 +168,7 @@ async function transport(page, freshTarget, referenceOptions) {
           if (!['/fixture/install', '/fixture/other'].includes(args.request.runnerLocation)) throw new Error('Wrong configured installation');
           const id = `pty-${count}`;
           sessions.set(id, { channel: args.onEvent, sequence: 0, control: { state: 'ready', activity: 'idle', observation: canonical(id), results: [],
+            features: { generation: count, results: [] },
             clipboardStaging: !!referenceOptions?.clipboard } });
           if (referenceOptions?.inputBeforeReady) {
             const session = sessions.get(id);
@@ -432,7 +433,7 @@ async function transport(page, freshTarget, referenceOptions) {
       }
     };
     window.__nativeFixture = { sessions, observed, observationReads, snapshotReads, publish, notify, connectedRecovery,
-      writes, resizes, acknowledgements, closed, commands, emit, exit,
+      writes, resizes, acknowledgements, closed, commands, emit, exit, logRecords,
       referenceRequests, finishReference: (...args) => { finishReference(...args); void publish(args[0]); },
       staged, clipboardReads, imageCloses, deliveredSets, revokedUrls,
       missingImage: value => { missingImage = value; }, stageFailure: value => { stageFailure = value; },

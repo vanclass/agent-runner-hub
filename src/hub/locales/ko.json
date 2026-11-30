@@ -134,7 +134,6 @@
     "storageFailed": "허브 로그 저장소를 사용할 수 없습니다({{code}}). 기존 기록은 유지됩니다. 재시작 전에 앱 로컬 저장소를 확인하세요."
   },
   "interaction": {
-    "foregroundBlocked": "Runner에 포그라운드 처리가 필요합니다. Hub의 구조화된 상호작용 지원은 추후 제공됩니다.",
     "commandSubmitted": "인증된 제어로 명령을 제출했습니다. 최종 응답을 확인하세요.",
     "runDelivered": "Runner가 실행 요청을 수락했습니다."
   },
@@ -239,9 +238,10 @@
     "reuseIdle": "실행 모드 무관하게 유휴 러너 재사용",
     "allocationHelp": "기본값은 항상 새 Runner 할당입니다. 재사용을 선택하면 해당 표시 세션을 할당 전에 다시 검증합니다.",
     "configuring": "{{name}} 할당됨 · 요청한 설정 검증 중…",
-    "observing": "{{name}} · 한 번 제출했으며 Runner 접수와 시작 근거를 기다리는 중…",
     "started": "{{name}} · Runner 시작 확인 (이벤트 {{event}}). 전체 출력은 해당 탭에 표시됩니다.",
     "liveStarted": "{{name}} · 논의가 시작되었습니다. 전체 출력은 해당 탭에 표시됩니다.",
+    "inputDelivered": "후속 입력이 전달되었습니다.",
+    "inputRejected": "Runner가 후속 입력을 거부했습니다: {{code}}.",
     "retained": "Runner 작업 상태: {{state}}. 소유권을 유지하며 재전송하지 않습니다. 해당 Runner 탭에서 계속 진행하세요.",
     "rejected": "지시문 미전송 또는 접수 거부: {{code}}. 초안을 유지합니다.",
     "unavailable": "작업을 사용할 수 없거나 처리 중 또는 미완료 작업을 소유하고 있습니다. Runner의 제출·상태 조회·API/터미널 작업 검색 지원을 확인하거나 기존 작업을 검토하세요. 지시문을 재제출하지 않았습니다.",
@@ -333,12 +333,8 @@
     },
     "session": {
       "ownershipChanged": "Runner 입력 소유권이 변경되었습니다. 지시문은 전송하지 않았습니다.",
-      "notRunning": "이 Runner 프로세스는 실행 중이 아닙니다.",
-      "submissionPending": "이 Runner에 이미 대기 중인 입력 제출이 있습니다.",
-      "entryReserved": "Single Entry가 이 Runner를 사용 중입니다. 먼저 배정을 해결하세요.",
-      "previousUnknown": "이전 PTY 전달 결과가 불확실합니다. 이 Runner를 직접 확인하세요. Hub는 지시문을 재전송하지 않습니다.",
       "inputUnavailable": "Runner 입력을 사용할 수 없습니다. 지시문은 전송하지 않았습니다.",
-      "deliveryUnknown": "PTY 전달 결과가 불확실합니다. 초안을 유지했습니다. Runner 터미널을 확인하세요. Hub는 재시도하지 않습니다.",
+      "deliveryUnknown": "Run 전달 여부가 확인되지 않았습니다. Runner 터미널에서 결과를 확인하세요.",
       "reservationFailed": "새 Runner 예약에 실패했습니다.",
       "deliveryFailure": "전달 결과가 불확실합니다: {{diagnostic}}. 재시도하지 않았습니다."
     },

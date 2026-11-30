@@ -103,7 +103,7 @@ export function singleEntryIssueCase(runnerRoot, project, brief) {
         const entry = fiber?.memoizedProps.entry;
         if (!entry) throw new Error('Failed to bind originating entry');
         const trace = window.__entryProbe = { entry, settlement: null, lastLive: null, held: [], invoked: [], restore: () => {} };
-        const changed = entry.changed, observeEntry = entry.observe;
+        const changed = entry.changed, observeEntry = entry.observe, dispatch = entry.dispatch;
         const sample = () => {
           const control = trace.session?.control;
           const snapshot = control?.snapshot;
@@ -114,8 +114,12 @@ export function singleEntryIssueCase(runnerRoot, project, brief) {
         };
         const noteSettlement = () => {
           const current = sample();
-          if (entry.phase !== 'delivered' && current.activity?.status === 'running') trace.lastLive = current;
-          if (!trace.settlement && entry.phase === 'delivered') trace.settlement = current;
+          const { session } = trace, control = session?.control;
+          const attempt = control?.work.current;
+          const delivered = brief ? control?.brief.result?.status === 'completed'
+            : attempt && control.work.delivery(attempt, control.observationFresh ? control.snapshot.observation : undefined) === 'delivered';
+          if (!delivered && current.activity?.status === 'running') trace.lastLive = current;
+          if (!trace.settlement && delivered && !session.assignmentReserved) trace.settlement = current;
         };
         entry.changed = () => { noteSettlement(); return changed(); };
         entry.observe = function () {
@@ -124,13 +128,10 @@ export function singleEntryIssueCase(runnerRoot, project, brief) {
           noteSettlement();
           return value;
         };
-        if (brief) {
-          // Install only after allocation and before the configured admission callback.
-          Object.defineProperty(entry, 'active', { configurable: true, get: () => trace.active, set(active) {
-            trace.active = active;
-            if (!active || trace.session) return;
-            trace.session = active.session;
-            const owner = active.session.control.brief, observe = owner.observe, run = owner.port.run;
+        entry.dispatch = function (submission, session, provider) {
+          trace.session = session;
+          if (brief) {
+            const owner = session.control.brief, observe = owner.observe, run = owner.port.run;
             owner.observe = function (snapshot) {
               const held = snapshot.features?.results.filter(result => result.operation === 'run.status');
               if (held?.length && !trace.release) {
@@ -149,33 +150,29 @@ export function singleEntryIssueCase(runnerRoot, project, brief) {
               return admission;
             };
             trace.restore = () => { owner.observe = observe; owner.port.run = run; };
-          }});
-        } else {
-          Object.defineProperty(entry, 'active', { configurable: true, get: () => trace.active, set(active) {
-            trace.active = active;
-            if (active && !trace.session) trace.session = active.session;
-          }});
-        }
+          }
+          return dispatch.call(this, submission, session, provider);
+        };
       }, { input, brief });
       await hub.submit('single-entry', { brief });
       const connection = await visibleConnection(browser, runnerRoot);
       const readEntry = () => browser.execute(() => {
         const trace = window.__entryProbe;
-        return { phase: trace.entry.phase, detail: trace.entry.detail, draft: trace.entry.draft,
+        return { detail: trace.entry.detail, draft: trace.entry.draft,
           held: trace.held, started: trace.settlement, before: trace.lastLive, cards: trace.entry.attachments.candidates.filter(c => !c.submitted).length,
           invoked: trace.invoked, brief: trace.session?.control.brief.result,
           work: trace.session?.control.work.attempts.filter(attempt => !!attempt.instruction)
             .map(a => ({ instruction: a.instruction, identity: a.identity, submissionId: a.submissionId, work: a.work })) };
       });
       if (brief) {
-        await wait(browser, async () => ['unknown', 'editing', 'delivered'].includes((await readEntry()).phase),
+        await wait(browser, async () => (await readEntry()).brief?.status !== undefined,
           'The original Brief observation did not settle', 115000);
         const before = await readEntry();
         console.log('Initial Brief result:', JSON.stringify(before));
-        if (before.phase !== 'unknown' || !before.held.length || !before.brief?.runRequest)
+        if (before.brief?.status !== 'unknown' || !before.held.length || !before.brief.runRequest)
           throw new UnverifiedObservation('Did not reach the native late-settlement gate');
-        assert.equal(before.draft, body);
-        assert.equal(before.cards, 1);
+        assert.equal(before.draft, '');
+        assert.equal(before.cards, 0);
         await wait(browser, async () => {
           const { before } = await readEntry();
           return before?.activity?.status === 'running';
@@ -185,7 +182,7 @@ export function singleEntryIssueCase(runnerRoot, project, brief) {
       }
       await wait(browser, async () => {
         const state = await readEntry();
-        return ['delivered', 'editing', 'incomplete'].includes(state.phase)
+        return !!state.started
           || state.brief?.status === 'rejected' || state.work.some(attempt => attempt.work?.code === 'TARGET_BINDING_REQUIRED');
       },
         'No settled origin state from the original authenticated submission', 90000).catch(async error => {
@@ -199,7 +196,7 @@ export function singleEntryIssueCase(runnerRoot, project, brief) {
         .map(result => ({ id: result.id, state: result.state, reference: result.reference?.reference_id }));
       console.log('Authenticated binding:', JSON.stringify({ session: connection.session, generation: connection.generation,
         activity: observed.observation.issue_run_execution, registrations }));
-      if (final.phase !== 'delivered') throw new UnverifiedObservation('The original submission did not report a verified start');
+      if (!final.started) throw new UnverifiedObservation('The original submission did not report a verified start');
       await hub.tabs.selectSingleEntry();
       const origin = await browser.execute(input => ({ draft: document.querySelector(input)?.value,
         cards: document.querySelectorAll('.attachment-chip').length }), input);
@@ -221,8 +218,8 @@ export function singleEntryIssueCase(runnerRoot, project, brief) {
       assert.deepEqual(final.before.activity.interpreter, live.interpreter);
       assert.equal(started.session, connection.session);
       assert.equal(started.generation, connection.generation);
-      assert.equal(final.before.draft, body);
-      assert.equal(final.before.cards.length, 1);
+      assert.equal(final.before.draft, '');
+      assert.deepEqual(final.before.cards, []);
       assert.deepEqual(started.cards, []);
       if (brief) {
         assert.equal(final.invoked.filter(r => r.request.operation === 'run.invoke').length, 1);

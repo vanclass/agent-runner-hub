@@ -24,9 +24,9 @@ export function registerAttachmentOutcomes({ test, expect, ready, paste, request
     await page.locator('textarea[data-instruction]').press('Enter');
     await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Release unsent assignment', exact: true })).toHaveCount(0);
-    await expect(page.locator('textarea[data-instruction]')).toBeDisabled();
-    await expect(page.locator('.attachment-chip')).toHaveCount(1);
+    await expect(page.locator('textarea[data-instruction]')).toBeEditable();
     await expect.poll(async () => (await requests(page)).map(r => r.id)).toEqual(['pty-2']);
+    await expect(page.locator('.attachment-chip')).toHaveCount(0);
     expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
   });
   test('attachment outcomes late registration stays on original session and is never replayed', async ({ page }) => {
@@ -57,15 +57,18 @@ export function registerAttachmentOutcomes({ test, expect, ready, paste, request
       if (entry) await page.locator('textarea[data-instruction]').press('Enter');
       else await input.press('Enter');
       if (entry) await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
-      await expect(input).toHaveValue('one uncertain instruction');
+      await expect(input).toHaveValue('');
       const id = entry ? 'pty-2' : 'pty-1';
       await expect.poll(() => page.evaluate(id => window.__nativeFixture.deliveredSets.filter(d => d.id === id).length, id)).toBe(1);
-      await expect(page.locator('.attachment-chip')).toHaveCount(1);
+      await expect(input).toBeEditable();
+      await input.fill('Independent next draft');
+      await drop(page, ['/fixture/next.txt']);
       await page.evaluate(id => { window.__nativeFixture.sessions.get(id).feature.mode = 'started'; }, id);
       if (entry) await page.keyboard.press('Control+End');
       // Canonical Work observation reconciles late starts without a manual refresh action.
       if (entry) await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
-      await expect(input).toHaveValue(''); await expect(page.locator('.attachment-chip')).toHaveCount(0);
+      await expect(input).toHaveValue('Independent next draft');
+      await expect(page.locator('.attachment-chip .attachment-open')).toHaveAttribute('title', '/fixture/next.txt');
       expect(await page.evaluate(id => window.__nativeFixture.deliveredSets.filter(d => d.id === id).length, id)).toBe(1);
     });
   }

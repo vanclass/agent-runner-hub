@@ -29,16 +29,15 @@ export function registerWG2({ test, expect, transport, configure }) {
         const before = [issue.session, task.session].map(s => JSON.stringify(s.control.config.actual));
         owner.entry.setDraft('WG2 once'); await owner.entry.submit('/fixture/install');
         const selected = owner.entry.runnerId;
-        const result = { phase: owner.entry.phase, detail: owner.entry.detail,
+        const result = { detail: owner.entry.detail,
           selected: selected === issue.session.view.id ? 'issue' : selected === task.session.view.id ? 'task' : 'new',
           unchanged: [issue.session, task.session].every((s, i) => s.view.id === selected || JSON.stringify(s.control.config.actual) === before[i]),
           submits: [...window.__nativeFixture.sessions.values()].flatMap(s => s.feature?.requests ?? []).filter(r => r.operation === 'work.submit').length };
         if (scenario === 'busy') task.session.release(token);
         await owner.dispose(); return result;
       }, { display, scenario });
-      expect(result.phase, JSON.stringify(result.detail)).toBe('delivered');
       expect(result.selected).toBe(scenario === 'reuse-idle' ? 'issue' : scenario === 'reuse-same-mode' ? 'task' : 'new');
-      expect(result.unchanged).toBe(true); expect(result.submits).toBe(1);
+      expect(result.unchanged).toBe(true); expect(result.submits, JSON.stringify(result.detail)).toBe(1);
     });
   }
   for (const theme of ['Light', 'Black']) test(`WG2 ${theme} rendered persistence and account rejection`, async ({ page }, info) => {

@@ -42,6 +42,11 @@ export function terminalCommands(runnerRoot, displayed = false) {
       }
       const helpReceipt = await command('/help');
       assert.equal(helpReceipt.state, 'accepted');
+      const partialReceipt = displayed ? undefined : await command('/sta');
+      const disabled = (await hub.observations.snapshot(connection)).observation?.commands
+        .find(item => item.text === '/resume' && !item.enabled);
+      const disabledReceipt = !displayed && disabled ? await command(disabled.text) : undefined;
+      if (disabledReceipt) assert.ok(['rejected', 'failure'].includes(disabledReceipt.state), JSON.stringify(disabledReceipt));
       await hub.wait(async () => await terminal.find('/troubleshoot') >= 0, 'Help output missing');
       const publication = await terminal.buffer(), canonical = await terminal.canonicalRecords(connection);
       assert.ok(canonical.text.includes('/troubleshoot'));
@@ -77,7 +82,8 @@ export function terminalCommands(runnerRoot, displayed = false) {
         await hub.draft(surface, '');
       }
       await hub.selectRunner(tab);
-      return { connection, startup, idleChromeRows: 0, helpReceipt, publication, canonical, errorReceipt, after, scroll, editors };
+      return { connection, startup, idleChromeRows: 0, helpReceipt, partialReceipt, disabledReceipt,
+        publication, canonical, errorReceipt, after, scroll, editors };
     },
     async observe(browser) {
       const { settings, terminal } = new HubActions(browser);

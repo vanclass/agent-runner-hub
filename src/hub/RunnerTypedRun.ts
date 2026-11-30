@@ -11,6 +11,7 @@ type Settlement =
   | { state: 'not-sent' | 'rejected' | 'unknown'; detail: HubText };
 
 type Attempt = {
+  settlement?: Settlement;
   identity: ConfigIdentity;
   admission?: Extract<FeatureAdmission, { state: 'submitted' }>;
   timer?: ReturnType<typeof setTimeout>;
@@ -28,12 +29,11 @@ export class RunnerTypedRun {
     if (previous?.revision !== undefined && previous.revision >= (value.revision ?? 0)) return;
     this.observations.set(id, value);
   }
-  private attempt?: Attempt;
-  private delivered?: ConfigIdentity;
-  private result?: Settlement;
-  get settlement() { return this.result; }
-  get pending() { return this.attempt !== undefined; }
-  get uncertain() { return this.settlement?.state === 'unknown'; }
+  private readonly attempts = new Set<Attempt>();
+  private latest?: Attempt;
+  get settlement() { return this.latest?.settlement; }
+  get pending() { return [...this.attempts].some(attempt => !attempt.settlement); }
+  get uncertain() { return [...this.attempts].some(attempt => attempt.settlement?.state === 'unknown'); }
 
   constructor(
     private readonly current: () => { session?: string; snapshot: ControlSnapshot },
@@ -42,39 +42,32 @@ export class RunnerTypedRun {
     private readonly changed: () => void,
   ) {}
 
-  get canEdit() {
-    const { session, snapshot } = this.current();
-    return this.delivered !== undefined && this.delivered.session === session
-      && this.delivered.generation === snapshot.features?.generation
-      && snapshot.state === 'ready' && (!snapshot.observation || snapshot.observation.run_mode === 'issue-run');
-  }
-
   async submit(identity: ConfigIdentity, draft: string, text: string) {
-    if (new TextEncoder().encode(draft).length > slashCommandMaxBytes) {
-      this.finish({ state: 'not-sent',
-        detail: msg('runtime.control.slashCommandTooLong', { maxBytes: slashCommandMaxBytes }) });
-      return;
-    }
     const attempt: Attempt = { identity };
-    this.result = undefined;
-    this.attempt = attempt;
-    attempt.timer = setTimeout(() => this.unknown(), this.completionMs);
+    this.latest = attempt;
+    if (new TextEncoder().encode(draft).length > slashCommandMaxBytes) {
+      this.finish(attempt, { state: 'not-sent',
+        detail: msg('runtime.control.slashCommandTooLong', { maxBytes: slashCommandMaxBytes }) });
+      return attempt;
+    }
+    this.attempts.add(attempt);
+    attempt.timer = setTimeout(() => this.unknown(attempt), this.completionMs);
     this.changed();
     try {
       const admission = await this.invoke(identity.session,
         { operation: 'run.invoke', api_version: 1, ...(text.length ? { text } : {}) });
-      if (this.attempt !== attempt) return;
       if (admission.state === 'not-sent') {
-        this.finish({ state: 'not-sent', detail: msg('runtime.entry.unsent', { reason: admission.detail }) });
+        this.finish(attempt, { state: 'not-sent', detail: msg('runtime.entry.unsent', { reason: admission.detail }) });
       } else if (admission.state !== 'submitted' || admission.generation !== identity.generation) {
-        this.unknown();
+        this.unknown(attempt);
       } else {
         attempt.admission = admission;
         this.observe();
       }
     } catch {
-      if (this.attempt === attempt) this.unknown();
+      this.unknown(attempt);
     }
+    return attempt;
   }
 
   observe() {
@@ -86,36 +79,39 @@ export class RunnerTypedRun {
     for (const result of snapshot.features?.results ?? [])
       if (result.feature === 'run' && result.state === 'accepted' && result.phase === 'completed' && record(result.reply)
         && (result.operation === 'run.status' || isRunReceipt(result.reply, result.id))) this.receive(result.reply.run, false);
-    const attempt = this.attempt;
-    if (!attempt) return;
-    if (session !== attempt.identity.session || snapshot.features?.generation !== attempt.identity.generation) {
-      this.unknown();
-      return;
+    for (const attempt of this.attempts) {
+      if (session !== attempt.identity.session || snapshot.features?.generation !== attempt.identity.generation) {
+        this.unknown(attempt);
+        continue;
+      }
+      this.observeAttempt(attempt, snapshot);
     }
-    const result = snapshot.features.results.find(result => result.id === attempt.admission?.id
+  }
+
+  private observeAttempt(attempt: Attempt, snapshot: ControlSnapshot) {
+    const result = snapshot.features?.results.find(result => result.id === attempt.admission?.id
       && result.feature === 'run' && result.operation === 'run.invoke');
     if (result?.state === 'not-sent') {
-      this.finish({ state: 'not-sent', detail: msg('runtime.entry.unsent', { reason: result.code || '' }) });
+      this.finish(attempt, { state: 'not-sent', detail: msg('runtime.entry.unsent', { reason: result.code || '' }) });
     } else if (result?.state === 'accepted' && result.phase === 'completed' && isRunReceipt(result.reply, result.id)) {
-      this.delivered = attempt.identity;
-      this.finish({ state: 'accepted' });
+      this.finish(attempt, { state: 'accepted' });
     } else if ((result?.state === 'rejected' || result?.state === 'failure')
       && record(result.reply) && result.reply.outcome_unknown === false) {
-      this.finish({ state: 'rejected', detail: msg('work.rejected', { code: result.code || '' }) });
+      this.finish(attempt, { state: 'rejected', detail: msg('work.rejected', { code: result.code || '' }) });
     } else if (snapshot.state === 'disconnected' || result?.state === 'outcome-unknown'
       || result?.phase === 'completed') {
-      this.unknown();
+      this.unknown(attempt);
     }
   }
 
-  private unknown() {
-    this.finish({ state: 'unknown', detail: msg('runtime.session.deliveryUnknown') });
+  private unknown(attempt: Attempt) {
+    if (!attempt.settlement) this.finish(attempt, { state: 'unknown', detail: msg('runtime.session.deliveryUnknown') });
   }
 
-  private finish(settlement: Settlement) {
-    clearTimeout(this.attempt?.timer);
-    this.attempt = undefined;
-    this.result = settlement;
+  private finish(attempt: Attempt, settlement: Settlement) {
+    clearTimeout(attempt.timer);
+    attempt.settlement = settlement;
+    if (settlement.state !== 'unknown') this.attempts.delete(attempt);
     this.changed();
   }
 }

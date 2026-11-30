@@ -12,7 +12,7 @@ export function InstallationDialog({ installation, onVerified, onClose, setup }:
   onClose: () => void;
   setup?: Pick<ApplicationPreferences, 'theme' | 'onTheme' | 'onLanguage' | 'retentionDays' | 'onRetentionDays'
     | 'domainDisplay' | 'onDomainDisplay' | 'confirmRemoval' | 'onConfirmRemoval'
-    | 'allocationPolicy' | 'reuseEditable' | 'onAllocationPolicy'>;
+    | 'allocationPolicy' | 'onAllocationPolicy'>;
 }) {
   return <HubDialog className={setup ? 'installation-setup' : 'installation-dialog'} required={!!setup}
     title={t(setup ? 'setup.title' : 'location.installation')}
@@ -46,7 +46,7 @@ function SetupPreferences(props: NonNullable<Parameters<typeof InstallationDialo
         onChange={event => props.onConfirmRemoval(event.target.checked)} />
     </label>
     <label className="setup-preference" title={t('work.allocationHelp')}>{t('work.allocationPolicy')}
-      <select value={props.allocationPolicy} disabled={!props.reuseEditable} onChange={event =>
+      <select value={props.allocationPolicy} onChange={event =>
         props.onAllocationPolicy(event.target.value as typeof props.allocationPolicy)}>
         {allocationOptions.map(({ value, label }) => <option key={value} value={value}>{t(label)}</option>)}
       </select>

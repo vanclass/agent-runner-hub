@@ -120,15 +120,28 @@ impl Observation {
             (observation, "terminal", None) => observation.starts_with("terminal:") && observation_identity(observation),
             _ => false,
         };
+        let input = self.work_id.as_ref().is_some_and(|work| matches!(
+            (work.kind.as_str(), self.run_mode.as_str()),
+            ("direct_input", "direct-run" | "pure-direct-run") | ("task_input", "task-run")
+        ));
+        let valid_state = if input {
+            self.started_event_id == 0 && self.admission == "admitted" && matches!(
+                (self.state.as_str(), self.outcome.as_str(), self.terminal),
+                ("accepted" | "pending", "pending", false) | ("delivered", "succeeded", true)
+                | ("uncertain" | "unknown", "unknown", false) | ("rejected", "rejected", true)
+            )
+        } else {
+            ["dispatching", "instruction_admitted", "execution_started", "active", "suspended", "incomplete",
+                "succeeded", "failed", "interrupted", "unknown", "rejected"].contains(&self.state.as_str())
+        };
         identity && self.event_id > 0 && self.event_id <= MAX_EVENT && self.owner_revision <= MAX_EVENT
             && self.started_event_id <= self.event_id && !self.run_mode.is_empty() && identifier(&self.run_mode)
-            && ["dispatching", "instruction_admitted", "execution_started", "active", "suspended", "incomplete",
-                "succeeded", "failed", "interrupted", "unknown", "rejected"].contains(&self.state.as_str())
+            && valid_state
             && ["pending", "admitted", "rejected", "unknown"].contains(&self.admission.as_str())
             && ["pending", "succeeded", "failed", "interrupted", "incomplete", "unknown", "rejected"].contains(&self.outcome.as_str())
             && (self.code.is_empty() || valid_code(&self.code)) && identifier(&self.execution_id) && identifier(&self.owner)
             && self.work_id.as_ref().is_none_or(|work| (!RUN_MODES.contains(&self.run_mode.as_str())
-                || ["direct_turn", "task", "issue", "subagent_turn"].contains(&work.kind.as_str()))
+                || input || ["direct_turn", "task", "issue", "subagent_turn"].contains(&work.kind.as_str()))
                 && !work.kind.is_empty() && identifier(&work.kind) && !work.id.is_empty() && identifier(&work.id)
                 && [&work.role_id, &work.workload_name, &work.original_session_id].iter()
                     .all(|value| value.as_ref().is_none_or(|text| identifier(text))))

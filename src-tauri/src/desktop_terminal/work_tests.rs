@@ -122,6 +122,31 @@ fn every_status_completion_must_correlate_the_original_submission() {
     assert_eq!(p.snapshot.features.results[0].state,"outcome-unknown");
 }
 #[test]
+fn followup_delivery_receipts_keep_their_message_identity_without_a_work_start() {
+    for (mode, kind) in [("direct-run", "direct_input"), ("pure-direct-run", "direct_input"),
+        ("task-run", "task_input")] {
+        for (state, outcome, terminal) in [("accepted", "pending", false),
+            ("pending", "pending", false), ("uncertain", "unknown", false),
+            ("delivered", "succeeded", true), ("rejected", "rejected", true)] {
+            let mut reply = packet(3, "accepted", "completed");
+            let mut input = evidence(2, state, 5, 0);
+            input["run_mode"] = json!(mode);
+            input["work_id"] = json!({"kind":kind,"id":"message"});
+            input["admission"] = json!("admitted");
+            input["owner"] = json!("input_delivery");
+            input["outcome"] = json!(outcome);
+            input["terminal"] = json!(terminal);
+            input["result"] = json!({"message_id":"message","delivery_state":state});
+            reply["work"] = input;
+            assert!(status(2).response(&reply, 3).is_ok(), "{mode} {state}");
+            assert!(status(4).response(&reply, 3).is_err());
+            reply["work"]["started_event_id"] = json!(4);
+            assert!(status(2).response(&reply, 3).is_err());
+        }
+    }
+}
+
+#[test]
 fn unfinished_and_terminal_states_survive_without_inferred_task_completion() {
     for (state,terminal,outcome) in [("suspended",false,"interrupted"),("incomplete",false,"incomplete"),
         ("failed",false,"failed"),("unknown",false,"unknown"),("succeeded",true,"succeeded"),

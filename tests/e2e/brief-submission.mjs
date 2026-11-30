@@ -20,22 +20,22 @@ export function registerBriefSubmission({ test, expect, transport, configure, cr
       for (; fiber; fiber = fiber.return) {
         const props = fiber.memoizedProps;
         if (tab && props?.session) return [props.session.control.brief.detail?.key, props.session.view.detail?.key];
-        if (!tab && props?.entry) return [props.entry.progress?.key, props.entry.detail?.key];
+        if (!tab && props?.entry) return [props.entry.detail?.key];
       }
       return [];
     }, tab), { timeout: 35000 }).toContain(key);
   }
   const input = page => page.locator('.composer-area textarea[data-instruction]');
   const home = page => page.getByRole('button', { name: 'Single Entry', exact: true }).click();
-  async function expectKeyboardDelivery(page, body, instruction) {
-    const actual = await page.evaluate(() => {
+  async function expectKeyboardDelivery(page, body, instruction, priorApplies) {
+    const actual = await page.evaluate(priorApplies => {
       const fixture = window.__nativeFixture, { feature, run, briefRequests } = fixture.sessions.get('pty-1');
       return { briefRequests, run: run.requests.filter(r => r.operation === 'run.invoke'),
         work: feature.requests.filter(r => r.operation === 'work.submit'),
-        apply: feature.config.requests.filter(r => r.operation === 'session_config.apply'),
+        apply: feature.config.requests.filter(r => r.operation === 'session_config.apply').slice(priorApplies),
         target: feature.config.current.target, mode: feature.work.run_mode,
         commands: fixture.commands, writes: fixture.writes };
-    });
+    }, priorApplies);
     expect(actual).toMatchObject({ briefRequests: [{ operation: 'brief.stage', api_version: 1, body }],
       run: [{ operation: 'run.invoke', api_version: 1 }], work: [{ instruction }],
       mode: 'issue-run', target: 'workspace', apply: [], commands: [], writes: [] });
@@ -54,6 +54,8 @@ export function registerBriefSubmission({ test, expect, transport, configure, cr
     await ready(page, true, { runResult: 'pending' });
     const mode = quickField(page, 'Run Mode');
     await chooseQuick(page, 'Run Mode', 'Task Run');
+    const priorApplies = await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.config.requests
+      .filter(r => r.operation === 'session_config.apply').length);
     const body = '  Same session 한글\n  exact Brief  ';
     await input(page).fill(body);
     await drop(page, ['/fixture/original.png']);
@@ -72,21 +74,25 @@ export function registerBriefSubmission({ test, expect, transport, configure, cr
     await expect(input(page)).toHaveAccessibleName('Brief');
     expect(await page.evaluate(() => window.__nativeFixture.observationReads.slice(-1))).toEqual(['pty-1']);
     expect(await page.evaluate(() => window.__nativeFixture.observationReads.length)).toBeGreaterThan(refreshCount);
-    await expect(input(page)).toHaveValue(body);
-    await expect(page.locator('.attachment-chip')).toHaveCount(1);
-    await page.evaluate(() => { window.__nativeFixture.sessions.get('pty-1').run.mode = 'started'; });
     await expect(input(page)).toHaveValue('');
     await expect(page.locator('.attachment-chip')).toHaveCount(0);
+    const instruction = '  Exact Discussion\n  body  ';
+    await input(page).fill(instruction);
+    await drop(page, ['/fixture/next.txt']);
+    await page.evaluate(() => { window.__nativeFixture.sessions.get('pty-1').run.mode = 'started'; });
+    await feedback(page, true, 'brief.requested');
+    await expect(input(page)).toHaveValue(instruction);
+    await expect(page.locator('.attachment-chip .attachment-open')).toHaveAttribute('title', '/fixture/next.txt');
     await page.evaluate(() => {
       const session = window.__nativeFixture.sessions.get('pty-1');
       if (session.items.length !== 1) throw new Error('The started Runner must still own the registered attachment.');
       session.items = [];
     });
-    const instruction = '  Exact Discussion\n  body  ';
-    await input(page).fill(instruction);
     await input(page).press('Enter');
     await expect(input(page)).toHaveValue('');
-    await expectKeyboardDelivery(page, body, instruction);
+    await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests
+      .filter(r => r.operation === 'work.submit').length)).toBe(1);
+    await expectKeyboardDelivery(page, body, instruction, priorApplies);
   });
 
   test('Runner keyboard submission keeps a confirmed unset Target and retains the unsent draft', async ({ page }) => {
@@ -134,77 +140,35 @@ export function registerBriefSubmission({ test, expect, transport, configure, cr
     ] });
   });
 
-  test('Brief Run Single Entry retains its image after a late grant until matching native start', async ({ page }) => {
+  test('Brief Run Single Entry retires only its original attachments on late initiation', async ({ page }) => {
     await ready(page, false, { runResult: 'pending' });
     await page.clock.install();
     await drop(page, ['/fixture/original.png']);
     const body = 'Late start 한글 🌍\n  original Brief  ';
-    await input(page).fill(body);
-    await input(page).press('Control+Enter');
-    await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').run.requests
-      .filter(request => request.operation === 'run.invoke').length)).toBe(1);
-    await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
+    await input(page).fill(body); await input(page).press('Control+Enter');
+    await feedback(page, false, 'brief.pending');
     await page.clock.fastForward(66000);
-    await expect.poll(() => input(page).evaluate(element => {
-      let fiber = element[Object.keys(element).find(key => key.startsWith('__reactFiber$'))];
-      for (; fiber; fiber = fiber.return) {
-        if (fiber.memoizedProps?.entry) return fiber.memoizedProps.entry.phase;
-      }
-    })).toBe('unknown');
-    await expect(input(page)).toHaveValue(body);
-    await expect(input(page)).toBeDisabled();
-    await expect(page.locator('.attachment-chip')).toHaveCount(1);
-    const ids = await page.evaluate(() => {
-      const session = window.__nativeFixture.sessions.get('pty-1');
-      session.run.mode = 'crossed';
-      return session.items.map(item => item.reference_id);
-    });
-    expect(ids).toHaveLength(1);
-    await page.clock.runFor(1500);
-    await expect(input(page)).toHaveValue(body);
-    await expect(page.locator('.attachment-chip')).toHaveCount(1);
-    await page.evaluate(() => {
-      const session = window.__nativeFixture.sessions.get('pty-1');
-      Object.assign(session.control.observation.execution, {
-        lifecycle_state: 'RUNNING', owned_execution_alive: true, workflow_kind: 'issue-run',
-      });
-      session.run.mode = 'started';
-    });
-    await page.clock.runFor(1500);
-    await feedback(page, false, 'brief.requested');
-    await expect(input(page)).toHaveValue(body);
-    await expect(input(page)).toBeDisabled();
-    await expect(page.locator('.attachment-chip')).toHaveCount(1);
-    await page.keyboard.press('Control+Enter');
-    await publishIssueExecution(page, 'other-issue');
-    await page.clock.runFor(1000);
-    await expect(input(page)).toHaveValue(body);
-    await expect(page.locator('.attachment-chip')).toHaveCount(1);
-    await publishIssueExecution(page);
-    await page.clock.runFor(1000);
-    await expect(input(page)).toHaveValue('');
-    await expect(input(page)).toBeEnabled();
-    await expect(page.locator('.attachment-chip')).toHaveCount(0);
-    await input(page).press('Control+z');
-    await expect(input(page)).toHaveValue('');
-    await input(page).fill('Independent draft');
-    await drop(page, ['/fixture/new.png']);
+    await feedback(page, false, 'brief.runUnknown');
+    await expect(input(page)).toBeEditable();
+    await input(page).fill('Independent draft'); await drop(page, ['/fixture/new.png']);
     const readDelivery = () => page.evaluate(() => {
       const session = window.__nativeFixture.sessions.get('pty-1');
       return { requests: session.run.requests, staged: session.briefRequests,
-        ids: session.items.map(item => item.reference_id), active: session.control.observation.execution.owned_execution_alive };
+        ids: session.items.map(item => item.reference_id) };
     });
-    const delivered = await readDelivery();
-    await page.clock.runFor(1500);
-    expect(await readDelivery()).toEqual(delivered);
-    expect(delivered.staged).toEqual([{ operation: 'brief.stage', api_version: 1, body }]);
-    expect(delivered.requests.filter(request => request.operation === 'run.invoke')).toEqual([{ operation: 'run.invoke', api_version: 1 }]);
-    expect(delivered.requests.filter(request => request.operation === 'run.status')).toHaveLength(0);
-    expect(delivered.ids).toEqual(ids);
-    expect(delivered.active).toBe(true);
+    const original = await readDelivery();
+    expect(original.ids).toHaveLength(1);
+    await page.evaluate(() => { window.__nativeFixture.sessions.get('pty-1').run.mode = 'crossed'; });
+    await feedback(page, false, 'brief.runUnknown');
+    await page.evaluate(() => { window.__nativeFixture.sessions.get('pty-1').run.mode = 'started'; });
+    await feedback(page, false, 'brief.requested');
+    expect(await readDelivery()).toEqual(original);
+    expect(original.staged).toEqual([{ operation: 'brief.stage', api_version: 1, body }]);
+    expect(original.requests).toEqual([{ operation: 'run.invoke', api_version: 1 }]);
     await expect(input(page)).toHaveValue('Independent draft');
-    await expect(page.locator('.attachment-chip')).toHaveCount(1);
+    await expect(page.locator('.attachment-chip .attachment-open')).toHaveAttribute('title', '/fixture/new.png');
   });
+
   for (const tab of [false, true]) {
     const path = tab ? 'Runner tab' : 'Single Entry';
     test(`unified composer ${path} has one input and empty Ctrl+Enter has no effects`, async ({ page }) => {
@@ -247,8 +211,7 @@ export function registerBriefSubmission({ test, expect, transport, configure, cr
         await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').run.requests
           .filter(r => r.operation === 'run.invoke').length), { timeout: 35000 }).toBe(1);
         if (!tab) await page.keyboard.press('Control+Shift+Home');
-        await expect(input(page)).toBeDisabled(); await expect(input(page)).toHaveValue(body);
-        await expect(run).toHaveValue(body);
+        await expect(input(page)).toBeEditable(); await expect(run).toHaveValue('');
         await page.keyboard.press('Control+Enter');
         await page.evaluate(() => { window.__nativeFixture.sessions.get('pty-1').run.mode = 'started'; });
         await feedback(page, tab, 'brief.requested');
@@ -316,8 +279,8 @@ export function registerBriefSubmission({ test, expect, transport, configure, cr
       if (!tab) await page.keyboard.press('Control+Shift+Home');
       await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').run.requests
         .filter(r => r.operation === 'run.invoke').length), { timeout: 35000 }).toBe(1);
-      await expect(input(page)).toBeDisabled();
-      await expect(input(page)).toHaveValue(body);
+      await expect(input(page)).toBeEditable();
+      await expect(input(page)).toHaveValue('');
       await feedback(page, tab, 'brief.pending');
       const original = await page.evaluate(() => {
         const n = window.__nativeFixture, s = n.sessions.get('pty-1');
@@ -331,11 +294,6 @@ export function registerBriefSubmission({ test, expect, transport, configure, cr
       expect(original.work.filter(r => r.operation === 'work.submit')).toEqual([]); expect(original.writes).toEqual([]);
       await page.evaluate(() => { window.__nativeFixture.sessions.get('pty-1').run.mode = 'started'; });
       await feedback(page, tab, 'brief.requested');
-      if (!tab) {
-        await expect(input(page)).toHaveValue(body);
-        await expect(input(page)).toBeDisabled();
-        await publishIssueExecution(page);
-      }
       await expect(input(page)).toHaveValue('');
       await expect(input(page)).toBeEnabled();
       await info.attach('brief-run-confirmed', { body: await page.screenshot(), contentType: 'image/png' });
@@ -363,7 +321,7 @@ export function registerBriefSubmission({ test, expect, transport, configure, cr
         const label = brief === 'rejected' ? 'brief.stageRejected' : brief === 'unsupported' ? 'brief.unavailable' : 'brief.stageUnknown';
         await feedback(page, tab, label);
         if (!tab) await page.keyboard.press('Control+Shift+Home');
-        await expect(input(page)).toHaveValue('  retained 한글\ntrailing  \n');
+        await expect(input(page)).toHaveValue(['rejected', 'unsupported'].includes(brief) ? '  retained 한글\ntrailing  \n' : '');
         if (!['rejected', 'unsupported'].includes(brief)) await page.keyboard.press('Control+Enter');
         expect(await page.evaluate(() => window.__nativeFixture.commands)).toEqual([]);
         expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').run.requests)).toEqual([]);
@@ -377,7 +335,7 @@ export function registerBriefSubmission({ test, expect, transport, configure, cr
       if (!tab) await page.keyboard.press('Control+Shift+Home');
       await feedback(page, tab, 'brief.runRejected');
       if (!tab) await page.keyboard.press('Control+Shift+Home');
-      await expect(input(page)).toHaveValue('staged draft');
+      await expect(input(page)).toHaveValue('');
       await page.keyboard.press('Control+Enter');
       expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').run.requests.filter(r => r.operation === 'run.invoke').length)).toBe(1);
       expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').briefRequests.length)).toBe(1);
@@ -418,7 +376,7 @@ export function registerBriefSubmission({ test, expect, transport, configure, cr
           await page.clock.fastForward(66000);
         }
         await feedback(page, tab, label);
-        await expect(input(page)).toHaveValue('retained invocation');
+        await expect(input(page)).toHaveValue(runResult === 'unsupported' ? 'retained invocation' : '');
         if (runResult !== 'unsupported') await page.keyboard.press('Control+Enter');
         const requests = await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').run.requests);
         expect(requests.filter(r => r.operation === 'run.invoke').length).toBe(runResult === 'unsupported' ? 0 : 1);
@@ -432,28 +390,26 @@ export function registerBriefSubmission({ test, expect, transport, configure, cr
       if (!tab) await page.keyboard.press('Control+Shift+Home');
       await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').run.requests
         .filter(r => r.operation === 'run.invoke').length), { timeout: 35000 }).toBe(1);
-      await expect(input(page)).toHaveValue('retained after Run');
+      await expect(input(page)).toHaveValue('');
       await page.keyboard.press('Control+Enter');
       expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').run.requests.filter(r => r.operation === 'run.invoke').length)).toBe(1);
       expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').briefRequests.length)).toBe(1);
     });
   }
   test('Brief Run never falls through to PTY when foreground ownership changes during verification', async ({ page }) => {
-    await ready(page, true);
-    await page.evaluate(() => {
-      window.__nativeFixture.sessions.get('pty-1').feature.config.holdOperation = 'session_config.plan';
-    });
+    await ready(page, true, { auto: false });
+    await drop(page, ['/fixture/brief.txt']);
     await input(page).fill('Brief must stay out of PTY'); await input(page).press('Control+Enter');
-    await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1')
-      .feature.config.requests.some(request => request.operation === 'session_config.plan'))).toBe(true);
+    await expect.poll(() => page.evaluate(() => window.__nativeFixture.referenceRequests
+      .some(({ request }) => request.operation === 'references.register'))).toBe(true);
     await page.evaluate(async () => {
       const fixture = window.__nativeFixture, session = fixture.sessions.get('pty-1');
       session.control.observation.attention.foreground_interaction_active = true;
       await fixture.publish('pty-1');
-      session.feature.config.complete();
+      const { id, requestId } = fixture.referenceRequests.find(({ request }) => request.operation === 'references.register');
+      fixture.finishReference(id, requestId);
     });
-    await expect(page.locator('.runner-row.active .nav-row')).toHaveAccessibleName(/Suspended \/ needs attention/);
-    await expect(input(page)).toBeDisabled();
+    await expect(input(page)).toBeEditable();
     await expect(input(page)).toHaveValue('Brief must stay out of PTY');
     expect(await page.evaluate(() => window.__nativeFixture.writes)).toEqual([]);
     expect(await page.evaluate(() => window.__nativeFixture.commands)).toEqual([]);

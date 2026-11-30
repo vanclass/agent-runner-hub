@@ -1,17 +1,23 @@
-// Structured selection/confirmation presentation is deferred; canonical attention still blocks input.
+// Canonical foreground attention defers dispatch while the composer remains editable.
 export function registerRunnerInteractions({ test, expect, transport, configure, create }) {
   for (const state of ['active', 'pending-command', 'disconnected']) {
     test('Runner workspace preserves canonical foreground guards: ' + state, async ({ page }) => {
       await transport(page, undefined, { work: true, auto: true }); await configure(page); await create(page);
       await expect(page.getByRole('textbox', { name: 'Runner instructions', exact: true })).toBeEnabled();
       await expect(page.locator('.runner-interaction, .runner-work-status, .runner-instructions, .terminal-tools')).toHaveCount(0);
-      await page.evaluate(state => {
-        const s = window.__nativeFixture.sessions.get('pty-1');
+      await page.evaluate(async state => {
+        const fixture = window.__nativeFixture, s = fixture.sessions.get('pty-1');
         s.control.observation.attention.foreground_interaction_active = state === 'active';
         s.control.results = state === 'pending-command' ? [{ id: 8000, command: '/run', state: 'pending-interaction' }] : [];
         if (state === 'disconnected') s.control.state = 'disconnected';
+        await fixture.publish('pty-1');
       }, state);
-      if (state !== 'disconnected') await expect(page.locator('textarea[data-instruction]')).toBeDisabled();
+      const input = page.locator('textarea[data-instruction]');
+      await expect(input).toBeEditable();
+      await input.fill('Queued work, never a foreground reply');
+      await input.press('Enter');
+      expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests
+        .filter(r => r.operation === 'work.submit'))).toEqual([]);
       expect(await page.locator('.workspace > *').evaluateAll(nodes => nodes.map(n => n.className)))
         .toEqual(['output', 'runner-quick-settings', 'workspace-context', 'composer-area runner-composer', 'hub-activity']);
       await expect(page.locator('.runner-interaction, .runner-work-status, .runner-instructions, .terminal-tools')).toHaveCount(0);

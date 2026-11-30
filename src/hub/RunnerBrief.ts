@@ -1,6 +1,6 @@
 import { msg, type HubText } from './i18n';
 import { record, same, type ConfigIdentity, type FeatureAdmission } from './runnerConfigContract';
-import type { ControlSnapshot, RunnerObservation } from './runnerControl';
+import type { ControlSnapshot } from './runnerControl';
 import { supportsRun, isRunObservation, isRunReceipt, type RunObservation, type RunRequest } from './runnerRunContract';
 
 export type BriefResult = { brief: true; staged: boolean; status: 'completed' | 'rejected' | 'unknown';
@@ -87,24 +87,6 @@ export class RunnerBrief {
   private current(identity: ConfigIdentity) {
     return same(identity, this.port.identity()) && this.snapshot?.state === 'ready';
   }
-  hasLiveIssueStart(attempt: BriefResult, observation: RunnerObservation) {
-    const { identity, runRequest, initiation } = attempt;
-    if (this.result !== attempt || attempt.status !== 'completed' || !identity || !this.current(identity)
-      || runRequest?.state !== 'submitted' || runRequest.generation !== identity.generation
-      || initiation?.initiation_status !== 'started' || initiation.lifecycle_terminal
-      || initiation.invocation_request_id !== runRequest.id || observation.run_mode !== 'issue-run') return false;
-    const latest = this.port.observation(runRequest.id);
-    if (latest && (latest.lifecycle_terminal || latest.issue_run_id !== initiation.issue_run_id)) return false;
-
-    const live = observation.issue_run_execution;
-    const native = live?.interpreter;
-    return live?.schema_version === 'issue-run-execution-v1' && live.status === 'running'
-      && live.issue_run_id === initiation.issue_run_id && live.state_revision !== null
-      && Number.isSafeInteger(live.state_revision) && live.state_revision >= initiation.state_revision
-      && !!native && Number.isSafeInteger(native.launch_generation) && native.launch_generation > 0
-      && [native.invocation_id, native.thread_id, native.turn_id, native.instance_id]
-        .every(id => typeof id === 'string' && id.length > 0);
-  }
   private async readInitiation(identity: ConfigIdentity, original: number, evidence: Partial<BriefResult>) {
     const admission = await this.port.run(identity.session,
       { operation: 'run.status', api_version: 1, invocation_request_id: original });
@@ -144,10 +126,11 @@ export class RunnerBrief {
   private applyReconciliation(attempt: BriefResult, run: RunObservation, evidence: Partial<BriefResult>) {
     if (run.initiation_status !== 'started' && run.initiation_status !== 'not_started') return false;
     const started = run.initiation_status === 'started';
+    const attention = !started && (run.user_input_required || ['SUSPENDED', 'PAUSED', 'WAITING_FOR_HUMAN'].includes(run.owner_status));
     Object.assign(attempt, evidence, { initiation: run, status: started ? 'completed' : 'rejected',
-      outcome: started ? 'started' : 'not_started' });
+      outcome: started ? 'started' : attention ? 'attention' : 'not_started' });
     this.blocked = !started && attempt.staged;
-    this.detail = msg(started ? 'brief.requested' : 'brief.notStarted');
+    this.detail = msg(started ? 'brief.requested' : attention ? 'brief.attention' : 'brief.notStarted');
     this.changed();
     return true;
   }
@@ -173,8 +156,9 @@ export class RunnerBrief {
       this.statusRead = true;
       run = await this.readInitiation(identity, original, evidence);
     }
-    if (!run || run.initiation_status === 'pending') return 'unknown';
+    if (!run) return 'unknown';
     evidence.initiation = run;
+    if (run.initiation_status === 'pending') return 'unknown';
     if (run.initiation_status === 'started') { evidence.outcome = 'started'; return 'completed'; }
     evidence.outcome = run.user_input_required || ['SUSPENDED', 'PAUSED', 'WAITING_FOR_HUMAN'].includes(run.owner_status)
       ? 'attention' : run.initiation_status === 'not_started' ? 'not_started'
@@ -196,6 +180,7 @@ export class RunnerBrief {
     let staged = false, status: BriefResult['status'] = 'unknown';
     let stagingRequest: FeatureAdmission | undefined, runRequest: FeatureAdmission | undefined;
     const evidence: Partial<BriefResult> = {};
+    let awaitingInitiation = false;
     try {
       if (body.length > 0) {
         stagingRequest = await this.port.stage(identity.session, body);
@@ -220,8 +205,8 @@ export class RunnerBrief {
             evidence.code = result?.code;
             if (status === 'completed') {
               const reply = result?.reply;
-              status = isRunReceipt(reply, runRequest.id)
-                ? await this.initiation(identity, runRequest.id, evidence) : 'unknown';
+              awaitingInitiation = isRunReceipt(reply, runRequest.id);
+              status = 'unknown';
             }
           }
         }
@@ -233,11 +218,37 @@ export class RunnerBrief {
       : evidence.outcome === 'not_started' ? 'brief.notStarted' : evidence.outcome === 'owner_returned' ? 'brief.ownerReturned'
       : status === 'unknown'
       ? staged ? 'brief.runUnknown' : 'brief.stageUnknown' : staged ? 'brief.runRejected' : 'brief.stageRejected');
-    this.result = { brief: true, staged, status, identity, stagingRequest, runRequest, ...evidence }; this.changed();
+    const attempt = this.result = { brief: true, staged, status, identity, stagingRequest, runRequest, ...evidence };
+    if (awaitingInitiation && runRequest?.state === 'submitted') {
+      void this.observeInitiation(attempt, identity, runRequest.id);
+      return attempt;
+    }
+    this.changed();
     if (!body.length) {
       this.detail = msg(status === 'completed' ? 'brief.runConfirmed' : status === 'unknown' ? 'brief.runUnconfirmed' : 'brief.runDeclined');
       this.changed();
     }
-    return this.result;
+    return attempt;
+  }
+
+  private async observeInitiation(attempt: BriefResult, identity: ConfigIdentity, original: number) {
+    this.reconciling = true;
+    const evidence: Partial<BriefResult> = {};
+    try {
+      const status = await this.initiation(identity, original, evidence);
+      if (this.result !== attempt || attempt.status !== 'unknown') return;
+      if (evidence.initiation && this.applyReconciliation(attempt, evidence.initiation, evidence)) return;
+      Object.assign(attempt, evidence, { status });
+      this.detail = msg(evidence.outcome === 'attention' ? 'brief.attention'
+        : evidence.outcome === 'owner_returned' ? 'brief.ownerReturned' : 'brief.runUnknown');
+      this.changed();
+    } catch {
+      if (this.result === attempt && attempt.status === 'unknown') {
+        this.detail = msg('brief.runUnknown');
+        this.changed();
+      }
+    } finally {
+      this.reconciling = false;
+    }
   }
 }

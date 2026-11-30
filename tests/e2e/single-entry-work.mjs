@@ -4,7 +4,7 @@ import { registerInstructionPresentation } from './instruction-presentation.mjs'
 import { drop } from './composer-attachments.mjs';
 
 export function registerSingleEntryWork({ test, expect, transport, configure, create }) {
-  test('work Single Entry stale cleanup cannot release a newer reservation or attachment freeze', async ({ page }) => {
+  test('work Single Entry stale cleanup cannot release a newer reservation', async ({ page }) => {
     await page.goto('/');
     const result = await page.evaluate(async () => {
       const { SingleEntry } = await import('/src/hub/singleEntry.ts');
@@ -30,52 +30,8 @@ export function registerSingleEntryWork({ test, expect, transport, configure, cr
       finish(); await successor;
       return evidence;
     });
-    expect(result).toEqual({ creates: 2, releases: 1, draft: 'new draft', locked: true,
-      paths: ['/owned/file'], reserved: true });
-  });
-  test('Brief Run late cleanup keeps a replacement draft revision and unrelated card', async ({ page }) => {
-    await page.goto('/');
-    const evidence = await page.evaluate(async () => {
-      const { SingleEntry } = await import('/src/hub/singleEntry.ts');
-      const { RunnerBrief } = await import('/src/hub/RunnerBrief.ts');
-      const entry = new SingleEntry(() => [], () => { throw new Error('Unexpected allocation'); }, () => {});
-      const lease = Symbol('original lease'), token = Symbol('original assignment');
-      entry.submissionToken = token;
-      const releases = [];
-      const identity = { session: 'original', generation: 1 };
-      const result = { status: 'completed', identity, runRequest: { state: 'submitted', id: 8, generation: 1 },
-        initiation: { initiation_status: 'started', invocation_request_id: 8, issue_run_id: 'ir-original', state_revision: 4 } };
-      const brief = new RunnerBrief({ identity: () => identity }, () => {});
-      const snapshot = { state: 'ready', observation: { run_mode: 'issue-run',
-        issue_run_execution: { schema_version: 'issue-run-execution-v1', status: 'running',
-          issue_run_id: 'ir-original', state_revision: 4,
-          interpreter: { invocation_id: 'native-original', launch_generation: 1, thread_id: 'thread-original',
-            turn_id: 'turn-original', instance_id: 'instance-original' } } } };
-      brief.result = result;
-      brief.observe(snapshot);
-      const control = { sessionId: 'original', brief, snapshot, observationFresh: true,
-        releaseAttachments: value => releases.push(value === lease ? 'lease' : 'unexpected') };
-      const session = { control, release: value => releases.push(value === token ? 'assignment' : 'unexpected') };
-      const original = { key: 1, path: '/fixture/original.png', phase: 'registered', requestId: 7 };
-      const unrelated = { key: 2, path: '/fixture/unrelated.png', phase: 'staged' };
-      entry.attachments.bind(control);
-      entry.attachments.candidates = [original, unrelated];
-      entry.attachments.submission = { lease, candidates: [original], verified: true };
-      entry.setDraft('same visible text');
-      const draftRevision = entry.draftRevision;
-      entry.setDraft('newer edit');
-      entry.instructionHistory.record('newer edit', 'same visible text');
-      entry.setDraft('same visible text');
-      entry.active = { session, token, text: 'same visible text', draftRevision,
-        selection: entry.attachments, brief: { result, lease } };
-      entry.phase = 'unknown';
-      entry.observe();
-      entry.observe();
-      return { phase: entry.phase, draft: entry.draft, paths: entry.attachments.paths, releases,
-        undo: entry.instructionHistory.move('undo', entry.draft) };
-    });
-    expect(evidence).toEqual({ phase: 'delivered', draft: 'same visible text', paths: ['/fixture/unrelated.png'],
-      releases: ['lease', 'assignment'], undo: 'newer edit' });
+    expect(result).toEqual({ creates: 2, releases: 1, draft: '', locked: false,
+      paths: [], reserved: true });
   });
   registerInstructionPresentation({ test, expect, transport, configure, create });
   const home = page => page.getByRole('button', { name: 'Single Entry', exact: true }).click();
@@ -100,7 +56,7 @@ export function registerSingleEntryWork({ test, expect, transport, configure, cr
         .filter(r => r.operation === 'work.submit').map(() => [id, session.feature.config.current.account.agent_id]));
     })).toEqual([['pty-1', 'claude']]);
   });
-  test('work Single Entry clears on fresh matching Discussion before the Work start marker', async ({ page }) => {
+  test('work Single Entry settles matching Discussion before the Work start marker', async ({ page }) => {
     await ready(page, { workMode: 'dispatch' });
     await chooseQuick(page, 'Run Mode', 'Issue Run');
     await drop(page, ['/fixture/discussion.png']);
@@ -109,25 +65,33 @@ export function registerSingleEntryWork({ test, expect, transport, configure, cr
     await origin.press('Enter');
     await expect.poll(() => page.evaluate(() => window.__nativeFixture.deliveredSets.length)).toBe(1);
     await home(page);
-    await page.evaluate(() => {
-      const session = window.__nativeFixture.sessions.get('pty-1');
+    const detail = () => origin.evaluate(element => {
+      let fiber = element[Object.keys(element).find(key => key.startsWith('__reactFiber$'))];
+      while (fiber && !fiber.memoizedProps?.entry) fiber = fiber.return;
+      return fiber?.memoizedProps.entry.detail?.key;
+    });
+    await page.evaluate(async () => {
+      const fixture = window.__nativeFixture, session = fixture.sessions.get('pty-1');
       Object.assign(session.feature.work, { state: 'instruction_admitted', admission: 'admitted',
         work_id: { kind: 'issue', id: 'ir-fixture' }, owner: 'issue_lifecycle', owner_revision: 5, event_id: 5 });
       session.control.observation.issue_run_execution = { schema_version: 'issue-run-execution-v1',
         status: 'running', issue_run_id: 'ir-crossed', state_revision: 5,
         interpreter: { invocation_id: 'main', launch_generation: 1, thread_id: 'thread',
           turn_id: 'discussion', instance_id: 'app-server' } };
+      fixture.notify('pty-1', 'work.changed', { work: session.feature.work, change: 'updated' });
+      await fixture.publish('pty-1');
     });
-    await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests
-      .filter(r => r.operation === 'work.observe').length)).toBeGreaterThan(1);
-    await expect(origin).toHaveValue('Discuss this exact image');
-    await expect(page.locator('.attachment-chip')).toHaveCount(1);
-    await page.evaluate(() => Object.assign(window.__nativeFixture.sessions.get('pty-1').control.observation
-      .issue_run_execution, { issue_run_id: 'ir-fixture', state_revision: 4 }));
-    await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests
-      .filter(r => r.operation === 'work.observe').length)).toBeGreaterThan(2);
-    await expect(origin).toHaveValue('Discuss this exact image');
-    await page.evaluate(() => { window.__nativeFixture.sessions.get('pty-1').control.observation.issue_run_execution.state_revision = 5; });
+    await expect.poll(detail).toBe('work.retained');
+    await expect(origin).toBeEditable();
+    const publish = (state_revision) => page.evaluate(async state_revision => {
+      const fixture = window.__nativeFixture;
+      Object.assign(fixture.sessions.get('pty-1').control.observation.issue_run_execution, { issue_run_id: 'ir-fixture', state_revision });
+      await fixture.publish('pty-1');
+    }, state_revision);
+    await publish(4);
+    await expect.poll(detail).toBe('work.retained');
+    await publish(5);
+    await expect.poll(detail).toBe('work.liveStarted');
     await expect(origin).toHaveValue('');
     await expect(page.locator('.attachment-chip')).toHaveCount(0);
     const evidence = await page.evaluate(() => {
@@ -213,13 +177,12 @@ export function registerSingleEntryWork({ test, expect, transport, configure, cr
         target: { binding_state: 'bound', owner: 'Workspace', project: '' } });
       owner.entry.setDraft('fresh launch once');
       await owner.entry.submit('/fixture/install');
-      if (owner.entry.phase !== 'delivered') throw new Error(JSON.stringify(owner.entry.detail));
       const session = owner.get(owner.entry.runnerId);
-      const result = { count: window.__nativeFixture.count(), phase: owner.entry.phase,
+      const result = { count: window.__nativeFixture.count(),
         id: session.control.sessionId, starts: session.control.work.current.work.started_event_id };
       await owner.dispose(); return result;
     });
-    expect(result).toEqual({ count: 1, phase: 'delivered', id: 'pty-1', starts: 3 });
+    expect(result).toEqual({ count: 1, id: 'pty-1', starts: 3 });
   });
   test('work Single Entry simultaneous reuse assignments reserve distinct exact sessions', async ({ page }) => {
     await transport(page, undefined, { work: true, auto: true, inputBeforeReady: true }); await page.goto('/');
@@ -237,11 +200,10 @@ export function registerSingleEntryWork({ test, expect, transport, configure, cr
           runMode: 'task-run', target: { binding_state: 'bound', owner: 'Workspace', project: '' } }));
       entries[0].setDraft('first'); entries[1].setDraft('second');
       await Promise.all(entries.map(e => e.submit('/fixture/install')));
-      const result = { phases: entries.map(e => e.phase), details: entries.map(e => e.detail), ids: entries.map(e => e.runnerId),
+      const result = { ids: entries.map(e => e.runnerId),
         submits: [...window.__nativeFixture.sessions.values()].map(s => s.feature.requests.filter(r => r.operation === 'work.submit').length) };
       await owner.dispose(); return result;
     });
-    expect(result.phases, JSON.stringify(result.details)).toEqual(['delivered', 'delivered']);
     expect(new Set(result.ids).size).toBe(2); expect(result.submits).toEqual([1, 1]);
   });
   test('work Single Entry ignores terminal success text until canonical start arrives', async ({ page }) => {
@@ -250,8 +212,8 @@ export function registerSingleEntryWork({ test, expect, transport, configure, cr
     await expect.poll(() => page.evaluate(() => [...window.__nativeFixture.sessions.values()].map(s => s.feature.work).filter(Boolean)), { timeout: 35000 }).toEqual(expect.arrayContaining([expect.objectContaining({ state: 'instruction_admitted' })]));
     await page.evaluate(() => window.__nativeFixture.emit('pty-1', 'TASK COMPLETE: synthetic terminal text\r\n'));
     await home(page);
-    await expect(page.locator('textarea[data-instruction]')).toHaveValue('one waiting instruction');
-    await expect(page.locator('textarea[data-instruction]')).toBeDisabled();
+    await expect(page.locator('textarea[data-instruction]')).toHaveValue('');
+    await expect(page.locator('textarea[data-instruction]')).toBeEditable();
     await expect(page.getByText('TASK COMPLETE: synthetic terminal text')).toHaveCount(0);
     await page.evaluate(() => { window.__nativeFixture.sessions.get('pty-1').feature.mode = 'started'; });
     await expect(page.locator('textarea[data-instruction]')).toHaveValue('');
@@ -284,11 +246,11 @@ export function registerSingleEntryWork({ test, expect, transport, configure, cr
     await expect.poll(() => page.locator('textarea[data-instruction]').evaluate(element => {
       let fiber = element[Object.keys(element).find(key => key.startsWith('__reactFiber$'))];
       for (; fiber; fiber = fiber.return) {
-        if (fiber.memoizedProps?.entry) return fiber.memoizedProps.entry.phase;
+        if (fiber.memoizedProps?.entry) return fiber.memoizedProps.entry.detail?.key;
       }
-    })).toBe('unknown');
-    await expect(page.locator('textarea[data-instruction]')).toHaveValue('uncertain once');
-    await expect(page.locator('textarea[data-instruction]')).toBeDisabled();
+    })).toBe('work.retained');
+    await expect(page.locator('textarea[data-instruction]')).toHaveValue('');
+    await expect(page.locator('textarea[data-instruction]')).toBeEditable();
     expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests.filter(r => r.operation === 'work.submit').length)).toBe(1);
   });
   for (const language of ['en', 'ko']) {
@@ -309,9 +271,7 @@ export function registerSingleEntryWork({ test, expect, transport, configure, cr
         .some(r => r.operation === 'session_config.apply' && r.state === 'pending-interaction'));
       await openAppMenu(page, 'runner');
       const allocation = appItem(page, 'allocation');
-      await expect(allocation).toHaveAttribute('aria-disabled', 'true');
-      await allocation.press('Enter');
-      await expect(page.getByRole('menuitemradio')).toHaveCount(0);
+      await expect(allocation).toHaveAttribute('aria-disabled', 'false');
       await chooseAppPreference(page, 'settings', 'language', language);
       await page.keyboard.press('Escape');
       await page.locator('.xterm-helper-textarea').press('Escape');
@@ -403,9 +363,9 @@ export function registerSingleEntryWork({ test, expect, transport, configure, cr
       await page.locator('textarea[data-instruction]').fill(original); await assign(page);
       await expect.poll(() => page.evaluate(() => [...window.__nativeFixture.sessions.values()].map(s => s.feature.work).filter(Boolean)), { timeout: 35000 }).toEqual(expect.arrayContaining([expect.objectContaining({ state: mode === 'rejected' ? 'rejected' : 'unknown' })]));
       await home(page);
-      await expect(page.locator('textarea[data-instruction]')).toHaveValue(original);
+      await expect(page.locator('textarea[data-instruction]')).toHaveValue(mode === 'rejected' ? original : '');
       expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests.filter(r => r.operation === 'work.submit').length)).toBe(1);
-      if (mode === 'unknown') await expect(page.locator('textarea[data-instruction]')).toBeDisabled();
+      await expect(page.locator('textarea[data-instruction]')).toBeEditable();
     });
   }
   test('work Single Entry confirmed-unsent rejection restores the Runner input without release UI', async ({ page }) => {

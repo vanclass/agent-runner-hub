@@ -24,7 +24,7 @@ export function Workspace({ runner, session, installation, entry, onSelectRunner
   useHubTranslation();
   const singleEntry = !runner;
   const entryStatus = (singleEntry || entry.runnerId === runner?.id)
-    && (entry.pending || entry.phase === 'unknown' || entry.phase === 'editing' && entry.draft.trim()) ? entry.detail : undefined;
+    ? entry.detail : undefined;
   return <main className={`workspace${fileDropActive ? ' attachment-drop-active' : ''}`} aria-label={singleEntry ? t('workspace.singleLabel') : t('workspace.runnerLabel')}>
     {fileDropActive && <div className="attachment-drop-hint" role="status">
       {t(singleEntry ? 'attachments.dropEntry' : 'attachments.dropRunner')}

@@ -11,6 +11,7 @@ test('work v1 binds only authenticated ready generations', async ({ page }) => {
     work.observe('ready', 'connecting', { generation: 0, results: [] });
     fixture.changed = () => work.observe('ready', 'ready', structuredClone(fixture.features));
     fixture.changed(); const attempt = await work.submit('once');
+    await work.syncSubmission();
     return { identity: attempt.identity, started: attempt.work.started_event_id };
   });
   expect(result).toEqual({ identity: { session: 'ready', generation: 9 }, started: 3 });
@@ -31,12 +32,15 @@ test('work v1 keeps dispatch admission and canonical start distinct with origina
     await new Promise(r => setTimeout(r, 0));
     const queued = structuredClone(work.current);
     fixture.releaseSubmit();
-    const final = await submission;
-    return { queued, final, requests: fixture.requests };
+    const attempt = await submission;
+    const dispatched = structuredClone(attempt);
+    await work.syncSubmission();
+    return { queued, dispatched, final: attempt, requests: fixture.requests };
   });
   expect(result.queued.submissionId).toBe(1001);
   expect(result.queued.instruction).toBe('exact instruction\n안녕 🌍');
   expect(result.queued.work).toBeUndefined();
+  expect(result.dispatched.work.started_event_id).toBe(0);
   expect(result.final.submission.reply.receipt).toBe('dispatch_received');
   expect(result.final.submission.reply.work.admission).toBe('pending');
   expect(result.final.submission.reply.work.started_event_id).toBe(0);
@@ -59,13 +63,12 @@ for (const mode of ['rejected', 'suspended', 'incomplete', 'unknown', 'succeeded
         submit: (_, request) => fixture.submit(request) }, () => {});
       fixture.changed = () => work.observe('owned', 'ready', structuredClone(fixture.features)); fixture.changed();
       const attempt = await work.submit('once');
-      let refused = false;
-      try { await work.submit('once'); } catch { refused = true; }
-      return { attempt, refused, submissions: fixture.requests.filter(r => r.operation === 'work.submit').length };
+      await work.syncSubmission();
+      return { attempt, submissions: fixture.requests.filter(r => r.operation === 'work.submit').length };
     }, mode);
     expect(result.attempt.work.state).toBe(mode);
     expect(result.attempt.work.terminal).toBe(['rejected', 'succeeded', 'failed', 'interrupted'].includes(mode));
-    if (!['rejected', 'succeeded', 'failed', 'interrupted'].includes(mode)) { expect(result.refused).toBe(true); expect(result.submissions).toBe(1); }
+    expect(result.submissions).toBe(1);
   });
 }
 for (const fault of ['lost-admission', 'crossed', 'not-sent', 'missing-origin', 'missing-observation', 'missing-identity', 'conflicting-identity']) {
@@ -80,14 +83,12 @@ for (const fault of ['lost-admission', 'crossed', 'not-sent', 'missing-origin', 
         submit: (_, request) => fixture.submit(request) }, () => {});
       fixture.changed = () => work.observe('owned', 'ready', structuredClone(fixture.features)); fixture.changed();
       await work.submit('once');
-      const count = fixture.requests.length;
-      let refused = false;
-      if (fault !== 'not-sent') try { await work.submit('once'); } catch { refused = true; }
-      return { attempt: work.current, refused, count, after: fixture.requests.length };
+      await work.syncSubmission();
+      return { attempt: work.current, submissions: fixture.requests.filter(r => r.operation === 'work.submit').length };
     }, fault);
     expect(result.attempt.notSent).toBe(fault === 'not-sent');
     expect(result.attempt.uncertain).toBe(fault !== 'not-sent');
-    if (fault !== 'not-sent') { expect(result.refused).toBe(true); expect(result.after).toBe(result.count); }
+    expect(result.submissions).toBe(1);
   });
 }
 test('missing observation identity reconciles only through status of the original submission', async ({ page }) => {
@@ -121,6 +122,7 @@ test('work v1 fences session generations EOF and regressing event evidence', asy
       submit: (_, request) => fixture.submit(request) }, () => {});
     fixture.changed = () => work.observe('owned', 'ready', structuredClone(fixture.features)); fixture.changed();
     await work.submit('once');
+    await work.syncSubmission();
     fixture.work.event_id = 1; fixture.mode = 'dispatch';
     await work.refreshStatus();
     const regressed = work.current.uncertain;
