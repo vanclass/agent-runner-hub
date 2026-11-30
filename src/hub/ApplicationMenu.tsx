@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
+import { useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type RefObject } from 'react';
 import { i18n, useHubTranslation, type HubText, type MessageKey } from './i18n';
 import { allocationOptions, domainOptions } from './applicationChoices';
 import { MenuItem, MenuPanel } from './MenuPanel';
@@ -37,7 +37,12 @@ const groups = Object.keys(groupLabels) as Group[];
 type Trigger = Group | 'compact';
 type Editor = 'installation' | 'shortcuts' | 'preview';
 type Submenu = 'allocation' | 'theme' | 'terminal-theme' | 'domain' | 'language' | 'retention' | 'notification-sounds';
-type MenuPath = { trigger: Trigger; group?: Group; submenu?: Submenu; focusItem?: string };
+type MenuPath = {
+  trigger: Trigger; group?: Group; submenu?: Submenu; focusItem?: string;
+  mouse?: 'click' | 'hover'; flyout?: Submenu;
+};
+// 메뉴 사이의 여백을 지나갈 때 닫힘을 미루는 시간이다. 늘리면 더 느린 이동이 가능하고 줄이면 메뉴 밖에서 더 빨리 닫힌다.
+const menuLeaveDelay = 180;
 const themes: Choice<Theme> = [{ value: 'light', label: 'preferences.light' }, { value: 'black', label: 'preferences.black' }];
 const terminalThemes: Choice<TerminalThemePreference> = [
   { value: 'follow', label: 'preferences.followAppTheme' },
@@ -52,9 +57,16 @@ export function ApplicationMenu({ workspace, ...props }: ApplicationPreferences 
   const [editor, setEditor] = useState<{ kind: Editor; trigger: Trigger }>();
   const root = useRef<HTMLElement>(null);
   const restore = useRef<Trigger>();
+  const pointerDismiss = useRef<number>();
   const group = path?.group;
   const submenu = path?.submenu;
   const menuOpen = !!path;
+
+  function cancelPointerDismiss() {
+    window.clearTimeout(pointerDismiss.current);
+    pointerDismiss.current = undefined;
+  }
+  useLayoutEffect(() => cancelPointerDismiss, [path]);
 
   useLayoutEffect(() => {
     const element = workspace.current;
@@ -78,16 +90,20 @@ export function ApplicationMenu({ workspace, ...props }: ApplicationPreferences 
   }, [path, editor]);
 
   function close() {
+    cancelPointerDismiss();
     restore.current = path?.trigger ?? editor?.trigger;
     setPath(undefined);
     setEditor(undefined);
   }
-  function open(trigger: Trigger) {
-    setPath({ trigger, group: trigger === 'compact' ? undefined : trigger });
+  function open(trigger: Trigger, mouse?: MenuPath['mouse']) {
+    setPath({ trigger, group: trigger === 'compact' ? undefined : trigger, mouse });
   }
   function goBack() {
     if (!path) return;
-    if (submenu) setPath({ ...path, submenu: undefined, focusItem: submenu });
+    if (path.flyout) {
+      root.current?.querySelector<HTMLButtonElement>(`#application-menu-panel [data-menu-item="${path.flyout}"]`)?.focus();
+      setPath({ ...path, flyout: undefined });
+    } else if (submenu) setPath({ ...path, submenu: undefined, focusItem: submenu });
     else if (path.trigger === 'compact' && group) setPath({ trigger: 'compact', focusItem: group });
     else close();
   }
@@ -95,8 +111,9 @@ export function ApplicationMenu({ workspace, ...props }: ApplicationPreferences 
     if (editor || event.altKey || event.ctrlKey || event.metaKey) return;
     const target = event.target as HTMLElement;
     if (target.closest('dialog')) return;
+    cancelPointerDismiss();
     const trigger = target.dataset.menuTrigger as Trigger | undefined;
-    const items = [...root.current!.querySelectorAll<HTMLButtonElement>('[role^="menuitem"]')];
+    const items = [...(target.closest('[role="menu"]')?.querySelectorAll<HTMLButtonElement>('[role^="menuitem"]') ?? [])];
     const item = items.find(button => button === target);
     const key = event.key;
     if (path && key === 'Escape') { event.preventDefault(); event.stopPropagation(); goBack(); return; }
@@ -124,7 +141,7 @@ export function ApplicationMenu({ workspace, ...props }: ApplicationPreferences 
       item.click();
       return;
     }
-    if (key === 'ArrowLeft' && path && (submenu || path.trigger === 'compact' && group)) {
+    if (key === 'ArrowLeft' && path && (submenu || path.flyout || path.trigger === 'compact' && group)) {
       event.preventDefault();
       goBack();
       return;
@@ -136,6 +153,24 @@ export function ApplicationMenu({ workspace, ...props }: ApplicationPreferences 
     if (path) open(next); else focusTrigger(next);
   }
 
+  function queuePointerDismiss(event: PointerEvent) {
+    if (event.pointerType !== 'mouse' || event.buttons || !path?.mouse || submenu === 'retention'
+      || pointerDismiss.current !== undefined) return;
+    pointerDismiss.current = window.setTimeout(close, menuLeaveDelay);
+  }
+
+  function onPanelPointerMove(event: PointerEvent<HTMLDivElement>) {
+    if (!path?.mouse || event.pointerType !== 'mouse' || event.buttons) return;
+    const row = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-menu-item]');
+    const branch = row?.getAttribute('aria-haspopup') === 'menu' && row.getAttribute('aria-disabled') !== 'true'
+      ? row.dataset.menuItem as Submenu : undefined;
+    if (path.flyout === branch) return;
+    if (branch) {
+      row?.focus();
+      setPath({ ...path, flyout: branch });
+    } else goBack();
+  }
+
   function editorItem(id: Editor, label: MessageKey, icon: string, value?: string, title?: string) {
     return <MenuItem id={id} label={t(label)} icon={icon} value={value} title={title} dialog
       onSelect={() => {
@@ -145,13 +180,16 @@ export function ApplicationMenu({ workspace, ...props }: ApplicationPreferences 
   }
   function choiceItem<T extends string>(id: Submenu, label: MessageKey, icon: string, options: Choice<T>, value: T,
     apply: (value: T) => void, disabled = false, title?: string) {
-    if (submenu !== id) return <MenuItem id={id} label={t(label)} icon={icon} submenu disabled={disabled} title={title}
+    return <MenuItem id={id} label={t(label)} icon={icon} submenu expanded={path?.flyout === id} disabled={disabled} title={title}
       value={t(options.find(option => option.value === value)!.label)}
-      onSelect={() => setPath({ ...path!, submenu: id, focusItem: value })} />;
-    return <MenuPanel label={t(label)} focusItem={path?.focusItem}>
+      onSelect={() => setPath({ ...path!, flyout: undefined, submenu: id, focusItem: value })} />;
+  }
+  function choicePanel<T extends string>(label: MessageKey, options: Choice<T>, value: T, apply: (value: T) => void,
+    flyout: boolean) {
+    return <MenuPanel label={t(label)} focusItem={path?.focusItem} flyout={flyout}>
       <MenuItem id="back" label={t('menu.back')} icon="‹" onSelect={goBack} />
       {options.map(option => <MenuItem key={option.value} id={option.value} label={t(option.label)}
-        checked={option.value === value} radio disabled={disabled} onSelect={() => { apply(option.value); goBack(); }} />)}
+        checked={option.value === value} radio onSelect={() => { apply(option.value); goBack(); }} />)}
     </MenuPanel>;
   }
 
@@ -175,41 +213,62 @@ export function ApplicationMenu({ workspace, ...props }: ApplicationPreferences 
       {choiceItem('language', 'preferences.language', '文', languages, language, props.onLanguage)}
       <MenuItem id="retention" label={t('hubLog.retention')} icon="◷" dialog
         value={new Intl.NumberFormat(language).format(props.retentionDays)}
-        onSelect={() => setPath({ ...path!, submenu: 'retention' })} />
+        onSelect={() => setPath({ ...path!, flyout: undefined, submenu: 'retention' })} />
       {editorItem('shortcuts', 'shortcuts.title', '⌨')}
-      <MenuItem id="notification-sounds" label={t('notificationSounds.title')} submenu
-        onSelect={() => setPath({ ...path!, submenu: 'notification-sounds' })} />
+      <MenuItem id="notification-sounds" label={t('notificationSounds.title')} submenu expanded={path?.flyout === 'notification-sounds'}
+        onSelect={() => setPath({ ...path!, flyout: undefined, submenu: 'notification-sounds' })} />
     </>,
     help: () => editorItem('preview', 'preview.help', '?'),
   };
 
-  function renderPanel() {
-    if (submenu === 'notification-sounds') return <NotificationSoundSettings {...props.notificationSounds} onBack={goBack} />;
-    if (submenu === 'retention') return <RetentionPopover value={props.retentionDays}
+  function renderSubmenu(id: Submenu, flyout = false) {
+    if (id === 'notification-sounds') return <NotificationSoundSettings {...props.notificationSounds} onBack={goBack} flyout={flyout} />;
+    if (id === 'retention') return <RetentionPopover value={props.retentionDays}
       onApply={value => { props.onRetentionDays(value); goBack(); }} onCancel={goBack} />;
-    if (submenu === 'allocation') return choiceItem('allocation', 'work.allocationPolicy', '', allocationOptions,
-      props.allocationPolicy, props.onAllocationPolicy);
-    if (submenu === 'theme') return choiceItem('theme', 'preferences.theme', '', themes, props.theme, props.onTheme);
-    if (submenu === 'terminal-theme') return choiceItem('terminal-theme', 'preferences.terminalTheme', '', terminalThemes,
-      props.terminalTheme, props.onTerminalTheme);
-    if (submenu === 'domain') return choiceItem('domain', 'sidebar.domainDisplay', '', domainOptions, props.domainDisplay, props.onDomainDisplay);
-    if (submenu === 'language') return choiceItem('language', 'preferences.language', '', languages, language, props.onLanguage);
-    return <MenuPanel label={t(group ? groupLabels[group] : 'menu.label')} focusItem={path?.focusItem}>
-      {group ? <>
-        {path?.trigger === 'compact' && <MenuItem id="back" label={t('menu.back')} icon="‹" onSelect={goBack} />}
-        {entries[group]()}
-      </> : groups.map(id => <MenuItem key={id} id={id} label={t(groupLabels[id])} submenu
-        onSelect={() => setPath({ trigger: 'compact', group: id })} />)}
-    </MenuPanel>;
+    if (id === 'allocation') return choicePanel('work.allocationPolicy', allocationOptions, props.allocationPolicy, props.onAllocationPolicy, flyout);
+    if (id === 'theme') return choicePanel('preferences.theme', themes, props.theme, props.onTheme, flyout);
+    if (id === 'terminal-theme') return choicePanel('preferences.terminalTheme', terminalThemes, props.terminalTheme, props.onTerminalTheme, flyout);
+    if (id === 'domain') return choicePanel('sidebar.domainDisplay', domainOptions, props.domainDisplay, props.onDomainDisplay, flyout);
+    return choicePanel('preferences.language', languages, language, props.onLanguage, flyout);
   }
-  return <nav className="application-menu" ref={root} aria-label={t('menu.label')} onKeyDown={onKeyDown}>
-    {path && <div aria-hidden="true" className="application-menu-shield" onClick={close} />}
+
+  function renderPanel() {
+    if (submenu) return renderSubmenu(submenu);
+    return <div className="application-menu-panels">
+      <MenuPanel label={t(group ? groupLabels[group] : 'menu.label')} focusItem={path?.focusItem} onPointerMove={onPanelPointerMove}>
+        {group ? <>
+          {path?.trigger === 'compact' && <MenuItem id="back" label={t('menu.back')} icon="‹" onSelect={goBack} />}
+          {entries[group]()}
+        </> : groups.map(id => <MenuItem key={id} id={id} label={t(groupLabels[id])} submenu
+          onSelect={() => setPath({ trigger: 'compact', group: id })} />)}
+      </MenuPanel>
+      {path?.flyout && renderSubmenu(path.flyout, true)}
+    </div>;
+  }
+  return <nav className="application-menu" ref={root} aria-label={t('menu.label')} onKeyDown={onKeyDown}
+    onPointerMove={event => {
+      if (event.pointerType === 'mouse' && !(event.target as HTMLElement).closest('.application-menu-shield')) cancelPointerDismiss();
+    }} onPointerLeave={queuePointerDismiss}>
+    {path && <div aria-hidden="true" className="application-menu-shield" onClick={close}
+      onPointerMove={queuePointerDismiss} onPointerDown={cancelPointerDismiss} />}
+    <div className="application-menu-triggers">
     {([...groups, 'compact'] as const).map(id => <button key={id} type="button" className="application-menu-trigger"
       data-menu-trigger={id} aria-haspopup="menu" aria-expanded={path?.trigger === id}
       aria-controls={path?.trigger === id ? 'application-menu-panel' : undefined}
-      onClick={() => path?.trigger === id ? close() : open(id)}>
+      onPointerMove={event => {
+        if (path?.mouse && path.trigger !== id && id !== 'compact' && submenu !== 'retention'
+          && event.pointerType === 'mouse' && !event.buttons) open(id, 'hover');
+      }}
+      onClick={event => {
+        if (path?.trigger === id && path.mouse !== 'hover') close();
+        else {
+          const pointerType = (event.nativeEvent as globalThis.PointerEvent).pointerType;
+          open(id, id !== 'compact' && event.detail > 0 && (!pointerType || pointerType === 'mouse') ? 'click' : undefined);
+        }
+      }}>
       {id === 'compact' && <span aria-hidden="true">☰ </span>}{t(id === 'compact' ? 'menu.compact' : groupLabels[id])}
     </button>)}
+    </div>
     {path && renderPanel()}
     {editor?.kind === 'installation' && <InstallationDialog installation={props.installation} onVerified={props.onVerified} onClose={close} />}
     {editor?.kind === 'shortcuts' && <ShortcutSettings value={props.shortcuts} onSave={props.onShortcutsSave} onClose={close} />}

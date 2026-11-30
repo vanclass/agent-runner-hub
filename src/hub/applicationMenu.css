@@ -1,4 +1,9 @@
-.application-menu { position: relative; display: flex; align-items: center; gap: 2px; }
+.application-menu {
+  position: relative;
+  --flyout-width: min(280px, calc((100vw - 190px) * .42));
+  --parent-width: min(390px, calc(100vw - 190px - var(--flyout-width)));
+}
+.application-menu-triggers { position: relative; z-index: 1; display: flex; align-items: center; gap: 2px; }
 .application-menu-trigger, .application-menu-item {
   border: 0; background: transparent; border-radius: 6px; transition: background-color 120ms ease;
 }
@@ -16,6 +21,13 @@
   border: 1px solid var(--border); border-radius: 9px; background: var(--surface);
   box-shadow: 0 8px 24px rgb(0 0 0 / 23%);
 }
+.application-menu-panels {
+  position: absolute; z-index: 2; inset-inline-start: 0; top: calc(100% + 5px); display: flex;
+}
+.application-menu-panels > .application-menu-panel { position: static; flex: none; width: var(--parent-width); }
+.application-menu-panels > #application-menu-flyout { width: var(--flyout-width); }
+.application-menu-panels .application-menu-item > span:nth-child(2) { overflow-wrap: anywhere; }
+.application-menu-item[aria-expanded='true'] { background: var(--hover); }
 .application-menu-item {
   width: 100%; min-height: 34px; padding: 5px 8px; display: flex; align-items: center;
   gap: 8px; text-align: start; line-height: 1.25;
@@ -52,10 +64,15 @@
   background: var(--inset); font-family: ui-monospace, monospace; font-size: 12px;
 }
 @media (max-width: 460px) {
-  .application-menu { position: static; }
+  .application-menu { position: static; --parent-width: min(390px, calc(100vw - 16px)); }
   .application-menu-trigger[data-menu-trigger] { display: none; }
   .application-menu-trigger[data-menu-trigger='compact'] { display: block; }
   .application-menu-panel { top: calc(100% - 4px); inset-inline-start: 8px; width: min(390px, calc(100vw - 16px)); }
+  .application-menu-panels { top: calc(100% - 4px); inset-inline-start: 8px; }
+  .application-menu-panels:has(> #application-menu-flyout) {
+    --flyout-width: calc((100vw - 16px) * .42);
+    --parent-width: calc(100vw - 16px - var(--flyout-width));
+  }
   .retention-popover { width: min(290px, calc(100vw - 16px)); }
 }
 @media (prefers-reduced-motion: reduce) {

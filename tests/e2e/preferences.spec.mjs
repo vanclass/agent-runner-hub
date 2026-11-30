@@ -105,7 +105,104 @@ for (const language of ['en', 'ko']) for (const theme of ['light', 'black']) {
     await expect(appTrigger(page, 'settings')).toBeFocused();
   });
 }
+async function moveTo(page, locator) {
+  const box = await locator.boundingBox();
+  expect(box).not.toBeNull();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 16 });
+}
+
 for (const language of ['en', 'ko']) for (const theme of ['light', 'black']) {
+  test(`application menu hover keeps click and explicit activation ${language}/${theme}`, async ({ page }) => {
+    const saved = JSON.stringify({ ...defaults, language, theme });
+    await seed(page, saved);
+    if (theme === 'black') await page.setViewportSize({ width: 626, height: 450 });
+    await page.goto('/tests/fixtures/hub.html');
+    const parent = page.locator('#application-menu-panel');
+    const flyout = page.locator('#application-menu-flyout');
+    const dialogs = page.locator('dialog[open], .retention-popover');
+    const item = id => appItem(page, id);
+    const trigger = id => appTrigger(page, id);
+    const storedPreferences = () => page.evaluate(key => localStorage.getItem(key), key);
+    async function enterPanel(id, row) {
+      const button = await trigger(id).boundingBox();
+      const panel = await parent.boundingBox();
+      await page.mouse.move(button.x + button.width / 2, panel.y + 2, { steps: 8 });
+      await moveTo(page, item(row));
+    }
+    async function enterFlyout(row, choice) {
+      const branch = await item(row).boundingBox();
+      const child = await flyout.boundingBox();
+      await page.mouse.move(child.x + 4, branch.y + branch.height / 2, { steps: 12 });
+      await moveTo(page, item(choice));
+    }
+
+    for (const id of ['runner', 'view', 'settings', 'help']) await moveTo(page, trigger(id));
+    await expect(parent).toHaveCount(0);
+    await trigger('runner').click();
+    await expect(parent.locator('[data-menu-item="allocation"]')).toBeVisible();
+    await enterPanel('runner', 'installation');
+    await expect(dialogs).toHaveCount(0);
+    await moveTo(page, item('allocation'));
+    await expect(item('allocation')).toHaveAttribute('aria-expanded', 'true');
+    await enterFlyout('allocation', 'reuse-idle');
+    await expect(item('reuse-idle')).not.toBeChecked();
+    expect(await storedPreferences()).toBe(saved);
+
+    await moveTo(page, trigger('view'));
+    await expect(item('allocation')).toHaveCount(0);
+    await expect(flyout).toHaveCount(0);
+    await enterPanel('view', 'theme');
+    await expect(flyout.locator('[data-menu-item="black"]')).toBeVisible();
+    await moveTo(page, item('terminal-theme'));
+    await expect(item('terminal-theme')).toHaveAttribute('aria-expanded', 'true');
+    await expect(flyout.locator('[data-menu-item="black"]')).toHaveCount(0);
+    await moveTo(page, item('domain'));
+    await expect(flyout.locator('[data-menu-item="run-mode"]')).toBeVisible();
+    const panelBox = await parent.boundingBox();
+    await page.mouse.move(panelBox.x + 2, panelBox.y + 2, { steps: 12 });
+    await expect(flyout).toHaveCount(0);
+    await expect(parent).toBeVisible();
+
+    await moveTo(page, trigger('settings'));
+    await expect(item('domain')).toHaveCount(0);
+    await enterPanel('settings', 'language');
+    await expect(flyout.locator('[data-menu-item="ko"]')).toBeVisible();
+    await moveTo(page, item('retention'));
+    await expect(flyout).toHaveCount(0);
+    await expect(dialogs).toHaveCount(0);
+    await moveTo(page, item('notification-sounds'));
+    await enterFlyout('notification-sounds', 'open-sound-folder');
+    await expect(item('notification-sounds')).toHaveAttribute('aria-expanded', 'true');
+    await expect(dialogs).toHaveCount(0);
+    expect(await storedPreferences()).toBe(saved);
+    await page.keyboard.press('Escape');
+    await expect(item('notification-sounds')).toBeFocused();
+    await expect(flyout).toHaveCount(0);
+
+    await moveTo(page, trigger('help'));
+    await enterPanel('help', 'preview');
+    await expect(dialogs).toHaveCount(0);
+    await item('preview').click();
+    await expect(page.locator('.preview-help[open]')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(trigger('help')).toBeFocused();
+
+    await trigger('runner').click();
+    await enterPanel('runner', 'allocation');
+    await enterFlyout('allocation', 'reuse-idle');
+    await item('reuse-idle').click();
+    await expect(flyout).toHaveCount(0);
+    await moveTo(page, item('allocation'));
+    await expect(item('reuse-idle')).toBeChecked();
+    await moveTo(page, item('removal'));
+    await expect(item('removal')).toBeChecked();
+    await item('removal').click();
+    expect(JSON.parse(await storedPreferences()).confirmRunnerRemoval).toBe(false);
+    await page.mouse.move(5, 200, { steps: 16 });
+    await expect(parent).toHaveCount(0);
+    await expect(trigger('runner')).toBeFocused();
+  });
+
   test(`application menu keyboard and preview presentation ${language}/${theme}`, async ({ page }, info) => {
     await seed(page, JSON.stringify({ ...defaults, language, theme }));
     await page.goto('/tests/fixtures/hub.html');
@@ -246,6 +343,8 @@ test('retention popover validates, cancels and applies through existing preferen
   const days = editor.getByRole('spinbutton');
   await expect(days).toBeFocused();
   await expect(days).toHaveValue('14');
+  await moveTo(page, appTrigger(page, 'help'));
+  await expect(editor).toBeVisible();
   for (const value of ['', '0', '1.5', '4294967296']) {
     await days.fill(value);
     await days.press('Enter');
@@ -263,6 +362,38 @@ test('retention popover validates, cancels and applies through existing preferen
   await page.reload();
   await openAppEntry(page, 'settings', 'retention');
   await expect(days).toHaveValue('7');
+});
+
+test('application menu Tab dismissal and compact Back restore navigation focus', async ({ page }) => {
+  await page.goto('/tests/fixtures/hub.html');
+  const runner = appTrigger(page, 'runner');
+  const compact = appTrigger(page, 'compact');
+  await runner.focus();
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Tab');
+  await expect(page.locator('#application-menu-panel')).toHaveCount(0);
+  await expect(appTrigger(page, 'view')).toBeFocused();
+
+  await runner.click();
+  const triggerBox = await runner.boundingBox();
+  const allocationBox = await appItem(page, 'allocation').boundingBox();
+  await page.mouse.move(triggerBox.x + triggerBox.width / 2, allocationBox.y + allocationBox.height / 2, { steps: 8 });
+  await expect(page.locator('#application-menu-flyout')).toBeVisible();
+  await page.setViewportSize({ width: 360, height: 540 });
+  await expect(page.locator('#application-menu-flyout')).toBeInViewport({ ratio: 1 });
+  await page.keyboard.press('Escape');
+  await moveTo(page, compact);
+  await expect(appItem(page, 'allocation')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(compact).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(appItem(page, 'runner')).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(appItem(page, 'back')).toBeFocused();
+  await page.keyboard.press('ArrowLeft');
+  await expect(appItem(page, 'runner')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(compact).toBeFocused();
 });
 
 test('current lastVerified-only workspace load freezes context without writing bytes', async ({ page }) => {

@@ -1,21 +1,24 @@
-import { useId, useLayoutEffect, useRef, type ReactNode } from 'react';
+import { useId, useLayoutEffect, useRef, type PointerEventHandler, type ReactNode } from 'react';
 
-export function MenuPanel({ label, focusItem, children }: {
+export function MenuPanel({ label, focusItem, flyout = false, onPointerMove, children }: {
   label: string; focusItem?: string; children: ReactNode;
+  flyout?: boolean; onPointerMove?: PointerEventHandler<HTMLDivElement>;
 }) {
   const panel = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
+    if (flyout) return;
     const items = [...panel.current!.querySelectorAll<HTMLButtonElement>('[role^="menuitem"]')];
     (items.find(item => item.dataset.menuItem === focusItem) ?? items[0])?.focus();
-  }, [label, focusItem]);
-  return <div ref={panel} className="application-menu-panel" id="application-menu-panel" role="menu" aria-label={label}>
+  }, [label, focusItem, flyout]);
+  return <div ref={panel} className="application-menu-panel" id={flyout ? 'application-menu-flyout' : 'application-menu-panel'}
+    role="menu" aria-label={label} onPointerMove={onPointerMove}>
     {children}
   </div>;
 }
 
-export function MenuItem({ id, label, value, title, icon, submenu, dialog, checked, radio, disabled, onSelect }: {
+export function MenuItem({ id, label, value, title, icon, submenu, expanded, dialog, checked, radio, disabled, onSelect }: {
   id: string; label: string; value?: string; title?: string; icon?: string; submenu?: boolean;
-  dialog?: boolean; checked?: boolean; radio?: boolean; disabled?: boolean; onSelect: () => void;
+  expanded?: boolean; dialog?: boolean; checked?: boolean; radio?: boolean; disabled?: boolean; onSelect: () => void;
 }) {
   const mark = checked ? '✓' : icon;
   const valueId = useId();
@@ -23,6 +26,7 @@ export function MenuItem({ id, label, value, title, icon, submenu, dialog, check
     role={radio ? 'menuitemradio' : checked !== undefined ? 'menuitemcheckbox' : 'menuitem'}
     aria-label={label} aria-describedby={value ? valueId : undefined} aria-checked={checked}
     aria-disabled={disabled} aria-haspopup={submenu ? 'menu' : dialog ? 'dialog' : undefined}
+    aria-expanded={expanded} aria-controls={expanded ? 'application-menu-flyout' : undefined}
     title={title} onClick={() => { if (!disabled) onSelect(); }}>
     <span className="menu-mark" aria-hidden="true">{mark}</span>
     <span>{label}</span>

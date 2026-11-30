@@ -15,8 +15,8 @@ export type NotificationSoundSettingsProps = {
   onSave: (category: NotificationCategory, sound: NotificationSound) => void;
 };
 
-export function NotificationSoundSettings({ selections, player, onSave, onBack }: NotificationSoundSettingsProps & {
-  onBack: () => void;
+export function NotificationSoundSettings({ selections, player, onSave, onBack, flyout }: NotificationSoundSettingsProps & {
+  onBack: () => void; flyout?: boolean;
 }) {
   const { t } = useHubTranslation();
   const [category, setCategory] = useState<typeof notificationSoundCategories[number]>();
@@ -29,7 +29,7 @@ export function NotificationSoundSettings({ selections, player, onSave, onBack }
   }
 
   return <>
-    <MenuPanel label={t('notificationSounds.title')}>
+    <MenuPanel label={t('notificationSounds.title')} flyout={flyout}>
       <MenuItem id="back" label={t('menu.back')} icon="‹" onSelect={onBack} />
       {notificationSoundCategories.map(item => {
         const sound = selectedNotificationSound(selections, item.id);
