@@ -112,7 +112,6 @@ export class SingleEntry {
     const defaults = copy(this.defaults), command = !brief && isRunnerCommand(text);
     let selection: RunnerReferenceSelection | undefined;
     try {
-      if (command && this.attachments.hasDraft) throw new HubError(msg('attachments.instructionOnly'));
       if (!command) selection = this.attachments.takeDraft();
     } catch (reason) {
       this.detail = errorText(reason); this.changed(); return;
@@ -207,7 +206,7 @@ export class SingleEntry {
     selection?.finishSubmission(delivered, true);
     if (!delivered) {
       const current = restore && this.draftRevision === submission.revision
-        && this.attachments.available && !this.attachments.hasDraft;
+        && this.attachments.available && (!submission.selection || !this.attachments.hasDraft);
       if (current && (!selection || selection.unbind())) {
         this.draft = submission.text;
         if (selection) this.attachments.takeFrom(selection);

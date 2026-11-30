@@ -1,6 +1,6 @@
 import { HubError, msg } from './i18n';
 import type { EntryDefaults } from './singleEntry';
-import type { RunnerConfigService } from './RunnerConfigService';
+import { confirmedSettings, type RunnerConfigService } from './RunnerConfigService';
 import type { RunnerWork } from './runnerWork';
 import { configuredTarget, entryDefaultsToDesired, observedSettings, settingChanges } from './runnerConfigDefaults';
 import { same } from './runnerConfigContract';
@@ -159,27 +159,23 @@ export async function submitConfiguredWork<T = WorkAttempt>(config: RunnerConfig
     const plan = config.plan;
     if (!config.canApply || !plan) throw new HubError(config.error || (plan?.errors.length
       ? msg('config.requestFailed', { code: plan.errors.join(', ') }) : msg('config.confirmation')));
-    if (plan.steps.length || Object.keys(plan.changes).length) {
-      const previous = config.latestApplication;
-      await config.apply();
-      const application = config.latestApplication;
-      if (application === previous || application?.result?.apply_status !== 'applied'
-        || application.verification !== 'verified' || !application.inspection) {
-        if (application !== previous && application?.verification === 'verified' && application.inspection)
-          onVerifiedMode?.(application.inspection.current.run_mode);
-        throw new HubError(config.error || msg('config.requestFailed', { code: application !== previous && application?.result
-          ? application.result.code ?? application.result.results.find(step => step.code)?.code ?? application.result.apply_status
-          : 'CONFIG_APPLY_UNVERIFIED' }));
-      }
-      current = application.inspection.current;
-      setupRequired = application.inspection.setup_required;
-    } else {
-      const verified = await config.verifyPlanSettings();
-      current = verified.current;
-      setupRequired = verified.setup_required;
+    const previous = config.latestApplication;
+    await config.apply();
+    const application = config.latestApplication;
+    if (!application || application === previous || application.verification !== 'verified'
+      || application.result?.apply_status !== 'applied') {
+      const mode = application && application !== previous && application.verification === 'verified'
+        ? confirmedSettings(application).run_mode : undefined;
+      if (mode) onVerifiedMode?.(mode);
+      throw new HubError(config.error || msg('config.requestFailed', { code: application !== previous && application?.result
+        ? application.result.code ?? application.result.results.find(step => step.code)?.code ?? application.result.apply_status
+        : 'CONFIG_APPLY_UNVERIFIED' }));
     }
+    current = { ...current, ...confirmedSettings(application) };
+    if (application.result.results.some(step => step.setting === 'account' && step.committed?.account))
+      setupRequired = false;
   }
-  if (!config.uncertain) onVerifiedMode?.(current.run_mode);
+  if (!config.uncertain && current.run_mode) onVerifiedMode?.(current.run_mode);
   if (config.uncertain || setupRequired || current.run_mode !== runMode
     || !same(current.account, requestedAccount) || Object.keys(settingChanges(desired, current)).length)
     throw new HubError(msg('config.stalePlan'));

@@ -39,6 +39,13 @@ export function mountedRunner(browser, operation, argument) {
         } : null;
         case 'quick-state': {
           const { control, quick } = session;
+          if (argument === identity.session) {
+            const { config, snapshot } = control, catalog = config.currentCatalog;
+            return quick.available && catalog && {
+              current: config.settings, effective: snapshot.observation?.selection,
+              options: catalog.options, model_catalog_status: catalog.inspection.model_catalog_status,
+            };
+          }
           return { fresh: control.observationFresh, controlBusy: control.busy, configActivity: control.config.activity,
             optionsRefreshing: control.config.optionsRefreshing, providersRefreshing: control.config.providersRefreshing,
             supportsProviders: control.config.supports('providers'),

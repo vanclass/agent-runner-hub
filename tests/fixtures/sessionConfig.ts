@@ -1,5 +1,6 @@
 import { RunnerConfigService } from '../../src/hub/RunnerConfigService';
 import type { RunnerOptionCatalogs } from '../../src/hub/RunnerOptionCatalogs';
+import type { RunnerObservation } from '../../src/hub/runnerControl';
 import { copy, same, type ConfigRequest, type ConfigInspect, type ConfigDesired,
   type FeatureSnapshot, type FeatureResult, type ConfigPlan } from '../../src/hub/runnerConfigContract';
 
@@ -12,6 +13,13 @@ export class ConfigFixture {
     { agent_id: 'claude', profile_name: 'first' }];
   current = { target: 'workspace', account: this.accounts[0], model: { id: 'm0', reasoning_effort: 'medium' },
     service_tier: 'default', run_mode: 'task-run', root: '' };
+  reservedAccount: ConfigDesired['account'] = undefined;
+  reservationAvailable = false;
+  availability = { provider: true, target: true, account: true, model: true, service_tier: true, run_mode: true, root: true };
+  configuration(): NonNullable<RunnerObservation['session_config']> {
+    return { current_account: copy(this.current.account), reserved_account: copy(this.reservedAccount ?? null),
+      availability: copy(this.availability), account_reservation_available: this.reservationAvailable };
+  }
   revision = 'a'.repeat(64);
   hold = false;
   holdOperation = '';
@@ -46,7 +54,8 @@ export class ConfigFixture {
         model: 'running-model', reasoning_effort: 'medium', service_tier: 'default',
         source: 'execution', next_model: this.current.model.id, next_reasoning_effort: this.current.model.reasoning_effort,
         next_service_tier: this.current.service_tier }, runner_kind: 'existing', setup_required: false,
-      availability: { target: true, account: true, model: true, service_tier: true, run_mode: true }, constraints: [],
+      availability: copy(this.availability), constraints: [], reserved_account: copy(this.reservedAccount ?? null),
+      account_reservation_available: this.reservationAvailable,
       root_requirements: { 'direct-run': 'readable_absolute_directory' }, model_catalog_status: 'available',
       model_options_account: copy(account), options, options_page: { offset, totals: { targets: targets.length,
         accounts: this.accounts.length, models: models.length }, next_offset: offset + 2 < models.length ? offset + 2 : null } };
@@ -54,16 +63,20 @@ export class ConfigFixture {
   plan(desired: ConfigDesired): ConfigPlan {
     const changes = Object.fromEntries(Object.entries(desired).filter(([key, value]) => !same(this.current[key as keyof typeof this.current], value))
       .map(([key, value]) => [key, { from: this.current[key as keyof typeof this.current], to: value }]));
+    if (desired.account && this.reservedAccount && !changes.account)
+      changes.account = { from: this.current.account, to: desired.account };
+    const reservation = !!changes.account && this.reservationAvailable;
     const steps = ['account', 'model', 'service_tier', 'run_mode', 'target'].filter(k => k in changes || k === 'run_mode' && 'root' in changes);
     const errors = this.planStatus === 'invalid' ? ['CONFIG_MODEL_INVALID'] : [];
-    if (changes.account && !desired.model && desired.account?.profile_name === 'second'
+    if (!reservation && changes.account && !desired.model && desired.account?.profile_name === 'second'
       && !this.current.model.id.startsWith('s')) errors.push('CONFIG_MODEL_INVALID');
     if (desired.run_mode && !this.inspection().options.run_modes.includes(desired.run_mode)) errors.push('CONFIG_RUN_MODE_INVALID');
     const status = errors.length ? 'invalid' : this.planStatus as ConfigPlan['plan_status'];
     return { api_version: 1, desired: copy(desired), revision: this.revision, changes, steps: steps as ConfigPlan['steps'], atomic: false,
       errors,
       required_confirmations: this.planStatus === 'confirmation_required' ? ['release_context_in_runner_terminal'] : [],
-      impact: { existing_work: 'preserved', execution_settings: 'next_execution' }, plan_status: status,
+      impact: { existing_work: 'preserved', execution_settings: 'next_execution',
+        account_selection: reservation ? 'reservation' : changes.account ? 'immediate' : 'unchanged' }, plan_status: status,
       ...(status === 'ready' ? { plan_id: 'c'.repeat(64) } : {}) };
   }
   async submit(session: string, request: ConfigRequest) {
@@ -141,6 +154,13 @@ export class ConfigFixture {
             ? this.applyOutcome === 'partial' ? 'failed' : this.applyOutcome : undefined;
           const stopped = this.applyOutcome && index > (this.applyOutcome === 'partial' ? 1 : 0);
           if (outcome || stopped) return { setting, outcome: stopped ? 'not_attempted' : outcome };
+          if (setting === 'account' && plan.impact.account_selection === 'reservation') {
+            const destination = same(request.desired.account, this.current.account) ? undefined : request.desired.account;
+            const changed = !same(destination, this.reservedAccount);
+            this.reservedAccount = copy(destination);
+            return { setting, outcome: 'success', owner_status: changed ? 'SUCCESS' : 'UNCHANGED',
+              reserved_account: copy(destination ?? null), reservation_changed: changed };
+          }
           const committed = setting === 'run_mode' ? { run_mode: request.desired.run_mode ?? this.current.run_mode,
             root: request.desired.root ?? this.current.root } : { [setting]: request.desired[setting] };
           this.current = { ...this.current, ...committed };
@@ -149,7 +169,8 @@ export class ConfigFixture {
         this.revision = 'e'.repeat(64); this.applied = true;
         result.state = this.applyOutcome ? this.applyOutcome === 'unknown' ? 'outcome-unknown' : 'failure' : 'accepted';
         result.reply = { api_version: 1, apply_status: this.applyOutcome || 'applied', atomic: false,
-          results, outcome_unknown: this.applyOutcome === 'unknown', revision: this.revision, current: copy(this.current) };
+          results, outcome_unknown: this.applyOutcome === 'unknown', revision: this.revision, current: copy(this.current),
+          reserved_account: copy(this.reservedAccount ?? null) };
       }
     }
     this.changed();

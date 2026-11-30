@@ -46,6 +46,31 @@ fn provider_selection_uses_the_authenticated_mutation_and_keeps_confirmation_req
     assert_eq!(response["current_agent_id"], "codex");
     assert_eq!(response["required_confirmations"], reply["required_confirmations"]);
 }
+#[test]
+fn reservation_observation_and_receipt_preserve_current_account_and_null_cancellation() {
+    let account = json!({"agent_id":"codex","profile_name":"current"});
+    let reserved = json!({"agent_id":"codex","profile_name":"next"});
+    let mut raw = observation();
+    raw["session_config"] = json!({"current_account":account,"reserved_account":reserved,
+        "availability":{"account":false,"model":true},"account_reservation_available":true});
+    let view: Observation = serde_json::from_value(raw.clone()).unwrap();
+    assert_eq!(serde_json::to_value(view).unwrap()["session_config"], raw["session_config"]);
+
+    let request = session_config::Request::Apply { api_version:1, desired:Default::default(),
+        revision:"a".repeat(64), plan_id:"b".repeat(64) };
+    for pending in [reserved, Value::Null] {
+        let reply = json!({"status":"accepted","api_version":1,"apply_status":"applied","atomic":false,
+            "outcome_unknown":false,"reserved_account":pending,
+            "results":[{"setting":"account","outcome":"success","owner_status":"SUCCESS",
+                "reserved_account":pending,"reservation_changed":true}]});
+        let view = serde_json::to_value(request.response(&reply).unwrap()).unwrap();
+        assert_eq!(view["reserved_account"], pending);
+        assert!(view["results"][0].as_object().unwrap().contains_key("reserved_account"));
+        assert_eq!(view["results"][0]["reserved_account"], pending);
+        assert_eq!(view["results"][0]["reservation_changed"], true);
+        assert_eq!(view["results"][0]["committed"], Value::Null);
+    }
+}
 fn inspect() -> features::Request {
     features::Request::SessionConfig(session_config::Request::Inspect { api_version:1, account:None,
         offset:Some(0), options_revision:None, execution_context:None, agent_id:None })

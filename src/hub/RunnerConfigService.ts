@@ -1,9 +1,11 @@
 import { msg, errorText, HubError, type HubText } from './i18n';
 import type { ConnectedRunMode } from './RunnerRecovery';
+import type { RunnerObservation } from './runnerControl';
+import { observedSettings } from './runnerConfigDefaults';
 import { RunnerOptionCatalogs } from './RunnerOptionCatalogs';
 import { copy, same, record, isInspection, isTestSelection, isSessionProvider, sameInstallation, isPlan, isApply, validatePage, uniqueOptions,
   type ConfigAccount, type ConfigCapability, type ConfigCatalog, type ConfigDesired, type ConfigIdentity,
-  type ConfigInspect, type ConfigPlan, type ConfigApply, type ConfigSettings, type ConfigRequest, type FeatureSnapshot,
+  type ConfigInspect, type ConfigPlan, type ConfigApply, type ConfigRequest, type FeatureSnapshot,
   type FeatureAdmission, type FeatureResult, type BoundTestSelection, type SessionProvider,
   isProviderCatalog, type ProviderCatalog, type ConfigAction } from './runnerConfigContract';
 
@@ -15,8 +17,13 @@ export interface ConfigTransport {
 }
 export type ConfigActivity = 'idle' | 'inspecting' | 'catalog' | 'planning' | 'applying' | 'verifying' | 'closed';
 export type ConfigApplication = { receipt: FeatureResult; result?: ConfigApply;
-  plan: ConfigPlan; before: ConfigSettings;
-  verification: 'pending' | 'verified' | 'unavailable' | 'unknown'; inspection?: ConfigInspect };
+  plan: ConfigPlan; before?: ConfigDesired;
+  verification: 'verified' | 'unavailable' | 'unknown' };
+export function confirmedSettings(application: ConfigApplication): ConfigDesired {
+  const result = application.result;
+  return result?.current ?? Object.assign({}, application.before,
+    ...result?.results.filter(step => step.outcome === 'success').map(step => step.committed) ?? []);
+}
 const terminal = (result: FeatureResult) => ['accepted', 'rejected', 'failure', 'outcome-unknown', 'not-sent'].includes(result.state);
 type ConfigWait = { id?: number; identity: ConfigIdentity; request: ConfigRequest;
   finish: (result: FeatureResult) => void; timer: ReturnType<typeof setTimeout> };
@@ -28,6 +35,15 @@ export class RunnerConfigService {
   activity: ConfigActivity = 'idle';
   progress?: FeatureResult;
   actual?: ConfigInspect;
+  private observation?: RunnerObservation;
+  get settings() {
+    return this.observation ? observedSettings(this.observation) : this.actual?.current;
+  }
+  get availability() { return this.observation?.session_config?.availability ?? this.actual?.availability; }
+  get reservedAccount() { return this.observation?.session_config
+    ? this.observation.session_config.reserved_account : this.actual?.reserved_account; }
+  get accountReservationAvailable() { return this.observation?.session_config?.account_reservation_available
+    ?? this.actual?.account_reservation_available; }
   catalog?: ConfigCatalog;
   private observedAccount?: string;
   private observedSettings?: string;
@@ -125,8 +141,9 @@ export class RunnerConfigService {
   }
   getReceipt(id: number) { return this.receipts.get(id); }
   observe(session: string, state: string, snapshot?: FeatureSnapshot, agentId?: string, account?: string, settings?: string,
-    setupRequired?: boolean) {
+    setupRequired?: boolean, observation?: RunnerObservation) {
     if (this.closed) return;
+    this.observation = observation;
     const previousCapability = this.capability, previousAgentId = this.observedAgentId;
     this.agentId = state === 'ready' ? agentId : undefined;
     if (previousAgentId !== this.observedAgentId) {
@@ -182,10 +199,10 @@ export class RunnerConfigService {
       if (receipt.feature !== 'session_config' || (receipt.id !== this.waiting?.id && !this.receipts.has(receipt.id))) continue;
       if (terminal(receipt)) this.receipts.set(receipt.id, copy(receipt));
       const application = this.applications.find(a => a.receipt.id === receipt.id && a.receipt.phase !== 'completed');
-      if (application && receipt.phase === 'completed' && isApply(receipt.reply, application.plan, application.before)) {
+      if (application && receipt.phase === 'completed' && isApply(receipt.reply, application.plan)) {
         application.receipt = copy(receipt);
         application.result = copy(receipt.reply);
-        application.verification = receipt.reply.outcome_unknown ? 'unknown' : 'unavailable';
+        application.verification = receipt.reply.outcome_unknown ? 'unknown' : 'verified';
         this.publishConfirmation(application);
         applicationChanged = true;
       }
@@ -450,11 +467,10 @@ export class RunnerConfigService {
       this.acceptCollection(scope, collected, version);
       return collected;
     }
-    if (!this.actual || refreshSettings || this.inspectedSettings !== this.observedSettings) {
+    if (!this.actual || refreshSettings && !this.observation?.session_config) {
       const actual = await this.page(identity);
       if (epoch !== this.optionsEpoch) throw new HubError(msg('config.identityChanged'));
       this.observeVerifiedPage(actual);
-      this.reconcileInspection(actual);
     }
     const applicable = this.optionsFor(selected);
     if (!applicable || !this.actual) throw new HubError(msg('config.incomplete'));
@@ -494,21 +510,12 @@ export class RunnerConfigService {
     this.actual = inspection;
     this.inspectedSettings = this.observedSettings;
   }
-  private reconcileInspection(first: ConfigInspect) {
-    for (const application of this.applications) {
-      if (application.result && application.verification === 'unavailable'
-        && application.before.account.agent_id === first.effective.agent_id) {
-        application.verification = 'verified'; application.inspection = copy(first);
-      }
-    }
-  }
   private acceptCollection(scope: string | undefined, catalog: ConfigCatalog, version: number, observe = true) {
     const { model_options_account: account } = catalog.inspection;
     if (scope && scope === this.scope && account.agent_id === this.observedAgentId)
       this.optionCatalogs.publish(scope, account, catalog.options, catalog.inspection.model_catalog_status, version);
     if (!observe) return;
     this.observeInspection(catalog.inspection);
-    this.reconcileInspection(catalog.inspection);
   }
   get optionsRefreshing() {
     return !!this.scope && !!this.optionCatalogs.pending(this.scope, this.optionKey());
@@ -609,16 +616,14 @@ export class RunnerConfigService {
     if (this.busy || this.closed || this.uncertain || this.restoringMode) return false;
     this.restoringMode = true;
     try {
-      await this.inspect(undefined, true);
-      if (!this.catalog || !this.actual || this.closed) return false;
-      if (this.actual.current.run_mode === mode) return true;
+      if (this.settings?.run_mode === mode) return true;
       this.setDraft({ run_mode: mode });
       await this.createPlan();
       if (!this.canApply) return false;
       await this.apply();
       const receipt = this.latestApplication;
       return receipt?.verification === 'verified' && receipt.result?.apply_status === 'applied'
-        && receipt.inspection?.current.run_mode === mode;
+        && confirmedSettings(receipt).run_mode === mode;
     } finally {
       this.resetDraft();
       this.restoringMode = false;
@@ -655,18 +660,6 @@ export class RunnerConfigService {
     this.confirmations.delete(application);
     notify?.(application);
   }
-  async verifyPlanSettings() {
-    const plan = this.plan, planned = this.planned, providerRevision = this.providerRevision;
-    if (!plan || !planned) throw new HubError(msg('config.stalePlan'));
-    const retained = this.actual?.revision === plan.revision ? this.actual : undefined;
-    const latest = retained ?? await this.page(planned.identity);
-    this.assertIdentity(planned.identity);
-    if (this.plan !== plan || providerRevision !== this.providerRevision || planned.draftVersion !== this.draftVersion
-      || latest.revision !== plan.revision || latest.effective.agent_id !== this.observedAgentId)
-      throw new HubError(msg('config.stalePlan'));
-    if (!retained) this.observeVerifiedPage(latest);
-    return latest;
-  }
   async readSettings() {
     const identity = this.transport.identity();
     if (!identity) throw new HubError(msg('config.notReady'));
@@ -677,25 +670,21 @@ export class RunnerConfigService {
   }
   async apply(onConfirmed?: (application: ConfigApplication) => void, stillApplicable?: () => boolean) {
     if (!this.canApply || !this.plan || !this.planned) return;
-    const plan = copy(this.plan), identity = copy(this.planned.identity), version = this.draftVersion;
-    const providerRevision = this.providerRevision;
-    this.activity = 'verifying'; this.error = ''; this.changed();
+    const plan = copy(this.plan), before = copy(this.settings);
+    this.error = '';
     try {
-      const latest = await this.verifyPlanSettings();
-      if (providerRevision !== this.providerRevision || version !== this.draftVersion || !this.plan)
-        throw new HubError(msg('config.stalePlan'));
       if (stillApplicable && !stillApplicable()) return;
       this.activity = 'applying'; this.changed();
       const receipt = await this.request({ operation: 'session_config.apply', api_version: 1,
         desired: copy(plan.desired), revision: plan.revision, plan_id: plan.plan_id! });
       const reply = receipt.phase === 'completed' ? receipt.reply : undefined;
-      const valid = isApply(reply, plan, latest.current);
+      const valid = isApply(reply, plan);
       const ownerRejected = receipt.state === 'rejected' && valid && reply.apply_status === 'rejected' && reply.results.length === 0;
       const noEffect = receipt.state === 'not-sent' || receipt.admission === 'rejected' || ownerRejected;
       const application: ConfigApplication = { receipt: copy(receipt), result: valid ? copy(reply) : undefined,
-        plan: copy(plan), before: copy(latest.current),
-        verification: noEffect ? 'pending' : !valid || receipt.state === 'outcome-unknown' || (valid && reply.outcome_unknown) ? 'unknown' : 'pending' };
-      // This record is independent of the following read; confirmed receipts survive it.
+        plan, before,
+        verification: noEffect ? 'unavailable' : !valid || receipt.state === 'outcome-unknown' || reply.outcome_unknown
+          ? 'unknown' : 'verified' };
       this.applications.push(application);
       if (onConfirmed) this.confirmations.set(application, onConfirmed);
       this.publishConfirmation(application);
@@ -706,23 +695,6 @@ export class RunnerConfigService {
       }
       if (!valid) this.error = receipt.state === 'not-sent' ? msg('config.notSent') : receipt.admission === 'rejected'
         ? msg('config.requestFailed', { code: receipt.code ?? 'CONFIG_REQUEST_REJECTED' }) : msg('config.receiptUnknown');
-      if (noEffect) {
-        application.verification = 'unavailable';
-        return;
-      }
-      this.activity = this.closed ? 'closed' : 'verifying'; this.changed();
-      if (!this.closed && providerRevision === this.providerRevision) {
-        try {
-          const observed = await this.page(identity);
-          if (providerRevision !== this.providerRevision) throw new HubError(msg('config.stalePlan'));
-          this.observeVerifiedPage(observed);
-          application.inspection = observed;
-          if (application.verification !== 'unknown') application.verification = 'verified';
-        } catch (reason) {
-          if (application.verification !== 'unknown') application.verification = 'unavailable';
-          this.error = msg('config.finalInspectFailed', { diagnostic: errorText(reason) });
-        }
-      } else if (application.verification !== 'unknown') application.verification = 'unavailable';
     } catch (reason) {
       this.plan = undefined; this.planned = undefined; this.error = errorText(reason);
     } finally { if (!this.closed) this.activity = 'idle'; this.changed(); }

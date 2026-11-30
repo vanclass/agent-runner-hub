@@ -249,7 +249,6 @@
   "config": {
     "providerNone": "None",
     "testAccountFailed": "{{diagnostic}}. Configure the test account under Settings > Test settings in the opened Runner installation.",
-    "finalInspectFailed": "Confirmed receipts were retained, but final inspection failed: {{diagnostic}}",
     "confirmation": "Use the supported Runner interaction controls for explicit confirmation, then inspect and plan again. Unsupported owners block input.",
     "partial": "Some settings committed. Earlier successful receipts are preserved; no rollback was attempted.",
     "receiptUnknown": "Completion is unconfirmed. Do not repeat this apply, even if a later value matches. Review this Runner's final receipts and logs.",
@@ -487,7 +486,8 @@
     "interactionPending": "Waiting for Runner to present its interaction.",
     "refreshInteraction": "Refresh Runner interaction",
     "reviewAgain": "Runner finished the interaction. Review settings before making another change.",
-    "restorePending": "Restoring saved Runner settings is pending.",
+    "reserved": "Reserved",
+    "openReservation": "Open Account reservation",
     "respond": "Send response",
     "back": "Back",
     "cancelledAction": "Cancel"

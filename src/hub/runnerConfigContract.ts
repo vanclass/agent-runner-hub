@@ -9,6 +9,10 @@ export type InteractionRequest = { operation: 'interaction.observe' }
   | ({ operation: 'interaction.respond'; interaction_id: string } & InteractionAction);
 
 export type ConfigAccount = { agent_id: string; profile_name: string };
+export type ObservedConfig = {
+  current_account: ConfigAccount; reserved_account: ConfigAccount | null;
+  availability: Record<string, boolean>; account_reservation_available: boolean;
+};
 export type ConfigModel = { id: string; reasoning_effort: string };
 export type ConfigSettings = { target: string; account: ConfigAccount; model: ConfigModel;
   service_tier: string; run_mode: string; root: string };
@@ -39,6 +43,7 @@ export type BoundTestSelection = { identity: ConfigIdentity; selection: ConfigTe
 export type ConfigInspect = { api_version: 1; revision: string; options_revision: string;
   current: ConfigSettings; effective: RunnerObservation['selection']; runner_kind: string; setup_required: boolean;
   availability: Record<string, boolean>; constraints: string[]; root_requirements: Record<string, string>;
+  reserved_account?: ConfigAccount | null; account_reservation_available?: boolean;
   model_catalog_status: string; model_options_account: ConfigAccount; options: ConfigOptions;
   options_page: { offset: number; totals: Record<'targets' | 'accounts' | 'models', number>; next_offset: number | null } };
 export type ConfigPlan = { api_version: 1; revision: string; desired: ConfigDesired;
@@ -49,10 +54,14 @@ export type ConfigStep = 'account' | 'model' | 'service_tier' | 'run_mode' | 'ta
 export const isDirectRunMode = (mode?: string) => mode === 'direct-run' || mode === 'pure-direct-run';
 
 export type ConfigReceipt = { setting: ConfigStep; outcome: 'success' | 'rejected' | 'cancelled' | 'failed' | 'unknown' | 'not_attempted';
+  reserved_account?: ConfigAccount | null; reservation_changed?: boolean | null;
   committed?: ConfigDesired | null; owner_status?: string | null; code?: string | null; codes?: string[] | null };
+
 export type ConfigApply = { api_version: 1; apply_status: 'applied' | 'partial' | 'rejected' | 'cancelled' | 'failed' | 'unknown';
   atomic: false; results: ConfigReceipt[]; outcome_unknown: boolean; inspection_unavailable?: boolean | null;
-  current?: ConfigSettings | null; revision?: string | null; code?: string | null; plan?: ConfigPlan | null };
+  current?: ConfigSettings | null; reserved_account?: ConfigAccount | null;
+  revision?: string | null; code?: string | null; plan?: ConfigPlan | null };
+
 export type ConfigRequest = { operation: 'session_config.inspect'; api_version: 1; execution_context?: never; account?: ConfigAccount; offset: number; options_revision?: string }
   | { operation: 'session_config.inspect'; api_version: 1; execution_context: 'test'; agent_id: SessionProvider;
       account?: never; offset?: never; options_revision?: never }
@@ -134,8 +143,10 @@ export function isPlan(v: unknown): v is ConfigPlan {
     && record(v.impact) && ['ready', 'invalid', 'confirmation_required'].includes(String(v.plan_status))
     && (v.plan_status !== 'ready' || isDigest(v.plan_id));
 }
-export function isApply(v: unknown, plan: ConfigPlan, current: ConfigSettings): v is ConfigApply {
+export function isApply(v: unknown, plan: ConfigPlan): v is ConfigApply {
   if (!record(v) || v.api_version !== 1 || v.atomic !== false || !Array.isArray(v.results)
+    || (v.current != null && !isSettings(v.current))
+    || (v.reserved_account != null && !isAccount(v.reserved_account))
     || typeof v.outcome_unknown !== 'boolean' || !['applied', 'partial', 'rejected', 'cancelled', 'failed', 'unknown'].includes(String(v.apply_status))) return false;
   const results = v.results;
   const successCount = results.filter(r => record(r) && r.outcome === 'success').length;
@@ -146,13 +157,25 @@ export function isApply(v: unknown, plan: ConfigPlan, current: ConfigSettings): 
   if (firstStop >= 0 && results.slice(firstStop + 1).some(r => !record(r) || r.outcome !== 'not_attempted')) return false;
   if (results.length === 0) return (v.apply_status === 'applied' && plan.steps.length === 0)
     || v.apply_status === 'rejected';
-  return results.length === plan.steps.length && results.every((r, index) => record(r) && r.setting === plan.steps[index]
-    && ['success', 'rejected', 'cancelled', 'failed', 'unknown', 'not_attempted'].includes(String(r.outcome))
-    && (r.outcome !== 'success' || (['SUCCESS', 'UNCHANGED'].includes(String(r.owner_status)) && record(r.committed)
-      && (r.setting === 'run_mode' ? ['run_mode', 'root'] : [String(r.setting)]).every(key => {
-        const desired = { ...current, ...plan.desired } as Record<string, unknown>;
-        return key in (r.committed as Record<string, unknown>) && same((r.committed as Record<string, unknown>)[key], desired[key]);
-      }))));
+  return results.length === plan.steps.length && results.every((r, index) => {
+    const setting = plan.steps[index];
+    if (!record(r) || r.setting !== setting
+      || !['success', 'rejected', 'cancelled', 'failed', 'unknown', 'not_attempted'].includes(String(r.outcome))) return false;
+    if (r.outcome !== 'success') return true;
+    if (!['SUCCESS', 'UNCHANGED'].includes(String(r.owner_status))) return false;
+    if (setting === 'account' && plan.impact.account_selection === 'reservation') {
+      const change = plan.changes.account;
+      return !!change && r.committed == null && typeof r.reservation_changed === 'boolean'
+        && same(r.reserved_account, same(change.from, change.to) ? null : plan.desired.account);
+    }
+    if (!record(r.committed) || r.reservation_changed != null) return false;
+    const changes = setting === 'run_mode' ? ['run_mode', 'root'] as const : [setting];
+    const committed = r.committed;
+    return changes.every(key => {
+      const expected = plan.desired[key] ?? plan.changes[key]?.to;
+      return expected === undefined ? typeof committed[key] === 'string' : same(committed[key], expected);
+    });
+  });
 }
 
 export function validatePage(page: ConfigInspect, first: ConfigInspect, offset: number, size: number) {

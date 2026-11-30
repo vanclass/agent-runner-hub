@@ -122,6 +122,11 @@ fn installed_session_config_read_only_discovery() {
     assert!(capability.test_account_selection, "Runner must support Settings > Test settings.");
     let observation = snapshot.observation.expect("Authenticated observation");
     assert_eq!(observation.selection.agent_id, actual.effective.agent_id);
+    let configuration = observation.session_config.expect("Runner session configuration observation");
+    assert_eq!(configuration.current_account, actual.current.account);
+    assert_eq!(configuration.reserved_account, actual.reserved_account);
+    assert_eq!(configuration.account_reservation_available, actual.account_reservation_available);
+    assert_eq!(configuration.availability, actual.availability);
     println!("CONFIGURED_STARTUP_PROVIDER {:?}", observation.configured_startup_agent_id);
     println!("INSTALLED_PROVIDER {:?}, account candidates={}, model candidates={}, catalog={}",
         actual.effective.agent_id, actual.options_page.totals["accounts"], actual.options_page.totals["models"], actual.model_catalog_status);

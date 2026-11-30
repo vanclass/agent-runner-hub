@@ -33,6 +33,42 @@ export function registerComposerAttachments({ test, expect, transport, configure
   registerAttachmentOutcomes({ test, expect, ready, paste, requests, send, drop });
   registerLocalPreviews({ test, expect, ready, paste, requests, drop });
   registerPreviewViews({ test, expect, ready, drop });
+  test('both composers preserve staged files across slash commands', async ({ page }) => {
+    await ready(page);
+    const hub = actions(page);
+    for (const surface of ['runner', 'single-entry']) {
+      if (surface === 'single-entry') await hub.selectSingleEntry();
+      await hub.attachments.dropPaths(surface, ['/fixture/one.txt']);
+      await expect.poll(async () => (await hub.attachments.inventory(surface)).items.length).toBe(1);
+      await hub.draft(surface, '/status');
+      await hub.submit(surface);
+      await expect.poll(() => page.evaluate(() => window.__nativeFixture.commands.length))
+        .toBe(surface === 'runner' ? 1 : 2);
+      if (surface === 'single-entry') await hub.selectSingleEntry();
+      expect((await hub.attachments.inventory(surface)).items.map(item => item.path)).toEqual(['/fixture/one.txt']);
+      expect(await requests(page)).toEqual([]);
+    }
+  });
+  test('Runner delivers staged attachments after an unrelated setting changes', async ({ page }) => {
+    await ready(page);
+    await drop(page, ['/fixture/one.txt']);
+    await expect(page.locator('.attachment-chip')).toHaveCount(1);
+    await page.evaluate(() => window.__nativeFixture.pauseWrites());
+    await send(page, '/status');
+    await expect.poll(() => page.evaluate(() => window.__nativeFixture.commands.length)).toBe(1);
+    await send(page, 'Instruction across a model change');
+    await expect(page.locator('textarea[data-instruction]')).toHaveValue('');
+    await page.evaluate(async () => {
+      const f = window.__nativeFixture, s = f.sessions.get('pty-1');
+      s.feature.config.current.model = { id: 'm2', reasoning_effort: 'high' };
+      Object.assign(s.control.results[0], { state: 'accepted', phase: 'completed' });
+      await f.publish('pty-1');
+      f.resumeWrites();
+    });
+    await expect.poll(() => page.evaluate(() => window.__nativeFixture.deliveredSets.map(item => item.instruction)))
+      .toEqual(['Target\nOwner: Workspace\nProject: agent-workspace\n\nInstruction across a model change']);
+    await expect(quickField(page, 'Model')).toHaveText('m2');
+  });
   test('background composer helpers preserve text edits and isolate attachment owners', async ({ page }) => {
     await ready(page);
     const hub = actions(page), attachments = hub.attachments;

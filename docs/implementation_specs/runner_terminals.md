@@ -126,13 +126,15 @@ Subagent execution modes, canonical `subagent_turn` Work identities, observation
 
 Syntactically transportable slash commands go unchanged to Runner, including partial, unknown and disabled commands. In an IssueRun Runner tab, canonical `/run` uses authenticated `run.invoke` and preserves the text after the parser's argument separator. The 4096-byte UTF-8 limit applies to the complete typed command. Runner owns command acceptance and availability. The PTY stays read-only for user input.
 
+Both composers leave staged attachments in their editor when dispatching a slash command. Command dispatch neither registers those attachments nor transfers them to its destination Runner. The next instruction still owns the staged files.
+
 Command delivery advances on native request admission. Typed Run keeps the matching `request_accepted` as proof of delivery. Later rejections and uncertain effects remain tied to the original item without automatic resubmission. An unresolved command alone does not freeze the editor or prevent another independent command.
 
 ### Independent Brief staging and Run
 
 Enter on ordinary instruction text delivers it unchanged through the configured work owner. Ordinary modes start their main agent, while IssueRun sends Discussion to its Interpreter. IssueRun Ctrl+Enter independently stages the exact draft as Brief, including draft text that begins with `/run`. Empty input has no effects. Repeated keys, IME composition, disabled inputs and open dialogs do not introduce another submission.
 
-The Runner-tab composer forwards both shortcuts to `RunnerSession.submit`. An unverified setting snapshot is refreshed where necessary before preparation. Confirmed settings and the requested submission kind select the feature owner. Navigation affinity does not retarget a submission.
+The Runner-tab composer forwards both shortcuts to `RunnerSession.submit`. Fresh evidence for attached work preserves the specific session and destination, including the Run Mode and Target or Root. Attachment delivery retains its execution-context and reference checks. Unrelated configuration edits can settle while the instruction waits. Navigation affinity does not retarget a submission.
 
 Single Entry option loading and destination allocation can overlap editing. Work delivery still needs the applicable captured settings and their configuration receipts.
 

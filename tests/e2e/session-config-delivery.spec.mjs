@@ -27,7 +27,7 @@ test('late authoritative receipt resolves a delivery timeout only in the same li
     count: window.__lateConfig.fixture.requests.filter(r => r.operation.endsWith('.apply')).length }));
   expect(result.uncertain).toBe(false);
   expect(result.application.result.results[0].outcome).toBe('success');
-  expect(result.application.verification).toBe('unavailable');
+  expect(result.application.verification).toBe('verified');
   expect(result.count).toBe(1);
   await page.evaluate(async () => { window.__lateConfig.fixture.complete(); await window.__applyLate; });
 });

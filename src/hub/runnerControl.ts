@@ -9,7 +9,7 @@ import { RunnerBrief } from './RunnerBrief';
 import { RunnerTypedRun } from './RunnerTypedRun';
 import { supportsRun, type RunRequest } from './runnerRunContract';
 import { RunnerRecovery } from './RunnerRecovery';
-import type { FeatureSnapshot, FeatureAdmission, InteractionRequest } from './runnerConfigContract';
+import type { FeatureSnapshot, FeatureAdmission, InteractionRequest, ObservedConfig } from './runnerConfigContract';
 import { controlUpdate, type RunnerNotification } from './RunnerEvents';
 
 // Hub observation and delivery policy; native FIFO deadlines remain native-owned.
@@ -42,6 +42,7 @@ export type IssueRunUserAction = {
   requirements: { kind: 'clarification' | 'approval' | 'discussion' | 'dialogue' | 'human_request'; request_key: string; request_version: string }[];
 };
 export type RunnerObservation = {
+  session_config?: ObservedConfig;
   brief_staging?: { revision: number; count: number };
   configured_startup_agent_id?: 'codex' | 'claude' | 'none' | null;
   issue_run_user_action?: IssueRunUserAction | null;
@@ -275,9 +276,10 @@ export class RunnerControl {
     this.brief.observe(snapshot);
     const observation = snapshot.observation;
     this.config.observe(this.id, snapshot.state, snapshot.features, observation?.selection.agent_id,
-      observation?.selection.account, observation && JSON.stringify([observation.selection, observation.run_mode,
+      observation?.session_config?.current_account.profile_name ?? observation?.selection.account,
+      observation && JSON.stringify([observation.selection, observation.run_mode,
         observation.target, observation.context_location, observation.attention.account_setup_required]),
-      observation?.attention.account_setup_required);
+      observation?.attention.account_setup_required, observation);
     this.work.observe(this.id, snapshot.state, snapshot.features, observation?.run_mode);
     this.changed();
   }

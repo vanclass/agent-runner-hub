@@ -76,12 +76,12 @@ test('selected test catalog uses ordinary plan/apply and preserves authoritative
     await service.selectAccount(selected.selection.account);
     service.setDraft({ model: { id: 's0', reasoning_effort: 'high' }, service_tier: 'default' });
     await service.createPlan(); await service.apply();
-    return { application: service.latestApplication, current: service.actual.current,
-      effective: service.actual.effective, requests: fixture.requests };
+    return { application: service.latestApplication, current: service.latestApplication.result.current,
+      requests: fixture.requests };
   });
   expect(result.application.verification).toBe('verified');
   expect(result.application.result.results.every(r => r.outcome === 'success' && r.committed)).toBe(true);
-  expect(result.current.account.profile_name).toBe('second'); expect(result.effective.account).toBe('second');
+  expect(result.current.account.profile_name).toBe('second');
   expect(result.requests.filter(r => r.operation === 'session_config.apply')).toHaveLength(1);
   expect(result.requests.some(r => r.account?.profile_name === 'second')).toBe(true);
 });
@@ -111,7 +111,8 @@ test('explicit test consumer configures before one work submission through ordin
     const defaults = { accountIdentity: selected.selection.account,
       model: { model: model.id, reasoning_effort: model.reasoning_efforts[0], service_tier: model.service_tiers[0] } };
     const attempt = await submitConfiguredWork(config, work, defaults, 'Target\nOwner: Project\nProject: Explicit\nGoal\noriginal acceptance request', async () => {
-      if (config.actual.effective.account !== selected.selection.account.profile_name) throw Error('Unverified effective account');
+      if (config.latestApplication.result.current.account.profile_name !== selected.selection.account.profile_name)
+        throw Error('Unverified committed account');
     });
     await work.refreshStatus();
     work.close();

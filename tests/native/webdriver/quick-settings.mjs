@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { BlockedPrerequisite, defineNativeCase } from '../../../tools/native-probe/case.mjs';
 import { HubActions } from './hub-actions.mjs';
-import { readyInstalledHub, visibleConnection, visibleConfiguration, inspectRequest, readConfigRequest, stopWatching } from './runner-flow.mjs';
+import { readyInstalledHub, visibleConnection, inspectRequest, readConfigRequest, stopWatching } from './runner-flow.mjs';
 import { mountedRunner } from './mounted-runner.mjs';
 
 export function quickSettings(runnerRoot) {
@@ -52,9 +52,12 @@ export function quickSettings(runnerRoot) {
       };
       let connection;
       const readCurrent = async () => {
-        await hub.wait(async () => (await mountedRunner(browser, 'quick-state'))?.quick,
-          'Quick settings have not finished verifying the previous operation');
-        return visibleConfiguration(browser, connection);
+        let current;
+        await hub.wait(async () => {
+          current = await mountedRunner(browser, 'quick-state', connection.session);
+          return !!current?.current && !!current.effective && current.model_catalog_status !== 'missing';
+        }, 'Quick settings did not publish current values and applicable catalog');
+        return current;
       };
       const layout = () => browser.execute(() => {
         const bar = document.querySelector('.runner-quick-settings');
@@ -82,6 +85,7 @@ export function quickSettings(runnerRoot) {
         const before = await readCurrent();
         if (!before.current.account.profile_name || before.model_catalog_status !== 'available')
           throw new BlockedPrerequisite('Configured Runner has no verified current account/model catalog.');
+        assert.equal(await browser.execute(() => document.querySelector('.quick-feedback[role="status"]')?.textContent ?? ''), '');
         await click(2);
         const accounts = await choices();
         assert.ok(accounts.some(account => account.selected && account.value === before.effective.account));
@@ -177,11 +181,12 @@ export function quickSettings(runnerRoot) {
           assert.ok(option, 'Runner-advertised None selection missing');
           await choose(available, option);
           await observe(o => o.selection.agent_id === 'none');
-          const inspection = await browser.execute(id => window.__TAURI_INTERNALS__.invoke('runner_feature', {
-            id, request: { feature: 'session_config', request: { operation: 'session_config.inspect', api_version: 1, offset: 0 } }
-          }), connection.session);
-          assert.equal(inspection.state, 'not-sent');
-          assert.match(inspection.detail, /active Provider/);
+          const inspection = await inspectRequest(browser, connection, {
+            operation: 'session_config.inspect', api_version: 1, offset: 0,
+          });
+          assert.equal(inspection.admission.state, 'submitted');
+          assert.equal(inspection.result.state, 'rejected');
+          assert.equal(inspection.result.code, 'AGENT_PLATFORM_NOT_SELECTED');
           await click(1, 'Provider None');
           const choicesAfterNone = await choices();
           const original = providerCatalog.result.reply.providers.find(p => p.agent_id === before.effective.agent_id);
@@ -194,7 +199,7 @@ export function quickSettings(runnerRoot) {
         }
         return { authenticated: true, providers: providers.length, accounts: accounts.length, models: models.length,
           reasoningCommitted: true, reasoningVerificationMs, effectiveConfirmed: true,
-          switchedAccount, switchedModel, fastToggled, switchedProvider, noneInspectionNotSentAndCatalogRestored: switchedProvider,
+          switchedAccount, switchedModel, fastToggled, switchedProvider, noneInspectionRejectedAndCatalogRestored: switchedProvider,
           modeChanged: true, targetChanged: true, invalidRootRejected: true, contextLocation: 'target',
           sharedLayout: { singleEntry: singleEntryLayout, runner: runnerLayout } };
       } finally { await stopWatching(browser); }

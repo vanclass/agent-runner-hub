@@ -6,6 +6,13 @@ use std::collections::BTreeMap;
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Account { pub agent_id: String, pub profile_name: String }
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct ObservedConfig {
+    pub current_account: Account,
+    pub reserved_account: Option<Account>,
+    pub availability: BTreeMap<String, bool>,
+    pub account_reservation_available: bool,
+}
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Model { pub id: String, pub reasoning_effort: String }
@@ -130,6 +137,7 @@ pub struct Page { pub offset: u32, pub totals: BTreeMap<String, u32>, pub next_o
 pub struct Inspection { pub api_version: u32, pub revision: String, pub options_revision: String,
     pub current: Settings, pub effective: super::Selection, pub runner_kind: String, pub setup_required: bool,
     pub availability: BTreeMap<String, bool>, pub constraints: Vec<String>, pub root_requirements: BTreeMap<String, String>,
+    pub reserved_account: Option<Account>, #[serde(default)] pub account_reservation_available: bool,
     pub model_catalog_status: String, pub model_options_account: Account, pub options: Options, pub options_page: Page }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Change { pub from: Value, pub to: Value }
@@ -143,10 +151,12 @@ pub struct Plan { pub api_version: u32, pub revision: String, pub desired: Desir
 pub enum Outcome { Success, Rejected, Cancelled, Failed, Unknown, NotAttempted }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Receipt { pub setting: String, pub outcome: Outcome, pub owner_status: Option<String>,
+    pub reserved_account: Option<Account>, pub reservation_changed: Option<bool>,
     pub committed: Option<Desired>, pub code: Option<String>, pub codes: Option<Vec<String>> }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Apply { pub api_version: u32, pub apply_status: String, pub atomic: bool, pub results: Vec<Receipt>,
     pub outcome_unknown: bool, pub inspection_unavailable: Option<bool>, pub current: Option<Settings>,
+    pub reserved_account: Option<Account>,
     pub revision: Option<String>, pub code: Option<String>, pub plan: Option<Plan> }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Failure { pub api_version: Option<u32>, pub code: Option<String>,

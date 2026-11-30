@@ -38,7 +38,7 @@ export function hubActivityKey(selections?: SelectionActivity, config?: ConfigAc
     if (result?.apply_status === 'partial') return 'activity.partial';
     if (result?.apply_status === 'rejected') return 'activity.rejected';
     if (result?.apply_status === 'failed' || result?.apply_status === 'cancelled') return 'activity.failure';
-    if (verification === 'unavailable' || result?.inspection_unavailable) return 'activity.finalUnavailable';
+    if (verification === 'unavailable') return 'activity.finalUnavailable';
     if (result?.apply_status === 'applied' && verification === 'verified') return 'activity.success';
     return 'activity.verifying';
   }

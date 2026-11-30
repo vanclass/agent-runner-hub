@@ -374,7 +374,7 @@ test('session config verifies destination pages and preserves exact plan/apply e
     const plan = structuredClone(service.plan);
     await service.apply();
     return { first, destination, unchanged, invalid, plan,
-      requests: fixture.requests, result: service.latestApplication, actual: service.actual.current };
+      requests: fixture.requests, result: service.latestApplication, actual: service.latestApplication.result.current };
   });
   expect(result.first).toEqual(['m0', 'm1', 'm2', 'm3', 'm4']);
   expect(result.destination).toEqual(['s0', 's1', 's2', 's3', 's4']);
@@ -481,15 +481,18 @@ for (const outcome of ['partial', 'cancelled', 'failed', 'unknown']) {
   });
 }
 
-test('confirmed commits survive failure of the final inspect', async ({ page }) => {
+test('confirmed commits use Runner receipts without pre-apply or final inspection', async ({ page }) => {
   await page.goto('/');
   const result = await page.evaluate(async () => {
     const { service, fixture } = (await import('/tests/fixtures/sessionConfig.ts')).createConfigHarness();
     await service.inspect(); service.setDraft({ run_mode: 'issue-run' }); await service.createPlan();
-    fixture.postApplyFailure = true; await service.apply();
-    return service.latestApplication;
+    const requestCount = fixture.requests.length;
+    await service.apply();
+    return { application: service.latestApplication, requests: fixture.requests.slice(requestCount) };
   });
-  expect(result.result.results[0].outcome).toBe('success'); expect(result.verification).toBe('unavailable');
+  expect(result.application.result.results[0].outcome).toBe('success');
+  expect(result.application.verification).toBe('verified');
+  expect(result.requests.map(request => request.operation)).toEqual(['session_config.apply']);
 });
 
 test('queued and terminal interactions are not commits; close fences late receipts to the owning session', async ({ page }) => {

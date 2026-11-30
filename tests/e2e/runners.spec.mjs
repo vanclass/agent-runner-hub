@@ -189,6 +189,7 @@ async function transport(page, freshTarget, referenceOptions) {
             fixture.push = (work, change) => notify(id, 'work.changed', { work, change });
             const startup = referenceOptions.startupConfig?.[id];
             if (startup) {
+              if (startup.extraAccount) fixture.config.accounts.push({ agent_id: 'codex', profile_name: startup.extraAccount });
               if (startup.provider) fixture.config.current.account = fixture.config.accounts.find(a => a.agent_id === startup.provider);
               if (startup.current) Object.assign(fixture.config.current, startup.current);
               if (startup.fault) fixture.config.fault = startup.fault;
@@ -259,11 +260,13 @@ async function transport(page, freshTarget, referenceOptions) {
               : current.target === 'workspace' ? { binding_state: 'bound', owner: 'Workspace', project: '' }
                 : current.target === 'project:Exact' ? { binding_state: 'bound', owner: 'Project', project: 'Exact' }
                   : { binding_state: 'unavailable', owner: '', project: '' };
-            Object.assign(session.control.observation, { run_mode: current.run_mode, target });
+            Object.assign(session.control.observation, { run_mode: current.run_mode, target,
+              session_config: session.feature.config.configuration() });
             Object.assign(session.control.observation.selection, { agent_id: current.account.agent_id, account: current.account.profile_name,
-              model: current.model.id, reasoning_effort: current.model.reasoning_effort, service_tier: current.service_tier,
-              source: 'configuration', next_model: current.model.id, next_reasoning_effort: current.model.reasoning_effort,
-              next_service_tier: current.service_tier });
+              ...(!session.control.observation.execution.owned_execution_alive && {
+                model: current.model.id, reasoning_effort: current.model.reasoning_effort, service_tier: current.service_tier,
+                source: 'configuration',
+              }), next_model: current.model.id, next_reasoning_effort: current.model.reasoning_effort, next_service_tier: current.service_tier });
             if (referenceOptions.quick) session.control.observation.context_location =
               ['pure-direct-run', 'direct-run'].includes(current.run_mode)
                 ? { kind: 'direct_root', path: current.root } : { kind: 'target', ...session.control.observation.target,
@@ -298,7 +301,7 @@ async function transport(page, freshTarget, referenceOptions) {
           commands.push(args);
           const control = sessions.get(args.id).control;
           control.results = [{ id: commands.length, command: args.command, state: 'queued', changed: true }];
-          if (referenceOptions?.quickConfirm && args.command === '/provider') {
+          if (referenceOptions?.quickConfirm && ['/provider', '/queue'].includes(args.command)) {
             control.results[0].state = 'pending-interaction';
             control.observation.attention.foreground_interaction_active = true;
           }
@@ -313,18 +316,22 @@ async function transport(page, freshTarget, referenceOptions) {
           const fixture = sessions.get(args.id).feature;
           if (args.request.feature === 'interaction' && referenceOptions.quickConfirm) {
             const request = args.request.request, control = sessions.get(args.id).control;
+            const reservation = control.results[0]?.command === '/queue';
             const id = Math.max(1000, ...fixture.features.results.map(r => r.id)) + 1;
             if (request.operation === 'interaction.respond') {
               const accepted = referenceOptions.quickAccept && request.choice_id === 'yes';
               if (request.action !== 'confirm' || request.interaction_id !== 'fixture-confirmation'
                 || (!accepted && request.choice_id !== 'no')) throw new Error('Expected an explicit confirmation choice');
-              if (accepted) fixture.config.providerRejection = '';
+              if (accepted && reservation) fixture.config.reservedAccount = fixture.config.accounts[1];
+              if (accepted && !reservation) fixture.config.providerRejection = '';
               Object.assign(control.results[0], { state: 'accepted', phase: 'completed', ownerStatus: accepted ? 'SUCCESS' : 'CANCELLED' });
               control.observation.attention.foreground_interaction_active = false;
             }
             const interaction = { state: 'active', interaction_id: 'fixture-confirmation', kind: 'confirmation',
-              prompt: 'Release Provider context?', context: '', actions: ['confirm'], text_input: null,
-              consequences: [{ role: 'destructive', text: 'Current context will be released.', details: [] }],
+              prompt: reservation ? 'Release context when the reserved account switches?' : 'Release Provider context?',
+              context: '', actions: ['confirm'], text_input: null,
+              consequences: [{ role: 'destructive', text: reservation ? 'The switch will release the context after work.'
+                : 'Current context will be released.', details: [] }],
               choices: [{ choice_id: 'no', label: 'Keep context', description: '', enabled: true, disabled_reason: '' },
                 ...(referenceOptions.quickAccept ? [{ choice_id: 'yes', label: 'Release context', description: '', enabled: true, disabled_reason: '' }] : [])] };
             fixture.features.results.push({ id, feature: 'interaction', operation: request.operation, state: 'accepted',

@@ -130,6 +130,8 @@ fn startup_provider<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Opti
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Observation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_config: Option<session_config::ObservedConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brief_staging: Option<BriefStaging>,
     #[serde(default, deserialize_with = "startup_provider", skip_serializing_if = "Option::is_none")]
     pub configured_startup_agent_id: Option<StartupProvider>,

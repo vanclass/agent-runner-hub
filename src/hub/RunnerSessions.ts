@@ -25,13 +25,10 @@ import { terminalPalettes, type TerminalTheme } from './terminalTheme';
 import '@xterm/xterm/css/xterm.css';
 
 type PickRunRoot = (runner: RunnerView, mode: RunMode, root: string) => Promise<string | undefined>;
-function submissionSettings(observation: RunnerObservation) {
-  const { run_mode, selection, target, context_location } = observation;
-  return { run_mode, target, root: context_location?.kind === 'direct_root' ? context_location.path : undefined,
-    agent: selection.agent_id, account: selection.account, model: selection.next_model || selection.model,
-    reasoning: selection.next_reasoning_effort || selection.reasoning_effort, tier: selection.next_service_tier || selection.service_tier };
+function submissionDestination({ run_mode, target, context_location }: RunnerObservation) {
+  return { run_mode, target, root: context_location?.kind === 'direct_root' ? context_location.path : undefined };
 }
-type SubmissionSettings = ReturnType<typeof submissionSettings>;
+type SubmissionDestination = ReturnType<typeof submissionDestination>;
 
 const recoveryMessages = {
   absent: 'lifecycle.recoveryOutcome.absent',
@@ -180,8 +177,7 @@ export class RunnerSession {
     }, catalogs, observeAccountUsage);
     this.quick = new RunnerQuickConfig(this.control, () => this.hubSelections,
       () => !this.disposed && !this.reservation && !this.view.closing && this.view.status === 'running'
-        && !this.view.submitting && !this.submissionUncertain
-        && !this.control.snapshot.observation?.execution.owned_execution_alive,
+        && !this.view.submitting && !this.submissionUncertain,
       () => { if (!this.disposed) this.changed(); }, () => this.canRestoreSelections());
     const historicalModes = [this.tabRecord?.recoveryHint?.runMode, this.tabRecord?.lastVerified?.runMode]
       .filter((mode): mode is string => !!mode);
@@ -206,7 +202,6 @@ export class RunnerSession {
     const recovery = this.control.recovery;
     if (!this.tabRecord || !observation || !this.control.observationFresh || recovery.busy
       || recovery.saved?.reference && !recovery.saved.runMode) return;
-    this.quick.observeSettings(observation);
     if (features?.generation && this.hubSelections)
       this.reconcileObservedSettings(features.generation, observation.run_mode, observation.target);
     // Fresh settings do not confirm historical work recovery or retire its retained hint.
@@ -289,7 +284,7 @@ export class RunnerSession {
       || control.work.blocked && !(retained && control.work.activity === 'attention')
       || !this.references.capable || this.references.prepared) return false;
     if (control.config.plan || Object.entries(control.config.draft).some(([key, value]) =>
-      !same(value, control.config.actual?.current[key as keyof typeof control.config.actual.current]))) return false;
+      !same(value, control.config.settings?.[key as keyof typeof control.config.draft]))) return false;
     if (!retained) return !idleReason(this);
     const { execution, attention } = observation;
     return !execution.owned_execution_alive && !attention.foreground_interaction_active
@@ -475,15 +470,14 @@ export class RunnerSession {
     if (!text.trim() || this.view.closing || this.view.status !== 'running') return;
     const command = !briefRun && isRunnerCommand(text);
     const { observation, features } = this.control.snapshot;
-    const settings = this.control.observationFresh && observation
+    const destination = this.control.observationFresh && observation
       && !this.control.assignmentLocked && !this.control.config.busy
-      ? copy(submissionSettings(observation)) : undefined;
-    if (briefRun && settings && settings.run_mode !== 'issue-run') return;
+      ? copy(submissionDestination(observation)) : undefined;
+    if (briefRun && destination && destination.run_mode !== 'issue-run') return;
     const generation = features?.generation;
-    const run = command && settings?.run_mode === 'issue-run' ? typedRunArguments(text) : undefined;
+    const run = command && destination?.run_mode === 'issue-run' ? typedRunArguments(text) : undefined;
     let selection: RunnerReferenceSelection | undefined;
     try {
-      if (command && this.references.hasDraft) throw new HubError(msg('attachments.instructionOnly'));
       if (!command) selection = this.references.takeDraft();
     } catch (reason) { this.error(reason); return; }
     this.composerCompact = true; this.clearDraft();
@@ -491,7 +485,7 @@ export class RunnerSession {
     const restore = (staged = false) => {
       if (this.disposed) { selection?.dispose(); return; }
       if (!staged && !this.view.closing && this.references.available
-        && this.draftRevision === revision && !this.references.hasDraft) {
+        && this.draftRevision === revision && (!selection || !this.references.hasDraft)) {
         this.view = { ...this.view, draft: text };
         if (selection) this.references.takeFrom(selection);
         selection?.dispose();
@@ -502,7 +496,7 @@ export class RunnerSession {
         await this.deliveryReady(command, briefRun || run !== undefined);
         if (generation !== undefined && generation !== this.control.snapshot.features?.generation)
           throw new HubError(msg('runtime.session.ownershipChanged'));
-        await this.deliverSubmission(text, run, briefRun, settings, selection, restore);
+        await this.deliverSubmission(text, run, briefRun, destination, selection, restore);
       } catch (reason) {
         selection?.finishSubmission(false);
         restore();
@@ -515,13 +509,13 @@ export class RunnerSession {
   }
 
   private async deliverSubmission(text: string, run: string | undefined, brief: boolean,
-    settings: SubmissionSettings | undefined, selection: RunnerReferenceSelection | undefined, restore: (staged?: boolean) => void) {
+    destination: SubmissionDestination | undefined, selection: RunnerReferenceSelection | undefined, restore: (staged?: boolean) => void) {
     const { control } = this;
     let receipt: SubmissionReceipt;
     if (!selection) {
       receipt = run !== undefined ? await control.runTyped(text, run) : await control.command(text, true);
     } else {
-      const prepared = await this.prepareInstruction(text, brief, settings, selection);
+      const prepared = await this.prepareInstruction(text, brief, destination, selection);
       const lease = selection.deliveryLease;
       receipt = brief ? await control.brief.submit(text, lease) : await control.work.submit(prepared, lease);
       if (!selection.ownsPendingReferences) selection.finishSubmission(false);
@@ -532,7 +526,7 @@ export class RunnerSession {
   }
 
   private async prepareInstruction(text: string, brief: boolean,
-    settings: SubmissionSettings | undefined, selection: RunnerReferenceSelection) {
+    destination: SubmissionDestination | undefined, selection: RunnerReferenceSelection) {
     const { control } = this;
     await control.fresh(true);
     const current = control.snapshot.observation;
@@ -544,13 +538,16 @@ export class RunnerSession {
       if (selection.hasDraft) throw new HubError(msg('attachments.instructionOnly'));
       return text;
     }
-    if (settings && !same(settings, submissionSettings(current))) throw new HubError(msg('config.stalePlan'));
+    if (destination && !same(destination, submissionDestination(current)))
+      throw new HubError(msg('runtime.session.ownershipChanged'));
     if (control.config.uncertain) throw new HubError(msg('config.partial'));
     if (this.references.hasUncertainMutation) throw new HubError(msg('runtime.references.unresolved'));
     const prepared = current.run_mode === 'task-run' && !brief ? prepareTaskRunInstruction(text, current.target) : text;
     await selection.preflight();
     selection.assertReadyForDelivery();
-    if (this.disposed || this.view.closing || this.foregroundInteraction)
+    const latest = control.snapshot.observation;
+    if (this.disposed || this.view.closing || this.foregroundInteraction || !latest
+      || !same(submissionDestination(current), submissionDestination(latest)))
       throw new HubError(msg('runtime.session.ownershipChanged'));
     if (followup() && !brief) {
       if (selection.ownsPendingReferences) throw new HubError(msg('attachments.instructionOnly'));
@@ -824,7 +821,7 @@ export class RunnerSessions {
     const modes = config.currentCatalog?.options.run_modes;
     return !quick.restorationActive && quick.available && config.inspectionApplicable
       && config.supports('plan') && config.supports('apply')
-      && config.actual?.availability.run_mode !== false && (!modes || modes.includes(mode));
+      && config.availability?.run_mode === true && (!modes || modes.includes(mode));
   }
   private async changeMode(session: RunnerSession, mode: RunMode, pickRoot?: PickRunRoot,
     confirmed?: () => void, current = () => true) {
