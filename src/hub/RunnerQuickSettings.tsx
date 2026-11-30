@@ -23,7 +23,6 @@ type QuickSettingsProps = {
   selectProvider: (provider: string) => void;
   change: (desired: ConfigDesired, reasoningAccount?: ConfigAccount) => Promise<{ account: ConfigAccount } | void>;
   loading: (field: Field) => boolean; error: (field: Field) => HubText;
-  clear?: Partial<Record<Field, () => void>>;
   feedback?: ReactNode;
 };
 
@@ -81,18 +80,13 @@ export function SingleEntryQuickSettings({ selections }: { selections: HubSelect
     supported={() => true}
     selectProvider={id => selections.selectProvider(id)}
     change={async desired => { selections.changeRequested(desired); }}
-    clear={{
-      ...(accountIdentity && { account: () => selections.setDefault('accountIdentity', undefined) }),
-      ...(model && { model: () => selections.setDefault('model', undefined) }),
-      ...(target && !direct(runMode) && { location: () => selections.changeRequested({ target: '' }) }),
-    }}
     loading={field => field === 'provider' ? selections.providersLoading : loadingOptions}
     error={field => field === 'provider' ? selections.providersError : detail} />;
 }
 
 function QuickSettings({ scope, providerRevision, provider, current, shown, mode, root, locationLabel,
   catalog, optionsFor, providers, pending, canEdit, available, canOpen, supported,
-  selectProvider, change, loading, error, clear, feedback }: QuickSettingsProps) {
+  selectProvider, change, loading, error, feedback }: QuickSettingsProps) {
   useHubTranslation();
   const [field, setField] = useState<Field>();
   const opening = useRef(0);
@@ -275,11 +269,6 @@ function QuickSettings({ scope, providerRevision, provider, current, shown, mode
     {field && <div className="quick-popover" role="dialog" aria-label={label(field)} tabIndex={-1} ref={panel}>
       <div className="quick-heading">{label(field)}{account && field === 'account' ? ' · ' + account.profile_name : ''}</div>
       {options}
-      {clear?.[field] && !account && !modelDraft && option('unset',
-        t(field === 'account' ? 'entry.clearAccount' : 'entry.useRunner'), false, () => {
-        close(true);
-        clear[field]?.();
-      })}
       {optionError && <p role="status">{tr(optionError)}</p>}
       {!optionError && (!options || Array.isArray(options) && options.length === 0) &&
         <p role="status">{loading(field) ? t('config.inspecting')

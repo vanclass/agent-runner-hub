@@ -86,7 +86,7 @@ export class HubActions {
     if (!state) return null;
     const provider = providers[controls[0].text];
     const decode = value => {
-      if (!value || value === '—' || value === 'Clear account' || value.startsWith('Use Runner')) return null;
+      if (!value || value === '—') return null;
       if (name === 'account') return { agent_id: provider, profile_name: value };
       if (name === 'model') return { agent_id: provider, model: value,
         reasoning_effort: controls[3].text, service_tier: controls[4].pressed ? 'fast' : 'default' };

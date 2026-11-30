@@ -208,7 +208,6 @@ export class HubSelections {
     else if (desired.target !== undefined) {
       const target = this.catalog?.options.targets.find(option => option.id === desired.target);
       if (target) this.setDefault('target', { binding_state: 'bound', owner: target.owner, project: target.project });
-      else if (!desired.target) this.setDefault('target', undefined);
     } else {
       const { model } = this.defaults, provider = this.effectiveAgentId;
       const id = desired.model?.id ?? model?.model;

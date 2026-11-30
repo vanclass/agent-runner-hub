@@ -1,4 +1,4 @@
-import { chooseQuick, expectQuickChoice, quickField } from './quick-settings-actions.mjs';
+import { expectQuickChoice, quickField } from './quick-settings-actions.mjs';
 import { appItem, openAppMenu, openAppEntry, chooseAppPreference } from './application-menu.mjs';
 export function registerWG2({ test, expect, transport, configure }) {
   for (const display of ['unified', 'run-mode']) for (const scenario of ['always-new', 'reuse-idle', 'reuse-same-mode', 'missing', 'busy']) {
@@ -41,10 +41,16 @@ export function registerWG2({ test, expect, transport, configure }) {
     });
   }
   for (const theme of ['Light', 'Black']) test(`WG2 ${theme} rendered persistence and account rejection`, async ({ page }, info) => {
-    await transport(page, undefined, { work: true, auto: true }); await configure(page);
+    await transport(page, undefined, { work: true, auto: true });
+    await page.addInitScript(() => {
+      const key = 'agent-runner-hub.preferences.v1';
+      if (!localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify({ version: 1, language: 'en',
+        theme: 'light', confirmRunnerRemoval: true, runnerSelections: {},
+        singleEntry: { initialized: true, provider: 'codex', runMode: 'task-run' } }));
+    });
+    await configure(page);
     const account = quickField(page, 'Account');
     await expect(account).toBeEnabled();
-    await chooseQuick(page, 'Account', 'Clear account');
     await chooseAppPreference(page, 'view', 'theme', theme.toLowerCase());
     await openAppEntry(page, 'runner', 'allocation');
     const policy = appItem(page, 'allocation');

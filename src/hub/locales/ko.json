@@ -517,8 +517,6 @@
     "renameNamed": "{{name}} 이름 변경"
   },
   "entry": {
-    "clearAccount": "계정 선택 지우기",
-    "useRunner": "Runner의 검증된 설정 사용",
     "instructions": "Single Entry 지시문",
     "placeholder": "지시문 작성…"
   },

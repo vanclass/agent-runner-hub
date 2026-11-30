@@ -374,6 +374,23 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
     return page.getByRole('region', { name: 'Runner quick settings' });
   }
 
+  test('Quick Settings offer catalog choices without clear or fallback actions in both tabs', async ({ page }) => {
+    await setup(page);
+    for (const tab of ['Runner', 'Single Entry']) {
+      if (tab === 'Single Entry') await page.getByRole('button', { name: tab, exact: true }).click();
+      await chooseQuick(page, 'Account', 'first');
+      await chooseQuick(page, 'Model', 'm2');
+      await chooseQuick(page, 'Project / Target', 'Exact');
+      for (const [field, choice] of [['Account', 'first'], ['Model', 'm2'], ['Project / Target', 'Exact']]) {
+        await quickField(page, field).click();
+        const menu = quickMenu(page);
+        await expect(menu.getByRole('button', { name: choice, exact: true })).toHaveAttribute('aria-current', 'true');
+        await expect(menu.getByRole('button', { name: /clear account|use runner.*verified setting/i })).toHaveCount(0);
+        await page.keyboard.press('Escape');
+      }
+    }
+  });
+
   test('Single Entry Quick Settings load a cold Provider and reuse its exact account catalog', async ({ page }) => {
     await setup(page, false, { inputBeforeReady: true });
     await page.evaluate(() => {

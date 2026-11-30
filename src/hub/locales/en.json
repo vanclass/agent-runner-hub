@@ -517,8 +517,6 @@
     "renameNamed": "Rename {{name}}"
   },
   "entry": {
-    "clearAccount": "Clear account",
-    "useRunner": "Use Runner's verified setting",
     "instructions": "Single Entry instructions",
     "placeholder": "Write an instruction…"
   },
