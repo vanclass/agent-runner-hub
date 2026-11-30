@@ -18,6 +18,8 @@ Unified display always exposes one Runner domain and its add control. By-mode di
 
 Domain-local add uses the usual fresh, retired or spare allocation and configures the newly presented UUID through the authenticated Quick Settings path once its session is ready. The tab uses its confirmed placement while the change is pending. If the Root picker is dismissed or Runner declines the change, the new tab remains available in its confirmed mode. Creation sends no work submission.
 
+For a Single Entry work submission with a supported captured Run Mode, a fresh, promoted spare or reused retired Runner receives provisional placement before its new UUID is published. That placement takes precedence in the sidebar through configuration and work preparation. RunnerNavigation keeps it out of saved affinities, same-mode reuse eligibility and confirmed execution history. When the assignment settles, placement reconciles to the verified mode from the existing configuration or observation flow. Without verified mode evidence, normal affinity and fallback rules apply. A visible Runner selected for reuse keeps the ordinary affinity rules.
+
 A confirmed Run Mode edit in Quick Settings updates that UUID's affinity with its saved settings. The same selected UUID can appear in a previously absent domain. The session, terminal, composer draft and work remain with the tab. Rejected edits and passive options refreshes do not move it.
 
 A direct Runner session configuration change can reconcile the tab's saved request through authenticated observation. Existing affinity stays in its display domain until an explicit Hub mode change or a confirmed start updates it. See [Runner session configuration](runner_session_config.md#restoring-saved-runner-tabs).
@@ -30,8 +32,12 @@ Between visible run-mode domains, RunnerSessions changes the exact dragged UUID 
 
 Rejection, cancellation and stale captures before dispatch clear the insertion feedback without applying the drop. Runner-required confirmation remains on the affected tab in Quick Settings. After completing the Runner-owned interaction, the user can retry the drop. A successful move retains the UUID, selection, session, terminal, work and composer draft. Workspace and preferences restore confirmed placement, order and settings through their existing v1 records. Dragging sends no work submission.
 
-Management remains right-aligned, and by-mode display omits the generic Runner heading/count. Each domain's full-width, 48px-high add button follows its last row, including an empty unified domain. The centered plus uses the original pale-green Light styling and dark-green Black styling with their respective hover colors.
+Management remains right-aligned, and by-mode display omits the generic Runner heading/count. The domain add button follows the last row and is available in an empty unified domain. It shares the Runner rows' 36px height, width, horizontal alignment and 6px radius. The centered 22px plus uses the existing Light and Black colors and hover styling. Domain spacing is unchanged.
+
+The Runner tab hover tooltip displays the complete current name, including after rename or visual truncation. The status marker inherits that tooltip and retains its accessible status label. Rename, close and unread state retain their existing controls and labels.
 
 ## Evidence destinations and limits
 
 `tests/e2e/navigation.spec.mjs` exercises production navigation/work and persistence contracts, delayed presentation updates, v1 compatibility, malformed metadata, write failure and stale source or destination captures. `tests/e2e/runner-navigation.mjs`, registered by `runners.spec.mjs`, exercises production Hub/Sidebar using pointer events with synthetic native responses. It covers both insertion paths, selected and unselected moves, cancellation, settings and ownership guards, reload, shortcuts, domain-local allocation and English/Korean Light/Black layouts. `runner-promotion.mjs` covers new-UUID attribution after hidden reuse.
+
+`tests/e2e/single-entry-work.mjs` observes the rendered domain from promotion of an Issue Run spare through Task Run configuration, work preparation and confirmed start, and covers configuration rejection. `tests/e2e/runner-navigation.mjs` checks fresh and retired allocation publication. `tests/e2e/hub.spec.mjs` checks the full tooltip name over the status marker before and after renaming.

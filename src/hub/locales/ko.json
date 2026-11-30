@@ -513,7 +513,6 @@
     "domainDisplay": "도메인 표시 방식",
     "unified": "통합",
     "byMode": "실행 모드별",
-    "rowHint": "{{name}} · {{status}}. 두 번 클릭하거나 F2를 눌러 이름을 변경하세요.",
     "renameNamed": "{{name}} 이름 변경"
   },
   "entry": {

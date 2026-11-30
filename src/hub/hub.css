@@ -96,8 +96,8 @@
 .runner-section-label > span { font-size: 10px; color: var(--muted); margin: 0 10px 10px; }
 /* 도메인 간격과 삽입선 두께다. 늘리면 더 넓고 굵게, 줄이면 더 조밀하고 얇게 표시한다. */
 .runner-domains { overflow-y: auto; min-height: 0; }
-.runner-domain { padding-bottom: 10px; }
-.runner-list { list-style: none; margin: 0; padding: 4px; min-height: 0; }
+.runner-domain { --runner-list-padding: 4px; padding-bottom: 10px; }
+.runner-list { list-style: none; margin: 0; padding: var(--runner-list-padding); min-height: 0; }
 .runner-management { margin-left: auto; }
 .setup-preference { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 14px; }
 .setup-preference input[type='number'] { width: 9em; }
@@ -106,7 +106,7 @@
 .runner-row[draggable]:active { opacity: .65; }
 .runner-row { position: relative; border-radius: 6px; margin-bottom: 3px; }
 /* 추가 탭과 더하기 기호의 크기다. 늘리면 더 크고, 줄이면 더 조밀해진다. */
-.hub .add-runner { height: 48px; justify-content: center; padding: 0; font-size: 32px; line-height: 1; color: #17653b; background: #d6efdf; border: 1px solid #8ac5a1; }
+.hub .add-runner { width: calc(100% - 2 * var(--runner-list-padding)); margin-inline: var(--runner-list-padding); justify-content: center; padding: 0; font-size: 22px; line-height: 1; color: #17653b; background: #d6efdf; border: 1px solid #8ac5a1; }
 .hub .add-runner:hover:not(:disabled) { background: #bde4cd; }
 .hub[data-theme='black'] .add-runner { color: #a1edbe; background: #193b29; border-color: #397952; }
 .hub[data-theme='black'] .add-runner:hover:not(:disabled) { background: #245339; }

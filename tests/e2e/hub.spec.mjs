@@ -27,7 +27,12 @@ test('Runner order, truncation, selection and inline rename preserve navigation 
   expect(await rows.evaluateAll(items => items.slice(0, 3).map(item => item.dataset.runnerId))).toEqual(['first', 'second', 'third']);
   await expect(nav.locator('.nav-row').first()).toHaveAccessibleName('Single Entry');
   const longRow = page.locator('[data-runner-id="second"]');
+  const statusMarker = longRow.locator('.status-dot');
   await expect(longRow.locator('.runner-name')).toHaveText(longName);
+  await expect(longRow.locator('.nav-row')).toHaveAttribute('title', longName);
+  await expect(statusMarker).toHaveAttribute('aria-label', /\S+/);
+  await statusMarker.hover();
+  expect(await statusMarker.evaluate(node => node.closest('[title]')?.title)).toBe(longName);
   expect(await longRow.locator('.runner-name').evaluate(node => ({
     truncated: node.scrollWidth > node.clientWidth,
     overflow: getComputedStyle(node).textOverflow,
@@ -48,6 +53,8 @@ test('Runner order, truncation, selection and inline rename preserve navigation 
   await input.press('Enter');
   await expect(longRow.locator('.nav-row')).toBeFocused();
   await expect(longRow.locator('.runner-name')).toHaveText('Renamed locally');
+  await statusMarker.hover();
+  expect(await statusMarker.evaluate(node => node.closest('[title]')?.title)).toBe('Renamed locally');
   await expect(longRow.locator('.nav-row')).toHaveAttribute('aria-current', 'page');
   expect(await rows.evaluateAll(items => items.slice(0, 3).map(item => item.dataset.runnerId))).toEqual(['first', 'second', 'third']);
   await longRow.locator('.nav-row').dblclick();

@@ -135,7 +135,8 @@ export class FailedSubmissionDrafts {
 /** Single Entry applies the captured settings on its reserved destination. */
 export async function submitConfiguredWork<T = WorkAttempt>(config: RunnerConfigService, work: RunnerWork,
   defaults: EntryDefaults, instruction: string, admit: () => Promise<symbol | void>,
-  deliver?: (lease?: symbol) => Promise<T>, observation?: RunnerObservation): Promise<T> {
+  deliver?: (lease?: symbol) => Promise<T>, observation?: RunnerObservation,
+  onVerifiedMode?: (mode: string) => void): Promise<T> {
   if (config.busy || config.uncertain) throw new HubError(msg('config.partial'));
   const requestedAccount = defaults.accountIdentity;
   if (!requestedAccount) throw new HubError(msg('config.defaultsUnresolved', { fields: 'accountIdentity' }));
@@ -163,10 +164,13 @@ export async function submitConfiguredWork<T = WorkAttempt>(config: RunnerConfig
       await config.apply();
       const application = config.latestApplication;
       if (application === previous || application?.result?.apply_status !== 'applied'
-        || application.verification !== 'verified' || !application.inspection)
+        || application.verification !== 'verified' || !application.inspection) {
+        if (application !== previous && application?.verification === 'verified' && application.inspection)
+          onVerifiedMode?.(application.inspection.current.run_mode);
         throw new HubError(config.error || msg('config.requestFailed', { code: application !== previous && application?.result
           ? application.result.code ?? application.result.results.find(step => step.code)?.code ?? application.result.apply_status
           : 'CONFIG_APPLY_UNVERIFIED' }));
+      }
       current = application.inspection.current;
       setupRequired = application.inspection.setup_required;
     } else {
@@ -175,6 +179,7 @@ export async function submitConfiguredWork<T = WorkAttempt>(config: RunnerConfig
       setupRequired = verified.setup_required;
     }
   }
+  if (!config.uncertain) onVerifiedMode?.(current.run_mode);
   if (config.uncertain || setupRequired || current.run_mode !== runMode
     || !same(current.account, requestedAccount) || Object.keys(settingChanges(desired, current)).length)
     throw new HubError(msg('config.stalePlan'));

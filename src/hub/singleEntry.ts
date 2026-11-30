@@ -6,6 +6,8 @@ import { FailedSubmissionDrafts, SubmissionQueue, submissionOutcome, submitConfi
 import { copy, type ConfigAccount, type SessionProvider } from './runnerConfigContract';
 import { RunnerReferenceSelection } from './referenceSelection';
 import { InstructionHistory } from './instructionHistory';
+import { runModes } from './runnerWork';
+import type { RunMode } from './RunnerNavigation';
 
 type Target = RunnerObservation['target'];
 type Model = Pick<RunnerObservation['selection'], 'model' | 'reasoning_effort' | 'service_tier' | 'agent_id'>;
@@ -53,7 +55,9 @@ export class SingleEntry {
   private draftRevision = 0;
   private readonly receipts = new Map<SubmissionReceipt, EntryReceipt>();
   constructor(private readonly list: () => readonly RunnerSession[],
-    private readonly create: (location: string, token: symbol, provider?: string) => { session: RunnerSession; launched: Promise<void>; promoted?: boolean },
+    private readonly create: (location: string, token: symbol, provider?: string, mode?: RunMode) => {
+      session: RunnerSession; launched: Promise<void>; settlePlacement?: (verifiedMode?: string) => void;
+    },
     private readonly changed: () => void, defaults: EntryDefaults = {},
     saveDefaults: (value: EntryDefaults) => void = () => {},
     optionsSource: () => RunnerSession | undefined = () => this.list()[0],
@@ -80,7 +84,8 @@ export class SingleEntry {
       return { session: candidate, provider, reused: true };
     }
     if (!location) throw new HubError(msg('runtime.entry.noEligible'));
-    return { ...this.create(location, token, provider), provider, reused: false };
+    const mode = command ? undefined : runModes.find(mode => mode === defaults.runMode);
+    return { ...this.create(location, token, provider, mode), provider, reused: false };
   }
   get allocationPolicy() { return this.defaults.allocationPolicy ?? 'always-new'; }
 
@@ -123,11 +128,14 @@ export class SingleEntry {
   private async deliver(submission: EntrySubmission, location: string | undefined, focus: (id: string) => void) {
     const { token, selection } = submission;
     let session: RunnerSession | undefined;
+    let settlePlacement: ((verifiedMode?: string) => void) | undefined;
+    let verifiedMode: string | undefined;
     this.reported = token;
     this.detail = msg('runtime.entry.checking'); this.changed();
     try {
       const assigned = await this.allocate(submission, location);
       session = assigned.session;
+      if ('settlePlacement' in assigned) settlePlacement = assigned.settlePlacement;
       this.runnerId = session.view.id;
       if (this.draftRevision === submission.revision) focus(this.runnerId);
       this.detail = msg('work.configuring', { name: session.view.name }); this.changed();
@@ -140,7 +148,7 @@ export class SingleEntry {
       } else await control.fresh(true);
       const reason = assigned.reused ? idleReason(session) : '';
       if (reason) throw new HubError(msg('runtime.entry.unsent', { reason }));
-      const receipt = await this.dispatch(submission, session, assigned.provider);
+      const receipt = await this.dispatch(submission, session, assigned.provider, mode => { verifiedMode = mode; });
       this.receipts.set(receipt, { submission, session });
       this.detail = submissionOutcome(session.control, receipt, session.view.name).detail;
       this.observe();
@@ -149,11 +157,13 @@ export class SingleEntry {
       this.settle(submission, session, false);
       this.detail = errorText(reason);
     } finally {
+      settlePlacement?.(verifiedMode);
       this.changed();
     }
   }
 
-  private async dispatch(submission: EntrySubmission, session: RunnerSession, provider?: string) {
+  private async dispatch(submission: EntrySubmission, session: RunnerSession, provider: string | undefined,
+    onVerifiedMode: (mode: string) => void) {
     const { text, command, brief, defaults, token, selection } = submission;
     const { control } = session, { config } = control;
     if (session.foregroundInteraction || !session.ownsAssignment(token))
@@ -177,7 +187,7 @@ export class SingleEntry {
     const receipt = await submitConfiguredWork<SubmissionReceipt>(config, control.work, defaults, text,
       () => this.admitAttachments(attachments, session, token),
       brief ? lease => control.brief.submit(text, lease) : undefined,
-      control.observationFresh ? control.snapshot.observation : undefined);
+      control.observationFresh ? control.snapshot.observation : undefined, onVerifiedMode);
     if (!attachments.ownsPendingReferences) attachments.finishSubmission(false);
     return receipt;
   }

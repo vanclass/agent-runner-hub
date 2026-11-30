@@ -513,7 +513,6 @@
     "domainDisplay": "Domain display",
     "unified": "Unified",
     "byMode": "By execution mode",
-    "rowHint": "{{name}} · {{status}}. Double-click or press F2 to rename.",
     "renameNamed": "Rename {{name}}"
   },
   "entry": {

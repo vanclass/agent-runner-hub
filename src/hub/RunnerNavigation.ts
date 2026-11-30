@@ -21,14 +21,22 @@ export const emptyPresentation = (): NavigationPresentation => ({ executedModes:
 /** Presentation only: work/process identities and settings remain with their existing owners. */
 export class RunnerNavigation {
   private value = emptyPresentation();
+  private readonly provisionalModes = new Map<string, RunMode>();
   private readonly latest = new WeakMap<RunnerWork, Map<string, number>>();
   constructor(private readonly changed: () => void) {}
   get snapshot(): NavigationPresentation { return structuredClone(this.value); }
   restore(value: NavigationPresentation) { this.value = structuredClone(value); }
   forget(id: string, work: RunnerWork) {
+    this.provisionalModes.delete(id);
     delete this.value.affinities[id];
     this.value.order = this.value.order.filter(candidate => candidate !== id);
     this.latest.get(work)?.delete(id);
+  }
+  beginPlacement(id: string, mode: RunMode) { this.provisionalModes.set(id, mode); }
+  settlePlacement(id: string, work: RunnerWork, verifiedMode?: string) {
+    if (!this.provisionalModes.delete(id)) return;
+    const mode = runModes.find(candidate => candidate === verifiedMode);
+    if (mode) this.confirmMode(id, work, mode);
   }
   observe(id: string | undefined, work: RunnerWork, context?: string) {
     for (const attempt of work.attempts) {
@@ -60,7 +68,7 @@ export class RunnerNavigation {
     });
     if (display === 'unified') return [{ id: 'runner', runners: ordered }];
     const placement = (runner: RunnerView) => {
-      const mode = this.value.affinities[runner.id];
+      const mode = this.provisionalModes.get(runner.id) ?? this.value.affinities[runner.id];
       return runModes.includes(mode as RunMode) ? mode : 'task-run';
     };
     return runModes.map(mode => ({ id: mode, runners: ordered.filter(runner => placement(runner) === mode) }))

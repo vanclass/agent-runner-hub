@@ -78,7 +78,7 @@ export function registerRunnerAddDirectory({ test, expect, transport, configure,
     await expect(page.locator('.runner-domain .add-runner')).toBeVisible();
   });
   for (const language of ['en', 'ko']) for (const theme of ['light', 'black']) {
-    test(`add directory: full-width accessible plus and directory fields ${language} ${theme}`, async ({ page }, info) => {
+    test(`add directory: row-aligned accessible plus and directory fields ${language} ${theme}`, async ({ page }, info) => {
       await transport(page, undefined, { auto: true, work: true }); await page.goto('/');
       await expect(add(page)).toBeVisible(); await expect(add(page)).toBeDisabled();
       await page.getByLabel('AgentRunner location', { exact: true }).fill('/fixture/install');
@@ -94,10 +94,9 @@ export function registerRunnerAddDirectory({ test, expect, transport, configure,
       const shape = await add(page).evaluate(button => {
         const box = button.getBoundingClientRect();
         const style = getComputedStyle(button);
-        return { height: box.height, width: box.width, size: parseFloat(style.fontSize), background: style.backgroundColor };
+        return { height: box.height, size: parseFloat(style.fontSize), background: style.backgroundColor };
       });
-      expect(shape.height).toBe(48); expect(shape.size).toBe(32);
-      expect(shape.width).toBeCloseTo((await page.locator('.runner-domain').boundingBox()).width, 0);
+      expect(shape.height).toBe(36); expect(shape.size).toBe(22);
       expect(shape.background).toBe(theme === 'light' ? 'rgb(214, 239, 223)' : 'rgb(25, 59, 41)');
       await openAppEntry(page, 'runner', 'installation');
       const fields = page.locator('dialog .directory-field');
@@ -115,6 +114,8 @@ export function registerRunnerAddDirectory({ test, expect, transport, configure,
       await page.keyboard.press('Tab'); await page.keyboard.press('Tab'); await expect(add(page)).toBeFocused();
       await page.keyboard.press('Enter');
       await expect(page.locator('.runner-row')).toHaveCount(1);
+      const row = await page.locator('.runner-row').boundingBox(), plus = await add(page).boundingBox();
+      expect({ x: plus.x, width: plus.width, height: plus.height }).toEqual({ x: row.x, width: row.width, height: row.height });
       await chooseQuick(page, language === 'en' ? 'Run Mode' : '실행 모드', 'Pure Direct Run');
       await root(page).locator('button').click();
       await expect(quickField(page, language === 'en' ? 'Run Mode' : '실행 모드')).toHaveText('Pure Direct Run');

@@ -140,6 +140,79 @@ export function registerSingleEntryWork({ test, expect, transport, configure, cr
     expect(receipt.count).toBe(2); expect(receipt.tabs).toHaveLength(1);
     await info.attach('single-entry-work-start-summary', { body: await page.screenshot(), contentType: 'image/png' });
   });
+  for (const reject of [false, true]) {
+    test(`Single Entry Task Run stays in its requested domain during assignment (reject=${reject})`, async ({ page }) => {
+      await ready(page, { workMode: 'dispatch' });
+      await chooseQuick(page, 'Run Mode', 'Task Run');
+      await chooseAppPreference(page, 'view', 'domain', 'run-mode');
+      await page.keyboard.press('Escape');
+      await page.evaluate(async reject => {
+        const fixture = window.__nativeFixture, config = fixture.sessions.get('pty-1').feature.config;
+        config.current.run_mode = 'issue-run';
+        await fixture.publish('pty-1');
+        config.holdOperation = 'session_config.apply';
+        if (reject) config.applyOutcome = 'failed';
+        const seen = window.__entryDomains = [];
+        new MutationObserver(() => {
+          const row = document.querySelector('.runner-row');
+          if (row) seen.push(row.closest('[data-domain]').dataset.domain);
+        }).observe(document.querySelector('.runner-domains'), { childList: true, subtree: true });
+        const invoke = window.__TAURI_INTERNALS__.invoke;
+        const preparing = new Promise(resolve => { window.__releaseEntryPreparation = resolve; });
+        window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+          if (command === 'runner_reference' && args.id === 'pty-1' && args.request.operation === 'references.list') {
+            window.__entryPreparing = true;
+            await preparing;
+          }
+          return invoke(command, args);
+        };
+      }, reject);
+      const editor = page.locator('textarea[data-instruction]');
+      const instruction = 'Target\nOwner: Workspace\nProject: agent-workspace\nGoal\nPreserve this assignment.';
+      const row = page.locator('.runner-row');
+      const taskRow = page.locator('[data-domain="task-run"] .runner-row');
+      const history = () => page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).presentation.executedModes);
+      await editor.fill(instruction);
+      await assign(page);
+      await expect(taskRow).toHaveCount(1);
+      await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.config.requests
+        .filter(r => r.operation === 'session_config.apply').length)).toBe(1);
+      const id = await row.getAttribute('data-runner-id');
+      const saved = await page.evaluate(id => JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).presentation.affinities[id], id);
+      expect(saved).toBe('issue-run');
+      expect(await history()).toEqual([]);
+      await page.evaluate(() => {
+        const { config } = window.__nativeFixture.sessions.get('pty-1').feature;
+        config.holdOperation = '';
+        config.complete();
+      });
+      if (reject) {
+        await expect(page.locator('[data-domain="issue-run"] .runner-row')).toHaveAttribute('data-runner-id', id);
+        expect(await history()).toEqual([]);
+        expect(await page.evaluate(() => window.__entryDomains[0])).toBe('task-run');
+        await home(page);
+        await expect(editor).toHaveValue(instruction);
+      } else {
+        await expect.poll(() => page.evaluate(() => window.__entryPreparing)).toBe(true);
+        await expect(taskRow).toHaveAttribute('data-runner-id', id);
+        expect(await history()).toEqual([]);
+        await page.evaluate(() => window.__releaseEntryPreparation());
+        await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.work?.started_event_id)).toBe(0);
+        expect(await history()).toEqual([]);
+        await page.evaluate(() => { window.__nativeFixture.sessions.get('pty-1').feature.mode = 'started'; });
+        await expect.poll(history).toEqual(['task-run']);
+        await expect(taskRow).toHaveAttribute('data-runner-id', id);
+        expect([...new Set(await page.evaluate(() => window.__entryDomains))]).toEqual(['task-run']);
+      }
+      const requests = await page.evaluate(() => {
+        const feature = window.__nativeFixture.sessions.get('pty-1').feature;
+        return { applies: feature.config.requests.filter(r => r.operation === 'session_config.apply').length,
+          submits: feature.requests.filter(r => r.operation === 'work.submit').map(r => r.instruction) };
+      });
+      expect(requests).toEqual({ applies: 1, submits: reject ? [] : [instruction] });
+    });
+  }
+
   test('work Single Entry explicit reuse preserves the selected visible process while always-new ignores it', async ({ page }) => {
     await ready(page); await create(page);
     await expect(quickField(page, 'Account')).toBeEnabled();

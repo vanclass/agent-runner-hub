@@ -220,6 +220,43 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     });
   }
 
+  for (const source of ['fresh', 'retired']) {
+    test(`navigation Single Entry publishes the requested domain for a ${source} Runner`, async ({ page }) => {
+      await transport(page, undefined, { auto: true, work: true }); await page.goto('/');
+      await page.evaluate(async source => {
+        const { RunnerSessions } = await import('/src/hub/RunnerSessions.ts');
+        const location = '/fixture/install';
+        const owner = window.__entryOwner = new RunnerSessions({
+          runMode: 'issue-run', accountIdentity: { agent_id: 'codex', profile_name: 'first' },
+        });
+        if (source === 'retired') {
+          const { session, launched } = owner.create(location); await launched;
+          await session.control.fresh();
+          window.__entryRetired = session;
+        }
+      }, source);
+      if (source === 'retired') {
+        await expect.poll(() => page.evaluate(() => window.__entryRetired.reusableIdle)).toBe(true);
+        await page.evaluate(() => window.__entryOwner.close(window.__entryRetired.view.id));
+        await expect.poll(() => page.evaluate(() => window.__entryRetired.view.closing)).toBe(false);
+      }
+      const result = await page.evaluate(async () => {
+        const owner = window.__entryOwner;
+        const seen = new Set();
+        owner.subscribe(() => owner.navigation.project(owner.getSnapshot(), 'run-mode').forEach(domain => seen.add(domain.id)));
+        owner.entry.setDraft('Start the issue.');
+        await owner.entry.submit('/fixture/install');
+        const session = owner.get(owner.entry.runnerId);
+        const result = { domains: [...seen], reused: session === window.__entryRetired,
+          affinity: owner.navigation.snapshot.affinities[session.view.id],
+          mode: session.control.work.current?.work?.run_mode };
+        await owner.dispose();
+        return result;
+      });
+      expect(result).toEqual({ domains: ['issue-run'], reused: source === 'retired', affinity: 'issue-run', mode: 'issue-run' });
+    });
+  }
+
   test('navigation unstarted tab survives display toggles and reload without false history or process counts', async ({ page }) => {
     await transport(page, undefined, { auto: true, work: true }); await configure(page); await create(page);
     const id = await page.locator('.runner-row').getAttribute('data-runner-id');
@@ -315,8 +352,10 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     for (const d of await page.locator('.runner-domain').all()) {
       const add = await d.locator('.add-runner').boundingBox(), last = await d.locator('.runner-row').last().boundingBox();
       expect(add.y).toBeGreaterThanOrEqual(last.y + last.height);
-      expect(add.height).toBe(48);
-      expect(add.width).toBeCloseTo((await d.boundingBox()).width, 0);
+      expect(add.height).toBe(36);
+      expect(last.height).toBe(36);
+      expect(add.x).toBe(last.x);
+      expect(add.width).toBe(last.width);
       await expect(d.locator('.add-runner')).toHaveCSS('background-color', 'rgb(214, 239, 223)');
     }
     const menu = await page.locator('.runner-management').boundingBox(), header = await page.locator('.runner-section-label').boundingBox();
@@ -339,7 +378,12 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
       await expect(page.locator('.runner-domain')).toHaveCount(4);
       await expect(page.locator('.hub')).toHaveAttribute('data-theme', theme);
       const add = page.locator('.add-runner').first();
-      await expect(add).toHaveCSS('height', '48px');
+      await expect(add).toHaveCSS('height', '36px');
+      await expect(add).toHaveCSS('font-size', '22px');
+      await expect(add).toHaveCSS('border-radius', '6px');
+      await expect(page.locator('.runner-domain').first()).toHaveCSS('padding-bottom', '10px');
+      await expect(add).toHaveCSS('color', theme === 'light' ? 'rgb(23, 101, 59)' : 'rgb(161, 237, 190)');
+      await expect(add).toHaveCSS('border-color', theme === 'light' ? 'rgb(138, 197, 161)' : 'rgb(57, 121, 82)');
       await expect(add).toHaveCSS('background-color', theme === 'light' ? 'rgb(214, 239, 223)' : 'rgb(25, 59, 41)');
       await add.hover();
       await expect(add).toHaveCSS('background-color', theme === 'light' ? 'rgb(189, 228, 205)' : 'rgb(36, 83, 57)');

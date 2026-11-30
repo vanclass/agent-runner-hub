@@ -9,8 +9,10 @@ import { RunnerTabRemoval } from './RunnerTabRemoval';
 const statusLabel = (state: SidebarActivity) => t(({ idle: 'tabs.states.idle', running: 'tabs.states.running',
   attention: 'tabs.states.attention', failed: 'tabs.states.failed', starting: 'status.starting',
   suspended: 'tabs.states.suspended', unknown: 'tabs.states.unknown' } as const)[state]);
-function StatusMarker({ state, label = statusLabel(state) }: { state: SidebarActivity; label?: string }) {
-  return <span className={`status-dot ${state}`} role="img" aria-label={label} title={label}>
+function StatusMarker({ state, label = statusLabel(state), tooltip = false }: {
+  state: SidebarActivity; label?: string; tooltip?: boolean;
+}) {
+  return <span className={`status-dot ${state}`} role="img" aria-label={label} title={tooltip ? label : undefined}>
     <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
       <circle cx="12" cy="12" r="9" />
       {state === 'idle' && <circle cx="12" cy="12" r="2" fill="currentColor" stroke="none" />}
@@ -77,7 +79,7 @@ function RunnerRow({ runner, active, onSelect, onRename, onRemove, drag, dropBef
       aria-current={active ? 'page' : undefined} onClick={event => { if (event.button === 0) onSelect(); }}
       onDoubleClick={event => { if (event.button === 0) startRename(); }}
       onKeyDown={event => { if (event.key === 'F2') { event.preventDefault(); startRename(); } }}
-      title={t('sidebar.rowHint', { name: runner.name, status })}>
+      title={runner.name}>
       <StatusMarker state={state} label={status} />
       <span className="runner-name">{runner.name}</span>
       {runner.unreadCompletion && <span className="unread-completion" role="img" aria-label={t('tabs.unread')}>●</span>}
@@ -199,7 +201,7 @@ export function Sidebar({ domains, runners, domainDisplay, canDropRunner, onDrop
         <p className="sidebar-label">{t('tabs.failures')}</p>
         <ul>{failures.map(runner => <li key={runner.id}><button type="button" className="nav-row"
           aria-current={selectedId === runner.id ? 'page' : undefined} onClick={() => onSelect(runner.id)}>
-          <StatusMarker state="failed" /><span className="runner-name">{runner.name}</span>
+          <StatusMarker state="failed" tooltip /><span className="runner-name">{runner.name}</span>
         </button></li>)}</ul>
       </section>}
     </nav>

@@ -697,7 +697,17 @@ export class RunnerSessions {
     private readonly forgetSelection: (id: string) => void = () => {}) {
     this.savedSelections = { ...savedSelections };
     this.entry = new SingleEntry(() => [...this.sessions.values()],
-      (location, token, provider) => this.allocate(location, token, undefined, provider), () => this.changed(), defaults, saveDefaults,
+      (location, token, provider, mode) => {
+        const allocated = this.allocate(location, token, undefined, provider, undefined, mode);
+        const { session } = allocated;
+        const id = session.view.id;
+        return { ...allocated, settlePlacement: (verifiedMode?: string) => {
+          const current = this.sessions.get(id);
+          if (mode && current)
+            this.navigation.settlePlacement(id, current.control.work,
+              (current === session ? verifiedMode : undefined) ?? current.requestedRunMode ?? current.tab.lastVerified?.runMode);
+        } };
+      }, () => this.changed(), defaults, saveDefaults,
       () => this.spare.optionsSource ?? [...this.sessions.values()].find(s => this.entryCatalogSession(s)),
       id => this.navigation.snapshot.affinities[id], {
         matching: (provider, source) => {
@@ -1047,20 +1057,25 @@ export class RunnerSessions {
       if (tab.launchOnOpen) void this.sessions.get(tab.id)?.open(tab.installationRoot);
     }
   }
-  create(location: string, token?: symbol, mode?: RunMode, pickRoot?: PickRunRoot) {
+  private addSession(session: RunnerSession, initialMode?: RunMode) {
+    const id = session.view.id;
+    if (initialMode) this.navigation.beginPlacement(id, initialMode);
+    this.sessions.set(id, session);
+    this.bindSelections(session);
+  }
+  create(location: string, token?: symbol, mode?: RunMode, pickRoot?: PickRunRoot, initialMode?: RunMode) {
     if (this.disposed) throw new HubError(msg('spare.closed'));
     this.restore();
     const order = ++this.order;
     const session = new RunnerSession({ id: crypto.randomUUID(), createdOrder: order, name: `Runner ${order}`,
       installationRoot: location, launchOnOpen: true }, this.changed, false, this.optionCatalogs);
     session.setTheme(this.terminalTheme);
-    this.sessions.set(session.view.id, session);
-    this.bindSelections(session);
+    this.addSession(session, initialMode);
     if (token && !session.reserve(token)) throw new HubError(msg('runtime.session.reservationFailed'));
     this.changed();
     return { session, launched: this.configureNewMode(session, session.open(location), mode, pickRoot) };
   }
-  allocate(location: string, token?: symbol, mode?: RunMode, provider?: string, pickRoot?: PickRunRoot) {
+  allocate(location: string, token?: symbol, mode?: RunMode, provider?: string, pickRoot?: PickRunRoot, initialMode?: RunMode) {
     if (this.disposed) throw new HubError(msg('spare.closed'));
     for (const [id, item] of this.retired) {
       if (item.state !== 'idle' || item.root !== location || !item.session.reusableIdle) continue;
@@ -1074,19 +1089,18 @@ export class RunnerSessions {
       const order = ++this.order;
       session.promote({ id: crypto.randomUUID(), createdOrder: order, name: `Runner ${order}`,
         installationRoot: location, launchOnOpen: true }, this.changed);
-      this.sessions.set(session.view.id, session);
-      this.bindSelections(session);
+      this.addSession(session, initialMode);
       this.changed();
       return { session, launched: this.configureNewMode(session, Promise.resolve(), mode, pickRoot) };
     }
     if (this.spare.snapshot.state === 'ready' && this.spare.snapshot.installation?.root === location
       && (!provider || this.spare.optionsSource?.control.config.observedAgentId === provider)) {
-      const session = this.promoteSpare(token);
+      const session = this.promoteSpare(token, initialMode);
       return { session, launched: this.configureNewMode(session, Promise.resolve(), mode, pickRoot), promoted: true };
     }
-    return this.create(location, token, mode, pickRoot);
+    return this.create(location, token, mode, pickRoot, initialMode);
   }
-  promoteSpare(token?: symbol) {
+  promoteSpare(token?: symbol, initialMode?: RunMode) {
     if (this.disposed) throw new HubError(msg('spare.closed'));
     const installationRoot = this.spare.snapshot.installation?.root;
     if (!installationRoot) throw new HubError(msg('spare.verify'));
@@ -1097,8 +1111,7 @@ export class RunnerSessions {
     const tab = { id: crypto.randomUUID(), createdOrder: order, name: `Runner ${order}`,
       installationRoot, launchOnOpen: true };
     session.promote(tab, this.changed);
-    this.sessions.set(tab.id, session);
-    this.bindSelections(session);
+    this.addSession(session, initialMode);
     this.lifecycle({ operation: 'spare-promoted', runner: tab.name });
     this.changed();
     this.spare.replenish();
