@@ -504,6 +504,21 @@
     "newRunner": "New Runner",
     "workspace": "Workspace"
   },
+  "accountUsage": {
+    "title": "Account Usage",
+    "empty": "No tracked accounts",
+    "fiveHour": "5-hour",
+    "weekly": "Weekly",
+    "resetCredits": "Reset credits",
+    "balance": "Credit balance",
+    "lastObserved": "Last observed: {{time}}",
+    "resetsAt": "Reset scheduled: {{time}}",
+    "resetObserved": "Reset schedule last observed: {{time}}",
+    "awaitingUpdate": "Awaiting update",
+    "remove": "Remove from Account Usage",
+    "removeNamed": "Remove {{name}} from Account Usage",
+    "removeFailed": "Could not remove this account. Try again."
+  },
   "sidebar": {
     "runnerName": "Runner name",
     "rename": "Rename Runner",

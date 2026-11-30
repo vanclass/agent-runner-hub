@@ -504,6 +504,21 @@
     "newRunner": "새 Runner",
     "workspace": "작업 공간"
   },
+  "accountUsage": {
+    "title": "계정 사용량",
+    "empty": "추적 중인 계정 없음",
+    "fiveHour": "5시간",
+    "weekly": "주간",
+    "resetCredits": "초기화 크레딧",
+    "balance": "크레딧 잔액",
+    "lastObserved": "마지막 관측: {{time}}",
+    "resetsAt": "초기화 예정: {{time}}",
+    "resetObserved": "초기화 일정 마지막 관측: {{time}}",
+    "awaitingUpdate": "업데이트 대기 중",
+    "remove": "계정 사용량에서 제거",
+    "removeNamed": "계정 사용량에서 {{name}} 제거",
+    "removeFailed": "계정을 제거하지 못했습니다. 다시 시도해 주세요."
+  },
   "sidebar": {
     "runnerName": "Runner 이름",
     "rename": "Runner 이름 변경",

@@ -1,6 +1,6 @@
 import { useHubTranslation, t, tr } from './i18n';
 import type { RunnerRestarts } from './RunnerRestarts';
-import { useEffect, useRef, useState, type DragEvent, type HTMLAttributes } from 'react';
+import { useEffect, useRef, useState, type DragEvent, type HTMLAttributes, type ReactNode } from 'react';
 import type { DomainCapture, DomainDisplay, RunMode, RunnerDomain, RunnerDrop } from './RunnerNavigation';
 import { runModeLabel } from './runModeLabel';
 import type { RunnerView, SidebarActivity } from './model';
@@ -31,6 +31,7 @@ function StatusMarker({ state, label = statusLabel(state), tooltip = false }: {
 }
 
 type SidebarProps = {
+  accountUsage: ReactNode;
   domains: readonly RunnerDomain[];
   runners: readonly RunnerView[];
   domainDisplay: DomainDisplay;
@@ -104,7 +105,7 @@ function RunnerRow({ runner, active, onSelect, onRename, onRemove, drag, dropBef
   </li>;
 }
 
-export function Sidebar({ domains, runners, domainDisplay, canDropRunner, onDropRunner, selectedId, onSelect, onRename, onRemove, confirmRemoval, failures, onAdd, addDisabled, adding, restarts, onRestart }: SidebarProps) {
+export function Sidebar({ accountUsage, domains, runners, domainDisplay, canDropRunner, onDropRunner, selectedId, onSelect, onRename, onRemove, confirmRemoval, failures, onAdd, addDisabled, adding, restarts, onRestart }: SidebarProps) {
   useHubTranslation();
   const dragging = useRef<{ id: string; source: DomainCapture; domains: DomainCapture[]; signature: string }>();
   const target = useRef<RunnerDrop>();
@@ -205,6 +206,7 @@ export function Sidebar({ domains, runners, domainDisplay, canDropRunner, onDrop
         </button></li>)}</ul>
       </section>}
     </nav>
+    {accountUsage}
     {removing && <RunnerTabRemoval name={removing.name} onCancel={() => setRemoving(undefined)}
       onRemove={() => { onRemove(removing.id); setRemoving(undefined); }} />}
   </aside>;

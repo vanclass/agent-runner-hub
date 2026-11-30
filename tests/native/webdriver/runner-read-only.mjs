@@ -33,12 +33,20 @@ export function runnerReadOnly(runnerRoot) {
         }
         const observed = await hub.observations.snapshot(connection);
         assert.deepEqual(observed.observation.selection, after.result.reply.effective);
+        const usage = await browser.execute(() => {
+          const section = document.querySelector('.sidebar .account-usage');
+          const heading = section?.querySelector('h2 button');
+          return { visible: !!heading?.getClientRects().length,
+            expanded: heading?.getAttribute('aria-expanded'), accountCount: section?.querySelectorAll('.account-usage-account').length };
+        });
+        assert.equal(usage.visible, true, 'The native Hub sidebar must show Account Usage');
+        assert.equal(usage.expanded, 'true');
         await browser.execute(id => window.__TAURI_INTERNALS__.invoke('pty_close', { id }), connection.session);
         await hub.wait(() => hub.observations.exited(connection.session), 'Closed Runner PTY was not removed', startupMs);
         return { method: 'actual Hub / authenticated native Runner; read-only',
           identity: { session: connection.session, generation: connection.generation },
           inspection: receiptEvidence(after), uiBound: { account: !!ui.account, model: !!ui.model },
-          uiAgreesWithNative: true, revisionUnchanged: true, observationSerial: observed.observationSerial,
+          uiAgreesWithNative: true, revisionUnchanged: true, observationSerial: observed.observationSerial, accountUsage: usage,
           ownedShutdown: { jobEmptied: true, ptyRemoved: true },
           workAdmission: 'not exercised', workStart: 'not exercised' };
       } finally { await stopWatching(browser); }

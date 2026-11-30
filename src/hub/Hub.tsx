@@ -10,6 +10,7 @@ import { HubPreferences } from './preferences';
 import { NotificationSoundPlayer } from './notificationSoundPlayback';
 import { HubWorkNotifications } from './HubWorkNotifications';
 import { HubAccountUsage } from './HubAccountUsage';
+import { AccountUsage } from './AccountUsage';
 import { resolveTerminalTheme } from './terminalTheme';
 import { errorText, initializeHubLanguage, useHubTranslation, type HubText } from './i18n';
 import { ApplicationMenu, type ApplicationPreferences } from './ApplicationMenu';
@@ -181,6 +182,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
     {launchError && <p role="alert" className="runner-error">{tr(launchError)}</p>}
     <div ref={workspace} className="shell-body">
       <Sidebar domains={domains} runners={allRunners} domainDisplay={domainDisplay}
+        accountUsage={<AccountUsage store={accountUsage} />}
         selectedId={selectedId} onSelect={setSelectedId} onRename={rename}
         canDropRunner={(id, source, destination) => sessions.canDropRunner(id, source, destination)}
         onDropRunner={drop => void sessions.dropRunner(fixtures, domainDisplay, drop, pickRoot)}
