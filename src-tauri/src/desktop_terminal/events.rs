@@ -150,14 +150,9 @@ impl Protocol {
 
     fn apply_event(&mut self, topic: &str, payload: &Value) -> Option<Option<Notification>> {
         if topic == "runner.observation.changed" {
-            let value = &payload["observation"];
-            let observation = if value["observation_unavailable"] == true { None } else {
-                Some(serde_json::from_value(value.clone()).ok()?)
-            };
-            self.snapshot.observation = observation;
+            Self::apply_observation(&mut self.snapshot, &mut self.observed_at, &payload["observation"], false).ok()?;
             self.snapshot.observation_serial += 1;
             self.snapshot.observation_failure = None;
-            self.observed_at = self.snapshot.observation.as_ref().map(|_| std::time::Instant::now());
             // Already-transmitted requests may return a view sampled before the event.
             if let Some((&id, _)) = self.pending.iter().rev()
                 .find(|(_, request)| self.written_bytes > request.wire_start) {

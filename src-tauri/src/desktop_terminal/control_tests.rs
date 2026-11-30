@@ -128,23 +128,32 @@ fn observation_events_publish_each_new_snapshot_and_keep_explicit_observe() {
         "source":{"kind":"runner","owner":"observation"},"event_type":"runner.observation.changed",
         "payload":{"observation":observation()}})
         .as_object().unwrap().clone());
+    event["payload"]["observation"]["activity"] = json!("running");
     p.notification(event.clone()).unwrap();
+    assert_eq!(p.snapshot.activity, Activity::Running);
     let serial = p.snapshot.observation_serial;
     let mut full = packet(3, "accepted", "completed");
     full["observation"] = observation();
+    full["observation"]["activity"] = json!("idle");
     p.response(full).unwrap();
+    assert_eq!(p.snapshot.activity, Activity::Running);
     assert!(p.snapshot.observation_current);
     assert!(p.follow_up("private-key").unwrap().is_none());
     event["sequence"] = json!(2);
+    event["payload"]["observation"] = json!({"observation_unavailable":true,"activity":"attention"});
     p.notification(event).unwrap();
     assert_eq!(p.snapshot.observation_serial, serial + 1);
-    assert!(p.snapshot.observation_current && p.observed_at.is_some());
+    assert_eq!(p.snapshot.activity, Activity::Attention);
+    assert!(!p.snapshot.observation_current && p.snapshot.observation.is_none() && p.observed_at.is_none());
     assert!(p.follow_up("private-key").unwrap().is_none());
     p.request(None, "private-key").unwrap();
     let mut explicit = packet(4, "accepted", "completed");
     explicit["observation"] = observation();
+    explicit["observation"]["activity"] = json!("suspended");
     p.response(explicit).unwrap();
     assert_eq!(p.snapshot.observation_serial, serial + 2);
+    assert_eq!(p.snapshot.activity, Activity::Suspended);
+    assert!(p.snapshot.observation_current && p.observed_at.is_some());
 }
 #[test]
 fn authenticated_observation_updates_providers_independently() {
@@ -272,11 +281,12 @@ fn partial_observation_retires_full_view_without_disconnect_and_can_recover() {
     let mut protocol = ready();
     protocol.request(None, "private").unwrap();
     let mut partial = packet(2, "accepted", "completed");
-    partial["observation"] = json!({"observation_unavailable":true,
+    partial["observation"] = json!({"observation_unavailable":true,"activity":"attention",
         "issue_run_user_action":{"schema_version":"issue-run-user-action-v1","status":"unknown"}});
     protocol.response(partial).unwrap();
     assert!(protocol.connection.is_some());
     assert_eq!(protocol.snapshot.state, "ready");
+    assert_eq!(protocol.public_snapshot().activity, Activity::Attention);
     assert!(protocol.public_snapshot().observation.is_none());
     assert!(protocol.public_snapshot().observation_age_ms.is_none());
     assert!(protocol.request(Some("/status".into()), "private").is_ok());
@@ -298,13 +308,34 @@ fn unavailable_command_observation_preserves_acknowledgement_and_retires_freshne
     let mut p = ready();
     p.request(Some("/status".into()), "private").unwrap();
     let mut completed = packet(2, "accepted", "completed");
-    completed["observation_unavailable"] = json!(true);
+    completed["observation"] = json!({"observation_unavailable":true,"activity":"running"});
     p.response(completed).unwrap();
     assert_eq!(p.snapshot.results.last().unwrap().state, "accepted");
+    assert_eq!(p.snapshot.activity, Activity::Running);
     assert!(p.snapshot.observation.is_none());
     assert!(p.observed_at.is_none());
     assert!(p.connection.is_some());
     assert!(p.request(None, "private").is_ok());
+}
+#[test]
+fn command_observations_normalize_activity_without_affecting_control() {
+    let mut p = ready();
+    for (id, (value, expected)) in (2..).zip([
+        (Some(json!("idle")), Activity::Idle),
+        (Some(json!("unknown")), Activity::Unknown),
+        (Some(json!("future")), Activity::Unknown),
+        (Some(json!({"state":"running"})), Activity::Unknown),
+        (None, Activity::Unknown),
+    ]) {
+        p.request(Some("/status".into()), "private").unwrap();
+        let mut completed = packet(id, "accepted", "completed");
+        completed["observation"] = observation();
+        if let Some(value) = value { completed["observation"]["activity"] = value; }
+        p.response(completed).unwrap();
+        assert_eq!(p.snapshot.activity, expected);
+        assert!(p.snapshot.observation.is_some());
+        assert_eq!(p.snapshot.results.last().unwrap().state, "accepted");
+    }
 }
 #[test]
 fn rejected_observations_retain_only_authenticated_sanitized_failure_evidence() {

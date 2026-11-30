@@ -7,13 +7,13 @@ test('promotion projection retains old discovery evidence, admits new events and
     fixture.observations.set('terminal:1', terminalWork(1, 2, { state: 'succeeded', outcome: 'succeeded', terminal: true }));
     fixture.changed(); await work.refreshInventory(); work.suspendDiscovery(); work.beginPresentation();
     const old = work.current;
-    if (work.presentedCurrent || work.unread || work.presentedActivity !== 'idle') throw new Error('old presentation');
+    if (work.presentedAttempts.length || work.unread) throw new Error('old presentation');
     fixture.observations.set('terminal:1', { ...old.work, event_id: 3, owner_revision: 1 });
     await work.refreshInventory();
-    if (work.presentedCurrent || work.unread || work.current !== old) throw new Error('late old result');
+    if (work.presentedAttempts.length || work.unread || work.current !== old) throw new Error('late old result');
     fixture.observations.set('terminal:2', terminalWork(2, 4, { state: 'succeeded', outcome: 'succeeded', terminal: true }));
     await work.refreshInventory();
-    if (work.presentedCurrent?.work?.observation_id !== 'terminal:2' || !work.unread) throw new Error('lost new event');
+    if (!work.presentedAttempts.some(a => a.work?.observation_id === 'terminal:2') || !work.unread) throw new Error('lost new event');
     fixture.observations.set('terminal:3', terminalWork(3, 5)); await work.refreshInventory();
     work.beginPresentation();
     if (!work.blocked) throw new Error('active work became safe');
@@ -31,18 +31,16 @@ test('newer Work presentation does not clear historical admission restrictions',
     fixture.changed();
     fixture.observations.set('terminal:1', terminalWork(1, 1, { state: 'unknown', terminal: true, outcome: 'unknown' }));
     await work.refreshInventory();
-    const states = [work.presentedActivity];
     fixture.observations.set('terminal:2', terminalWork(2, 2)); await work.refreshInventory();
-    states.push(work.presentedActivity);
     fixture.observations.set('terminal:2', terminalWork(2, 3, { started_event_id: 2, state: 'succeeded', terminal: true, outcome: 'succeeded' }));
-    await work.refreshInventory(); states.push(work.presentedActivity);
+    await work.refreshInventory();
     let refused = false;
     try { await work.submit('must remain blocked'); } catch { refused = true; }
-    const result = { states, refused, blocked: work.blocked, activity: work.activity,
+    const result = { refused, blocked: work.blocked, activity: work.activity,
       count: work.attempts.length, unread: work.unread, submissions: fixture.requests.filter(r => r.operation === 'work.submit').length };
     work.close(); return result;
   });
-  expect(result).toEqual({ states: ['unknown', 'running', 'completed'], refused: true,
+  expect(result).toEqual({ refused: true,
     blocked: true, activity: 'unknown', count: 2, unread: true, submissions: 0 });
 });
 

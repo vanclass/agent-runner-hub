@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { defineNativeCase, BlockedPrerequisite, UnverifiedObservation } from '../../../tools/native-probe/case.mjs';
 import { startupMs, subagentCompletionMs } from '../../../tools/native-probe/limits.mjs';
-import { planRequest, readyInstalledHub, stopWatching, visibleConnection, visibleConfiguration } from './runner-flow.mjs';
+import { inspection, planRequest, readyInstalledHub, stopWatching, visibleConnection, visibleConfiguration } from './runner-flow.mjs';
 import { executionReleased, observeSession, workSubmissions, workObservations } from './runner-observations.mjs';
 import { HubActions } from './hub-actions.mjs';
 import { mountedRunner } from './mounted-runner.mjs';
@@ -72,7 +72,7 @@ async function semanticWork(browser, hub, connection, workRoot, route, presentat
   const single = route === 'single-entry';
   const quick = route === 'runner-quick';
   const surface = single ? 'single-entry' : 'runner';
-  const canonicalConfig = await visibleConfiguration(browser, connection);
+  const { result: { reply: canonicalConfig } } = await inspection(browser, connection);
   const quickSettings = quick ? await quickDirect(browser, hub, connection, workRoot) : undefined;
   if (!quick) {
     if (single) await hub.selectSingleEntry();

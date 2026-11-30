@@ -11,7 +11,7 @@ import { readyInstalledHub, stopWatching, visibleConnection } from './runner-flo
 import { observeConnection } from './runner-observations.mjs';
 import { HubActions } from './hub-actions.mjs';
 
-const producerRevision = 'd1aaa67e689d7e5f2fa3139420595b5ca8d4e1e7';
+const producerRevision = 'ab3f4bd4523e13916ab6ccfe6b617b397e9e7822';
 const exactReply = 'Continue the same fixture Discussion.';
 const command = promisify(execFile);
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -114,7 +114,7 @@ function feature(browser, connection, request) {
 async function sample(browser, connection) {
   const current = await observeConnection(browser, connection);
   const { issue_run_user_action: action, issue_run_execution: execution, attention } = current.observation ?? {};
-  return { action, execution, attention, serial: current.observationSerial, age: current.observationAgeMs,
+  return { activity: current.activity, action, execution, attention, serial: current.observationSerial, age: current.observationAgeMs,
     marker: await markerSample(browser, connection.tab) };
 }
 
@@ -122,12 +122,12 @@ const matched = s => s.execution?.issue_run_id && s.execution.issue_run_id === s
   s.execution.state_revision === s.action.state_revision;
 
 function live(s) {
-  return matched(s) && s.execution.status === 'running' && s.action.status === 'not_required' &&
+  return s.activity === 'running' && matched(s) && s.execution.status === 'running' && s.action.status === 'not_required' &&
     s.execution.interpreter?.turn_id && matchesMarker(s.marker, running);
 }
 
 function discussion(s, previous, id) {
-  return matched(s) && s.execution.issue_run_id === id && s.execution.state_revision > previous &&
+  return s.activity === 'attention' && matched(s) && s.execution.issue_run_id === id && s.execution.state_revision > previous &&
     s.execution.status === 'idle' && s.action.status === 'required' &&
     s.action.requirements?.length === 1 && s.action.requirements[0].kind === 'discussion' &&
     matchesMarker(s.marker, waiting);
@@ -206,7 +206,7 @@ export function issueSidebarLifecycle(source) {
         assert.equal(observation.issue_run_user_action?.status, 'not_required');
         assert.ok(connection.snapshot.features.work?.operations.includes('work.submit'), 'Canonical Work unavailable');
         const idle = await waitSample(browser, connection, root, 'Verified idle marker', s =>
-          s.execution?.status === 'idle' && !s.execution.issue_run_id && s.action?.status === 'not_required' &&
+          s.activity === 'idle' && s.execution?.status === 'idle' && !s.execution.issue_run_id && s.action?.status === 'not_required' &&
           s.marker?.visible && s.marker.role === 'img' && s.marker.label === 'Verified idle' &&
           s.marker.state.includes('idle'));
         const binding = { tab: connection.tab, session: connection.session, generation: connection.generation };

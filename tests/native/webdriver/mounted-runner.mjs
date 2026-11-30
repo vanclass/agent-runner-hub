@@ -52,7 +52,7 @@ export function mountedRunner(browser, operation, argument) {
           return { identity, process: view.status, activity: view.activity,
             connection: session.control.snapshot.state, fresh: session.control.observationFresh, controlBusy: session.control.busy,
             observation: session.control.snapshot.observation ?? null,
-            work: session.control.work.presentedCurrent?.work ?? null };
+            work: session.control.work.current?.work ?? null };
         }
         case 'scroll': {
           if (argument === 'top') terminal.scrollToTop();

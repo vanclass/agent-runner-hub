@@ -16,7 +16,7 @@ import { RunnerRestarts, type RestartTarget, type RestartOutcome } from './Runne
 import { launchFailure, type RunnerInstallation } from './runnerInstallation';
 import { copy, isDirectRunMode, same } from './runnerConfigContract';
 import { RunnerOptionCatalogs } from './RunnerOptionCatalogs';
-import { issueSidebarActivity, runModes, type IssueSidebarActivity, type WorkAttempt } from './runnerWork';
+import { issueUserAction, runModes, type WorkAttempt } from './runnerWork';
 import type { BriefResult } from './RunnerBrief';
 import { HubSelections } from './HubSelections';
 import { projectEntryDefaults } from './preferences';
@@ -42,7 +42,6 @@ export class RunnerSession {
     fontFamily: 'Consolas, "Malgun Gothic", Menlo, monospace',
     minimumContrastRatio: 4.5, theme: terminalPalettes.light });
   hubSelections?: HubSelections;
-  private issuePresentation?: { id: string; activity: Extract<IssueSidebarActivity, 'idle' | 'running' | 'user-action'> };
   private observedSettings?: { generation: number; mode?: RunMode; target?: EntryDefaults['target'] | null };
   get requestedRunMode() {
     return this.control.observationFresh ? this.control.snapshot.observation?.run_mode : undefined;
@@ -154,7 +153,6 @@ export class RunnerSession {
   }
   hide() {
     this.presentationRetired = true;
-    this.issuePresentation = undefined;
     this.tabRecord = undefined;
     this.control.recovery.discard();
     this.control.tabClosing = false;
@@ -293,40 +291,15 @@ export class RunnerSession {
   }
   get tabView(): RunnerView {
     let activity: NonNullable<RunnerView['activity']>;
-    let issueUserActionRequired = false;
-    let issuePresentation: typeof this.issuePresentation;
-    const { state, observation } = this.control.snapshot;
+    const { state, observation, activity: observedActivity } = this.control.snapshot;
     if (this.terminationIssue || this.view.status === 'failed' || this.view.status === 'exited'
       && (!!this.view.detail || typeof this.view.exitCode === 'number' && this.view.exitCode !== 0)) activity = 'failed';
     else if (this.view.status === 'exited') activity = 'unknown';
     else if (state === 'disconnected') activity = 'unknown';
     else if (this.view.status === 'starting' || state === 'connecting' || this.control.recovery.busy) activity = 'starting';
-    else if (!observation) activity = 'unknown';
-    else if (observation.run_mode === 'issue-run') {
-      const id = observation.issue_run_user_action?.issue_run_id;
-      const projected = issueSidebarActivity(this.control.work.presentedCurrent, observation);
-      if (projected === 'synchronizing') {
-        if (this.issuePresentation?.id === id) issuePresentation = this.issuePresentation;
-      } else if (id && projected !== 'unknown' && projected !== 'attention') {
-        issuePresentation = { id, activity: projected };
-      }
-      const displayed = projected === 'synchronizing' ? issuePresentation?.activity ?? 'unknown' : projected;
-      issueUserActionRequired = displayed === 'user-action';
-      activity = displayed === 'user-action' ? 'attention' : displayed;
-    } else {
-      const { execution, attention } = observation;
-      if (attention.foreground_interaction_active || attention.suspension_status !== 'inactive'
-        || attention.restart_confirmation_required || attention.termination_confirmation_active
-        || attention.account_setup_required || attention.awaiting_user_command_reason) activity = 'attention';
-      else if (execution.owned_execution_alive) activity = 'running';
-      else {
-        activity = this.control.work.presentedActivity;
-        if (['completed', 'failed', 'interrupted'].includes(activity)) activity = 'idle';
-        if (activity === 'idle' && (execution.lifecycle_state !== 'INTERACTIVE_READY' || execution.workflow_kind !== ''))
-          activity = 'unknown';
-      }
-    }
-    this.issuePresentation = issuePresentation;
+    else activity = observedActivity ?? 'unknown';
+    const issueUserActionRequired = activity === 'attention' && !!observation
+      && issueUserAction(undefined, observation) === 'required';
     return { ...this.view, activity, issueUserActionRequired, unreadCompletion: this.control.work.unread };
   }
   reserve(token: symbol) {

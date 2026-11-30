@@ -93,7 +93,7 @@ export function registerRunnerPromotion({ test, expect, transport, configure, cr
       expect(await page.evaluate(() => {
         const s = window.__promoted, w = s.control.work, c = s.control.config;
         return { attempt: w.current === window.__oldAttempt, application: c.latestApplication === window.__oldApplication,
-          current: !!w.presentedCurrent, activity: s.tabView.activity, unread: w.unread,
+          current: w.presentedAttempts.length > 0, activity: s.tabView.activity, unread: w.unread,
           receipts: c.presentedApplications.length, preview: !!s.control.images.preview,
           alert: s.view.detail, configAlert: c.presentedError, retainedAlert: c.error };
       })).toEqual({ attempt: true, application: true, current: false, activity: 'idle', unread: false, receipts: 0, preview: false,

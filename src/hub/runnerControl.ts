@@ -67,7 +67,10 @@ export type ControlResult = { id: number; command: string;
   phase?: string | null;
   state: 'sending' | 'queued' | 'pending-interaction' | 'accepted' | 'rejected' | 'failure' | 'outcome-unknown'; code?: string;
   ownerStatus?: string | null; changed?: boolean | number | null; settingsChangeCount?: boolean | number | null };
+export type RunnerActivity = 'idle' | 'running' | 'attention' | 'suspended' | 'unknown';
+
 export type ControlSnapshot = { state: 'connecting' | 'ready' | 'disconnected';
+  activity?: RunnerActivity;
   observation?: RunnerObservation; results: ControlResult[]; detail?: HubText;
   observationFailure?: { requestId: number; status: string; phase: string | null; code: string | null } | null;
   observationSerial?: number; observationAgeMs?: number | null; references?: ReferenceSnapshot; clipboardStaging?: boolean;

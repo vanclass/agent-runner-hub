@@ -201,6 +201,12 @@ the language selector's React handler, document language and persisted preferenc
 then observes those values after nonactivating display through the same lifecycle.
 Windows cases start hidden; background cases never display a native window.
 
+The background `semantic-work` case observes the installed Runner through a fresh
+Hub session. It submits one read-only Provider instruction through the Runner
+composer, correlates the original Work start and completion, and records sidebar
+transitions through Running and settled Idle. An Unknown transition between two
+Running samples leaves the active-work sidebar check unverified.
+
 [`issue-sidebar-lifecycle`](../../tests/native/webdriver/issue-sidebar-lifecycle.mjs)
 uses the background Windows WebView2 path to correlate the sidebar row and computed
 accessible marker with authentic Local Control observations. The case stages the

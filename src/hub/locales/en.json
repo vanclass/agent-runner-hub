@@ -225,7 +225,8 @@
     "states": {
       "idle": "Verified idle",
       "running": "Running",
-      "attention": "Suspended / needs attention",
+      "attention": "Needs attention",
+      "suspended": "Suspended",
       "userAction": "IssueRun needs your response or approval",
       "failed": "Failed",
       "unknown": "Status unknown"

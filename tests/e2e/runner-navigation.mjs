@@ -39,7 +39,7 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     await publish(page, 'pty-1', 'issue-run', true, 'unknown');
     await expect(domain(page, 'issue-run').locator('.runner-row')).toHaveAttribute('data-runner-id', id);
     await expect(domain(page, 'task-run')).toHaveCount(0);
-    await expect(domain(page, 'issue-run').locator('.status-dot.unknown')).toBeVisible();
+    await expect(domain(page, 'issue-run').locator('.status-dot.idle')).toBeVisible();
     const presentation = await page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).presentation);
     expect(presentation.executedModes).toEqual(['task-run', 'issue-run']);
     expect(presentation.affinities[id]).toBe('issue-run');

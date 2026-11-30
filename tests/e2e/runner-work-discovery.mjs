@@ -337,7 +337,7 @@ export function registerRunnerDiscovery({ test, expect, transport, configure, cr
     await transport(page, undefined, { auto: true, work: true });
     await configure(page); await create(page);
     await publish(page, 1, { state: 'suspended', outcome: 'interrupted' });
-    await expect(row(page, 'Runner 1').locator('.status-dot.attention')).toBeVisible();
+    await expect(row(page, 'Runner 1').locator('.status-dot.idle')).toBeVisible();
     await page.evaluate(async () => {
       const control = window.__nativeFixture.sessions.get('pty-1').control;
       control.observation.attention.foreground_interaction_active = true;

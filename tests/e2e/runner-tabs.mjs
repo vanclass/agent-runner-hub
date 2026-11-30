@@ -17,6 +17,11 @@ export function registerRunnerTabs({ test, expect, transport, configure, create 
     await page.getByRole('textbox', { name: 'Single Entry instructions', exact: true }).fill('observe exactly this work');
     await page.getByRole('textbox', { name: 'Single Entry instructions', exact: true }).press('Enter');
     await expect.poll(() => page.evaluate(() => [...window.__nativeFixture.sessions.values()].map(s => s.feature.work).filter(Boolean)), { timeout: 35000 }).toEqual(expect.arrayContaining([expect.objectContaining({ started_event_id: expect.any(Number), work_id: expect.any(Object) })]));
+    await page.evaluate(async () => {
+      const fixture = window.__nativeFixture;
+      fixture.sessions.get('pty-1').control.activity = 'running';
+      await fixture.publish('pty-1');
+    });
   }
   for (const language of ['en', 'ko']) for (const [outcome, state, label] of [
     ['succeeded', 'idle', ['Verified idle', '검증된 유휴 상태']], ['failed', 'idle', ['Verified idle', '검증된 유휴 상태']],
@@ -26,7 +31,12 @@ export function registerRunnerTabs({ test, expect, transport, configure, create 
       await ready(page); await assign(page); await create(page);
       await chooseAppPreference(page, 'settings', 'language', language);
       await page.keyboard.press('Escape');
-      await page.evaluate(outcome => { window.__nativeFixture.sessions.get('pty-1').feature.mode = outcome; }, outcome);
+      await page.evaluate(async outcome => {
+        const fixture = window.__nativeFixture, s = fixture.sessions.get('pty-1');
+        s.control.activity = 'idle';
+        s.feature.mode = outcome;
+        await fixture.publish('pty-1');
+      }, outcome);
       const own = row(page, 'Runner 1'), neighbor = row(page, 'Runner 2');
       const positions = () => page.locator('.runner-row').evaluateAll(rows => rows.map(row => {
         const marker = row.querySelector('.status-dot').getBoundingClientRect();
@@ -68,7 +78,7 @@ export function registerRunnerTabs({ test, expect, transport, configure, create 
     });
   }
   for (const observation of ['fresh', 'unavailable', 'disconnected']) {
-    test(`runner tabs completed TaskRun requires fresh authority for idle: ${observation}`, async ({ page }) => {
+    test(`runner tabs completed TaskRun displays observed activity: ${observation}`, async ({ page }) => {
       await ready(page); await assign(page);
       const marker = row(page, 'Runner 1').locator('.status-dot');
       await expect(marker).toHaveClass('status-dot running');
@@ -76,6 +86,7 @@ export function registerRunnerTabs({ test, expect, transport, configure, create 
       await page.evaluate(async observation => {
         const s = window.__nativeFixture.sessions.get('pty-1');
         s.feature.mode = 'succeeded';
+        s.control.activity = observation === 'unavailable' ? 'unknown' : 'idle';
         if (observation === 'unavailable') s.control.observation = null;
         if (observation === 'disconnected') s.control.state = 'disconnected';
         await window.__nativeFixture.publish('pty-1');
@@ -98,6 +109,7 @@ export function registerRunnerTabs({ test, expect, transport, configure, create 
     const update = (current, alive, failure) => page.evaluate(async ([current, alive, failure]) => {
       const fixture = window.__nativeFixture, session = fixture.sessions.get('pty-1');
       session.control.observation.execution.owned_execution_alive = alive;
+      session.control.activity = alive ? 'running' : 'idle';
       session.control.unverified = !current;
       session.control.observationFailure = failure
         ? { requestId: 901, status: 'failure', phase: 'completed', code: 'DISPATCH_FAILED' } : null;
@@ -120,10 +132,15 @@ export function registerRunnerTabs({ test, expect, transport, configure, create 
     await page.evaluate(() => window.__nativeFixture.exit('pty-1', 1));
     await expect(marker).toHaveClass('status-dot failed');
   });
-  for (const [outcome, state] of [['suspended', 'attention'], ['incomplete', 'attention'], ['unknown', 'unknown']]) {
+  for (const [outcome, state] of [['suspended', 'suspended'], ['incomplete', 'attention'], ['unknown', 'unknown']]) {
     test(`runner tabs retains nonterminal ${outcome} without completion`, async ({ page }) => {
       await ready(page); await assign(page); await home(page);
-      await page.evaluate(outcome => { window.__nativeFixture.sessions.get('pty-1').feature.mode = outcome; }, outcome);
+      await page.evaluate(async ({ outcome, state }) => {
+        const fixture = window.__nativeFixture, s = fixture.sessions.get('pty-1');
+        s.control.activity = state;
+        s.feature.mode = outcome;
+        await fixture.publish('pty-1');
+      }, { outcome, state });
       const own = row(page, 'Runner 1');
       await expect(own.locator('.status-dot')).toHaveClass(new RegExp(state));
       await expect(own.locator('.unread-completion')).toHaveCount(0);

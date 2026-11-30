@@ -3,25 +3,27 @@ import type { RunnerRestarts } from './RunnerRestarts';
 import { useEffect, useRef, useState, type DragEvent, type HTMLAttributes } from 'react';
 import type { DomainCapture, DomainDisplay, RunMode, RunnerDomain, RunnerDrop } from './RunnerNavigation';
 import { runModeLabel } from './runModeLabel';
-import type { RunnerView } from './model';
+import type { RunnerView, SidebarActivity } from './model';
 import { RunnerTabRemoval } from './RunnerTabRemoval';
 
-type MarkerState = 'idle' | 'running' | 'attention' | 'failed' | 'starting' | 'unknown';
-const statusLabel = (state: MarkerState) => t(({ idle: 'tabs.states.idle', running: 'tabs.states.running',
+const statusLabel = (state: SidebarActivity) => t(({ idle: 'tabs.states.idle', running: 'tabs.states.running',
   attention: 'tabs.states.attention', failed: 'tabs.states.failed', starting: 'status.starting',
-  unknown: 'tabs.states.unknown' } as const)[state]);
-function StatusMarker({ state, userAction }: { state: MarkerState; userAction?: boolean }) {
-  const label = userAction ? t('tabs.states.userAction') : statusLabel(state);
+  suspended: 'tabs.states.suspended', unknown: 'tabs.states.unknown' } as const)[state]);
+function StatusMarker({ state, label = statusLabel(state) }: { state: SidebarActivity; label?: string }) {
   return <span className={`status-dot ${state}`} role="img" aria-label={label} title={label}>
     <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      {state === 'idle' ? <circle cx="12" cy="12" r="9" fill="currentColor" stroke="none" />
-        : state === 'starting' ? <path d="M12 3a9 9 0 1 1-9 9" /> : <>
-          <circle cx="12" cy="12" r="9" />
-          {state === 'running' ? <path d="m10 8 6 4-6 4Z" />
-            : state === 'attention' ? <path d="M12 7v6m0 4h.01" />
-              : state === 'failed' ? <path d="m9 9 6 6m0-6-6 6" />
-                : <path d="M9.5 9a2.5 2.5 0 0 1 5 0c0 2-2.5 2-2.5 4m0 4h.01" />}
-        </>}
+      <circle cx="12" cy="12" r="9" />
+      {state === 'idle' && <circle cx="12" cy="12" r="2" fill="currentColor" stroke="none" />}
+      {state === 'running' && <path d="m10 8 6 4-6 4Z" />}
+      {state === 'attention' && <path d="M12 7v6m0 4h.01" />}
+      {state === 'suspended' && <path d="M10 8v8m4-8v8" />}
+      {state === 'failed' && <path d="m9 9 6 6m0-6-6 6" />}
+      {state === 'unknown' && <path d="M9.5 9a2.5 2.5 0 0 1 5 0c0 2-2.5 2-2.5 4m0 4h.01" />}
+      {state === 'starting' && <g className="starting-dots" fill="currentColor" stroke="none">
+        <circle cx="7" cy="12" r="1.25" />
+        <circle cx="12" cy="12" r="1.25" />
+        <circle cx="17" cy="12" r="1.25" />
+      </g>}
     </svg>
   </span>;
 }
@@ -62,8 +64,7 @@ function RunnerRow({ runner, active, onSelect, onRename, onRemove, drag, dropBef
     setEditing(false);
     if (restoreFocus) requestAnimationFrame(() => rowButton.current?.focus());
   }
-  const state: MarkerState = runner.activity && !['completed', 'interrupted'].includes(runner.activity)
-    ? runner.activity as MarkerState : runner.status === 'starting' ? 'starting' : runner.status === 'failed' ? 'failed' : 'unknown';
+  const state = runner.activity ?? 'unknown';
   const status = runner.issueUserActionRequired ? t('tabs.states.userAction') : statusLabel(state);
   return <li {...drag} draggable={!editing} className={`runner-row ${active ? 'active' : ''} ${dropBefore ? 'drop-before' : ''}`} data-runner-id={runner.id}
     onMouseDown={event => { if (event.button === 1) event.preventDefault(); }}
@@ -77,12 +78,12 @@ function RunnerRow({ runner, active, onSelect, onRename, onRemove, drag, dropBef
       onDoubleClick={event => { if (event.button === 0) startRename(); }}
       onKeyDown={event => { if (event.key === 'F2') { event.preventDefault(); startRename(); } }}
       title={t('sidebar.rowHint', { name: runner.name, status })}>
-      <StatusMarker state={state} userAction={runner.issueUserActionRequired} />
+      <StatusMarker state={state} label={status} />
       <span className="runner-name">{runner.name}</span>
       {runner.unreadCompletion && <span className="unread-completion" role="img" aria-label={t('tabs.unread')}>●</span>}
     </button>
     {editing && <div className="rename-row">
-      <StatusMarker state={state} userAction={runner.issueUserActionRequired} />
+      <StatusMarker state={state} label={status} />
       <input aria-label={t('sidebar.runnerName')} value={draft} autoFocus onFocus={event => event.currentTarget.select()}
         onChange={event => setDraft(event.target.value)} onBlur={() => finish(true)}
         onKeyDown={event => {

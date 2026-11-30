@@ -50,60 +50,7 @@ export function issueUserAction(attempt: WorkAttempt | undefined, observation: R
   return signal && !workAheadOfIssueAction(attempt?.work, signal.state_revision) ? signal.status : 'unknown';
 }
 const nonempty = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
-function issueExecution(observation: RunnerObservation, wait: ReturnType<typeof issueActionSignal>) {
-  const signal = observation.issue_run_execution;
-  if (!signal || !wait || wait.status === 'unknown' || signal.schema_version !== 'issue-run-execution-v1'
-    || signal.issue_run_id !== wait.issue_run_id) return undefined;
-  // The producer can prove a committed wait while native execution is indeterminate.
-  if (signal.status === 'unknown' && signal.state_revision === null && signal.interpreter === null) return 'unknown';
-  if (signal.state_revision !== wait.state_revision) return undefined;
-  if (signal.status === 'running') {
-    const i = signal.interpreter;
-    return signal.issue_run_id && i && positive(i.launch_generation)
-      && [i.invocation_id, i.instance_id, i.thread_id, i.turn_id].every(nonempty) ? 'running' : undefined;
-  }
-  return ['idle', 'unknown', 'unsupported'].includes(signal.status) && signal.interpreter === null
-    ? signal.status : undefined;
-}
-export type IssueSidebarActivity = 'idle' | 'running' | 'attention' | 'user-action' | 'unknown' | 'synchronizing';
 
-/** Presentation only: IssueRun foreground ownership is not a user-handoff signal. */
-export function issueSidebarActivity(attempt: WorkAttempt | undefined, observation: RunnerObservation): IssueSidebarActivity {
-  if (observation.run_mode !== 'issue-run') return 'unknown';
-  const { execution, attention } = observation;
-  if (attention.restart_confirmation_required || attention.termination_confirmation_active
-    || attention.account_setup_required) return 'attention';
-  const signal = issueActionSignal(attempt, observation);
-  const hasActivity = observation.issue_run_execution !== undefined;
-  const interpreter = issueExecution(observation, signal);
-  if (hasActivity && interpreter === undefined) return 'unknown';
-  if (observation.issue_run_user_action !== undefined && (!signal || signal.status === 'unknown')) return 'unknown';
-  if (hasActivity && interpreter !== 'idle' && interpreter !== 'running' && signal?.status !== 'required') return 'unknown';
-  const work = attempt?.work;
-  // A coherent observation can trail Work discovery for the same IssueRun.
-  if (signal && workAheadOfIssueAction(work, signal.state_revision)) {
-    return work?.work_id && !attempt?.uncertain && !attempt?.notSent
-      && work.state !== 'unknown' && work.outcome !== 'unknown' ? 'synchronizing' : 'unknown';
-  }
-  if (signal?.status === 'required') return 'user-action';
-  if (interpreter === 'running' || !hasActivity && execution.owned_execution_alive === true) return 'running';
-  // Work v1 conflates automatic next_action and user dialogue in incomplete.
-  if (attention.awaiting_user_command_reason || attention.suspension_status !== 'inactive'
-    || attention.suspension_reason) return 'unknown';
-  const released = execution.lifecycle_state === 'INTERACTIVE_READY'
-    && execution.owned_execution_alive === false && execution.workflow_kind === ''
-    && !attention.foreground_interaction_active;
-  if (!attempt || attempt.notSent) return released ? 'idle' : 'unknown';
-  if (attempt.uncertain || !work || work.run_mode !== 'issue-run'
-    || ['unknown', 'suspended', 'incomplete'].includes(work.state)) return 'unknown';
-  if (work.terminal) return released && ['succeeded', 'failed', 'interrupted', 'rejected'].includes(work.outcome)
-    ? 'idle' : 'unknown';
-  // A prior started Work can be marked active during a successor's reservation.
-  if (hasActivity && work.owner_revision !== observation.issue_run_execution?.state_revision) return 'unknown';
-  return work.admission === 'admitted' && positive(work.started_event_id)
-    && ['execution_started', 'active'].includes(work.state)
-    ? 'running' : 'unknown';
-}
 export interface WorkTransport {
   identity(): ConfigIdentity | undefined;
   available(operation: WorkRequest['operation'], attachmentLease?: symbol): boolean;
@@ -226,7 +173,6 @@ export class RunnerWork {
     return this.attempts.filter(a => !this.previousAttempts.has(a)
       && (!a.work || a.work.event_id > this.presentationAfter));
   }
-  get presentedCurrent() { return this.latest(this.presentedAttempts); }
   beginPresentation() {
     this.previousAttempts = new Set(this.attempts);
     this.presentationAfter = this.attempts.reduce((latest, attempt) => Math.max(latest, attempt.work?.event_id ?? 0), this.afterEventId);
@@ -282,9 +228,6 @@ export class RunnerWork {
   get activity(): WorkActivity {
     const attempt = this.latest(this.attempts.filter(a => !a.notSent && (a.uncertain || !a.work?.terminal))) ?? this.current;
     return this.activityFor(attempt);
-  }
-  get presentedActivity(): WorkActivity {
-    return this.activityFor(this.presentedCurrent);
   }
   private activityFor(attempt?: WorkAttempt): WorkActivity {
     if (this.inventoryUnverified) return 'unknown';

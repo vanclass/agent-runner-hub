@@ -154,10 +154,27 @@ pub struct CommandResult {
 pub struct ObservationFailure {
     pub request_id: u64, pub status: String, pub phase: Option<String>, pub code: Option<String>,
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Activity { Idle, Running, Attention, Suspended, #[default] Unknown }
+
+impl Activity {
+    fn read(observation: &Value) -> Self {
+        match observation["activity"].as_str() {
+            Some("idle") => Self::Idle,
+            Some("running") => Self::Running,
+            Some("attention") => Self::Attention,
+            Some("suspended") => Self::Suspended,
+            _ => Self::Unknown,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
     pub state: String, pub observation: Option<Observation>,
+    pub activity: Activity,
     pub observation_serial: u64, pub observation_age_ms: Option<u64>,
     pub observation_current: bool, pub coverage: Vec<String>, pub subscription: Option<u64>,
     pub delivery_incomplete: bool,
@@ -172,7 +189,7 @@ pub struct Snapshot {
 }
 impl Default for Snapshot {
     fn default() -> Self {
-        Self { state: "connecting".into(), observation: None, observation_serial: 0,
+        Self { state: "connecting".into(), observation: None, activity: Activity::Unknown, observation_serial: 0,
             observation_age_ms: None, results: Vec::new(), detail: None, observation_failure: None,
             observation_current: false, coverage: Vec::new(), subscription: None,
             delivery_incomplete: false,
@@ -259,6 +276,7 @@ impl Protocol {
         self.snapshot.presentation_supported = false;
         self.snapshot.state = "connecting".into();
         self.snapshot.observation = None;
+        self.snapshot.activity = Activity::Unknown;
         self.observed_at = None;
         self.retire_delivery();
         #[cfg(windows)]
@@ -399,13 +417,8 @@ impl Protocol {
                 self.snapshot.observation_current = false;
             } else {
                 self.snapshot.observation_failure = None;
-                let unavailable = packet["observation"]["observation_unavailable"] == true;
-                self.snapshot.observation = if unavailable { None } else {
-                    Some(serde_json::from_value(packet["observation"].clone())
-                        .map_err(|_| "Malformed canonical observation")?)
-                };
+                Self::apply_observation(&mut self.snapshot, &mut self.observed_at, &packet["observation"], false)?;
                 self.snapshot.observation_serial += 1;
-                self.observed_at = if unavailable { None } else { Some(Instant::now()) };
             }
         }
         if observing && finished { self.snapshot.state = "ready".into(); }
@@ -419,14 +432,10 @@ impl Protocol {
         }
         if finished && !superseded && (pending.command.is_some() || pending.reference.is_some())
             && (!packet["observation"].is_null() || packet["observation_unavailable"] == true) {
-            if packet["observation"]["observation_unavailable"] == true || packet["observation_unavailable"] == true {
-                self.snapshot.observation = None;
-                self.observed_at = None;
+            Self::apply_observation(&mut self.snapshot, &mut self.observed_at, &packet["observation"],
+                packet["observation_unavailable"] == true)?;
+            if self.snapshot.observation.is_none() {
                 self.snapshot.observation_current = false;
-            } else {
-                self.snapshot.observation = Some(serde_json::from_value(packet["observation"].clone())
-                    .map_err(|_| "Malformed canonical observation")?);
-                self.observed_at = Some(Instant::now());
             }
         }
         if let Some(request) = &pending.feature {
@@ -474,6 +483,19 @@ impl Protocol {
         }
         Ok(())
     }
+    fn apply_observation(snapshot: &mut Snapshot, observed_at: &mut Option<Instant>, value: &Value,
+        unavailable: bool) -> Result<(), &'static str> {
+        let observation = if unavailable || value["observation_unavailable"] == true {
+            None
+        } else {
+            Some(serde_json::from_value(value.clone()).map_err(|_| "Malformed canonical observation")?)
+        };
+        *observed_at = observation.as_ref().map(|_| Instant::now());
+        snapshot.observation = observation;
+        snapshot.activity = Activity::read(value);
+        Ok(())
+    }
+
     fn discover_capabilities(&mut self, capabilities: &Value) {
         self.snapshot.references.capability = references::Capability::read(&capabilities["references"]);
         self.snapshot.references.removal_capability = references::RemovalCapability::read(&capabilities["reference_removal"]);
