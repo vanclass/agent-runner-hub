@@ -21,8 +21,9 @@ function referenceState(state: Candidate['phase']) {
   }
 }
 
-export function ComposerAttachments({ selection, disabled, children }: {
+export function ComposerAttachments({ selection, disabled, restoreDraft, draftEmpty, children }: {
   selection: RunnerReferenceSelection; disabled: boolean; children: ReactNode;
+  restoreDraft?: () => void; draftEmpty?: boolean;
 }) {
   const [focusedKey, setFocusedKey] = useState<number>();
   const available = !disabled && selection.available;
@@ -46,6 +47,8 @@ export function ComposerAttachments({ selection, disabled, children }: {
       if (available) void selection.captureImage(image);
     }}>
     <div className="composer-reference-content">
+    {restoreDraft && <button type="button" disabled={!available || !draftEmpty || selection.hasDraft}
+      onClick={restoreDraft}>{t('composer.restoreFailedDraft')}</button>}
     {!!items.length && <ul className="pending-attachments" aria-label={t('attachments.pending')}>
       {items.map(item => { const state = selection.state(item), thumbnail = selection.thumbnail(item);
         const name = item.image ? t('references.clipboardNumber', { index: item.key }) : attachmentName(item.path);

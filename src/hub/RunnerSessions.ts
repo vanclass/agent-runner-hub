@@ -7,7 +7,7 @@ import { RunnerControl, commandNamed, controlTiming, isRunnerCommand, typedRunAr
 import { RunnerReferenceSelection } from './referenceSelection';
 import type { RunnerView } from './model';
 import { SingleEntry, idleReason, type EntryDefaults } from './singleEntry';
-import { prepareTaskRunInstruction, SubmissionQueue, submissionOutcome, type SubmissionReceipt } from './runnerSubmission';
+import { FailedSubmissionDrafts, prepareTaskRunInstruction, SubmissionQueue, submissionOutcome, type SubmissionReceipt } from './runnerSubmission';
 import { RunnerWorkspace, type RunnerTabRecord } from './RunnerWorkspace';
 import type { RecoveryOutcome } from './RunnerRecovery';
 import { RunnerNavigation, type DomainDisplay, type RunnerDrop, type RunMode } from './RunnerNavigation';
@@ -53,7 +53,8 @@ export class RunnerSession {
     return this.control.observationFresh ? this.control.snapshot.observation?.run_mode : undefined;
   }
   private readonly submissions = new SubmissionQueue();
-  private readonly receipts = new Map<SubmissionReceipt, { selection?: RunnerReferenceSelection; restore: () => void }>();
+  readonly failedDrafts = new FailedSubmissionDrafts();
+  private readonly receipts = new Map<SubmissionReceipt, { selection?: RunnerReferenceSelection; restore: (staged?: boolean) => void }>();
   private draftRevision = 0;
 
   readonly fit = new FitAddon();
@@ -281,7 +282,8 @@ export class RunnerSession {
     const control = this.control, snapshot = control.snapshot, observation = snapshot.observation;
     const retained = preserveDraft && this.retainedWorkloadSettled;
     if (this.disposed || this.nativeState !== 'open' || !this.pty || !this.input.canSubmit || this.view.status !== 'running' || !control.observationFresh || !observation
-      || this.reservation || this.submissionUncertain || this.view.submitting || !preserveDraft && this.view.draft
+      || this.reservation || this.submissionUncertain || this.view.submitting
+      || !preserveDraft && (this.view.draft || this.failedDrafts.pending)
       || control.pending || control.config.busy || control.config.uncertain || control.work.busy
       || control.work.blocked && !(retained && control.work.activity === 'attention')
       || !this.references.capable || this.references.prepared) return false;
@@ -431,6 +433,11 @@ export class RunnerSession {
       this.update({ draft });
     }
   }
+  restoreFailedDraft() {
+    if (this.view.draft || this.view.closing || this.disposed) return;
+    const text = this.failedDrafts.restore(this.references);
+    if (text !== undefined) this.setDraft(text);
+  }
   private clearDraft() {
     this.draftRevision++;
     this.instructionHistory.reset();
@@ -444,11 +451,8 @@ export class RunnerSession {
       this.receipts.delete(receipt);
       this.view = { ...this.view, detail };
       selection?.finishSubmission(state === 'delivered');
-      if (state === 'rejected') {
-        if (selection && 'brief' in receipt && receipt.staged) this.references.retainFailed(selection);
-        else restore();
-      }
-      selection?.dispose();
+      if (state === 'rejected') restore('brief' in receipt && receipt.staged);
+      else selection?.dispose();
     }
   }
 
@@ -483,12 +487,14 @@ export class RunnerSession {
     } catch (reason) { this.error(reason); return; }
     this.composerCompact = true; this.clearDraft();
     const revision = this.draftRevision;
-    const restore = () => {
-      if (this.disposed || this.view.closing) return;
-      if (this.draftRevision === revision && !this.references.hasDraft) {
+    const restore = (staged = false) => {
+      if (this.disposed) { selection?.dispose(); return; }
+      if (!staged && !this.view.closing && this.references.available
+        && this.draftRevision === revision && !this.references.hasDraft) {
         this.view = { ...this.view, draft: text };
         if (selection) this.references.takeFrom(selection);
-      } else if (selection) this.references.retainFailed(selection);
+        selection?.dispose();
+      } else this.failedDrafts.retain(text, selection, this.references);
     };
     const submitted = this.submissions.enqueue(async () => {
       try {
@@ -499,7 +505,6 @@ export class RunnerSession {
       } catch (reason) {
         selection?.finishSubmission(false);
         restore();
-        selection?.dispose();
         this.error(reason);
       }
     });
@@ -509,7 +514,7 @@ export class RunnerSession {
   }
 
   private async deliverSubmission(text: string, run: string | undefined, brief: boolean,
-    settings: SubmissionSettings | undefined, selection: RunnerReferenceSelection | undefined, restore: () => void) {
+    settings: SubmissionSettings | undefined, selection: RunnerReferenceSelection | undefined, restore: (staged?: boolean) => void) {
     const { control } = this;
     let receipt: SubmissionReceipt;
     if (!selection) {
@@ -631,6 +636,7 @@ export class RunnerSession {
     this.control.stop(msg('runtime.control.workspaceClosed'));
     for (const { selection } of this.receipts.values()) selection?.dispose();
     this.receipts.clear();
+    this.failedDrafts.dispose();
     this.references.dispose();
     clearTimeout(this.resizeTimer);
     this.pending = [];
@@ -937,6 +943,7 @@ export class RunnerSessions {
     const replacement = new RunnerSession(tab, this.changed, !hidden, this.optionCatalogs);
     replacement.setTheme(this.terminalTheme);
     replacement.setDraft(session.view.draft ?? '');
+    session.failedDrafts.transferTo(replacement.failedDrafts);
     if (hidden) {
       this.retired.set(id, { session: replacement, root, state: 'restarting' });
       replacement.retireTab(); replacement.hide();

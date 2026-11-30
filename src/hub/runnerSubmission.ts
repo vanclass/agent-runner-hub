@@ -9,6 +9,7 @@ import type { RunnerControl, CommandAttempt } from './runnerControl';
 import type { BriefResult } from './RunnerBrief';
 import type { RunnerTypedRun } from './RunnerTypedRun';
 import type { ConfigCatalog } from './runnerConfigContract';
+import type { RunnerReferenceSelection } from './referenceSelection';
 
 /** Inspect only Runner's leading block; keep explicit metadata for Runner admission. */
 export function prepareTaskRunInstruction(instruction: string, target: EntryDefaults['target'], catalog?: Pick<ConfigCatalog, 'options'>): string {
@@ -103,6 +104,36 @@ export class SubmissionQueue {
     this.tail = next;
     return next;
   }
+}
+
+export class FailedSubmissionDrafts {
+  private readonly drafts: { text: string; selection?: RunnerReferenceSelection }[] = [];
+  get pending() { return this.drafts.length > 0; }
+
+  retain(text: string, selection?: RunnerReferenceSelection, origin?: RunnerReferenceSelection) {
+    if (selection && !selection.unbind()) {
+      origin?.retainFailed(selection);
+      selection.unbind();
+    }
+    this.drafts.push({ text, selection });
+  }
+
+  restore(into: RunnerReferenceSelection) {
+    if (into.hasDraft || !into.available) return;
+    const draft = this.drafts[0];
+    if (draft?.selection) {
+      into.takeFrom(draft.selection);
+      draft.selection.dispose();
+    }
+    this.drafts.shift();
+    return draft?.text;
+  }
+
+  transferTo(destination: FailedSubmissionDrafts) {
+    destination.drafts.push(...this.drafts.splice(0));
+  }
+
+  dispose() { for (const draft of this.drafts.splice(0)) draft.selection?.dispose(); }
 }
 
 /** Single Entry applies the captured settings on its reserved destination. */

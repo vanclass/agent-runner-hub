@@ -433,6 +433,7 @@
   },
   "composer": {
     "label": "Instruction composer",
+    "restoreFailedDraft": "Restore failed draft",
     "runnerInstructions": "Runner instructions",
     "placeholder": "Write an instruction…"
   },

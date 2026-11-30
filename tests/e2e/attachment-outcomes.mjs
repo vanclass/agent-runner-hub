@@ -45,6 +45,45 @@ export function registerAttachmentOutcomes({ test, expect, ready, paste, request
     expect((await requests(page)).map(r => r.id)).toEqual(['pty-1']);
   });
   for (const entry of [false, true]) {
+    test('attachment outcomes preserves failed draft and unregistered attachments in ' + (entry ? 'Single Entry' : 'Runner'), async ({ page }) => {
+      await ready(page);
+      await page.evaluate(() => {
+        const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
+        bridge.invoke = async (command, args) => {
+          if (command === 'runner_reference' && args.request.operation === 'references.register') {
+            await new Promise(resolve => { window.__rejectRegistration = resolve; });
+            return { state: 'failure', detail: 'Fixture did not send the registration' };
+          }
+          return invoke(command, args);
+        };
+      });
+      const home = page.getByRole('button', { name: 'Single Entry', exact: true });
+      if (entry) { await home.click(); await chooseQuick(page, 'Run Mode', 'Task Run'); }
+      const input = page.locator('textarea[data-instruction]');
+      const failed = '  Original draft\nwith exact whitespace  ';
+      await drop(page, ['/fixture/original.txt']);
+      await paste(page, entry ? 'single-entry' : 'runner');
+      await input.fill(failed); await input.press('Enter');
+      await page.waitForFunction(() => window.__rejectRegistration);
+      if (entry) await home.click();
+      await input.fill('Independent newer draft');
+      await drop(page, ['/fixture/next.txt']);
+      await page.evaluate(() => window.__rejectRegistration());
+      const restore = page.getByRole('button', { name: 'Restore failed draft', exact: true });
+      await expect(restore).toBeVisible();
+      await expect(restore).toBeDisabled();
+      await expect(input).toHaveValue('Independent newer draft');
+      await expect(page.locator('.attachment-open')).toHaveAttribute('title', '/fixture/next.txt');
+      await input.fill('');
+      await expect(restore).toBeDisabled();
+      await page.getByRole('button', { name: 'Remove attachment /fixture/next.txt', exact: true }).click();
+      await restore.click();
+      await expect(input).toHaveValue(failed);
+      await expect(page.locator('.attachment-open').first()).toHaveAttribute('title', '/fixture/original.txt');
+      await expect(page.locator('.attachment-open img')).toHaveAttribute('src', /^blob:/);
+      expect(await requests(page)).toEqual([]);
+    });
+
     test('attachment outcomes late work start clears only originating ' + (entry ? 'Single Entry' : 'Runner') + ' selections', async ({ page }) => {
       await ready(page, { workMode: 'unknown' });
       if (entry) {

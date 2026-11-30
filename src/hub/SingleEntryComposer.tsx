@@ -8,7 +8,8 @@ export function SingleEntryComposer({ entry, location, onSelectRunner }: {
   entry: SingleEntry; location?: string; onSelectRunner: (id: string) => void;
 }) {
   return <ComposerPresentation text={entry.draft} compact={entry.composerCompact}>
-    <ComposerAttachments selection={entry.attachments} disabled={false}>
+    <ComposerAttachments selection={entry.attachments} disabled={false} draftEmpty={!entry.draft}
+      restoreDraft={entry.failedDrafts.pending ? () => entry.restoreFailedDraft() : undefined}>
       <InstructionTextarea aria-label={t(entry.defaults.runMode === 'issue-run' ? 'brief.input' : 'entry.instructions')} rows={3} value={entry.draft}
         history={entry.instructionHistory} edit={value => entry.setDraft(value)}
         submit={briefRun => {

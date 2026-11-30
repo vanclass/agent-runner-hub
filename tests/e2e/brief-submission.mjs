@@ -339,6 +339,15 @@ export function registerBriefSubmission({ test, expect, transport, configure, cr
       await page.keyboard.press('Control+Enter');
       expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').run.requests.filter(r => r.operation === 'run.invoke').length)).toBe(1);
       expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').briefRequests.length)).toBe(1);
+      await expect(page.getByRole('button', { name: 'Restore failed draft', exact: true })).toBeEnabled();
+      if (tab) {
+        await input(page).fill('/run'); await input(page).press('Enter');
+        await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').run.requests
+          .filter(r => r.operation === 'run.invoke'))).toEqual([
+          { operation: 'run.invoke', api_version: 1 }, { operation: 'run.invoke', api_version: 1 },
+        ]);
+        expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').briefRequests)).toHaveLength(1);
+      }
     });
     test(`composer Enter ${path} shares Send and preserves editing composition and mode guards`, async ({ page }) => {
       await ready(page, tab);
@@ -392,6 +401,15 @@ export function registerBriefSubmission({ test, expect, transport, configure, cr
         .filter(r => r.operation === 'run.invoke').length), { timeout: 35000 }).toBe(1);
       await expect(input(page)).toHaveValue('');
       await page.keyboard.press('Control+Enter');
+      if (tab) {
+        await feedback(page, tab, 'brief.runUnknown');
+        await page.clock.install();
+        await input(page).fill('/run'); await input(page).press('Enter');
+        await expect(input(page)).toHaveValue('');
+        await page.clock.fastForward(66000);
+        await feedback(page, tab, 'runtime.session.inputUnavailable');
+        await expect(input(page)).toHaveValue('/run');
+      }
       expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').run.requests.filter(r => r.operation === 'run.invoke').length)).toBe(1);
       expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').briefRequests.length)).toBe(1);
     });

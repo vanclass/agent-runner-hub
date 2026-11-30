@@ -21,7 +21,7 @@ type BriefPort = {
 /** Owns stage → invoke → initiation observation, never Runner execution or lifecycle. */
 export class RunnerBrief {
   busy = false;
-  blocked = false;
+  get blocked() { return this.result?.status === 'unknown'; }
   detail: HubText = '';
   result?: BriefResult;
   private snapshot?: ControlSnapshot;
@@ -129,7 +129,6 @@ export class RunnerBrief {
     const attention = !started && (run.user_input_required || ['SUSPENDED', 'PAUSED', 'WAITING_FOR_HUMAN'].includes(run.owner_status));
     Object.assign(attempt, evidence, { initiation: run, status: started ? 'completed' : 'rejected',
       outcome: started ? 'started' : attention ? 'attention' : 'not_started' });
-    this.blocked = !started && attempt.staged;
     this.detail = msg(started ? 'brief.requested' : attention ? 'brief.attention' : 'brief.notStarted');
     this.changed();
     return true;
@@ -198,7 +197,6 @@ export class RunnerBrief {
           runRequest = await this.port.run(identity.session,
             { operation: 'run.invoke', api_version: 1, ...(text !== undefined && text.length > 0 ? { text } : {}) });
           status = await this.receipt(identity, runRequest, 'run.invoke');
-          if (runRequest.state === 'not-sent') status = 'unknown';
           if (runRequest.state === 'submitted') {
             const original = runRequest.id;
             const result = this.snapshot?.features?.results.find(r => r.id === original && r.operation === 'run.invoke');
@@ -213,7 +211,6 @@ export class RunnerBrief {
       }
     } catch { status = 'unknown'; }
     finally { this.busy = false; }
-    this.blocked = staged && status !== 'completed' || status === 'unknown';
     this.detail = msg(status === 'completed' ? 'brief.requested' : evidence.outcome === 'attention' ? 'brief.attention'
       : evidence.outcome === 'not_started' ? 'brief.notStarted' : evidence.outcome === 'owner_returned' ? 'brief.ownerReturned'
       : status === 'unknown'

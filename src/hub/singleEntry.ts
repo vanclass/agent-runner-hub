@@ -2,7 +2,7 @@ import { msg, errorText, HubError, type HubText } from './i18n';
 import { HubSelections, type EntryCatalogAccess } from './HubSelections';
 import type { RunnerSession } from './RunnerSessions';
 import { commandNamed, controlTiming, isRunnerCommand, type RunnerObservation } from './runnerControl';
-import { SubmissionQueue, submissionOutcome, submitConfiguredWork, type SubmissionReceipt } from './runnerSubmission';
+import { FailedSubmissionDrafts, SubmissionQueue, submissionOutcome, submitConfiguredWork, type SubmissionReceipt } from './runnerSubmission';
 import { copy, type ConfigAccount, type SessionProvider } from './runnerConfigContract';
 import { RunnerReferenceSelection } from './referenceSelection';
 import { InstructionHistory } from './instructionHistory';
@@ -48,6 +48,7 @@ export class SingleEntry {
   detail: HubText = '';
   runnerId?: string;
   private readonly submissions = new SubmissionQueue();
+  readonly failedDrafts = new FailedSubmissionDrafts();
   private reported?: symbol;
   private draftRevision = 0;
   private readonly receipts = new Map<SubmissionReceipt, EntryReceipt>();
@@ -93,6 +94,11 @@ export class SingleEntry {
     if (value !== this.draft) this.draftRevision++;
     this.draft = value;
     this.changed();
+  }
+  restoreFailedDraft() {
+    if (this.draft) return;
+    const text = this.failedDrafts.restore(this.attachments);
+    if (text !== undefined) this.setDraft(text);
   }
   setDefault<K extends keyof EntryDefaults>(key: K, value: EntryDefaults[K]) { this.selections.setDefault(key, value); }
   async submit(location?: string, focus: (id: string) => void = () => {}, brief = false) {
@@ -189,12 +195,14 @@ export class SingleEntry {
     const { selection, token } = submission;
     selection?.finishSubmission(delivered, true);
     if (!delivered) {
-      const current = restore && this.draftRevision === submission.revision && !this.attachments.hasDraft;
-      if (current) this.draft = submission.text;
-      if (selection && current && selection.unbind()) this.attachments.takeFrom(selection);
-      else if (selection && session) session.references.retainFailed(selection);
-    }
-    selection?.dispose();
+      const current = restore && this.draftRevision === submission.revision
+        && this.attachments.available && !this.attachments.hasDraft;
+      if (current && (!selection || selection.unbind())) {
+        this.draft = submission.text;
+        if (selection) this.attachments.takeFrom(selection);
+        selection?.dispose();
+      } else this.failedDrafts.retain(submission.text, selection, session?.references);
+    } else selection?.dispose();
     session?.release(token);
   }
 

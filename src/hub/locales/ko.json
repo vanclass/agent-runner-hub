@@ -433,6 +433,7 @@
   },
   "composer": {
     "label": "지시문 입력창",
+    "restoreFailedDraft": "실패한 초안 복원",
     "runnerInstructions": "Runner 지시문",
     "placeholder": "지시문 작성…"
   },
