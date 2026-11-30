@@ -7,9 +7,14 @@ import { HubActions } from './hub-actions.mjs';
 import { commandMs } from '../../../tools/native-probe/limits.mjs';
 import { readyInstalledHub, visibleConnection, stopWatching } from './runner-flow.mjs';
 import { mountedRunner } from './mounted-runner.mjs';
+import { bundledSoundNames, fixtureWav, readBundledSound } from '../../fixtures/notification-audio.mjs';
 
-const defaults = ['user-request.wav', 'work-completed.wav', 'work-interrupted.wav'];
-const added = 'Extra chime.WAV';
+function addedName(bundled) {
+  let index = 0;
+  const name = () => `Native probe chime ${index}.WAV`;
+  while (bundled.some(file => file.toLowerCase() === name().toLowerCase())) ++index;
+  return name();
+}
 
 const list = browser => browser.execute(() => window.__TAURI_INTERNALS__.invoke('list_notification_sounds'));
 
@@ -17,10 +22,20 @@ async function prepareSoundFiles(browser, profile) {
   await browser.waitUntil(() => browser.execute(() => !!window.__TAURI_INTERNALS__?.invoke
     && document.readyState === 'complete'));
   const folder = path.join(profile, 'notification-sounds');
-  const seed = await Promise.all(defaults.map(name => fs.readFile(path.join(folder, name))));
-  assert.equal(new Set(seed.map(bytes => bytes.toString('base64'))).size, defaults.length);
-  assert.deepEqual((await list(browser)).sort(), [...defaults].sort());
-  await fs.writeFile(path.join(folder, added), seed[0], { flag: 'wx' });
+  const bundled = await bundledSoundNames();
+  const added = addedName(bundled);
+  const files = await list(browser);
+  if (files.includes(added)) {
+    assert.deepEqual(await fs.readFile(path.join(folder, added)), fixtureWav());
+    if (bundled.length) assert.deepEqual(await fs.readFile(path.join(folder, bundled[0])), fixtureWav());
+    return;
+  }
+  assert.deepEqual(files.sort(), bundled);
+  for (const name of bundled) {
+    assert.deepEqual(await fs.readFile(path.join(folder, name)), await readBundledSound(name));
+  }
+  if (bundled.length) await fs.writeFile(path.join(folder, bundled[0]), fixtureWav());
+  await fs.writeFile(path.join(folder, added), fixtureWav(), { flag: 'wx' });
   await fs.writeFile(path.join(folder, 'notes.txt'), 'excluded', { flag: 'wx' });
 }
 
@@ -29,11 +44,17 @@ export const notificationSoundsCase = defineNativeCase({
   presentation: 'background',
   ready: (browser, { profile }) => prepareSoundFiles(browser, profile),
   async run(browser) {
+    const bundled = await bundledSoundNames();
+    const added = addedName(bundled);
     const files = (await list(browser)).sort();
-    assert.deepEqual(files, [added, ...defaults].sort());
+    assert.deepEqual(files, [added, ...bundled].sort());
     const playback = await browser.execute(playNativeFile, added);
     assert.ok(playback.duration > 0 && playback.elapsed >= playback.duration && playback.state === 'running');
     return { files, playback, audibleOutput: 'not exercised (muted graph)' };
+  },
+  async afterRestart(browser, { files }) {
+    assert.deepEqual((await list(browser)).sort(), files);
+    return { files, localFilesPreserved: true };
   },
 });
 
@@ -45,27 +66,24 @@ export const notificationSoundEventsCase = runnerRoot => defineNativeCase({
     await prepareSoundFiles(browser, profile);
   },
   async run(browser) {
+    const bundled = await bundledSoundNames();
+    const added = addedName(bundled);
     const files = (await list(browser)).sort();
-    assert.deepEqual(files, [added, ...defaults].sort());
-    const playback = await exerciseHubPlayback(browser, runnerRoot).finally(() => stopWatching(browser));
+    assert.deepEqual(files, [added, ...bundled].sort());
+    const playback = await exerciseHubPlayback(browser, runnerRoot, added, bundled).finally(() => stopWatching(browser));
     assert.ok(playback.duration > 0 && playback.elapsed >= playback.duration && playback.state === 'running',
       'Event playback must run through the full sound buffer');
-    return { files, playback, eventSource: 'simulated Work observation in the mounted Runner', selector: 'preview and cancel',
+    return { files, playback, eventSource: 'simulated Work observation in the mounted Runner', selector: 'preview and select',
       audibleOutput: 'not exercised (muted graph)' };
   },
 });
 
-async function exerciseHubPlayback(browser, runnerRoot) {
+async function exerciseHubPlayback(browser, runnerRoot, added, bundled) {
   const hub = new HubActions(browser);
   await hub.addRunner();
   const { session, generation } = await visibleConnection(browser, runnerRoot);
   await browser.execute(observePlayback);
-  assert.equal(await browser.execute(() => !!document.querySelector('.notification-sound-selector[open]')), false,
-    'The selector must be closed before the first Work event');
-  assert.equal(await mountedRunner(browser, 'notification-probe', { session, generation }), true);
   const playback = index => browser.execute(i => window.notificationProbe.playbacks[i], index);
-  await hub.wait(() => playback(0), 'Event sound did not finish in the WebView', commandMs);
-  const evidence = await playback(0);
 
   await hub.settings.openMenu('settings');
   await hub.dom.click('[data-menu-item="notification-sounds"]');
@@ -76,15 +94,22 @@ async function exerciseHubPlayback(browser, runnerRoot) {
     return options.findIndex(row => row.textContent === name) + 1;
   }, added);
   await hub.wait(() => findOption(), 'Native selector did not list the added sound', commandMs);
+  assert.deepEqual((await browser.execute(() => [...document.querySelectorAll(
+    '.notification-sound-selector[open] [role="option"]')].map(row => row.textContent))).sort(),
+  ['Silent', added, ...bundled].sort());
+  assert.equal(await browser.execute(() => document.querySelector(
+    '.notification-sound-selector[open] [role="option"][aria-selected="true"]')?.textContent), 'Silent');
   const option = await findOption();
   await hub.dom.click(`${dialog} [role="option"]:nth-child(${option})`);
-  await hub.wait(() => playback(1), 'Selector preview did not finish in the WebView', commandMs);
-  await hub.dom.click(dialog + ' button[type="button"]:first-of-type');
+  await hub.wait(() => playback(0), 'Selector preview did not finish in the WebView', commandMs);
+  await hub.dom.click(dialog + ' .notification-sound-select');
   await hub.wait(() => browser.execute(() => !document.querySelector('.notification-sound-selector[open]')),
-    'Cancel did not close the selector', commandMs);
+    'Select did not close the selector', commandMs);
   assert.equal(await browser.execute(() => JSON.parse(localStorage.getItem('agent-runner-hub.preferences.v1') ?? '{}')
-    .notificationSounds?.workCompleted ?? null), null);
-  return evidence;
+    .notificationSounds?.workCompleted), added);
+  assert.equal(await mountedRunner(browser, 'notification-probe', { session, generation }), true);
+  await hub.wait(() => playback(1), 'Event sound did not finish in the WebView', commandMs);
+  return playback(1);
 }
 
 function observePlayback() {

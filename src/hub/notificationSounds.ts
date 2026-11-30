@@ -1,12 +1,12 @@
 
 import type { MessageKey } from './i18n';
 
-type NotificationSoundCategory = { id: string; label: MessageKey; defaultSound: string };
+type NotificationSoundCategory = { id: string; label: MessageKey };
 
 export const notificationSoundCategories = [
-  { id: 'userRequest', label: 'notificationSounds.userRequest', defaultSound: 'user-request.wav' },
-  { id: 'workCompleted', label: 'notificationSounds.workCompleted', defaultSound: 'work-completed.wav' },
-  { id: 'workInterrupted', label: 'notificationSounds.workInterrupted', defaultSound: 'work-interrupted.wav' },
+  { id: 'userRequest', label: 'notificationSounds.userRequest' },
+  { id: 'workCompleted', label: 'notificationSounds.workCompleted' },
+  { id: 'workInterrupted', label: 'notificationSounds.workInterrupted' },
 ] as const satisfies readonly NotificationSoundCategory[];
 
 export type NotificationCategory = typeof notificationSoundCategories[number]['id'];
@@ -15,7 +15,7 @@ export type NotificationSoundSelections = Partial<Record<NotificationCategory, N
 
 export function selectedNotificationSound(selections: NotificationSoundSelections, category: NotificationCategory) {
   const saved = selections[category];
-  return saved === undefined ? notificationSoundCategories.find(item => item.id === category)!.defaultSound : saved;
+  return validNotificationSound(saved) ? saved : null;
 }
 
 export function validNotificationSound(value: unknown): value is NotificationSound {

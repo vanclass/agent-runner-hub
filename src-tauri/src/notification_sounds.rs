@@ -8,18 +8,15 @@ use std::{
 use tauri::{ipc::Response, Manager, Runtime, Window};
 
 const DIRECTORY: &str = "notification-sounds";
-const DEFAULT_SOUNDS: &[(&str, &[u8])] = &[
-    ("user-request.wav", include_bytes!("notification_sounds/user-request.wav")),
-    ("work-completed.wav", include_bytes!("notification_sounds/work-completed.wav")),
-    ("work-interrupted.wav", include_bytes!("notification_sounds/work-interrupted.wav")),
-];
+const BUNDLED_SOUNDS: &[(&str, &[u8])] =
+    include!(concat!(env!("OUT_DIR"), "/notification_sounds.rs"));
 // Bound the memory and IPC cost of reading user-supplied audio in one response.
 const MAX_SOUND_BYTES: u64 = 32 * 1024 * 1024;
 
 pub fn initialize(app_data: &Path) -> io::Result<()> {
     let root = app_data.join(DIRECTORY);
     ensure_directory(&root)?;
-    for (name, bytes) in DEFAULT_SOUNDS {
+    for (name, bytes) in BUNDLED_SOUNDS {
         match OpenOptions::new().write(true).create_new(true).open(root.join(name)) {
             Ok(mut file) => file.write_all(bytes)?,
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}

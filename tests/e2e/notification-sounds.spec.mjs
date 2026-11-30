@@ -1,15 +1,34 @@
 
 import { test, expect } from '../../.project-config/managed/web-app-testing/fixture.mjs';
 import { appItem, openAppEntry } from './application-menu.mjs';
+import { bundledSoundNames, fixtureWav } from '../fixtures/notification-audio.mjs';
 
 const preferenceKey = 'agent-runner-hub.preferences.v1';
-const defaults = ['user-request.wav', 'work-completed.wav', 'work-interrupted.wav'];
+const fixtures = ['First.wav', 'Second.wav', 'Third.wav'];
 const categories = ['userRequest', 'workCompleted', 'workInterrupted'];
 const existingPreferences = { version: 1, language: 'en', theme: 'light', singleEntry: {}, confirmRunnerRemoval: true };
 
 const openSettings = page => openAppEntry(page, 'settings', 'notification-sounds');
 const starts = page => page.evaluate(() => window.audioCalls.filter(call => call.type === 'start').map(call => call.duration));
 const selections = page => page.evaluate(key => JSON.parse(localStorage.getItem(key)).notificationSounds, preferenceKey);
+
+function installSoundTransport(page) {
+  return page.evaluate(({ names, audio }) => {
+    const native = window.__TAURI_INTERNALS__;
+    const invoke = native.invoke;
+    window.soundFiles = [...names];
+    window.folderCalls = 0;
+    native.invoke = async (command, args, options) => {
+      if (command === 'list_notification_sounds') return [...window.soundFiles];
+      if (command === 'open_notification_sound_folder') { ++window.folderCalls; return; }
+      if (command === 'read_notification_sound') {
+        if (args.name === 'Broken.wav') return new ArrayBuffer(8);
+        return Uint8Array.from(audio[names.indexOf(args.name)] ?? audio[0]).buffer;
+      }
+      return invoke(command, args, options);
+    };
+  }, { names: fixtures, audio: fixtures.map((_, index) => [...fixtureWav(800 * (index + 1))]) });
+}
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(({ key, existingPreferences }) => {
@@ -37,28 +56,41 @@ test.beforeEach(async ({ page }) => {
   await page.locator('.application-menu').waitFor();
 });
 
-test('bundled defaults preview, switch, replay and stop without changing saved choices on dismissal', async ({ page }) => {
+test('browser notification sound selector lists the bundled inventory and starts Silent', async ({ page }) => {
   await page.evaluate(() => { window.isTauri = false; });
   await openSettings(page);
-  for (const [i, category] of categories.entries()) await expect(appItem(page, category)).toContainText(defaults[i]);
+  for (const category of categories) await expect(appItem(page, category)).toContainText('Silent');
+  await appItem(page, 'userRequest').click();
+  const list = page.getByRole('listbox');
+  const names = (await bundledSoundNames()).sort((a, b) => a.localeCompare(b));
+  await expect(list).toHaveAttribute('aria-busy', 'false');
+  await expect(list.getByRole('option')).toHaveText(['Silent', ...names]);
+  await expect(list.getByRole('option', { selected: true })).toHaveText('Silent');
+  expect(await starts(page)).toEqual([]);
+  expect(await selections(page)).toBeUndefined();
+});
+
+test('notification sound previews switch, replay and stop without saving on dismissal', async ({ page }) => {
+  await installSoundTransport(page);
+  await openSettings(page);
   expect(await selections(page)).toBeUndefined();
 
   await appItem(page, 'userRequest').click();
   const dialog = page.getByRole('dialog', { name: 'User Request Sound' });
   const list = dialog.getByRole('listbox');
-  await expect(list.getByRole('option', { selected: true })).toHaveText(defaults[0]);
+  await expect(list.getByRole('option', { selected: true })).toHaveText('Silent');
   await expect.poll(() => starts(page)).toEqual([]);
 
   const counts = async () => page.evaluate(() => window.audioCalls.map(call => call.type));
-  await list.getByRole('option', { name: defaults[0] }).click();
+  await list.getByRole('option', { name: fixtures[0] }).click();
   await expect.poll(counts).toEqual(['start']);
-  await list.getByRole('option', { name: defaults[0] }).click();
+  await list.getByRole('option', { name: fixtures[0] }).click();
   await expect.poll(counts).toEqual(['start', 'stop', 'start']);
   await page.keyboard.press('ArrowDown');
-  await expect(list.getByRole('option', { selected: true })).toHaveText(defaults[1]);
+  await expect(list.getByRole('option', { selected: true })).toHaveText(fixtures[1]);
   await expect.poll(counts).toEqual(['start', 'stop', 'start', 'stop', 'start']);
   await page.keyboard.press('ArrowDown');
-  await expect(list.getByRole('option', { selected: true })).toHaveText(defaults[2]);
+  await expect(list.getByRole('option', { selected: true })).toHaveText(fixtures[2]);
   await expect.poll(() => starts(page).then(values => new Set(values).size)).toBe(3);
 
   await list.getByRole('option', { name: 'Silent' }).click();
@@ -72,30 +104,11 @@ test('bundled defaults preview, switch, replay and stop without changing saved c
   expect(await selections(page)).toBeUndefined();
 });
 
-test('discovery, fixed geometry and category persistence through the Settings menu', async ({ page }) => {
-  function installSoundTransport(page, defaults) {
-    return page.evaluate(names => {
-      const native = window.__TAURI_INTERNALS__;
-      const invoke = native.invoke;
-      window.soundFiles = [...names];
-      window.folderCalls = 0;
-      native.invoke = async (command, args, options) => {
-        if (command === 'list_notification_sounds') return [...window.soundFiles];
-        if (command === 'open_notification_sound_folder') { ++window.folderCalls; return; }
-        if (command === 'read_notification_sound') {
-          if (args.name === 'Broken.wav') return new ArrayBuffer(8);
-          const asset = names.includes(args.name) ? args.name : names[0];
-          return fetch('/src-tauri/src/notification_sounds/' + asset).then(response => response.arrayBuffer());
-        }
-        return invoke(command, args, options);
-      };
-    }, defaults);
-  }
-
-  await installSoundTransport(page, defaults);
+test('notification sound discovery, fixed geometry and category persistence through Settings', async ({ page }) => {
+  await installSoundTransport(page);
   await openSettings(page);
   const rows = page.locator('[data-menu-item]').filter({ has: page.locator('.menu-value') });
-  await expect(rows).toHaveText(defaults.map((sound, i) => ['User Request', 'Work Completed', 'Work Interrupted'][i] + sound));
+  await expect(rows).toHaveText(['User RequestSilent', 'Work CompletedSilent', 'Work InterruptedSilent']);
   const positions = () => Promise.all(categories.map(category => appItem(page, category).boundingBox()));
   const originalRows = await positions();
   await appItem(page, 'open-sound-folder').click();
@@ -154,7 +167,20 @@ test('discovery, fixed geometry and category persistence through the Settings me
 
   await page.reload();
   await openSettings(page);
-  await expect(appItem(page, 'userRequest')).toContainText(defaults[0]);
+  await expect(appItem(page, 'userRequest')).toContainText('Silent');
   await expect(appItem(page, 'workCompleted')).toContainText('My chime.WAV');
   await expect(appItem(page, 'workInterrupted')).toContainText('Silent');
+});
+
+test('notification sound preferences restore independently when fields are missing or invalid', async ({ page }) => {
+  const saved = { userRequest: '../invalid.wav', workCompleted: 'Saved chime.MP3' };
+  await page.evaluate(({ key, preferences, saved }) => {
+    localStorage.setItem(key, JSON.stringify({ ...preferences, notificationSounds: saved }));
+  }, { key: preferenceKey, preferences: existingPreferences, saved });
+  await page.reload();
+  await openSettings(page);
+  await expect(appItem(page, 'userRequest')).toContainText('Silent');
+  await expect(appItem(page, 'workCompleted')).toContainText('Saved chime.MP3');
+  await expect(appItem(page, 'workInterrupted')).toContainText('Silent');
+  expect(await selections(page)).toEqual(saved);
 });

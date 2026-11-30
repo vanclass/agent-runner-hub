@@ -1,13 +1,16 @@
 
 import { invoke, isTauri } from '@tauri-apps/api/core';
-import { notificationSoundCategories, type NotificationSound } from './notificationSounds';
+import { validNotificationSound, type NotificationSound } from './notificationSounds';
 
-const bundled = import.meta.glob<string>('../../src-tauri/src/notification_sounds/*.wav', {
-  eager: true, import: 'default', query: '?url',
+const bundled = import.meta.glob<string>('../../src-tauri/src/notification_sounds/*.{[wW][aA][vV],[mM][pP]3}', {
+  eager: true, exhaustive: true, import: 'default', query: '?url',
 });
+const bundledNames = Object.keys(bundled)
+  .map(path => path.slice(path.lastIndexOf('/') + 1))
+  .filter(name => name.lastIndexOf('.') > 0 && validNotificationSound(name));
 
 export async function listNotificationSounds(): Promise<string[]> {
-  return isTauri() ? invoke('list_notification_sounds') : notificationSoundCategories.map(category => category.defaultSound);
+  return isTauri() ? invoke('list_notification_sounds') : [...bundledNames];
 }
 
 export async function openNotificationSoundFolder(): Promise<void> {
