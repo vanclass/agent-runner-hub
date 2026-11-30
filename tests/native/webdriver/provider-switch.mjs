@@ -140,9 +140,9 @@ async function submitProbe(hub, connection, provider, surface, preference) {
   try {
     await hub.edit('provider', providerLabels[provider]);
     await hub.wait(async () => {
-      const { observation } = await hub.observations.snapshot(connection);
-      return observation?.selection.agent_id === provider
-        && (await hub.providerLabels())[0]?.endsWith(providerLabels[provider]);
+      if (!(await hub.providerLabels())[0]?.endsWith(providerLabels[provider])) return false;
+      return surface === 'single-entry'
+        || (await hub.observations.snapshot(connection)).observation?.selection.agent_id === provider;
     }, surface + ': Quick Settings did not confirm Provider ' + provider);
   } catch (error) {
     const { observation, features } = await hub.observations.snapshot(connection);
@@ -225,7 +225,7 @@ async function submitProbe(hub, connection, provider, surface, preference) {
     assert.deepEqual(await readFile(preference.file), preference.bytes, 'Saved Direct Root changed before submission');
     console.log('HUB_PROVIDER_CONFIGURATION ' + JSON.stringify(configured));
   }
-  const marker = surface === 'runner' ? 'VERIFIED_RUNNER_312_FINAL' : 'VERIFIED_SINGLE_ENTRY';
+  const marker = surface === 'runner' ? 'VERIFIED_RUNNER_312_FINAL' : 'VERIFIED_SINGLE_ENTRY_FINAL';
   const instruction = `Reply with exactly ${marker}. Use no tools and modify nothing.`;
   await hub.draft(surface, instruction);
   assert.equal((await hub.instructionState(surface)).value, instruction);
@@ -266,6 +266,11 @@ async function submitProbe(hub, connection, provider, surface, preference) {
     assert.equal(work.work_id?.kind, 'direct_turn');
     assert.ok(work.work_id.id);
     assert.ok(work.execution_id);
+    if (!started && surface === 'single-entry') {
+      console.log('HUB_SINGLE_ENTRY_ADMISSION ' + JSON.stringify({ session: destination.session,
+        generation: destination.generation, request: attempt.requestId, started: work.started_event_id,
+        workId: work.work_id, executionId: work.execution_id }));
+    }
     started ??= work;
     assert.deepEqual(work.work_id, started.work_id);
     assert.equal(work.started_event_id, started.started_event_id);
@@ -294,6 +299,15 @@ async function submitProbe(hub, connection, provider, surface, preference) {
     if (error instanceof assert.AssertionError || error instanceof BlockedPrerequisite) throw error;
     throw new UnverifiedObservation(error.message);
   });
+  if (surface === 'single-entry') {
+    console.log('HUB_SINGLE_ENTRY_TERMINAL ' + JSON.stringify({ session: destination.session,
+      generation: destination.generation, request: result.submission_request_id, workId: result.work_id,
+      executionId: result.execution_id, state: result.state, outcome: result.outcome, released: true }));
+    const { result: inspected } = await inspection(hub.browser, destination);
+    configured = { inspectionRequest: inspected.id, ...verifyProviderWorkSettings(inspected.reply, desired) };
+    console.log('HUB_PROVIDER_CONFIGURATION ' + JSON.stringify({ ...configured,
+      session: destination.session, generation: destination.generation }));
+  }
   assert.equal(selection.agent_id, provider);
   assert.equal(selection.account, account.profile_name);
   assert.equal(selection.model, option.model);
@@ -427,6 +441,7 @@ export function providerWorkCase(runnerRoot, surface) {
           try {
             const work = await submitProbe(hub, connection, 'claude', surface, preference);
             assert.notEqual(work.session, retained.session);
+            if (!runner) console.log('HUB_SINGLE_ENTRY_ACCEPTANCE ' + JSON.stringify(work));
             return { surface, start, ...work, retainedUnchanged: true, directPreferenceUnchanged: true };
           } finally {
             assert.deepEqual(await readFile(preference.file), preference.bytes, 'Shared Direct Root preference changed');
