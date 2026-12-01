@@ -40,7 +40,9 @@
 .hub button:focus-visible, .hub input:focus-visible, .hub select:focus-visible, .hub textarea:focus-visible {
   outline: 2px solid var(--focus); outline-offset: 2px;
 }
-.toolbar { position: relative; z-index: 2; height: 60px; flex-shrink: 0; display: flex; align-items: center; padding: 0 14px; background: var(--toolbar); border-bottom: 1px solid var(--border); }
+.toolbar { position: relative; z-index: 2; height: 48px; flex-shrink: 0; display: flex; align-items: center; padding: 0 14px; background: var(--toolbar); border-bottom: 1px solid var(--border); }
+.toolbar-restart { margin-left: auto; width: 32px; height: 32px; flex: none; display: grid; place-items: center; padding: 0; border: 0; border-radius: 6px; background: transparent; }
+.toolbar-restart:hover:not(:disabled) { background: var(--hover); }
 .brand-mark { width: 25px; height: 25px; display: grid; place-items: center; border: 1px solid var(--border); border-radius: 7px; background: var(--surface); color: var(--accent); font-weight: 750; }
 .theme-picker { display: flex; padding: 3px; background: var(--sidebar); border: 1px solid var(--border); border-radius: 8px; }
 .theme-picker button { display: flex; align-items: center; gap: 6px; padding: 5px 9px; border: 1px solid transparent; border-radius: 5px; background: transparent; font-size: 11px; }
@@ -71,15 +73,6 @@
 .language-picker select { color: var(--text); background: var(--inset); border: 1px solid var(--border); border-radius: 5px; padding: 5px; }
 .preferences-error { margin: 0; padding: 6px 20px; flex-shrink: 0; font-size: 11px; }
 .shell-body { position: relative; display: flex; flex: 1; min-height: 0; isolation: isolate; }
-.runner-management { position: static; }
-.runner-management summary { cursor: pointer; list-style: none; padding: 4px 8px; border-radius: 5px; }
-.runner-management button { position: absolute; left: 0; right: 0; top: 100%; z-index: 8; width: 100%; padding: 10px; background: var(--surface); border: 1px solid var(--border); box-shadow: 0 4px 12px #0003; }
-.hub .runner-section-label { position: relative; gap: 4px; margin-bottom: 8px; }
-.hub .runner-section-label:has(details[open]) { margin-bottom: 46px; }
-.hub .runner-section-label .sidebar-label { margin: 0; flex: 1; }
-.hub .runner-section-label > span { margin: 0; }
-.hub .runner-section-label .add-runner { width: 28px; height: 28px; font-size: 21px; color: var(--accent); background: var(--surface); border: 1px solid var(--border); border-radius: 6px; }
-.hub .runner-section-label .add-runner:hover:not(:disabled) { background: var(--selected); }
 .restart-status { font-size: 11px; margin: 8px; overflow-wrap: anywhere; }
 .sidebar { width: 220px; flex-shrink: 0; display: flex; flex-direction: column; background: var(--sidebar); border-right: 1px solid var(--border); padding: 20px 12px 0; }
 .sidebar nav { flex: 1; min-height: 0; display: flex; flex-direction: column; }
@@ -89,13 +82,13 @@
 .nav-row:hover, .rename-action:hover { background: var(--hover); }
 .nav-row.active, .runner-row.active { background: var(--selected); color: var(--selected-text); }
 .entry-icon { font-size: 18px; width: 14px; }
-.runner-section-label { display: flex; align-items: center; justify-content: space-between; margin-top: 28px; }
-.runner-section-label > span { font-size: 10px; color: var(--muted); margin: 0 10px 10px; }
+.runner-section-label { display: flex; align-items: center; justify-content: space-between; gap: 4px; margin: 28px 0 8px; }
+.runner-section-label .sidebar-label { margin: 0; }
+.runner-section-label > span { font-size: 10px; color: var(--muted); }
 /* 도메인 간격과 삽입선 두께다. 늘리면 더 넓고 굵게, 줄이면 더 조밀하고 얇게 표시한다. */
 .runner-domains { overflow-y: auto; min-height: 0; }
 .runner-domain { --runner-list-padding: 4px; padding-bottom: 10px; }
 .runner-list { list-style: none; margin: 0; padding: var(--runner-list-padding); min-height: 0; }
-.runner-management { margin-left: auto; }
 .setup-preference { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 14px; }
 .setup-preference input[type='number'] { width: 9em; }
 .drop-before::before, .drop-end::after { content: ''; display: block; height: 3px; background: var(--accent); border-radius: 2px; }
@@ -219,7 +212,6 @@
   .workspace-symbol, .empty-note { display: none; }
 }
 @media (max-height: 550px) {
-  .toolbar { height: 48px; }
   .workspace h1 { margin-top: 5px; font-size: 18px; }
   .setting { gap: 4px; }
   .output { padding: 10px 18px; }

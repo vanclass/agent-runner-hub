@@ -47,7 +47,6 @@ type SidebarProps = {
   addDisabled: boolean;
   adding: boolean;
   restarts: RunnerRestarts;
-  onRestart: () => void;
 };
 
 function RunnerRow({ runner, active, onSelect, onRename, onRemove, dropBefore }: {
@@ -113,7 +112,7 @@ type TabPress = {
 // Mouse motion below this distance in CSS pixels remains a normal tab press.
 const tabDragThreshold = 6;
 
-export function Sidebar({ accountUsage, domains, runners, domainDisplay, canDropRunner, onDropRunner, selectedId, onSelect, onRename, onRemove, confirmRemoval, failures, onAdd, addDisabled, adding, restarts, onRestart }: SidebarProps) {
+export function Sidebar({ accountUsage, domains, runners, domainDisplay, canDropRunner, onDropRunner, selectedId, onSelect, onRename, onRemove, confirmRemoval, failures, onAdd, addDisabled, adding, restarts }: SidebarProps) {
   useHubTranslation();
   const dragging = useRef<TabPress>();
   const skipClick = useRef(false);
@@ -234,17 +233,13 @@ export function Sidebar({ accountUsage, domains, runners, domainDisplay, canDrop
         : event.key === 'End' ? buttons.length - 1 : -1;
       if (next >= 0) { event.preventDefault(); buttons[next]?.focus(); }
     }}>
-      <p className="sidebar-label">{t('sidebar.workspace')}</p>
       <button className={`nav-row single-entry ${selectedId === null ? 'active' : ''}`} type="button"
         aria-current={selectedId === null ? 'page' : undefined} onClick={() => onSelect(null)}>
         <span className="entry-icon" aria-hidden="true">⌘</span><span>{t('common.singleEntry')}</span>
       </button>
-      <div className="runner-section-label">
-        {domainDisplay === 'unified' && <><p className="sidebar-label">{t('sidebar.runners')}</p><span>{runners.length}</span></>}
-        <details className="runner-management"><summary aria-label={t('panel.runnerManagement')} title={t('panel.runnerManagement')}>⋯</summary>
-          <button type="button" disabled={restarts.pending} onClick={onRestart}>{t('restart.action')}</button>
-        </details>
-      </div>
+      {domainDisplay === 'unified' && <div className="runner-section-label">
+        <p className="sidebar-label">{t('sidebar.runners')}</p><span>{runners.length}</span>
+      </div>}
       {(restarts.pending || restart.failures.length > 0) && <p className="restart-status" role="status">{t('restart.progress', {
         restarted: restart.restarted + restart.contextRestored + restart.modeRestored,
         running: restart.running, pending: restart.pending, failed: restart.failures.length, removed: restart.removed })}</p>}

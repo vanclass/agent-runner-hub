@@ -9,6 +9,7 @@ const longName = 'A very long Runner name that must remain intact when truncated
 async function expectApplicationToolbar(page, visibleTriggers = ['runner', 'view', 'settings', 'help'], englishLabels = true) {
   const toolbar = page.locator('.toolbar');
   await expect(toolbar.locator('.brand, .toolbar-location')).toHaveCount(0);
+  await expect(toolbar).toHaveCSS('height', '48px');
   const menu = toolbar.locator(':scope > .application-menu:first-child');
   await expect(menu).toBeVisible();
   const triggers = menu.locator('[data-menu-trigger]:visible');
@@ -17,6 +18,22 @@ async function expectApplicationToolbar(page, visibleTriggers = ['runner', 'view
   if (englishLabels) {
     await expect(triggers).toHaveText(['Runner', 'View', 'Settings', 'Help']);
   }
+  const boxes = await triggers.evaluateAll(buttons => buttons.map(button => button.getBoundingClientRect().toJSON()));
+  for (const [index, box] of boxes.entries()) {
+    expect(box.height).toBe(34);
+    expect(box.top).toBe(boxes[0].top);
+    if (index > 0) expect(box.left - boxes[index - 1].right).toBe(2);
+  }
+  const restart = toolbar.getByRole('button', { name: englishLabels ? 'Restart all Runners' : '전체 러너 재시작', exact: true });
+  await expect(restart).toBeInViewport();
+  await expect(restart).toHaveCSS('width', '32px');
+  await expect(restart).toHaveCSS('height', '32px');
+  const rightInset = await restart.evaluate(button => ({
+    actual: button.parentElement.getBoundingClientRect().right - button.getBoundingClientRect().right,
+    padding: parseFloat(getComputedStyle(button.parentElement).paddingRight),
+  }));
+  expect(rightInset.actual).toBe(rightInset.padding);
+  expect((await restart.boundingBox()).x).toBeGreaterThan(boxes.at(-1).right);
   expect(await menu.evaluate(node => node.getBoundingClientRect().left - node.parentElement.getBoundingClientRect().left))
     .toBeLessThanOrEqual(14);
 }
@@ -30,7 +47,7 @@ test('mandatory installation setup retains its branding at narrow widths', async
   await expect(branding.locator('.brand-mark')).toHaveText('A');
 });
 
-test('Korean workspace label and required installation branding remain visible', async ({ page }) => {
+test('Korean installation retains branding without the Sidebar workspace heading', async ({ page }) => {
   await page.setViewportSize({ width: 460, height: 560 });
   await page.addInitScript(() => {
     localStorage.setItem('agent-runner-hub.preferences.v1', JSON.stringify({
@@ -38,7 +55,7 @@ test('Korean workspace label and required installation branding remain visible',
     }));
   });
   await page.goto('/');
-  await expect(page.locator('.sidebar .sidebar-label').getByText('작업 공간', { exact: true })).toBeVisible();
+  await expect(page.locator('.sidebar .sidebar-label').getByText('작업 공간', { exact: true })).toHaveCount(0);
   const brand = page.getByRole('dialog').locator('.installation-brand');
   await expect(brand.getByText('AgentRunnerHub', { exact: true })).toBeVisible();
   await expect(brand.locator('.brand-mark')).toHaveText('A');
@@ -65,6 +82,10 @@ test('Runner order, truncation, selection and inline rename preserve navigation 
   const rows = page.locator('.runner-row');
   expect(await rows.evaluateAll(items => items.slice(0, 3).map(item => item.dataset.runnerId))).toEqual(['first', 'second', 'third']);
   await expect(nav.locator('.nav-row').first()).toHaveAccessibleName('Single Entry');
+  await expect(nav.locator(':scope > :first-child')).toHaveClass(/single-entry/);
+  await expect(nav.locator('.runner-management')).toHaveCount(0);
+  await expect(nav.locator('.runner-section-label .sidebar-label')).toHaveText('RUNNERS');
+  await expect(nav.locator('.runner-section-label > span')).toHaveText('23');
   const longRow = page.locator('[data-runner-id="second"]');
   const statusMarker = longRow.locator('.status-dot');
   await expect(longRow.locator('.runner-name')).toHaveText(longName);
@@ -162,6 +183,11 @@ for (const theme of ['Light', 'Black']) {
     await expect(active).toHaveCSS('outline-style', 'solid');
     await expect(active).toHaveCSS('outline-width', '2px');
     await expectApplicationToolbar(page);
+    await page.locator('[data-menu-trigger="help"]').focus();
+    await page.keyboard.press('Tab');
+    const restart = page.getByRole('button', { name: 'Restart all Runners', exact: true });
+    await expect(restart).toBeFocused();
+    await expect(restart).toHaveCSS('outline-width', '2px');
     await testInfo.attach(`${theme}-1000x700`, { body: await page.screenshot(), contentType: 'image/png' });
     for (const size of [{ width: 760, height: 560 }, { width: 626, height: 450 }, { width: 1400, height: 900 }]) {
       await page.setViewportSize(size);
@@ -173,9 +199,12 @@ for (const theme of ['Light', 'Black']) {
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       await testInfo.attach(`${theme}-${size.width}x${size.height}`, { body: await page.screenshot(), contentType: 'image/png' });
     }
+    await page.setViewportSize({ width: 461, height: 560 });
+    await expectApplicationToolbar(page);
     await chooseAppPreference(page, 'settings', 'language', 'ko');
-    await expect(page.locator('.sidebar').getByText('작업 공간', { exact: true })).toBeVisible();
-    await page.setViewportSize({ width: 450, height: 560 });
-    await expectApplicationToolbar(page, ['compact'], false);
+    for (const width of [460, 450]) {
+      await page.setViewportSize({ width, height: 560 });
+      await expectApplicationToolbar(page, ['compact'], false);
+    }
   });
 }

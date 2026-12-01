@@ -89,6 +89,12 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
   for (const theme of ['light', 'black']) {
     test(`global restart sidebar hides settled statistics ${theme}`, async ({ page }, info) => {
       await transport(page, undefined, { auto: true, work: true }); await configure(page);
+      const action = page.locator('.toolbar').getByRole('button', { name: 'Restart all Runners', exact: true });
+      await expect(page.locator('.runner-row')).toHaveCount(0);
+      await expect(action).toBeEnabled();
+      await action.click();
+      await expect(action).toBeEnabled();
+      await expect(page.locator('.sidebar .restart-status')).toHaveCount(0);
       await page.evaluate(async theme => {
         const resources = performance.getEntriesByType('resource').map(entry => entry.name);
         const { default: { createElement } } = await import(resources.find(url => /\/react\.js\?/.test(url)));
@@ -101,37 +107,31 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
         const restarts = window.__sidebarRestarts = new RunnerRestarts(() => render());
         function render() { root.render(createElement(Sidebar, { runners: [], domains: [], domainDisplay: 'unified', selectedId: null,
           failures: [], onSelect: noop, onRename: noop, onRemove: noop, onAdd: noop,
-          restarts, onRestart: () => restarts.request([]) })); }
+          restarts })); }
         render();
       }, theme);
       const sidebar = page.locator('.sidebar').last(), status = sidebar.locator('.restart-status');
-      await sidebar.locator('.runner-management summary').click();
-      const action = sidebar.getByRole('button', { name: 'Restart all Runners', exact: true });
-      await action.click(); await expect(status).toHaveCount(0); await expect(action).toBeEnabled();
       await page.evaluate(() => {
         window.__sidebarReady = false;
         window.__sidebarRestarts.request([{ name: 'fixture Runner', ready: () => window.__sidebarReady,
           restart: () => new Promise(resolve => { window.__settleSidebar = resolve; }) }]);
       });
       await expect(sidebar.locator('[role=status]')).toContainText('pending 1');
-      await expect(action).toBeDisabled();
       await page.evaluate(() => { window.__sidebarReady = true; window.__sidebarRestarts.observe(); });
       await expect(sidebar.locator('[role=status]')).toContainText('restarting 1');
-      await expect(action).toBeDisabled();
       await page.evaluate(() => window.__settleSidebar('restarted'));
-      await expect(status).toHaveCount(0); await expect(action).toBeEnabled();
+      await expect(status).toHaveCount(0);
       await info.attach('restart-complete', { body: await sidebar.screenshot(), contentType: 'image/png' });
       await page.evaluate(() => window.__sidebarRestarts.request([
         { name: 'removed Runner', ready: () => true, restart: async () => 'removed' },
       ]));
       await expect.poll(() => page.evaluate(() => window.__sidebarRestarts.snapshot.removed)).toBe(1);
-      await expect(status).toHaveCount(0); await expect(action).toBeEnabled();
+      await expect(status).toHaveCount(0);
       await page.evaluate(() => window.__sidebarRestarts.request([
         { name: 'failed Runner', ready: () => true, restart: async () => { throw new Error('fixture restart failure'); } },
       ]));
       await expect(sidebar.locator('[role=status]')).toContainText('failed 1');
       await expect(sidebar.getByRole('alert')).toHaveText('failed Runner: Error: fixture restart failure');
-      await expect(action).toBeEnabled();
     });
   }
   async function replacement(page, path, mode = 'connecting') {
@@ -632,7 +632,6 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
     const before = await quickField(page, 'Run Mode').textContent();
     await page.getByRole('textbox', { name: 'Runner instructions', exact: true }).fill('keep unsent');
     await page.locator('.single-entry').click();
-    await page.locator('.runner-management summary').click();
     await page.getByRole('button', { name: 'Restart all Runners', exact: true }).click();
     await page.locator(`[data-runner-id="${id}"] .nav-row`).click();
     await expect.poll(() => page.evaluate(() => window.__nativeFixture.closed.includes('pty-1'))).toBe(true);
@@ -669,7 +668,7 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
   });
 
   for (const language of ['en', 'ko']) for (const theme of ['Light', 'Black']) {
-    test(`global restart sidebar menu preserves drafts ${language} ${theme}`, async ({ page }, info) => {
+    test(`global restart toolbar preserves drafts ${language} ${theme}`, async ({ page }, info) => {
       await transport(page, undefined, { auto: true, work: true }); await configure(page); await create(page);
       const id = await page.locator('.runner-row').getAttribute('data-runner-id');
       await page.getByRole('textbox', { name: 'Runner instructions', exact: true }).fill('retained per-tab draft');
@@ -680,15 +679,12 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
       await page.keyboard.press('Escape');
       const label = language === 'ko' ? '전체 러너 재시작' : 'Restart all Runners';
       await expect(page.locator('.task-panel').getByRole('button', { name: label, exact: true })).toHaveCount(0);
-      await page.locator('.runner-management summary').click();
       await page.locator('.single-entry').click();
       // Use the production composer selector so localization of its accessible name remains independently checked.
       await page.locator('.workspace textarea').fill('retained Single Entry draft');
-      const action = page.getByRole('button', { name: label, exact: true });
-      await expect(action).toHaveCount(1); await expect(page.locator('.sidebar').getByRole('button', { name: label, exact: true })).toBeVisible();
-      const menuBox = await action.boundingBox(), sidebarBox = await page.locator('.sidebar').boundingBox();
-      expect(menuBox.x).toBeGreaterThanOrEqual(sidebarBox.x);
-      expect(menuBox.x + menuBox.width).toBeLessThanOrEqual(sidebarBox.x + sidebarBox.width);
+      const action = page.locator('.toolbar').getByRole('button', { name: label, exact: true });
+      await expect(page.getByRole('button', { name: label, exact: true })).toHaveCount(1);
+      await expect(action).toHaveAttribute('title', label);
       await action.click(); await expect(action).toBeDisabled();
       await expect(page.locator('.sidebar [role=status]').filter({ hasText: language === 'ko' ? '대기 1' : 'pending 1' })).toBeVisible();
       await expect(page.locator('.sidebar [role=status]').filter({ hasText: language === 'ko' ? '대기 1' : 'pending 1' })).toBeInViewport();
@@ -700,7 +696,6 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
       await expect(page.getByRole('button', { name: label, exact: true })).toBeDisabled();
       await page.reload();
       await page.locator('.single-entry').click();
-      await page.locator('.runner-management summary').click();
       await expect(page.getByRole('button', { name: label, exact: true })).toBeEnabled();
       // Explicit restart intent is never persisted or restored.
       expect(await page.evaluate(() => JSON.stringify(JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1'))).includes('restart'))).toBe(false);

@@ -40,6 +40,11 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     await expect(domain(page, 'issue-run').locator('.runner-row')).toHaveAttribute('data-runner-id', id);
     await expect(domain(page, 'task-run')).toHaveCount(0);
     await expect(domain(page, 'issue-run').locator('.status-dot.idle')).toBeVisible();
+    await expect(page.locator('.runner-section-label, .runner-management')).toHaveCount(0);
+    const domains = page.locator('.single-entry + .runner-domains');
+    await expect(domains.locator('[data-domain="issue-run"]')).toBeVisible();
+    const entryBox = await page.locator('.single-entry').boundingBox();
+    expect((await domains.boundingBox()).y).toBe(entryBox.y + entryBox.height);
     const presentation = await page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).presentation);
     expect(presentation.executedModes).toEqual(['task-run', 'issue-run']);
     expect(presentation.affinities[id]).toBe('issue-run');
@@ -53,7 +58,8 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     await page.getByRole('dialog').getByRole('button', { name: 'Terminate and close tab' }).click();
     await expect(page.locator('.runner-domain, .add-runner')).toHaveCount(0);
     await expect(page.locator('.single-entry')).toBeVisible();
-    await expect(page.locator('.runner-management')).toBeVisible();
+    await expect(page.locator('.runner-section-label, .runner-management')).toHaveCount(0);
+    await expect(page.locator('.toolbar').getByRole('button', { name: 'Restart all Runners', exact: true })).toBeEnabled();
     await display(page, 'unified');
     await expect(domain(page, 'runner').locator('.add-runner')).toBeEnabled();
   });
@@ -374,8 +380,7 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
       expect(add.width).toBe(last.width);
       await expect(d.locator('.add-runner')).toHaveCSS('background-color', 'rgb(214, 239, 223)');
     }
-    const menu = await page.locator('.runner-management').boundingBox(), header = await page.locator('.runner-section-label').boundingBox();
-    expect(menu.x + menu.width).toBeCloseTo(header.x + header.width, 0);
+    await expect(page.locator('.runner-section-label, .runner-management')).toHaveCount(0);
     await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
     await page.keyboard.press('Control+3');
     await expect(task.locator('.runner-row').first().locator('.nav-row')).toHaveAttribute('aria-current', 'page');
