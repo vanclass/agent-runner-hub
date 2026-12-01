@@ -25,6 +25,7 @@ export class RunnerQuickConfig {
   private continuation?: { command: string; attempt: CommandAttempt; provider: string | undefined };
   private restoring = false;
   private restorationFinished = false;
+  private changing = false;
   constructor(private readonly control: Control, private readonly selections: () => HubSelections | undefined,
     private readonly editable: () => boolean, private readonly changed: () => void,
     private readonly canRestore: () => boolean = () => false) {}
@@ -39,6 +40,7 @@ export class RunnerQuickConfig {
     return this.selections()?.restoreOnConnect && !this.restorationFinished;
   }
   get restorationActive() { return this.restoring; }
+  get changeActive() { return this.changing; }
 
   finishRestoration() {
     if (!this.restorationPending) return;
@@ -93,6 +95,8 @@ export class RunnerQuickConfig {
     const { config } = this.control;
     const owner = this.selections();
     this.control.assignmentLocked = true;
+    this.changing = true;
+    config.beginPresentation();
     this.detail = ''; this.confirmations = []; this.accountReservationConfirmation = false; this.changed();
     try {
       const observation = this.control.snapshot.observation;
@@ -109,7 +113,11 @@ export class RunnerQuickConfig {
         if (!this.accountReservationConfirmation && desired.account && !desired.model && plan?.errors.length
           && plan.errors.every(code => code === 'CONFIG_MODEL_INVALID' || code === 'CONFIG_SERVICE_TIER_INVALID')) {
           const inspection = await config.inspect(desired.account, true);
-          if (inspection?.catalog?.inspection.model_catalog_status === 'available') return { account: desired.account };
+          if (inspection?.catalog?.inspection.model_catalog_status === 'available') {
+            config.beginPresentation();
+            return { account: desired.account };
+          }
+          if (inspection?.error) { this.detail = inspection.error; return; }
         }
         if (plan?.errors.length) this.detail = msg('config.requestFailed', { code: plan.errors.join(', ') });
         else if (!this.confirmations.length) this.detail = config.error;
@@ -152,7 +160,11 @@ export class RunnerQuickConfig {
         if (config.error && !this.detail) this.detail = config.error;
       }
     } catch (reason) { this.detail = errorText(reason); }
-    finally { this.control.assignmentLocked = false; this.changed(); }
+    finally {
+      this.changing = false;
+      this.control.assignmentLocked = false;
+      this.changed();
+    }
   }
 
   async selectProvider(agentId: string, restoration?: EntryDefaults) {
@@ -165,6 +177,10 @@ export class RunnerQuickConfig {
     }
     const owner = this.selections();
     this.control.assignmentLocked = true;
+    if (!restoration) {
+      this.changing = true;
+      config.beginPresentation();
+    }
     this.detail = ''; this.confirmations = []; this.changed();
     try {
       const result = await config.selectProvider(agentId);
@@ -179,7 +195,11 @@ export class RunnerQuickConfig {
       if (!restoration) this.adoptProvider(owner);
       return true;
     } catch (reason) { this.detail = errorText(reason); }
-    finally { this.control.assignmentLocked = false; this.changed(); }
+    finally {
+      this.changing = false;
+      this.control.assignmentLocked = false;
+      this.changed();
+    }
   }
 
   private adoptProvider(owner: HubSelections | undefined) {

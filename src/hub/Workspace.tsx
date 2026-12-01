@@ -51,6 +51,7 @@ export function Workspace({ runner, session, installation, entry, onSelectRunner
         </div><p className="composer-note">{t('workspace.attachmentsUnavailable')}</p></section>}
     <HubActivity selections={singleEntry ? entry.selections : undefined}
       config={singleEntry ? undefined : session?.control.config} entryStatus={entryStatus}
+      changeActive={singleEntry ? undefined : session?.quick.changeActive}
       communication={session?.communicationDiagnostic} />
   </main>;
 }

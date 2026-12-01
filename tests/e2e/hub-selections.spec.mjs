@@ -78,12 +78,17 @@ test('Hub Activity keeps one line and leaves unchanged announcements untouched',
     await render(props); const unchanged = observer.takeRecords().length;
     await render({ selections: { detail: 'RAW_DIAGNOSTIC_CODE' } });
     const failure = line.textContent, stableHeight = line.getBoundingClientRect().height === height;
+    await render({ changeActive: true, communication: 'Runner communication failed.' });
+    const communication = line.textContent;
+    await render({ entryStatus: 'Brief staged.' });
+    const entryStatus = line.textContent;
     const wrap = getComputedStyle(line).whiteSpace;
     await render({}); const idle = line.textContent, idleHeight = line.getBoundingClientRect().height;
     observer.disconnect(); root.unmount(); host.remove();
-    return { unchanged, failure, stableHeight, wrap, idle, height, idleHeight };
+    return { unchanged, failure, communication, entryStatus, stableHeight, wrap, idle, height, idleHeight };
   });
   expect(result).toEqual({ unchanged: 0, failure: 'Hub Could not inspect Runner settings.', stableHeight: true,
+    communication: 'Hub Runner communication failed.', entryStatus: 'Hub Brief staged.',
     wrap: 'nowrap', idle: '', height: 22, idleHeight: 22 });
 });
 test('Hub Activity sentence follows both composer insets across responsive widths and locales', async ({ page }) => {
@@ -128,9 +133,9 @@ test('Hub Activity projects every category without diagnostics or admission succ
     const { hubActivityKey: key } = await import('/src/hub/HubActivity.tsx');
     const base = { busy: false, activity: 'idle', presentedApplications: [], presentedError: '' };
     const active = Object.fromEntries(['inspecting', 'catalog', 'planning', 'applying', 'verifying'].map(activity =>
-      [activity, key({ loadingOptions: true }, { ...base, busy: true, activity })]));
-    const requests = Object.fromEntries(['sending', 'queued', 'pending-interaction'].map(state =>
-      [state, key(undefined, { ...base, busy: true, activity: 'applying', presentedProgress: { state } })]));
+      [activity, key(undefined, { ...base, busy: true, activity }) ?? null]));
+    const requests = ['sending', 'queued', 'pending-interaction'].map(state =>
+      key(undefined, { ...base, busy: true, activity: 'applying', presentedProgress: { state } }, true));
     const application = (receipt, result, verification = 'verified') => key({ detail: 'RAW_DIAGNOSTIC' },
       { ...base, presentedApplications: [{ receipt, result, verification }] });
     return { active, requests, idle: key(), options: key({ loadingOptions: true }),
@@ -140,9 +145,12 @@ test('Hub Activity projects every category without diagnostics or admission succ
       success: application({}, { apply_status: 'applied' }), accepted: application({ state: 'accepted' }),
       errors: ['chooseTarget', 'incomplete', 'unsupported', 'requestFailed'].map(k => key({ detail: { key: 'config.' + k } })) };
   });
-  expect(result.active).toEqual(Object.fromEntries(['inspecting', 'catalog', 'planning', 'applying', 'verifying'].map(k => [k, 'activity.' + k])));
-  expect(result.requests).toEqual({ sending: 'activity.sending', queued: 'activity.queued', 'pending-interaction': 'activity.interaction' });
-  expect(result).toMatchObject({ options: 'activity.options', outcomes: ['activity.notSent', 'activity.rejected', 'activity.failure'], unknown: 'activity.unknown', partial: 'activity.partial', unavailable: 'activity.finalUnavailable', success: 'activity.success', accepted: 'activity.verifying' });
+  expect(result.active).toEqual({ inspecting: 'activity.options', catalog: 'activity.options',
+    planning: null, applying: null, verifying: null });
+  expect(result.requests).toEqual(['activity.changing', 'activity.changing', 'activity.changing']);
+  expect(result).toMatchObject({ options: 'activity.options', outcomes: ['activity.notSent', 'activity.rejected', 'activity.failure'],
+    unknown: 'activity.unknown', partial: 'activity.partial', unavailable: 'activity.finalUnavailable',
+    success: 'activity.success', accepted: 'activity.finalUnavailable' });
   expect(result.idle).toBeUndefined();
   expect(result.errors).toEqual(['chooseTarget', 'incomplete', 'unsupported', 'inspectionFailed'].map(k => 'activity.' + k));
 });

@@ -613,6 +613,63 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
     expect(change).toEqual(['plan', 'apply']);
   });
 
+  test('Runner Quick Settings Activity stays stable through a second Fast change', async ({ page }) => {
+    const bar = await setup(page);
+    const activity = page.locator('.hub-activity');
+    const progress = 'Hub Processing the settings change…';
+    const success = 'Hub Settings application verified.';
+    await bar.getByRole('button', { name: 'Fast off' }).click();
+    await expect(bar.getByRole('button', { name: 'Fast on' })).toBeEnabled();
+    await expect(activity).toHaveText(success);
+
+    await activity.evaluate(node => {
+      window.__activityMessages = [];
+      new MutationObserver(() => {
+        const message = node.textContent.trim();
+        if (message !== window.__activityMessages.at(-1)) window.__activityMessages.push(message);
+      }).observe(node, { childList: true, characterData: true, subtree: true });
+      window.__nativeFixture.sessions.get(window.__quickSession).feature.config.holdOperation = 'session_config.plan';
+    });
+    const latestReceipt = () => page.evaluate(() =>
+      window.__nativeFixture.sessions.get(window.__quickSession).feature.features.results
+        .filter(result => ['session_config.plan', 'session_config.apply'].includes(result.operation)).at(-1));
+
+    await bar.getByRole('button', { name: 'Fast on' }).click();
+    await expect.poll(latestReceipt).toMatchObject({ operation: 'session_config.plan', phase: 'queued' });
+    await expect(activity).toHaveText(progress);
+    await page.evaluate(() => {
+      const config = window.__nativeFixture.sessions.get(window.__quickSession).feature.config;
+      config.holdOperation = 'session_config.apply';
+      config.complete();
+    });
+    await expect.poll(latestReceipt).toMatchObject({ operation: 'session_config.apply', phase: 'queued' });
+    await expect(activity).toHaveText(progress);
+    await page.evaluate(() => {
+      const config = window.__nativeFixture.sessions.get(window.__quickSession).feature.config;
+      config.holdOperation = '';
+      config.complete();
+    });
+    await expect(activity).toHaveText(success);
+    await expect(bar.getByRole('button', { name: 'Fast off' })).toHaveAttribute('aria-pressed', 'false');
+    expect(await latestReceipt()).toMatchObject({ operation: 'session_config.apply', phase: 'completed',
+      reply: { apply_status: 'applied' } });
+    expect(await page.evaluate(() => window.__activityMessages)).toEqual([progress, success]);
+  });
+
+  test('Runner Quick Settings Activity reports a failed destination catalog inspection', async ({ page }) => {
+    const bar = await setup(page);
+    await quickField(page, 'Account').click();
+    const second = quickMenu(page).getByRole('button', { name: 'second', exact: true });
+    await expect(second).toBeVisible();
+    await page.evaluate(() => {
+      window.__nativeFixture.sessions.get(window.__quickSession).feature.config.fault = 'missing';
+    });
+    await second.click();
+    await expect(page.locator('.hub-activity')).toHaveText('Hub Settings processing failed.');
+    await expect(bar.getByText(/CONFIG_STATE_CHANGED/)).toBeVisible();
+    await expect(bar.getByRole('button', { name: 'Account · first' })).toBeVisible();
+  });
+
   test('Runner quick settings use the applicable model when changing reasoning', async ({ page }) => {
     await page.clock.install();
     const bar = await setup(page);
@@ -686,7 +743,10 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
       .filter(r => r.operation === 'session_config.inspect' && r.account?.profile_name === 'second').map(r => r.offset));
     expect(await accountReads()).toEqual([]);
     await choose('Account · first', 'second');
-    await bar.getByRole('dialog').getByRole('button', { name: 's0', exact: true }).click();
+    const destinationModel = bar.getByRole('dialog').getByRole('button', { name: 's0', exact: true });
+    await expect(destinationModel).toBeVisible();
+    await expect(page.locator('.hub-activity')).toBeEmpty();
+    await destinationModel.click();
     await expect.poll(() => page.evaluate(() => {
       const { current, requests } = window.__nativeFixture.sessions.get(window.__quickSession).feature.config;
       return { account: current.account.profile_name, last: requests.filter(r => !r.operation.endsWith('.inspect')).slice(-2) };
