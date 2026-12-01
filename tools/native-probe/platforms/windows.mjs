@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { startProtocol } from '../protocol.mjs';
 
-export function isolatedEnvironment(attempt, port, presentation, { preserveUserHome = false } = {}) {
+export function isolatedEnvironment(attempt, port, presentation, { preserveUserHome = false, visibleAtCreation = false } = {}) {
   const systemRoot = process.env.SystemRoot;
   if (!systemRoot) throw new Error('Windows SystemRoot is required');
   const userHome = preserveUserHome ? process.env.USERPROFILE : path.join(attempt, 'user');
@@ -17,7 +17,8 @@ export function isolatedEnvironment(attempt, port, presentation, { preserveUserH
     ...(preserveUserHome ? { ProgramData: process.env.ProgramData } : {}),
     LOCALAPPDATA: path.join(attempt, 'user/local'), TEMP: path.join(attempt, 'tmp'), TMP: path.join(attempt, 'tmp'),
     WEBVIEW2_USER_DATA_FOLDER: path.join(attempt, 'webview2'), TAURI_WEBDRIVER_PORT: String(port),
-    ...(presentation === 'focus-required' ? { HUB_NATIVE_PRESENTATION: presentation } : {}) };
+    ...(presentation === 'focus-required'
+      ? { HUB_NATIVE_PRESENTATION: visibleAtCreation ? 'visible-at-creation' : presentation } : {}) };
 }
 
 

@@ -119,6 +119,23 @@ test('readiness failure settles driver and process before profile removal', asyn
   assert.ok(!f.calls.includes('bad-ready:run'));
   assert.deepEqual(f.calls.slice(-4), ['deleteSession', 'stop', 'release', 'record']);
 });
+test('visible startup checks the owned window without a delayed show', async () => {
+  for (const initiallyVisible of [true, false]) {
+    const f = fixture();
+    const request = f.owner.request;
+    f.owner.request = async action => {
+      const state = await request(action);
+      return { ...state, visible: initiallyVisible };
+    };
+    const result = await executeCase(spec('visible-start', f.calls, 'focus-required'),
+      { platform: 'win32', build: { visibleAtCreation: true } }, f.resources);
+    assert.equal(result.outcome, initiallyVisible ? 'passed' : 'failed');
+    assert.equal(result.initialPresentation, 'visible-at-creation');
+    assert.equal(f.calls.includes('visible-start:run'), initiallyVisible);
+    assert.ok(!f.calls.includes('show'));
+    assert.ok(f.calls.includes('stop'));
+  }
+});
 test('prerequisite and unverified observations remain distinguishable in final evidence', async () => {
   for (const [error, status] of [[new BlockedPrerequisite('Missing native capability'), 'blocked'],
     [new UnverifiedObservation('Cannot establish placement'), 'unverified']]) {

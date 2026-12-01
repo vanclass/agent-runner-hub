@@ -198,7 +198,11 @@ and `settle(browser)`, then pass it alone (or with other focus-required cases) t
 `nativeSuite`. The suite selects the existing staged build with a focusable main
 window. Direct `createEnvironment` callers must explicitly pass `{ focusRequired: true }`
 and use matching cases. Ordinary invocations retain unfocusable windows.
-`ready(browser)` must finish application readiness before nonactivating display;
+For a Windows focus-required comparison that needs visibility during creation
+itself, direct callers also set `visibleAtCreation: true`. The probe checks the
+same visible, nonactivated HWND at startup and immediately before input.
+`ready(browser)` must finish application readiness before input and, for the
+default hidden startup, before nonactivating display.
 Work acceptance must also verify the intended bound Target and advertised reference/
 Work capabilities before native Enter. A fresh profile's installation selection and
 account readiness alone do not establish a bound Target.

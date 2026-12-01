@@ -15,6 +15,8 @@ test('Windows focus mode is explicit and never inherited by ordinary cases', { s
       assert.equal(windowsEnvironment(root, 32123, mode).HUB_NATIVE_PRESENTATION, undefined);
     }
     assert.equal(windowsEnvironment(root, 32123, 'focus-required').HUB_NATIVE_PRESENTATION, 'focus-required');
+    assert.equal(windowsEnvironment(root, 32123, 'focus-required',
+      { visibleAtCreation: true }).HUB_NATIVE_PRESENTATION, 'visible-at-creation');
   } finally {
     if (prior === undefined) delete process.env.HUB_NATIVE_PRESENTATION;
     else process.env.HUB_NATIVE_PRESENTATION = prior;

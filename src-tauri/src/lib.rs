@@ -28,11 +28,14 @@ pub fn run() {
         assert_ne!(port, 0, "native probe port must be nonzero");
         let config = context.config();
         assert!(config.app.app_directories_override.is_some(), "native probe requires isolated app data");
-        let focus_required = cfg!(target_os = "windows")
-            && std::env::var("HUB_NATIVE_PRESENTATION").as_deref() == Ok("focus-required");
-        assert!(config.app.windows.iter().all(|w| !w.visible && !w.focus
+        let presentation = std::env::var("HUB_NATIVE_PRESENTATION");
+        let visible_at_creation = cfg!(target_os = "windows")
+            && presentation.as_deref() == Ok("visible-at-creation");
+        let focus_required = visible_at_creation
+            || (cfg!(target_os = "windows") && presentation.as_deref() == Ok("focus-required"));
+        assert!(config.app.windows.iter().all(|w| w.visible == visible_at_creation && !w.focus
             && (if focus_required { w.label == "main" && w.focusable } else { !w.focusable })),
-            "native probe windows must start hidden/unfocused; focusable requires explicit Windows test mode");
+            "native probe window must match the selected visibility and focusability and start unfocused");
         port
     };
     // runner-desktop-integration-v1: optional integrations share this existing builder.

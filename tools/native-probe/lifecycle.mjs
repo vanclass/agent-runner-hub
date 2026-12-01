@@ -7,6 +7,7 @@ import { until, noActivation, displayed } from './observations.mjs';
 export async function executeCase(spec, environment, resources) {
   const testCase = defineNativeCase(spec);
   const focusRequired = testCase.presentation === 'focus-required';
+  const visibleAtCreation = environment.build?.visibleAtCreation === true;
   if (focusRequired && environment.platform !== 'win32') {
     throw new TypeError('Focus-required native cases support Windows only');
   }
@@ -21,8 +22,12 @@ export async function executeCase(spec, environment, resources) {
       const state = await owner.request('snapshot');
       return state.hwnd && (owner.initialPresentation !== 'nonactivating' || state.visible) ? state : null;
     }, resources.signal);
-    evidence.initialPresentation = owner.initialPresentation ?? 'background';
-    if (evidence.initialPresentation === 'nonactivating') {
+    evidence.initialPresentation = visibleAtCreation ? 'visible-at-creation' : owner.initialPresentation ?? 'background';
+    if (visibleAtCreation) {
+      assert.ok(focusRequired);
+      assert.equal(evidence.stages.initial.pid, owner.pid);
+      assert.equal(evidence.stages.initial.visible, true, 'Owned main window was hidden at first observation');
+    } else if (evidence.initialPresentation === 'nonactivating') {
       assert.equal(testCase.presentation, 'nonactivating', 'Background evidence cannot be downgraded');
       displayed(evidence.stages.initial, evidence.stages.initial);
     } else {
@@ -42,8 +47,16 @@ export async function executeCase(spec, environment, resources) {
     resources.signal.throwIfAborted();
     if (focusRequired) {
       evidence.stage = 'presentation';
-      evidence.stages.placed = await owner.request('show');
-      displayed(evidence.stages.initial, evidence.stages.placed);
+      if (visibleAtCreation) {
+        const state = evidence.stages.beforeInput = await owner.request('snapshot');
+        assert.equal(state.pid, owner.pid);
+        assert.equal(state.hwnd, evidence.stages.initial.hwnd, 'Owned input window changed');
+        assert.equal(state.visible, true, 'Owned input window became hidden');
+        noActivation(state);
+      } else {
+        evidence.stages.placed = await owner.request('show');
+        displayed(evidence.stages.initial, evidence.stages.placed);
+      }
     }
     evidence.stage = 'assertions';
     evidence.observations = await testCase.run(browser, focusRequired

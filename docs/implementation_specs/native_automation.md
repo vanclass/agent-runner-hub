@@ -134,9 +134,9 @@ with `--locked`; the existing native infrastructure resolves it per invocation.
 [`src-tauri/src/lib.rs`](../../src-tauri/src/lib.rs) registers the optional
 `tauri-plugin-wdio-webdriver` only for supported desktop test builds. Release builds
 reject the feature. Test startup requires an explicit nonzero port, application
-directory override and hidden, unfocused windows. Unfocusable is the default;
-the existing debug-only Windows guard admits a focusable main window only with
-the explicit focus-required test environment. Ordinary builds do
+directory override and initially unfocused windows. The default is hidden and
+unfocusable. The debug-only Windows guard also admits an explicit focusable main
+window, with a separate opt-in for visibility at creation. Ordinary builds do
 not compile/register the optional server. The probe checks the ordinary active
 dependency graph and compiles the ordinary library without the feature.
 
@@ -199,7 +199,9 @@ terminal routing, clipboard, OS dialogs or focus-required feature acceptance.
 [`language.mjs`](../../tests/native/webdriver/language.mjs) independently exercises
 the language selector's React handler, document language and persisted preference,
 then observes those values after nonactivating display through the same lifecycle.
-Windows cases start hidden; background cases never display a native window.
+Windows cases start hidden by default. Background cases never display a native
+window. The visible-at-creation opt-in verifies the PID, HWND and visibility
+before native input, without a delayed show.
 
 The background `semantic-work` case observes the installed Runner through a fresh
 Hub session. It submits one read-only Provider instruction through the Runner
