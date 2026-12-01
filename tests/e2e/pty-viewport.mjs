@@ -39,7 +39,11 @@ export function registerPtyViewport({ test, expect, transport, configure, create
       const opening = new Promise(resolve => { fixture.release = resolve; });
       native.invoke = async (command, args) => {
         if (command === 'pty_ack' || command === 'pty_resize')
-          fixture.order.push({ command, cols: session.terminal.cols, ...args });
+          fixture.order.push({ ...args, command, parserCols: session.terminal.cols });
+        if (command === 'pty_resize' && fixture.rejectResize) {
+          fixture.rejectResize = false;
+          throw new Error('Native resize rejected');
+        }
         const result = await invoke(command, args);
         if (command === 'pty_open') { fixture.request = args.request; await opening; }
         return result;
@@ -75,7 +79,27 @@ export function registerPtyViewport({ test, expect, transport, configure, create
     });
     await expect.poll(async () => (await snapshot()).order.map(({ command }) => command))
       .toEqual(['pty_ack', 'pty_resize']);
-    expect((await snapshot()).order[0].cols).toBe(detachedSize[0]);
+    expect((await snapshot()).order[0].parserCols).toBe(detachedSize[0]);
+    const attached = await snapshot();
+    expect(attached.order[1].parserCols).toBe(detachedSize[0]);
+    await expect.poll(async () => (await snapshot()).size).toEqual([attached.order[1].cols, attached.order[1].rows]);
+
+    const confirmed = (await snapshot()).size;
+    await page.evaluate(() => {
+      const fixture = window.__terminalGeometry;
+      fixture.rejectResize = true;
+      fixture.order.length = 0;
+      fixture.host.style.width = '520px';
+    });
+    await expect.poll(() => page.evaluate(() => window.__terminalGeometry.session.view.detail))
+      .toContain('Native resize rejected');
+    expect(await snapshot()).toMatchObject({ size: confirmed, order: [{ command: 'pty_resize' }] });
+
+    await page.evaluate(() => { window.__terminalGeometry.host.style.width = '560px'; });
+    await expect.poll(async () => {
+      const { order, size } = await snapshot();
+      return order.length === 2 && size[0] === order[1].cols && size[1] === order[1].rows;
+    }).toBe(true);
     await page.evaluate(() => window.__terminalGeometry.session.dispose());
   });
   test('Runner terminal theme viewport', async ({ page }, info) => {

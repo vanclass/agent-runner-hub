@@ -605,10 +605,10 @@ export class RunnerSession {
       || size.cols === this.terminal.cols && size.rows === this.terminal.rows) return;
     return size;
   }
-  private fitAttached() {
+  private fitAttached(attemptedSize?: ReturnType<RunnerSession['measuredGeometry']>) {
     if (this.disposed || this.view.closing || this.openingGeometry || this.fitting) return;
     const size = this.measuredGeometry();
-    if (!size) return;
+    if (!size || size.cols === attemptedSize?.cols && size.rows === attemptedSize.rows) return;
     const pty = this.view.status === 'running' ? this.pty : undefined;
     if (!pty) { this.terminal.resize(size.cols, size.rows); return; }
     this.fitting = true;
@@ -617,17 +617,21 @@ export class RunnerSession {
     this.terminal.write('', () => { void this.resizeAttached(pty); });
   }
   private async resizeAttached(pty: Pty) {
+    let size: ReturnType<RunnerSession['measuredGeometry']>;
     try {
       if (this.disposed || this.view.closing || this.view.status !== 'running' || this.pty !== pty) return;
-      const size = this.measuredGeometry();
+      size = this.measuredGeometry();
       if (!size) return;
-      this.terminal.resize(size.cols, size.rows);
+      // A rejected request must leave the parser at the last accepted size.
+      // A successful reply still does not locate the redraw in the byte stream.
       await pty.resize(size.cols, size.rows);
+      if (!this.disposed && !this.view.closing && this.pty === pty)
+        this.terminal.resize(size.cols, size.rows);
     } catch (reason) {
       this.error(reason);
     } finally {
       this.fitting = false;
-      this.fitAttached();
+      this.fitAttached(size);
     }
   }
   attach(container: HTMLElement) {
