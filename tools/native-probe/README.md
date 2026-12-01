@@ -220,6 +220,23 @@ then `release` and `status` to confirm settlement, using each live tool's schema
 and returned authorization/geometry. A pending desktop request uses that owner's
 `desktop_wait`; no shell command substitutes for its authorization.
 
+For direct Runner text acceptance, compose `terminalNativeText(runnerRoot, computerUse)`
+from `tests/native/webdriver/terminal-presentation.mjs` through the focus-required
+lifecycle. The case opens the installed Runner's `/model` menu by authenticated
+command and binds its observations to the mounted Runner tab, PTY and generation.
+Its `pressTwo({ pid, hwnd, terminal, focus })` callback uses Computer Use to
+acquire the exact Hub window and click inside the terminal. Convert the supplied
+CSS point using the reported device scale and acquired geometry. Confirm terminal
+focus by calling the read-only `focus()` probe before issuing one native `2` key.
+Keep the probe invocation alive across any required desktop handoff.
+The case waits for option 2 to open its reasoning submenu while the model
+command remains pending.
+
+Return the native action result from `pressTwo` and return Computer Use `status`
+from `settle()` after releasing the acquired lease. The case checks native input,
+presentation, desktop lease and worker settlement before teardown. Leave acceptance
+unverified if any required input authorization or observation is unavailable.
+
 ## Result interpretation
 
 Read each case's `evidence.json`, not just command exit status. The suite fails any
@@ -394,8 +411,8 @@ failure, interruption or uncertainty. Use `observations.snapshot(connection)`
 for a native sample fenced to the original generation, and `workSubmissions`
 and `workObservations` from `runner-observations.mjs` for receipt correlation.
 Submit through the existing composer using `draft` and `submit`, including
-supported slash commands. Terminal input remains read-only. The Hub exposes no
-generic Work interrupt or cancel action.
+supported slash commands. Direct terminal text uses the focused Runner's PTY.
+The Hub exposes no generic Work interrupt or cancel action.
 
 `terminal.find` matches text in scrollback or, with `{ viewport: true }`, current
 xterm rows. `terminal.scroll` accepts top, bottom, or a signed line count.

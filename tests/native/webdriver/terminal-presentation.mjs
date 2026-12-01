@@ -1,8 +1,84 @@
 import assert from 'node:assert/strict';
-import { defineNativeCase } from '../../../tools/native-probe/case.mjs';
+import { BlockedPrerequisite, defineNativeCase, UnverifiedObservation } from '../../../tools/native-probe/case.mjs';
 import { startupMs } from '../../../tools/native-probe/limits.mjs';
-import { readyInstalledHub, visibleConnection } from './runner-flow.mjs';
+import { readyInstalledHub, stopWatching, visibleConnection } from './runner-flow.mjs';
 import { HubActions } from './hub-actions.mjs';
+
+export function terminalNativeText(runnerRoot, computerUse) {
+  let inputTarget, inputAttempted;
+  return defineNativeCase({
+    id: 'terminal-native-text', presentation: 'focus-required',
+    async ready(browser) {
+      if (!computerUse?.pressTwo || !computerUse?.settle)
+        throw new BlockedPrerequisite('An authorized Computer Use owner is required for native terminal input');
+      await readyInstalledHub(browser, runnerRoot);
+      const hub = new HubActions(browser);
+      await hub.addRunner();
+      inputTarget = await visibleConnection(browser, runnerRoot);
+      await hub.draft('runner', '/model');
+      await hub.wait(async () => {
+        const state = await hub.observations.active();
+        return state?.fresh && !state.controlBusy;
+      }, 'Owned Runner command control did not become ready for /model');
+      await hub.submit('runner');
+      await hub.wait(async () => {
+        inputTarget.menu = (await hub.observations.snapshot(inputTarget)).results
+          .find(result => result.command === '/model' && result.state === 'pending-interaction');
+        return !!inputTarget.menu;
+      }, 'Installed Runner did not open the /model menu');
+    },
+    async run(browser, target) {
+      const hub = new HubActions(browser);
+      const visible = async () => {
+        const buffer = await hub.terminal.buffer();
+        assert.deepEqual(buffer.identity, { tab: inputTarget.tab, session: inputTarget.session });
+        return buffer.visible;
+      };
+      let optionTwo;
+      await hub.wait(async () => {
+        const menu = await visible();
+        optionTwo = /^ *(?:> *)?2\. +(.+)$/m.exec(menu)?.[1].trim();
+        return /^(?:Select model|모델 선택)$/m.test(menu) && !!optionTwo;
+      }, 'The mounted Runner does not show a numbered /model menu').catch(error => {
+        throw new UnverifiedObservation(error.message);
+      });
+      const terminal = await browser.execute(() => {
+        const rect = document.querySelector('.terminal-host .xterm-screen').getBoundingClientRect();
+        return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2, scale: window.devicePixelRatio };
+      });
+      // The caller owns all desktop input. Browser operations here observe the exact mounted PTY.
+      const focus = () => browser.execute(() => document.activeElement?.matches('.terminal-host .xterm-helper-textarea'));
+      inputAttempted = true;
+      const delivery = await computerUse.pressTwo({ ...target, terminal, focus });
+      if (!delivery?.ok || delivery.input_outcome !== 'issued') {
+        throw new UnverifiedObservation(delivery?.reason ?? 'Native key delivery unavailable');
+      }
+      let reasoningTitle;
+      await hub.wait(async () => {
+        reasoningTitle = /^(?:Select reasoning level for .+|.+의 추론 수준 선택)$/m.exec(await visible())?.[0];
+        return !!reasoningTitle;
+      }, 'The owned PTY did not open the model reasoning menu after native input');
+      const { features, results } = await hub.observations.snapshot(inputTarget);
+      assert.equal(features.generation, inputTarget.generation);
+      assert.ok(results.some(result => result.id === inputTarget.menu.id && result.state === 'pending-interaction'),
+        'The reasoning menu must leave the same model command pending');
+      return { target, tab: inputTarget.tab, session: inputTarget.session, generation: inputTarget.generation,
+        optionTwo, reasoningTitle };
+    },
+    async settle(browser) {
+      let status;
+      if (inputAttempted) {
+        status = await computerUse.settle();
+        assert.equal(status?.desktop_owned, false, 'Computer Use must release desktop ownership');
+        for (const field of ['native_input', 'presentation', 'desktop_lease', 'worker_exit']) {
+          assert.equal(status.settlement?.[field], true, 'Computer Use must settle ' + field);
+        }
+      }
+      await stopWatching(browser);
+      return status?.settlement;
+    },
+  });
+}
 
 export function terminalCommands(runnerRoot, displayed = false) {
   return defineNativeCase({

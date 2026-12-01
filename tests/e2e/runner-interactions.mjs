@@ -1,4 +1,19 @@
 // Canonical foreground attention defers dispatch while the composer remains editable.
+const writes = page => page.evaluate(() => window.__nativeFixture.writes.map(({ id, bytes }) =>
+  [id, new TextDecoder().decode(new Uint8Array(bytes))]));
+
+function paste(input, text) {
+  return input.evaluate((el, text) => {
+    const data = new DataTransfer();
+    data.setData('text/plain', text);
+    el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+  }, text);
+}
+
+function modes(page, sequence) {
+  return page.evaluate(sequence => window.__nativeFixture.emit('pty-1', sequence + '\x1b[?9001$p'), sequence);
+}
+
 export function registerRunnerInteractions({ test, expect, transport, configure, create }) {
   for (const state of ['active', 'pending-command', 'disconnected']) {
     test('Runner workspace preserves canonical foreground guards: ' + state, async ({ page }) => {
@@ -19,30 +34,100 @@ export function registerRunnerInteractions({ test, expect, transport, configure,
       expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests
         .filter(r => r.operation === 'work.submit'))).toEqual([]);
       expect(await page.locator('.workspace > *').evaluateAll(nodes => nodes.map(n => n.className)))
-        .toEqual(['output', 'runner-quick-settings', 'workspace-context', 'composer-area runner-composer', 'hub-activity']);
+        .toEqual(['output', 'workspace-context', 'runner-quick-settings', 'composer-area runner-composer', 'hub-activity']);
       await expect(page.locator('.runner-interaction, .runner-work-status, .runner-instructions, .terminal-tools')).toHaveCount(0);
       expect(await page.evaluate(() => window.__nativeFixture.writes)).toEqual([]);
       expect(await page.evaluate(() => [...window.__nativeFixture.sessions.values()].flatMap(s => s.feature.requests)
         .filter(r => r.operation.startsWith('interaction.')))).toEqual([]);
     });
   }
-  test('terminal read-only origin boundary preserves internal replies and browser navigation', async ({ page }) => {
+  test('terminal text reaches the owned PTY in negotiated Win32 mode', async ({ page }) => {
     await transport(page, undefined, { work: true, auto: true }); await configure(page); await create(page);
     const input = page.locator('.terminal-host textarea');
-    await expect(input).toHaveAttribute('readonly', '');
-    await input.focus();
-    for (const key of ['a', 'Enter', 'Control+c', 'Control+v', 'Shift+Enter']) await page.keyboard.press(key);
-    await input.evaluate(el => {
-      el.dispatchEvent(new CompositionEvent('compositionstart', { data: '世', bubbles: true }));
-      el.dispatchEvent(new InputEvent('input', { data: '\x1b[0n', bubbles: true, inputType: 'insertCompositionText' }));
-      el.dispatchEvent(new CompositionEvent('compositionend', { data: '世界', bubbles: true }));
-      const data = new DataTransfer(); data.setData('text/plain', '\x1b[0n');
-      el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true }));
+    await expect(input).toBeEditable();
+    await page.evaluate(async () => {
+      const fixture = window.__nativeFixture;
+      fixture.sessions.get('pty-1').control.observation.attention.foreground_interaction_active = true;
+      await fixture.publish('pty-1');
     });
-    expect(await page.evaluate(() => window.__nativeFixture.writes)).toEqual([]);
-    await page.evaluate(() => window.__nativeFixture.emit('pty-1', '\x1b[5n\x1b[?9001$p\r\nINTERNAL-REPLIES\r\n'));
-    await expect.poll(() => page.evaluate(() => window.__nativeFixture.writes.map(w => new TextDecoder().decode(new Uint8Array(w.bytes))).join(''))).toContain('\x1b[0n');
-    expect(await page.evaluate(() => window.__nativeFixture.writes.map(w => new TextDecoder().decode(new Uint8Array(w.bytes))).join(''))).toContain('\x1b[?9001;1$y');
+    await modes(page, '\x1b[?9001h\x1b[?2004h');
+    const replies = [['pty-1', '\x1b[?9001;1$y']];
+    await expect.poll(() => writes(page)).toEqual(replies);
+    await input.focus();
+    await page.keyboard.press('2');
+    const expected = [...replies, ['pty-1', '\x1b[0;0;50;1;0;1_']];
+    await expect.poll(() => writes(page)).toEqual(expected);
+    await page.keyboard.press('a');
+    await page.keyboard.press('Shift+A');
+    const ime = await page.context().newCDPSession(page);
+    await ime.send('Input.imeSetComposition', { text: 'ㄱ', selectionStart: 1, selectionEnd: 1 });
+    await ime.send('Input.imeSetComposition', { text: '글', selectionStart: 1, selectionEnd: 1 });
+    const record = unit => `\x1b[0;0;${unit};1;0;1_`;
+    expected.push(['pty-1', record(97)], ['pty-1', record(65)]);
+    expect(await writes(page)).toEqual(expected);
+    await ime.send('Input.insertText', { text: '글' });
+    expected.push(['pty-1', record(44544)]);
+    await expect.poll(() => writes(page)).toEqual(expected);
+    await ime.detach();
+    await paste(input, 'x\r\n나\ty');
+    expected.push(['pty-1', record(120) + '\x1b[13;0;13;1;16;1_' + record(45208) + record(9) + record(121)]);
+    await page.keyboard.insertText('한🌍');
+    expected.push(['pty-1', record(54620) + record(55356) + record(57101)]);
+    await expect.poll(() => writes(page)).toEqual(expected);
+  });
+
+  test('terminal VT text works without composer readiness and preserves bracketed paste', async ({ page }) => {
+    await transport(page, undefined, { work: true, auto: true }); await configure(page); await create(page);
+    const input = page.locator('.terminal-host textarea');
+    await modes(page, '\x1b[?9001l\x1b[?2004l');
+    const expected = [['pty-1', '\x1b[?9001;2$y']];
+    await expect.poll(() => writes(page)).toEqual(expected);
+    await input.focus();
+    await page.keyboard.press('2');
+    await page.keyboard.insertText('한글');
+    await paste(input, '/status\nplain');
+    expected.push(['pty-1', '2'], ['pty-1', '한글'], ['pty-1', '/status\rplain']);
+    await expect.poll(() => writes(page)).toEqual(expected);
+
+    await modes(page, '\x1b[?2004h');
+    expected.push(['pty-1', '\x1b[?9001;2$y']);
+    await expect.poll(() => writes(page)).toEqual(expected);
+    await paste(input, '문자\ntext');
+    expected.push(['pty-1', '\x1b[200~문자\rtext\x1b[201~']);
+    await expect.poll(() => writes(page)).toEqual(expected);
+    expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').control.results)).toEqual([]);
+  });
+
+  test('terminal input excludes special keys and pasted controls while preserving internal replies and Hub shortcuts', async ({ page }) => {
+    await transport(page, undefined, { work: true, auto: true }); await configure(page); await create(page);
+    const input = page.locator('.terminal-host textarea');
+    await modes(page, '\x1b[?9001h\x1b[?2004h');
+    const expected = [['pty-1', '\x1b[?9001;1$y']];
+    await expect.poll(() => writes(page)).toEqual(expected);
+    await input.focus();
+    for (const key of ['Enter', 'Escape', 'Backspace', 'Delete', 'ArrowDown', 'PageUp', 'Home',
+      'F2', 'Control+c', 'Control+v', 'Control+Alt+2', 'Alt+b', 'Meta+a', 'Shift+Enter']) {
+      await page.keyboard.press(key);
+    }
+    await input.press('Tab');
+    await input.focus();
+    await paste(input, '\x1b[0n');
+    await paste(input, '\x1b[201~\x1b[?9001;1$y\x1b[200~');
+    await paste(input, 'a\u009bb');
+    await page.keyboard.insertText('\x1b[0n');
+    expect(await writes(page)).toEqual(expected);
+    await page.evaluate(() => window.__nativeFixture.emit('pty-1', '\x1b[5n\x1b[?9001$p'));
+    expected.push(['pty-1', '\x1b[0n'], ['pty-1', '\x1b[?9001;1$y']);
+    await expect.poll(() => writes(page)).toEqual(expected);
+
+    // Playwright cannot press AltGraph. Model Chromium's AltGraph keypress
+    // with Ctrl and Alt set as Windows reports them.
+    await input.evaluate(el => {
+      el.dispatchEvent(new KeyboardEvent('keypress', { key: '@', charCode: 64, keyCode: 64,
+        modifierAltGraph: true, ctrlKey: true, altKey: true, bubbles: true, cancelable: true }));
+    });
+    expected.push(['pty-1', '\x1b[0;0;64;1;0;1_']);
+    await expect.poll(() => writes(page)).toEqual(expected);
     const prevented = await input.evaluate(el => {
       const event = new KeyboardEvent('keydown', { key: 'f', code: 'KeyF', ctrlKey: true, bubbles: true, cancelable: true });
       el.dispatchEvent(event); return event.defaultPrevented;
@@ -52,5 +137,6 @@ export function registerRunnerInteractions({ test, expect, transport, configure,
     await expect(input).toBeFocused();
     await page.keyboard.press('Control+Shift+Home');
     await expect(page.getByRole('textbox', { name: 'Single Entry instructions', exact: true })).toBeVisible();
+    expect(await writes(page)).toEqual(expected);
   });
 }

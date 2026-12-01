@@ -1,6 +1,6 @@
 import { quickField, chooseQuick, expectQuickChoice, setQuickRoot } from './quick-settings-actions.mjs';
 import { appTrigger, openAppEntry } from './application-menu.mjs';
-export function registerHubShortcuts({ test, expect, transport, configure, create, foreground }) {
+export function registerHubShortcuts({ test, expect, transport, configure, create }) {
   const home = page => page.keyboard.press('Control+Shift+Home');
   const rows = page => page.locator('.runner-row .nav-row');
   async function ready(page, options = {}) {
@@ -106,10 +106,15 @@ export function registerHubShortcuts({ test, expect, transport, configure, creat
     await page.keyboard.press('Control+Shift+Home'); await expect(page.locator('.composer textarea')).toBeFocused();
     expect(await page.evaluate(() => window.__nativeFixture.writes)).toEqual([]);
     await page.keyboard.press('Control+1'); await expect(rows(page).nth(0)).toBeFocused(); await terminal.focus();
-    await foreground(page, 'pty-1', true);
+    await page.evaluate(async () => {
+      const fixture = window.__nativeFixture;
+      fixture.sessions.get('pty-1').control.observation.attention.foreground_interaction_active = true;
+      await fixture.publish('pty-1');
+    });
     await page.evaluate(() => { window.__nativeFixture.writes.length = 0; });
     await page.keyboard.press('x');
-    expect(await page.evaluate(() => window.__nativeFixture.writes)).toEqual([]);
+    expect(await page.evaluate(() => window.__nativeFixture.writes.map(({ id, bytes }) =>
+      [id, new TextDecoder().decode(new Uint8Array(bytes))]))).toEqual([['pty-1', '\x1b[0;0;120;1;0;1_']]);
     await terminal.evaluate(node => {
       node.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
       node.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', code: 'Home', ctrlKey: true, shiftKey: true, isComposing: true, bubbles: true }));

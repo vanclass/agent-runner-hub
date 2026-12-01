@@ -217,7 +217,7 @@ export class RunnerSession {
       if (!this.disposed) {
         this.connected ||= this.control.snapshot.state === 'ready';
         this.observeRestoration();
-        this.captureVerified(); this.observeSubmission(); this.syncTerminalInput();
+        this.captureVerified(); this.observeSubmission(); this.syncTerminalCursor();
         const { state, terminalGeometrySupported, presentationGeneration, observationSerial } = this.control.snapshot;
         const geometryObservation = `${state}:${terminalGeometrySupported}:${presentationGeneration}:${observationSerial}`;
         if (this.geometryObservation !== geometryObservation) {
@@ -312,9 +312,7 @@ export class RunnerSession {
       || this.control.snapshot.results.some(r => r.state === 'pending-interaction')
       || this.references.results.some(r => r.state === 'pending-interaction');
   }
-  private syncTerminalInput() {
-    // disableStdin also suppresses xterm's protocol replies; gate only user editing.
-    if (this.terminal.textarea) this.terminal.textarea.readOnly = true;
+  private syncTerminalCursor() {
     this.terminal.options.cursorBlink = false;
   }
   get assignmentAvailable() {
@@ -771,7 +769,7 @@ export class RunnerSession {
   attach(container: HTMLElement) {
     if (this.terminal.element) container.appendChild(this.terminal.element);
     else this.terminal.open(container);
-    this.syncTerminalInput();
+    this.syncTerminalCursor();
     this.syncTerminalBackground();
     this.terminalHost = container;
     const observer = new ResizeObserver(() => this.fitAttached());
