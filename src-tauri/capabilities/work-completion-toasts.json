@@ -1,0 +1,9 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "work-completion-toasts",
+  "description": "Receive the state of the Hub's desktop Work completion cards",
+  "local": true,
+  "windows": ["work-completion-toasts"],
+  "platforms": ["windows"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+}

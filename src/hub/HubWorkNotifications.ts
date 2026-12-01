@@ -7,6 +7,15 @@ type Outcome = 'workCompleted' | 'workInterrupted';
 type Request = { scope: string; keys: string[]; revision?: number };
 type TabState = { outcomes: Set<string>; request?: Request };
 
+export type WorkCompletion = {
+  tabId: string;
+  workId: string;
+  tabName: string;
+  runMode: string;
+  project?: string;
+  completedAt: number;
+};
+
 function workKey(attempt: WorkAttempt, work: WorkObservation) {
   const id = work.work_id;
   return JSON.stringify(id
@@ -61,7 +70,8 @@ export class HubWorkNotifications {
   private readonly tabs = new Map<string, TabState>();
 
   constructor(private readonly selections: () => NotificationSoundSelections,
-    private readonly play: (sound: NotificationSound) => Promise<boolean>) {}
+    private readonly play: (sound: NotificationSound) => Promise<boolean>,
+    private readonly completed: (work: WorkCompletion) => void) {}
 
   private notify(category: NotificationCategory) {
     const sound = selectedNotificationSound(this.selections(), category);
@@ -95,10 +105,19 @@ export class HubWorkNotifications {
           if (!evidence || !work.hasLiveObservation(attempt) || !work.hasConfirmedStart(attempt)) continue;
           const category = workOutcome(attempt, evidence, abnormalExit && attempt === current, attempt === current ? observation : undefined);
           if (!category) continue;
-          const key = category + ':' + workKey(attempt, evidence);
+          const workId = workKey(attempt, evidence);
+          const key = category + ':' + workId;
           if (state.outcomes.has(key)) continue;
           state.outcomes.add(key);
           this.notify(category);
+          if (category === 'workCompleted') {
+            const context = observationFresh && snapshot.observation?.run_mode === evidence.run_mode
+              ? snapshot.observation : undefined;
+            const target = context?.target;
+            this.completed({ tabId: view.id, workId, tabName: view.name, runMode: evidence.run_mode,
+              project: target?.binding_state === 'bound' ? target.project || undefined : undefined,
+              completedAt: Date.now() });
+          }
         }
       }
       for (const id of this.tabs.keys()) if (!visible.has(id)) this.tabs.delete(id);

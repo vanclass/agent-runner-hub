@@ -9,7 +9,7 @@ import { RunnerTabRemoval } from './RunnerTabRemoval';
 const statusLabel = (state: SidebarActivity) => t(({ idle: 'tabs.states.idle', running: 'tabs.states.running',
   attention: 'tabs.states.attention', failed: 'tabs.states.failed', starting: 'status.starting',
   suspended: 'tabs.states.suspended', unknown: 'tabs.states.unknown' } as const)[state]);
-function StatusMarker({ state, label = statusLabel(state), tooltip = false }: {
+export function StatusMarker({ state, label = statusLabel(state), tooltip = false }: {
   state: SidebarActivity; label?: string; tooltip?: boolean;
 }) {
   return <span className={`status-dot ${state}`} role="img" aria-label={label} title={tooltip ? label : undefined}>

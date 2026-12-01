@@ -1,0 +1,57 @@
+.hub.work-toast-stack {
+  /* 알림 애니메이션 시간입니다. 늘리면 전환이 느려지고, 줄이면 빨라집니다. */
+  --toast-duration: 180ms;
+  background: transparent;
+  position: relative;
+}
+
+.work-toast-slot {
+  position: absolute;
+  width: 100%;
+  transition: bottom var(--toast-duration) ease-out;
+}
+
+.hub .work-toast-card {
+  display: grid;
+  grid-template-rows: auto auto auto;
+  align-content: center;
+  gap: 4px;
+  width: 100%;
+  height: var(--toast-height);
+  padding: 10px 12px;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--toast-radius);
+  text-align: left;
+  animation: work-toast-enter var(--toast-duration) ease-out both;
+}
+
+.hub .work-toast-card:hover { background: var(--hover); }
+.hub .work-toast-card:focus-visible { outline: 2px solid var(--focus); outline-offset: -3px; }
+.hub .work-toast-card.dismissing { animation: work-toast-exit var(--toast-duration) ease-out both; }
+
+.work-toast-heading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.work-toast-heading > span:first-child { display: flex; }
+.work-toast-heading time { margin-left: auto; flex-shrink: 0; font-variant-numeric: tabular-nums; }
+.work-toast-heading time, .work-toast-context { color: var(--muted); font-size: 12px; }
+.work-toast-name { font-size: 14px; }
+.work-toast-name, .work-toast-context { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+@keyframes work-toast-enter {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes work-toast-exit {
+  to { opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hub.work-toast-stack { --toast-duration: 1ms; }
+}

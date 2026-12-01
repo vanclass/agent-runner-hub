@@ -46,6 +46,14 @@ The category menu stays in place while the fixed-size selector is open, includin
 
 `HubWorkNotifications` observes all visible Runner sessions and resolves the saved category selection when an event is emitted. It recognizes validated IssueRun requirements and explicit in-work intervention evidence in other modes. A confirmed whole-work success, failure or interruption can play once for that outcome. A numeric abnormal Runner exit can interrupt its current, confirmed active work. Initial Work inventory, intermediate success, ordinary suspension, unknown outcomes and intentional shutdown do not generate outcome sounds. Notification deduplication is local to the open Hub.
 
+## Desktop Work completion notifications
+
+On Windows, the same deduplicated whole-work success event also adds a desktop card, including when Work Completed sound is set to Silent. The in-memory queue identifies each card by Runner tab and Work, so distinct Works in a tab keep their own cards. The Hub records the time it observes completion, the Runner tab name and Run Mode, and the project when available from the matching Runner observation.
+
+One reusable, frameless window shares the Hub's theme and localization. The oldest card anchors the stack at the bottom-right of the Hub monitor's work area. Additional cards stack above it, with overflow held in order until room opens. The stack follows the Hub across monitors and uses its pre-minimize monitor while the Hub is minimized. Visible cards slide and fade in, and dismissal fades the card and compacts the stack. Cards persist until clicked or their tab closes.
+
+The native window shows without activation or a taskbar entry. Its input region follows the cards and leaves gaps available to the underlying application. A card click requests Windows foreground activation and restores a minimized Hub. The Hub selects the originating tab through its existing selection path and dismisses that card. Windows controls whether a foreground request succeeds. Closing the main Hub destroys the notification window and releases the queue.
+
 ## Single Entry boundary and reuse
 
 `EntryDefaults` carries requested Target, Provider-qualified model/reasoning/tier and account selections, Run Mode, explicit Direct Root and allocation policy. `projectEntryDefaults` validates and copies these nonsecret fields. The Runner allocation submenu offers always-new (the absent-policy default), reuse-same-mode and unrestricted reuse-idle. It uses the Single Entry selection writer and assignment edit lock. An empty account displays Select an account / 계정 선택 and requires explicit selection before submission. The assigned Runner supplies current settings and decides whether requested changes can apply.

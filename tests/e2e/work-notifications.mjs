@@ -13,7 +13,21 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
       const invoke = native.invoke;
       window.soundReads = [];
       window.soundStarts = 0;
+      window.toastOpens = 0;
+      window.toastCards = [];
+      Object.defineProperty(navigator, 'userAgent', { value: 'Windows desktop fixture' });
+      window.toastEvent = (event, payload) => invoke('plugin:event|emit_to', {
+        target: { kind: 'WebviewWindow', label: 'main' }, event, payload,
+      });
       native.invoke = async (command, args) => {
+        if (command === 'desktop_work_toasts_open') {
+          window.toastOpens++;
+          return window.toastEvent('desktop-work-toasts-ready');
+        }
+        if (command === 'plugin:event|emit_to' && args.event === 'desktop-work-toasts-state') {
+          window.toastCards = args.payload.cards;
+          return;
+        }
         if (command === 'list_notification_sounds') return ['request-test.wav', 'success-test.wav', 'interrupt-test.wav',
           ...(window.removedSound ? [] : ['removed-test.wav'])];
         if (command !== 'read_notification_sound') return invoke(command, args);
@@ -42,10 +56,12 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     const first = ids[0], second = ids[1];
     const reads = () => page.evaluate(() => window.soundReads);
     const started = () => page.evaluate(() => window.soundStarts);
+    const toastCards = () => page.evaluate(() => window.toastCards);
 
     await expect.poll(() => page.evaluate(id => window.__nativeFixture.sessions.get(id).feature.requests
       .some(request => request.operation === 'work.list'), first)).toBe(true);
     expect(await reads()).toEqual([]);
+    expect(await page.evaluate(() => window.toastOpens)).toBe(0);
     const work = (id, number, event, changes) => page.evaluate(async ({ id, number, event, changes }) => {
       const { terminalWork } = await import('/tests/fixtures/work.ts');
       const f = window.__nativeFixture;
@@ -80,6 +96,7 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     await observation(first, 'issue-run', signal('not_required', 0));
     await work(first, 20, 3, { state: 'succeeded', outcome: 'succeeded', terminal: true });
     await work(first, 21, 4, { state: 'interrupted', outcome: 'interrupted', terminal: true });
+    await expect.poll(toastCards).toMatchObject([{ workId: '["task","task-20",""]', runMode: 'task-run' }]);
     expect(await reads()).toEqual([]);
     expect(await started()).toBe(0);
     for (const [category, sound] of [['userRequest', 'request-test.wav'], ['workCompleted', 'success-test.wav'],
@@ -147,6 +164,15 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     expect(await stored()).toBe(saved);
     await save('workCompleted', 'Silent');
     await work(second, 8, 13, { state: 'succeeded', outcome: 'succeeded', terminal: true });
+    await expect.poll(async () => (await toastCards()).map(card => JSON.parse(card.workId)[1]))
+      .toEqual(['task-20', 'task-5', 'task-7', 'task-8']);
+    expect(await page.evaluate(() => window.toastOpens)).toBe(1);
+    const [firstCard, ...secondCards] = await toastCards();
+    expect(secondCards.every(card => card.tabId === secondCards[0].tabId && card.tabId !== firstCard.tabId)).toBe(true);
+    await page.evaluate(card => window.toastEvent('desktop-work-toast-clicked', card), secondCards[0]);
+    await expect(page.locator('.runner-row.active')).toContainText(secondCards[0].tabName);
+    await expect.poll(async () => (await toastCards()).map(card => card.workId))
+      .toEqual([firstCard.workId, ...secondCards.slice(1).map(card => card.workId)]);
 
     await appItem(page, 'workInterrupted').click();
     const preview = page.locator('.notification-sound-selector[open]');
@@ -166,5 +192,12 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     expect(await reads()).toEqual([...Array(4).fill('request-test.wav'), 'success-test.wav',
       'interrupt-test.wav', 'removed-test.wav', 'removed-test.wav', 'success-test.wav', 'interrupt-test.wav',
       'interrupt-test.wav']);
+    await page.keyboard.press('Tab');
+    await expect(page.locator('.application-menu-shield')).toHaveCount(0);
+    const active = page.locator('.runner-row.active');
+    await active.hover();
+    await active.locator('.remove-action').click();
+    await page.locator('.tab-close-dialog .tab-close-actions button').last().click();
+    await expect.poll(toastCards).toEqual([firstCard]);
   });
 }

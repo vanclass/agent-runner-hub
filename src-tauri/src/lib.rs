@@ -1,5 +1,7 @@
 #[cfg(all(feature = "desktop-terminal", any(target_os = "windows", target_os = "macos")))]
 mod desktop_terminal;
+#[cfg(all(feature = "desktop-terminal", windows))]
+mod desktop_work_toasts;
 #[cfg(all(feature = "desktop-terminal", any(target_os = "windows", target_os = "macos")))]
 mod hub_log;
 #[cfg(all(feature = "desktop-terminal", any(target_os = "windows", target_os = "macos")))]

@@ -9,6 +9,7 @@ import { createHubLogCapture } from './HubLogCapture';
 import { HubPreferences } from './preferences';
 import { NotificationSoundPlayer } from './notificationSoundPlayback';
 import { HubWorkNotifications } from './HubWorkNotifications';
+import { useDesktopWorkToasts } from './desktopWorkToasts';
 import { HubAccountUsage } from './HubAccountUsage';
 import { AccountUsage } from './AccountUsage';
 import { resolveTerminalTheme } from './terminalTheme';
@@ -54,8 +55,11 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
   const [shortcuts, setShortcuts] = useState(preferences.value.shortcuts ?? defaultShortcuts);
   const [soundSelections, setSoundSelections] = useState(preferences.notificationSounds);
   const [soundPlayer] = useState(() => new NotificationSoundPlayer());
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [theme, setTheme] = useState<'light' | 'black'>(preferences.value.theme);
+  const showToast = useDesktopWorkToasts(sessions, liveRunners, theme, preferences.value.language, setSelectedId);
   const [workNotifications] = useState(() => new HubWorkNotifications(
-    () => preferences.notificationSounds, sound => soundPlayer.notify(sound)));
+    () => preferences.notificationSounds, sound => soundPlayer.notify(sound), showToast));
   useEffect(() => workNotifications.subscribe(sessions), [sessions, workNotifications]);
   const [launching, setLaunching] = useState(false);
   const launchPending = useRef(false);
@@ -88,7 +92,6 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
     }).catch(() => { /* Browser previews have no native window. */ });
     return () => { removed = true; unlisten?.(); window.removeEventListener('beforeunload', closing); };
   }, [sessions]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
   useHubShortcuts(shortcuts, runners.map(runner => runner.id), selectedId === null && !!installation, {
     selectedId,
     select: id => { setSelectedId(id); requestAnimationFrame(() => {
@@ -97,7 +100,6 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
     assign: () => { void sessions.entry.submit(installation!.root, setSelectedId); },
   });
   useEffect(() => { sessions.view(selectedId); return () => sessions.view(null); }, [sessions, selectedId]);
-  const [theme, setTheme] = useState<'light' | 'black'>(preferences.value.theme);
   const [terminalTheme, setTerminalTheme] = useState(preferences.terminalTheme);
   const [confirmRemoval, setConfirmRemoval] = useState(preferences.value.confirmRunnerRemoval);
   const selected = allRunners.find(runner => runner.id === selectedId) ?? sessions.failures.find(runner => runner.id === selectedId);
