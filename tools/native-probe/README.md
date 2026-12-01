@@ -111,7 +111,11 @@ Installation-entry checks mandatory setup, native rejection of a relative path,
 unchanged saved installation and retry availability. Configuration-selection uses
 the ordinary authenticated account's catalog to edit and persist a Hub draft and
 verifies that the native configuration revision stays unchanged.
-`configuration-presentation` checks the displayed composer and activity layout.
+`configuration-presentation` checks the displayed composer and Activity footer.
+It toggles Fast twice in the displayed WebView using the current authenticated
+account and model, requires both tiers, and restores the original tier. Evidence
+records the progress-to-success sequence and the matching authenticated Runner
+observation and apply receipt for each change.
 Runner-read-only compares Hub selections and native inspection in the same
 observed session/generation and verifies unchanged native revision. It then closes the exact observed
 PTY and verifies removal from the native session registry.
