@@ -13,6 +13,7 @@ use winapi::um::winbase::INFINITE;
 
 pub mod conpty;
 mod procthreadattr;
+mod provider;
 mod psuedocon;
 
 use filedescriptor::OwnedHandle;

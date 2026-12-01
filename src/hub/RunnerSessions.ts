@@ -43,7 +43,7 @@ export class RunnerSession {
   private readonly usesConPty = /\bWindows\b/.test(navigator.userAgent);
   readonly instructionHistory = new InstructionHistory();
   readonly terminal = new Terminal({ cursorBlink: false, scrollback: 10000,
-    // ConPTY redraws the viewport on height growth. Keep scrollback out of that redraw.
+    // Keep rows in scrollback when the Windows viewport grows.
     windowsPty: this.usesConPty ? { backend: 'conpty' } : undefined,
     fontFamily: 'Consolas, "Malgun Gothic", Menlo, monospace',
     minimumContrastRatio: 4.5, theme: terminalPalettes.light });
@@ -72,7 +72,6 @@ export class RunnerSession {
   private terminalHost?: HTMLElement;
   private openingGeometry = false;
   private fitting = false;
-  private resizeWrites?: Array<() => void>;
   private disposed = false;
   crashTerminal?: RunnerSession;
   recoveringCrash = false;
@@ -417,11 +416,7 @@ export class RunnerSession {
       const earlyControl: { id: string; update: unknown }[] = [];
       const request = { runnerLocation: location, cols: this.terminal.cols, rows: this.terminal.rows };
       const pty = await openPty(request, (bytes, consumed) => {
-        const write = () => {
-          if (this.disposed) consumed(); else this.terminal.write(bytes, consumed);
-        };
-        if (this.resizeWrites) this.resizeWrites.push(write);
-        else write();
+        if (this.disposed) consumed(); else this.terminal.write(bytes, consumed);
       }, event => {
         if (this.pty && event.id !== this.pty.id) return;
         this.nativeState = event.settled ? 'settled' : 'failed';
@@ -458,7 +453,6 @@ export class RunnerSession {
       this.control.start(pty.id);
       for (const { id, update } of earlyControl) if (id === pty.id) this.control.receive(update);
       for (const bytes of this.pending.splice(0)) await pty.write(bytes);
-      await pty.resize(request.cols, request.rows);
     } catch (reason) {
       if (this.pty) {
         if (!this.disposed && !this.exitObserved && !this.view.closing)
@@ -696,20 +690,21 @@ export class RunnerSession {
       if (this.disposed || this.view.closing || this.view.status !== 'running' || this.pty !== pty) return;
       size = this.measuredGeometry();
       if (!size) return;
-      // ConPTY can send the resized viewport before the resize reply reaches Hub.
-      if (this.usesConPty) this.resizeWrites = [];
-      // A rejected request must leave the parser at the last accepted size.
-      // A successful reply still does not locate the redraw in the byte stream.
       await pty.resize(size.cols, size.rows);
-      if (!this.disposed && !this.view.closing && this.pty === pty)
-        this.terminal.resize(size.cols, size.rows);
+      if (this.disposed || this.view.closing || this.pty !== pty) return;
+      const { cols, rows } = size;
+      // Order the fit against local parser writes. Native resize has no VT cutover marker.
+      await new Promise<void>((resolve, reject) => this.terminal.write('', () => {
+        try {
+          if (!this.disposed && !this.view.closing && this.pty === pty)
+            this.terminal.resize(cols, rows);
+          resolve();
+        } catch (reason) { reject(reason); }
+      }));
     } catch (reason) {
       this.error(reason);
     } finally {
-      const writes = this.resizeWrites;
-      this.resizeWrites = undefined;
       this.fitting = false;
-      for (const write of writes ?? []) write();
       this.fitAttached(size);
     }
   }

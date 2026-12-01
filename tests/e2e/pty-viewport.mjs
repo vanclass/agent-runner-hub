@@ -41,9 +41,9 @@ export function registerPtyViewport({ test, expect, transport, configure, create
       native.invoke = async (command, args) => {
         if (command === 'pty_ack' || command === 'pty_resize')
           fixture.order.push({ ...args, command, parserCols: session.terminal.cols, parserRows: session.terminal.rows });
-        if (command === 'pty_resize' && fixture.resizeRedraw) {
-          fixture.resizeRedraw = false;
-          window.__nativeFixture.emit('pty-1', `\x1b[H\x1b[2Jredrawn\x1b[${args.rows};1H`);
+        if (command === 'pty_resize' && fixture.resizeOutput) {
+          window.__nativeFixture.emit('pty-1', fixture.resizeOutput);
+          fixture.resizeOutput = undefined;
           await new Promise(resolve => { fixture.releaseResize = resolve; });
         }
         if (command === 'pty_resize' && fixture.rejectResize) {
@@ -112,15 +112,16 @@ export function registerPtyViewport({ test, expect, transport, configure, create
       const text = Array.from({ length: terminal.rows + 5 }, (_, n) => `Committed ${n}\r\n`).join('');
       await new Promise(resolve => terminal.write(text, resolve));
       fixture.order.length = 0;
-      fixture.resizeRedraw = true;
+      fixture.resizeOutput = 'Direct VT while height request is pending\r\n';
       host.style.height = '200px';
       return terminal.rows;
     });
-    await expect.poll(async () => (await snapshot()).order[0]?.command).toBe('pty_resize');
+    await expect.poll(async () => (await snapshot()).order[1]?.command).toBe('pty_ack');
+    expect((await snapshot()).order[1].parserRows).toBe(tall);
     await page.evaluate(() => window.__terminalGeometry.releaseResize());
     await expect.poll(async () => {
       const { order, size } = await snapshot();
-      return order[1]?.command === 'pty_ack' && order[1].parserRows === size[1] && size[1] < tall;
+      return size[1] === order[0].rows && size[1] < tall;
     }).toBe(true);
     const scrollback = () => page.evaluate(() => window.__terminalGeometry.session.terminal.buffer.active.baseY);
     const narrowBase = await scrollback();
@@ -132,14 +133,21 @@ export function registerPtyViewport({ test, expect, transport, configure, create
     await page.evaluate(() => {
       const fixture = window.__terminalGeometry;
       fixture.order.length = 0;
-      fixture.resizeRedraw = true;
+      fixture.resizeOutput = 'Direct VT while width request is pending\r\n';
       fixture.host.style.width = '480px';
     });
-    await expect.poll(async () => (await snapshot()).order[0]?.command).toBe('pty_resize');
+    await expect.poll(async () => (await snapshot()).order[1]?.command).toBe('pty_ack');
+    const pending = await snapshot();
+    expect(pending.order[1].parserCols).toBe(pending.size[0]);
     await page.evaluate(() => window.__terminalGeometry.releaseResize());
     await expect.poll(async () => {
       const { order, size } = await snapshot();
-      return order[1]?.command === 'pty_ack' && order[1].parserCols === size[0] && size[0] < confirmed[0];
+      return size[0] === order[0].cols && size[0] < pending.size[0];
+    }).toBe(true);
+    await page.evaluate(() => window.__nativeFixture.emit('pty-1', 'Direct VT after width fit\r\n'));
+    await expect.poll(async () => {
+      const { order, size } = await snapshot();
+      return order[2]?.command === 'pty_ack' && order[2].parserCols === size[0];
     }).toBe(true);
     await page.evaluate(() => window.__terminalGeometry.session.dispose());
   });
