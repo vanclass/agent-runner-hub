@@ -32,9 +32,107 @@ export function registerAutoRecovery({ test, expect, transport }) {
     { runMode: 'task-run', reference: reference(1), disposition: 'suspended' },
     { runMode: 'issue-run', reference: issue, disposition: 'incomplete' },
   ];
-  const terminal = (page, text) => mountedRunner({ execute: (fn, ...args) =>
-    page.evaluate(({ source, args }) => Function('return (' + source + ')')()(...args), { source: String(fn), args }) }, 'buffer', text);
+  const mounted = (page, operation, argument) => mountedRunner({ execute: (fn, ...args) =>
+    page.evaluate(({ source, args }) => Function('return (' + source + ')')()(...args), { source: String(fn), args }) }, operation, argument);
+  const terminal = (page, text) => mounted(page, 'buffer', text);
   const restoreRecords = contexts.map(({ runMode, reference }) => ({ runMode, reference, state: 'eligible' }));
+  for (const scenario of ['adopts the exact context', 'retains failed evidence', 'keeps crash output after launch failure']) {
+    test(`manual crash recovery ${scenario}`, async ({ page }) => {
+      const fail = scenario === 'retains failed evidence';
+      const failLaunch = scenario === 'keeps crash output after launch failure';
+      const context = contexts[0], record = restoreRecords[0];
+      const id = '10000000-0000-4000-8000-000000000001';
+      await page.addInitScript(id => localStorage.setItem('agent-runner-hub.preferences.v1', JSON.stringify({
+        version: 1, language: 'en', theme: 'light', confirmRunnerRemoval: true, singleEntry: {},
+        runnerSelections: { [id]: { initialized: true,
+          model: { agent_id: 'codex', model: 'm0', reasoning_effort: 'medium', service_tier: 'default' } } },
+      })), id);
+      await seed(page, [undefined], { recoveryContexts: contexts, workMode: 'dispatch', quick: true, captureHubLog: true,
+        recoveryResults: fail ? { 'pty-2': 'partial', 'pty-3': 'partial', 'pty-4': 'partial' } : undefined,
+        startupConfig: { 'pty-2': { current: { model: { id: 'm1', reasoning_effort: 'medium' } } },
+          'pty-3': { current: { model: { id: 'm1', reasoning_effort: 'medium' } } } } });
+      const row = page.locator('.runner-row');
+      await row.locator('.nav-row').click();
+      await page.evaluate(context => {
+        const f = window.__nativeFixture, session = f.sessions.get('pty-1');
+        session.feature.config.current.run_mode = context.runMode;
+        session.connectedRecovery = context;
+        f.notify('pty-1', 'recovery.changed', f.connectedRecovery(session));
+        f.emit('pty-1', Array.from({ length: 90 }, (_, n) => 'Retained crash line ' + n + '\r\n').join(''));
+      }, context);
+      await expect.poll(async () => (await saved(page)).tabs[0].recovery).toEqual(record);
+      await expect.poll(async () => (await terminal(page))?.baseY).toBeGreaterThan(0);
+      const launches = await page.evaluate(() => window.__nativeFixture.count());
+      await page.evaluate(() => window.__nativeFixture.exit('pty-1', 23, undefined, { error: 'Fixture crash' }));
+      await expect(row.locator('.status-dot')).toHaveClass('status-dot failed');
+      await expect(page.locator('.runner-output-diagnostic').first()).toContainText('Fixture crash');
+      await expect(page.locator('.runner-composer textarea')).toBeDisabled();
+      await expect(page.locator('.runner-quick-settings .quick-grid > button').first()).toBeDisabled();
+      expect((await mounted(page, 'state')).assignmentAvailable).toBe(false);
+      await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
+      await row.locator('.nav-row').click();
+      await expect.poll(async () => (await terminal(page))?.full).toContain('Retained crash line 0');
+      expect(await page.evaluate(() => window.__nativeFixture.count())).toBe(launches);
+      expect(await calls(page)).toEqual([]);
+      expect((await saved(page)).tabs[0]).toMatchObject({ id, launchOnOpen: false, manualRecoveryRequired: true, recovery: record });
+      if (failLaunch) await page.evaluate(() => window.__nativeFixture.failNext());
+      await page.getByRole('button', { name: 'Recover', exact: true }).click();
+      if (failLaunch) {
+        await expect(page.locator('.runner-output-diagnostic').first()).toContainText('fixture process launch failed');
+        await expect(page.getByRole('button', { name: 'Recover', exact: true })).toBeEnabled();
+        await page.getByRole('button', { name: 'Crash output' }).click();
+        await expect.poll(async () => (await terminal(page))?.full).toContain('Retained crash line 0');
+        expect(await calls(page)).toEqual([]);
+        expect((await saved(page)).tabs[0].recovery).toEqual(record);
+        return;
+      }
+      await expect.poll(async () => (await calls(page)).map(call => call.reference)).toEqual([context.reference]);
+      if (!fail) {
+        await expect.poll(async () => (await saved(page)).tabs[0].launchOnOpen).toBe(true);
+        await expect.poll(async () => (await terminal(page))?.full).toContain('pure-direct-run second');
+        expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
+        return;
+      }
+      await expect(page.locator('.runner-output-diagnostic')).toContainText('RECOVERY_RECEIPT_UNVERIFIED');
+      await page.getByRole('button', { name: 'Crash output' }).click();
+      await expect.poll(async () => (await terminal(page))?.full).toContain('Retained crash line 0');
+      await expect(page.locator('.runner-output-diagnostic').first()).toContainText('Fixture crash');
+      await page.getByRole('button', { name: 'Crash output' }).click();
+      const replacement = (await terminal(page)).identity.session;
+      await page.locator('.runner-composer textarea').fill('Subsequent work');
+      await page.locator('.runner-composer textarea').press('Enter');
+      await expect.poll(() => page.evaluate(() => window.__nativeFixture.deliveredSets.length)).toBe(1);
+      await expect(page.locator('.runner-output-diagnostic')).toContainText('RECOVERY_RECEIPT_UNVERIFIED');
+      await page.evaluate(id => { window.__nativeFixture.sessions.get(id).feature.mode = 'admitted'; }, replacement);
+      await expect(page.locator('.runner-output-diagnostic')).toHaveCount(0);
+      expect((await saved(page)).tabs[0].recovery).toEqual({ ...record, state: 'attempting' });
+      await page.evaluate(id => { window.__nativeFixture.sessions.get(id).feature.mode = 'succeeded'; }, replacement);
+      await expect(page.locator('.runner-composer textarea')).toHaveValue('');
+      await page.evaluate(async ({ replacement, context }) => {
+        const f = window.__nativeFixture, session = f.sessions.get(replacement);
+        session.feature.config.current.run_mode = context.runMode;
+        session.connectedRecovery = { ...context, reference: { ...context.reference, thread_id: 'subsequent-thread' } };
+        f.notify(replacement, 'recovery.changed', f.connectedRecovery(session));
+        session.connectedRecovery = undefined;
+        f.notify(replacement, 'recovery.changed', f.connectedRecovery(session));
+        await f.publish(replacement, true);
+      }, { replacement, context });
+      const released = { runMode: context.runMode, state: 'eligible' };
+      await expect.poll(async () => (await saved(page)).tabs[0].recovery).toEqual(released);
+      await expect(page.locator('.runner-output-diagnostic')).toHaveCount(0);
+      await expect(page.locator('.hub-activity')).toHaveText('');
+      expect(await page.evaluate(id => window.__nativeFixture.sessions.get(id).feature.config.requests
+        .filter(r => ['session_config.plan', 'session_config.apply', 'session_config.select_provider'].includes(r.operation)), replacement)).toEqual([]);
+      await expect.poll(() => page.evaluate(() => window.__nativeFixture.logRecords
+        .filter(event => event.operation === 'runner-recovery-failed' && event.code === 'RECOVERY_RECEIPT_UNVERIFIED').length)).toBe(1);
+      await page.reload();
+      await row.locator('.nav-row').click();
+      await expect(row.locator('.status-dot')).toHaveClass('status-dot failed');
+      await expect(page.getByRole('button', { name: 'Recover', exact: true })).toBeEnabled();
+      expect(await calls(page)).toEqual([]);
+      expect((await saved(page)).tabs[0].recovery).toEqual(released);
+    });
+  }
   test('legacy exact references reconcile all four observed modes before recovery admission', async ({ page }) => {
     await seed(page, restoreRecords.map(({ reference, state }) => ({ reference, state })), { recoveryContexts: contexts });
     await expect.poll(async () => (await saved(page)).tabs.map(tab => tab.recovery)).toEqual(restoreRecords);

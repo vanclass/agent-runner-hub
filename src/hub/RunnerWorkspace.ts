@@ -12,6 +12,7 @@ export type RunnerTabRecord = {
   createdOrder: number;
   installationRoot: string;
   launchOnOpen: boolean;
+  manualRecoveryRequired?: true;
   lastVerified?: VerifiedContext;
   recoveryHint?: VerifiedContext;
   recovery?: RecoveryRecord;
@@ -39,7 +40,8 @@ function record(value: unknown): RunnerTabRecord | undefined {
   // Explicit projection: process/control identities, drafts and instructions never cross this boundary.
   // Recovery validates the committed mode and reference as one record, independently of presentation metadata.
   return { id: value.id, name: value.name, createdOrder: value.createdOrder as number,
-    installationRoot: value.installationRoot, launchOnOpen: value.launchOnOpen,
+    installationRoot: value.installationRoot, launchOnOpen: value.manualRecoveryRequired !== true && value.launchOnOpen,
+    ...(value.manualRecoveryRequired === true ? { manualRecoveryRequired: true as const } : {}),
     ...(lastVerified ? { lastVerified } : {}), ...(recoveryHint ? { recoveryHint } : {}),
     ...(value.recovery !== undefined ? { recovery: recoveryRecord(value.recovery) ?? { state: 'unverified' as const } } : {}) };
 }

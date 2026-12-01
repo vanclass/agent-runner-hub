@@ -8,7 +8,7 @@ import { runnerAttachmentsDisabled } from './hubFileDrop';
 export function RunnerComposer({ session }: { session: RunnerSession }) {
   useHubTranslation();
   const text = session.view.draft ?? '';
-  const available = !session.view.closing && session.view.status === 'running';
+  const available = !session.view.closing && !session.recoveringCrash && session.view.status === 'running';
   async function submit(briefRun = false) {
     try { await session.submit(briefRun); }
     catch { /* The session publishes delivery failures to the Hub log. */ }

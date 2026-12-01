@@ -88,7 +88,8 @@ export class HubWorkNotifications {
           const request = userRequest(current, observation);
           if (request) this.observeRequest(state, request);
         }
-        const abnormalExit = view.status === 'exited' && typeof view.exitCode === 'number' && view.exitCode !== 0;
+        const abnormalExit = (view.status === 'failed' || view.status === 'exited')
+          && typeof view.exitCode === 'number' && view.exitCode !== 0;
         for (const attempt of work.presentedAttempts) {
           const evidence = attempt.work;
           if (!evidence || !work.hasLiveObservation(attempt) || !work.hasConfirmedStart(attempt)) continue;

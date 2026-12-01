@@ -69,6 +69,12 @@ export class RunnerRecovery {
   private protectedEmptyMode?: string;
   private historicalModes: readonly string[] = [];
   code?: string;
+  failure?: Readonly<{ outcome: Exclude<RecoveryOutcome, 'recovered'>; code: string }>;
+  restorationFailed = false;
+  private workAccepted = false;
+  get warning() { return this.workAccepted ? undefined : this.failure; }
+  get historyWarning() { return this.workAccepted ? undefined : this.history; }
+  acceptSubsequentWork() { this.workAccepted = true; }
   history?: 'displayed' | 'incomplete' | 'unverified';
   private waiting?: { id?: number; generation: number; operation: RecoveryRequest['operation'];
     finish: (r?: FeatureResult) => void; timer: ReturnType<typeof setTimeout> };
@@ -90,6 +96,9 @@ export class RunnerRecovery {
     this.pending = restore && !!saved;
     this.outcome = this.pending ? 'waiting' : undefined;
     this.code = this.history = this.protectedEmptyMode = undefined;
+    this.failure = undefined;
+    this.restorationFailed = false;
+    this.workAccepted = false;
     this.invalidate();
   }
   invalidate() { this.revision++; this.dirty = true; this.deferred = undefined; }
@@ -99,7 +108,10 @@ export class RunnerRecovery {
     if (this.busy) this.deferred = reply;
     else this.applyConnected(this.connectedResult(reply));
   }
-  legacy() { this.outcome = 'unverified'; this.code = 'RECOVERY_MODE_UNVERIFIED'; }
+  legacy() {
+    this.restorationFailed = true;
+    this.fail('unverified', 'RECOVERY_MODE_UNVERIFIED');
+  }
   observe(snapshot: FeatureSnapshot | undefined, ready: boolean, available: boolean, liveMode?: string,
     interactionRequired = false) {
     this.snapshot = snapshot;
@@ -225,7 +237,10 @@ export class RunnerRecovery {
       if (!('reference' in context) && context.runMode === this.protectedEmptyMode) return;
       if (this.commit(context)) {
         this.protectedEmptyMode = undefined;
-        if (this.outcome !== 'recovered' && this.outcome !== 'mode-restored') this.outcome = undefined;
+        if (!this.restorationFailed) {
+          if (this.outcome !== 'recovered' && this.outcome !== 'mode-restored') this.outcome = undefined;
+          this.failure = undefined;
+        }
         this.code = undefined;
       }
     }
@@ -282,9 +297,11 @@ export class RunnerRecovery {
     }
     await this.adopt(reference, runMode, generation, epoch);
   }
-  private fail(outcome: RecoveryOutcome, code: string) {
+  private fail(outcome: Exclude<RecoveryOutcome, 'recovered'>, code: string) {
     this.outcome = outcome;
     this.code = code;
+    this.restorationFailed ||= this.busy || this.protectedEmptyMode !== undefined;
+    if (this.failure?.outcome !== outcome || this.failure.code !== code) this.failure = { outcome, code };
   }
   private async adopt(reference: RecoveryReference, runMode: ConnectedRunMode, generation: number, epoch: number) {
     if (!this.commit({ reference, runMode, state: 'attempting' }) || !this.valid(epoch, generation)) return;
@@ -317,13 +334,14 @@ export class RunnerRecovery {
     }
     if (this.commit(connected)) {
       this.outcome = 'recovered';
+      this.failure = this.code = undefined;
       this.verifiedReference = connected.reference;
       this.deferred = undefined;
       this.dirty = false;
       this.protectedEmptyMode = undefined;
     }
   }
-  discard() { this.close(); this.saved = undefined; this.outcome = this.code = this.history = undefined; }
+  discard() { this.close(); this.saved = undefined; this.outcome = this.code = this.history = this.failure = undefined; }
   private async restoreMode(runMode: ConnectedRunMode, generation: number, epoch: number) {
     if (!await this.transport.restoreMode?.(runMode)) {
       if (this.valid(epoch, generation)) this.fail('unverified', 'RECOVERY_MODE_RESTORE_FAILED');
@@ -340,6 +358,7 @@ export class RunnerRecovery {
     }
     if (this.commit(connected)) {
       this.outcome = 'mode-restored';
+      this.failure = this.code = undefined;
       if (this.deferred) this.dirty = false;
       this.deferred = undefined;
       this.verifiedReference = undefined;

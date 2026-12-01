@@ -48,6 +48,9 @@ export function createHubLogCapture(log: HubLog) {
         once(`${instance}:lifetime:${view.status}`, event('system', 'runner-lifecycle', view.status, code(view.detail) || view.status));
       if (snapshot.state !== 'connecting') observe(`${instance}:connection`,
         event('system', 'connection', snapshot.state, code(snapshot.detail) || snapshot.state));
+      const recovery = session.control.recovery.failure;
+      if (recovery) once(`${instance}:recovery:${identity(recovery)}`,
+        event('system', 'runner-recovery-failed', recovery.outcome, diagnosticCode(recovery.code) || recovery.outcome));
       const run = session.control.typedRun.settlement;
       if (run) once(`${instance}:typed-run:${identity(run)}`, event('delivery', 'typed-run', run.state,
         run.state === 'accepted' ? 'request_accepted' : code(run.detail) || run.state));

@@ -40,12 +40,18 @@ export class RunnerQuickConfig {
   }
   get restorationActive() { return this.restoring; }
 
+  finishRestoration() {
+    if (!this.restorationPending) return;
+    this.restorationFinished = true;
+    this.control.config.beginPresentation();
+  }
+
   async restoreSaved() {
     const owner = this.selections();
     if (!owner?.restoreOnConnect || !this.restorationPending || this.restoring
       || !this.available || !this.canRestore() || this.continuation) return;
     const snapshot = owner.defaults, { config } = this.control;
-    const applicable = () => owner === this.selections() && snapshot === owner.defaults
+    const applicable = () => this.restorationPending === true && owner === this.selections() && snapshot === owner.defaults
       && this.canRestore() && !config.uncertain;
     let drafted = false;
     const provider = savedProvider(snapshot);
@@ -73,8 +79,10 @@ export class RunnerQuickConfig {
       if (drafted) config.resetDraft();
       if (drafted) this.control.assignmentLocked = false;
       this.restoring = false;
-      if (snapshot === owner.defaults) this.restorationFinished = true;
-      if (provider && provider === config.observedAgentId) owner.confirmRestoredProvider(snapshot, provider);
+      if (this.restorationPending && snapshot === owner.defaults) {
+        this.restorationFinished = true;
+        if (provider && provider === config.observedAgentId) owner.confirmRestoredProvider(snapshot, provider);
+      }
       this.detail = ''; this.confirmations = []; config.beginPresentation(); this.changed();
     }
   }

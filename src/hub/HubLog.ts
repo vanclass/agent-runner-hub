@@ -9,6 +9,7 @@ const eventLabels: Record<string, MessageKey> = {
   'spare-prepared': 'hubLog.events.sparePrepared', 'spare-promoted': 'hubLog.events.sparePromoted',
   'spare-failed': 'hubLog.events.spareFailed', 'runner-restarted': 'hubLog.events.restarted',
   'runner-shutdown': 'hubLog.events.shutdown', 'runner-restart-failed': 'hubLog.events.restartFailed',
+  'runner-recovered': 'hubLog.recovered', 'runner-recovery-failed': 'hubLog.recoveryFailed',
   'runner-lifecycle': 'hubLog.events.lifecycle', connection: 'hubLog.events.connection',
   'work-admitted': 'hubLog.events.admitted', 'work-started': 'hubLog.events.started',
   'work-outcome': 'hubLog.events.work', 'work-submission': 'hubLog.events.submission',
@@ -62,7 +63,7 @@ export function formatHubRecord(record: HubEvent) {
   if (runner) message = modern && record.operation === 'spare-promoted' ? t('hubLog.promoted', { runner }) : `${runner} · ${message}`;
   const target = /^(Project|Workspace)\/[\p{L}\p{N}_. /-]{1,256}$/u.test(record.target) ? record.target : '';
   if (target) message += ` · ${target}`;
-  const tone = !modern ? 'normal' : ['failed', 'failure'].includes(record.actual) ? 'failure'
+  const tone = !modern ? 'normal' : ['failed', 'failure'].includes(record.actual) || record.operation === 'runner-recovery-failed' ? 'failure'
     : ['succeeded', 'applied'].includes(record.actual) ? 'success'
     : (contextual && !outcomeLabels[record.actual]) || ['unknown', 'outcome-unknown', 'partial', 'incomplete', 'interrupted', 'rejected', 'not-sent', 'disconnected'].includes(record.actual) ? 'warning' : 'normal';
   const categoryKey = category === 'system' ? 'hubLog.categories.system'

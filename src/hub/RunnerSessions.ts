@@ -47,7 +47,9 @@ export class RunnerSession {
   hubSelections?: HubSelections;
   private observedSettings?: { generation: number; mode?: RunMode; target?: EntryDefaults['target'] | null };
   get requestedRunMode() {
-    return this.control.observationFresh ? this.control.snapshot.observation?.run_mode : undefined;
+    if (this.control.observationFresh) return this.control.snapshot.observation?.run_mode;
+    if (this.showRecover) return this.control.recovery.saved?.runMode
+      ?? this.tabRecord?.lastVerified?.runMode ?? this.tabRecord?.recoveryHint?.runMode;
   }
   private readonly submissions = new SubmissionQueue();
   readonly failedDrafts = new FailedSubmissionDrafts();
@@ -68,7 +70,10 @@ export class RunnerSession {
   private openingGeometry = false;
   private fitting = false;
   private disposed = false;
-  unexpectedExit = false;
+  crashTerminal?: RunnerSession;
+  recoveringCrash = false;
+  private crashed = false;
+  private crashRecoveryFailure?: ReturnType<typeof errorText>;
   private reservation?: symbol;
   private nativeState: 'not-created' | 'opening' | 'unknown' | 'open' | 'closing' | 'settled' | 'failed' = 'not-created';
   private nativeFailure?: string;
@@ -79,11 +84,31 @@ export class RunnerSession {
   get terminationSettled() { return this.nativeSettled; }
   get canRetryTermination() { return !!this.pty && !this.nativeSettled; }
   private get exitObserved() { return this.nativeState === 'settled' || this.nativeState === 'failed'; }
+  get canRecover() {
+    return this.showRecover && this.nativeSettled && !this.recoveringCrash && !this.view.closing;
+  }
+  get showRecover() { return this.tabRecord?.manualRecoveryRequired === true && this.view.status === 'failed'; }
+  private get crashEvidence(): RunnerSession | undefined { return this.crashTerminal ?? (this.crashed ? this : undefined); }
+  takeCrashEvidence() {
+    const evidence = this.crashEvidence;
+    this.crashTerminal = undefined;
+    return evidence;
+  }
+  confirmCrashRecovery() {
+    if (!this.tabRecord) return;
+    const { manualRecoveryRequired: _manual, ...tab } = this.tabRecord;
+    this.tabRecord = { ...tab, launchOnOpen: true };
+    void this.crashTerminal?.dispose();
+    this.crashTerminal = undefined;
+  }
   get recoveryDiagnostic() {
-    const { outcome, code, saved } = this.control.recovery;
-    if (!outcome || !Object.hasOwn(recoveryMessages, outcome)) return;
+    return this.connected && !this.view.closing && this.control.recovery.warning ? this.recoveryFailureDetail : undefined;
+  }
+  get recoveryFailureDetail() {
+    const failure = this.control.recovery.failure;
+    if (!failure) return;
     return msg('lifecycle.recovery', {
-      cause: msg(recoveryMessages[outcome as keyof typeof recoveryMessages]), code: code ?? saved?.code,
+      cause: msg(recoveryMessages[failure.outcome]), code: failure.code,
     });
   }
   get communicationDiagnostic() {
@@ -98,9 +123,10 @@ export class RunnerSession {
     return [
       ['failed', 'exited'].includes(this.view.status) || typeof detail === 'object' && detail.key === 'lifecycle.initialization'
         ? detail : undefined,
-      this.connected ? this.recoveryDiagnostic : undefined,
-      recovery.history === 'incomplete' ? msg('lifecycle.historyIncomplete')
-        : recovery.history === 'unverified' ? msg('lifecycle.historyUnverified') : undefined,
+      this.recoveryDiagnostic,
+      this.crashRecoveryFailure,
+      recovery.historyWarning === 'incomplete' ? msg('lifecycle.historyIncomplete')
+        : recovery.historyWarning === 'unverified' ? msg('lifecycle.historyUnverified') : undefined,
       this.terminationIssue,
     ].filter(Boolean);
   }
@@ -115,7 +141,8 @@ export class RunnerSession {
   get tab() {
     if (!this.tabRecord) throw new Error('Hidden Runner has no workspace tab');
     const { recovery: _prior, ...tab } = this.tabRecord;
-    return { ...tab, ...(this.control.recovery.saved ? { recovery: this.control.recovery.saved } : {}) };
+    return { ...tab, launchOnOpen: !tab.manualRecoveryRequired && tab.launchOnOpen,
+      ...(this.control.recovery.saved ? { recovery: this.control.recovery.saved } : {}) };
   }
   get reusableIdle() { return !this.view.closing && this.idleForClose; }
   get restartReady() {
@@ -169,17 +196,19 @@ export class RunnerSession {
     this.installationRoot = tab.installationRoot;
     // Empty display fields remain private until the workspace assigns a tab at promotion.
     this.view = { id: this.tabRecord?.id ?? '', createdOrder: this.tabRecord?.createdOrder ?? 0,
-      name: this.tabRecord?.name ?? '', status: this.tabRecord?.launchOnOpen === false ? 'exited' : 'starting',
+      name: this.tabRecord?.name ?? '', status: this.tabRecord?.launchOnOpen === false
+        ? (this.tabRecord.manualRecoveryRequired ? 'failed' : 'exited') : 'starting',
       canSubmit: false, draft: '', submitting: false };
     this.control = new RunnerControl(() => {
       if (!this.disposed) {
         this.connected ||= this.control.snapshot.state === 'ready';
+        this.observeRestoration();
         this.captureVerified(); this.observeSubmission(); this.syncTerminalInput(); return this.changed();
       }
     }, catalogs, observeAccountUsage);
     this.quick = new RunnerQuickConfig(this.control, () => this.hubSelections,
       () => !this.disposed && !this.reservation && !this.view.closing && this.view.status === 'running'
-        && !this.view.submitting && !this.submissionUncertain,
+        && !this.recoveringCrash && !this.view.submitting && !this.submissionUncertain,
       () => { if (!this.disposed) this.changed(); }, () => this.canRestoreSelections());
     const historicalModes = [this.tabRecord?.recoveryHint?.runMode, this.tabRecord?.lastVerified?.runMode]
       .filter((mode): mode is string => !!mode);
@@ -193,6 +222,18 @@ export class RunnerSession {
     this.terminal.onWriteParsed(() => this.protocolChanged());
   }
   private update(change: Partial<RunnerView>) { this.view = { ...this.view, ...change }; this.changed(); }
+  private observeRestoration() {
+    const { recovery, work } = this.control;
+    if (recovery.busy) return;
+    if (this.control.observationFresh && recovery.restorationFailed && recovery.saved?.reference)
+      this.quick.finishRestoration();
+    if (work.attempts.some(attempt => attempt.work?.admission === 'admitted'
+      && (work.hasLiveObservation(attempt) || !!attempt.instruction))) {
+      recovery.acceptSubsequentWork();
+      this.crashRecoveryFailure = undefined;
+      this.quick.finishRestoration();
+    }
+  }
   private captureVerified() {
     const { observation, features } = this.control.snapshot;
     const recovery = this.control.recovery;
@@ -225,7 +266,8 @@ export class RunnerSession {
     if (!this.reservation && !restoring) this.hubSelections?.reconcileObserved(changedMode, changedTarget);
   }
   private protocolChanged() {
-    if (this.input && this.view.canSubmit !== this.input.canSubmit) this.update({ canSubmit: this.input.canSubmit });
+    const canSubmit = !this.exitObserved && !!this.input?.canSubmit;
+    if (this.view.canSubmit !== canSubmit) this.update({ canSubmit });
   }
   private error(reason: unknown) {
     if (!this.disposed && !this.exitObserved && !this.view.closing) this.update({ detail: errorText(reason) });
@@ -273,7 +315,8 @@ export class RunnerSession {
   private safeIdle(preserveDraft = false) {
     const control = this.control, snapshot = control.snapshot, observation = snapshot.observation;
     const retained = preserveDraft && this.retainedWorkloadSettled;
-    if (this.disposed || this.nativeState !== 'open' || !this.pty || !this.input.canSubmit || this.view.status !== 'running' || !control.observationFresh || !observation
+    if (this.disposed || this.recoveringCrash || this.nativeState !== 'open' || !this.pty || !this.input.canSubmit
+      || this.view.status !== 'running' || !control.observationFresh || !observation
       || this.reservation || this.submissionUncertain || this.view.submitting
       || !preserveDraft && (this.view.draft || this.failedDrafts.pending)
       || control.pending || control.config.busy || control.config.uncertain || control.work.busy
@@ -363,19 +406,21 @@ export class RunnerSession {
         if (this.disposed) return;
         this.terminationIssue = event.settled ? undefined : this.terminationDiagnostic();
         const closing = this.view.closing || this.control.tabClosing;
-        const unexpected = !closing && event.code !== 0;
-        const final = (event as typeof event & { control?: ControlSnapshot }).control;
-        this.control.stop(msg('runtime.control.processExited'), final);
-        this.unexpectedExit = unexpected && this.nativeSettled && this.connected
-          && !!this.control.recovery.saved?.reference
-          && this.control.recovery.saved?.state === 'eligible';
-        if (this.tabRecord) this.tabRecord = { ...this.tabRecord,
-          launchOnOpen: closing ? this.tabRecord.launchOnOpen : unexpected && !!this.control.recovery.saved };
-        this.references.dispose();
+        const unexpected = !closing && (event.code !== 0 || !event.settled || !!event.error);
+        if (unexpected && this.tabRecord) {
+          this.crashed = true;
+          this.tabRecord = { ...this.tabRecord, manualRecoveryRequired: true, launchOnOpen: false };
+        } else if (this.tabRecord && !closing) this.tabRecord = { ...this.tabRecord, launchOnOpen: false };
+        const status = unexpected ? 'failed' : 'exited';
         const detail = event.code === 0 && !event.error ? undefined : msg('lifecycle.exit', {
           code: event.code ?? msg('lifecycle.exitUnknown'), diagnostic: event.error ?? '',
         });
-        this.update({ status: 'exited', exitCode: event.code, detail });
+        this.view = { ...this.view, status, canSubmit: false, exitCode: event.code, detail };
+        const final = (event as typeof event & { control?: ControlSnapshot }).control;
+        this.control.stop(msg('runtime.control.processExited'), final);
+        this.quick.finishRestoration();
+        this.references.dispose();
+        this.update({ status, exitCode: event.code, detail });
       }, reason => this.error(reason), (id, update) => {
         if (!this.pty) earlyControl.push({ id, update });
         else if (this.pty.id === id) this.control.receive(update);
@@ -467,7 +512,7 @@ export class RunnerSession {
 
   async submit(briefRun = false) {
     const text = this.view.draft ?? '';
-    if (!text.trim() || this.view.closing || this.view.status !== 'running') return;
+    if (!text.trim() || this.view.closing || this.recoveringCrash || this.view.status !== 'running') return;
     const command = !briefRun && isRunnerCommand(text);
     const { observation, features } = this.control.snapshot;
     const destination = this.control.observationFresh && observation
@@ -597,6 +642,10 @@ export class RunnerSession {
     finally { if (!this.disposed) this.update({ closing: true }); }
   }
   closeFailure(reason: unknown) { this.update({ detail: errorText(reason) }); }
+  showCrashRecoveryFailure(detail: ReturnType<typeof errorText>) {
+    this.crashRecoveryFailure = detail;
+    this.changed();
+  }
   private measuredGeometry() {
     const host = this.terminalHost;
     if (!host?.clientWidth || !host.clientHeight || !host.isConnected) return;
@@ -646,11 +695,13 @@ export class RunnerSession {
     return () => {
       observer.disconnect();
       if (this.terminalHost === container) this.terminalHost = undefined;
+      if (this.terminal.element?.parentElement === container) this.terminal.element.remove();
     };
   }
   setTheme(theme: TerminalTheme) {
     this.terminal.options.theme = terminalPalettes[theme];
     this.syncTerminalBackground();
+    this.crashTerminal?.setTheme(theme);
   }
   private syncTerminalBackground() {
     this.terminal.element?.style.setProperty('background-color', this.terminal.options.theme!.background!);
@@ -667,6 +718,8 @@ export class RunnerSession {
     this.references.dispose();
     this.terminalHost = undefined;
     this.pending = [];
+    void this.crashTerminal?.dispose();
+    this.crashTerminal = undefined;
     this.input.dispose();
     this.terminal.dispose();
     this.cleanup = Promise.resolve(closing).then(settled => {
@@ -676,7 +729,12 @@ export class RunnerSession {
   }
 }
 
-export type RunnerLifecycleEvent = { operation: SpareEvent['operation'] | 'spare-promoted' | 'runner-restarted' | 'runner-shutdown' | 'runner-restart-failed'; runner?: string; detail?: import('./i18n').HubText };
+export type RunnerLifecycleEvent = {
+  operation: SpareEvent['operation'] | 'spare-promoted' | 'runner-restarted' | 'runner-shutdown'
+    | 'runner-restart-failed' | 'runner-recovered' | 'runner-recovery-failed';
+  runner?: string;
+  detail?: import('./i18n').HubText;
+};
 export class RunnerSessions {
   private readonly lifecycleListeners = new Set<(event: RunnerLifecycleEvent) => void>();
   readonly subscribeLifecycle = (listener: (event: RunnerLifecycleEvent) => void) => {
@@ -692,7 +750,6 @@ export class RunnerSessions {
   private snapshot: readonly RunnerView[] = [];
   private order = 0;
   private restored = false;
-  private readonly interrupted = new WeakSet<RunnerSession>();
   private disposed = false;
   private disposal?: Promise<void[]>;
   readonly workspace = new RunnerWorkspace();
@@ -817,14 +874,6 @@ export class RunnerSessions {
     }
     for (const [id, session] of this.sessions) this.navigation.observe(id, session.control.work,
       this.selections.get(id)?.defaults.runMode ?? session.tab.lastVerified?.runMode);
-    for (const [id, session] of this.sessions) {
-      if (!session.unexpectedExit || this.interrupted.has(session)) continue;
-      this.interrupted.add(session);
-      queueMicrotask(() => {
-        if (!this.disposed && this.sessions.get(id) === session && !session.view.closing)
-          void this.replaceForRestart(id, session, false, true).catch(reason => session.closeFailure(reason));
-      });
-    }
     for (const item of this.retired.values()) this.navigation.observe(undefined, item.session.control.work);
     this.scheduleSelectionRestoration();
     const saved = !this.restored || this.workspace.save([...this.sessions.values()].map(session => session.tab), this.navigation.snapshot);
@@ -932,7 +981,18 @@ export class RunnerSessions {
   view(id: string | null) {
     for (const session of this.sessions.values()) session.control.work.setViewed(session.view.id === id);
   }
-  private waitForReplacement(session: RunnerSession, owns: () => boolean, restore: boolean) {
+  recover(id: string) {
+    const session = this.sessions.get(id);
+    if (this.disposed || !session?.canRecover) return;
+    session.recoveringCrash = true;
+    this.changed();
+    void this.replaceForRestart(id, session, false, true).catch(reason => {
+      if (this.sessions.get(id) !== session) return;
+      session.recoveringCrash = false;
+      session.showCrashRecoveryFailure(errorText(reason));
+    });
+  }
+  private waitForReplacement(session: RunnerSession, owns: () => boolean, restore: boolean, manual: boolean) {
     return new Promise<RestartOutcome>((resolve, reject) => {
       const check = () => {
         if (!owns()) { unsubscribe(); resolve('removed'); return; }
@@ -943,16 +1003,22 @@ export class RunnerSessions {
         }
         const { busy, outcome } = session.control.recovery;
         if (!restore || !outcome) {
-          if (session.restartReady) { unsubscribe(); resolve('restarted'); }
+          if (manual && restore && !busy && session.control.observationFresh) {
+            unsubscribe(); resolve({ state: 'restoration-failed', detail: msg('restart.restorationFailed', {
+              detail: session.control.recovery.saved?.code ?? 'RECOVERY_RECEIPT_UNVERIFIED',
+            }) });
+          } else if (manual ? session.control.observationFresh : session.restartReady) {
+            unsubscribe(); resolve('restarted');
+          }
           return;
         }
         if (busy || session.view.status !== 'running' || !session.control.observationFresh) return;
         if (outcome === 'recovered' || outcome === 'mode-restored') {
-          if (!session.view.canSubmit) return;
+          if (!manual && !session.view.canSubmit) return;
           unsubscribe();
           resolve(outcome === 'recovered' ? 'context-restored' : outcome);
         } else {
-          const detail = session.recoveryDiagnostic;
+          const detail = session.recoveryFailureDetail;
           if (!detail) return;
           const uncertain = outcome === 'partial' || outcome === 'unverified';
           unsubscribe();
@@ -965,7 +1031,7 @@ export class RunnerSessions {
       check();
     });
   }
-  private async replaceForRestart(id: string, session: RunnerSession, hidden: boolean, interrupted = false): Promise<RestartOutcome> {
+  private async replaceForRestart(id: string, session: RunnerSession, hidden: boolean, manual = false): Promise<RestartOutcome> {
     const root = hidden ? this.retired.get(id)!.root : session.tab.installationRoot;
     const owns = () => !this.disposed && (hidden ? this.retired.get(id)?.session : this.sessions.get(id)) === session;
     const tab = hidden ? { installationRoot: root } : { ...session.tab, launchOnOpen: true };
@@ -982,6 +1048,10 @@ export class RunnerSessions {
     replacement.setTheme(this.terminalTheme);
     replacement.setDraft(session.view.draft ?? '');
     session.failedDrafts.transferTo(replacement.failedDrafts);
+    if (manual) {
+      replacement.recoveringCrash = true;
+      replacement.crashTerminal = session.takeCrashEvidence();
+    } else if (session.crashTerminal) replacement.crashTerminal = session.takeCrashEvidence();
     if (hidden) {
       this.retired.set(id, { session: replacement, root, state: 'restarting' });
       replacement.retireTab(); replacement.hide();
@@ -993,9 +1063,21 @@ export class RunnerSessions {
     let outcome: RestartOutcome = 'restarted';
     try {
       await replacement.open(root);
-      if (!interrupted) outcome = await this.waitForReplacement(replacement, replacementOwned, 'recovery' in tab && !!tab.recovery);
+      outcome = await this.waitForReplacement(replacement, replacementOwned, 'recovery' in tab && !!tab.recovery, manual);
     } catch (reason) {
-      if (!replacementOwned()) { await session.dispose(); return 'removed'; }
+      if (!replacementOwned()) {
+        if (replacement.crashTerminal !== session) await session.dispose();
+        return 'removed';
+      }
+      if (manual) {
+        replacement.recoveringCrash = false;
+        replacement.quick.finishRestoration();
+        this.lifecycle({ operation: 'runner-recovery-failed', runner: replacement.view.name, detail: errorText(reason) });
+        if (replacement.crashTerminal !== session) await session.dispose();
+        if (replacement.view.status === 'running') replacement.showCrashRecoveryFailure(errorText(reason));
+        else this.changed();
+        return { state: 'restoration-failed', detail: errorText(reason) };
+      }
       this.retainRestartFailure(session, root);
       this.lifecycle({ operation: 'runner-restart-failed', runner: session.view.name, detail: errorText(reason) });
       replacement.closeFailure(reason);
@@ -1003,10 +1085,30 @@ export class RunnerSessions {
       throw reason;
     }
     if (!replacementOwned()) {
-      await session.dispose();
+      if (replacement.crashTerminal !== session) await session.dispose();
       return 'removed';
     }
+    if (manual) {
+      replacement.recoveringCrash = false;
+      if (typeof outcome !== 'object') {
+        replacement.confirmCrashRecovery();
+        this.lifecycle({ operation: 'runner-recovered', runner: replacement.view.name });
+      } else {
+        replacement.quick.finishRestoration();
+        if (!replacement.recoveryFailureDetail) {
+          replacement.showCrashRecoveryFailure(outcome.detail);
+          this.lifecycle({ operation: 'runner-recovery-failed', runner: replacement.view.name, detail: outcome.detail });
+        }
+      }
+      if (replacement.crashTerminal !== session) await session.dispose();
+      this.changed();
+      return outcome;
+    }
     if (hidden) this.retired.get(id)!.state = 'idle';
+    else if (typeof outcome !== 'object' && replacement.tab.manualRecoveryRequired) {
+      replacement.confirmCrashRecovery();
+      this.changed();
+    }
     await session.dispose();
     if (!replacementOwned()) return 'removed';
     if (typeof outcome === 'object')

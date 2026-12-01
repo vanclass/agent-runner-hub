@@ -121,6 +121,8 @@
     "inspectionFailed": "Could not inspect Runner settings."
   },
   "hubLog": {
+    "recovered": "Runner recovered",
+    "recoveryFailed": "Runner recovery failed",
     "outcomes": {"succeeded":"Completed","failed":"Failed","applied":"Applied","partial":"Partially applied","unknown":"Outcome unconfirmed","incomplete":"Incomplete","interrupted":"Interrupted","rejected":"Rejected","failure":"Operation failed","notSent":"Not sent","ready":"Ready","disconnected":"Disconnected","running":"Running","exited":"Exited"},
     "events": {"sparePrepared":"Spare Runner ready","sparePromoted":"Spare Runner assigned","spareFailed":"Spare Runner preparation failed","restarted":"Runner restarted","shutdown":"Runner shut down","restartFailed":"Runner restart failed","lifecycle":"Runner state","connection":"Connection","admitted":"Task admitted","started":"Task started","work":"Task outcome","submission":"Task submission","settings":"Settings application","other":"Hub event"},
     "promoted": "Spare Runner assigned to {{runner}}",
@@ -178,6 +180,9 @@
     "chooseInstallation": "Choose the root of an installed Runner Workspace.",
     "initialization": "Runner terminal setup failed at {{location}}.\nReview the native error and remove or restart the Runner.\n{{diagnostic}}",
     "normalExit": "Runner exited normally (code 0).",
+    "recover": "Recover",
+    "recovering": "Recovering Runner…",
+    "crashOutput": "Crash output",
     "launch": "Runner launch failed at {{location}}.\n{{cause}}\n{{code}} {{diagnostic}}",
     "missingInstallation": "The saved installation path is missing. Restore the installation at this path or remove the tab.",
     "installationUnavailable": "The installation is unavailable. Check that the drive or share is accessible.",

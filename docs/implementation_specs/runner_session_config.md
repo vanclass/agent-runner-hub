@@ -68,7 +68,7 @@ On hidden-idle promotion, the service retains all applications, receipts, actual
 
 On startup or replacement, `RunnerSessions` loads each tab's saved requests into `HubSelections`. The new session's first authenticated observation establishes its own baseline and leaves those requests intact. Restoration runs independently for each ready tab once Runner recovery and other operation owners release it.
 
-`RunnerQuickConfig` confirms the saved Provider first and compares the remaining requests with authenticated settings. Matching settings require no operation. Changes use canonical plan and apply. Saved requests survive unresolved, consent-required and unsuccessful restoration without persistent warnings. Explicit Quick Settings operations present Runner failures and consent requirements.
+`RunnerQuickConfig` confirms the saved Provider first and compares the remaining requests with authenticated settings. Matching settings require no operation. Changes use canonical plan and apply. A failed manual attempt or a failed startup recovery with a protected retained reference retires the pending settings restoration. Authoritative admission of subsequent work also supersedes pending restoration and invalidates its applicability before a later apply. Saved preferences and committed operation evidence remain available. Explicit Quick Settings operations present Runner failures and consent requirements.
 
 Runner-tab fresh work stays bound to the originating authenticated session. Attached work preserves its Run Mode and Target or Root across preparation. Changes to unrelated settings such as next-execution model, Reasoning and Fast do not reject the instruction. Runner decides work and command admission.
 

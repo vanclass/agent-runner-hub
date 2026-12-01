@@ -192,6 +192,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
       <Workspace key={selectedId ?? 'single-entry'} runner={selected}
         fileDropActive={fileDrop.active} fileDropUnavailable={fileDrop.unavailable}
         session={sessions.get(selectedId ?? undefined) ?? sessions.getFailure(selectedId ?? undefined)}
+        recover={selectedId ? () => sessions.recover(selectedId) : undefined}
         failureActions={selectedId && sessions.getFailure(selectedId) ? {
           retry: () => sessions.retryFailure(selectedId),
           dismiss: () => sessions.dismissFailure(selectedId),

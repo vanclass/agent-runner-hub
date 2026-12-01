@@ -62,7 +62,7 @@ export function RunnerQuickSettings({ session }: { session: RunnerSession }) {
     current={current} shown={current && { account: current.account.profile_name, model: current.model.id,
       effort: current.model.reasoning_effort, tier: current.service_tier }}
     reservedAccount={config.reservedAccount} unavailableReason={unavailableReason}
-    mode={observation?.run_mode} root={root} locationLabel={locationLabel} catalog={catalog}
+    mode={session.requestedRunMode ?? observation?.run_mode} root={root} locationLabel={locationLabel} catalog={catalog}
     optionsFor={account => config.optionsFor(account)} providers={providers} pending={pending}
     canEdit={canEdit} available={quick.available} supported={supported}
     canOpen={field => quick.available && !!effective?.agent_id && (field === 'provider'

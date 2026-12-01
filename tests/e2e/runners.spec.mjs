@@ -1679,7 +1679,7 @@ test('two terminal sessions survive keyed views and keep independent output, inp
 });
 
 test('configuration failure, launch failure and unexpected exit stay local to their affected context', async ({ page }) => {
-  await transport(page); await page.goto('/');
+  await transport(page, undefined, { captureHubLog: true }); await page.goto('/');
   await page.getByRole('textbox', { name: 'AgentRunner location', exact: true }).fill('/missing');
   await page.getByRole('button', { name: 'Verify and Start', exact: true }).click();
   await expect(page.getByRole('alert')).toContainText('native bootstrap');
@@ -1690,15 +1690,15 @@ test('configuration failure, launch failure and unexpected exit stay local to th
   await expect.poll(() => page.evaluate(() => window.__nativeFixture.acknowledgements.length)).toBeGreaterThan(0);
   await create(page);
   const firstId = await page.locator('.runner-row').first().getAttribute('data-runner-id');
-  await page.evaluate(() => {
-    window.__nativeFixture.sessions.get('pty-2').control.state = 'disconnected';
-    window.__nativeFixture.failNext();
+  await page.evaluate(async () => {
+    const fixture = window.__nativeFixture;
+    fixture.sessions.get('pty-2').control.state = 'disconnected';
+    await fixture.publish('pty-2');
+    fixture.failNext();
   });
-  await page.waitForFunction(() => JSON.parse(window.__nativeFixture.observed.get('pty-2') ?? '{}').state === 'disconnected');
   await page.getByRole('button', { name: 'New Runner', exact: true }).click();
-  await expect(page.getByText('Launch failed', { exact: true })).toBeVisible();
   await expect(page.locator('.runner-row').last().locator('.status-dot.failed')).toBeVisible();
-  await expect(page.getByRole('alert')).toContainText('fixture process launch failed');
+  await expect(page.locator('.runner-output-diagnostic')).toContainText('fixture process launch failed');
   await page.locator(`[data-runner-id="${firstId}"] .nav-row`).click();
   await expect(page.locator('.terminal-host .xterm-screen')).toBeVisible();
   await page.evaluate(() => window.__nativeFixture.exit('pty-1', 23));

@@ -56,7 +56,7 @@ export function mountedRunner(browser, operation, argument) {
         }
         case 'state': {
           const view = session.tabView;
-          return { identity, process: view.status, activity: view.activity,
+          return { identity, process: view.status, activity: view.activity, assignmentAvailable: session.assignmentAvailable,
             connection: session.control.snapshot.state, fresh: session.control.observationFresh, controlBusy: session.control.busy,
             observation: session.control.snapshot.observation ?? null,
             work: session.control.work.current?.work ?? null };

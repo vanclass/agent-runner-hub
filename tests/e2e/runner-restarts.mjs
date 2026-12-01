@@ -34,6 +34,8 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
         const original = window.__nativeFixture.sessions.get('pty-1');
         original.feature.config.current.run_mode = exact.runMode;
         if (scenario !== 'mode only') original.connectedRecovery = exact;
+        const fixture = window.__nativeFixture;
+        fixture.notify('pty-1', 'recovery.changed', fixture.connectedRecovery(original));
       }, { exact, scenario });
       await expect.poll(() => page.evaluate(() => window.__originals[0].tab.recovery?.runMode)).toBe(exact.runMode);
       await page.evaluate(() => window.__restartOwner.restartAll());

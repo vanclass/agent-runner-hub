@@ -13,13 +13,14 @@ import { SingleEntryComposer } from './SingleEntryComposer';
 import { HubActivity } from './HubActivity';
 
 export function Workspace({ runner, session, installation, entry, onSelectRunner, hubLog,
-  fileDropActive = false, fileDropUnavailable = false, failureActions }: {
+  fileDropActive = false, fileDropUnavailable = false, failureActions, recover }: {
   runner?: RunnerView; session?: RunnerSession;
   installation: RunnerInstallation | null;
   entry: SingleEntry; onSelectRunner: (id: string) => void;
   hubLog: HubLog;
   fileDropActive?: boolean; fileDropUnavailable?: boolean;
   failureActions?: FailureActions;
+  recover?: () => void;
 }) {
   useHubTranslation();
   const singleEntry = !runner;
@@ -32,7 +33,7 @@ export function Workspace({ runner, session, installation, entry, onSelectRunner
     {fileDropUnavailable && <p className="attachment-drop-hint" role="alert">{t('attachments.fallback')}</p>}
     <section className="output" aria-label={t('workspace.outputLabel')}>
       {singleEntry && <HubLogView log={hubLog} />}
-      {session ? <RunnerTerminal session={session} failureActions={failureActions} /> : !singleEntry && <div className="empty-workspace">
+      {session ? <RunnerTerminal session={session} failureActions={failureActions} recover={recover} /> : !singleEntry && <div className="empty-workspace">
         <div className="workspace-symbol" aria-hidden="true">›_</div>
         <h2>{t('workspace.connection')}</h2>
         <p>{t('workspace.noStream')}</p>
