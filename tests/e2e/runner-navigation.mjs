@@ -55,7 +55,7 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     expect(await page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).presentation)).toEqual(presentation);
     await info.attach('unknown-outcome-restored', { body: await page.screenshot(), contentType: 'image/png' });
     await domain(page, 'issue-run').locator('.remove-action').click();
-    await page.getByRole('dialog').getByRole('button', { name: 'Terminate and close tab' }).click();
+    await page.getByRole('dialog').locator('.tab-close-confirm').click();
     await expect(page.locator('.runner-domain, .add-runner')).toHaveCount(0);
     await expect(page.locator('.single-entry')).toBeVisible();
     await expect(page.locator('.runner-section-label, .runner-management')).toHaveCount(0);

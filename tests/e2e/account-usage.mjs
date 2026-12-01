@@ -57,7 +57,7 @@ export function registerAccountUsage({ test, expect, transport, configure, creat
     await expect.poll(() => restored(page)).toEqual(expected);
 
     await inactive.click({ button: 'middle' });
-    await page.getByRole('dialog').getByRole('button', { name: 'Terminate and close tab', exact: true }).click();
+    await page.getByRole('dialog').locator('.tab-close-confirm').click();
     await expect(page.locator('.runner-row')).toHaveCount(1);
     await page.reload();
     await expect(page.locator('.runner-row')).toHaveCount(1);

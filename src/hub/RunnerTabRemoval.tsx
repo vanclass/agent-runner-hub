@@ -2,10 +2,17 @@ import { useEffect, useRef } from 'react';
 import { t, useHubTranslation } from './i18n';
 import type { RunnerRemovalRisk } from './model';
 
+const removalCopy = {
+  settled: { consequence: 'tabs.consequence.settled', confirm: 'tabs.confirmClose.settled' },
+  active: { consequence: 'tabs.consequence.active', confirm: 'tabs.confirmClose.active' },
+  unknown: { consequence: 'tabs.consequence.unknown', confirm: 'tabs.confirmClose.unknown' },
+} as const;
+
 export function RunnerTabRemoval({ name, risk, invoker, onRemove, onCancel }: {
   name: string; risk: RunnerRemovalRisk; invoker: HTMLButtonElement; onRemove: () => void; onCancel: () => void;
 }) {
   useHubTranslation();
+  const copy = removalCopy[risk];
   const dialog = useRef<HTMLDialogElement>(null);
   const keep = useRef<HTMLButtonElement>(null);
   const confirmed = useRef(false);
@@ -22,8 +29,7 @@ export function RunnerTabRemoval({ name, risk, invoker, onRemove, onCancel }: {
       <dl id="tab-close-target" className="tab-close-target">
         <dt>{t('tabs.target')}</dt><dd>{name}</dd>
       </dl>
-      <p id="tab-close-consequence">{risk === 'settled' ? t('tabs.consequence.settled')
-        : risk === 'active' ? t('tabs.consequence.active') : t('tabs.consequence.unknown')}</p>
+      <p id="tab-close-consequence">{t(copy.consequence)}</p>
       <p id="tab-close-other-tabs">{t('tabs.otherTabs')}</p>
       <div className="tab-close-actions">
         <button ref={keep} type="button" onClick={onCancel}>{t('tabs.cancel')}</button>
@@ -31,7 +37,7 @@ export function RunnerTabRemoval({ name, risk, invoker, onRemove, onCancel }: {
           if (confirmed.current) return;
           confirmed.current = true;
           onRemove();
-        }}>{t('tabs.confirmClose')}</button>
+        }}>{t(copy.confirm)}</button>
       </div>
   </dialog>;
 }

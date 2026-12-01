@@ -30,7 +30,7 @@ export function registerInstructionHistory({ test, expect, transport, configure,
     await expect(input).toHaveValue('');
 
     await row.locator('.remove-action').click();
-    const confirm = page.getByRole('button', { name: 'Terminate and close tab' });
+    const confirm = page.getByRole('dialog').locator('.tab-close-confirm');
     if (await confirm.isVisible()) await confirm.click();
     await expect(row).toHaveCount(0);
     await page.waitForFunction(() => window.__releasedInstructionSession?.reusableIdle);

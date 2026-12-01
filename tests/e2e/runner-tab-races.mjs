@@ -34,7 +34,7 @@ export function registerRunnerTabRaces({ test, expect, transport, configure, cre
   const own = page => page.locator('.runner-row').filter({ has: page.getByText('Runner 1', { exact: true }) });
   const confirm = async page => {
     await own(page).locator('.remove-action').click();
-    await page.getByRole('dialog').getByRole('button', { name: 'Terminate and close tab', exact: true }).click();
+    await page.getByRole('dialog').locator('.tab-close-confirm').click();
   };
   const reasons = ['execution', 'retained-task', 'suspension', 'foreground', 'native-unknown', 'unverified',
     'reservation', 'draft', 'staged-attachment', 'restart-confirmation', 'termination-confirmation', 'account-setup', 'pending-prompt',

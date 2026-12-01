@@ -237,7 +237,11 @@
       "unknown": "The current work state cannot be confirmed. Work may still be running, and closing this tab may interrupt it. Unsaved input will be discarded."
     },
     "otherTabs": "Other Runner tabs stay open.",
-    "confirmClose": "Terminate and close tab",
+    "confirmClose": {
+      "settled": "Close tab",
+      "active": "Stop work and close tab",
+      "unknown": "Close anyway"
+    },
     "cancel": "Keep tab open",
     "closing": "Closing Runner tab…",
     "unread": "Unread completion",

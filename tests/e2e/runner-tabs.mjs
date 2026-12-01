@@ -19,7 +19,7 @@ export function registerRunnerTabs({ test, expect, transport, configure, create,
   });
   const middle = async locator => {
     await locator.locator('.nav-row').click({ button: 'middle' });
-    await locator.page().getByRole('dialog').getByRole('button', { name: 'Terminate and close tab', exact: true }).click();
+    await locator.page().getByRole('dialog').locator('.tab-close-confirm').click();
   };
   async function ready(page, options = {}) {
     await transport(page, undefined, { auto: true, work: true, ...options });
@@ -173,6 +173,32 @@ export function registerRunnerTabs({ test, expect, transport, configure, create,
     });
   }
   for (const language of ['en', 'ko']) {
+    for (const risk of ['settled', 'unknown']) {
+      test(`runner tabs ${risk} sidebar removal confirms ${language}`, async ({ page }) => {
+        await ready(page); await create(page);
+        const own = row(page, 'Runner 1');
+        await expect(own.locator('.status-dot.idle')).toBeVisible();
+        if (risk === 'unknown') {
+          await disableConfirmation(page);
+          await page.evaluate(async () => {
+            const fixture = window.__nativeFixture;
+            fixture.sessions.get('pty-1').control.unverified = true;
+            await fixture.publish('pty-1');
+          });
+        }
+        await chooseAppPreference(page, 'settings', 'language', language);
+        await page.keyboard.press('Escape');
+        await own.locator('.remove-action').click();
+        const dialog = page.getByRole('dialog');
+        const [label, consequence] = risk === 'settled'
+          ? language === 'en' ? ['Close tab', 'unsaved input'] : ['탭 닫기', '저장하지 않은 입력이 삭제됩니다.']
+          : language === 'en' ? ['Close anyway', 'The current work state cannot be confirmed.']
+            : ['그래도 탭 닫기', '현재 작업 상태를 확인할 수 없습니다.'];
+        await expect(dialog.locator('#tab-close-consequence')).toContainText(consequence);
+        await expect(dialog.locator('.tab-close-confirm')).toHaveAccessibleName(label);
+        await expect(dialog.getByRole('button', { name: language === 'en' ? 'Keep tab open' : '탭 유지' })).toBeFocused();
+      });
+    }
     test(`runner tabs active sidebar removal confirms ${language}`, async ({ page }, info) => {
       await ready(page); await assign(page); await create(page);
       const own = row(page, 'Runner 1');
@@ -217,7 +243,7 @@ export function registerRunnerTabs({ test, expect, transport, configure, create,
       await expect(own).toBeVisible();
       expect(await closeEvidence(page)).toEqual(evidence);
       await own.locator('.remove-action').click();
-      await dialog.getByRole('button', { name: language === 'en' ? 'Terminate and close tab' : '작업 중단하고 탭 닫기' }).click();
+      await dialog.getByRole('button', { name: language === 'en' ? 'Stop work and close tab' : '작업 중단하고 탭 닫기', exact: true }).click();
       await expect(own).toHaveCount(0);
       await expect(neighbor.locator('.nav-row')).toHaveAttribute('aria-current', 'page');
       await expect.poll(() => page.evaluate(() => window.__nativeFixture.closed)).toEqual(['pty-1']);

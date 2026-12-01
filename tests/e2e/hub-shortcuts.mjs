@@ -33,7 +33,7 @@ export function registerHubShortcuts({ test, expect, transport, configure, creat
     await page.keyboard.press('Control+Shift+PageDown'); await expect(rows(page).nth(1)).toHaveAttribute('aria-current', 'page');
     await page.keyboard.press('Control+Shift+PageUp'); await expect(rows(page).nth(0)).toHaveAttribute('aria-current', 'page');
     await rows(page).nth(0).click({ button: 'middle' });
-    await page.getByRole('button', { name: 'Terminate and close tab', exact: true }).click();
+    await page.getByRole('dialog').locator('.tab-close-confirm').click();
     await home(page); await page.keyboard.press('Control+Shift+PageDown');
     await expect(rows(page).nth(0)).toHaveAttribute('aria-current', 'page');
     await home(page);
@@ -80,7 +80,7 @@ export function registerHubShortcuts({ test, expect, transport, configure, creat
     await page.keyboard.press('Control+2'); await expect(rows(page).nth(1)).toHaveAttribute('aria-current', 'page');
     const thirdId = await page.locator('.runner-row').nth(2).getAttribute('data-runner-id');
     await rows(page).nth(1).click({ button: 'middle' });
-    await page.getByRole('button', { name: 'Terminate and close tab', exact: true }).click();
+    await page.getByRole('dialog').locator('.tab-close-confirm').click();
     await expect(rows(page)).toHaveCount(2);
     await page.keyboard.press('Control+2');
     await expect(page.locator(`[data-runner-id="${thirdId}"] .nav-row`)).toHaveAttribute('aria-current', 'page');

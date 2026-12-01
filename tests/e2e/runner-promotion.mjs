@@ -19,7 +19,7 @@ export function registerRunnerPromotion({ test, expect, transport, configure, cr
     await expect(page.locator('.unread-completion')).toBeVisible();
     const old = await page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).tabs[0]);
     await page.locator('.runner-row .remove-action').click();
-    await page.getByRole('dialog').getByRole('button', { name: 'Terminate and close tab', exact: true }).click();
+    await page.getByRole('dialog').locator('.tab-close-confirm').click();
     await page.waitForTimeout(2000); await create(page);
     const next = await page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).tabs[0]);
     expect(next.id).not.toBe(old.id); expect(next.createdOrder).toBeGreaterThan(old.createdOrder);

@@ -292,6 +292,7 @@ export function issueSidebarLifecycle(source, removalPresentation = false) {
           consequence: text('#tab-close-consequence'),
           otherTabs: actions.previousElementSibling.textContent,
           focus: document.activeElement?.textContent,
+          confirmLabel: actions.lastElementChild.textContent,
           rightGap: actions.getBoundingClientRect().right - confirm.right,
           buttonHeight: confirm.height,
           running: !!document.querySelector('.runner-row.active .status-dot.running') };
@@ -302,6 +303,7 @@ export function issueSidebarLifecycle(source, removalPresentation = false) {
       assert.match(dialog.consequence, /unresolved work/);
       assert.equal(dialog.otherTabs, 'Other Runner tabs stay open.');
       assert.equal(dialog.focus, 'Keep tab open');
+      assert.equal(dialog.confirmLabel, 'Stop work and close tab');
       assert.ok(Math.abs(dialog.rightGap) <= 1);
       assert.ok(dialog.buttonHeight >= 36 && dialog.buttonHeight <= 40);
       assert.equal(dialog.width, 460);

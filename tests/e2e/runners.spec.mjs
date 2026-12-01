@@ -1660,7 +1660,7 @@ test('two terminal sessions survive keyed views and keep independent output, inp
   expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual([]);
   await testInfo.attach('persistent-black-terminal', { body: await page.screenshot(), contentType: 'image/png' });
   await page.locator(`[data-runner-id="${firstId}"] .remove-action`).click();
-  await page.getByRole('dialog').getByRole('button', { name: 'Terminate and close tab', exact: true }).click();
+  await page.getByRole('dialog').locator('.tab-close-confirm').click();
   await expect(page.locator(`[data-runner-id="${firstId}"]`)).toHaveCount(0);
   await expect.poll(() => page.evaluate(() => window.__nativeFixture.closed)).toEqual(['pty-1']);
   await page.locator(`[data-runner-id="${secondId}"] .nav-row`).click();

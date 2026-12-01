@@ -295,7 +295,7 @@ export function registerAutoRecovery({ test, expect, transport }) {
     await expect(page.locator('.runner-output-diagnostic')).toContainText('RECOVERY_PRIOR_ATTEMPT_UNCERTAIN');
     expect(await calls(page)).toEqual([]);
     await page.locator('.runner-row .nav-row').click({ button: 'middle' });
-    await page.getByRole('dialog').getByRole('button', { name: 'Terminate and close tab', exact: true }).click();
+    await page.getByRole('dialog').locator('.tab-close-confirm').click();
     await page.reload();
     await expect(page.locator('.runner-row')).toHaveCount(0);
   });
