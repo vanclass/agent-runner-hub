@@ -21,6 +21,7 @@ import { providerSwitchCase, providerWorkCase } from '../../tests/native/webdriv
 import { menuPresentation } from '../../tests/native/webdriver/menu-presentation.mjs';
 import { quickSettings } from '../../tests/native/webdriver/quick-settings.mjs';
 import { runnerIssueSubmission } from '../../tests/native/webdriver/runner-issue-submission.mjs';
+import { taskInterruptCase } from '../../tests/native/webdriver/task-interrupt-resume.mjs';
 
 export async function runProbe(args, { smoke = false } = {}) {
   const root = await fs.realpath(fileURLToPath(new URL('../../', import.meta.url)));
@@ -28,12 +29,13 @@ export async function runProbe(args, { smoke = false } = {}) {
   const ids = [], values = new Map();
   for (let i = 0; !help && i < args.length; i += 2) {
     const flag = args[i], value = args[i + 1];
-    if (!['--case', '--runner-root', '--target-dir', '--issue-target', '--producer-source'].includes(flag) || !value) throw new Error('Use --help');
+    if (!['--case', '--runner-root', '--target-dir', '--issue-target', '--task-target', '--producer-source'].includes(flag) || !value) throw new Error('Use --help');
     if (flag === '--case') ids.push(value);
     else {
-      if (values.has(flag) || flag !== '--issue-target' && !path.isAbsolute(value))
+      const project = flag === '--issue-target' || flag === '--task-target';
+      if (values.has(flag) || !project && !path.isAbsolute(value))
         throw new Error('Use one value per option and absolute paths; see --help');
-      values.set(flag, flag === '--issue-target' ? value : path.resolve(value));
+      values.set(flag, project ? value : path.resolve(value));
     }
   }
   const runnerRoot = values.get('--runner-root');
@@ -53,6 +55,7 @@ export async function runProbe(args, { smoke = false } = {}) {
   cases.push(backgroundWorkspace(runnerRoot));
   cases.push(menuPresentation(runnerRoot));
   cases.push(quickSettings(runnerRoot));
+  cases.push(taskInterruptCase(runnerRoot, values.get('--task-target')));
   cases.push(runnerIssueSubmission(runnerRoot, false, false, values.get('--issue-target')),
     runnerIssueSubmission(runnerRoot, true, false, values.get('--issue-target')),
     runnerIssueSubmission(runnerRoot, false, true));
@@ -65,6 +68,7 @@ export async function runProbe(args, { smoke = false } = {}) {
     console.log('Repeat --case to select cases. Without selectors the npm entry runs the displayed smoke cases; the direct hub.mjs entry runs the installation/configuration/read-only cases.');
     for (const spec of cases) console.log('  ' + spec.id + ' (' + spec.presentation + ')');
     console.log('  provider-work (both Quick Settings work cases)');
+    console.log('  --task-target <registered disposable Project> is required for task-interrupt-resume');
     console.log('See tools/native-probe/README.md for case prerequisites and Provider work effects.');
     return;
   }

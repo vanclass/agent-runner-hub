@@ -256,6 +256,15 @@ Controlled Windows launches use explicit NULL standard-handle slots with `STARTF
 
 Runner owns canonical settings, command availability and foreground coordination. The native control worker uses one authenticated Local Control connection for Query, Event and Command traffic. It opts in to advertised event topics and acquires the initial views under that subscription. The existing PTY channel carries typed control snapshots, operation receipts and notification payloads alongside terminal output. The exit event carries the final native snapshot. A gap, incomplete marker or successor invalidates coverage. Native reestablishes delivery and Hub reconciles the relevant owner views. Disconnects leave unconfirmed operation results uncertain. Foreground confirmation retains its native deadline semantics.
 
+Runner's queued acknowledgement confirms admission to its queue. A slash command
+such as `/resume` can finish after the resumed TaskRun settles. When the native
+completion wait expires, Hub reports uncertainty for that request and retains its
+ID for the authenticated final reply. The original pipes and event coverage
+stay active, and the request is sent once. A newer authoritative observation
+supersedes an older delayed observation, while the exact command receipt can
+still settle. Pipe, framing and response identity failures retain the native
+disconnect path.
+
 `runnerControl.ts` distributes native snapshots and validated notifications to the session's configuration, Work, recovery, image, Brief and Run owners. Native applies `runner.observation.changed` to the observation snapshot, updating its serial, timestamp and freshness. It publishes each updated snapshot to Hub, including updates while coverage is already current, and protects it from older in-flight observation results. Work, Brief and Run consume their own payloads. Initial acquisition and bounded subscription repair still use `observe`, and explicit requests can obtain information missing from covered observations or completed command snapshots. Quick Settings uses authenticated Runner observations for tab settings and presents confirmations through the existing Runner interaction owner. Recovery retains its authenticated action with a human-readable status label.
 
 Terminal scrolling stays inside xterm. `ComposerPresentation.tsx` owns both composers' three-row initial height, upward growth and measured workspace limit, reserving about three log rows plus output chrome, generated previews and the activity footer. Attachment metadata and text scroll in separate bounded regions; outer composer containers do not scroll. Resize, content changes and remounting recalculate geometry. Submission compacts the editor; retained draft edits expand it again. Draft, submission and reference state remain with their respective entry owners. Focused checks are `tests/e2e/log-viewport.mjs`, `composer-submission.mjs` and `composer-attachments.mjs`; browser wheel simulation and native programmatic scrolling do not establish physical wheel behavior.

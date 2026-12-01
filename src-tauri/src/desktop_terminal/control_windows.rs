@@ -249,7 +249,8 @@ fn serve(read: &OwnedHandle, write: &OwnedHandle, protocol: &mut Protocol, key: 
                     && protocol.has_unsettled_requests() { break; }
                 let (request, admitted) = deferred.pop_front().unwrap();
                 if matches!(request, Request::Observe) {
-                    if let Some((&id, _)) = protocol.pending.iter().find(|(_, p)| p.kind == super::RequestKind::Observe) {
+                    if let Some((&id, _)) = protocol.pending.iter()
+                        .find(|(_, p)| p.kind == super::RequestKind::Observe && !p.completion_expired) {
                         let _ = admitted.send(Ok(id));
                         continue;
                     }
@@ -286,7 +287,7 @@ fn serve(read: &OwnedHandle, write: &OwnedHandle, protocol: &mut Protocol, key: 
             protocol.written_bytes += count as u64;
         }
         protocol.expire_presentations();
-        if protocol.expired() { return Err("Runner control completion timed out; uncertain commands were not retried"); }
+        if protocol.expire_completion() { snapshot(protocol); }
         if protocol.connection.is_none() && started.elapsed() > Duration::from_secs(30) {
             return Err("Runner did not provide a v1 control hello");
         }

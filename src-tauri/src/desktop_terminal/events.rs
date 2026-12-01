@@ -87,7 +87,7 @@ impl Protocol {
             return Ok(Some(bytes));
         }
         if self.events.observe && self.events.pending.is_none()
-            && !self.pending.values().any(|request| request.kind == RequestKind::Observe) {
+            && !self.pending.values().any(|request| request.kind == RequestKind::Observe && !request.completion_expired) {
             return self.request(None, key).map(Some);
         }
         Ok(None)
@@ -158,7 +158,7 @@ impl Protocol {
             // Already-transmitted requests may return a view sampled before the event.
             if let Some((&id, _)) = self.pending.iter().rev()
                 .find(|(_, request)| self.written_bytes > request.wire_start) {
-                self.observation_event_request = id;
+                self.observation_request_cutoff = self.observation_request_cutoff.max(id);
             }
             self.complete_observation();
             return Some(None);

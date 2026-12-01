@@ -207,6 +207,15 @@ composer, correlates the original Work start and completion, and records sidebar
 transitions through Running and settled Idle. An Unknown transition between two
 Running samples leaves the active-work sidebar check unverified.
 
+The background Windows [`task-interrupt-resume` case](../../tests/native/webdriver/task-interrupt-resume.mjs)
+uses the normally installed Runner and an explicitly named disposable registered
+Project with local publication. It submits TaskRun work, interrupts it, and
+holds suspension past the previous 60-second completion deadline. It correlates
+the scoped Resume timeout with its late final receipt. Native snapshots and
+mounted sidebar and Quick Settings values are observed independently. A second
+successful TaskRun must use the original tab, PTY session and control generation.
+Select it with `--case task-interrupt-resume --runner-root <installed-root> --task-target <fixture-project>`.
+
 [`issue-sidebar-lifecycle`](../../tests/native/webdriver/issue-sidebar-lifecycle.mjs)
 uses the background Windows WebView2 path to correlate the sidebar row and computed
 accessible marker with authentic Local Control observations. The case stages the

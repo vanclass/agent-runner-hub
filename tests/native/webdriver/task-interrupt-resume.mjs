@@ -1,0 +1,160 @@
+import assert from 'node:assert/strict';
+import { BlockedPrerequisite, defineNativeCase, UnverifiedObservation } from '../../../tools/native-probe/case.mjs';
+import { startupMs, subagentCompletionMs } from '../../../tools/native-probe/limits.mjs';
+import { HubActions } from './hub-actions.mjs';
+import { mountedRunner } from './mounted-runner.mjs';
+import { planRequest, readConfigRequest, readyInstalledHub, stopWatching, visibleConnection } from './runner-flow.mjs';
+import { executionReleased, observeSession, workSubmissions } from './runner-observations.mjs';
+
+const pastCompletionDeadlineMs = 65_000;
+const reportOnly = 'Complete the required Runner task report and leave every other file and setting unchanged. '
+  + 'This disposable TaskRun fixture needs no implementation or external effects.';
+
+async function bindFixture(browser, connection, project) {
+  const { run_mode, target } = connection.snapshot.observation;
+  if (run_mode === 'task-run' && target.binding_state === 'bound'
+    && target.owner === 'Project' && target.project === project) return;
+  const desired = { run_mode: 'task-run', target: 'project:' + project };
+  const { result } = await planRequest(browser, connection, desired);
+  const plan = result.reply;
+  if (result.state !== 'accepted' || plan?.plan_status !== 'ready' || plan.required_confirmations?.length) {
+    throw new BlockedPrerequisite('Disposable TaskRun fixture could not be bound: '
+      + JSON.stringify({ code: result.code, errors: plan?.errors, confirmations: plan?.required_confirmations }));
+  }
+  const { result: applied } = await readConfigRequest(browser, connection, {
+    operation: 'session_config.apply', api_version: 1, desired: plan.desired,
+    revision: plan.revision, plan_id: plan.plan_id,
+  });
+  assert.equal(applied.state, 'accepted', 'Fixture configuration failed: ' + (applied.code ?? applied.reply?.code));
+}
+
+export function taskInterruptCase(runnerRoot, project) {
+  return defineNativeCase({
+    id: 'task-interrupt-resume', presentation: 'background',
+    ready(browser) {
+      if (!project) throw new BlockedPrerequisite('Select an exact registered disposable TaskRun target using --task-target.');
+      return readyInstalledHub(browser, runnerRoot);
+    },
+    async run(browser) {
+      const hub = new HubActions(browser);
+      try {
+        await hub.addRunner();
+        const connection = await visibleConnection(browser, runnerRoot);
+        const evidence = {};
+        const observe = async () => {
+          const snapshot = await observeSession(browser, connection.session);
+          if (snapshot.state === 'disconnected') {
+            throw new UnverifiedObservation('Original Runner disconnected: ' + snapshot.detail);
+          }
+          assert.equal(snapshot.features.generation, connection.generation);
+          return snapshot;
+        };
+        const waitFor = (check, message, timeout) => hub.wait(async () => check(await observe()), message, timeout);
+        const submit = async text => {
+          await hub.draft('runner', text);
+          await hub.submit('runner');
+        };
+        const record = async (stage, activity, predicate) => {
+          await waitFor(async snapshot => {
+            if (snapshot.state !== 'ready' || !snapshot.observationCurrent
+              || !snapshot.coverage.includes('runner.observation.changed') || !await predicate(snapshot)) return false;
+            const { selection, session_config: config, context_location: location, target } = snapshot.observation;
+            const account = config?.current_account?.profile_name ?? selection.account;
+            const targetLabel = (location?.kind === 'target' ? location.label : target.project || target.owner) || '—';
+            const ui = await browser.execute(account => {
+              const row = document.querySelector('.runner-row.active');
+              const values = [...document.querySelectorAll('.quick-grid > button')].map(node => node.textContent.trim());
+              return { tab: row?.dataset.runnerId, activity: row?.querySelector('.status-dot')?.classList[1],
+                hasAccount: !!account && values[1] === account, model: values[2], effort: values[3], target: values[6] };
+            }, account);
+            const identity = await mountedRunner(browser, 'identity');
+            assert.deepEqual(identity, { tab: connection.tab, session: connection.session });
+            if (ui.tab !== connection.tab || ui.activity !== activity || snapshot.activity !== activity
+              || !ui.hasAccount || ui.model !== (selection.next_model ?? selection.model)
+              || ui.effort !== (selection.next_reasoning_effort ?? selection.reasoning_effort)
+              || ui.target !== targetLabel) return false;
+            evidence[stage] = { activity, hasAccount: ui.hasAccount, model: ui.model,
+              effort: ui.effort, target: ui.target, observationSerial: snapshot.observationSerial };
+            console.log('TaskRun control observation:', JSON.stringify({ stage, ...evidence[stage] }));
+            return true;
+          }, 'Missing authoritative observation or mounted values at ' + stage, subagentCompletionMs);
+        };
+
+        await bindFixture(browser, connection, project);
+        await record('ready', 'idle', s => s.observation.run_mode === 'task-run' && s.observation.target.owner === 'Project'
+          && s.observation.target.project === project && s.observation.target.binding_state === 'bound');
+
+        await submit('TaskRun interruption acceptance. ' + reportOnly
+          + ' After authoring Task Info and Work Plan, use a harmless PowerShell Start-Sleep -Seconds 100 as validation. '
+          + 'The tester will interrupt this Turn. When the Runner resumes it, use Start-Sleep -Seconds 75 once '
+          + 'before filling the remaining report fields and completing the Turn.');
+        await record('active', 'running', async s => {
+          const work = (await mountedRunner(browser, 'state'))?.work;
+          if (work?.terminal) throw new Error('Initial TaskRun settled before interruption: ' + (work.code || work.outcome));
+          return work?.state === 'active' && s.observation.execution.workflow_kind === 'task'
+            && s.observation.execution.owned_execution_alive;
+        });
+        const first = workSubmissions(await observe()).at(-1);
+        assert.ok(first?.id > 0, 'Original work request must be observable');
+
+        await submit('/interrupt');
+        await record('suspended', 'suspended', s => {
+          const result = s.results.find(item => item.command === '/interrupt');
+          if (result?.state === 'failure' || result?.state === 'rejected')
+            throw new Error('Runner did not suspend: ' + result.code);
+          return s.observation.execution.lifecycle_state === 'TASK_SUSPENDED';
+        });
+        const interrupt = (await observe()).results.find(result => result.command === '/interrupt');
+        assert.ok(interrupt?.id > 0, 'Interrupt request must be observable');
+        console.log('TaskRun request IDs:', JSON.stringify({ work: first.id, interrupt: interrupt.id }));
+        const suspensionStart = performance.now();
+        await waitFor(s => {
+          assert.equal(s.observation?.execution.lifecycle_state, 'TASK_SUSPENDED');
+          return performance.now() - suspensionStart >= pastCompletionDeadlineMs;
+        }, 'Original Runner did not remain suspended beyond the old deadline', startupMs + pastCompletionDeadlineMs);
+        await record('heldSuspended', 'suspended', s => s.observation.execution.lifecycle_state === 'TASK_SUSPENDED');
+
+        await submit('/resume');
+        let resume;
+        await waitFor(s => {
+          resume = s.results.find(result => result.command === '/resume');
+          return !!resume && resume.id > interrupt.id;
+        }, 'No correlated Resume request');
+        await waitFor(s => {
+          resume = s.results.find(result => result.id === resume.id);
+          if (resume?.state === 'rejected' || resume?.state === 'failure') throw new Error('Resume failed: ' + resume.code);
+          return resume?.state === 'outcome-unknown' && resume.code === 'CONTROL_COMPLETION_TIMEOUT'
+            || resume?.state === 'accepted' && resume.phase === 'completed';
+        }, 'No scoped timeout or final Resume receipt', subagentCompletionMs);
+        assert.equal(resume.code, 'CONTROL_COMPLETION_TIMEOUT', 'Resume must exercise the pre-fix deadline');
+        console.log('Scoped Resume timeout:', JSON.stringify({ requestId: resume.id, code: resume.code }));
+        await record('resumingPastDeadline', 'running', s => s.results.some(result =>
+          result.id === resume.id && result.code === 'CONTROL_COMPLETION_TIMEOUT'));
+        await record('completed', 'idle', s => executionReleased(s)
+          && s.results.some(result => result.id === resume.id && result.state === 'accepted' && result.phase === 'completed'));
+        await waitFor(async () => {
+          const mounted = await mountedRunner(browser, 'state');
+          return mounted?.work?.submission_request_id === first.id && mounted.work.terminal
+            && mounted.work.outcome === 'succeeded';
+        }, 'Original TaskRun did not report success', subagentCompletionMs);
+
+        await submit('Target\nOwner: Project\nProject: ' + project + '\n\nGoal\nSame-tab follow-up acceptance. ' + reportOnly);
+        let followUp;
+        await waitFor(s => {
+          followUp = workSubmissions(s).find(result => result.id > resume.id);
+          return !!followUp;
+        }, 'Subsequent instruction was not submitted');
+        await waitFor(async () => {
+          const mounted = await mountedRunner(browser, 'state');
+          return mounted?.work?.submission_request_id === followUp.id && mounted.work.terminal
+            && mounted.work.outcome === 'succeeded';
+        }, 'Subsequent TaskRun did not report success', subagentCompletionMs);
+        await record('followUpCompleted', 'idle', executionReleased);
+        return { ...evidence, generation: connection.generation, tab: connection.tab,
+          session: connection.session, requests: { first: first.id, interrupt: interrupt.id, resume: resume.id, followUp: followUp.id } };
+      } finally {
+        await stopWatching(browser);
+      }
+    },
+  });
+}

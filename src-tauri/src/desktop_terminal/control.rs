@@ -216,6 +216,7 @@ struct Pending {
     presentation: Option<presentation::Delivery>,
     kind: RequestKind, feature: Option<features::Request>, wire_start: u64,
     command: Option<String>, reference: Option<ReferenceRequest>, started: Instant, awaiting_interaction: bool,
+    completion_expired: bool,
     #[cfg(windows)] image: Option<(generated_images::Request, ImageCompletion)>,
 }
 struct Protocol {
@@ -224,7 +225,7 @@ struct Protocol {
     pending: BTreeMap<u64, Pending>, snapshot: Snapshot,
     observed_at: Option<Instant>,
     events: events::Delivery,
-    observation_event_request: u64,
+    observation_request_cutoff: u64,
     #[cfg(windows)] images: std::sync::Arc<generated_images::Images>,
     #[cfg(windows)] image_capability: Option<generated_images::Capability>,
 }
@@ -236,7 +237,7 @@ impl Protocol {
         snapshot.presentation_generation = snapshot.features.generation;
         Self { pid, session, connection: None, next: 0, pending: BTreeMap::new(),
             snapshot, observed_at: None, events: events::Delivery::default(),
-            observation_event_request: 0, queued_bytes: 0, written_bytes: 0,
+            observation_request_cutoff: 0, queued_bytes: 0, written_bytes: 0,
             #[cfg(windows)] images: Default::default(),
             #[cfg(windows)] image_capability: None }
     }
@@ -330,7 +331,7 @@ impl Protocol {
         let kind = if command.is_some() { RequestKind::Command } else if reference.is_some() {
             RequestKind::Reference } else { RequestKind::Observe };
         self.pending.insert(self.next, Pending { kind, feature: None, presentation: None, wire_start: self.queued_bytes,
-            command, reference, started: Instant::now(), awaiting_interaction: false,
+            command, reference, started: Instant::now(), awaiting_interaction: false, completion_expired: false,
             #[cfg(windows)] image: None });
         bytes.push(b'\n');
         self.queued_bytes += bytes.len() as u64;
@@ -382,6 +383,7 @@ impl Protocol {
         }
         let id = packet["request_id"].as_u64().ok_or("Malformed control response")?;
         let pending = self.pending.get(&id).ok_or("Unexpected control response")?;
+        let pending_expired = pending.completion_expired;
         let observing = pending.kind == RequestKind::Observe;
         let status = packet["status"].as_str().ok_or("Malformed control result")?;
         let phase = packet["phase"].as_str();
@@ -395,6 +397,7 @@ impl Protocol {
             (None, "rejected" | "failure") => status,
             _ => return Err("Malformed control result phase"),
         };
+        if pending_expired && !finished { return Ok(()); }
         if pending.presentation.is_some() {
             if finished {
                 let mut delivery = self.pending.remove(&id).unwrap().presentation.unwrap();
@@ -403,11 +406,13 @@ impl Protocol {
             return Ok(());
         }
         if pending.kind == RequestKind::Subscribe && finished {
+            let was_front = self.completion_head().map(|(id, _)| id) == Some(id);
             self.pending.remove(&id);
+            if was_front { self.restart_completion_clock(); }
             self.subscription_reply(id, &packet);
             return Ok(());
         }
-        let superseded = id <= self.observation_event_request;
+        let superseded = id <= self.observation_request_cutoff;
         let observation_code = (observing && finished && state != "accepted").then(|| result_code(&packet)).flatten();
         if matches!(observation_code.as_deref(), Some("AUTHENTICATION_FAILED" | "SESSION_IDENTITY_MISMATCH"
             | "UNSUPPORTED_VERSION" | "INVALID_REQUEST" | "REQUEST_ID_NOT_INCREASING")) {
@@ -423,6 +428,7 @@ impl Protocol {
                 self.snapshot.observation_failure = None;
                 Self::apply_observation(&mut self.snapshot, &mut self.observed_at, &packet["observation"], false)?;
                 self.snapshot.observation_serial += 1;
+                self.observation_request_cutoff = id;
             }
         }
         if observing && finished { self.snapshot.state = "ready".into(); }
@@ -471,16 +477,12 @@ impl Protocol {
             result.code = result_code(&packet);
         }
         if finished {
-            let was_front = self.pending.iter().find(|(_, p)| p.kind != RequestKind::Presentation).map(|(id, _)| *id) == Some(id);
+            let was_front = self.completion_head().map(|(id, _)| id) == Some(id);
             self.pending.remove(&id);
-            if was_front {
-                if let Some((_, next)) = self.pending.iter_mut().find(|(_, p)| p.kind != RequestKind::Presentation) {
-                    next.started = Instant::now();
-                }
-            }
+            if was_front { self.restart_completion_clock(); }
         }
         else if state == "pending-interaction" { self.pending.get_mut(&id).unwrap().awaiting_interaction = true; }
-        if observing && finished && state == "accepted" {
+        if observing && finished && state == "accepted" && !(pending_expired && superseded) {
             self.discover_capabilities(&packet["capabilities"]);
             if !superseded { self.complete_observation(); }
             self.discover_events(&packet["capabilities"]);
@@ -516,11 +518,44 @@ impl Protocol {
         snapshot.observation_age_ms = self.observed_at.map(|time| time.elapsed().as_millis() as u64);
         snapshot
     }
+    fn completion_head(&self) -> Option<(u64, &Pending)> {
+        self.pending.iter().find(|(_, p)| p.kind != RequestKind::Presentation && !p.completion_expired)
+            .map(|(&id, pending)| (id, pending))
+    }
+    fn restart_completion_clock(&mut self) {
+        if let Some((id, _)) = self.completion_head() {
+            self.pending.get_mut(&id).unwrap().started = Instant::now();
+        }
+    }
     fn expired(&self) -> bool {
-        // Runner owns the FIFO and emits no processing-start event. A queued
-        // follower cannot time out while an earlier owner is legitimately busy.
-        self.pending.iter().find(|(_, p)| p.kind != RequestKind::Presentation).is_some_and(|(_, pending)| !pending.awaiting_interaction
+        // The queued acknowledgement does not indicate when Runner starts processing.
+        self.completion_head().is_some_and(|(_, pending)| !pending.awaiting_interaction
             && pending.started.elapsed() > pending.feature.as_ref().map_or(COMPLETION_TIMEOUT, |r| r.wait_limit()))
+    }
+    fn expire_completion(&mut self) -> bool {
+        if !self.expired() { return false; }
+        let (id, pending) = self.completion_head().unwrap();
+        const CODE: &str = "CONTROL_COMPLETION_TIMEOUT";
+        if pending.kind == RequestKind::Observe && id > self.observation_request_cutoff {
+            self.snapshot.observation_failure = Some(ObservationFailure {
+                request_id: id, status: "timeout".into(), phase: None, code: Some(CODE.into()),
+            });
+        }
+        for (state, code) in self.snapshot.results.iter_mut().filter(|r| r.id == id).map(|r| (&mut r.state, &mut r.code))
+            .chain(self.snapshot.references.results.iter_mut().filter(|r| r.id == id).map(|r| (&mut r.state, &mut r.code)))
+            .chain(self.snapshot.features.results.iter_mut().filter(|r| r.id == id).map(|r| (&mut r.state, &mut r.code))) {
+            *state = "outcome-unknown".into();
+            *code = Some(CODE.into());
+        }
+        // A timeout settles the local wait. Runner still owns the original request.
+        let pending = self.pending.get_mut(&id).unwrap();
+        pending.completion_expired = true;
+        #[cfg(windows)]
+        if let Some((_, completion)) = pending.image.take() {
+            let _ = completion.send(Err(generated_images::Failure::unavailable()));
+        }
+        self.restart_completion_clock();
+        true
     }
     fn disconnect(&mut self, detail: &str) {
         let unverified = self.snapshot.observation.is_none();

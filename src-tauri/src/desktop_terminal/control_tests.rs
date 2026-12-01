@@ -516,3 +516,52 @@ fn foreground_observations_wait_for_terminal_answers_without_timing_out() {
     protocol.pending.get_mut(&2).unwrap().started = Instant::now() - Duration::from_secs(120);
     assert!(!protocol.expired());
 }
+
+#[test]
+fn completion_timeout_preserves_fifo_correlation_and_does_not_replay() {
+    let mut p = ready();
+    p.request(Some("/resume".into()), "private").unwrap();
+    p.response(packet(2, "accepted", "queued")).unwrap();
+    p.request(None, "private").unwrap();
+    for request in p.pending.values_mut() {
+        request.started = Instant::now() - Duration::from_secs(61);
+    }
+    assert!(p.expire_completion());
+    assert!(!p.expire_completion(), "queued follower gets its own wait");
+    assert_eq!(p.snapshot.state, "ready");
+    assert_eq!(p.snapshot.results[0].state, "outcome-unknown");
+    assert_eq!(p.snapshot.results[0].code.as_deref(), Some("CONTROL_COMPLETION_TIMEOUT"));
+    p.response(packet(2, "pending-interaction", "awaiting_interaction")).unwrap();
+    assert_eq!(p.snapshot.results[0].state, "outcome-unknown");
+    let mut read = packet(3, "accepted", "completed");
+    read["observation"] = observation();
+    p.response(read).unwrap();
+    assert_eq!(p.snapshot.observation_serial, 2);
+    p.response(packet(2, "accepted", "completed")).unwrap();
+    assert_eq!(p.snapshot.results[0].state, "accepted");
+    assert!(p.pending.is_empty());
+    assert_eq!(p.next, 3);
+    assert!(p.response(packet(2, "accepted", "completed")).is_err());
+}
+
+#[test]
+fn expired_observation_cannot_replace_a_newer_authoritative_view() {
+    let mut p = ready();
+    p.request(None, "private").unwrap();
+    p.pending.get_mut(&2).unwrap().started = Instant::now() - Duration::from_secs(61);
+    assert!(p.expire_completion());
+    assert_eq!(p.snapshot.observation_failure.as_ref().unwrap().request_id, 2);
+    assert!(p.snapshot.observation_current);
+    p.request(None, "private").unwrap();
+    let mut newer = packet(3, "accepted", "completed");
+    newer["observation"] = observation();
+    newer["observation"]["selection"]["model"] = json!("current");
+    p.response(newer).unwrap();
+    let mut older = packet(2, "accepted", "completed");
+    older["observation"] = observation();
+    p.response(older).unwrap();
+    assert_eq!(p.snapshot.observation_serial, 2);
+    assert!(p.snapshot.observation_failure.is_none());
+    assert_eq!(p.snapshot.observation.as_ref().unwrap().selection.model, "current");
+    assert!(p.pending.is_empty());
+}
