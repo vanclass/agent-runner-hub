@@ -105,12 +105,12 @@ export function backgroundWorkspace(runnerRoot) {
         replaced.push(identity(replacement));
       }
       assert.deepEqual(ordered(await tabs.inventory()), [second, first]);
-      return { first, second, replaced, scroll, obsolete, missing, diagnostic };
+      return { first, second, replaced, scroll, obsolete, missing, diagnostic, savedMode };
     },
     async afterRestart(browser, before) {
       const hub = new HubActions(browser);
       const { tabs, settings, observations } = hub;
-      const { first, second } = before;
+      const { first, second, savedMode } = before;
       const restored = await tabs.inventory();
       assert.deepEqual(ordered(restored), [second, first]);
       assert.equal(restored.domains[0].tabs[1].name, 'Background acceptance');

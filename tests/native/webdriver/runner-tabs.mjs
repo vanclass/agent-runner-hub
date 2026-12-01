@@ -104,13 +104,12 @@ export class RunnerTabs {
   }
 
   async restartAll() {
-    if (!await this.dom.state('.runner-management[open]')) await this.dom.click('.runner-management summary');
-    await this.dom.click('.runner-management button');
+    await this.dom.click('.toolbar-restart');
   }
 
   restartStatus() {
     return this.browser.execute(() => ({
-      pending: document.querySelector('.runner-management button')?.disabled ?? null,
+      pending: document.querySelector('.toolbar-restart')?.disabled ?? null,
       messages: Array.from(document.querySelectorAll('.restart-status'), node => node.textContent),
       failures: Array.from(document.querySelectorAll('.restart-status[role="alert"]'), node => node.textContent)
     }));
