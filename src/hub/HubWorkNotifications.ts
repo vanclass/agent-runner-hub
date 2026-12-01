@@ -1,5 +1,6 @@
 import type { RunnerObservation } from './runnerControl';
 import type { RunnerSessions } from './RunnerSessions';
+import { record } from './runnerConfigContract';
 import { issueUserAction, type WorkAttempt, type WorkObservation } from './runnerWork';
 import { selectedNotificationSound, type NotificationCategory, type NotificationSound, type NotificationSoundSelections } from './notificationSounds';
 
@@ -13,6 +14,7 @@ export type WorkCompletion = {
   tabName: string;
   runMode: string;
   project?: string;
+  revision?: string;
   completedAt: number;
 };
 
@@ -114,8 +116,11 @@ export class HubWorkNotifications {
             const context = observationFresh && snapshot.observation?.run_mode === evidence.run_mode
               ? snapshot.observation : undefined;
             const target = context?.target;
+            const revision = evidence.run_mode === 'task-run' && record(evidence.result)
+              ? evidence.result.revision : undefined;
             this.completed({ tabId: view.id, workId, tabName: view.name, runMode: evidence.run_mode,
               project: target?.binding_state === 'bound' ? target.project || undefined : undefined,
+              ...(typeof revision === 'string' && revision.trim() ? { revision } : {}),
               completedAt: Date.now() });
           }
         }

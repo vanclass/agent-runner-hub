@@ -14,7 +14,8 @@ import {
 } from './notificationSounds';
 
 export type NotificationSoundSettingsProps = {
-  desktopToasts: Pick<ReturnType<typeof useDesktopWorkToasts>, 'settings' | 'setEnabled' | 'setDisplay'>;
+  desktopToasts: Pick<ReturnType<typeof useDesktopWorkToasts>,
+    'settings' | 'setEnabled' | 'setDisplay' | 'setCopyRevision' | 'setActivateHub'>;
   selections: NotificationSoundSelections;
   player: NotificationSoundPlayer;
   onSave: (category: NotificationCategory, sound: NotificationSound) => void;
@@ -52,12 +53,13 @@ export function NotificationSoundSettings({ desktopToasts, selections, player, o
   </>;
 }
 
-function DesktopWorkSettings({ settings, setEnabled, setDisplay }: NotificationSoundSettingsProps['desktopToasts']) {
+function DesktopWorkSettings({ settings, setEnabled, setDisplay,
+  setCopyRevision, setActivateHub }: NotificationSoundSettingsProps['desktopToasts']) {
   const { t } = useHubTranslation();
   const heading = useId();
   const monitorLabel = useId();
   const [displays, setDisplays] = useState<DesktopDisplay[] | null>();
-  const { enabled, display } = settings;
+  const { enabled, display, copyRevision, activateHub } = settings;
   useEffect(() => {
     let active = true;
     let request = 0;
@@ -79,6 +81,10 @@ function DesktopWorkSettings({ settings, setEnabled, setDisplay }: NotificationS
     <div id={heading} className="notification-menu-heading">{t('desktopNotifications.title')}</div>
     <MenuItem id="work-popup" label={t('desktopNotifications.popup')} checked={enabled}
       value={t(enabled ? 'desktopNotifications.show' : 'desktopNotifications.hide')} onSelect={() => setEnabled(!enabled)} />
+    <MenuItem id="work-copy-revision" label={t('desktopNotifications.copyRevision')} checked={copyRevision}
+      onSelect={() => setCopyRevision(!copyRevision)} />
+    <MenuItem id="work-activate-hub" label={t('desktopNotifications.activateHub')} checked={activateHub}
+      onSelect={() => setActivateHub(!activateHub)} />
     <div role="group" aria-labelledby={monitorLabel}>
       <div id={monitorLabel} className="notification-menu-heading">{t('desktopNotifications.monitor')}</div>
       <MenuItem id="work-display-primary" label={t('desktopNotifications.usePrimary')} radio

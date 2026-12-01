@@ -14,12 +14,15 @@ export const desktopDisplaysChanged = 'desktop-work-displays-changed';
 export type DesktopDisplay = { number: number; primary: boolean };
 
 export type ToastIdentity = Pick<WorkCompletion, 'tabId' | 'workId'>;
+type ToastClick = ToastIdentity & { activateHub: boolean };
 export const toastKey = ({ tabId, workId }: ToastIdentity) => JSON.stringify([tabId, workId]);
 
 export type DesktopToastState = {
   theme: 'light' | 'black';
   language: 'en' | 'ko';
   generation: number;
+  copyRevision: boolean;
+  activateHub: boolean;
   cards: readonly WorkCompletion[];
 };
 
@@ -37,6 +40,9 @@ export function useDesktopWorkToasts(sessions: Pick<RunnerSessions, 'get'>,
   const [settings, setSettings] = useState(() => ({
     enabled: preferences.desktopWorkPopups, display: preferences.desktopWorkDisplay, generation: 0,
   }));
+  const [clickSettings, setClickSettings] = useState(() => ({
+    copyRevision: preferences.desktopWorkCopyRevision, activateHub: preferences.desktopWorkActivateHub,
+  }));
   const applied = useRef<Promise<boolean>>();
 
   useEffect(() => {
@@ -45,9 +51,9 @@ export function useDesktopWorkToasts(sessions: Pick<RunnerSessions, 'get'>,
     const main = { target: { kind: 'WebviewWindow', label: 'main' } } as const;
     const listeners = [
       listen(toastReady, () => { if (active) setReady(true); }, main),
-      listen<ToastIdentity>(toastClicked, ({ payload }) => {
-        if (!active || !sessions.get(payload.tabId)) return;
-        select(payload.tabId);
+      listen<ToastClick>(toastClicked, ({ payload }) => {
+        if (!active) return;
+        if (payload.activateHub && sessions.get(payload.tabId)) select(payload.tabId);
         setCards(current => current.filter(card => toastKey(card) !== toastKey(payload)));
       }, main),
     ];
@@ -74,7 +80,7 @@ export function useDesktopWorkToasts(sessions: Pick<RunnerSessions, 'get'>,
     void applied.current?.then(configured => {
       if (!active || !configured) return;
       if (ready) {
-        const state: DesktopToastState = { theme, language, cards, generation: settings.generation };
+        const state: DesktopToastState = { theme, language, cards, generation: settings.generation, ...clickSettings };
         void emitTo({ kind: 'WebviewWindow', label: toastWindow }, toastState, state).catch(() => {});
       } else if (listening && settings.enabled && cards.length && !opening.current) {
         opening.current = true;
@@ -82,13 +88,21 @@ export function useDesktopWorkToasts(sessions: Pick<RunnerSessions, 'get'>,
       }
     });
     return () => { active = false; };
-  }, [cards, theme, language, listening, ready, settings]);
+  }, [cards, theme, language, listening, ready, settings, clickSettings]);
 
   const show = useCallback((work: WorkCompletion) => {
     if (desktopWorkToastsAvailable() && preferences.desktopWorkPopups) setCards(current => [...current, work]);
   }, [preferences]);
   return {
-    show, settings,
+    show, settings: { ...settings, ...clickSettings },
+    setCopyRevision(copyRevision: boolean) {
+      preferences.update({ desktopWorkCopyRevision: copyRevision });
+      setClickSettings(current => ({ ...current, copyRevision }));
+    },
+    setActivateHub(activateHub: boolean) {
+      preferences.update({ desktopWorkActivateHub: activateHub });
+      setClickSettings(current => ({ ...current, activateHub }));
+    },
     setEnabled(enabled: boolean) {
       if (enabled === preferences.desktopWorkPopups) return;
       preferences.update({ desktopWorkPopups: enabled });

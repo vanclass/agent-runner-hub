@@ -70,6 +70,8 @@
     "title": "Desktop Work Notifications",
     "sounds": "Notification sounds",
     "popup": "Work completion popup",
+    "copyRevision": "Copy Task Run revision",
+    "activateHub": "Activate Hub and select originating Runner tab",
     "show": "Show",
     "hide": "Do not show",
     "monitor": "Display monitor",

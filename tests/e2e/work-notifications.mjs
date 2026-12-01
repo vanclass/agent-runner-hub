@@ -28,6 +28,7 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
           return window.toastEvent('desktop-work-toasts-ready');
         }
         if (command === 'plugin:event|emit_to' && args.event === 'desktop-work-toasts-state') {
+          window.toastState = args.payload;
           window.toastCards = args.payload.cards;
           return;
         }
@@ -97,9 +98,25 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     };
     await observation(first, 'issue-run', signal('required', 0, 'silent'));
     await observation(first, 'issue-run', signal('not_required', 0));
-    await work(first, 20, 3, { state: 'succeeded', outcome: 'succeeded', terminal: true });
+    const revision = ' ABC123 ';
+    await work(first, 20, 3, { state: 'succeeded', outcome: 'succeeded', terminal: true, result: { revision } });
     await work(first, 21, 4, { state: 'interrupted', outcome: 'interrupted', terminal: true });
-    await expect.poll(toastCards).toMatchObject([{ workId: '["task","task-20",""]', runMode: 'task-run' }]);
+    await expect.poll(toastCards).toMatchObject([{ workId: '["task","task-20",""]', runMode: 'task-run', revision }]);
+    const outcomes = [
+      ['direct-run', 'direct_turn'], ['issue-run', 'issue'], ['subagent-run', 'subagent_turn'], ['task-run', 'task'],
+    ];
+    for (const [index, [run_mode, kind]] of outcomes.entries()) {
+      await work(first, 30 + index, 5 + index, { run_mode,
+        work_id: { kind, id: 'result-' + index }, state: 'succeeded', outcome: 'succeeded', terminal: true,
+        result: { revision: run_mode === 'task-run' ? '  ' : revision } });
+    }
+    await expect.poll(async () => (await toastCards()).slice(1).map(card => card.runMode))
+      .toEqual(outcomes.map(([mode]) => mode));
+    for (const card of (await toastCards()).slice(1)) {
+      expect(card).not.toHaveProperty('revision');
+      await page.evaluate(card => window.toastEvent('desktop-work-toast-clicked', { ...card, activateHub: false }), card);
+    }
+    await expect.poll(async () => (await toastCards()).length).toBe(1);
     expect(await reads()).toEqual([]);
     expect(await started()).toBe(0);
     for (const [category, sound] of [['userRequest', 'request-test.wav'], ['workCompleted', 'success-test.wav'],
@@ -172,7 +189,8 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     expect(await page.evaluate(() => window.toastOpens)).toBe(1);
     const [firstCard, ...secondCards] = await toastCards();
     expect(secondCards.every(card => card.tabId === secondCards[0].tabId && card.tabId !== firstCard.tabId)).toBe(true);
-    await page.evaluate(card => window.toastEvent('desktop-work-toast-clicked', card), secondCards[0]);
+    expect(secondCards[0]).not.toHaveProperty('revision');
+    await page.evaluate(card => window.toastEvent('desktop-work-toast-clicked', { ...card, activateHub: true }), secondCards[0]);
     await expect(page.locator('.runner-row.active')).toContainText(secondCards[0].tabName);
     await expect.poll(async () => (await toastCards()).map(card => card.workId))
       .toEqual([firstCard.workId, ...secondCards.slice(1).map(card => card.workId)]);
@@ -190,6 +208,24 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     await save('workCompleted', 'success-test.wav');
     const popup = appItem(page, 'work-popup');
     const display = appItem(page, 'work-display-1');
+    const copyRevision = appItem(page, 'work-copy-revision');
+    const activateHub = appItem(page, 'work-activate-hub');
+    await expect(copyRevision).toHaveAccessibleName('Copy Task Run revision');
+    await expect(activateHub).toHaveAccessibleName('Activate Hub and select originating Runner tab');
+    await expect(copyRevision).toHaveAttribute('aria-checked', 'false');
+    await expect(activateHub).toHaveAttribute('aria-checked', 'true');
+    await copyRevision.click();
+    await expect(activateHub).toHaveAttribute('aria-checked', 'true');
+    await activateHub.click();
+    await expect(copyRevision).toHaveAttribute('aria-checked', 'true');
+    await expect(activateHub).toHaveAttribute('aria-checked', 'false');
+    const clickSettings = { copyRevision: true, activateHub: false };
+    await expect.poll(() => page.evaluate(() => window.toastState)).toMatchObject(clickSettings);
+    expect(JSON.parse(await stored())).toMatchObject({ desktopWorkCopyRevision: true, desktopWorkActivateHub: false });
+    await page.evaluate(card => window.toastEvent('desktop-work-toast-clicked', { ...card, activateHub: false }), firstCard);
+    await expect(page.locator('.runner-row.active')).toContainText(secondCards[0].tabName);
+    await expect.poll(async () => (await toastCards()).map(card => card.workId))
+      .toEqual(secondCards.slice(1).map(card => card.workId));
     await expect(popup).toContainText('Show');
     await expect(appItem(page, 'work-display-2')).toContainText('Primary');
     await expect(appItem(page, 'work-display-primary')).toHaveAttribute('aria-checked', 'true');

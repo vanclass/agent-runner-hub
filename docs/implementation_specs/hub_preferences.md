@@ -50,13 +50,19 @@ The category menu stays in place while the fixed-size selector is open, includin
 
 On Windows, Settings → Notifications includes Desktop Work Notifications alongside the sound settings. HubPreferences stores optional version 1 fields `desktopWorkPopups` and `desktopWorkDisplay`. Missing fields enable popups and follow the current primary display. A specific choice stores the numeric Windows display selection. The list marks the actual primary display and disables monitor selection while popups are off.
 
+The same section has independent toggles for Copy Task Run revision and Activate Hub and select originating Runner tab. Version 1 preferences store these as optional `desktopWorkCopyRevision` and `desktopWorkActivateHub` booleans. Older preferences default to copying off and activation on.
+
 While popups are enabled, the deduplicated whole-work success event adds a desktop card, including when Work Completed sound is Silent. The in-memory queue identifies each card by Runner tab and Work. Disabling clears visible and pending cards, hides the window, and prevents popup delivery until re-enabled. Work detection and sound playback continue while disabled, and re-enabling starts with an empty queue.
 
 The Windows adapter numbers active `QueryDisplayConfig` paths in priority order and joins them to Tauri monitors by the source GDI name from `DisplayConfigGetDeviceInfo`. Windows documents path priority separately from Settings Identify, so the Identify overlay is the independent check for a given topology. If the join is ambiguous or the topology is incomplete, the list reports that display numbers are unavailable. The primary monitor is the fallback for unavailable selections, and the saved number is retained. Native display-change messages refresh the list and placement.
 
 One reusable, frameless window shares the Hub's theme and localization. The oldest card anchors the stack at the selected monitor's bottom-right work area independently of the Hub window. Changing the display moves a visible stack without activation. Additional cards stack above it, with overflow held in order until room opens. Visible cards slide and fade in, and dismissal fades the card and compacts the stack. Cards persist until clicked, their tab closes, or popups are disabled.
 
-The native window shows without activation or a taskbar entry. Its input region follows the cards and leaves gaps available to the underlying application. A card click requests Windows foreground activation and restores a minimized Hub. The Hub selects the originating tab through its existing selection path and dismisses that card. Windows controls whether a foreground request succeeds. Closing the main Hub destroys the notification window and releases the queue.
+The native window shows without activation or a taskbar entry. Its input region follows the cards and leaves gaps available to the underlying application.
+
+When copying is enabled, a card click writes the exact revision from the held TaskRun Work observation to the Windows clipboard before invoking the native click command. Revision evidence stays in the in-memory card state and is never rendered. Direct Run, Issue Run and Subagent Run supply no copyable revision. The toast window uses the existing TauriNativeIO clipboard plugin with text-write permission scoped to that window.
+
+The native click proceeds after a clipboard failure or when revision evidence is absent. With activation enabled it restores a minimized Hub, requests Windows foreground activation and selects the originating Runner tab. Windows controls whether a foreground request succeeds. With activation disabled, the Hub window and selected tab are left alone. Both branches dismiss only the card identified by its Runner tab and Work. Closing the main Hub destroys the notification window and releases the queue.
 
 ## Single Entry boundary and reuse
 

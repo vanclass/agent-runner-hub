@@ -70,6 +70,8 @@
     "title": "데스크톱 작업 알림",
     "sounds": "알림음",
     "popup": "작업 완료 팝업",
+    "copyRevision": "Task Run 리비전 복사",
+    "activateHub": "Hub를 활성화하고 해당 Runner 탭 선택",
     "show": "표시",
     "hide": "표시 안 함",
     "monitor": "표시할 모니터",

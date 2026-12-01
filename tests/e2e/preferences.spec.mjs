@@ -56,18 +56,33 @@ test('desktop Work popup settings restore and default within version 1 preferenc
     const { HubPreferences } = await import('/src/hub/preferences.ts');
     const preferences = new HubPreferences();
     const snapshot = store => ({ enabled: store.desktopWorkPopups, display: store.desktopWorkDisplay,
-      issue: store.issue });
+      copyRevision: store.desktopWorkCopyRevision, activateHub: store.desktopWorkActivateHub, issue: store.issue });
     const before = snapshot(preferences);
     preferences.update({ desktopWorkPopups: false, desktopWorkDisplay: 2 });
+    preferences.update({ desktopWorkCopyRevision: true });
+    const copyOnly = snapshot(new HubPreferences());
+    preferences.update({ desktopWorkActivateHub: false });
     const persisted = JSON.parse(localStorage.getItem(key));
     const restored = snapshot(new HubPreferences());
-    preferences.update({ desktopWorkPopups: true, desktopWorkDisplay: null });
-    return { before, persisted, restored, reset: snapshot(new HubPreferences()) };
+    preferences.update({ desktopWorkCopyRevision: 'false', desktopWorkActivateHub: 1 });
+    const rejected = snapshot(preferences);
+    preferences.update({ desktopWorkPopups: true, desktopWorkDisplay: null,
+      desktopWorkCopyRevision: false, desktopWorkActivateHub: true });
+    const reset = snapshot(new HubPreferences());
+    const malformed = ['desktopWorkCopyRevision', 'desktopWorkActivateHub'].map(field => {
+      localStorage.setItem(key, JSON.stringify({ ...persisted, [field]: null }));
+      return !!new HubPreferences().issue;
+    });
+    return { before, copyOnly, persisted, restored, rejected, reset, malformed };
   }, key);
-  expect(result.before).toEqual({ enabled: true, display: null, issue: '' });
-  expect(result.persisted).toEqual({ ...legacy, desktopWorkPopups: false, desktopWorkDisplay: 2 });
-  expect(result.restored).toEqual({ enabled: false, display: 2, issue: '' });
+  expect(result.before).toEqual({ enabled: true, display: null, copyRevision: false, activateHub: true, issue: '' });
+  expect(result.copyOnly).toEqual({ ...result.before, enabled: false, display: 2, copyRevision: true });
+  expect(result.persisted).toEqual({ ...legacy, desktopWorkPopups: false, desktopWorkDisplay: 2,
+    desktopWorkCopyRevision: true, desktopWorkActivateHub: false });
+  expect(result.restored).toEqual({ ...result.copyOnly, activateHub: false });
+  expect(result.rejected).toEqual(result.restored);
   expect(result.reset).toEqual(result.before);
+  expect(result.malformed).toEqual([true, true]);
 });
 test('saved Korean is ready for the first rendered shell and survives a new page', async ({ page, context }, testInfo) => {
   await seed(page, JSON.stringify({ ...defaults, language: 'ko', theme: 'black' }));

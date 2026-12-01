@@ -1,10 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 import { initializeHubLanguage, useHubTranslation } from './i18n';
 import { runModeLabel } from './runModeLabel';
 import { StatusMarker } from './Sidebar';
-import { toastKey, toastState, toastWindow, type DesktopToastState, type ToastIdentity } from './desktopWorkToasts';
+import { toastKey, toastState, toastWindow, type DesktopToastState } from './desktopWorkToasts';
 import type { WorkCompletion } from './HubWorkNotifications';
 import './desktopWorkToasts.css';
 
@@ -15,7 +16,9 @@ const gap = 8;
 // 카드 모서리 반경입니다. 값을 늘리면 모서리가 둥글어지고, 줄이면 각이 뚜렷해집니다.
 const radius = 6;
 
-const empty: DesktopToastState = { theme: 'light', language: 'en', cards: [], generation: 0 };
+const empty: DesktopToastState = {
+  theme: 'light', language: 'en', cards: [], generation: 0, copyRevision: false, activateHub: true,
+};
 const stackStyle = { '--toast-height': cardHeight + 'px', '--toast-radius': radius + 'px' } as CSSProperties;
 const viewport = () => ({ height: innerHeight, scale: devicePixelRatio });
 
@@ -102,9 +105,13 @@ function ToastCards({ state }: { state: DesktopToastState }) {
   }, [state.cards, capacity]);
   useCardRegions(host, state.generation);
 
-  function activate(card: ToastIdentity) {
-    const { tabId, workId } = card;
-    void invoke('desktop_work_toasts_activate', { tabId, workId, generation: state.generation }).catch(() => {});
+  async function activate({ tabId, workId, revision }: WorkCompletion) {
+    if (state.copyRevision && revision) {
+      await writeText(revision).catch(() => {});
+    }
+    await invoke('desktop_work_toasts_activate', {
+      tabId, workId, generation: state.generation, activateHub: state.activateHub,
+    }).catch(() => {});
   }
 
   return <div ref={host} className="hub work-toast-stack" data-theme={state.theme} style={stackStyle}>
@@ -112,7 +119,7 @@ function ToastCards({ state }: { state: DesktopToastState }) {
       const dismissing = !state.cards.includes(card);
       return <div className="work-toast-slot" key={toastKey(card)} style={{ bottom: index * (cardHeight + gap) }}>
         <button type="button" className={'work-toast-card' + (dismissing ? ' dismissing' : '')}
-          disabled={dismissing} onClick={() => activate(card)}
+          disabled={dismissing} onClick={() => { void activate(card); }}
           onAnimationEnd={() => {
             if (dismissing) setShown(current => visibleCards(current.filter(item => item !== card), state.cards, capacity));
           }}>

@@ -13,7 +13,8 @@ export type HubTheme = 'light' | 'black';
 export type HubPreferencesValue = { version: 1; language: HubLanguage; theme: HubTheme; terminalTheme?: TerminalThemePreference; singleEntry: EntryDefaults;
   runnerSelections?: Record<string, EntryDefaults>; confirmRunnerRemoval: boolean; shortcuts?: ShortcutMap; domainDisplay?: DomainDisplay;
   hubLogRetentionDays?: number; notificationSounds?: NotificationSoundSelections;
-  desktopWorkPopups?: boolean; desktopWorkDisplay?: number | null };
+  desktopWorkPopups?: boolean; desktopWorkDisplay?: number | null;
+  desktopWorkCopyRevision?: boolean; desktopWorkActivateHub?: boolean };
 export const hubPreferencesKey = 'agent-runner-hub.preferences.v1';
 export const defaultHubPreferences = (): HubPreferencesValue => ({ version: 1, language: 'en', theme: 'light', singleEntry: {}, confirmRunnerRemoval: true });
 const validTerminalTheme = (value: unknown): value is TerminalThemePreference =>
@@ -114,8 +115,11 @@ export class HubPreferences {
       this.committed = raw;
       if (raw === null) return;
       const value: unknown = JSON.parse(raw);
-      if (!object(value) || !keys(value, ['version', 'language', 'theme', 'terminalTheme', 'singleEntry', 'runnerSelections', 'confirmRunnerRemoval', 'shortcuts', 'domainDisplay', 'hubLogRetentionDays', 'notificationSounds', 'desktopWorkPopups', 'desktopWorkDisplay']) || value.version !== 1
+      if (!object(value) || !keys(value, ['version', 'language', 'theme', 'terminalTheme', 'singleEntry', 'runnerSelections', 'confirmRunnerRemoval', 'shortcuts', 'domainDisplay', 'hubLogRetentionDays', 'notificationSounds',
+        'desktopWorkPopups', 'desktopWorkDisplay', 'desktopWorkCopyRevision', 'desktopWorkActivateHub']) || value.version !== 1
         || (value.desktopWorkPopups !== undefined && typeof value.desktopWorkPopups !== 'boolean')
+        || (value.desktopWorkCopyRevision !== undefined && typeof value.desktopWorkCopyRevision !== 'boolean')
+        || (value.desktopWorkActivateHub !== undefined && typeof value.desktopWorkActivateHub !== 'boolean')
         || (value.desktopWorkDisplay !== undefined && !validDesktopWorkDisplay(value.desktopWorkDisplay))
         || (value.terminalTheme !== undefined && !validTerminalTheme(value.terminalTheme))
         || (value.hubLogRetentionDays !== undefined && !validRetentionDays(value.hubLogRetentionDays))
@@ -135,6 +139,8 @@ export class HubPreferences {
         ...(value.notificationSounds !== undefined ? { notificationSounds: restoreNotificationSounds(value.notificationSounds) } : {}),
         ...(typeof value.desktopWorkPopups === 'boolean' ? { desktopWorkPopups: value.desktopWorkPopups } : {}),
         ...(validDesktopWorkDisplay(value.desktopWorkDisplay) ? { desktopWorkDisplay: value.desktopWorkDisplay } : {}),
+        ...(typeof value.desktopWorkCopyRevision === 'boolean' ? { desktopWorkCopyRevision: value.desktopWorkCopyRevision } : {}),
+        ...(typeof value.desktopWorkActivateHub === 'boolean' ? { desktopWorkActivateHub: value.desktopWorkActivateHub } : {}),
         ...(value.domainDisplay ? { domainDisplay: value.domainDisplay as DomainDisplay } : {}),
         confirmRunnerRemoval: value.confirmRunnerRemoval !== false,
         ...(runnerSelections ? { runnerSelections } : {}), ...(shortcuts ? { shortcuts } : {}) };
@@ -158,6 +164,8 @@ export class HubPreferences {
   get notificationSounds() { return this.value.notificationSounds ?? {}; }
   get desktopWorkPopups() { return this.value.desktopWorkPopups ?? true; }
   get desktopWorkDisplay() { return this.value.desktopWorkDisplay ?? null; }
+  get desktopWorkCopyRevision() { return this.value.desktopWorkCopyRevision ?? false; }
+  get desktopWorkActivateHub() { return this.value.desktopWorkActivateHub ?? true; }
   saveNotificationSound(category: NotificationCategory, sound: NotificationSound) {
     if (!validNotificationSound(sound)) return;
     this.update({ notificationSounds: { ...this.notificationSounds, [category]: sound } });
@@ -165,6 +173,8 @@ export class HubPreferences {
   update(change: Partial<Omit<HubPreferencesValue, 'version'>>) {
     if ('desktopWorkPopups' in change && typeof change.desktopWorkPopups !== 'boolean') return;
     if ('desktopWorkDisplay' in change && !validDesktopWorkDisplay(change.desktopWorkDisplay)) return;
+    if ('desktopWorkCopyRevision' in change && typeof change.desktopWorkCopyRevision !== 'boolean') return;
+    if ('desktopWorkActivateHub' in change && typeof change.desktopWorkActivateHub !== 'boolean') return;
     if ('terminalTheme' in change && !validTerminalTheme(change.terminalTheme)) return;
     if (change.hubLogRetentionDays !== undefined && !validRetentionDays(change.hubLogRetentionDays)) return;
     if (change.domainDisplay !== undefined && !['unified', 'run-mode'].includes(change.domainDisplay)) return;

@@ -267,21 +267,25 @@ fn shape(hwnd: HWND, cards: Vec<CardRect>) -> io::Result<()> {
 }
 
 #[tauri::command]
-pub fn desktop_work_toasts_activate<R: Runtime>(window: Window<R>, tab_id: String, work_id: String, generation: u32) -> Result<(), String> {
+pub fn desktop_work_toasts_activate<R: Runtime>(
+    window: Window<R>, tab_id: String, work_id: String, generation: u32, activate_hub: bool,
+) -> Result<(), String> {
     require_toast(&window)?;
     let toast = window.clone();
     window.run_on_main_thread(move || {
         let settings = settings(&toast);
         if !settings.enabled || settings.generation != generation { return; }
         let Some(main) = toast.app_handle().get_webview_window(MAIN) else { return };
-        if let Ok(hwnd) = main.hwnd() {
-            unsafe {
-                if IsIconic(hwnd.0) != 0 || IsWindowVisible(hwnd.0) == 0 { ShowWindow(hwnd.0, SW_RESTORE); }
-                SetForegroundWindow(hwnd.0);
+        if activate_hub {
+            if let Ok(hwnd) = main.hwnd() {
+                unsafe {
+                    if IsIconic(hwnd.0) != 0 || IsWindowVisible(hwnd.0) == 0 { ShowWindow(hwnd.0, SW_RESTORE); }
+                    SetForegroundWindow(hwnd.0);
+                }
             }
         }
         let _ = main.emit_to(EventTarget::webview_window(MAIN), "desktop-work-toast-clicked",
-            serde_json::json!({ "tabId": tab_id, "workId": work_id }));
+            serde_json::json!({ "tabId": tab_id, "workId": work_id, "activateHub": activate_hub }));
     }).map_err(|e| e.to_string())
 }
 
