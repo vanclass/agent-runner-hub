@@ -477,7 +477,7 @@ registerQuickSettingsLayout({ test, expect, transport, configure, create, genera
 registerSingleEntryWork({ test, expect, transport, configure, create });
 registerHubShortcuts({ test, expect, transport, configure, create, foreground });
 registerBriefSubmission({ test, expect, transport, configure, create });
-registerRunnerTabs({ test, expect, transport, configure, create });
+registerRunnerTabs({ test, expect, transport, configure, create, drop });
 registerRunnerTabRaces({ test, expect, transport, configure, create: createPrepared, records });
 registerRunnerPromotion({ test, expect, transport, configure, create: createPrepared, generatedFixture });
 registerRunnerDiscovery({ test, expect, transport, configure, create: createPrepared, records, generatedFixture });

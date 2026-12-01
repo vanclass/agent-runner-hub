@@ -6,7 +6,7 @@ import { RunnerInput } from './runnerInput';
 import { RunnerGeometry } from './runnerGeometry';
 import { RunnerControl, commandNamed, controlTiming, isRunnerCommand, typedRunArguments, type ControlSnapshot, type RunnerObservation } from './runnerControl';
 import { RunnerReferenceSelection } from './referenceSelection';
-import type { RunnerView } from './model';
+import type { RunnerRemovalRisk, RunnerView } from './model';
 import { SingleEntry, idleReason, type EntryDefaults } from './singleEntry';
 import { FailedSubmissionDrafts, prepareTaskRunInstruction, SubmissionQueue, submissionOutcome, type SubmissionReceipt } from './runnerSubmission';
 import { RunnerWorkspace, type RunnerTabRecord } from './RunnerWorkspace';
@@ -362,6 +362,29 @@ export class RunnerSession {
     return !execution.owned_execution_alive && !attention.foreground_interaction_active
       && !attention.restart_confirmation_required && !attention.termination_confirmation_active && !attention.account_setup_required;
   }
+  private get removalRisk(): RunnerRemovalRisk {
+    const { control } = this;
+    const { activity, observation, deliveryIncomplete, results } = control.snapshot;
+    const work = control.work.activity;
+    if (this.disposed || this.terminationIssue || this.nativeState !== 'open' || !this.pty
+      || this.view.status !== 'running' || !control.observationFresh || !observation || deliveryIncomplete
+      || activity === 'unknown' || !activity || work === 'unknown') return 'unknown';
+    if (this.view.submitting || this.submissionUncertain || control.config.uncertain || this.references.hasUncertainMutation
+      || results.some(result => result.state === 'outcome-unknown')) return 'unknown';
+    if (activity === 'running' || activity === 'attention' || activity === 'suspended') return 'active';
+    const { execution, attention, issue_run_execution: issue, issue_run_user_action: userAction } = observation;
+    if (work === 'running' || execution.lifecycle_state !== 'INTERACTIVE_READY' || execution.owned_execution_alive !== false
+      || execution.workflow_kind !== '' || attention.foreground_interaction_active || attention.account_setup_required
+      || attention.restart_confirmation_required || attention.termination_confirmation_active
+      || attention.awaiting_user_command_reason || attention.suspension_status !== 'inactive'
+      || observation.run_mode === 'issue-run' && (issue && issue.status !== 'idle' || userAction && userAction.status !== 'not_required'))
+      return 'unknown';
+    if (work === 'attention' || this.recoveringCrash || control.recovery.busy || control.recovery.saved?.reference
+      || this.tabRecord?.manualRecoveryRequired) return 'active';
+    if (!control.work.inventoryCurrent || control.work.blocked || control.work.busy || control.pending
+      || control.recovery.restorationFailed && !control.recovery.contextReconciled) return 'unknown';
+    return 'settled';
+  }
   get tabView(): RunnerView {
     let activity: NonNullable<RunnerView['activity']>;
     const { state, observation, activity: observedActivity } = this.control.snapshot;
@@ -373,7 +396,8 @@ export class RunnerSession {
     else activity = observedActivity ?? 'unknown';
     const issueUserActionRequired = activity === 'attention' && !!observation
       && issueUserAction(undefined, observation) === 'required';
-    return { ...this.view, activity, issueUserActionRequired, unreadCompletion: this.control.work.unread };
+    return { ...this.view, activity, issueUserActionRequired, removalRisk: this.removalRisk,
+      unreadCompletion: this.control.work.unread };
   }
   reserve(token: symbol) {
     if (this.disposed || this.view.closing || this.reservation || this.quick.restorationActive

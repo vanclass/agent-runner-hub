@@ -245,6 +245,7 @@ export class RunnerWork {
     this.inventoryUnverified = false;
   }
   get busy() { return !!this.waiting; }
+  get inventoryCurrent() { return this.coverage && this.discoverySupported && this.inventoryVerified; }
   get writing() { return this.waiting?.request.operation === 'work.submit'; }
   get activity(): WorkActivity {
     const attempt = this.latest(this.attempts.filter(a => !isInputDelivery(a.work) && !a.notSent && (a.uncertain || !a.work?.terminal))) ?? this.current;

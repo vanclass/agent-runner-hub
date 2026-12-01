@@ -229,8 +229,14 @@
     "removeNamed": "Remove {{name}} tab",
     "confirmPreference": "Confirm before removing Runner tab",
     "failures": "Runner cleanup and retained logs",
-    "confirmTitle": "Close {{name}}?",
-    "consequence": "This stops this Runner and its owned processes, including active, suspended or uncertain work. Unsaved input in this tab will be discarded. Other Runner tabs stay open.",
+    "confirmTitle": "Close Runner tab",
+    "target": "Target tab",
+    "consequence": {
+      "settled": "Closing this tab discards any unsaved input in it.",
+      "active": "This tab has unresolved work. Closing it will interrupt the work and discard any unsaved input.",
+      "unknown": "The current work state cannot be confirmed. Work may still be running, and closing this tab may interrupt it. Unsaved input will be discarded."
+    },
+    "otherTabs": "Other Runner tabs stay open.",
     "confirmClose": "Terminate and close tab",
     "cancel": "Keep tab open",
     "closing": "Closing Runner tab…",

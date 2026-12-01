@@ -1,8 +1,22 @@
 import { chooseQuick, expectQuickChoice } from './quick-settings-actions.mjs';
-import { chooseAppPreference } from './application-menu.mjs';
-export function registerRunnerTabs({ test, expect, transport, configure, create }) {
+import { appItem, chooseAppPreference, openAppMenu } from './application-menu.mjs';
+export function registerRunnerTabs({ test, expect, transport, configure, create, drop }) {
   const row = (page, name) => page.locator('.runner-row').filter({ has: page.getByText(name, { exact: true }) });
   const home = page => page.getByRole('button', { name: 'Single Entry', exact: true }).click();
+  async function disableConfirmation(page) {
+    await openAppMenu(page, 'runner');
+    await expect(appItem(page, 'removal')).toBeChecked();
+    await appItem(page, 'removal').click();
+    expect(await page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.preferences.v1'))
+      .confirmRunnerRemoval)).toBe(false);
+    await page.keyboard.press('Escape');
+  }
+  const closeEvidence = page => page.evaluate(() => {
+    const fixture = window.__nativeFixture, session = fixture.sessions.get('pty-1');
+    return { closed: fixture.closed, work: session.feature.work, reads: fixture.observationReads.length,
+      snapshots: fixture.snapshotReads.length,
+      requests: session.feature.requests, tabs: JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).tabs };
+  });
   const middle = async locator => {
     await locator.locator('.nav-row').click({ button: 'middle' });
     await locator.page().getByRole('dialog').getByRole('button', { name: 'Terminate and close tab', exact: true }).click();
@@ -135,6 +149,7 @@ export function registerRunnerTabs({ test, expect, transport, configure, create 
   for (const [outcome, state] of [['suspended', 'suspended'], ['incomplete', 'attention'], ['unknown', 'unknown']]) {
     test(`runner tabs retains nonterminal ${outcome} without completion`, async ({ page }) => {
       await ready(page); await assign(page); await home(page);
+      await disableConfirmation(page);
       await page.evaluate(async ({ outcome, state }) => {
         const fixture = window.__nativeFixture, s = fixture.sessions.get('pty-1');
         s.control.activity = state;
@@ -144,42 +159,99 @@ export function registerRunnerTabs({ test, expect, transport, configure, create 
       const own = row(page, 'Runner 1');
       await expect(own.locator('.status-dot')).toHaveClass(new RegExp(state));
       await expect(own.locator('.unread-completion')).toHaveCount(0);
-      await own.locator('.remove-action').click();
-      await page.keyboard.press('Escape');
-      await expect(own).toBeVisible();
-      expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual([]);
+      const evidence = await closeEvidence(page);
+      for (const method of ['trash', 'middle']) {
+        const invoker = own.locator(method === 'trash' ? '.remove-action' : '.nav-row');
+        await invoker.click({ button: method === 'trash' ? 'left' : 'middle' });
+        await expect(page.locator('#tab-close-consequence')).toContainText(outcome === 'unknown'
+          ? 'The current work state cannot be confirmed.' : 'This tab has unresolved work.');
+        await page.keyboard.press('Escape');
+        await expect(invoker).toBeFocused();
+        await expect(own).toBeVisible();
+      }
+      expect(await closeEvidence(page)).toEqual(evidence);
     });
   }
   for (const language of ['en', 'ko']) {
     test(`runner tabs active sidebar removal confirms ${language}`, async ({ page }, info) => {
-      await ready(page); await assign(page); await home(page);
+      await ready(page); await assign(page); await create(page);
       const own = row(page, 'Runner 1');
+      const neighbor = row(page, 'Runner 2');
       await expect(own.locator('.status-dot.running')).toBeVisible();
+      await disableConfirmation(page);
       await own.locator('.remove-action').click();
+      await expect(page.getByRole('dialog')).toBeVisible();
       await page.keyboard.press('Escape');
-      await expect(page.locator('.workspace-header')).toHaveCount(0);
+      await expect(own.locator('.remove-action')).toBeFocused();
+      await expect(neighbor.locator('.nav-row')).toHaveAttribute('aria-current', 'page');
       expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual([]);
-      await own.locator('.nav-row').click();
       await chooseAppPreference(page, 'settings', 'language', language);
       await page.keyboard.press('Escape');
-      await own.locator('.remove-action').click();
+      const invoker = own.locator('.nav-row');
+      await invoker.click({ button: 'middle' });
       const dialog = page.getByRole('dialog');
       await expect(dialog).toBeVisible();
-      await expect(dialog).toContainText(language === 'en' ? 'active, suspended or uncertain work' : '결과가 불확실한 작업');
+      await expect(dialog.getByRole('heading')).toHaveText(language === 'en' ? 'Close Runner tab' : '러너 탭 닫기');
+      await expect(dialog.locator('dt')).toHaveText(language === 'en' ? 'Target tab' : '대상 탭');
+      await expect(dialog.locator('dd')).toHaveText('Runner 1');
+      await expect(dialog.locator('#tab-close-consequence')).toContainText(language === 'en' ? 'This tab has unresolved work.' : '아직 완료되지 않은 작업이 있습니다.');
+      await expect(dialog.locator('p + .tab-close-actions').locator('xpath=preceding-sibling::*[1]'))
+        .toHaveText(language === 'en' ? 'Other Runner tabs stay open.' : '다른 러너 탭은 유지됩니다.');
       await expect(dialog.getByRole('button', { name: language === 'en' ? 'Keep tab open' : '탭 유지' })).toBeFocused();
+      await expect(dialog).toHaveCSS('width', '460px');
+      await expect(dialog).toHaveCSS('padding', '24px');
+      await expect(dialog).toHaveCSS('border-radius', '12px');
+      const bounds = await dialog.boundingBox();
+      expect(bounds.height).toBeGreaterThanOrEqual(260);
+      expect(bounds.height).toBeLessThanOrEqual(280);
+      await expect(dialog.locator('.tab-close-actions')).toHaveCSS('justify-content', 'flex-end');
+      await expect(dialog.locator('.tab-close-confirm')).toHaveCSS('height', '38px');
+      const evidence = await closeEvidence(page);
       await info.attach(`close-confirm-${language}`, { body: await page.screenshot({ path: info.outputPath('close-confirm.png') }), contentType: 'image/png' });
+      const viewport = page.viewportSize();
+      await page.setViewportSize({ ...viewport, width: 360 });
+      await expect(dialog).toHaveCSS('width', '336px');
+      await page.setViewportSize(viewport);
       await dialog.getByRole('button', { name: language === 'en' ? 'Keep tab open' : '탭 유지' }).click();
+      await expect(invoker).toBeFocused();
       await expect(own).toBeVisible();
-      expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual([]);
+      expect(await closeEvidence(page)).toEqual(evidence);
       await own.locator('.remove-action').click();
-      await dialog.getByRole('button', { name: language === 'en' ? 'Terminate and close tab' : '종료하고 탭 닫기' }).click();
+      await dialog.getByRole('button', { name: language === 'en' ? 'Terminate and close tab' : '작업 중단하고 탭 닫기' }).click();
       await expect(own).toHaveCount(0);
-      await expect(page.locator('.workspace-header')).toHaveCount(0);
+      await expect(neighbor.locator('.nav-row')).toHaveAttribute('aria-current', 'page');
       await expect.poll(() => page.evaluate(() => window.__nativeFixture.closed)).toEqual(['pty-1']);
-      expect(await page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).tabs)).toEqual([]);
+      expect((await closeEvidence(page)).tabs).toEqual(evidence.tabs.filter(tab => tab.name === 'Runner 2'));
       const before = await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests.length);
       await page.waitForTimeout(1700);
       expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests.length)).toBe(before);
+    });
+  }
+  for (const state of ['stale', 'unavailable', 'disconnected', 'contradictory', 'unresolved Work',
+    'unverified inventory', 'uncertain delivery']) {
+    test(`runner tabs forces confirmation for ${state} despite an idle marker or no current Work`, async ({ page }) => {
+      const options = state === 'unverified inventory' ? { workOperations: ['work.submit', 'work.status'] } : {};
+      await ready(page, options);
+      if (state === 'unresolved Work') await assign(page);
+      else await create(page);
+      await disableConfirmation(page);
+      await page.evaluate(async state => {
+        const fixture = window.__nativeFixture, s = fixture.sessions.get('pty-1');
+        if (state === 'stale') s.control.unverified = true;
+        if (state === 'unavailable') s.control.observation = null;
+        if (state === 'disconnected') s.control.state = 'disconnected';
+        if (state === 'contradictory') s.control.observation.execution.owned_execution_alive = true;
+        if (state === 'unresolved Work') s.control.activity = 'idle';
+        if (state === 'uncertain delivery') s.control.results.push({ id: 950, command: '/run', state: 'outcome-unknown' });
+        await fixture.publish('pty-1');
+      }, state);
+      const before = await closeEvidence(page);
+      const invoker = row(page, 'Runner 1').locator('.remove-action');
+      await invoker.click();
+      await expect(page.locator('#tab-close-consequence')).toContainText('Work may still be running');
+      await page.keyboard.press('Escape');
+      await expect(invoker).toBeFocused();
+      expect(await closeEvidence(page)).toEqual(before);
     });
   }
   test('runner tabs actual idle middle-click removes exact rows and selects next or Single Entry', async ({ page }) => {
@@ -197,6 +269,33 @@ export function registerRunnerTabs({ test, expect, transport, configure, create 
     expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual([]);
     expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-4').control.state)).toBe('ready');
   });
+  for (const settled of ['idle with draft and attachment', 'terminal work']) {
+    test(`runner tabs closes verified ${settled} immediately when confirmation is disabled`, async ({ page }) => {
+      const terminal = settled === 'terminal work';
+      await ready(page, { clipboard: true });
+      if (terminal) {
+        await assign(page);
+        await page.evaluate(async () => {
+          const fixture = window.__nativeFixture, s = fixture.sessions.get('pty-1');
+          s.feature.mode = 'succeeded';
+          s.control.activity = 'idle';
+          await fixture.publish('pty-1');
+        });
+      } else await create(page);
+      await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests
+        .some(request => request.operation === 'work.list'))).toBe(true);
+      await disableConfirmation(page);
+      if (!terminal) {
+        await page.getByRole('textbox', { name: 'Runner instructions', exact: true }).fill('Unsent draft');
+        await drop(page, ['/fixture/one.txt']);
+        await expect(page.locator('.attachment-chip')).toHaveCount(1);
+      }
+      const own = row(page, 'Runner 1');
+      await own.locator('.nav-row').click({ button: 'middle' });
+      await expect(own).toHaveCount(0);
+      await expect(page.getByRole('dialog')).toHaveCount(0);
+    });
+  }
   test('runner tabs persistence failure retains live row and retry removes it', async ({ page }) => {
     await ready(page); await create(page);
     await page.evaluate(() => {

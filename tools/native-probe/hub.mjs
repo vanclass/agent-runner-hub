@@ -54,6 +54,7 @@ export async function runProbe(args, { smoke = false } = {}) {
   cases.push(singleEntryIssueCase(runnerRoot, values.get('--issue-target'), false));
   cases.push(singleEntryIssueCase(runnerRoot, values.get('--issue-target'), true));
   cases.push(issueSidebarLifecycle(values.get('--producer-source')));
+  cases.push(issueSidebarLifecycle(values.get('--producer-source'), true));
   cases.push(attachmentWorkCase(runnerRoot, root));
   cases.push(backgroundWorkspace(runnerRoot));
   cases.push(menuPresentation(runnerRoot));

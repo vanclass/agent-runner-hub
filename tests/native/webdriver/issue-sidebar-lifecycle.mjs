@@ -166,10 +166,11 @@ async function releasePeer(ready) {
   await fs.writeFile(ready.release, 'release\n', { flag: 'wx' });
 }
 
-export function issueSidebarLifecycle(source) {
+export function issueSidebarLifecycle(source, removalPresentation = false) {
   let installation, producer, executableSha256;
   return defineNativeCase({
-    id: 'issue-sidebar-lifecycle', presentation: 'background',
+    id: removalPresentation ? 'runner-removal-presentation' : 'issue-sidebar-lifecycle',
+    presentation: removalPresentation ? 'nonactivating' : 'background',
     async ready(browser, { profile, executable }) {
       installation = path.join(profile, 'issue-sidebar');
       producer = await stageProducer(source, installation);
@@ -179,9 +180,14 @@ export function issueSidebarLifecycle(source) {
       await readyInstalledHub(browser, installation);
     },
     async run(browser) {
-      let root, ready;
+      let root, ready, holdingForCapture = false;
       try {
-        const { tabs, terminal } = new HubActions(browser);
+        const { tabs, terminal, settings } = new HubActions(browser);
+        if (removalPresentation) {
+          await settings.edit('language', 'en');
+          await settings.edit('confirmRemoval', false);
+          assert.equal((await settings.saved()).confirmRunnerRemoval, false);
+        }
         await tabs.add();
         const connection = await visibleConnection(browser, installation);
         let session;
@@ -220,6 +226,12 @@ export function issueSidebarLifecycle(source) {
           submission_request_id: initial.admission.id });
         assert.equal(work.receipt.reply.work.started_event_id, 0, 'Live Interpreter must precede retrospective Work start');
         observed('initial-live', { initial, first, work });
+        if (removalPresentation) {
+          await tabs.requestRemoval(connection.tab);
+          assert.ok(await tabs.removalPrompt(), 'Active work must confirm with the preference disabled');
+          holdingForCapture = true;
+          return { executableSha256, producer, binding, first, work };
+        }
         const id = first.execution.issue_run_id;
         const original = first.execution.interpreter;
         await releasePeer(ready);
@@ -260,12 +272,41 @@ export function issueSidebarLifecycle(source) {
           initial, first, work, wait, gate, resumed, committed, settled, closure };
       } finally {
         // Unblock outstanding fixture work before the existing native owner closes its job.
-        if (ready && ownedPath(root, ready.release)) {
+        // The fixture also releases the peer when the owned control channel closes after capture.
+        if (!holdingForCapture && ready && ownedPath(root, ready.release)) {
           await fs.writeFile(ready.release, 'release\n');
           await fs.writeFile(path.join(root, 'signals', 'stop'), '');
         }
         await stopWatching(browser);
       }
+    },
+    async observe(browser) {
+      const dialog = await browser.execute(() => {
+        const node = document.querySelector('.tab-close-dialog[open]');
+        if (!node) return null;
+        const text = selector => node.querySelector(selector)?.textContent;
+        const { width, height } = node.getBoundingClientRect();
+        const actions = node.querySelector('.tab-close-actions');
+        const confirm = actions.lastElementChild.getBoundingClientRect();
+        return { title: text('h2'), target: text('dd'), label: text('dt'), width, height,
+          consequence: text('#tab-close-consequence'),
+          otherTabs: actions.previousElementSibling.textContent,
+          focus: document.activeElement?.textContent,
+          rightGap: actions.getBoundingClientRect().right - confirm.right,
+          buttonHeight: confirm.height,
+          running: !!document.querySelector('.runner-row.active .status-dot.running') };
+      });
+      assert.ok(dialog?.running && dialog.target && dialog.target !== dialog.title);
+      assert.equal(dialog.title, 'Close Runner tab');
+      assert.equal(dialog.label, 'Target tab');
+      assert.match(dialog.consequence, /unresolved work/);
+      assert.equal(dialog.otherTabs, 'Other Runner tabs stay open.');
+      assert.equal(dialog.focus, 'Keep tab open');
+      assert.ok(Math.abs(dialog.rightGap) <= 1);
+      assert.ok(dialog.buttonHeight >= 36 && dialog.buttonHeight <= 40);
+      assert.equal(dialog.width, 460);
+      assert.ok(dialog.height >= 260 && dialog.height <= 280, 'Active dialog height: ' + dialog.height);
+      return dialog;
     },
   });
 }

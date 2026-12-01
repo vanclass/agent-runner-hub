@@ -50,7 +50,8 @@ type SidebarProps = {
 };
 
 function RunnerRow({ runner, active, onSelect, onRename, onRemove, dropBefore }: {
-  runner: RunnerView; active: boolean; onSelect: () => void; onRename: (name: string) => void; onRemove: () => void;
+  runner: RunnerView; active: boolean; onSelect: () => void; onRename: (name: string) => void;
+  onRemove: (invoker: HTMLButtonElement) => void;
   dropBefore: boolean;
 }) {
   const [editing, setEditing] = useState(false);
@@ -73,7 +74,7 @@ function RunnerRow({ runner, active, onSelect, onRename, onRemove, dropBefore }:
     onAuxClick={event => {
       if (event.button !== 1) return;
       event.preventDefault(); event.stopPropagation();
-      if (!editing) onRemove();
+      if (!editing && rowButton.current) onRemove(rowButton.current);
     }}>
     <button ref={rowButton} className="nav-row" hidden={editing} type="button" autoFocus={active}
       aria-current={active ? 'page' : undefined} onClick={event => { if (event.button === 0) onSelect(); }}
@@ -96,7 +97,7 @@ function RunnerRow({ runner, active, onSelect, onRename, onRemove, dropBefore }:
     {!editing && <button type="button" className="rename-action" aria-label={t('sidebar.renameNamed', { name: runner.name })}
       title={t('sidebar.rename')} onClick={event => { if (event.button === 0) startRename(); }}>✎</button>}
     {!editing && <button type="button" className="remove-action" aria-label={t('tabs.removeNamed', { name: runner.name })}
-      title={t('tabs.close')} onClick={onRemove}>
+      title={t('tabs.close')} onClick={event => onRemove(event.currentTarget)}>
       <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7">
         <path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7" />
       </svg>
@@ -135,7 +136,7 @@ export function Sidebar({ accountUsage, domains, runners, domainDisplay, canDrop
   const captures = domains.map(d => ({ domain: d.id, ids: d.runners.map(r => r.id) }));
   const signature = JSON.stringify(captures);
   useLayoutEffect(cancelDrag, [signature, cancelDrag]);
-  const [removing, setRemoving] = useState<RunnerView>();
+  const [removing, setRemoving] = useState<{ runner: RunnerView; invoker: HTMLButtonElement }>();
   const restart = restarts.snapshot;
   useEffect(() => {
     const resetClick = (event: globalThis.PointerEvent) => {
@@ -219,8 +220,8 @@ export function Sidebar({ accountUsage, domains, runners, domainDisplay, canDrop
   function cancelPointer(event: PointerEvent<HTMLDivElement>) {
     if (dragging.current?.pointerId === event.pointerId) cancelDrag();
   }
-  function remove(runner: RunnerView) {
-    if (confirmRemoval) setRemoving(runner);
+  function remove(runner: RunnerView, invoker: HTMLButtonElement) {
+    if (confirmRemoval || runner.removalRisk !== 'settled') setRemoving({ runner, invoker });
     else onRemove(runner.id);
   }
   return <aside className="sidebar" data-tab-drag={hovered === undefined ? undefined : marker ? 'move' : 'not-allowed'}>
@@ -253,7 +254,7 @@ export function Sidebar({ accountUsage, domains, runners, domainDisplay, canDrop
             {domain.runners.map(runner => <RunnerRow key={runner.id} runner={runner}
               dropBefore={marker?.destination.domain === domain.id && marker.before === runner.id}
               active={selectedId === runner.id} onSelect={() => onSelect(runner.id)} onRename={name => onRename(runner.id, name)}
-              onRemove={() => remove(runner)} />)}
+              onRemove={invoker => remove(runner, invoker)} />)}
           </ul>
           <button type="button" className="add-runner nav-row" aria-label={t('hub.newRunner')}
             title={t(adding ? 'hub.launching' : addDisabled ? 'hub.verifyFirst' : 'hub.newRunner')}
@@ -269,7 +270,9 @@ export function Sidebar({ accountUsage, domains, runners, domainDisplay, canDrop
       </section>}
     </nav>
     {accountUsage}
-    {removing && <RunnerTabRemoval name={removing.name} onCancel={() => setRemoving(undefined)}
-      onRemove={() => { onRemove(removing.id); setRemoving(undefined); }} />}
+    {removing && <RunnerTabRemoval name={removing.runner.name} invoker={removing.invoker}
+      risk={runners.find(runner => runner.id === removing.runner.id)?.removalRisk ?? 'unknown'}
+      onCancel={() => setRemoving(undefined)}
+      onRemove={() => { onRemove(removing.runner.id); setRemoving(undefined); }} />}
   </aside>;
 }

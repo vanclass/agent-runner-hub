@@ -1,27 +1,37 @@
 import { useEffect, useRef } from 'react';
 import { t, useHubTranslation } from './i18n';
+import type { RunnerRemovalRisk } from './model';
 
-export function RunnerTabRemoval({ name, onRemove, onCancel }: {
-  name: string; onRemove: () => void; onCancel: () => void;
+export function RunnerTabRemoval({ name, risk, invoker, onRemove, onCancel }: {
+  name: string; risk: RunnerRemovalRisk; invoker: HTMLButtonElement; onRemove: () => void; onCancel: () => void;
 }) {
   useHubTranslation();
   const dialog = useRef<HTMLDialogElement>(null);
+  const keep = useRef<HTMLButtonElement>(null);
+  const confirmed = useRef(false);
   useEffect(() => {
-    const previous = document.activeElement as HTMLElement | null;
-    dialog.current?.showModal();
-    return () => { dialog.current?.close(); if (previous?.isConnected) previous.focus(); };
-  }, []);
-  return <>
-    <dialog ref={dialog} className="tab-close-dialog" aria-labelledby="tab-close-title"
-      aria-describedby="tab-close-consequence" onCancel={onCancel}>
-      <h2 id="tab-close-title">{t('tabs.confirmTitle', { name })}</h2>
-      <p id="tab-close-consequence">{t('tabs.consequence')}</p>
+    const modal = dialog.current;
+    modal?.showModal();
+    keep.current?.focus();
+    return () => { modal?.close(); if (invoker.isConnected) invoker.focus(); };
+  }, [invoker]);
+  return <dialog ref={dialog} className="tab-close-dialog" aria-labelledby="tab-close-title"
+    aria-describedby="tab-close-target tab-close-consequence tab-close-other-tabs"
+    onCancel={event => { event.preventDefault(); onCancel(); }}>
+      <h2 id="tab-close-title">{t('tabs.confirmTitle')}</h2>
+      <dl id="tab-close-target" className="tab-close-target">
+        <dt>{t('tabs.target')}</dt><dd>{name}</dd>
+      </dl>
+      <p id="tab-close-consequence">{risk === 'settled' ? t('tabs.consequence.settled')
+        : risk === 'active' ? t('tabs.consequence.active') : t('tabs.consequence.unknown')}</p>
+      <p id="tab-close-other-tabs">{t('tabs.otherTabs')}</p>
       <div className="tab-close-actions">
-        <button type="button" autoFocus onClick={onCancel}>{t('tabs.cancel')}</button>
-        <button type="button" onClick={() => {
+        <button ref={keep} type="button" onClick={onCancel}>{t('tabs.cancel')}</button>
+        <button className="tab-close-confirm" type="button" onClick={() => {
+          if (confirmed.current) return;
+          confirmed.current = true;
           onRemove();
         }}>{t('tabs.confirmClose')}</button>
       </div>
-    </dialog>
-  </>;
+  </dialog>;
 }
