@@ -66,8 +66,21 @@
     "limitations": "Preview limitations",
     "limits": "GIFs animate in thumbnails and in the focused viewer. PNG and WebP previews are static. SVGs render as static images without scripts, linked or embedded images, fonts, filters, patterns, or masks. Unreadable, unsupported, invalid, or oversized previews are unavailable. Text previews show the original UTF-8 text."
   },
+  "desktopNotifications": {
+    "title": "Desktop Work Notifications",
+    "sounds": "Notification sounds",
+    "popup": "Work completion popup",
+    "show": "Show",
+    "hide": "Do not show",
+    "monitor": "Display monitor",
+    "usePrimary": "Use primary display",
+    "display": "Display {{number}}",
+    "primary": "Primary",
+    "listFailed": "Windows display numbers unavailable",
+    "missing": "Display {{number}} is unavailable. Using the primary display."
+  },
   "notificationSounds": {
-    "title": "Notification Sounds",
+    "title": "Notifications",
     "userRequest": "User Request",
     "workCompleted": "Work Completed",
     "workInterrupted": "Work Interrupted",

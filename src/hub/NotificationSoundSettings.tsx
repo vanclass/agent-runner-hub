@@ -1,5 +1,9 @@
 
-import { useState } from 'react';
+import { useEffect, useId, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import { desktopDisplaysChanged, desktopWorkToastsAvailable,
+  type DesktopDisplay, type useDesktopWorkToasts } from './desktopWorkToasts';
 import { useHubTranslation } from './i18n';
 import { MenuItem, MenuPanel } from './MenuPanel';
 import { NotificationSoundSelector } from './NotificationSoundSelector';
@@ -10,12 +14,13 @@ import {
 } from './notificationSounds';
 
 export type NotificationSoundSettingsProps = {
+  desktopToasts: Pick<ReturnType<typeof useDesktopWorkToasts>, 'settings' | 'setEnabled' | 'setDisplay'>;
   selections: NotificationSoundSelections;
   player: NotificationSoundPlayer;
   onSave: (category: NotificationCategory, sound: NotificationSound) => void;
 };
 
-export function NotificationSoundSettings({ selections, player, onSave, onBack, flyout }: NotificationSoundSettingsProps & {
+export function NotificationSoundSettings({ desktopToasts, selections, player, onSave, onBack, flyout }: NotificationSoundSettingsProps & {
   onBack: () => void; flyout?: boolean;
 }) {
   const { t } = useHubTranslation();
@@ -31,6 +36,8 @@ export function NotificationSoundSettings({ selections, player, onSave, onBack, 
   return <>
     <MenuPanel label={t('notificationSounds.title')} flyout={flyout}>
       <MenuItem id="back" label={t('menu.back')} icon="‹" onSelect={onBack} />
+      {desktopWorkToastsAvailable() && <DesktopWorkSettings {...desktopToasts} />}
+      {desktopWorkToastsAvailable() && <div className="notification-menu-heading">{t('desktopNotifications.sounds')}</div>}
       {notificationSoundCategories.map(item => {
         const sound = selectedNotificationSound(selections, item.id);
         return <MenuItem key={item.id} id={item.id} label={t(item.label)} value={sound ?? t('notificationSounds.silent')}
@@ -43,4 +50,48 @@ export function NotificationSoundSettings({ selections, player, onSave, onBack, 
       saved={selectedNotificationSound(selections, category.id)} player={player}
       onSelect={sound => onSave(category.id, sound)} onClose={() => setCategory(undefined)} />}
   </>;
+}
+
+function DesktopWorkSettings({ settings, setEnabled, setDisplay }: NotificationSoundSettingsProps['desktopToasts']) {
+  const { t } = useHubTranslation();
+  const heading = useId();
+  const monitorLabel = useId();
+  const [displays, setDisplays] = useState<DesktopDisplay[] | null>();
+  const { enabled, display } = settings;
+  useEffect(() => {
+    let active = true;
+    let request = 0;
+    async function refresh() {
+      if (!active) return;
+      const id = ++request;
+      const result = await invoke<DesktopDisplay[]>('desktop_work_displays').catch(() => null);
+      if (active && id === request) setDisplays(result);
+    }
+    const listener = listen(desktopDisplaysChanged, refresh, { target: { kind: 'WebviewWindow', label: 'main' } });
+    void listener.then(refresh, refresh);
+    return () => {
+      active = false;
+      void listener.then(stop => stop()).catch(() => {});
+    };
+  }, []);
+
+  return <div role="group" aria-labelledby={heading}>
+    <div id={heading} className="notification-menu-heading">{t('desktopNotifications.title')}</div>
+    <MenuItem id="work-popup" label={t('desktopNotifications.popup')} checked={enabled}
+      value={t(enabled ? 'desktopNotifications.show' : 'desktopNotifications.hide')} onSelect={() => setEnabled(!enabled)} />
+    <div role="group" aria-labelledby={monitorLabel}>
+      <div id={monitorLabel} className="notification-menu-heading">{t('desktopNotifications.monitor')}</div>
+      <MenuItem id="work-display-primary" label={t('desktopNotifications.usePrimary')} radio
+        disabled={!enabled} checked={display === null} onSelect={() => setDisplay(null)} />
+      {displays?.map(option => <MenuItem key={option.number} id={'work-display-' + option.number}
+        label={t('desktopNotifications.display', { number: option.number })}
+        value={option.primary ? t('desktopNotifications.primary') : undefined}
+        radio disabled={!enabled} checked={display === option.number} onSelect={() => setDisplay(option.number)} />)}
+      {displays === null && <div role="status" className="notification-sound-menu-status">{t('desktopNotifications.listFailed')}</div>}
+      {displays && display !== null && !displays.some(option => option.number === display)
+        && <div role="status" className="notification-sound-menu-status">
+          {t('desktopNotifications.missing', { number: display })}
+        </div>}
+    </div>
+  </div>;
 }

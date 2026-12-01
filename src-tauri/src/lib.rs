@@ -42,6 +42,10 @@ pub fn run() {
     #[cfg(all(feature = "desktop-terminal", any(target_os = "windows", target_os = "macos")))]
     let builder = desktop_terminal::configure(builder).setup(|app| {
         use tauri::Manager;
+        #[cfg(windows)]
+        if let Some(main) = app.get_webview_window("main") {
+            desktop_work_toasts::watch_displays(main);
+        }
         if let Ok(path) = app.path().app_local_data_dir() {
             let _ = notification_sounds::initialize(&path);
         }

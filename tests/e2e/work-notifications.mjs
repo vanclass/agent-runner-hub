@@ -15,11 +15,14 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
       window.soundStarts = 0;
       window.toastOpens = 0;
       window.toastCards = [];
+      window.displayOptions = [{ number: 1, primary: false }, { number: 2, primary: true }];
       Object.defineProperty(navigator, 'userAgent', { value: 'Windows desktop fixture' });
       window.toastEvent = (event, payload) => invoke('plugin:event|emit_to', {
         target: { kind: 'WebviewWindow', label: 'main' }, event, payload,
       });
       native.invoke = async (command, args) => {
+        if (command === 'desktop_work_displays') return window.displayOptions;
+        if (command === 'desktop_work_toasts_settings') { window.toastSettings = args.settings; return; }
         if (command === 'desktop_work_toasts_open') {
           window.toastOpens++;
           return window.toastEvent('desktop-work-toasts-ready');
@@ -184,20 +187,56 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     await page.evaluate(() => { window.holdEventSound = false; window.releaseEventSound(); });
     await expect.poll(started).toBe(9);
 
-    await work(first, 10, 15, {});
+    await save('workCompleted', 'success-test.wav');
+    const popup = appItem(page, 'work-popup');
+    const display = appItem(page, 'work-display-1');
+    await expect(popup).toContainText('Show');
+    await expect(appItem(page, 'work-display-2')).toContainText('Primary');
+    await expect(appItem(page, 'work-display-primary')).toHaveAttribute('aria-checked', 'true');
+    await display.click();
+    await expect.poll(() => page.evaluate(() => window.toastSettings.display)).toBe(1);
+    await page.evaluate(() => {
+      window.displayOptions = [{ number: 2, primary: true }];
+      return window.toastEvent('desktop-work-displays-changed');
+    });
+    await expect(page.getByRole('status').filter({ hasText: 'Display 1 is unavailable' })).toBeVisible();
+    expect(JSON.parse(await stored()).desktopWorkDisplay).toBe(1);
+    await popup.click();
+    await expect(popup).toContainText('Do not show');
+    await expect(appItem(page, 'work-display-primary')).toBeDisabled();
+    await expect.poll(toastCards).toEqual([]);
+    const soundCount = await started();
+    await work(second, 12, 15, { state: 'succeeded', outcome: 'succeeded', terminal: true });
+    await expect.poll(started).toBe(soundCount + 1);
+    expect(await toastCards()).toEqual([]);
+    await page.evaluate(() => {
+      window.displayOptions = [{ number: 1, primary: false }, { number: 2, primary: true }];
+      return window.toastEvent('desktop-work-displays-changed');
+    });
+    await expect(display).toBeDisabled();
+    await expect(display).toHaveAttribute('aria-checked', 'true');
+    await popup.click();
+    await expect(display).toBeEnabled();
+    await work(first, 13, 16, { state: 'succeeded', outcome: 'succeeded', terminal: true });
+    await expect.poll(async () => (await toastCards()).map(card => JSON.parse(card.workId)[1])).toEqual(['task-13']);
+    expect(await page.evaluate(() => window.toastOpens)).toBe(1);
+    await expect.poll(started).toBe(soundCount + 2);
+    const survivingCard = (await toastCards())[0];
+
+    await work(first, 10, 17, {});
     await page.evaluate(id => window.__nativeFixture.exit(id, 0), first);
-    await work(second, 11, 16, {});
+    await work(second, 11, 18, {});
     await page.evaluate(id => window.__nativeFixture.exit(id, 1), second);
-    await expect.poll(started).toBe(10);
+    await expect.poll(started).toBe(soundCount + 3);
     expect(await reads()).toEqual([...Array(4).fill('request-test.wav'), 'success-test.wav',
       'interrupt-test.wav', 'removed-test.wav', 'removed-test.wav', 'success-test.wav', 'interrupt-test.wav',
-      'interrupt-test.wav']);
+      'success-test.wav', 'success-test.wav', 'success-test.wav', 'interrupt-test.wav']);
     await page.keyboard.press('Tab');
     await expect(page.locator('.application-menu-shield')).toHaveCount(0);
     const active = page.locator('.runner-row.active');
     await active.hover();
     await active.locator('.remove-action').click();
     await page.locator('.tab-close-dialog .tab-close-actions button').last().click();
-    await expect.poll(toastCards).toEqual([firstCard]);
+    await expect.poll(toastCards).toEqual([survivingCard]);
   });
 }

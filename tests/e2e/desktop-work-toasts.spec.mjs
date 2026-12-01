@@ -41,7 +41,7 @@ test('desktop Work cards stay stacked, promote overflow and dismiss by stable id
   await page.evaluate(completedAt => {
     const first = { tabId: 'runner-1', workId: 'work-1', tabName: 'Build docs',
       runMode: 'task-run', project: 'Docs', completedAt };
-    window.toastFixture.update({ theme: 'black', language: 'en', cards: [
+    window.toastFixture.update({ theme: 'black', language: 'en', generation: 0, cards: [
       first, { ...first, workId: 'work-2' },
       { ...first, tabId: 'runner-2', workId: 'work-3', tabName: 'Review', runMode: 'direct-run', project: undefined },
     ] });
@@ -65,11 +65,11 @@ test('desktop Work cards stay stacked, promote overflow and dismiss by stable id
   await expect.poll(positions).toEqual([105, 7]);
   await expect(cards.last()).toContainText('Review');
   await expect(cards.last()).toContainText('Direct Run');
-  expect(await page.evaluate(() => window.toastFixture.clicks)).toEqual([{ tabId: 'runner-1', workId: 'work-1' }]);
+  expect(await page.evaluate(() => window.toastFixture.clicks)).toEqual([{ tabId: 'runner-1', workId: 'work-1', generation: 0 }]);
   await page.evaluate(() => window.toastFixture.useKorean());
   await expect(cards.first()).toContainText('작업 완료');
 
-  await page.evaluate(() => window.toastFixture.update({ theme: 'light', language: 'ko', cards: [] }));
+  await page.evaluate(() => window.toastFixture.update({ theme: 'light', language: 'ko', generation: 1, cards: [] }));
   await expect(cards).toHaveCount(0);
   await expect.poll(() => page.evaluate(() => window.toastFixture.regions)).toEqual([]);
 });

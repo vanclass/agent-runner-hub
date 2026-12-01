@@ -38,3 +38,4 @@
 .notification-sound-actions { align-items: center; margin-top: 12px; }
 .notification-sound-actions [role='status'] { flex: 1; color: var(--muted); font-size: 12px; }
 .notification-sound-menu-status { padding-inline: 8px; color: var(--muted); font-size: 12px; }
+.notification-menu-heading { padding: 6px 8px 2px; color: var(--muted); font-size: 12px; font-weight: 600; }

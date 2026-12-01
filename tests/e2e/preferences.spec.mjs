@@ -47,6 +47,28 @@ test('missing preferences start in English independently of browser language and
   expect(await page.evaluate(key => localStorage.getItem(key), key)).toBeNull();
   await expect(page.getByRole('combobox', { name: /assignment policy/i })).toHaveCount(0);
 });
+
+test('desktop Work popup settings restore and default within version 1 preferences', async ({ page }) => {
+  const legacy = { ...defaults, notificationSounds: { workCompleted: 'Chime.wav' } };
+  await seed(page, JSON.stringify(legacy));
+  await page.goto('/');
+  const result = await page.evaluate(async key => {
+    const { HubPreferences } = await import('/src/hub/preferences.ts');
+    const preferences = new HubPreferences();
+    const snapshot = store => ({ enabled: store.desktopWorkPopups, display: store.desktopWorkDisplay,
+      issue: store.issue });
+    const before = snapshot(preferences);
+    preferences.update({ desktopWorkPopups: false, desktopWorkDisplay: 2 });
+    const persisted = JSON.parse(localStorage.getItem(key));
+    const restored = snapshot(new HubPreferences());
+    preferences.update({ desktopWorkPopups: true, desktopWorkDisplay: null });
+    return { before, persisted, restored, reset: snapshot(new HubPreferences()) };
+  }, key);
+  expect(result.before).toEqual({ enabled: true, display: null, issue: '' });
+  expect(result.persisted).toEqual({ ...legacy, desktopWorkPopups: false, desktopWorkDisplay: 2 });
+  expect(result.restored).toEqual({ enabled: false, display: 2, issue: '' });
+  expect(result.reset).toEqual(result.before);
+});
 test('saved Korean is ready for the first rendered shell and survives a new page', async ({ page, context }, testInfo) => {
   await seed(page, JSON.stringify({ ...defaults, language: 'ko', theme: 'black' }));
   await page.addInitScript(() => {

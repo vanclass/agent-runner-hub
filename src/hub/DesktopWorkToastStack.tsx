@@ -15,7 +15,7 @@ const gap = 8;
 // 카드 모서리 반경입니다. 값을 늘리면 모서리가 둥글어지고, 줄이면 각이 뚜렷해집니다.
 const radius = 6;
 
-const empty: DesktopToastState = { theme: 'light', language: 'en', cards: [] };
+const empty: DesktopToastState = { theme: 'light', language: 'en', cards: [], generation: 0 };
 const stackStyle = { '--toast-height': cardHeight + 'px', '--toast-radius': radius + 'px' } as CSSProperties;
 const viewport = () => ({ height: innerHeight, scale: devicePixelRatio });
 
@@ -24,7 +24,7 @@ function visibleCards(previous: WorkCompletion[], cards: readonly WorkCompletion
   return retained.some(card => !cards.includes(card)) ? retained : cards.slice(0, capacity);
 }
 
-function useCardRegions(host: React.RefObject<HTMLElement>) {
+function useCardRegions(host: React.RefObject<HTMLElement>, generation: number) {
   // Sync native hit coverage only when the visible card bounds change, including during animations.
   const last = useRef('');
   useLayoutEffect(() => {
@@ -41,7 +41,7 @@ function useCardRegions(host: React.RefObject<HTMLElement>) {
       const next = JSON.stringify(regions);
       if (next !== last.current) {
         last.current = next;
-        void invoke('desktop_work_toasts_region', { regions }).catch(() => {});
+        void invoke('desktop_work_toasts_region', { regions, generation }).catch(() => {});
       }
       if (element.getAnimations({ subtree: true }).some(animation => animation.pending || animation.playState === 'running')) {
         frame = requestAnimationFrame(update);
@@ -54,12 +54,6 @@ function useCardRegions(host: React.RefObject<HTMLElement>) {
 
 export function DesktopWorkToastStack() {
   const [state, setState] = useState(empty);
-  const [{ height, scale }, setViewport] = useState(viewport);
-  const [shown, setShown] = useState<WorkCompletion[]>([]);
-  const host = useRef<HTMLDivElement>(null);
-  const { t } = useHubTranslation();
-  const capacity = Math.max(0, Math.floor((height + gap) / (cardHeight + gap)));
-  const time = new Intl.DateTimeFormat(state.language, { hour: 'numeric', minute: '2-digit' });
 
   useEffect(() => {
     let active = true;
@@ -67,6 +61,8 @@ export function DesktopWorkToastStack() {
       if (!active) return;
       initializeHubLanguage(payload.language);
       setState(current => {
+        if (payload.generation < current.generation) return current;
+        if (payload.generation !== current.generation) return payload;
         // Keep the same objects for surviving cards across serialized snapshots.
         const existing = new Map(current.cards.map(card => [toastKey(card), card]));
         return { ...payload, cards: payload.cards.map(card => existing.get(toastKey(card)) ?? card) };
@@ -78,6 +74,17 @@ export function DesktopWorkToastStack() {
       void listening.then(stop => stop()).catch(() => {});
     };
   }, []);
+
+  return <ToastCards key={state.generation} state={state} />;
+}
+
+function ToastCards({ state }: { state: DesktopToastState }) {
+  const [{ height, scale }, setViewport] = useState(viewport);
+  const [shown, setShown] = useState<WorkCompletion[]>([]);
+  const host = useRef<HTMLDivElement>(null);
+  const { t } = useHubTranslation();
+  const capacity = Math.max(0, Math.floor((height + gap) / (cardHeight + gap)));
+  const time = new Intl.DateTimeFormat(state.language, { hour: 'numeric', minute: '2-digit' });
 
   useEffect(() => {
     const resolution = matchMedia(`(resolution: ${scale}dppx)`);
@@ -93,11 +100,11 @@ export function DesktopWorkToastStack() {
   useLayoutEffect(() => {
     setShown(current => visibleCards(current, state.cards, capacity));
   }, [state.cards, capacity]);
-  useCardRegions(host);
+  useCardRegions(host, state.generation);
 
   function activate(card: ToastIdentity) {
     const { tabId, workId } = card;
-    void invoke('desktop_work_toasts_activate', { tabId, workId }).catch(() => {});
+    void invoke('desktop_work_toasts_activate', { tabId, workId, generation: state.generation }).catch(() => {});
   }
 
   return <div ref={host} className="hub work-toast-stack" data-theme={state.theme} style={stackStyle}>

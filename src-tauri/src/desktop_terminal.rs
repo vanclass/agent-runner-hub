@@ -13,12 +13,15 @@ pub fn configure<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
         crate::notification_sounds::list_notification_sounds, crate::notification_sounds::read_notification_sound,
         crate::notification_sounds::open_notification_sound_folder,
         desktop_work_toasts::desktop_work_toasts_open, desktop_work_toasts::desktop_work_toasts_ready,
+        desktop_work_toasts::desktop_work_displays, desktop_work_toasts::desktop_work_toasts_settings,
         desktop_work_toasts::desktop_work_toasts_region, desktop_work_toasts::desktop_work_toasts_activate]);
     #[cfg(not(windows))]
     let builder = builder.invoke_handler(tauri::generate_handler![runner_resolve, runner_observe, runner_command,
         runner_presentation, runner_feature, runner_reference, runner_stage_clipboard, pty_open, pty_write, pty_resize, pty_ack, pty_close, local_file_preview, crate::hub_log::hub_log,
         crate::notification_sounds::list_notification_sounds, crate::notification_sounds::read_notification_sound,
         crate::notification_sounds::open_notification_sound_folder]);
+    #[cfg(windows)]
+    let builder = builder.manage(desktop_work_toasts::State::default());
     builder.manage(Arc::new(crate::hub_log::Store::default())).manage(Arc::new(Sessions::default()))
         .on_window_event(|window, event| {
             #[cfg(windows)]

@@ -57,9 +57,9 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
   const [soundPlayer] = useState(() => new NotificationSoundPlayer());
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [theme, setTheme] = useState<'light' | 'black'>(preferences.value.theme);
-  const showToast = useDesktopWorkToasts(sessions, liveRunners, theme, preferences.value.language, setSelectedId);
+  const desktopToasts = useDesktopWorkToasts(sessions, liveRunners, theme, preferences.value.language, setSelectedId, preferences);
   const [workNotifications] = useState(() => new HubWorkNotifications(
-    () => preferences.notificationSounds, sound => soundPlayer.notify(sound), showToast));
+    () => preferences.notificationSounds, sound => soundPlayer.notify(sound), desktopToasts.show));
   useEffect(() => workNotifications.subscribe(sessions), [sessions, workNotifications]);
   const [launching, setLaunching] = useState(false);
   const launchPending = useRef(false);
@@ -139,7 +139,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
   }
   const appPreferences: ApplicationPreferences = {
     installation, theme, terminalTheme, confirmRemoval, domainDisplay, retentionDays, shortcuts,
-    notificationSounds: { selections: soundSelections, player: soundPlayer, onSave: (category, sound) => {
+    notificationSounds: { desktopToasts, selections: soundSelections, player: soundPlayer, onSave: (category, sound) => {
       preferences.saveNotificationSound(category, sound);
       setSoundSelections(preferences.notificationSounds);
     } },
