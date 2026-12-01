@@ -3,6 +3,7 @@ import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { openPty, type Pty } from '../../.project-config/managed/web-app-desktop/terminal/bridge';
 import { RunnerInput } from './runnerInput';
+import { RunnerGeometry } from './runnerGeometry';
 import { RunnerControl, commandNamed, controlTiming, isRunnerCommand, typedRunArguments, type ControlSnapshot, type RunnerObservation } from './runnerControl';
 import { RunnerReferenceSelection } from './referenceSelection';
 import type { RunnerView } from './model';
@@ -72,6 +73,10 @@ export class RunnerSession {
   private terminalHost?: HTMLElement;
   private openingGeometry = false;
   private fitting = false;
+  private geometry?: RunnerGeometry;
+  private deferredGeometry = false;
+  private geometrySuspended = false;
+  private geometryObservation?: string;
   private disposed = false;
   crashTerminal?: RunnerSession;
   recoveringCrash = false;
@@ -136,6 +141,7 @@ export class RunnerSession {
       recovery.historyWarning === 'incomplete' ? msg('lifecycle.historyIncomplete')
         : recovery.historyWarning === 'unverified' ? msg('lifecycle.historyUnverified') : undefined,
       this.terminationIssue,
+      this.geometrySuspended ? msg('lifecycle.geometrySuspended') : undefined,
     ].filter(Boolean);
   }
   get submissionUncertain() {
@@ -211,7 +217,14 @@ export class RunnerSession {
       if (!this.disposed) {
         this.connected ||= this.control.snapshot.state === 'ready';
         this.observeRestoration();
-        this.captureVerified(); this.observeSubmission(); this.syncTerminalInput(); return this.changed();
+        this.captureVerified(); this.observeSubmission(); this.syncTerminalInput();
+        const { state, terminalGeometrySupported, presentationGeneration, observationSerial } = this.control.snapshot;
+        const geometryObservation = `${state}:${terminalGeometrySupported}:${presentationGeneration}:${observationSerial}`;
+        if (this.geometryObservation !== geometryObservation) {
+          this.geometryObservation = geometryObservation;
+          if (this.deferredGeometry) this.fitAttached();
+        }
+        return this.changed();
       }
     }, catalogs, observeAccountUsage);
     this.quick = new RunnerQuickConfig(this.control, () => this.hubSelections,
@@ -225,6 +238,7 @@ export class RunnerSession {
       this.control.recovery.legacy();
     this.references = new RunnerReferenceSelection(this.control, () => { if (!this.disposed) this.changed(); });
     this.terminal.loadAddon(this.fit);
+    if (this.usesConPty) this.geometry = new RunnerGeometry(this.terminal);
     this.input = new RunnerInput(this.terminal, text => this.queue(new TextEncoder().encode(text)),
       () => this.protocolChanged());
     this.terminal.onWriteParsed(() => this.protocolChanged());
@@ -416,7 +430,10 @@ export class RunnerSession {
       const earlyControl: { id: string; update: unknown }[] = [];
       const request = { runnerLocation: location, cols: this.terminal.cols, rows: this.terminal.rows };
       const pty = await openPty(request, (bytes, consumed) => {
-        if (this.disposed) consumed(); else this.terminal.write(bytes, consumed);
+        if (this.disposed) consumed(); else this.terminal.write(bytes, () => {
+          consumed();
+          this.geometry?.parsedBatch();
+        });
       }, event => {
         if (this.pty && event.id !== this.pty.id) return;
         this.nativeState = event.settled ? 'settled' : 'failed';
@@ -679,10 +696,29 @@ export class RunnerSession {
     if (!size || size.cols === attemptedSize?.cols && size.rows === attemptedSize.rows) return;
     const pty = this.view.status === 'running' ? this.pty : undefined;
     if (!pty) { this.terminal.resize(size.cols, size.rows); return; }
+    if (this.geometry) {
+      if (this.geometrySuspended) return;
+      const { state, terminalGeometrySupported, presentationGeneration } = this.control.snapshot;
+      this.deferredGeometry = true;
+      if (state !== 'ready' || !terminalGeometrySupported || !presentationGeneration) return;
+      this.fitting = true;
+      void this.resizeCoordinated(pty, presentationGeneration, size);
+      return;
+    }
     this.fitting = true;
     // Finish writes already queued in xterm before changing its geometry.
-    // ConPTY may still have older output in flight: resize RPCs carry no stream fence.
     this.terminal.write('', () => { void this.resizeAttached(pty); });
+  }
+  private async resizeCoordinated(pty: Pty, generation: number, size: { cols: number; rows: number }) {
+    const observation = this.geometryObservation;
+    const live = () => !this.disposed && !this.view.closing && this.pty === pty && this.view.status === 'running'
+      && this.control.snapshot.state === 'ready' && this.control.snapshot.presentationGeneration === generation;
+    const result = await this.geometry!.fit(pty.id, generation, size, live);
+    this.fitting = false;
+    this.geometrySuspended = result === 'suspended';
+    this.deferredGeometry = result === 'deferred';
+    if (this.geometrySuspended) this.changed();
+    else this.fitAttached(this.deferredGeometry && observation === this.geometryObservation ? size : undefined);
   }
   private async resizeAttached(pty: Pty) {
     let size: ReturnType<RunnerSession['measuredGeometry']>;
@@ -693,7 +729,7 @@ export class RunnerSession {
       await pty.resize(size.cols, size.rows);
       if (this.disposed || this.view.closing || this.pty !== pty) return;
       const { cols, rows } = size;
-      // Order the fit against local parser writes. Native resize has no VT cutover marker.
+      // Keep legacy platform fits ordered against local parser writes.
       await new Promise<void>((resolve, reject) => this.terminal.write('', () => {
         try {
           if (!this.disposed && !this.view.closing && this.pty === pty)

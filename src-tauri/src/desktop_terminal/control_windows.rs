@@ -10,7 +10,8 @@ use windows_sys::Win32::{Foundation::*, Security::{SECURITY_ATTRIBUTES, Cryptogr
 fn error() -> String { format!("Runner control I/O failed ({})", io::Error::last_os_error().raw_os_error().unwrap_or(0)) }
 enum Request { Observe, Command(String), Reference(ReferenceRequest), Image(generated_images::Request, super::ImageCompletion),
     Feature(super::features::Request),
-    Presentation(super::presentation::Request, u64, super::presentation::Completion) }
+    Presentation(super::presentation::Request, u64, super::presentation::Completion),
+    Geometry(super::geometry::Request, u64, super::presentation::Completion) }
 type Admission = mpsc::Sender<Result<u64, String>>;
 type Published = (Snapshot, Option<Instant>);
 struct SubmitError { detail: String, unknown: bool }
@@ -107,18 +108,28 @@ impl Client {
     }
     fn ready(&self) -> bool { self.state.lock().unwrap().0.state == "ready" }
     pub fn presentation(&self, request: super::presentation::Request, generation: u64) -> Result<serde_json::Value, String> {
+        self.direct("Presentation", "coverage", super::COMPLETION_TIMEOUT + super::DELIVERY_GRACE,
+            |send| Request::Presentation(request, generation, send))
+    }
+    pub fn geometry(&self, request: super::geometry::Request, generation: u64) -> Result<serde_json::Value, String> {
+        self.direct("Terminal geometry", "outcome", super::geometry::LEASE,
+            |send| Request::Geometry(request, generation, send))
+    }
+    fn direct(&self, operation: &str, evidence: &str, wait: Duration,
+        request: impl FnOnce(super::presentation::Completion) -> Request)
+        -> Result<serde_json::Value, String> {
         if self.stopped.load(Ordering::Acquire) || !self.ready() {
-            return Err("Presentation control is unavailable".into());
+            return Err(format!("{operation} control is unavailable"));
         }
-        let deadline = Instant::now() + super::COMPLETION_TIMEOUT + super::DELIVERY_GRACE;
+        let deadline = Instant::now() + wait;
         let (send, receive) = mpsc::channel();
         let (admitted, admission) = mpsc::channel();
-        self.send.try_send((Request::Presentation(request, generation, send), admitted))
-            .map_err(|_| "Presentation request queue unavailable".to_owned())?;
+        self.send.try_send((request(send), admitted))
+            .map_err(|_| format!("{operation} request queue unavailable"))?;
         admission.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .map_err(|_| "Presentation admission unavailable; coverage is unverified".to_owned())??;
+            .map_err(|_| format!("{operation} admission unavailable; {evidence} is unverified"))??;
         receive.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .map_err(|_| "Presentation response unavailable; coverage is unverified".to_owned())?
+            .map_err(|_| format!("{operation} response unavailable; {evidence} is unverified"))?
     }
     fn image_alive(&self) -> bool { !self.stopped.load(Ordering::Acquire) && self.ready() }
     fn image_reply(&self, request: generated_images::Request) -> Result<generated_images::Reply, generated_images::Failure> {
@@ -235,7 +246,7 @@ fn serve(read: &OwnedHandle, write: &OwnedHandle, protocol: &mut Protocol, key: 
                     if let Some(notification) = event { notify(Update::Notification { notification }); }
                 } else {
                     let quiet = packet["request_id"].as_u64().and_then(|id| protocol.pending.get(&id))
-                        .is_some_and(|p| matches!(p.kind, super::RequestKind::Image | super::RequestKind::Presentation));
+                        .is_some_and(|p| matches!(p.kind, super::RequestKind::Image | super::RequestKind::Presentation | super::RequestKind::Geometry));
                     protocol.response(packet)?;
                     if !quiet { snapshot(protocol); }
                 }
@@ -255,7 +266,7 @@ fn serve(read: &OwnedHandle, write: &OwnedHandle, protocol: &mut Protocol, key: 
                         continue;
                     }
                 }
-                let quiet = matches!(request, Request::Image(..) | Request::Presentation(..));
+                let quiet = matches!(request, Request::Image(..) | Request::Presentation(..) | Request::Geometry(..));
                 let result = match request {
                     Request::Observe => protocol.request(None, key),
                     Request::Command(command) => protocol.request(Some(command), key),
@@ -264,6 +275,8 @@ fn serve(read: &OwnedHandle, write: &OwnedHandle, protocol: &mut Protocol, key: 
                     Request::Feature(request) => protocol.feature_request(request, key),
                     Request::Presentation(request, generation, completion) =>
                         protocol.presentation_request(request, generation, completion, key),
+                    Request::Geometry(request, generation, completion) =>
+                        protocol.geometry_request(request, generation, completion, key),
                 };
                 let receipt = result.map(|bytes| {
                     outgoing.extend(bytes);

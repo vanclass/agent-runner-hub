@@ -11,6 +11,7 @@ import { notificationSoundsCase, notificationSoundEventsCase } from '../../tests
 import { hubLogCase } from '../../tests/native/webdriver/hub-log.mjs';
 import { subagentRun } from '../../tests/native/webdriver/subagent.mjs';
 import { terminalCommands } from '../../tests/native/webdriver/terminal-presentation.mjs';
+import { terminalGeometryCase } from '../../tests/native/webdriver/terminal-geometry.mjs';
 import { semanticWorkCase } from '../../tests/native/webdriver/semantic-work.mjs';
 import { singleEntryIssueCase } from '../../tests/native/webdriver/single-entry-issue.mjs';
 import { issueSidebarLifecycle } from '../../tests/native/webdriver/issue-sidebar-lifecycle.mjs';
@@ -56,6 +57,7 @@ export async function runProbe(args, { smoke = false } = {}) {
   cases.push(menuPresentation(runnerRoot));
   cases.push(quickSettings(runnerRoot));
   cases.push(taskInterruptCase(runnerRoot, values.get('--task-target')));
+  cases.push(terminalGeometryCase(runnerRoot, values.get('--task-target')));
   cases.push(runnerIssueSubmission(runnerRoot, false, false, values.get('--issue-target')),
     runnerIssueSubmission(runnerRoot, true, false, values.get('--issue-target')),
     runnerIssueSubmission(runnerRoot, false, true));
@@ -69,6 +71,7 @@ export async function runProbe(args, { smoke = false } = {}) {
     for (const spec of cases) console.log('  ' + spec.id + ' (' + spec.presentation + ')');
     console.log('  provider-work (both Quick Settings work cases)');
     console.log('  --task-target <registered disposable Project> is required for task-interrupt-resume');
+    console.log('  terminal-geometry uses the configured Runner profile. --task-target adds two TaskRun publications.');
     console.log('See tools/native-probe/README.md for case prerequisites and Provider work effects.');
     return;
   }

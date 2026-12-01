@@ -6,7 +6,7 @@ use tauri::{ipc::Channel, Manager, Runtime, State, Window};
 pub fn configure<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
     #[cfg(windows)]
     let builder = builder.invoke_handler(tauri::generate_handler![runner_resolve, runner_observe, runner_refresh_observation, runner_command,
-        runner_presentation, runner_feature, runner_reference, runner_images_list, runner_image_read, runner_stage_clipboard, pty_open, pty_write,
+        runner_presentation, runner_terminal_geometry, runner_feature, runner_reference, runner_images_list, runner_image_read, runner_stage_clipboard, pty_open, pty_write,
         pty_resize, pty_ack, pty_close, local_file_preview, crate::hub_log::hub_log,
         crate::notification_sounds::list_notification_sounds, crate::notification_sounds::read_notification_sound,
         crate::notification_sounds::open_notification_sound_folder]);
@@ -50,6 +50,15 @@ async fn runner_presentation<R: Runtime>(window: Window<R>, state: State<'_, Arc
 async fn runner_command<R: Runtime>(window: Window<R>, state: State<'_, Arc<Sessions>>, id: String, command: String) -> Result<control::features::Admission, String> {
     let session = state.owned(&id, window.label())?;
     tauri::async_runtime::spawn_blocking(move || session.control_command(command)).await.map_err(|e| e.to_string())?
+}
+
+#[cfg(windows)]
+#[tauri::command]
+async fn runner_terminal_geometry<R: Runtime>(window: Window<R>, state: State<'_, Arc<Sessions>>, id: String,
+    request: control::geometry::Request, generation: u64) -> Result<serde_json::Value, String> {
+    let session = state.owned(&id, window.label())?;
+    tauri::async_runtime::spawn_blocking(move || session.terminal_geometry(request, generation))
+        .await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

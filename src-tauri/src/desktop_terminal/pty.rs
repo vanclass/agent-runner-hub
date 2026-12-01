@@ -159,6 +159,39 @@ impl Session {
         writer.as_mut().ok_or("PTY has exited")?.write_all(bytes).map_err(|e| e.to_string())
     }
 
+    #[cfg(windows)]
+    pub fn terminal_geometry(&self, request: control::geometry::Request, generation: u64)
+        -> Result<serde_json::Value, String> {
+        use std::time::{Duration, Instant};
+        let client = self.control.lock().unwrap().clone().ok_or("Runner control unavailable")?;
+        let target = match &request {
+            control::geometry::Request::Apply { rows, columns, .. } => {
+                if *columns > i16::MAX as u16 || *rows > i16::MAX as u16 {
+                    return Err("Terminal geometry exceeds the native coordinate range".into());
+                }
+                Some(size(*columns, *rows)?)
+            }
+            _ => None,
+        };
+        let sent = Instant::now();
+        let mut reply = client.geometry(request, generation)?;
+        if let Some(target) = target.filter(|_| reply["status"] == "accepted" && reply["transition_phase"] == "applying") {
+            let remaining = reply["remaining_ms"].as_u64().filter(|ms| *ms > 0 && *ms <= control::geometry::LEASE.as_millis() as u64)
+                .ok_or("Invalid terminal geometry lease")?;
+            let master = self.master.lock().map_err(|e| e.to_string())?;
+            let snapshot = client.snapshot();
+            let result = match master.as_ref() {
+                Some(master) if !self.closing.load(Ordering::Acquire) && snapshot.state == "ready"
+                    && snapshot.presentation_generation == generation && sent.elapsed() < Duration::from_millis(remaining) => {
+                    if master.resize(target).is_ok() { "submitted" } else { "uncertain" }
+                }
+                _ => "not_started",
+            };
+            reply["native_resize"] = serde_json::json!(result);
+        }
+        Ok(reply)
+    }
+
     pub fn resize(&self, cols: u16, rows: u16) -> Result<(), String> {
         let dimensions = size(cols, rows)?;
         if self.closing.load(Ordering::Acquire) { return Err("PTY is closing".into()); }

@@ -10,7 +10,7 @@ const pastCompletionDeadlineMs = 65_000;
 const reportOnly = 'Complete the required Runner task report and leave every other file and setting unchanged. '
   + 'This disposable TaskRun fixture needs no implementation or external effects.';
 
-async function bindFixture(browser, connection, project) {
+export async function bindFixture(browser, connection, project) {
   const { run_mode, target } = connection.snapshot.observation;
   if (run_mode === 'task-run' && target.binding_state === 'bound'
     && target.owner === 'Project' && target.project === project) return;

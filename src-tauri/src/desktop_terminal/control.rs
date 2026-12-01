@@ -28,6 +28,8 @@ pub mod run;
 pub mod interaction;
 #[path = "presentation.rs"]
 pub mod presentation;
+#[path = "geometry.rs"]
+pub mod geometry;
 #[path = "events.rs"]
 pub mod events;
 #[path = "account_usage.rs"]
@@ -190,6 +192,7 @@ pub struct Snapshot {
     pub features: features::Features,
     pub presentation_supported: bool,
     pub presentation_generation: u64,
+    pub terminal_geometry_supported: bool,
 }
 impl Default for Snapshot {
     fn default() -> Self {
@@ -199,7 +202,7 @@ impl Default for Snapshot {
             delivery_incomplete: false,
             references: References::default(),
             clipboard_staging: false, generated_images_supported: false, features: features::Features::default(),
-            presentation_supported: false, presentation_generation: 0 }
+            presentation_supported: false, presentation_generation: 0, terminal_geometry_supported: false }
     }
 }
 
@@ -211,9 +214,10 @@ pub enum Update {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum RequestKind { Observe, Subscribe, Command, Reference, Image, Feature, Presentation }
+enum RequestKind { Observe, Subscribe, Command, Reference, Image, Feature, Presentation, Geometry }
 struct Pending {
     presentation: Option<presentation::Delivery>,
+    geometry: Option<presentation::Completion>,
     kind: RequestKind, feature: Option<features::Request>, wire_start: u64,
     command: Option<String>, reference: Option<ReferenceRequest>, started: Instant, awaiting_interaction: bool,
     completion_expired: bool,
@@ -256,6 +260,7 @@ impl Protocol {
         }
         if self.connection.is_some() { return Err("Unexpected repeated control hello"); }
         self.connection = Some(connection.into());
+        self.snapshot.terminal_geometry_supported = geometry::supported(&packet["terminal_geometry"]);
         Ok(())
     }
     fn recovering_direct(&self) -> bool {
@@ -279,6 +284,7 @@ impl Protocol {
         self.connection = verified.connection;
         self.snapshot.presentation_generation = verified.snapshot.presentation_generation;
         self.snapshot.presentation_supported = false;
+        self.snapshot.terminal_geometry_supported = verified.snapshot.terminal_geometry_supported;
         self.snapshot.state = "connecting".into();
         self.snapshot.observation = None;
         self.snapshot.activity = Activity::Unknown;
@@ -330,7 +336,7 @@ impl Protocol {
         if let Some(request) = &reference { self.snapshot.references.begin(self.next, request); }
         let kind = if command.is_some() { RequestKind::Command } else if reference.is_some() {
             RequestKind::Reference } else { RequestKind::Observe };
-        self.pending.insert(self.next, Pending { kind, feature: None, presentation: None, wire_start: self.queued_bytes,
+        self.pending.insert(self.next, Pending { kind, feature: None, presentation: None, geometry: None, wire_start: self.queued_bytes,
             command, reference, started: Instant::now(), awaiting_interaction: false, completion_expired: false,
             #[cfg(windows)] image: None });
         bytes.push(b'\n');
@@ -377,6 +383,19 @@ impl Protocol {
         pending.presentation = Some(presentation::Delivery { request, completion: Some(completion) });
         Ok(bytes)
     }
+    fn geometry_request(&mut self, request: geometry::Request, generation: u64,
+        completion: presentation::Completion, key: &str) -> Result<Vec<u8>, &'static str> {
+        if generation != self.snapshot.presentation_generation || self.snapshot.state != "ready"
+            || !self.snapshot.terminal_geometry_supported || self.recovering_direct() {
+            return Err("Terminal geometry is unavailable for this control generation");
+        }
+        let fields = serde_json::to_value(request).map_err(|_| "Invalid terminal geometry request")?;
+        let bytes = self.request_fields(None, None, Some(fields), key)?;
+        let pending = self.pending.get_mut(&self.next).unwrap();
+        pending.kind = RequestKind::Geometry;
+        pending.geometry = Some(completion);
+        Ok(bytes)
+    }
     fn response(&mut self, packet: Value) -> Result<(), &'static str> {
         if !self.identity_matches(&packet) || packet["connection_id"].as_str() != self.connection.as_deref() {
             return Err("Runner control response identity mismatch");
@@ -398,6 +417,14 @@ impl Protocol {
             _ => return Err("Malformed control result phase"),
         };
         if pending_expired && !finished { return Ok(()); }
+        if pending.kind == RequestKind::Geometry {
+            if finished {
+                if let Some(completion) = self.pending.remove(&id).unwrap().geometry {
+                    let _ = completion.send(geometry::response(&packet));
+                }
+            }
+            return Ok(());
+        }
         if pending.presentation.is_some() {
             if finished {
                 let mut delivery = self.pending.remove(&id).unwrap().presentation.unwrap();
@@ -519,7 +546,8 @@ impl Protocol {
         snapshot
     }
     fn completion_head(&self) -> Option<(u64, &Pending)> {
-        self.pending.iter().find(|(_, p)| p.kind != RequestKind::Presentation && !p.completion_expired)
+        self.pending.iter().find(|(_, p)| !matches!(p.kind, RequestKind::Presentation | RequestKind::Geometry)
+            && !p.completion_expired)
             .map(|(&id, pending)| (id, pending))
     }
     fn restart_completion_clock(&mut self) {
@@ -571,6 +599,7 @@ impl Protocol {
         self.snapshot.features.disconnect(self.pending.iter().filter(|(_, p)| p.kind == RequestKind::Feature)
             .map(|(id, p)| (*id, self.written_bytes <= p.wire_start)));
         self.snapshot.generated_images_supported = false;
+        self.snapshot.terminal_geometry_supported = false;
         for pending in self.pending.values_mut() {
             if let Some(delivery) = &mut pending.presentation {
                 delivery.settle(Err("Presentation transport disconnected; coverage is unverified".into()));

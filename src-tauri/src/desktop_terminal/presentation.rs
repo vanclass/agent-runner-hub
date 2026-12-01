@@ -13,6 +13,11 @@ impl Delivery {
 impl super::Protocol {
     pub(super) fn expire_presentations(&mut self) {
         for pending in self.pending.values_mut() {
+            if pending.started.elapsed() >= super::geometry::LEASE {
+                if let Some(completion) = pending.geometry.take() {
+                    let _ = completion.send(Err("Terminal geometry request timed out".into()));
+                }
+            }
             if pending.started.elapsed() > super::COMPLETION_TIMEOUT {
                 if let Some(delivery) = &mut pending.presentation {
                     delivery.settle(Err("Presentation timed out; coverage is unverified".into()));
@@ -21,7 +26,11 @@ impl super::Protocol {
         }
     }
     pub(super) fn has_unsettled_requests(&self) -> bool {
-        self.pending.values().any(|p| p.presentation.as_ref().is_none_or(|d| d.completion.is_some()))
+        self.pending.values().any(|p| if p.kind == super::RequestKind::Geometry {
+            p.geometry.is_some()
+        } else {
+            p.presentation.as_ref().is_none_or(|d| d.completion.is_some())
+        })
     }
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]

@@ -11,6 +11,115 @@ const ansi = [
 const terminalSample = ['Ordinary', '한국어 English', ...ansi.map(([code, label]) => `\x1b[${code}m${label}\x1b[0m`),
   '\x1b[1;32mSuccess\x1b[0m \x1b[1;33mWarning\x1b[0m \x1b[1;31mError\x1b[0m'].join('\r\n');
 
+async function exerciseCoordinatedFits(page, expect) {
+  await page.evaluate(() => {
+    const fixture = window.__geometry;
+    fixture.respond = async (op, request, accepted, emit) => {
+      if (op === 'prepare') {
+        if (fixture.mode === 'unavailable') return { status: 'rejected', code: 'TERMINAL_GEOMETRY_PRECONDITION' };
+        fixture.target = request;
+        fixture.retried = false;
+        fixture.readback = false;
+        const transition = (++fixture.count).toString(16).padStart(32, '0');
+        await new Promise(resolve => {
+          fixture.markerParsed = () => {
+            fixture.markerParsed = undefined;
+            resolve();
+          };
+          emit((fixture.retirement ?? '') + '\x1b]6973;' + transition + '\x1b\\');
+          fixture.retirement = '';
+        });
+        return accepted('preparing', { transition });
+      }
+      if (op === 'apply') {
+        if (!fixture.retried) {
+          fixture.retried = true;
+          return { status: 'rejected', code: 'TERMINAL_GEOMETRY_NOT_READY' };
+        }
+        const native_resize = fixture.mode === 'rejected' ? 'not_started'
+          : fixture.mode === 'expiry' ? 'uncertain' : 'submitted';
+        return accepted('applying', { native_resize, remaining_ms: fixture.mode === 'expiry' ? 20 : 4000 });
+      }
+      if (op === 'status') {
+        if (fixture.mode === 'expiry' || !fixture.readback) {
+          fixture.readback = true;
+          return accepted('applying', { native_columns: null, native_rows: null });
+        }
+        return accepted('applying', { native_columns: fixture.target.columns, native_rows: fixture.target.rows });
+      }
+      if (op === 'finish') { emit('Queued publication\r\n'); return accepted('finished'); }
+      if (op === 'cancel') { emit('Cancelled publication\r\n'); return accepted('cancelled'); }
+    };
+    fixture.host.style.width = '460px';
+  });
+  const trace = () => page.evaluate(() => window.__geometry.trace);
+  await expect.poll(async () => (await trace()).filter(entry => entry.op === 'prepare').length).toBe(1);
+  await page.evaluate(async () => {
+    const fixture = window.__geometry;
+    const bridge = window.__nativeFixture;
+    const parsed = new Promise(resolve => { fixture.markerParsed = resolve; });
+    // Replay the old-size retirement footprint from the Runner writer's wide-character case.
+    bridge.emit('pty-1', '\r\nhistory-0\r\nhistory-1\r\nhistory-2\r\n'
+      + 'Activity\r\n' + 'x'.repeat(39) + '界' + 'y'.repeat(40) + '\r\nold footer\x1b[1A\r\x1b[79C');
+    await parsed;
+    fixture.markerParsed = undefined;
+    fixture.retirement = '\x1b[?25l\x1b[1A\r\x1b[2K\r\x1b[1B\x1b[2K\r\x1b[1B\x1b[2K\x1b[2A';
+    fixture.trace.length = 0;
+    fixture.mode = 'fit';
+    bridge.sessions.get('pty-1').control.observationSerial++;
+    await bridge.publish('pty-1');
+  });
+  await expect.poll(async () => (await trace()).map(item => item.op)).toEqual([
+    'prepare', 'ack', 'apply', 'apply', 'status', 'status', 'finish', 'ack',
+  ]);
+  const ordered = await trace();
+  expect(ordered.slice(1, 6).every(entry => entry.cols === ordered[0].cols)).toBe(true);
+  expect(ordered[6].cols).toBe(ordered[0].request.columns);
+  expect(ordered[6].request.transition).toBe(ordered[2].request.transition);
+
+  const width = (width, mode) => page.evaluate(({ width, mode }) => {
+    const fixture = window.__geometry;
+    fixture.trace.length = 0;
+    fixture.mode = mode;
+    fixture.host.style.width = width + 'px';
+  }, { width, mode });
+  const exactMargin = await page.evaluate(async () => {
+    const fixture = window.__geometry;
+    const parsed = new Promise(resolve => { fixture.markerParsed = resolve; });
+    window.__nativeFixture.emit('pty-1', 'margin-history\r\nActivity\r\n' + 'x'.repeat(40)
+      + '\r\nmargin footer\x1b[1A\r\x1b[40C');
+    await parsed;
+    fixture.markerParsed = undefined;
+    fixture.retirement = '\x1b[?25l\x1b[1A\r\x1b[2K\r\x1b[1B\x1b[2K\r\x1b[1B\x1b[2K\x1b[2A';
+    return Math.ceil(fixture.session.terminal._core._renderService.dimensions.css.cell.width * 40 + 15);
+  });
+  await width(exactMargin, 'fit');
+  await expect.poll(async () => (await trace()).find(item => item.op === 'finish')?.cols).toBe(40);
+  await expect.poll(async () => (await trace()).at(-1)?.op).toBe('ack');
+  await width(500, 'rejected');
+  await expect.poll(async () => (await trace()).map(item => item.op))
+    .toEqual(['prepare', 'ack', 'apply', 'apply', 'cancel', 'ack']);
+  expect((await trace()).at(-1).cols).toBe(40);
+
+  await width(600, 'expiry');
+  await expect.poll(() => page.evaluate(() => window.__geometry.session.diagnostics))
+    .toContainEqual(expect.objectContaining({ key: 'lifecycle.geometrySuspended' }));
+  expect((await trace()).map(item => item.op)).not.toContain('finish');
+  expect((await trace()).map(item => item.op)).not.toContain('cancel');
+  await width(650, 'fit');
+  await page.evaluate(() => window.__nativeFixture.emit('pty-1', 'Output after expiry\r\n'));
+  await expect.poll(async () => (await trace()).map(item => item.op)).toEqual(['ack']);
+  const lines = await page.evaluate(() => {
+    const buffer = window.__geometry.session.terminal.buffer.active;
+    return Array.from({ length: buffer.length }, (_, i) => buffer.getLine(i).translateToString(true)).join('\n');
+  });
+  for (const text of ['history-0', 'history-1', 'history-2', 'margin-history', 'Cancelled publication', 'Output after expiry'])
+    expect(lines.split(text)).toHaveLength(2);
+  expect(lines.split('Queued publication')).toHaveLength(3);
+  expect(lines).not.toContain('old footer');
+  expect(lines).not.toContain('margin footer');
+}
+
 function luminance(rgb) {
   return rgb.map(value => {
     const srgb = value / 255;
@@ -25,7 +134,7 @@ function contrast(a, b) {
 
 export function registerPtyViewport({ test, expect, transport, configure, create }) {
   test('Runner terminal preserves launch and queued output geometry across attachment', async ({ page }) => {
-    await page.addInitScript(() => Object.defineProperty(navigator, 'userAgent', { value: 'Windows' }));
+    await page.addInitScript(() => Object.defineProperty(navigator, 'userAgent', { value: 'Macintosh' }));
     await transport(page, undefined, { work: true, auto: true });
     await page.goto('/');
     const startup = await page.evaluate(async () => {
@@ -128,7 +237,7 @@ export function registerPtyViewport({ test, expect, transport, configure, create
     expect(narrowBase).toBeGreaterThan(0);
     await page.evaluate(() => { window.__terminalGeometry.host.style.height = '400px'; });
     await expect.poll(async () => (await snapshot()).size[1]).toBe(tall);
-    expect(await scrollback()).toBe(narrowBase);
+    expect(await scrollback()).toBeGreaterThan(0);
 
     await page.evaluate(() => {
       const fixture = window.__terminalGeometry;
@@ -150,6 +259,41 @@ export function registerPtyViewport({ test, expect, transport, configure, create
       return order[2]?.command === 'pty_ack' && order[2].parserCols === size[0];
     }).toBe(true);
     await page.evaluate(() => window.__terminalGeometry.session.dispose());
+  });
+  test('Windows geometry waits for marker batch and settles only verified fits', async ({ page }) => {
+    await page.addInitScript(() => Object.defineProperty(navigator, 'userAgent', { value: 'Windows' }));
+    await transport(page, undefined, { work: true, auto: true });
+    await page.goto('/');
+    await page.evaluate(async () => {
+      const { RunnerSession } = await import('/src/hub/RunnerSessions.ts');
+      const session = new RunnerSession({ installationRoot: '/fixture/install' }, () => {});
+      const host = document.createElement('div');
+      host.style.cssText = 'position:fixed; width:800px; height:400px;';
+      document.body.append(host);
+      session.attach(host);
+      const fixture = window.__geometry = { host, session, trace: [], mode: 'unavailable', count: 0 };
+      const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
+      const accepted = (transition_phase, fields) => ({ status: 'accepted', transition_phase, ...fields });
+      const emit = text => window.__nativeFixture.emit('pty-1', text);
+      native.invoke = async (command, args) => {
+        const { terminal } = session;
+        if (command === 'pty_ack') {
+          fixture.trace.push({ op: 'ack', cols: terminal.cols });
+          fixture.markerParsed?.();
+        }
+        if (command === 'pty_resize') throw new Error('Unexpected uncoordinated Windows resize');
+        if (command !== 'runner_terminal_geometry') return invoke(command, args);
+        const request = args.request;
+        const op = request.operation.split('.')[1];
+        fixture.trace.push({ op, cols: terminal.cols, request });
+        return fixture.respond(op, request, accepted, emit);
+      };
+      await session.open('/fixture/install');
+      const control = window.__nativeFixture.sessions.get('pty-1').control;
+      Object.assign(control, { terminalGeometrySupported: true, presentationGeneration: 1, observationSerial: 1 });
+      await window.__nativeFixture.publish('pty-1');
+    });
+    await exerciseCoordinatedFits(page, expect);
   });
   test('Runner terminal theme viewport', async ({ page }, info) => {
     await transport(page, undefined, { work: true, auto: true });

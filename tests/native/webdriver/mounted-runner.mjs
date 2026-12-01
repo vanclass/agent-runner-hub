@@ -11,6 +11,40 @@ export function mountedRunner(browser, operation, argument) {
       const identity = { tab, session: session.control.sessionId };
       switch (operation) {
         case 'identity': return identity;
+        case 'geometry-state': return { usesConPty: session.usesConPty, fit: session.fit.proposeDimensions(),
+          fitting: session.fitting, suspended: session.geometrySuspended, width: host.clientWidth,
+          height: host.clientHeight, state: session.control.snapshot.state, rows: terminal.rows, cols: terminal.cols };
+        case 'trace-geometry-marker': {
+          const trace = window.__geometryTrace = [];
+          let marker, preparedToken, parsed;
+          terminal.parser.registerOscHandler(6973, token => {
+            marker = { token, rows: terminal.rows, cols: terminal.cols };
+            return false;
+          });
+          const originalWrite = terminal.write;
+          terminal.write = function(data, callback) {
+            return originalWrite.call(this, data, () => {
+              if (marker && parsed !== marker) {
+                parsed = marker;
+                trace.push({ parsed: true, cols: terminal.cols, rows: terminal.rows });
+              }
+              callback?.();
+            });
+          };
+          const callbacks = window.__TAURI_INTERNALS__.callbacks, set = callbacks.set;
+          callbacks.set = function(id, callback) {
+            return set.call(this, id, reply => {
+              if (reply && 'transition_phase' in Object(reply) && 'native_columns' in Object(reply)) {
+                const { status, code, transition_phase, native_resize, native_rows, native_columns } = reply;
+                if (transition_phase === 'preparing') preparedToken = reply.transition;
+                trace.push({ status, code, transition_phase, native_resize, native_rows, native_columns,
+                  cols: terminal.cols, rows: terminal.rows, matchingMarker: parsed?.token === preparedToken });
+              }
+              return callback(reply);
+            });
+          };
+          return true;
+        }
         case 'notification-probe': {
           const control = session.control;
           if (identity.session !== argument.session || control.snapshot.features?.generation !== argument.generation
@@ -72,9 +106,10 @@ export function mountedRunner(browser, operation, argument) {
           const lines = Array.from({ length: buffer.length }, (_, i) => buffer.getLine(i)?.translateToString(true) ?? '');
           const match = typeof argument === 'string' ? lines.findIndex(line => line.includes(argument)) : -1;
           const foreground = match < 0 ? undefined : buffer.getLine(match)?.getCell(lines[match].indexOf(argument))?.getFgColor();
+          const background = match < 0 ? undefined : buffer.getLine(match)?.getCell(lines[match].indexOf(argument))?.getBgColor();
           return { full: lines.join('\n'), visible: lines.slice(buffer.viewportY, buffer.viewportY + terminal.rows).join('\n'),
             rows: terminal.rows, cols: terminal.cols, length: buffer.length, baseY: buffer.baseY, viewportY: buffer.viewportY,
-            identity, ...(foreground === undefined ? {} : { foreground }) };
+            identity, ...(foreground === undefined ? {} : { foreground, background }) };
         }
       }
     }

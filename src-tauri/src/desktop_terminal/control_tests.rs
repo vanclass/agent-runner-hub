@@ -50,6 +50,35 @@ fn ready() -> Protocol {
     protocol
 }
 #[test]
+fn geometry_v1_uses_the_hello_identity_and_keeps_apply_dimensions_native() {
+    let mut advertised = hello();
+    advertised["terminal_geometry"] = json!({"version":1,"operations":[
+        "terminal_geometry.prepare", "terminal_geometry.apply", "terminal_geometry.status",
+        "terminal_geometry.finish", "terminal_geometry.cancel"]});
+    let mut p = Protocol::new(42, "expected".into());
+    p.hello(&advertised).unwrap();
+    assert!(p.public_snapshot().terminal_geometry_supported);
+    p.snapshot.state = "ready".into();
+    let generation = p.snapshot.presentation_generation;
+    let request = || geometry::Request::Apply { transition: "a".repeat(32), rows: 20, columns: 40 };
+    let (send, receive) = std::sync::mpsc::channel();
+    assert!(p.geometry_request(request(), generation + 1, send.clone(), "private").is_err());
+    let wire: Value = serde_json::from_slice(&p.geometry_request(request(), generation, send, "private").unwrap()).unwrap();
+    assert_eq!(wire["operation"], "terminal_geometry.apply");
+    assert_eq!(wire["connection_id"], advertised["connection_id"]);
+    assert_eq!(wire["transition"], "a".repeat(32));
+    assert!(wire.get("rows").is_none() && wire.get("columns").is_none());
+    let mut reply = packet(p.next, "rejected", "completed");
+    reply["code"] = json!("TERMINAL_GEOMETRY_NOT_READY");
+    let mut foreign = reply.clone();
+    foreign["session_id"] = json!("foreign");
+    assert!(p.response(foreign).is_err());
+    p.response(reply).unwrap();
+    let result = receive.recv().unwrap().unwrap();
+    assert_eq!(result["code"], "TERMINAL_GEOMETRY_NOT_READY");
+    assert!(result.get("connection_id").is_none() && p.snapshot.results.is_empty());
+}
+#[test]
 fn event_coverage_precedes_baseline_and_gap_restarts_delivery() {
     let mut p = Protocol::new(42, "expected".into());
     p.hello(&hello()).unwrap();

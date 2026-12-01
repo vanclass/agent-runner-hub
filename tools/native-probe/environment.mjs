@@ -24,10 +24,11 @@ export async function createEnvironment(root, target, signal, { focusRequired = 
     evidenceDir,
     async run(spec) {
       let port, adapter;
+      const configuredProfile = preserveUserHome || spec.configuredRunnerProfile === true;
       const caseDir = path.join(evidenceDir, spec.id);
       await fs.mkdir(caseDir, { recursive: true });
       return executeCase(spec, { invocationId, platform: process.platform, arch: process.arch,
-        presentation: spec.presentation, executable: build?.executable, preserveUserHome,
+        presentation: spec.presentation, executable: build?.executable, preserveUserHome: configuredProfile,
         build, macOSRuntime: process.platform === 'darwin' ? 'executing on this host' : 'unverified',
         profile: path.join(attempt, 'app-data') }, {
         signal,
@@ -43,7 +44,7 @@ export async function createEnvironment(root, target, signal, { focusRequired = 
             await fs.mkdir(path.join(attempt, name), { recursive: true });
           }
           const owner = await adapter.startOwner(root, build.executable, attempt, port, commandMs,
-            spec.presentation, spec.windowWidth, { preserveUserHome });
+            spec.presentation, spec.windowWidth, { preserveUserHome: configuredProfile });
           settled = false;
           return { pid: owner.pid, initialPresentation: owner.initialPresentation,
             request: action => owner.request(action), async stop() {

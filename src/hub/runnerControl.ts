@@ -77,7 +77,8 @@ export type ControlSnapshot = { state: 'connecting' | 'ready' | 'disconnected';
   observationSerial?: number; observationAgeMs?: number | null; references?: ReferenceSnapshot; clipboardStaging?: boolean;
   observationCurrent?: boolean; coverage?: string[]; subscription?: number | null;
   deliveryIncomplete?: boolean;
-  generatedImagesSupported?: boolean; presentationSupported?: boolean; presentationGeneration?: number; features?: FeatureSnapshot };
+  generatedImagesSupported?: boolean; presentationSupported?: boolean; presentationGeneration?: number;
+  terminalGeometrySupported?: boolean; features?: FeatureSnapshot };
 
 export type CommandAttempt = { admission: FeatureAdmission; result?: ControlResult;
   state: 'pending' | 'completed' | 'not-sent' | 'unknown' };

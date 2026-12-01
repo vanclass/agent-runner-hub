@@ -1,0 +1,165 @@
+import assert from 'node:assert/strict';
+import { defineNativeCase, BlockedPrerequisite } from '../../../tools/native-probe/case.mjs';
+import { HubActions } from './hub-actions.mjs';
+import { mountedRunner } from './mounted-runner.mjs';
+import { readyInstalledHub, stopWatching, visibleConnection } from './runner-flow.mjs';
+import { executionReleased, observeSession, workObservations, workSubmissions } from './runner-observations.mjs';
+import { bindFixture } from './task-interrupt-resume.mjs';
+import { subagentCompletionMs } from '../../../tools/native-probe/limits.mjs';
+
+async function taskRuns(browser, hub, connection, project, fit) {
+  await bindFixture(browser, connection, project);
+  const results = [];
+  for (const number of [1, 2]) {
+    const start = await hub.terminal.buffer();
+    const prefix = 'HubGeometryCheck' + number;
+    const lines = Array.from({ length: 9 }, (_, i) => `${prefix} line ${i + 1} retains its original text.`);
+    const opening = `${prefix} long line ${'contains the original geometry acceptance text '.repeat(3)}ends here.`;
+    const instruction = [
+      'Target', 'Owner: Project', 'Project: ' + project, '', 'Goal', opening, ...lines, '',
+      'Fill in the required TaskRun report using this disposable project. Keep the task report-only and allow normal publication.',
+    ].join('\n');
+    await hub.draft('runner', instruction);
+    await hub.wait(async () => (await hub.terminal.buffer()).rows < start.rows, 'Draft did not reduce the terminal height');
+    const previous = workSubmissions(await observeSession(browser, connection.session)).at(-1)?.id ?? 0;
+    await hub.submit('runner');
+    let admission;
+    await hub.wait(async () => {
+      admission = workSubmissions(await observeSession(browser, connection.session)).find(result => result.id > previous);
+      if (['rejected', 'failure', 'outcome-unknown'].includes(admission?.state))
+        throw new Error('TaskRun submission did not settle: ' + admission.code);
+      return admission?.id;
+    }, 'TaskRun submission receipt missing');
+    await hub.wait(async () => (await hub.terminal.buffer()).rows >= start.rows, 'Submission did not restore terminal height');
+    console.log('TaskRun geometry fixture admitted', number, admission.id);
+    const active = await waitForTask(browser, hub, connection, false, admission.id);
+    const activeFits = number === 2 ? [
+      await fit({ width: '525px' }, 'cols'), await fit({ flex: 'none', height: '180px' }, 'rows'),
+    ] : [];
+    const completed = await waitForTask(browser, hub, connection, true, active.submission_request_id);
+    const contents = await mountedRunner(browser, 'buffer', prefix);
+    const compact = text => text.replace(/\s+/g, '');
+    for (const line of [opening, ...lines]) assert.equal(compact(contents.full).split(compact(line)).length, 2);
+    assert.equal(contents.background, 0x303030);
+    const printed = contents.full.split('\n');
+    for (const line of lines) assert.ok(printed.some(row => row.trim() === line), 'Instruction line boundary changed');
+    const revisionFields = contents.full.match(/\b[0-9a-f]{40}\b/g) ?? [];
+    const durationFields = contents.full.match(/\b(?:\d+m\s+)?\d+(?:\.\d+)?s\b/g) ?? [];
+    const retirement = { preparationRows: contents.visible.match(/Task Preparation/gi)?.length ?? 0,
+      synchronizationRows: contents.visible.match(/SCM Sync/gi)?.length ?? 0 };
+    const earlier = results.at(-1);
+    if (earlier) assert.ok(earlier.lines.every(line => compact(contents.full).split(compact(line)).length === 2));
+    results.push({ request: completed.submission_request_id, lines, activeFits,
+      background: contents.background, revisionFields, durationFields, retirement });
+    console.log('TaskRun geometry fixture settled', JSON.stringify({ number, request: completed.submission_request_id,
+      revisionFields, durationFields, retirement }));
+  }
+  const scroll = await hub.terminal.scroll('top');
+  assert.equal(scroll.viewportY, 0);
+  assert.ok(scroll.baseY > 0);
+  return results;
+}
+
+export function terminalGeometryCase(runnerRoot, project) {
+  return defineNativeCase({
+    id: 'terminal-geometry', presentation: 'nonactivating', configuredRunnerProfile: true,
+    ready: browser => readyInstalledHub(browser, runnerRoot),
+    observe: browser => mountedRunner(browser, 'geometry-state'),
+    async run(browser) {
+      const hub = new HubActions(browser);
+      try {
+        const tab = await hub.addRunner();
+        const connection = await visibleConnection(browser, runnerRoot);
+        if (!connection.snapshot.terminalGeometrySupported)
+          throw new BlockedPrerequisite('Installed Runner does not advertise terminal_geometry v1');
+        assert.ok(await mountedRunner(browser, 'trace-geometry-marker'));
+        const trace = () => browser.execute(() => window.__geometryTrace);
+        const initial = await hub.terminal.buffer();
+        const fit = async (style, axis) => {
+          await hub.wait(async () => (await mountedRunner(browser, 'geometry-state'))?.fitting === false,
+            'Previous terminal fit did not settle');
+          const from = await hub.terminal.buffer();
+          const cursor = (await trace()).length;
+          await browser.execute(style => Object.assign(document.querySelector('.terminal-host').style, style), style);
+          await hub.wait(async () => {
+            const entries = (await trace()).slice(cursor);
+            if (entries.some(entry => entry.code === 'TERMINAL_GEOMETRY_UNCONFIRMED'))
+              throw new Error('Installed Runner suspended terminal geometry');
+            const state = await mountedRunner(browser, 'geometry-state');
+            return !state.fitting && entries.some(entry => entry.transition_phase === 'finished') &&
+              state[axis] !== from[axis] && state[axis] === state.fit?.[axis];
+          }, 'Native Hub did not settle fit: ' + JSON.stringify(style)).catch(async error => {
+            error.message += ' ' + JSON.stringify({ before: [from.cols, from.rows],
+              state: await mountedRunner(browser, 'geometry-state'), exchanges: (await trace()).slice(cursor) });
+            throw error;
+          });
+          const entries = (await trace()).slice(cursor);
+          const applied = entries.findIndex(entry => entry.native_resize === 'submitted');
+          const prepare = entries.findIndex(entry => entry.transition_phase === 'preparing');
+          const finished = entries.findIndex(entry => entry.transition_phase === 'finished');
+          const target = entries[finished];
+          const readback = entries.findIndex(entry => entry.native_rows === target?.rows && entry.native_columns === target?.cols);
+          const parsed = entries.findIndex(entry => entry.parsed && entry.cols === from.cols && entry.rows === from.rows);
+          assert.ok(prepare >= 0 && applied > prepare && readback > applied && finished > readback,
+            'Geometry receipt order: ' + JSON.stringify(entries));
+          assert.ok(parsed >= 0 && applied > parsed, 'Marker must parse at the old fit: ' + JSON.stringify(entries));
+          assert.equal(entries[applied].matchingMarker, true);
+          assert.equal(entries.filter(entry => entry.native_resize === 'submitted').length, 1);
+          assert.equal((await observeSession(browser, connection.session)).presentationGeneration,
+            connection.snapshot.presentationGeneration);
+          console.log('Terminal geometry trace', JSON.stringify({ from: [from.cols, from.rows], entries }));
+          return entries;
+        };
+        const stages = [];
+        stages.push(await fit({ width: '500px' }, 'cols'));
+        stages.push(await fit({ flex: 'none', height: '200px' }, 'rows'));
+        const text = (await hub.terminal.buffer()).full.replace(/\s+/g, '');
+        assert.ok(text.includes(initial.full.replace(/\s+/g, '').trim()), 'Earlier terminal output survives both fits');
+        await hub.selectSingleEntry();
+        await hub.selectRunner(tab);
+        assert.deepEqual(await mountedRunner(browser, 'identity'), initial.identity);
+        await browser.execute(() => {
+          const host = document.querySelector('.terminal-host');
+          Object.assign(host.style, { width: '', height: '', flex: '' });
+        });
+        await hub.wait(async () => {
+          const state = await mountedRunner(browser, 'geometry-state');
+          return state && !state.fitting && !state.suspended &&
+            state.rows === state.fit?.rows && state.cols === state.fit?.cols;
+        }, 'Reattachment did not settle the visible host fit').catch(async error => {
+          error.message += ' ' + JSON.stringify(await mountedRunner(browser, 'geometry-state'));
+          throw error;
+        });
+        assert.ok((await hub.terminal.buffer()).full.replace(/\s+/g, '').includes(initial.full.replace(/\s+/g, '').trim()));
+        const tasks = project ? await taskRuns(browser, hub, connection, project, fit) : [];
+        return { session: connection.session, generation: connection.snapshot.presentationGeneration,
+          initial: { cols: initial.cols, rows: initial.rows }, stages, tasks };
+      } finally {
+        await stopWatching(browser);
+      }
+    },
+  });
+}
+
+async function waitForTask(browser, hub, connection, terminal, request) {
+  let work;
+  await hub.wait(async () => {
+    const state = await mountedRunner(browser, 'state');
+    if (!state || state.identity.session !== connection.session) return false;
+    const snapshot = await observeSession(browser, connection.session);
+    work = state.work?.submission_request_id === request ? state.work
+      : workObservations(snapshot).findLast(candidate => candidate.submission_request_id === request);
+    if (!work?.terminal && work?.state !== 'active') {
+      const { records } = await hub.logs.history();
+      if (records.some(record => record.operation === 'work-outcome' && record.code === 'failed'))
+        throw new Error('The admitted TaskRun failed before active observation. Inspect the owned Runner session.');
+    }
+    if (!work) return false;
+    if (work.terminal && work.outcome !== 'succeeded') throw new Error('Fixture TaskRun failed: ' + work.code);
+    if (!terminal && work.terminal) throw new Error('TaskRun settled before the active geometry checkpoint');
+    return terminal ? work.terminal && state.activity === 'idle' && !state.controlBusy
+      && executionReleased(snapshot)
+      : work.state === 'active';
+  }, terminal ? 'TaskRun did not complete and release' : 'TaskRun did not become active', subagentCompletionMs);
+  return work;
+}
