@@ -25,6 +25,7 @@ function contrast(a, b) {
 
 export function registerPtyViewport({ test, expect, transport, configure, create }) {
   test('Runner terminal preserves launch and queued output geometry across attachment', async ({ page }) => {
+    await page.addInitScript(() => Object.defineProperty(navigator, 'userAgent', { value: 'Windows' }));
     await transport(page, undefined, { work: true, auto: true });
     await page.goto('/');
     const startup = await page.evaluate(async () => {
@@ -39,7 +40,12 @@ export function registerPtyViewport({ test, expect, transport, configure, create
       const opening = new Promise(resolve => { fixture.release = resolve; });
       native.invoke = async (command, args) => {
         if (command === 'pty_ack' || command === 'pty_resize')
-          fixture.order.push({ ...args, command, parserCols: session.terminal.cols });
+          fixture.order.push({ ...args, command, parserCols: session.terminal.cols, parserRows: session.terminal.rows });
+        if (command === 'pty_resize' && fixture.resizeRedraw) {
+          fixture.resizeRedraw = false;
+          window.__nativeFixture.emit('pty-1', `\x1b[H\x1b[2Jredrawn\x1b[${args.rows};1H`);
+          await new Promise(resolve => { fixture.releaseResize = resolve; });
+        }
         if (command === 'pty_resize' && fixture.rejectResize) {
           fixture.rejectResize = false;
           throw new Error('Native resize rejected');
@@ -99,6 +105,41 @@ export function registerPtyViewport({ test, expect, transport, configure, create
     await expect.poll(async () => {
       const { order, size } = await snapshot();
       return order.length === 2 && size[0] === order[1].cols && size[1] === order[1].rows;
+    }).toBe(true);
+    const tall = await page.evaluate(async () => {
+      const fixture = window.__terminalGeometry;
+      const { session: { terminal }, host } = fixture;
+      const text = Array.from({ length: terminal.rows + 5 }, (_, n) => `Committed ${n}\r\n`).join('');
+      await new Promise(resolve => terminal.write(text, resolve));
+      fixture.order.length = 0;
+      fixture.resizeRedraw = true;
+      host.style.height = '200px';
+      return terminal.rows;
+    });
+    await expect.poll(async () => (await snapshot()).order[0]?.command).toBe('pty_resize');
+    await page.evaluate(() => window.__terminalGeometry.releaseResize());
+    await expect.poll(async () => {
+      const { order, size } = await snapshot();
+      return order[1]?.command === 'pty_ack' && order[1].parserRows === size[1] && size[1] < tall;
+    }).toBe(true);
+    const scrollback = () => page.evaluate(() => window.__terminalGeometry.session.terminal.buffer.active.baseY);
+    const narrowBase = await scrollback();
+    expect(narrowBase).toBeGreaterThan(0);
+    await page.evaluate(() => { window.__terminalGeometry.host.style.height = '400px'; });
+    await expect.poll(async () => (await snapshot()).size[1]).toBe(tall);
+    expect(await scrollback()).toBe(narrowBase);
+
+    await page.evaluate(() => {
+      const fixture = window.__terminalGeometry;
+      fixture.order.length = 0;
+      fixture.resizeRedraw = true;
+      fixture.host.style.width = '480px';
+    });
+    await expect.poll(async () => (await snapshot()).order[0]?.command).toBe('pty_resize');
+    await page.evaluate(() => window.__terminalGeometry.releaseResize());
+    await expect.poll(async () => {
+      const { order, size } = await snapshot();
+      return order[1]?.command === 'pty_ack' && order[1].parserCols === size[0] && size[0] < confirmed[0];
     }).toBe(true);
     await page.evaluate(() => window.__terminalGeometry.session.dispose());
   });

@@ -40,8 +40,11 @@ const recoveryMessages = {
 } as const satisfies Record<Exclude<RecoveryOutcome, 'recovered'>, string>;
 
 export class RunnerSession {
+  private readonly usesConPty = /\bWindows\b/.test(navigator.userAgent);
   readonly instructionHistory = new InstructionHistory();
   readonly terminal = new Terminal({ cursorBlink: false, scrollback: 10000,
+    // ConPTY redraws the viewport on height growth. Keep scrollback out of that redraw.
+    windowsPty: this.usesConPty ? { backend: 'conpty' } : undefined,
     fontFamily: 'Consolas, "Malgun Gothic", Menlo, monospace',
     minimumContrastRatio: 4.5, theme: terminalPalettes.light });
   hubSelections?: HubSelections;
@@ -69,6 +72,7 @@ export class RunnerSession {
   private terminalHost?: HTMLElement;
   private openingGeometry = false;
   private fitting = false;
+  private resizeWrites?: Array<() => void>;
   private disposed = false;
   crashTerminal?: RunnerSession;
   recoveringCrash = false;
@@ -397,7 +401,11 @@ export class RunnerSession {
       const earlyControl: { id: string; update: unknown }[] = [];
       const request = { runnerLocation: location, cols: this.terminal.cols, rows: this.terminal.rows };
       const pty = await openPty(request, (bytes, consumed) => {
-        if (this.disposed) consumed(); else this.terminal.write(bytes, consumed);
+        const write = () => {
+          if (this.disposed) consumed(); else this.terminal.write(bytes, consumed);
+        };
+        if (this.resizeWrites) this.resizeWrites.push(write);
+        else write();
       }, event => {
         if (this.pty && event.id !== this.pty.id) return;
         this.nativeState = event.settled ? 'settled' : 'failed';
@@ -671,6 +679,8 @@ export class RunnerSession {
       if (this.disposed || this.view.closing || this.view.status !== 'running' || this.pty !== pty) return;
       size = this.measuredGeometry();
       if (!size) return;
+      // ConPTY can send the resized viewport before the resize reply reaches Hub.
+      if (this.usesConPty) this.resizeWrites = [];
       // A rejected request must leave the parser at the last accepted size.
       // A successful reply still does not locate the redraw in the byte stream.
       await pty.resize(size.cols, size.rows);
@@ -679,7 +689,10 @@ export class RunnerSession {
     } catch (reason) {
       this.error(reason);
     } finally {
+      const writes = this.resizeWrites;
+      this.resizeWrites = undefined;
       this.fitting = false;
+      for (const write of writes ?? []) write();
       this.fitAttached(size);
     }
   }
