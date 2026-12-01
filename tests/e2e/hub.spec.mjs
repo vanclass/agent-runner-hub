@@ -6,6 +6,24 @@ test.setTimeout(90_000);
 
 const longName = 'A very long Runner name that must remain intact when truncated in the sidebar';
 
+async function expectApplicationToolbar(page, visibleTriggers = ['runner', 'view', 'settings', 'help']) {
+  const toolbar = page.locator('.toolbar');
+  await expect(toolbar.locator('.brand, .toolbar-location')).toHaveCount(0);
+  await expect(toolbar.locator(':scope > :first-child.application-menu')).toBeVisible();
+  const triggers = toolbar.locator('[data-menu-trigger]:visible');
+  await expect(triggers).toHaveCount(visibleTriggers.length);
+  expect(await triggers.evaluateAll(buttons => buttons.map(button => button.dataset.menuTrigger))).toEqual(visibleTriggers);
+}
+
+test('mandatory installation setup retains its branding at narrow widths', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  await page.goto('/');
+  const branding = page.getByRole('dialog').locator('.installation-brand');
+  await expect(branding.getByText('AgentRunnerHub', { exact: true })).toBeVisible();
+  await expect(branding.locator('.brand-mark')).toBeVisible();
+  await expect(branding.locator('.brand-mark')).toHaveText('A');
+});
+
 test('reserved navigation reaches beyond nine tabs and stops at visible endpoints', async ({ page }) => {
   await page.goto('/tests/fixtures/hub.html');
   const rows = page.locator('.runner-row .nav-row');
@@ -122,9 +140,11 @@ for (const theme of ['Light', 'Black']) {
     await active.focus();
     await expect(active).toHaveCSS('outline-style', 'solid');
     await expect(active).toHaveCSS('outline-width', '2px');
+    await expectApplicationToolbar(page);
     await testInfo.attach(`${theme}-1000x700`, { body: await page.screenshot(), contentType: 'image/png' });
     for (const size of [{ width: 760, height: 560 }, { width: 626, height: 450 }, { width: 1400, height: 900 }]) {
       await page.setViewportSize(size);
+      await expectApplicationToolbar(page);
       await expect(page.getByRole('button', { name: 'Send instruction' })).toHaveCount(0);
       await expect(page.getByRole('textbox', { name: 'Runner instructions' })).toBeInViewport();
       await expect(page.locator('.composer-note')).toBeInViewport();
@@ -132,5 +152,9 @@ for (const theme of ['Light', 'Black']) {
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       await testInfo.attach(`${theme}-${size.width}x${size.height}`, { body: await page.screenshot(), contentType: 'image/png' });
     }
+    await chooseAppPreference(page, 'settings', 'language', 'ko');
+    await expect(page.locator('.sidebar').getByText('작업 공간', { exact: true })).toBeVisible();
+    await page.setViewportSize({ width: 450, height: 560 });
+    await expectApplicationToolbar(page, ['compact']);
   });
 }

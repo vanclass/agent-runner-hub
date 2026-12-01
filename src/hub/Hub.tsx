@@ -31,7 +31,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
     initializeHubLanguage(store.value.language);
     return store;
   });
-  const { t, tr } = useHubTranslation();
+  const { tr } = useHubTranslation();
   const [accountUsage] = useState(() => new HubAccountUsage());
   const [sessions] = useState(() => {
     const owner = new RunnerSessions(preferences.value.singleEntry,
@@ -175,9 +175,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
   };
   return <div ref={dropHost} className="hub" data-theme={theme}>
     <header className="toolbar">
-      <div className="brand"><span className="brand-mark" aria-hidden="true">A</span><strong>AgentRunnerHub</strong></div>
       {!setupRequired && <ApplicationMenu {...appPreferences} workspace={workspace} />}
-      <span className="toolbar-location">{t('hub.workspace')} <span aria-hidden="true">/</span> {selected ? 'Runner' : t('common.singleEntry')}</span>
     </header>
     {preferences.issue && <p role="alert" className="runner-error preferences-error">{tr(preferences.issue)}</p>}
     {sessions.workspace.issue && <p role="alert" className="runner-error">{tr(sessions.workspace.issue)}</p>}
