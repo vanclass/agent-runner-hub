@@ -62,7 +62,7 @@ export class RunnerRecovery {
   private epoch = 0;
   private snapshot?: FeatureSnapshot;
   private capturing?: Promise<void>;
-  private verifiedReference?: RecoveryReference;
+  private verifiedContext?: RecoveryRecord;
   private revision = 0;
   private dirty = true;
   private deferred?: Record<string, unknown>;
@@ -71,10 +71,14 @@ export class RunnerRecovery {
   code?: string;
   failure?: Readonly<{ outcome: Exclude<RecoveryOutcome, 'recovered'>; code: string }>;
   restorationFailed = false;
-  private workAccepted = false;
-  get warning() { return this.workAccepted ? undefined : this.failure; }
-  get historyWarning() { return this.workAccepted ? undefined : this.history; }
-  acceptSubsequentWork() { this.workAccepted = true; }
+  private retiredFailure?: RunnerRecovery['failure'];
+  private retiredHistory?: RunnerRecovery['history'];
+  get warning() { return this.failure === this.retiredFailure ? undefined : this.failure; }
+  get historyWarning() { return this.history === this.retiredHistory ? undefined : this.history; }
+  acceptSubsequentWork() {
+    this.retiredFailure = this.failure;
+    this.retiredHistory = this.history;
+  }
   history?: 'displayed' | 'incomplete' | 'unverified';
   private waiting?: { id?: number; generation: number; operation: RecoveryRequest['operation'];
     finish: (r?: FeatureResult) => void; timer: ReturnType<typeof setTimeout> };
@@ -86,7 +90,12 @@ export class RunnerRecovery {
   }
   get busy() { return this.pending || this.restoring; }
   get connectedReference() {
-    return !this.dirty && same(this.verifiedReference, this.saved?.reference) ? this.verifiedReference : undefined;
+    const reference = this.verifiedContext?.reference;
+    return !this.dirty && same(reference, this.saved?.reference) ? reference : undefined;
+  }
+  get contextReconciled() {
+    return !this.dirty && this.protectedEmptyMode === undefined
+      && !!this.verifiedContext && same(this.verifiedContext, this.saved);
   }
   restore(saved: RecoveryRecord | undefined, restore: boolean, historicalModes: readonly string[] = []) {
     this.close();
@@ -98,7 +107,7 @@ export class RunnerRecovery {
     this.code = this.history = this.protectedEmptyMode = undefined;
     this.failure = undefined;
     this.restorationFailed = false;
-    this.workAccepted = false;
+    this.retiredFailure = this.retiredHistory = undefined;
     this.invalidate();
   }
   invalidate() { this.revision++; this.dirty = true; this.deferred = undefined; }
@@ -213,7 +222,7 @@ export class RunnerRecovery {
     const { generation } = snapshot, epoch = this.epoch;
     const revision = this.revision;
     this.dirty = false;
-    this.verifiedReference = undefined;
+    this.verifiedContext = undefined;
     const connected = await this.readConnected(generation);
     if (!this.valid(epoch, generation) || revision !== this.revision) return;
     this.applyConnected(connected);
@@ -222,7 +231,7 @@ export class RunnerRecovery {
     this.dirty = false;
     const unresolvedReference = this.saved?.reference && (this.protectedEmptyMode !== undefined
       || !this.saved.runMode || this.saved.state === 'attempting' || this.saved.state === 'partial');
-    this.verifiedReference = context && 'reference' in context ? context.reference : undefined;
+    this.verifiedContext = undefined;
     // An unresolved restoration target requires a verified connected reference to replace it.
     if (unresolvedReference && (!context || !('reference' in context))) return;
     if (!context) {
@@ -236,6 +245,7 @@ export class RunnerRecovery {
     } else {
       if (!('reference' in context) && context.runMode === this.protectedEmptyMode) return;
       if (this.commit(context)) {
+        this.verifiedContext = context;
         this.protectedEmptyMode = undefined;
         if (!this.restorationFailed) {
           if (this.outcome !== 'recovered' && this.outcome !== 'mode-restored') this.outcome = undefined;
@@ -301,7 +311,8 @@ export class RunnerRecovery {
     this.outcome = outcome;
     this.code = code;
     this.restorationFailed ||= this.busy || this.protectedEmptyMode !== undefined;
-    if (this.failure?.outcome !== outcome || this.failure.code !== code) this.failure = { outcome, code };
+    if (this.failure === this.retiredFailure || this.failure?.outcome !== outcome || this.failure.code !== code)
+      this.failure = { outcome, code };
   }
   private async adopt(reference: RecoveryReference, runMode: ConnectedRunMode, generation: number, epoch: number) {
     if (!this.commit({ reference, runMode, state: 'attempting' }) || !this.valid(epoch, generation)) return;
@@ -335,7 +346,7 @@ export class RunnerRecovery {
     if (this.commit(connected)) {
       this.outcome = 'recovered';
       this.failure = this.code = undefined;
-      this.verifiedReference = connected.reference;
+      this.verifiedContext = connected;
       this.deferred = undefined;
       this.dirty = false;
       this.protectedEmptyMode = undefined;
@@ -361,7 +372,7 @@ export class RunnerRecovery {
       this.failure = this.code = undefined;
       if (this.deferred) this.dirty = false;
       this.deferred = undefined;
-      this.verifiedReference = undefined;
+      this.verifiedContext = connected;
       this.protectedEmptyMode = undefined;
     }
   }
@@ -370,7 +381,7 @@ export class RunnerRecovery {
     this.epoch++;
     this.closed = true;
     this.deferred = undefined;
-    this.verifiedReference = undefined;
+    this.verifiedContext = undefined;
     this.capturing = undefined;
     this.pending = this.restoring = false;
     this.waiting?.finish();

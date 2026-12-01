@@ -16,7 +16,7 @@ import { RunnerRestarts, type RestartTarget, type RestartOutcome } from './Runne
 import { launchFailure, type RunnerInstallation } from './runnerInstallation';
 import { copy, isDirectRunMode, same } from './runnerConfigContract';
 import { RunnerOptionCatalogs } from './RunnerOptionCatalogs';
-import { issueUserAction, runModes } from './runnerWork';
+import { issueUserAction, runModes, type WorkAttempt } from './runnerWork';
 import { HubSelections } from './HubSelections';
 import { projectEntryDefaults } from './preferences';
 import { RunnerQuickConfig } from './RunnerQuickConfig';
@@ -78,6 +78,8 @@ export class RunnerSession {
   recoveringCrash = false;
   private crashed = false;
   private crashRecoveryFailure?: ReturnType<typeof errorText>;
+  private readonly observedAdmissions = new WeakSet<WorkAttempt>();
+  private subsequentWorkAdmitted = false;
   private reservation?: symbol;
   private nativeState: 'not-created' | 'opening' | 'unknown' | 'open' | 'closing' | 'settled' | 'failed' = 'not-created';
   private nativeFailure?: string;
@@ -92,18 +94,21 @@ export class RunnerSession {
     return this.showRecover && this.nativeSettled && !this.recoveringCrash && !this.view.closing;
   }
   get showRecover() { return this.tabRecord?.manualRecoveryRequired === true && this.view.status === 'failed'; }
-  private get crashEvidence(): RunnerSession | undefined { return this.crashTerminal ?? (this.crashed ? this : undefined); }
   takeCrashEvidence() {
-    const evidence = this.crashEvidence;
+    const evidence = this.crashed ? this : this.crashTerminal;
     this.crashTerminal = undefined;
     return evidence;
+  }
+  private releaseCrashTerminal() {
+    const superseded = this.crashTerminal;
+    this.crashTerminal = undefined;
+    void superseded?.dispose();
   }
   confirmCrashRecovery() {
     if (!this.tabRecord) return;
     const { manualRecoveryRequired: _manual, ...tab } = this.tabRecord;
     this.tabRecord = { ...tab, launchOnOpen: true };
-    void this.crashTerminal?.dispose();
-    this.crashTerminal = undefined;
+    this.releaseCrashTerminal();
   }
   get recoveryDiagnostic() {
     return this.connected && !this.view.closing && this.control.recovery.warning ? this.recoveryFailureDetail : undefined;
@@ -228,15 +233,26 @@ export class RunnerSession {
   private update(change: Partial<RunnerView>) { this.view = { ...this.view, ...change }; this.changed(); }
   private observeRestoration() {
     const { recovery, work } = this.control;
+    let admitted = false;
+    if (!this.subsequentWorkAdmitted) for (const attempt of work.attempts) {
+      if (attempt.work?.admission !== 'admitted' || this.observedAdmissions.has(attempt)) continue;
+      this.observedAdmissions.add(attempt);
+      admitted ||= work.hasLiveObservation(attempt) || !!attempt.instruction;
+    }
     if (recovery.busy) return;
     if (this.control.observationFresh && recovery.restorationFailed && recovery.saved?.reference)
       this.quick.finishRestoration();
-    if (work.attempts.some(attempt => attempt.work?.admission === 'admitted'
-      && (work.hasLiveObservation(attempt) || !!attempt.instruction))) {
+    if (this.view.status !== 'running' || this.view.closing || this.recoveringCrash) return;
+    if (admitted) {
+      this.subsequentWorkAdmitted = true;
       recovery.acceptSubsequentWork();
       this.crashRecoveryFailure = undefined;
       this.quick.finishRestoration();
     }
+    const historical = this.tabRecord?.recovery?.reference;
+    if (this.tabRecord?.manualRecoveryRequired && this.subsequentWorkAdmitted
+      && this.control.observationFresh && recovery.contextReconciled
+      && (!historical || !same(historical, recovery.saved?.reference))) this.confirmCrashRecovery();
   }
   private captureVerified() {
     const { observation, features } = this.control.snapshot;
@@ -418,6 +434,7 @@ export class RunnerSession {
         if (unexpected && this.tabRecord) {
           this.crashed = true;
           this.tabRecord = { ...this.tabRecord, manualRecoveryRequired: true, launchOnOpen: false };
+          this.releaseCrashTerminal();
         } else if (this.tabRecord && !closing) this.tabRecord = { ...this.tabRecord, launchOnOpen: false };
         const status = unexpected ? 'failed' : 'exited';
         const detail = event.code === 0 && !event.error ? undefined : msg('lifecycle.exit', {
@@ -731,8 +748,7 @@ export class RunnerSession {
     this.references.dispose();
     this.terminalHost = undefined;
     this.pending = [];
-    void this.crashTerminal?.dispose();
-    this.crashTerminal = undefined;
+    this.releaseCrashTerminal();
     this.input.dispose();
     this.terminal.dispose();
     this.cleanup = Promise.resolve(closing).then(settled => {

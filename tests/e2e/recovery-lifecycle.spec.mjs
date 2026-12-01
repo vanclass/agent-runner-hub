@@ -34,16 +34,23 @@ test('connected observations retain verified state through conflict, storage fai
     const nonblocking = !recovery.busy;
     await reply('identity_conflict');
     const conflict = recovery.saved;
+    const warning = recovery.warning;
+    recovery.acceptSubsequentWork();
+    const retired = recovery.warning;
+    start();
+    await reply('identity_conflict');
+    const repeated = recovery.warning;
     const replacement = { ...reference, task_workload_id: 'replacement' };
     start();
     await reply('present', replacement);
     const replaced = recovery.saved;
+    const reconciled = recovery.contextReconciled;
     start();
     const write = Storage.prototype.setItem;
     Storage.prototype.setItem = () => { throw new Error('fixture quota'); };
     try { await reply('absent'); } finally { Storage.prototype.setItem = write; }
     const failed = { live: recovery.saved, stored: JSON.parse(localStorage.getItem(runnerWorkspaceKey)).tabs[0].recovery,
-      code: recovery.code };
+      code: recovery.code, reconciled: recovery.contextReconciled };
     start();
     recovery.restore(replaced, false);
     await reply('absent');
@@ -52,12 +59,17 @@ test('connected observations retain verified state through conflict, storage fai
     await reply('absent');
     const cleared = recovery.saved;
     recovery.close();
-    return { saved, replacement, nonblocking, conflict, replaced, failed, stale, cleared };
+    return { saved, replacement, nonblocking, conflict, warning, retired, repeated, replaced, reconciled, failed, stale, cleared };
   });
   expect(observed.nonblocking).toBe(true);
   expect(observed.conflict).toEqual(observed.saved);
+  expect(observed.warning).toEqual({ outcome: 'identity_conflict', code: 'RECOVERY_CURRENT_UNVERIFIED' });
+  expect(observed.retired).toBeUndefined();
+  expect(observed.repeated).toEqual(observed.warning);
   expect(observed.replaced.reference).toEqual(observed.replacement);
-  expect(observed.failed).toEqual({ live: observed.replaced, stored: observed.replaced, code: 'RECOVERY_SAVE_FAILED' });
+  expect(observed.reconciled).toBe(true);
+  expect(observed.failed).toEqual({ live: observed.replaced, stored: observed.replaced,
+    code: 'RECOVERY_SAVE_FAILED', reconciled: false });
   expect(observed.stale).toEqual(observed.replaced);
   expect(observed.cleared).toEqual({ runMode: 'task-run', state: 'eligible' });
 });
