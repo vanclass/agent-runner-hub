@@ -1,6 +1,6 @@
 import { useHubTranslation, t, tr } from './i18n';
 import type { RunnerRestarts } from './RunnerRestarts';
-import { useEffect, useRef, useState, type DragEvent, type HTMLAttributes, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent, type ReactNode } from 'react';
 import type { DomainCapture, DomainDisplay, RunMode, RunnerDomain, RunnerDrop } from './RunnerNavigation';
 import { runModeLabel } from './runModeLabel';
 import type { RunnerView, SidebarActivity } from './model';
@@ -50,9 +50,9 @@ type SidebarProps = {
   onRestart: () => void;
 };
 
-function RunnerRow({ runner, active, onSelect, onRename, onRemove, drag, dropBefore }: {
+function RunnerRow({ runner, active, onSelect, onRename, onRemove, dropBefore }: {
   runner: RunnerView; active: boolean; onSelect: () => void; onRename: (name: string) => void; onRemove: () => void;
-  drag: HTMLAttributes<HTMLLIElement>; dropBefore: boolean;
+  dropBefore: boolean;
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(runner.name);
@@ -69,7 +69,7 @@ function RunnerRow({ runner, active, onSelect, onRename, onRemove, drag, dropBef
   }
   const state = runner.activity ?? 'unknown';
   const status = runner.issueUserActionRequired ? t('tabs.states.userAction') : statusLabel(state);
-  return <li {...drag} draggable={!editing} className={`runner-row ${active ? 'active' : ''} ${dropBefore ? 'drop-before' : ''}`} data-runner-id={runner.id}
+  return <li className={`runner-row ${active ? 'active' : ''} ${dropBefore ? 'drop-before' : ''}`} data-runner-id={runner.id}
     onMouseDown={event => { if (event.button === 1) event.preventDefault(); }}
     onAuxClick={event => {
       if (event.button !== 1) return;
@@ -105,54 +105,126 @@ function RunnerRow({ runner, active, onSelect, onRename, onRemove, drag, dropBef
   </li>;
 }
 
+type TabPress = {
+  pointerId: number; button: HTMLButtonElement; x: number; y: number; started: boolean;
+  id: string; source: DomainCapture; domains: DomainCapture[]; signature: string;
+};
+
+// Mouse motion below this distance in CSS pixels remains a normal tab press.
+const tabDragThreshold = 6;
+
 export function Sidebar({ accountUsage, domains, runners, domainDisplay, canDropRunner, onDropRunner, selectedId, onSelect, onRename, onRemove, confirmRemoval, failures, onAdd, addDisabled, adding, restarts, onRestart }: SidebarProps) {
   useHubTranslation();
-  const dragging = useRef<{ id: string; source: DomainCapture; domains: DomainCapture[]; signature: string }>();
-  const target = useRef<RunnerDrop>();
-  const [marker, setMarker] = useState<RunnerDrop>();
-  const clearTarget = () => { target.current = undefined; setMarker(undefined); };
-  const clearDrag = () => { dragging.current = undefined; clearTarget(); };
+  const dragging = useRef<TabPress>();
+  const skipClick = useRef(false);
+  const skipDoubleClick = useRef(false);
+  const [hovered, setHovered] = useState<RunnerDrop | null>();
+  const eligible = (drop: RunnerDrop) => canDropRunner(drop.id, drop.source.domain, drop.destination.domain);
+  const marker = hovered && eligible(hovered) ? hovered : undefined;
+  const clearDrag = useCallback(() => {
+    const current = dragging.current;
+    if (!current) return;
+    dragging.current = undefined;
+    setHovered(undefined);
+    if (current.button.hasPointerCapture(current.pointerId)) current.button.releasePointerCapture(current.pointerId);
+  }, []);
+  const cancelDrag = useCallback(() => {
+    if (!dragging.current) return;
+    skipClick.current = true;
+    clearDrag();
+  }, [clearDrag]);
   const captures = domains.map(d => ({ domain: d.id, ids: d.runners.map(r => r.id) }));
   const signature = JSON.stringify(captures);
-  useEffect(() => { clearDrag(); }, [signature]);
+  useLayoutEffect(cancelDrag, [signature, cancelDrag]);
   const [removing, setRemoving] = useState<RunnerView>();
   const restart = restarts.snapshot;
-  function startDrag(event: DragEvent, domain: RunnerDomain, id: string) {
-    if ((event.target as HTMLElement).closest('input, .rename-action, .remove-action')) { event.preventDefault(); return; }
-    const source = captures.find(capture => capture.domain === domain.id);
-    if (!source) return;
-    clearTarget();
-    dragging.current = { id, source, domains: captures, signature };
-    event.dataTransfer.effectAllowed = 'move';
-    event.dataTransfer.setData('application/x-agent-runner-hub-tab', id);
+  useEffect(() => {
+    const resetClick = (event: globalThis.PointerEvent) => {
+      if (event.isPrimary && event.button === 0) skipClick.current = false;
+    };
+    const suppressClick = (event: MouseEvent) => {
+      if (event.button !== 0 || event.detail === 0) return;
+      const double = event.type === 'dblclick';
+      if (!double && event.detail === 1) skipDoubleClick.current = false;
+      // A drag's discarded click can still count toward the browser's next double-click.
+      if (!skipClick.current && !(double && skipDoubleClick.current)) return;
+      skipDoubleClick.current = !double;
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || !dragging.current) return;
+      event.preventDefault();
+      event.stopPropagation();
+      cancelDrag();
+    };
+    window.addEventListener('pointerdown', resetClick, true);
+    window.addEventListener('click', suppressClick, true);
+    window.addEventListener('dblclick', suppressClick, true);
+    window.addEventListener('keydown', escape, true);
+    window.addEventListener('blur', cancelDrag);
+    return () => {
+      window.removeEventListener('pointerdown', resetClick, true);
+      window.removeEventListener('click', suppressClick, true);
+      window.removeEventListener('dblclick', suppressClick, true);
+      window.removeEventListener('keydown', escape, true);
+      window.removeEventListener('blur', cancelDrag);
+    };
+  }, [cancelDrag]);
+  function pressTab(event: PointerEvent<HTMLDivElement>) {
+    if (dragging.current || event.pointerType !== 'mouse' || !event.isPrimary || event.button !== 0) return;
+    if (!(event.target instanceof Element)) return;
+    const button = event.target.closest<HTMLButtonElement>('.runner-row .nav-row');
+    const id = button?.closest<HTMLElement>('.runner-row')?.dataset.runnerId;
+    const domain = button?.closest<HTMLElement>('.runner-domain')?.dataset.domain;
+    const source = captures.find(capture => capture.domain === domain);
+    if (!button || !id || !source) return;
+    button.setPointerCapture(event.pointerId);
+    dragging.current = { pointerId: event.pointerId, button, id, source, domains: captures, signature,
+      x: event.clientX, y: event.clientY, started: false };
   }
-  function hover(event: DragEvent<HTMLUListElement>, domain: RunnerDomain) {
-    const current = dragging.current;
-    const destination = current?.domains.find(capture => capture.domain === domain.id);
-    if (!current || current.signature !== signature || !destination
-      || !canDropRunner(current.id, current.source.domain, domain.id)) { clearTarget(); return; }
-    event.preventDefault(); event.dataTransfer.dropEffect = 'move';
-    const rows = [...event.currentTarget.querySelectorAll<HTMLElement>('.runner-row')];
-    const anchor = rows.find(row => event.clientY < row.getBoundingClientRect().top + row.getBoundingClientRect().height / 2);
-    const before = anchor?.dataset.runnerId ?? null;
-    if (target.current?.destination.domain === domain.id && target.current.before === before) return;
-    const next = { id: current.id, source: current.source, destination, before };
-    target.current = next;
-    setMarker(next);
+  function hitDrop(event: PointerEvent<HTMLDivElement>, current: TabPress, hit: Element | null): RunnerDrop | null {
+    const list = hit?.closest('.runner-list');
+    if (!list || !event.currentTarget.contains(list) || current.signature !== signature) return null;
+    const domain = list.closest<HTMLElement>('.runner-domain')?.dataset.domain;
+    const destination = current.domains.find(capture => capture.domain === domain);
+    if (!destination) return null;
+    const anchor = [...list.querySelectorAll<HTMLElement>('.runner-row')].find(row => {
+      const { top, height } = row.getBoundingClientRect();
+      return event.clientY < top + height / 2;
+    });
+    return { id: current.id, source: current.source, destination, before: anchor?.dataset.runnerId ?? null };
   }
-  function drop(event: DragEvent, domain: RunnerDomain) {
-    const intent = target.current;
+  function moveTab(event: PointerEvent<HTMLDivElement>) {
     const current = dragging.current;
+    if (!current || current.pointerId !== event.pointerId) return;
+    if (!(event.buttons & 1)) { cancelDrag(); return; }
+    if (!current.started) {
+      if (Math.hypot(event.clientX - current.x, event.clientY - current.y) < tabDragThreshold) return;
+      current.started = true;
+      skipClick.current = true;
+    }
+    const next = hitDrop(event, current, document.elementFromPoint(event.clientX, event.clientY));
+    setHovered(previous => previous?.destination.domain === next?.destination.domain && previous?.before === next?.before
+      && previous !== undefined ? previous : next);
+  }
+  function releaseTab(event: PointerEvent<HTMLDivElement>) {
+    const current = dragging.current;
+    if (!current || current.pointerId !== event.pointerId) return;
+    const hit = document.elementFromPoint(event.clientX, event.clientY);
+    const intent = current.started ? hitDrop(event, current, hit) : null;
+    if (!current.button.contains(hit)) skipClick.current = true;
     clearDrag();
-    if (!intent || current?.signature !== signature || intent.destination.domain !== domain.id) return;
-    event.preventDefault();
-    onDropRunner(intent);
+    if (event.button === 0 && intent && eligible(intent)) onDropRunner(intent);
+  }
+  function cancelPointer(event: PointerEvent<HTMLDivElement>) {
+    if (dragging.current?.pointerId === event.pointerId) cancelDrag();
   }
   function remove(runner: RunnerView) {
     if (confirmRemoval) setRemoving(runner);
     else onRemove(runner.id);
   }
-  return <aside className="sidebar">
+  return <aside className="sidebar" data-tab-drag={hovered === undefined ? undefined : marker ? 'move' : 'not-allowed'}>
     <nav aria-label={t('sidebar.navigation')} onKeyDown={event => {
       if (!(event.target instanceof HTMLButtonElement) || !event.target.matches('.nav-row')) return;
       const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('.nav-row:not([hidden]):not(:disabled)')];
@@ -178,17 +250,12 @@ export function Sidebar({ accountUsage, domains, runners, domainDisplay, canDrop
         running: restart.running, pending: restart.pending, failed: restart.failures.length, removed: restart.removed })}</p>}
       {restart.pending > 0 && <p className="restart-status">{t('restart.pending')}</p>}
       {restart.failures.map((failure, index) => <p className="restart-status" role="alert" key={index}>{failure.name}: {tr(failure.detail)}</p>)}
-      <div className="runner-domains" onDragEnd={clearDrag} onKeyDown={event => { if (event.key === 'Escape') clearDrag(); }}>
+      <div className="runner-domains" onPointerDown={pressTab} onPointerMove={moveTab} onPointerUp={releaseTab}
+        onPointerCancel={cancelPointer} onLostPointerCapture={cancelPointer}>
         {domains.map(domain => <section className="runner-domain" key={domain.id} data-domain={domain.id}>
           {domain.id !== 'runner' && <p className="sidebar-label">{runModeLabel(domain.id)}</p>}
-          <ul className={`runner-list ${marker?.destination.domain === domain.id && marker.before === null ? 'drop-end' : ''}`}
-            onDragOver={event => hover(event, domain)} onDrop={event => drop(event, domain)}
-            onDragLeave={event => {
-              if (target.current?.destination.domain === domain.id
-                && !(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) clearTarget();
-            }}>
+          <ul className={`runner-list ${marker?.destination.domain === domain.id && marker.before === null ? 'drop-end' : ''}`}>
             {domain.runners.map(runner => <RunnerRow key={runner.id} runner={runner}
-              drag={{ onDragStart: event => startDrag(event, domain, runner.id), onDragEnd: clearDrag }}
               dropBefore={marker?.destination.domain === domain.id && marker.before === runner.id}
               active={selectedId === runner.id} onSelect={() => onSelect(runner.id)} onRename={name => onRename(runner.id, name)}
               onRemove={() => remove(runner)} />)}

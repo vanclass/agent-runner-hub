@@ -1,0 +1,32 @@
+# Session Report
+
+## 1. Task Info
+- Task Number: 330
+- Task Title: Restore Windows Tauri Runner tab dragging
+- Task Title (KR): Windows Tauri Runner 탭 드래그 복구
+- Summary: Reproduce the failure and measure pointer delivery in Windows Tauri, then replace the Sidebar drag input while preserving Runner navigation and Run Mode ownership.
+- Summary (KR): Windows Tauri에서 탭 드래그 실패와 포인터 이벤트 전달을 확인한 뒤 Runner 탐색 및 실행 모드 계약을 유지하며 사이드바 입력을 교체한다.
+
+## 2. Work Plan
+- Use a dedicated Windows Tauri test window with native file-drop enabled and observe trusted mouse input and same-domain drop delivery before editing the Sidebar.
+- If the runtime supports the premise, use Pointer Events for Sidebar gestures and keep existing navigation, mode confirmation, and persistence owners.
+- Update the focused navigation coverage and affected specification. Verify native dragging, Runner eligibility, cancellation, tab actions, restored ordering, and external file-drop ingress.
+
+## 3. Work Summary
+- Replaced Sidebar HTML5 drag handlers with a primary-mouse Pointer Events gesture. Pointer capture and a six-CSS-pixel threshold separate dragging from tab actions. The Sidebar hit-tests the live list at the pointer coordinates, shows the existing insertion line with a move cursor for eligible drops, shows a prohibited cursor for ineligible drops, and checks the release point again before dispatch.
+- Sidebar clears the gesture on release, Escape, pointer cancellation, capture loss, window blur, or changed navigation membership or order. The click guard suppresses selection and renaming caused by a finished or cancelled drag. Existing RunnerSessions and RunnerNavigation owners still decide eligibility, authenticated Run Mode change and placement. Tauri's native file-drop handler stays enabled.
+- Updated the existing Chromium navigation cases and scripted Tauri background gesture helper. Updated `docs/implementation_specs/runner_navigation.md` as the canonical specification and the native-probe usage guide. The existing specification index still routes to the correct source and tests.
+
+## 4. Validation Evidence
+- Windows Tauri baseline with the installed Runner and native file-drop enabled. Trusted mouse input on the selected tab produced `pointerdown`, held `pointermove`, `dragstart`, `pointercancel` and `dragend`. No `dragover`, `drop`, insertion marker or order change was observed. Computer Use reported `FOREIGN_MOUSE_CAPTURE` and confirmed the initial input cleanup. The staged Tauri 2.12.2 / Wry 0.57.4 source documents that the enabled native file-drop handler replaces the WebView2 drop target on Windows. It registers a native file drop target for the WebView child windows. These observations establish the failing HTML5 input path in the configuration Hub must retain.
+- Before source edits, a diagnostic on the same Tauri window made just the test row non-draggable and captured its pointer. Trusted left down, `gotpointercapture`, held movement through the destination, left up, `lostpointercapture` and click were observed. Desktop input independently reported an uncertain release effect and later `CLEANUP_UNCONFIRMED` because the provider's release receipt was missing, even though WebView2 recorded pointer up and the tool reported the button physically up. Release and cancellation requests could not settle the original provider, so it quarantined its desktop lease.
+- The focused Chromium fixture passed 31 tests in `test-results/web-app/31a4e13e-4908-4252-aa42-8d807ea7d295`. This covered the motion threshold, before-row and end-of-list insertion, move and prohibited cursors, same-domain order during Runner activity, idle-only cross-domain changes, confirmation before placement, rejected changes, Escape, lost capture, invalidated membership, cancelled Root selection, click and rename, middle-click close, restored order and file-drop routing. Chromium used synthetic Runner and native transport responses.
+- TypeScript/Vite, the Tauri debug probe build and the ordinary Rust library check passed using a separate Cargo target because the quarantined baseline window still held its executable. An earlier overlapping browser run hit a Vite file-watch error on a Cargo DLL. The final focused run passed after the native compilation settled. `git diff --check`, LF and UTF-8 checks passed. Existing Korean CSS comments were byte-preserved.
+- The updated Windows Tauri renderer ran at `http://tauri.localhost` with three tabs on the installed Runner. A scripted pointer gesture showed a 3 px insertion line and move cursor, reordered the same-domain tabs, cleared its feedback and kept the selected tab. A scripted idle drop moved a different Runner from Task Run to Issue Run after the authenticated change. The moved Runner showed Issue Run in Quick Settings, its setting was saved, and renderer reload restored the domain and order. A scripted `tauri://drag-drop` event over non-composer workspace content staged one `icon.png` chip with no Sidebar gesture. These checks exercise the native renderer and installed Runner with scripted input. Evidence is in `temp/native-probe/9632d72a-2897-4158-bd16-30af48c26e37/sidebar-pointer-final/evidence.json`. That fixture closed normally and released its profile and listener.
+- The updated-window native discovery was refused with `SESSION_STOPPED` and no input was issued. The original Computer Use owner still reported `CLEANUP_UNCONFIRMED` with its desktop lease quarantined. The baseline fixture remains with its original settlement owner at PID 21568 / HWND 7743654. Trusted mouse reordering and insertion feedback on the updated build, including while Work is active, active cross-domain blocking, idle cross-domain success, cancellation and ordinary tab gestures remain unverified at the physical Windows input boundary. A genuine external OS file drag into the updated build also remains unverified.
+
+## 5. User Verification Message
+- The remaining acceptance check needs a fresh authorized native desktop session after the quarantined provider settles. In that session, verify trusted mouse input against the updated Sidebar and a genuine external OS file drag. The scripted Windows Tauri and Chromium results above cover the narrower application behavior.
+
+<!-- TASK_END_RUNTIME_METADATA_BEGIN -->
+artifact_ref_json: {"repository_namespace":"project-d095b183621fc82fa74029d3","task_number":"330","task_workload_id":"43c2eb3f70454fa3b0ac988094e2ad17"}

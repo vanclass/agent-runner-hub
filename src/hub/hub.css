@@ -103,7 +103,9 @@
 .setup-preference input[type='number'] { width: 9em; }
 .drop-before::before, .drop-end::after { content: ''; display: block; height: 3px; background: var(--accent); border-radius: 2px; }
 .drop-before::before { position: absolute; top: -3px; left: 0; right: 0; z-index: 1; }
-.runner-row[draggable]:active { opacity: .65; }
+.hub:has(.sidebar[data-tab-drag='move']) { --tab-drag-cursor: move; }
+.hub:has(.sidebar[data-tab-drag='not-allowed']) { --tab-drag-cursor: not-allowed; }
+.hub:has(.sidebar[data-tab-drag]) * { cursor: var(--tab-drag-cursor) !important; }
 .runner-row { position: relative; border-radius: 6px; margin-bottom: 3px; }
 /* 추가 탭과 더하기 기호의 크기다. 늘리면 더 크고, 줄이면 더 조밀해진다. */
 .hub .add-runner { width: calc(100% - 2 * var(--runner-list-padding)); margin-inline: var(--runner-list-padding); justify-content: center; padding: 0; font-size: 22px; line-height: 1; color: #17653b; background: #d6efdf; border: 1px solid #8ac5a1; }
@@ -116,7 +118,7 @@
 .directory-input input { flex: 1; min-width: 0; width: 100%; }
 .directory-input button { flex-shrink: 0; }
 .directory-field > p { margin: 0; }
-.runner-row .nav-row { padding-right: 33px; }
+.runner-row .nav-row { padding-right: 33px; user-select: none; }
 .runner-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .status-dot { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; flex: 0 0 18px; color: #9CA3AF; }
 .status-dot.idle { color: #22C55E; }

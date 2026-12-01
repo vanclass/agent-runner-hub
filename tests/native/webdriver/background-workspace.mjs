@@ -82,7 +82,7 @@ export function backgroundWorkspace(runnerRoot) {
       assert.ok(scroll.baseY > 0);
       await terminal.scroll('bottom');
 
-      assert.equal(await tabs.reorder(second, 'runner', first), true);
+      await tabs.reorder(second, 'runner', first);
       await hub.wait(async () => ordered(await tabs.inventory())[0] === second, 'Tab reorder did not commit');
       await tabs.navigate(first, 'ArrowUp');
       assert.ok((await hub.dom.state(await tabs.rowSelector(second) + ' .nav-row')).focused);

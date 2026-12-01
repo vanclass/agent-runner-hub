@@ -1,4 +1,4 @@
-import { quickField, chooseQuick, setQuickRoot } from './quick-settings-actions.mjs';
+import { quickField, quickMenu, chooseQuick, setQuickRoot } from './quick-settings-actions.mjs';
 import { appItem, chooseAppPreference } from './application-menu.mjs';
 export function registerRunnerNavigation({ test, expect, transport, configure, create }) {
   const modes = ['pure-direct-run', 'direct-run', 'task-run', 'issue-run'];
@@ -279,14 +279,14 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
   async function hoverDrop(page, from, to, after) {
     const a = await from.boundingBox(), b = await to.boundingBox();
     await page.mouse.move(a.x + 45, a.y + a.height / 2); await page.mouse.down();
-    await page.mouse.move(a.x + 50, a.y + a.height / 2 + 8, { steps: 5 });
     const y = after ? b.y + b.height - 2 : b.y + 2;
     await page.mouse.move(b.x + 50, y, { steps: 12 });
-    await page.mouse.move(b.x + 51, y);
   }
   async function mouseMove(page, from, to, after, info) {
     await hoverDrop(page, from, to, after);
     await expect(page.locator('.drop-before, .drop-end')).toHaveCount(1);
+    await expect(page.locator('.sidebar')).toHaveAttribute('data-tab-drag', 'move');
+    await expect(to.locator('.nav-row')).toHaveCSS('cursor', 'move');
     const marker = page.locator('.drop-before, .drop-end');
     expect(await marker.evaluate(node => {
       const style = getComputedStyle(node, node.classList.contains('drop-before') ? '::before' : '::after');
@@ -295,6 +295,19 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     await info.attach('navigation-insertion', { body: await page.screenshot(), contentType: 'image/png' });
     await page.mouse.up();
     await expect(marker).toHaveCount(0);
+    await expect(page.locator('.sidebar')).not.toHaveAttribute('data-tab-drag', /./);
+  }
+  async function setOwnedExecution(page, pty, active) {
+    await page.evaluate(async ({ pty, active }) => {
+      const fixture = window.__nativeFixture;
+      fixture.sessions.get(pty).control.observation.execution.owned_execution_alive = active;
+      await fixture.publish(pty);
+    }, { pty, active });
+    await quickField(page, 'Run Mode').click();
+    const option = quickMenu(page).getByRole('button', { name: 'Issue Run', exact: true });
+    if (active) await expect(option).toBeDisabled();
+    else await expect(option).toBeEnabled();
+    await page.keyboard.press('Escape');
   }
   test('navigation production domains observe starts, persist, add and reorder without changing ownership', async ({ page }, info) => {
     await transport(page, undefined, { auto: true, work: true }); await configure(page);
@@ -336,8 +349,11 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     const configWrites = () => page.evaluate(() => [...window.__nativeFixture.sessions.values()]
       .flatMap(s => s.feature?.config.requests ?? []).filter(r => r.operation !== 'session_config.inspect').length);
     const writesBefore = await configWrites();
+    const activePty = await selectedPty(page);
+    await setOwnedExecution(page, activePty, true);
     await mouseMove(page, rows.nth(2), rows.nth(0), false, info);
     await expect.poll(() => ids(task)).toEqual([original[2], original[0], original[1]]);
+    await setOwnedExecution(page, activePty, false);
     await mouseMove(page, rows.nth(0), rows.nth(2), true, info);
     await expect.poll(() => ids(task)).toEqual(original);
     await mouseMove(page, rows.nth(0), rows.nth(1), true, info);
@@ -391,15 +407,22 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
       await info.attach(`navigation-${language}-${theme}`, { body: await page.screenshot(), contentType: 'image/png' });
     }
     const startHover = async () => {
-      const a = await rows.last().boundingBox(), b = await rows.first().boundingBox();
-      await page.mouse.move(a.x + 45, a.y + a.height / 2); await page.mouse.down();
-      await page.mouse.move(a.x + 50, a.y + a.height / 2 + 8, { steps: 5 });
-      await page.mouse.move(b.x + 50, b.y + 2, { steps: 12 });
+      await hoverDrop(page, rows.last(), rows.first(), false);
       await expect(page.locator('.drop-before')).toHaveCount(1);
     };
     const savedOrder = await page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).presentation.order);
     await startHover(); await page.keyboard.press('Escape'); await page.mouse.up();
     await expect(page.locator('.drop-before, .drop-end')).toHaveCount(0);
+    await page.evaluate(() => document.addEventListener('gotpointercapture', event => {
+      window.releaseTabCapture = () => event.target.releasePointerCapture(event.pointerId);
+    }, { once: true }));
+    await startHover();
+    await page.evaluate(() => window.releaseTabCapture());
+    const firstRow = await rows.first().boundingBox();
+    await page.mouse.move(firstRow.x + 51, firstRow.y + 2);
+    await expect(page.locator('.sidebar')).not.toHaveAttribute('data-tab-drag', /./);
+    await expect(page.locator('.drop-before, .drop-end')).toHaveCount(0);
+    await page.mouse.up();
     await task.locator(`[data-runner-id="${addedTaskId}"] .nav-row`).click();
     const restoredPty = await selectedPty(page);
     await startHover(); await publish(page, restoredPty, 'issue-run');
@@ -445,9 +468,25 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     await chooseQuick(page, 'Run Mode', 'Pure Direct Run');
     await setQuickRoot(page, 'C:/peer-root');
     await display(page, 'run-mode');
-    await select(moved);
+    const bounds = await row(moved).locator('.nav-row').boundingBox();
+    await page.mouse.move(bounds.x + 45, bounds.y + bounds.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(bounds.x + 48, bounds.y + bounds.height / 2);
+    await expect(marker).toHaveCount(0);
+    await page.mouse.up();
+    await expect.poll(activeId).toBe(moved);
     await expect(mode).toBeEnabled();
     const previous = await settings(), owners = await ownership();
+
+    await setOwnedExecution(page, 'pty-1', true);
+    const beforeBlocked = await presentation();
+    await hoverDrop(page, row(moved), row(taskPeer), false);
+    await expect(row(taskPeer).locator('.nav-row')).toHaveCSS('cursor', 'not-allowed');
+    await expect(marker).toHaveCount(0);
+    await page.mouse.up();
+    expect(await presentation()).toEqual(beforeBlocked);
+    expect(await settings()).toEqual(previous);
+    await setOwnedExecution(page, 'pty-1', false);
 
     await hoverDrop(page, row(moved), row(taskPeer), false);
     await expect(row(taskPeer)).toHaveClass(/drop-before/);
@@ -480,11 +519,21 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     expect((await settings())[moved]).toMatchObject({ runMode: 'task-run' });
 
     await select(taskPeer);
+    const beforeRootChoice = await presentation();
+    const settingsBeforeRootChoice = await settings();
+    const dialog = page.getByRole('dialog', { name: 'Pure Direct Run' });
+    await hoverDrop(page, row(moved), row(purePeer), true);
+    await page.mouse.up();
+    await expect(dialog).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    expect(await presentation()).toEqual(beforeRootChoice);
+    expect(await settings()).toEqual(settingsBeforeRootChoice);
+
     await hoverDrop(page, row(moved), row(purePeer), true);
     await expect(domain(page, 'pure-direct-run').locator('.drop-end')).toBeVisible();
     await page.mouse.up();
     await expect(marker).toHaveCount(0);
-    const dialog = page.getByRole('dialog', { name: 'Pure Direct Run' });
     await expect(dialog).toBeVisible();
     expect(await ids(domain(page, 'task-run'))).toEqual([moved, taskPeer]);
     await dialog.getByRole('textbox').fill('C:/drag-root');

@@ -72,13 +72,31 @@ export class RunnerTabs {
     return this.dom.click('.tab-close-dialog[open] .tab-close-actions button:first-child');
   }
 
-  // Use the list's ordinary midpoint-based drop handler, with an optional row anchor.
+  // Renderer-only pointer sequence. The driver synthesizes events, so there is no
+  // live OS pointer for WebView2 to capture.
   async reorder(id, domain, before = null) {
-    const source = await this.rowSelector(id);
+    const source = await this.rowSelector(id) + ' .nav-row';
     const destination = await this.domainSelector(domain) + ' .runner-list';
     const anchor = before === null ? destination : await this.rowSelector(before);
-    const { rect } = await this.dom.state(anchor);
-    return this.dom.drag(source, destination, { x: rect.x + rect.width / 2, y: before === null ? rect.bottom + 1 : rect.top });
+    await this.browser.execute((source, anchor, atEnd) => {
+      const button = document.querySelector(source);
+      const from = button.getBoundingClientRect();
+      const to = document.querySelector(anchor).getBoundingClientRect();
+      const pointerId = 1;
+      const dispatch = (type, buttons, clientX, clientY) => button.dispatchEvent(new PointerEvent(type, {
+        bubbles: true, pointerId, pointerType: 'mouse', isPrimary: true,
+        button: type === 'pointermove' ? -1 : 0, buttons, clientX, clientY
+      }));
+      button.setPointerCapture = () => {};
+      try {
+        dispatch('pointerdown', 1, from.x + from.width / 2, from.y + from.height / 2);
+        const x = to.x + to.width / 2, y = atEnd ? to.bottom - 2 : to.top + 2;
+        dispatch('pointermove', 1, x, y);
+        dispatch('pointerup', 0, x, y);
+      } finally {
+        delete button.setPointerCapture;
+      }
+    }, source, anchor, before === null);
   }
 
   async navigate(id, key) {

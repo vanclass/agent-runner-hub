@@ -367,7 +367,7 @@ await settings.edit('retentionDays', 7);
 await settings.close();
 ```
 
-Use `tabs.inventory()` to find rendered domains and tab IDs. Use `tabs.reorder(id, domain, beforeId)` for a drop and `tabs.navigate(id, 'ArrowDown')` for sidebar focus navigation. `requestRemoval(id)` follows the removal preference. Inspect `removalPrompt()` before confirming or cancelling, and verify settlement for the exact connection when termination is expected. Idle reuse can preserve the PTY after the tab is removed.
+Use `tabs.inventory()` to find rendered domains and tab IDs. Use `tabs.reorder(id, domain, beforeId)` for a scripted Sidebar pointer gesture and assert the resulting order in the case. Trusted mouse delivery and pointer capture require the focus-required path. Use `tabs.navigate(id, 'ArrowDown')` for sidebar focus navigation. `requestRemoval(id)` follows the removal preference. Inspect `removalPrompt()` before confirming or cancelling, and verify settlement for the exact connection when termination is expected. Idle reuse can preserve the PTY after the tab is removed.
 
 Use `tabs.restartAll()` to request global restart and `tabs.restartStatus()` to
 observe pending work and failures. Wait for settlement and rebind each tab before
