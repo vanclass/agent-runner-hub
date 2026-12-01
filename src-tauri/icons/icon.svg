@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="174 164 676 676">
+  <defs>
+    <radialGradient id="navy" cx="48%" cy="40%" r="72%">
+      <stop stop-color="#102640"/>
+      <stop offset="1" stop-color="#070e1e"/>
+    </radialGradient>
+    <linearGradient id="neon" x1="0" y1="220" x2="0" y2="784" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#38defa"/>
+      <stop offset=".52" stop-color="#16c6f6"/>
+      <stop offset="1" stop-color="#1681f4"/>
+    </linearGradient>
+    <filter id="halo" x="174" y="164" width="676" height="676" filterUnits="userSpaceOnUse">
+      <feGaussianBlur stdDeviation="12"/>
+    </filter>
+    <rect id="frame" x="242" y="232" width="540" height="540" rx="88"/>
+    <g id="network">
+      <path d="M510 402v27c0 24 17 45 43 45h20c21 0 32-9 57-17M551 474v75c0 20 19 32 51 42M411 501h20c28 0 44 17 52 48h68M483 549v76"/>
+      <circle cx="510" cy="366" r="34"/>
+      <circle cx="665" cy="447" r="34"/>
+      <circle cx="376" cy="499" r="34"/>
+      <circle cx="483" cy="656" r="31"/>
+      <circle cx="631" cy="603" r="31"/>
+    </g>
+  </defs>
+  <use href="#frame" fill="url(#navy)"/>
+  <g fill="none" stroke="url(#neon)" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"
+     opacity=".6" filter="url(#halo)">
+    <use href="#frame"/>
+    <use href="#network"/>
+  </g>
+  <g fill="none" stroke="url(#neon)" stroke-width="24" stroke-linecap="round" stroke-linejoin="round">
+    <use href="#frame"/>
+    <use href="#network"/>
+  </g>
+  <use href="#frame" fill="none" stroke="#b2f6ff" stroke-width="26" opacity=".32"/>
+  <use href="#frame" fill="none" stroke="url(#neon)" stroke-width="23"/>
+</svg>

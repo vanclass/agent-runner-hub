@@ -6,13 +6,19 @@ test.setTimeout(90_000);
 
 const longName = 'A very long Runner name that must remain intact when truncated in the sidebar';
 
-async function expectApplicationToolbar(page, visibleTriggers = ['runner', 'view', 'settings', 'help']) {
+async function expectApplicationToolbar(page, visibleTriggers = ['runner', 'view', 'settings', 'help'], englishLabels = true) {
   const toolbar = page.locator('.toolbar');
   await expect(toolbar.locator('.brand, .toolbar-location')).toHaveCount(0);
-  await expect(toolbar.locator(':scope > :first-child.application-menu')).toBeVisible();
-  const triggers = toolbar.locator('[data-menu-trigger]:visible');
+  const menu = toolbar.locator(':scope > .application-menu:first-child');
+  await expect(menu).toBeVisible();
+  const triggers = menu.locator('[data-menu-trigger]:visible');
   await expect(triggers).toHaveCount(visibleTriggers.length);
   expect(await triggers.evaluateAll(buttons => buttons.map(button => button.dataset.menuTrigger))).toEqual(visibleTriggers);
+  if (englishLabels) {
+    await expect(triggers).toHaveText(['Runner', 'View', 'Settings', 'Help']);
+  }
+  expect(await menu.evaluate(node => node.getBoundingClientRect().left - node.parentElement.getBoundingClientRect().left))
+    .toBeLessThanOrEqual(14);
 }
 
 test('mandatory installation setup retains its branding at narrow widths', async ({ page }) => {
@@ -22,6 +28,21 @@ test('mandatory installation setup retains its branding at narrow widths', async
   await expect(branding.getByText('AgentRunnerHub', { exact: true })).toBeVisible();
   await expect(branding.locator('.brand-mark')).toBeVisible();
   await expect(branding.locator('.brand-mark')).toHaveText('A');
+});
+
+test('Korean workspace label and required installation branding remain visible', async ({ page }) => {
+  await page.setViewportSize({ width: 460, height: 560 });
+  await page.addInitScript(() => {
+    localStorage.setItem('agent-runner-hub.preferences.v1', JSON.stringify({
+      version: 1, language: 'ko', theme: 'light', singleEntry: {}, confirmRunnerRemoval: true,
+    }));
+  });
+  await page.goto('/');
+  await expect(page.locator('.sidebar .sidebar-label').getByText('작업 공간', { exact: true })).toBeVisible();
+  const brand = page.getByRole('dialog').locator('.installation-brand');
+  await expect(brand.getByText('AgentRunnerHub', { exact: true })).toBeVisible();
+  await expect(brand.locator('.brand-mark')).toHaveText('A');
+  await expect(brand.locator('.brand-mark')).toBeVisible();
 });
 
 test('reserved navigation reaches beyond nine tabs and stops at visible endpoints', async ({ page }) => {
@@ -155,6 +176,6 @@ for (const theme of ['Light', 'Black']) {
     await chooseAppPreference(page, 'settings', 'language', 'ko');
     await expect(page.locator('.sidebar').getByText('작업 공간', { exact: true })).toBeVisible();
     await page.setViewportSize({ width: 450, height: 560 });
-    await expectApplicationToolbar(page, ['compact']);
+    await expectApplicationToolbar(page, ['compact'], false);
   });
 }
