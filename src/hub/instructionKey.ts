@@ -8,10 +8,8 @@ export function instructionKey(event: KeyboardEvent<HTMLTextAreaElement>, submit
   if (event.shiftKey) return;
   const key = event.key.toLowerCase();
   if (event.ctrlKey && (key === 'z' || key === 'y')) {
-    if (!event.currentTarget.readOnly) {
-      event.preventDefault();
-      moveHistory(key === 'z' ? 'undo' : 'redo');
-    }
+    event.preventDefault();
+    moveHistory(key === 'z' ? 'undo' : 'redo');
     return;
   }
   if (event.key !== 'Enter') return;

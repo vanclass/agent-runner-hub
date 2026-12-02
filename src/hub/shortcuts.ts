@@ -43,7 +43,8 @@ function prefix(event: KeyboardEvent) {
   return [event.ctrlKey && 'Ctrl', event.altKey && 'Alt', event.shiftKey && 'Shift', event.metaKey && 'Meta'].filter(Boolean).join('+');
 }
 export function captureShortcut(event: KeyboardEvent, ordinal = false): string | undefined {
-  if (event.isComposing || ['Process', 'Dead', 'Unidentified'].includes(event.key) || event.getModifierState('AltGraph')) return;
+  if (event.isComposing || event.keyCode === 229
+    || ['Process', 'Dead', 'Unidentified'].includes(event.key) || event.getModifierState('AltGraph')) return;
   const key = event.key.length === 1 ? event.key.toUpperCase() : event.key;
   if (ordinal && !/^[1-9]$/.test(key)) return;
   const value = [prefix(event), ordinal ? 'Digit' : key].filter(Boolean).join('+');

@@ -372,24 +372,24 @@ export class RunnerControl {
     [ordered[index], ordered[next]] = [ordered[next], ordered[index]];
     this.order = ordered; this.changed();
   }
-  private commandSession(text: string, composer = false) {
+  private commandSession(composer = false) {
     if (this.stopped || !this.id || this.snapshot.state !== 'ready') throw new HubError(msg('runtime.control.unavailable'));
     if (composer ? this.tabClosing || this.recovery.busy || this.attachmentLocked
       || this.snapshot.observation?.attention.foreground_interaction_active : this.busy)
       throw new HubError(msg('runtime.control.finishPending'));
-    if (!isRunnerCommand(text) || /[\x00-\x08\n\r\x0e-\x1b\x7f-\x84\x86-\x9f]/.test(text))
-      throw new HubError(msg('runtime.control.unavailable'));
     return this.id;
   }
   runTyped(draft: string, text: string) {
-    const session = this.commandSession(draft, true);
+    const session = this.commandSession(true);
     const features = this.snapshot.features;
-    if (!features || !supportsRun(features.run)) throw new HubError(msg('runtime.control.unavailable'));
+    // This feature path bypasses native slash-command admission.
+    if (!features || !supportsRun(features.run) || /[\x00-\x08\n\r\x0e-\x1b\x7f-\x84\x86-\x9f]/.test(draft))
+      throw new HubError(msg('runtime.control.unavailable'));
     // Runner applies the live Run gate, including its fresh IssueRun text admission.
     return this.typedRun.submit({ session, generation: features.generation }, draft, text);
   }
   async command(text: string, composer = false) {
-    const id = this.commandSession(text, composer);
+    const id = this.commandSession(composer);
     const generation = this.snapshot.features?.generation;
     this.sending = true; this.changed();
     try {

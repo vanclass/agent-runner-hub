@@ -13,6 +13,7 @@ export function registerSlashCommands({ test, expect, transport, configure, crea
       bridge.invoke = async (command, args) => {
         if (command !== 'runner_command') return invoke(command, args);
         fixture.commands.push(args);
+        if (args.command.includes('\n')) return { state: 'not-sent', detail: 'Enter a single Runner slash command within the v1 size limit' };
         const id = 7000 + fixture.commands.length;
         session.control.results.push({ id, command: args.command, state: 'queued', phase: 'queued' });
         await fixture.publish(args.id);
@@ -32,6 +33,12 @@ export function registerSlashCommands({ test, expect, transport, configure, crea
       return fixture.publish('pty-1');
     });
     await expect(input).toHaveValue('new draft during active work');
+    await input.fill('/status\nsecond line');
+    await input.press('Enter');
+    await expect.poll(() => page.evaluate(() => window.__nativeFixture.commands.at(-1)))
+      .toEqual({ id: 'pty-1', command: '/status\nsecond line' });
+    await expect(input).toHaveValue('/status\nsecond line');
+    expect(await page.evaluate(() => window.__nativeFixture.writes)).toEqual([]);
   });
 
   test('Single Entry slash command can reach admission while option loading is held', async ({ page }) => {

@@ -79,6 +79,13 @@ export function registerComposerAttachments({ test, expect, transport, configure
     expect(await attachments.pasteText('runner', '한글\r\n🌍')).toEqual({ cancelled: false, inserted: true });
     await expect(input).toHaveValue('left 한글\n🌍 right');
     expect(await input.evaluate(node => [node.selectionStart, node.selectionEnd])).toEqual([10, 10]);
+    expect(await input.evaluate(node => {
+      const clipboardData = new DataTransfer();
+      clipboardData.setData('text/plain', 'keep this text');
+      clipboardData.items.add(new File(['fixture'], 'image.png', { type: 'image/png' }));
+      return node.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+    })).toBe(true);
+    expect((await attachments.inventory('runner')).items).toEqual([]);
     await input.evaluate(node => node.addEventListener('paste', event => event.preventDefault(), { once: true }));
     expect(await attachments.pasteText('runner', 'ignored')).toEqual({ cancelled: true, inserted: false });
     await expect(input).toHaveValue('left 한글\n🌍 right');

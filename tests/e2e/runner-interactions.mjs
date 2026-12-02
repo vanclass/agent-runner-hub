@@ -74,6 +74,15 @@ export function registerRunnerInteractions({ test, expect, transport, configure,
     await page.keyboard.insertText('한🌍');
     expected.push(['pty-1', record(54620) + record(55356) + record(57101)]);
     await expect.poll(() => writes(page)).toEqual(expected);
+    await page.getByRole('button', { name: 'New Runner', exact: true }).click();
+    await expect(page.locator('.xterm-rows')).toContainText('pty-2:');
+    await input.press('9');
+    expected.push(['pty-2', record(57)]);
+    await page.keyboard.press('Control+1');
+    await expect(page.locator('.xterm-rows')).toContainText('pty-1:');
+    await input.press('b');
+    expected.push(['pty-1', record(98)]);
+    await expect.poll(() => writes(page)).toEqual(expected);
   });
 
   test('terminal VT text works without composer readiness and preserves bracketed paste', async ({ page }) => {
@@ -95,6 +104,7 @@ export function registerRunnerInteractions({ test, expect, transport, configure,
     await paste(input, '문자\ntext');
     expected.push(['pty-1', '\x1b[200~문자\rtext\x1b[201~']);
     await expect.poll(() => writes(page)).toEqual(expected);
+    await expect(input).toHaveValue('');
     expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').control.results)).toEqual([]);
   });
 
@@ -106,7 +116,7 @@ export function registerRunnerInteractions({ test, expect, transport, configure,
     await expect.poll(() => writes(page)).toEqual(expected);
     await input.focus();
     for (const key of ['Enter', 'Escape', 'Backspace', 'Delete', 'ArrowDown', 'PageUp', 'Home',
-      'F2', 'Control+c', 'Control+v', 'Control+Alt+2', 'Alt+b', 'Meta+a', 'Shift+Enter']) {
+      'F2', 'Control+c', 'Control+Alt+2', 'Alt+b', 'Meta+a', 'Shift+Enter']) {
       await page.keyboard.press(key);
     }
     await input.press('Tab');
@@ -115,6 +125,7 @@ export function registerRunnerInteractions({ test, expect, transport, configure,
     await paste(input, '\x1b[201~\x1b[?9001;1$y\x1b[200~');
     await paste(input, 'a\u009bb');
     await page.keyboard.insertText('\x1b[0n');
+    await page.keyboard.insertText('\x1b[200~text\x1b[201~');
     expect(await writes(page)).toEqual(expected);
     await page.evaluate(() => window.__nativeFixture.emit('pty-1', '\x1b[5n\x1b[?9001$p'));
     expected.push(['pty-1', '\x1b[0n'], ['pty-1', '\x1b[?9001;1$y']);
@@ -137,6 +148,92 @@ export function registerRunnerInteractions({ test, expect, transport, configure,
     await expect(input).toBeFocused();
     await page.keyboard.press('Control+Shift+Home');
     await expect(page.getByRole('textbox', { name: 'Single Entry instructions', exact: true })).toBeVisible();
+    expect(await writes(page)).toEqual(expected);
+  });
+
+  test('blocked terminal keys leave the helper intact and cannot leak through input', async ({ page }) => {
+    await transport(page, undefined, { work: true, auto: true }); await configure(page); await create(page);
+    const input = page.locator('.terminal-host textarea');
+    await modes(page, '\x1b[?9001l\x1b[?2004l');
+    const expected = [['pty-1', '\x1b[?9001;2$y']];
+    await expect.poll(() => writes(page)).toEqual(expected);
+    await input.focus();
+    await page.keyboard.insertText('seed');
+    expected.push(['pty-1', 'seed']);
+    await expect(input).toHaveValue('seed');
+    await page.keyboard.press('Backspace');
+    await page.keyboard.press('Enter');
+    await input.evaluate(el => el.setSelectionRange(0, 0));
+    await page.keyboard.press('Delete');
+    await expect(input).toHaveValue('seed');
+
+    await page.keyboard.down('Alt');
+    await page.keyboard.down('b');
+    const cancelled = await input.evaluate(el => {
+      const data = { data: 'b', inputType: 'insertText', bubbles: true };
+      const prevented = !el.dispatchEvent(new InputEvent('beforeinput', { ...data, cancelable: true }));
+      el.dispatchEvent(new InputEvent('input', data));
+      return prevented;
+    });
+    expect(cancelled).toBe(true);
+    await page.keyboard.up('b');
+    await page.keyboard.up('Alt');
+    expect(await writes(page)).toEqual(expected);
+
+    await page.keyboard.press('Control+a');
+    const ime = await page.context().newCDPSession(page);
+    await ime.send('Input.imeSetComposition', { text: 'ㅎ', selectionStart: 1, selectionEnd: 1 });
+    await ime.send('Input.imeSetComposition', { text: '한', selectionStart: 1, selectionEnd: 1 });
+    await ime.send('Input.insertText', { text: '한' });
+    await ime.detach();
+    expected.push(['pty-1', '한']);
+    await page.keyboard.press('Shift+A');
+    await page.keyboard.insertText('🌍');
+    expected.push(['pty-1', 'A'], ['pty-1', '🌍']);
+    await expect.poll(() => writes(page)).toEqual(expected);
+  });
+
+  test('starting Runner keeps editable drafts and drains terminal input in order', async ({ page }) => {
+    await transport(page, undefined, { work: true, auto: true });
+    await page.goto('/');
+    await page.evaluate(() => {
+      const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
+      const gate = new Promise(resolve => { window.__releaseInputOpen = resolve; });
+      native.invoke = async (command, args) => {
+        const result = await invoke(command, args);
+        if (command === 'pty_open') await gate;
+        return result;
+      };
+    });
+    await page.getByRole('textbox', { name: 'AgentRunner location', exact: true }).fill('/fixture/install');
+    await page.getByRole('button', { name: 'Verify and Start', exact: true }).click();
+    await expect.poll(() => page.evaluate(() => window.__nativeFixture.count())).toBe(1);
+    await page.getByRole('button', { name: 'New Runner', exact: true }).click();
+    await expect(page.locator('.xterm-rows')).toContainText('pty-2:');
+    await page.evaluate(() => window.__nativeFixture.emit('pty-2', '\x1b[?9001l\x1b[?2004l\x1b[?9001$p'));
+    const helper = page.locator('.terminal-host textarea');
+    const composer = page.locator('textarea[data-instruction]');
+    await composer.fill('Draft before Runner opens\n한글 🌍');
+    await composer.press('Enter');
+    await expect(composer).toHaveValue('Draft before Runner opens\n한글 🌍');
+    await helper.focus();
+    await page.keyboard.press('a');
+    await page.keyboard.press('b');
+    expect(await writes(page)).toEqual([]);
+    await page.evaluate(() => {
+      window.__nativeFixture.pauseWrites();
+      window.__releaseInputOpen();
+    });
+    const expected = [['pty-2', '\x1b[?9001;2$y'], ['pty-2', 'a'], ['pty-2', 'b'], ['pty-2', 'c']];
+    await expect.poll(() => writes(page)).toEqual(expected.slice(0, 1));
+    await page.keyboard.press('c');
+    await page.evaluate(() => window.__nativeFixture.resumeWrites());
+    await expect.poll(() => writes(page)).toEqual(expected);
+    await page.evaluate(() => window.__nativeFixture.exit('pty-2'));
+    await expect(page.getByRole('status').filter({ hasText: 'Runner exited normally' })).toBeVisible();
+    await composer.fill('Edited after exit');
+    await composer.press('Enter');
+    await expect(composer).toHaveValue('Edited after exit');
     expect(await writes(page)).toEqual(expected);
   });
 }

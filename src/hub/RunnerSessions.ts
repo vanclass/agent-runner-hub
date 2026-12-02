@@ -322,7 +322,7 @@ export class RunnerSession {
       && !this.control.recovery.busy
       && !this.control.work.blocked && !this.control.work.busy
       && !this.view.submitting && !this.references.prepared
-      && !this.view.draft && this.view.status === 'running' && this.input.canSubmit;
+      && !this.view.draft && this.view.status === 'running';
   }
   get assignmentReserved() { return !!this.reservation; }
   private canRestoreSelections() {
@@ -403,7 +403,6 @@ export class RunnerSession {
       || this.control.recovery.busy
       || this.control.work.blocked || this.control.work.busy
       || this.view.submitting || this.view.draft || this.references.prepared) return false;
-    if (this.view.status === 'running' && !this.input.canSubmit) return false;
     this.reservation = token;
     this.control.assignmentLocked = true;
     this.changed();
@@ -488,10 +487,10 @@ export class RunnerSession {
       if (this.exitObserved) return;
       this.nativeState = 'open';
       if (this.disposed || this.view.closing) { this.pending = []; return; }
+      for (const bytes of this.pending.splice(0)) this.queue(bytes);
       this.update({ status: 'running' });
       this.control.start(pty.id);
       for (const { id, update } of earlyControl) if (id === pty.id) this.control.receive(update);
-      for (const bytes of this.pending.splice(0)) await pty.write(bytes);
     } catch (reason) {
       if (this.pty) {
         if (!this.disposed && !this.exitObserved && !this.view.closing)
@@ -526,11 +525,10 @@ export class RunnerSession {
   }
   rename(name: string) { this.tabRecord = { ...this.tab, name }; this.update({ name }); }
   setDraft(draft: string) {
-    if (!this.view.closing) {
-      if (this.view.draft !== draft) this.draftRevision++;
-      this.composerCompact = false;
-      this.update({ draft });
-    }
+    if (this.disposed) return;
+    if (this.view.draft !== draft) this.draftRevision++;
+    this.composerCompact = false;
+    this.update({ draft });
   }
   restoreFailedDraft() {
     if (this.view.draft || this.view.closing || this.disposed) return;
@@ -768,7 +766,10 @@ export class RunnerSession {
   }
   attach(container: HTMLElement) {
     if (this.terminal.element) container.appendChild(this.terminal.element);
-    else this.terminal.open(container);
+    else {
+      this.terminal.open(container);
+      this.input.bindTextarea();
+    }
     this.syncTerminalCursor();
     this.syncTerminalBackground();
     this.terminalHost = container;

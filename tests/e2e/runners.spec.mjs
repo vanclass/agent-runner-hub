@@ -1456,14 +1456,16 @@ test('Single Entry excludes delivered terminal input from explicit idle reuse', 
 
 test('Single Entry uses authenticated command control on VT terminals', async ({ page }) => {
   await transport(page); await configure(page); await create(page);
-  await page.evaluate(() => window.__nativeFixture.emit('pty-1', '\x1b[?9001l'));
+  await page.evaluate(() => window.__nativeFixture.emit('pty-1', '\x1b[?9001l\x1b[?2004l'));
+  await expect.poll(() => page.evaluate(() => window.__nativeFixture.acknowledgements.filter(item => item.id === 'pty-1').length))
+    .toBeGreaterThan(1);
   await entry(page, '/status');
   await page.locator('textarea[data-instruction]').press('Enter');
   await assignedEntry(page);
-  await expect(page.locator('.hub-activity')).toContainText('Command submitted through authenticated control');
+  await expect.poll(() => page.evaluate(() => window.__nativeFixture.commands))
+    .toEqual([{ id: 'pty-1', command: '/status' }]);
   const writes = await page.evaluate(() => window.__nativeFixture.writes);
   expect(writes).toHaveLength(0);
-  expect(await page.evaluate(() => window.__nativeFixture.commands)).toEqual([{ id: 'pty-1', command: '/status' }]);
 });
 
 test('Single Entry creates its first Runner and rapid concurrent calls deliver once', async ({ page }) => {
@@ -1595,7 +1597,7 @@ test('process exit retains final output without restoring command controls', asy
     n.exit('pty-1', 0, { ...n.sessions.get('pty-1').control, state: 'disconnected' });
   });
   await expect(page.getByText('Process exited (0)', { exact: true })).toHaveCount(0);
-  await expect(page.locator('textarea[data-instruction]')).toBeDisabled();
+  await expect(page.locator('textarea[data-instruction]')).toBeEditable();
   await expect(page.locator('.xterm-rows')).toContainText('final output');
   await expect(page.locator('.task-panel .command-button, .task-panel .shortcut-bar')).toHaveCount(0);
 });
@@ -1703,6 +1705,6 @@ test('configuration failure, launch failure and unexpected exit stay local to th
   await expect(page.locator('.terminal-host .xterm-screen')).toBeVisible();
   await page.evaluate(() => window.__nativeFixture.exit('pty-1', 23));
   await expect(page.getByText('Process exited (23)', { exact: true })).toHaveCount(0);
-  await expect(page.getByRole('textbox', { name: 'Runner instructions', exact: true })).toBeDisabled();
+  await expect(page.getByRole('textbox', { name: 'Runner instructions', exact: true })).toBeEditable();
   expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual(['pty-2']);
 });

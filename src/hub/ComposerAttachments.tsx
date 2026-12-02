@@ -41,10 +41,11 @@ export function ComposerAttachments({ selection, disabled, restoreDraft, draftEm
     : focused && selection.previews.get(focused.key) || { kind: 'unavailable' as const, reason: 'unsupported' };
   return <div className="composer attachment-composer"
     onPaste={event => {
+      if (event.defaultPrevented || !available || event.clipboardData.getData('text/plain')) return;
       const image = Array.from(event.clipboardData.items).find(item => item.type.startsWith('image/'))?.getAsFile();
       if (!image) return;
       event.preventDefault();
-      if (available) void selection.captureImage(image);
+      void selection.captureImage(image);
     }}>
     <div className="composer-reference-content">
     {restoreDraft && <button type="button" disabled={!available || !draftEmpty || selection.hasDraft}

@@ -4,6 +4,7 @@ const pasteStart = '\x1b[200~';
 const pasteEnd = '\x1b[201~';
 // Allow the tab and line separators in plain-text paste.
 const terminalControls = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/;
+const helperEditKeys = new Set(['Enter', 'Backspace', 'Delete']);
 
 function allowsTextKey(event: KeyboardEvent) {
   if (event.defaultPrevented || event.metaKey) return false;
@@ -25,6 +26,9 @@ function win32Text(text: string) {
 export class RunnerInput {
   win32 = false;
   private readonly disposables;
+  private blockedKey?: string;
+  private pasting = false;
+
   constructor(private readonly terminal: Terminal, send: (text: string) => void, changed: () => void) {
     // xterm 6's public onData merges user bytes and parser replies.
     // Keep the origin flag so protocol-shaped paste cannot be accepted as a reply.
@@ -34,7 +38,7 @@ export class RunnerInput {
     const original = core.triggerDataEvent;
     core.triggerDataEvent = (data, wasUserInput = false) => {
       if (wasUserInput) {
-        const bracketed = terminal.modes.bracketedPasteMode && !terminal.options.ignoreBracketedPasteMode
+        const bracketed = this.pasting && terminal.modes.bracketedPasteMode && !terminal.options.ignoreBracketedPasteMode
           && data.startsWith(pasteStart) && data.endsWith(pasteEnd);
         const text = bracketed ? data.slice(pasteStart.length, -pasteEnd.length) : data;
         if (!text || terminalControls.test(text)) return;
@@ -60,7 +64,59 @@ export class RunnerInput {
         return true;
       }),
     ];
-    terminal.attachCustomKeyEventHandler(allowsTextKey);
+    terminal.attachCustomKeyEventHandler(event => {
+      const identity = event.code || event.key;
+      if (event.type === 'keyup') {
+        if (identity === this.blockedKey) this.blockedKey = undefined;
+        return true;
+      }
+      const allowed = allowsTextKey(event);
+      if (event.type === 'keydown') {
+        this.blockedKey = allowed ? undefined : identity;
+        // Returning false only skips xterm. Prevent the browser's helper edit too.
+        // An active IME still owns these keys while it composes or commits text.
+        if (!allowed && !event.isComposing && helperEditKeys.has(event.key)) event.preventDefault();
+      }
+      return allowed && this.blockedKey === undefined;
+    });
+  }
+
+  bindTextarea() {
+    const { element, textarea } = this.terminal;
+    if (!element || !textarea) return;
+    const blockedInsert = (event: InputEvent) => this.blockedKey !== undefined && event.inputType === 'insertText';
+    const beforeinput = (event: InputEvent) => {
+      if (!event.isComposing && (blockedInsert(event) || /^(delete|history|insert(LineBreak|Paragraph))/.test(event.inputType)))
+        event.preventDefault();
+    };
+    const input = (event: Event) => {
+      if (event.target === textarea && event instanceof InputEvent && !event.isComposing && blockedInsert(event))
+        event.stopPropagation();
+    };
+    // xterm takes its composition start offset from the helper value's length.
+    const compositionstart = () => { textarea.setSelectionRange(textarea.value.length, textarea.value.length); };
+    const paste = (event: ClipboardEvent) => {
+      event.stopPropagation();
+      if (event.defaultPrevented || !event.clipboardData) return;
+      event.preventDefault();
+      this.pasting = true;
+      try { this.terminal.paste(event.clipboardData.getData('text/plain')); }
+      finally { this.pasting = false; }
+    };
+    const blur = () => { this.blockedKey = undefined; };
+    textarea.addEventListener('beforeinput', beforeinput);
+    textarea.addEventListener('compositionstart', compositionstart, true);
+    // Capture on the parent, before xterm's input listener on the textarea.
+    element.addEventListener('input', input, true);
+    element.addEventListener('paste', paste, true);
+    textarea.addEventListener('blur', blur);
+    this.disposables.push({ dispose: () => {
+      textarea.removeEventListener('beforeinput', beforeinput);
+      textarea.removeEventListener('compositionstart', compositionstart, true);
+      element.removeEventListener('input', input, true);
+      element.removeEventListener('paste', paste, true);
+      textarea.removeEventListener('blur', blur);
+    } });
   }
   get canSubmit() { return this.win32 || this.terminal.modes.bracketedPasteMode; }
   dispose() { this.disposables.forEach(value => value.dispose()); }

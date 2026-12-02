@@ -116,6 +116,8 @@ export function registerHubShortcuts({ test, expect, transport, configure, creat
     expect(await page.evaluate(() => window.__nativeFixture.writes.map(({ id, bytes }) =>
       [id, new TextDecoder().decode(new Uint8Array(bytes))]))).toEqual([['pty-1', '\x1b[0;0;120;1;0;1_']]);
     await terminal.evaluate(node => {
+      node.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', code: 'Home', keyCode: 229,
+        ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
       node.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
       node.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', code: 'Home', ctrlKey: true, shiftKey: true, isComposing: true, bubbles: true }));
       node.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
