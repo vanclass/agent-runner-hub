@@ -94,54 +94,37 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
     expect(await page.evaluate(() => window.__restartOwner.allocate('/fixture/install').session === window.__originals[1])).toBe(true);
     await cleanup(page);
   });
-  for (const theme of ['light', 'black']) {
-    test(`global restart sidebar hides settled statistics ${theme}`, async ({ page }, info) => {
-      await transport(page, undefined, { auto: true, work: true }); await configure(page);
-      const action = page.locator('.toolbar').getByRole('button', { name: 'Restart all Runners', exact: true });
-      await expect(page.locator('.runner-row')).toHaveCount(0);
-      await expect(action).toBeEnabled();
-      await action.click();
-      await expect(action).toBeEnabled();
-      await expect(page.locator('.sidebar .restart-status')).toHaveCount(0);
-      await page.evaluate(async theme => {
-        const resources = performance.getEntriesByType('resource').map(entry => entry.name);
-        const { default: { createElement } } = await import(resources.find(url => /\/react\.js\?/.test(url)));
-        const { default: { createRoot } } = await import(resources.find(url => /\/react-dom_client\.js\?/.test(url)));
-        const { Sidebar } = await import('/src/hub/Sidebar.tsx');
-        const { RunnerRestarts } = await import('/src/hub/RunnerRestarts.ts');
-        const host = document.createElement('div'); document.body.append(host);
-        host.className = 'hub'; host.dataset.theme = theme;
-        const root = createRoot(host), noop = () => {};
-        const restarts = window.__sidebarRestarts = new RunnerRestarts(() => render());
-        function render() { root.render(createElement(Sidebar, { runners: [], domains: [], domainDisplay: 'unified', selectedId: null,
-          failures: [], onSelect: noop, onRename: noop, onRemove: noop, onAdd: noop,
-          restart: restarts.snapshot })); }
-        render();
-      }, theme);
-      const sidebar = page.locator('.sidebar').last(), status = sidebar.locator('.restart-status');
-      await page.evaluate(() => {
-        window.__sidebarReady = false;
-        window.__sidebarRestarts.request([{ name: 'fixture Runner', ready: () => window.__sidebarReady,
-          restart: () => new Promise(resolve => { window.__settleSidebar = resolve; }) }]);
-      });
-      await expect(sidebar.locator('[role=status]')).toContainText('pending 1');
-      await page.evaluate(() => { window.__sidebarReady = true; window.__sidebarRestarts.observe(); });
-      await expect(sidebar.locator('[role=status]')).toContainText('restarting 1');
-      await page.evaluate(() => window.__settleSidebar('restarted'));
-      await expect(status).toHaveCount(0);
-      await info.attach('restart-complete', { body: await sidebar.screenshot(), contentType: 'image/png' });
-      await page.evaluate(() => window.__sidebarRestarts.request([
-        { name: 'removed Runner', ready: () => true, restart: async () => 'removed' },
-      ]));
-      await expect.poll(() => page.evaluate(() => window.__sidebarRestarts.snapshot.removed)).toBe(1);
-      await expect(status).toHaveCount(0);
-      await page.evaluate(() => window.__sidebarRestarts.request([
-        { name: 'failed Runner', ready: () => true, restart: async () => { throw new Error('fixture restart failure'); } },
-      ]));
-      await expect(sidebar.locator('[role=status]')).toContainText('failed 1');
-      await expect(sidebar.getByRole('alert')).toHaveText('failed Runner: Error: fixture restart failure');
+  test('global restart toolbar projects mixed snapshot outcomes into counts and rows', async ({ page }) => {
+    await transport(page, undefined, { auto: true, work: true }); await configure(page);
+    await page.evaluate(async () => {
+      const { RunnerRestarts } = await import('/src/hub/RunnerRestarts.ts');
+      const request = RunnerRestarts.prototype.request;
+      RunnerRestarts.prototype.request = function () {
+        const settled = ['restarted', 'context-restored', 'mode-restored', 'removed',
+          { state: 'restoration-failed', detail: 'Fixture restoration failed' },
+          { state: 'restoration-uncertain', detail: 'Fixture restoration unconfirmed' }];
+        return request.call(this, [
+          ...settled.map((outcome, index) => ({ name: 'Runner ' + (index + 1), ready: () => true, restart: async () => outcome })),
+          { name: 'Runner 7', ready: () => true, restart: () => new Promise(resolve => { window.__settleRestart = resolve; }) },
+          { name: 'Runner 8', ready: () => false, restart: async () => 'restarted' },
+        ]);
+      };
     });
-  }
+    const action = page.locator('.toolbar-restart'), trigger = page.locator('.restart-progress-trigger');
+    const panel = page.locator('.restart-progress-panel');
+    await action.click();
+    await expect(trigger).toContainText('Restart 6/8');
+    await expect(trigger.locator('progress')).toHaveAttribute('value', '6');
+    await trigger.focus();
+    await expect(panel.locator('p').first()).toHaveText('Restarted 3 · restarting 1 · pending 1 · failed 2 · removed 1');
+    await expect(panel.locator('li')).toHaveText([
+      'Runner 1 · Restarted', 'Runner 2 · Context restored', 'Runner 3 · Mode restored', 'Runner 4 · Removed',
+      'Runner 5 · Restoration failedFixture restoration failed',
+      'Runner 6 · Restoration unconfirmedFixture restoration unconfirmed', 'Runner 7 · Restarting', 'Runner 8 · Pending',
+    ]);
+    await action.click();
+    await expect(trigger).toContainText('Restart 6/8');
+  });
   async function replacement(page, path, mode = 'connecting') {
     await owner(page, path === 'speculative' ? 0 : 1);
     if (path === 'speculative') {
@@ -743,7 +726,8 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
     await expect(quickField(page, 'Run Mode')).toHaveText(before);
     await page.locator('.single-entry').click();
     await expect(page.getByRole('button', { name: 'Restart all Runners', exact: true })).toBeEnabled();
-    await expect(page.locator('.sidebar .restart-status')).toHaveCount(0);
+    await expect(page.locator('.toolbar-restart')).toHaveAttribute('aria-busy', 'false');
+    await expect(page.locator('.restart-progress')).toHaveCount(0);
     expect(await page.evaluate(() => [...window.__nativeFixture.sessions.values()].flatMap(s => s.feature?.requests ?? []).filter(r => r.operation === 'work.submit').length)).toBe(0);
   });
 
@@ -769,6 +753,40 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
     await cleanup(page);
   });
 
+  test('global restart toolbar retains failed results until dismissed without rewriting the batch', async ({ page }) => {
+    await transport(page, undefined, { auto: true, work: true });
+    await configure(page); await create(page);
+    await page.evaluate(async () => {
+      const { RunnerSessions } = await import('/src/hub/RunnerSessions.ts');
+      const restartAll = RunnerSessions.prototype.restartAll;
+      RunnerSessions.prototype.restartAll = function () {
+        window.__restartOwner = this;
+        return restartAll.call(this);
+      };
+      const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
+      native.invoke = async (command, args) => {
+        if (command === 'pty_close' && args.id === 'pty-1') throw new Error('fixture cleanup failed');
+        return invoke(command, args);
+      };
+    });
+    const action = page.locator('.toolbar-restart'), trigger = page.locator('.restart-progress-trigger');
+    const panel = page.locator('.restart-progress-panel');
+    await action.click();
+    await expect(action).toHaveAttribute('aria-busy', 'false');
+    const before = await snapshot(page);
+    expect(before).toMatchObject({ failed: 1, pending: 0, running: 0 });
+    await expect(trigger).toHaveText(`Restart ${before.total}/${before.total} · 1 failed`);
+    await trigger.focus();
+    await expect(panel.locator('[data-status=failed]')).toContainText('Restart stopped because the previous Runner did not confirm cleanup');
+    await expect(panel).toContainText(`Restarted ${before.restarted} · restarting 0 · pending 0 · failed 1 · removed ${before.removed}`);
+    await panel.getByRole('button', { name: 'Dismiss restart results' }).click();
+    await expect(trigger).toHaveCount(0);
+    await expect(action).toBeFocused();
+    expect(await snapshot(page)).toEqual(before);
+    await action.click();
+    await expect(trigger).toBeVisible();
+  });
+
   for (const language of ['en', 'ko']) for (const theme of ['Light', 'Black']) {
     test(`global restart toolbar preserves drafts ${language} ${theme}`, async ({ page }, info) => {
       await transport(page, undefined, { auto: true, work: true }); await configure(page); await create(page);
@@ -787,12 +805,32 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
       const action = page.locator('.toolbar').getByRole('button', { name: label, exact: true });
       await expect(page.getByRole('button', { name: label, exact: true })).toHaveCount(1);
       await expect(action).toHaveAttribute('title', label);
+      const trigger = page.locator('.toolbar .restart-progress-trigger');
+      const panel = page.locator('.toolbar .restart-progress-panel');
+      const layout = () => page.locator('.toolbar, .sidebar, .workspace').evaluateAll(
+        nodes => nodes.map(node => node.getBoundingClientRect().toJSON()));
+      const beforeRestart = await layout();
       await action.click(); await expect(action).toBeEnabled();
       await expect(action).toHaveAttribute('aria-busy', 'true');
-      await expect(page.locator('.sidebar [role=status]').filter({ hasText: language === 'ko' ? '대기 1' : 'pending 1' })).toBeVisible();
+      await expect(trigger).toContainText(language === 'ko' ? '재시작 ' : 'Restart ');
+      await expect(page.locator('.sidebar .restart-status, .sidebar .restart-progress')).toHaveCount(0);
+      await trigger.hover();
+      await expect(panel).toBeVisible();
+      await expect(panel).toContainText(language === 'ko' ? '대기 1' : 'pending 1');
+      await expect(panel.locator('[data-status=pending]')).toContainText(language === 'ko' ? '대기' : 'Pending');
+      await panel.hover();
+      await expect(panel).toBeInViewport({ ratio: 1 });
+      expect((await panel.boundingBox()).y).toBeGreaterThanOrEqual((await action.boundingBox()).y + (await action.boundingBox()).height);
+      expect(await layout()).toEqual(beforeRestart);
+      await page.locator('.workspace textarea').hover();
+      await expect(panel).toBeHidden();
       await action.click();
-      await expect(page.locator('.sidebar [role=status]').filter({ hasText: language === 'ko' ? '대기 1' : 'pending 1' })).toBeVisible();
-      await expect(page.locator('.sidebar [role=status]').filter({ hasText: language === 'ko' ? '대기 1' : 'pending 1' })).toBeInViewport();
+      await page.keyboard.press('Tab');
+      await expect(trigger).toBeFocused();
+      await expect(panel).toContainText(language === 'ko' ? '대기 1' : 'pending 1');
+      await expect(panel).toBeVisible();
+      await page.keyboard.press('Shift+Tab');
+      await expect(panel).toBeHidden();
       await expect(page.locator('.workspace textarea')).toHaveValue('retained Single Entry draft');
       await info.attach('restart-pending', { body: await page.screenshot(), contentType: 'image/png' });
       await page.locator(`[data-runner-id="${id}"] .nav-row`).click();

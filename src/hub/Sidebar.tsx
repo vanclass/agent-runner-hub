@@ -1,5 +1,4 @@
-import { useHubTranslation, t, tr } from './i18n';
-import type { RunnerRestarts } from './RunnerRestarts';
+import { useHubTranslation, t } from './i18n';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent, type ReactNode } from 'react';
 import type { DomainCapture, DomainDisplay, RunMode, RunnerDomain, RunnerDrop } from './RunnerNavigation';
 import { runModeLabel } from './runModeLabel';
@@ -46,7 +45,6 @@ type SidebarProps = {
   onAdd: (mode?: RunMode) => void;
   addDisabled: boolean;
   adding: boolean;
-  restart: RunnerRestarts['snapshot'];
 };
 
 function RunnerRow({ runner, active, onSelect, onRename, onRemove, dropBefore }: {
@@ -113,7 +111,7 @@ type TabPress = {
 // Mouse motion below this distance in CSS pixels remains a normal tab press.
 const tabDragThreshold = 6;
 
-export function Sidebar({ accountUsage, domains, runners, domainDisplay, canDropRunner, onDropRunner, selectedId, onSelect, onRename, onRemove, confirmRemoval, failures, onAdd, addDisabled, adding, restart }: SidebarProps) {
+export function Sidebar({ accountUsage, domains, runners, domainDisplay, canDropRunner, onDropRunner, selectedId, onSelect, onRename, onRemove, confirmRemoval, failures, onAdd, addDisabled, adding }: SidebarProps) {
   useHubTranslation();
   const dragging = useRef<TabPress>();
   const skipClick = useRef(false);
@@ -240,11 +238,6 @@ export function Sidebar({ accountUsage, domains, runners, domainDisplay, canDrop
       {domainDisplay === 'unified' && <div className="runner-section-label">
         <p className="sidebar-label">{t('sidebar.runners')}</p><span>{runners.length}</span>
       </div>}
-      {(restart.pending + restart.running + restart.failures.length > 0) && <p className="restart-status" role="status">{t('restart.progress', {
-        restarted: restart.restarted + restart.contextRestored + restart.modeRestored,
-        running: restart.running, pending: restart.pending, failed: restart.failures.length, removed: restart.removed })}</p>}
-      {restart.pending > 0 && <p className="restart-status">{t('restart.pending')}</p>}
-      {restart.failures.map((failure, index) => <p className="restart-status" role="alert" key={index}>{failure.name}: {tr(failure.detail)}</p>)}
       <div className="runner-domains" onPointerDown={pressTab} onPointerMove={moveTab} onPointerUp={releaseTab}
         onPointerCancel={cancelPointer} onLostPointerCapture={cancelPointer}>
         {domains.map(domain => <section className="runner-domain" key={domain.id} data-domain={domain.id}>

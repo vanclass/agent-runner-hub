@@ -110,9 +110,32 @@ export class RunnerTabs {
   restartStatus() {
     return this.browser.execute(() => ({
       pending: JSON.parse(document.querySelector('.toolbar-restart')?.getAttribute('aria-busy') ?? 'null'),
-      messages: Array.from(document.querySelectorAll('.restart-status'), node => node.textContent),
-      failures: Array.from(document.querySelectorAll('.restart-status[role="alert"]'), node => node.textContent)
+      presented: !!document.querySelector('.toolbar .restart-progress-trigger'),
+      failures: Array.from(document.querySelectorAll(
+        '.toolbar .restart-progress-panel [data-status="failed"], .toolbar .restart-progress-panel [data-status^="restoration-"]'
+      ), node => node.textContent),
     }));
+  }
+
+  async inspectRestartProgress() {
+    return this.browser.execute(() => {
+      const trigger = document.querySelector('.toolbar .restart-progress-trigger');
+      const panel = document.querySelector('.toolbar .restart-progress-panel');
+      if (!trigger || !panel) return null;
+      if (trigger.getAttribute('aria-expanded') !== 'true') {
+        trigger.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }));
+      }
+      const bounds = panel.getBoundingClientRect();
+      const bar = trigger.querySelector('progress');
+      return {
+        expanded: trigger.getAttribute('aria-expanded') === 'true' && !panel.hidden,
+        fits: bounds.top >= document.querySelector('.toolbar').getBoundingClientRect().bottom - 1 &&
+          bounds.left >= 0 && bounds.right <= innerWidth && bounds.bottom <= innerHeight,
+        bounds: bounds.toJSON(), viewport: [innerWidth, innerHeight],
+        processed: bar.value, total: bar.max,
+        statuses: Array.from(panel.querySelectorAll('[data-status]'), row => row.dataset.status),
+      };
+    });
   }
 
   wait(predicate, timeoutMsg) {

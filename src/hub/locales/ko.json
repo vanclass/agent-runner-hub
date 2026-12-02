@@ -160,6 +160,20 @@
     "save": "적용 및 저장"
   },
   "restart": {
+    "compact": "재시작 {{processed}}/{{total}}",
+    "failureCount": "실패 {{failed}}",
+    "dismiss": "재시작 결과 닫기",
+    "status": {
+      "restarted": "재시작 완료",
+      "context-restored": "컨텍스트 복원 완료",
+      "mode-restored": "모드만 복원",
+      "pending": "대기",
+      "running": "재시작 중",
+      "removed": "제거됨",
+      "failed": "재시작 실패",
+      "restoration-failed": "복원 실패",
+      "restoration-uncertain": "복원 미확인"
+    },
     "action": "전체 러너 재시작",
     "progress": "재시작 완료 {{restarted}} · 재시작 중 {{running}} · 대기 {{pending}} · 실패 {{failed}} · 제거됨 {{removed}}",
     "pending": "대기 중인 러너는 전체 작업 완료, 안전한 유휴 상태 및 입력·확인 해결을 기다립니다.",

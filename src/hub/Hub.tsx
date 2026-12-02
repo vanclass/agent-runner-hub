@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { RunnerSessions } from './RunnerSessions';
 import { useHubWindowLifecycle } from './useHubWindowLifecycle';
 import { Sidebar } from './Sidebar';
+import { RestartProgress } from './RestartProgress';
 import { Workspace } from './Workspace';
 import { useHubFileDrop, runnerAttachmentsDisabled } from './hubFileDrop';
 import { HubLog } from './HubLog';
@@ -41,6 +42,15 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
     return owner;
   });
   const liveRunners = useSyncExternalStore(sessions.subscribe, sessions.getSnapshot);
+  const restart = sessions.restarts.snapshot;
+  const restartActive = restart.pending + restart.running > 0;
+  const restartFailed = restart.failed + restart.restorationFailed + restart.restorationUncertain;
+  const [restartDismissed, setRestartDismissed] = useState(false);
+  const restartButton = useRef<HTMLButtonElement>(null);
+  function restartAll() {
+    const retrying = sessions.restarts.pending;
+    if (sessions.restartAll() && !retrying) setRestartDismissed(false);
+  }
   const [hubLog] = useState(() => new HubLog(preferences.logRetentionDays));
   const [retentionDays, setRetentionDays] = useState(preferences.logRetentionDays);
   const [captureLog] = useState(() => createHubLogCapture(hubLog));
@@ -166,8 +176,8 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
     <header className="toolbar">
       {!setupRequired && <>
         <ApplicationMenu {...appPreferences} workspace={workspace} />
-        <button type="button" className="toolbar-restart" aria-label={t('restart.action')} title={t('restart.action')}
-          aria-busy={sessions.restarts.pending} onClick={() => sessions.restartAll()}>
+        <button ref={restartButton} type="button" className="toolbar-restart" aria-label={t('restart.action')} title={t('restart.action')}
+          aria-busy={restartActive} onClick={restartAll}>
           <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none"
             stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
             <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" />
@@ -176,6 +186,11 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
             <path d="M8 16H3v5" />
           </svg>
         </button>
+        {(restartActive || (restartFailed > 0 && !restartDismissed)) &&
+          <RestartProgress snapshot={restart} failed={restartFailed} onDismiss={() => {
+            restartButton.current?.focus();
+            setRestartDismissed(true);
+          }} />}
       </>}
     </header>
     {preferences.issue && <p role="alert" className="runner-error preferences-error">{tr(preferences.issue)}</p>}
@@ -188,7 +203,6 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
         selectedId={selectedId} onSelect={setSelectedId} onRename={rename}
         canDropRunner={(id, source, destination) => sessions.canDropRunner(id, source, destination)}
         onDropRunner={drop => void sessions.dropRunner(fixtures, domainDisplay, drop, pickRoot)}
-        restart={sessions.restarts.snapshot}
         onAdd={mode => void createRunner(mode)} addDisabled={!installation || launching} adding={launching}
         onRemove={closeRunner} confirmRemoval={confirmRemoval} failures={sessions.failures} />
       <Workspace key={selectedId ?? 'single-entry'} runner={selected}
