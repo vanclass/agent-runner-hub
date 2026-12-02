@@ -46,10 +46,20 @@ type SidebarProps = {
   addDisabled: boolean;
 };
 
-function RunnerRow({ runner, active, onSelect, onRename, onRemove, dropBefore }: {
+function RunnerTabContent({ runner }: { runner: RunnerView }) {
+  const state = runner.activity ?? 'unknown';
+  const status = runner.issueUserActionRequired ? t('tabs.states.userAction') : statusLabel(state);
+  return <>
+    <StatusMarker state={state} label={status} />
+    <span className="runner-name">{runner.name}</span>
+    {runner.unreadCompletion && <span className="unread-completion" role="img" aria-label={t('tabs.unread')}>●</span>}
+  </>;
+}
+
+function RunnerRow({ runner, active, onSelect, onRename, onRemove, origin, offset }: {
   runner: RunnerView; active: boolean; onSelect: () => void; onRename: (name: string) => void;
   onRemove: (invoker: HTMLButtonElement) => void;
-  dropBefore: boolean;
+  origin: boolean; offset: number;
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(runner.name);
@@ -66,7 +76,8 @@ function RunnerRow({ runner, active, onSelect, onRename, onRemove, dropBefore }:
   }
   const state = runner.activity ?? 'unknown';
   const status = runner.issueUserActionRequired ? t('tabs.states.userAction') : statusLabel(state);
-  return <li className={`runner-row ${active ? 'active' : ''} ${dropBefore ? 'drop-before' : ''}`} data-runner-id={runner.id}
+  return <li className={`runner-row ${active ? 'active' : ''}`} data-runner-id={runner.id}
+    data-drag-origin={origin || undefined} style={offset ? { transform: `translateY(${offset}px)` } : undefined}
     onMouseDown={event => { if (event.button === 1) event.preventDefault(); }}
     onAuxClick={event => {
       if (event.button !== 1) return;
@@ -78,9 +89,7 @@ function RunnerRow({ runner, active, onSelect, onRename, onRemove, dropBefore }:
       onDoubleClick={event => { if (event.button === 0) startRename(); }}
       onKeyDown={event => { if (event.key === 'F2') { event.preventDefault(); startRename(); } }}
       title={runner.name}>
-      <StatusMarker state={state} label={status} />
-      <span className="runner-name">{runner.name}</span>
-      {runner.unreadCompletion && <span className="unread-completion" role="img" aria-label={t('tabs.unread')}>●</span>}
+      <RunnerTabContent runner={runner} />
     </button>
     {editing && <div className="rename-row">
       <StatusMarker state={state} label={status} />
@@ -102,10 +111,42 @@ function RunnerRow({ runner, active, onSelect, onRename, onRemove, dropBefore }:
   </li>;
 }
 
+type DragList = {
+  capture: DomainCapture;
+  bounds: DOMRect;
+  rows: { id: string; bounds: DOMRect; margin: number }[];
+};
+type TabGeometry = {
+  lists: DragList[]; viewport: DOMRect; scrollTop: number;
+  sourceIndex: number; bounds: DOMRect; pitch: number; grabX: number; grabY: number;
+};
 type TabPress = {
-  pointerId: number; button: HTMLButtonElement; x: number; y: number; started: boolean;
+  pointerId: number; button: HTMLButtonElement; x: number; y: number; geometry?: TabGeometry;
   id: string; source: DomainCapture; domains: DomainCapture[]; signature: string;
 };
+type TabDrag = { id: string; x: number; y: number; geometry: TabGeometry; drop: RunnerDrop | null };
+
+function listDisplacement(drag: TabDrag | undefined, placement: RunnerDrop | undefined, domain: RunnerDomain['id']) {
+  if (!drag || placement?.destination.domain !== domain) return;
+  const { lists, sourceIndex, pitch, bounds } = drag.geometry;
+  const list = lists.find(candidate => candidate.capture === placement.destination)!;
+  const index = placement.before === null ? list.rows.length : list.capture.ids.indexOf(placement.before);
+  const sameList = placement.source.domain === domain;
+  const slotIndex = sameList && index > sourceIndex ? index - 1 : index;
+  const anchor = list.rows[index];
+  const last = list.rows.at(-1);
+  const baseline = anchor?.bounds.top ?? (last ? last.bounds.bottom + last.margin : list.bounds.top);
+  return {
+    top: baseline - list.bounds.top - (slotIndex < index ? pitch : 0),
+    height: bounds.height,
+    extraSpace: sameList ? 0 : pitch,
+    offset: (row: number) => {
+      if (!sameList) return row >= index ? pitch : 0;
+      if (row >= slotIndex && row < sourceIndex) return pitch;
+      return row > sourceIndex && row <= slotIndex ? -pitch : 0;
+    },
+  };
+}
 
 // Mouse motion below this distance in CSS pixels remains a normal tab press.
 const tabDragThreshold = 6;
@@ -115,14 +156,15 @@ export function Sidebar({ accountUsage, domains, runners, domainDisplay, canDrop
   const dragging = useRef<TabPress>();
   const skipClick = useRef(false);
   const skipDoubleClick = useRef(false);
-  const [hovered, setHovered] = useState<RunnerDrop | null>();
+  const [drag, setDrag] = useState<TabDrag>();
   const eligible = (drop: RunnerDrop) => canDropRunner(drop.id, drop.source.domain, drop.destination.domain);
-  const marker = hovered && eligible(hovered) ? hovered : undefined;
+  const placement = drag?.drop && eligible(drag.drop) ? drag.drop : undefined;
+  const preview = drag && runners.find(runner => runner.id === drag.id);
   const clearDrag = useCallback(() => {
     const current = dragging.current;
     if (!current) return;
     dragging.current = undefined;
-    setHovered(undefined);
+    setDrag(undefined);
     if (current.button.hasPointerCapture(current.pointerId)) current.button.releasePointerCapture(current.pointerId);
   }, []);
   const cancelDrag = useCallback(() => {
@@ -159,12 +201,14 @@ export function Sidebar({ accountUsage, domains, runners, domainDisplay, canDrop
     window.addEventListener('dblclick', suppressClick, true);
     window.addEventListener('keydown', escape, true);
     window.addEventListener('blur', cancelDrag);
+    window.addEventListener('resize', cancelDrag);
     return () => {
       window.removeEventListener('pointerdown', resetClick, true);
       window.removeEventListener('click', suppressClick, true);
       window.removeEventListener('dblclick', suppressClick, true);
       window.removeEventListener('keydown', escape, true);
       window.removeEventListener('blur', cancelDrag);
+      window.removeEventListener('resize', cancelDrag);
     };
   }, [cancelDrag]);
   function pressTab(event: PointerEvent<HTMLDivElement>) {
@@ -177,38 +221,51 @@ export function Sidebar({ accountUsage, domains, runners, domainDisplay, canDrop
     if (!button || !id || !source) return;
     button.setPointerCapture(event.pointerId);
     dragging.current = { pointerId: event.pointerId, button, id, source, domains: captures, signature,
-      x: event.clientX, y: event.clientY, started: false };
+      x: event.clientX, y: event.clientY };
   }
-  function hitDrop(event: PointerEvent<HTMLDivElement>, current: TabPress, hit: Element | null): RunnerDrop | null {
-    const list = hit?.closest('.runner-list');
-    if (!list || !event.currentTarget.contains(list) || current.signature !== signature) return null;
-    const domain = list.closest<HTMLElement>('.runner-domain')?.dataset.domain;
-    const destination = current.domains.find(capture => capture.domain === domain);
-    if (!destination) return null;
-    const anchor = [...list.querySelectorAll<HTMLElement>('.runner-row')].find(row => {
-      const { top, height } = row.getBoundingClientRect();
-      return event.clientY < top + height / 2;
-    });
-    return { id: current.id, source: current.source, destination, before: anchor?.dataset.runnerId ?? null };
+  function measureTabs(container: HTMLElement, current: TabPress): TabGeometry {
+    const lists = [...container.querySelectorAll<HTMLElement>('.runner-list')].map((list, index) => ({
+      capture: current.domains[index], bounds: list.getBoundingClientRect(),
+      rows: [...list.querySelectorAll<HTMLElement>('.runner-row')].map(row => ({
+        id: row.dataset.runnerId!, bounds: row.getBoundingClientRect(), margin: parseFloat(getComputedStyle(row).marginBottom),
+      })),
+    }));
+    const sourceIndex = current.source.ids.indexOf(current.id);
+    const row = lists.find(list => list.capture === current.source)!.rows[sourceIndex];
+    return { lists, viewport: container.getBoundingClientRect(), scrollTop: container.scrollTop,
+      sourceIndex, bounds: row.bounds, pitch: row.bounds.height + row.margin,
+      grabX: current.x - row.bounds.left, grabY: current.y - row.bounds.top };
+  }
+  function hitDrop(container: HTMLElement, current: TabPress, x: number, y: number): RunnerDrop | null {
+    const geometry = current.geometry;
+    if (!geometry || current.signature !== signature || !container.contains(document.elementFromPoint(x, y))) return null;
+    // Use the unshifted list and row positions in scroll-content coordinates throughout the gesture.
+    const baselineY = y - container.getBoundingClientRect().top + geometry.viewport.top
+      + container.scrollTop - geometry.scrollTop;
+    const list = geometry.lists.find(({ bounds }) => x >= bounds.left && x < bounds.right
+      && baselineY >= bounds.top && baselineY < bounds.bottom);
+    if (!list) return null;
+    const anchor = list.rows.find(({ bounds }) => baselineY < bounds.top + bounds.height / 2);
+    return { id: current.id, source: current.source, destination: list.capture, before: anchor?.id ?? null };
   }
   function moveTab(event: PointerEvent<HTMLDivElement>) {
     const current = dragging.current;
     if (!current || current.pointerId !== event.pointerId) return;
     if (!(event.buttons & 1)) { cancelDrag(); return; }
-    if (!current.started) {
+    if (!current.geometry) {
       if (Math.hypot(event.clientX - current.x, event.clientY - current.y) < tabDragThreshold) return;
-      current.started = true;
+      current.geometry = measureTabs(event.currentTarget, current);
       skipClick.current = true;
     }
-    const next = hitDrop(event, current, document.elementFromPoint(event.clientX, event.clientY));
-    setHovered(previous => previous?.destination.domain === next?.destination.domain && previous?.before === next?.before
-      && previous !== undefined ? previous : next);
+    const { clientX: x, clientY: y } = event;
+    setDrag({ id: current.id, x, y, geometry: current.geometry,
+      drop: hitDrop(event.currentTarget, current, x, y) });
   }
   function releaseTab(event: PointerEvent<HTMLDivElement>) {
     const current = dragging.current;
     if (!current || current.pointerId !== event.pointerId) return;
     const hit = document.elementFromPoint(event.clientX, event.clientY);
-    const intent = current.started ? hitDrop(event, current, hit) : null;
+    const intent = hitDrop(event.currentTarget, current, event.clientX, event.clientY);
     if (!current.button.contains(hit)) skipClick.current = true;
     clearDrag();
     if (event.button === 0 && intent && eligible(intent)) onDropRunner(intent);
@@ -220,7 +277,7 @@ export function Sidebar({ accountUsage, domains, runners, domainDisplay, canDrop
     if (confirmRemoval || runner.removalRisk !== 'settled') setRemoving({ runner, invoker });
     else onRemove(runner.id);
   }
-  return <aside className="sidebar" data-tab-drag={hovered === undefined ? undefined : marker ? 'move' : 'not-allowed'}>
+  return <aside className="sidebar" data-tab-drag={drag ? placement ? 'move' : 'not-allowed' : undefined}>
     <nav aria-label={t('sidebar.navigation')} onKeyDown={event => {
       if (!(event.target instanceof HTMLButtonElement) || !event.target.matches('.nav-row')) return;
       const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('.nav-row:not([hidden]):not(:disabled)')];
@@ -238,19 +295,31 @@ export function Sidebar({ accountUsage, domains, runners, domainDisplay, canDrop
         <p className="sidebar-label">{t('sidebar.runners')}</p><span>{runners.length}</span>
       </div>}
       <div className="runner-domains" onPointerDown={pressTab} onPointerMove={moveTab} onPointerUp={releaseTab}
+        onScroll={event => {
+          const current = dragging.current;
+          if (drag && current?.geometry === drag.geometry) {
+            setDrag({ ...drag, drop: hitDrop(event.currentTarget, current, drag.x, drag.y) });
+          }
+        }}
         onPointerCancel={cancelPointer} onLostPointerCapture={cancelPointer}>
-        {domains.map(domain => <section className="runner-domain" key={domain.id} data-domain={domain.id}>
-          {domain.id !== 'runner' && <p className="sidebar-label">{runModeLabel(domain.id)}</p>}
-          <ul className={`runner-list ${marker?.destination.domain === domain.id && marker.before === null ? 'drop-end' : ''}`}>
-            {domain.runners.map(runner => <RunnerRow key={runner.id} runner={runner}
-              dropBefore={marker?.destination.domain === domain.id && marker.before === runner.id}
-              active={selectedId === runner.id} onSelect={() => onSelect(runner.id)} onRename={name => onRename(runner.id, name)}
-              onRemove={invoker => remove(runner, invoker)} />)}
-          </ul>
-          <button type="button" className="add-runner nav-row" aria-label={t('hub.newRunner')}
-            title={t(addDisabled ? 'hub.verifyFirst' : 'hub.newRunner')}
-            disabled={addDisabled} onClick={() => onAdd(domain.id === 'runner' ? undefined : domain.id)}>+</button>
-        </section>)}
+        {domains.map(domain => {
+          const slot = listDisplacement(drag, placement, domain.id);
+          const sameList = placement?.source.domain === domain.id && placement.destination.domain === domain.id;
+          return <section className="runner-domain" key={domain.id} data-domain={domain.id}>
+            {domain.id !== 'runner' && <p className="sidebar-label">{runModeLabel(domain.id)}</p>}
+            <ul className="runner-list" style={slot?.extraSpace ? { paddingBottom: `calc(var(--runner-list-padding) + ${slot.extraSpace}px)` } : undefined}>
+              {domain.runners.map((runner, index) => <RunnerRow key={runner.id} runner={runner}
+                origin={drag?.id === runner.id} offset={slot?.offset(index) ?? 0}
+                active={selectedId === runner.id} onSelect={() => onSelect(runner.id)} onRename={name => onRename(runner.id, name)}
+                onRemove={invoker => remove(runner, invoker)} />)}
+              {slot && <li className="runner-drop-space" aria-hidden="true" data-before={placement?.before ?? ''}
+                data-same-list={sameList || undefined} style={{ top: slot.top, height: slot.height }} />}
+            </ul>
+            <button type="button" className="add-runner nav-row" aria-label={t('hub.newRunner')}
+              title={t(addDisabled ? 'hub.verifyFirst' : 'hub.newRunner')}
+              disabled={addDisabled} onClick={() => onAdd(domain.id === 'runner' ? undefined : domain.id)}>+</button>
+          </section>;
+        })}
       </div>
       {failures.length > 0 && <section className="termination-failures" aria-label={t('tabs.failures')}>
         <p className="sidebar-label">{t('tabs.failures')}</p>
@@ -260,6 +329,10 @@ export function Sidebar({ accountUsage, domains, runners, domainDisplay, canDrop
         </button></li>)}</ul>
       </section>}
     </nav>
+    {drag && preview && <div className="runner-drag-preview nav-row" aria-hidden="true" style={{
+      width: drag.geometry.bounds.width, height: drag.geometry.bounds.height,
+      transform: `translate(${drag.x - drag.geometry.grabX}px, ${drag.y - drag.geometry.grabY}px)`,
+    }}><RunnerTabContent runner={preview} /></div>}
     {accountUsage}
     {removing && <RunnerTabRemoval name={removing.runner.name} invoker={removing.invoker}
       risk={runners.find(runner => runner.id === removing.runner.id)?.removalRisk ?? 'unknown'}

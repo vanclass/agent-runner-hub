@@ -421,21 +421,49 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     await page.mouse.move(a.x + 45, a.y + a.height / 2); await page.mouse.down();
     const y = after ? b.y + b.height - 2 : b.y + 2;
     await page.mouse.move(b.x + 50, y, { steps: 12 });
+    return { from: a, target: b, x: b.x + 50, y };
+  }
+  async function expectDragCleared(page) {
+    await expect(page.locator('.runner-drag-preview, .runner-drop-space, [data-drag-origin]')).toHaveCount(0);
+    await expect(page.locator('.runner-row[style*="translateY"]')).toHaveCount(0);
+    await expect(page.locator('.sidebar')).not.toHaveAttribute('data-tab-drag', /./);
   }
   async function mouseMove(page, from, to, after, info) {
-    await hoverDrop(page, from, to, after);
-    await expect(page.locator('.drop-before, .drop-end')).toHaveCount(1);
+    const name = await from.locator('.runner-name').innerText();
+    const id = await from.getAttribute('data-runner-id');
+    const margin = await from.evaluate(row => parseFloat(getComputedStyle(row).marginBottom));
+    const { from: baseline, target, x, y } = await hoverDrop(page, from, to, after);
+    const preview = page.locator('.runner-drag-preview');
+    const slot = page.locator('.runner-drop-space');
+    await expect(slot).toHaveCount(1);
+    await expect(preview).toContainText(name);
+    await expect(preview.locator('.status-dot')).toHaveCount(1);
+    await expect(preview).toHaveCSS('pointer-events', 'none');
+    await expect(slot).toHaveCSS('pointer-events', 'none');
+    await expect(from).toHaveAttribute('data-drag-origin', 'true');
+    await expect(from.locator('.nav-row')).toHaveCSS('opacity', '0');
+    await expect(from.locator('.rename-action')).toHaveCSS('opacity', '0');
+    await expect(from.locator('.remove-action')).toHaveCSS('opacity', '0');
     await expect(page.locator('.sidebar')).toHaveAttribute('data-tab-drag', 'move');
     await expect(to.locator('.nav-row')).toHaveCSS('cursor', 'move');
-    const marker = page.locator('.drop-before, .drop-end');
-    expect(await marker.evaluate(node => {
-      const style = getComputedStyle(node, node.classList.contains('drop-before') ? '::before' : '::after');
-      return { display: style.display, height: style.height, color: style.backgroundColor };
-    })).toEqual({ display: 'block', height: '3px', color: 'rgb(40, 95, 165)' });
-    await info.attach('navigation-insertion', { body: await page.screenshot(), contentType: 'image/png' });
+    const ghost = await preview.boundingBox();
+    expect(ghost).toMatchObject({ width: baseline.width, height: baseline.height });
+    expect(Math.abs(ghost.x - (x - 45))).toBeLessThan(2);
+    expect(Math.abs(ghost.y - (y - baseline.height / 2))).toBeLessThan(2);
+    const anchor = await slot.getAttribute('data-before');
+    const sameList = await slot.getAttribute('data-same-list') === 'true';
+    if (!after) expect(anchor).toBe(await to.getAttribute('data-runner-id'));
+    const pitch = baseline.height + margin;
+    await expect.poll(async () => (await to.boundingBox()).y).toBe(target.y + (after ? -pitch : pitch));
+    await page.mouse.move(x + 1, y);
+    await expect(slot).toHaveAttribute('data-before', anchor);
+    const slotY = target.y;
+    await expect.poll(() => slot.boundingBox()).toMatchObject({ y: slotY, width: baseline.width, height: baseline.height });
+    await info.attach('navigation-dragging', { body: await page.screenshot(), contentType: 'image/png' });
     await page.mouse.up();
-    await expect(marker).toHaveCount(0);
-    await expect(page.locator('.sidebar')).not.toHaveAttribute('data-tab-drag', /./);
+    await expectDragCleared(page);
+    if (sameList) await expect.poll(() => page.locator(`[data-runner-id="${id}"]`).boundingBox())
+      .toMatchObject({ y: slotY });
   }
   async function setOwnedExecution(page, pty, active) {
     await page.evaluate(async ({ pty, active }) => {
@@ -547,11 +575,19 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     }
     const startHover = async () => {
       await hoverDrop(page, rows.last(), rows.first(), false);
-      await expect(page.locator('.drop-before')).toHaveCount(1);
+      await expect(page.locator('.runner-drop-space')).toHaveCount(1);
     };
     const savedOrder = await page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).presentation.order);
-    await startHover(); await page.keyboard.press('Escape'); await page.mouse.up();
-    await expect(page.locator('.drop-before, .drop-end')).toHaveCount(0);
+    const settledRows = await rows.evaluateAll(items => items.map(row => row.getBoundingClientRect().y));
+    await startHover();
+    await expect.poll(async () => (await rows.first().boundingBox()).y).toBe(settledRows[1]);
+    await info.attach('navigation-dragging-black', { body: await page.screenshot(), contentType: 'image/png' });
+    await page.keyboard.press('Escape'); await page.mouse.up();
+    await expectDragCleared(page);
+    await startHover();
+    await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+    await page.mouse.up();
+    await expectDragCleared(page);
     await page.evaluate(() => document.addEventListener('gotpointercapture', event => {
       window.releaseTabCapture = () => event.target.releasePointerCapture(event.pointerId);
     }, { once: true }));
@@ -559,15 +595,25 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     await page.evaluate(() => window.releaseTabCapture());
     const firstRow = await rows.first().boundingBox();
     await page.mouse.move(firstRow.x + 51, firstRow.y + 2);
-    await expect(page.locator('.sidebar')).not.toHaveAttribute('data-tab-drag', /./);
-    await expect(page.locator('.drop-before, .drop-end')).toHaveCount(0);
+    await expectDragCleared(page);
     await page.mouse.up();
+    await page.evaluate(() => document.addEventListener('gotpointercapture', event => {
+      window.cancelTabPointer = () => event.target.dispatchEvent(new PointerEvent('pointercancel', {
+        bubbles: true, pointerId: event.pointerId, pointerType: event.pointerType,
+      }));
+    }, { once: true }));
+    await startHover();
+    await page.evaluate(() => window.cancelTabPointer());
+    await page.mouse.up();
+    await expectDragCleared(page);
+    expect(await rows.evaluateAll(items => items.map(row => row.getBoundingClientRect().y))).toEqual(settledRows);
+    await expect.poll(() => ids(task)).toEqual([original[1], original[0], original[2]]);
     await task.locator(`[data-runner-id="${addedTaskId}"] .nav-row`).click();
     const restoredPty = await selectedPty(page);
     await startHover(); await publish(page, restoredPty, 'issue-run');
     await expect(domain(page, 'issue-run').locator('.runner-row')).toHaveCount(2);
     await expect(domain(page, 'issue-run').locator(`[data-runner-id="${addedTaskId}"]`)).toBeVisible();
-    await expect(page.locator('.drop-before, .drop-end')).toHaveCount(0); await page.mouse.up();
+    await expectDragCleared(page); await page.mouse.up();
     expect(await page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).presentation.order)).toEqual(savedOrder);
   });
 
@@ -589,7 +635,7 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
         ...session.feature.requests.filter(r => r.operation === 'work.submit'),
       ]),
     }));
-    const marker = page.locator('.drop-before, .drop-end');
+    const marker = page.locator('.runner-drop-space');
 
     await create(page);
     const moved = await activeId();
@@ -622,16 +668,18 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     await hoverDrop(page, row(moved), row(taskPeer), false);
     await expect(row(taskPeer).locator('.nav-row')).toHaveCSS('cursor', 'not-allowed');
     await expect(marker).toHaveCount(0);
+    await expect(page.locator('.runner-drag-preview')).toBeVisible();
     await page.mouse.up();
+    await expectDragCleared(page);
     expect(await presentation()).toEqual(beforeBlocked);
     expect(await settings()).toEqual(previous);
     await setOwnedExecution(page, 'pty-1', false);
 
     await hoverDrop(page, row(moved), row(taskPeer), false);
-    await expect(row(taskPeer)).toHaveClass(/drop-before/);
+    await expect(marker).toHaveAttribute('data-before', taskPeer);
     const beforeCancel = await presentation();
     await page.keyboard.press('Escape'); await page.mouse.up();
-    await expect(marker).toHaveCount(0);
+    await expectDragCleared(page);
     expect(await presentation()).toEqual(beforeCancel);
     expect(await settings()).toEqual(previous);
 
@@ -670,7 +718,7 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     expect(await settings()).toEqual(settingsBeforeRootChoice);
 
     await hoverDrop(page, row(moved), row(purePeer), true);
-    await expect(domain(page, 'pure-direct-run').locator('.drop-end')).toBeVisible();
+    await expect(domain(page, 'pure-direct-run').locator('.runner-drop-space')).toHaveAttribute('data-before', '');
     await page.mouse.up();
     await expect(marker).toHaveCount(0);
     await expect(dialog).toBeVisible();
@@ -695,11 +743,11 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
       .toMatchObject({ run_mode: 'pure-direct-run', root: 'C:/drag-root' });
 
     await hoverDrop(page, row(moved), row(taskPeer), false);
-    await expect(row(taskPeer)).toHaveClass(/drop-before/);
+    await expect(marker).toHaveAttribute('data-before', taskPeer);
     const beforeStale = await presentation();
     await publish(page, purePeerPty, 'task-run');
     await expect.poll(() => ids(domain(page, 'task-run'))).toEqual([purePeer, taskPeer]);
-    await expect(marker).toHaveCount(0);
+    await expectDragCleared(page);
     const changedMembership = await presentation();
     await page.mouse.up();
     expect(changedMembership.order).toEqual(beforeStale.order);
