@@ -130,8 +130,12 @@ export class RunnerQuickConfig {
       config.resetDraft();
       config.setDraft(desired);
       const planOutcome = await config.createPlan();
+      if (planOutcome !== 'accepted' && planOutcome !== 'rejected') {
+        this.detail = config.error;
+        return { planFailure: planOutcome === 'outcome-unknown' ? 'uncertain' : 'failed' } as const;
+      }
       const plan = config.plan;
-      this.confirmations = plan?.required_confirmations ?? [];
+      this.confirmations = plan?.plan_status === 'confirmation_required' ? plan.required_confirmations : [];
       this.accountReservationConfirmation = plan?.impact.account_selection === 'reservation';
       if (!plan || !config.canApply) {
         if (!this.accountReservationConfirmation && desired.account && !desired.model && plan?.errors.length
@@ -148,8 +152,7 @@ export class RunnerQuickConfig {
         // A completed plan can carry validation or confirmation details in a rejected receipt.
         const planFailure = plan?.plan_status === 'confirmation_required' ? 'confirmation_required'
           : plan?.plan_status === 'invalid' ? 'failed'
-          : planOutcome === 'rejected' ? 'rejected'
-          : planOutcome === 'outcome-unknown' ? 'uncertain' : 'failed';
+          : planOutcome === 'rejected' ? 'rejected' : 'failed';
         return { planFailure } as const;
       }
       const change = plan.changes.model;

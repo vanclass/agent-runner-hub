@@ -27,6 +27,7 @@ export class ConfigFixture {
   applyOutcome = '';
   providerRejection = '';
   planStatus = 'ready';
+  planReceiptState?: 'failure' | 'outcome-unknown';
   postApplyFailure = false;
   testSelection: unknown = { api_version: 1, execution_context: 'test',
     account: this.accounts[1], codex_home: 'D:/Runner/local/profiles/codex/accounts/second',
@@ -142,7 +143,7 @@ export class ConfigFixture {
     } else if (request.operation === 'session_config.plan') {
       const plan = this.plan(request.desired);
       result.reply = plan;
-      if (plan.plan_status !== 'ready') result.state = 'rejected';
+      result.state = this.planReceiptState ?? (plan.plan_status === 'ready' ? 'accepted' : 'rejected');
     } else {
       const plan = this.plan(request.desired);
       if (request.revision !== this.revision || request.plan_id !== 'c'.repeat(64)) {

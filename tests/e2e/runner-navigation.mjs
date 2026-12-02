@@ -221,7 +221,10 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     expect(settings[1]).toMatchObject({ run_mode: 'pure-direct-run', root: 'C:/kept-root' });
   });
 
-  for (const outcome of ['rejected', 'mismatch', 'failed', 'uncertain', 'confirmation_required']) {
+  for (const [outcome, diagnostic = outcome] of [
+    ['rejected'], ['mismatch'], ['failed'], ['uncertain'], ['confirmation_required'],
+    ['plan-outcome-unknown', 'uncertain'], ['plan-failure', 'failed'],
+  ]) {
     test(`navigation concurrent Issue and Task additions preserve unresolved Issue placement after ${outcome}`, async ({ page }) => {
       await transport(page, undefined, { auto: true, work: true, captureHubLog: true, quickConfirm: true, quickAccept: true });
       await configure(page); await create(page);
@@ -242,6 +245,10 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
           if (outcome === 'rejected') config.applyOutcome = 'rejected';
           else if (outcome === 'mismatch') config.fault = 'applied-mode-mismatch';
           else if (outcome === 'uncertain') config.applyOutcome = 'unknown';
+          else if (outcome === 'plan-outcome-unknown' || outcome === 'plan-failure') {
+            config.planStatus = 'confirmation_required';
+            config.planReceiptState = outcome === 'plan-outcome-unknown' ? 'outcome-unknown' : 'failure';
+          }
           else config.planStatus = outcome === 'failed' ? 'invalid' : outcome;
           window.__heldIssuePty = id;
           await new Promise(resolve => { window.__releaseIssueAdd = resolve; });
@@ -268,7 +275,7 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
       await rename.press('Enter');
       await page.evaluate(() => window.__releaseIssueAdd());
       await heldRow.locator('.nav-row').click();
-      await expect(page.getByRole('alert').filter({ hasText: `RUNNER_ASSIGNMENT_${outcome.toUpperCase()}` })).toBeVisible();
+      await expect(page.getByRole('alert').filter({ hasText: `RUNNER_ASSIGNMENT_${diagnostic.toUpperCase()}` })).toBeVisible();
       expect(await selectedPty(page)).toBe(heldPty);
       await expect(quickField(page, 'Run Mode')).toHaveText('Task Run');
       const expectedEvents = {
@@ -277,6 +284,8 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
         uncertain: [['configuration-apply', 'unknown']],
         failed: [['runner-mode-assignment', 'failed']],
         confirmation_required: [['runner-mode-assignment', 'confirmation_required']],
+        'plan-outcome-unknown': [['runner-mode-assignment', 'uncertain']],
+        'plan-failure': [['runner-mode-assignment', 'failed']],
       };
       await expect.poll(() => page.evaluate(name => window.__nativeFixture.logRecords.filter(event => event.runner === name
         && ['configuration-apply', 'runner-mode-assignment'].includes(event.operation))
@@ -297,6 +306,12 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
         await expect.poll(async () => (await readPlacement()).affinities[held]).toBe('issue-run');
         expect((await readPlacement()).requestedPlacements?.[held]).toBeUndefined();
         await expect(page.getByRole('alert').filter({ hasText: 'RUNNER_ASSIGNMENT_CONFIRMATION_REQUIRED' })).toHaveCount(0);
+      } else if (outcome === 'plan-outcome-unknown' || outcome === 'plan-failure') {
+        await expect(page.getByRole('alert').filter({ hasText: 'RUNNER_ASSIGNMENT_CONFIRMATION_REQUIRED' })).toHaveCount(0);
+        await expect(page.getByRole('status').filter({ hasText: 'Use the supported Runner interaction controls' })).toHaveCount(0);
+        await expect(page.getByRole('button', {
+          name: /Release the current context and Target with \/clear|Open Account reservation|Open \/.* in Runner/,
+        })).toHaveCount(0);
       }
       if (outcome === 'mismatch') {
         await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
