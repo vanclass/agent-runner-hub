@@ -1,4 +1,5 @@
 "/buildweave/BuildWeave.exe" -text
+"/buildweave/BuildWeaveGUI.exe" -text
 "/web_app_build_system/config.json" -text
 "/web_app_build_system/package.json" -text
 "/web_app_build_system/release-binding.json" -text
