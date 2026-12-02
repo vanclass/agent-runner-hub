@@ -40,11 +40,11 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     await expect(domain(page, 'issue-run').locator('.runner-row')).toHaveAttribute('data-runner-id', id);
     await expect(domain(page, 'task-run')).toHaveCount(0);
     await expect(domain(page, 'issue-run').locator('.status-dot.idle')).toBeVisible();
-    await expect(page.locator('.runner-section-label, .runner-management')).toHaveCount(0);
-    const domains = page.locator('.single-entry + .runner-domains');
-    await expect(domains.locator('[data-domain="issue-run"]')).toBeVisible();
+    await expect(page.locator('.runner-management')).toHaveCount(0);
+    const heading = domain(page, 'issue-run').locator('.sidebar-label');
+    await expect(heading).toHaveText('Issue Run');
     const entryBox = await page.locator('.single-entry').boundingBox();
-    expect((await domains.boundingBox()).y).toBe(entryBox.y + entryBox.height);
+    expect((await heading.boundingBox()).y - entryBox.y - entryBox.height).toBe(24);
     const presentation = await page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).presentation);
     expect(presentation.executedModes).toEqual(['task-run', 'issue-run']);
     expect(presentation.affinities[id]).toBe('issue-run');
@@ -58,7 +58,7 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     await page.getByRole('dialog').locator('.tab-close-confirm').click();
     await expect(page.locator('.runner-domain, .add-runner')).toHaveCount(0);
     await expect(page.locator('.single-entry')).toBeVisible();
-    await expect(page.locator('.runner-section-label, .runner-management')).toHaveCount(0);
+    await expect(page.locator('.runner-management')).toHaveCount(0);
     await expect(page.locator('.toolbar').getByRole('button', { name: 'Restart all Runners', exact: true })).toBeEnabled();
     await display(page, 'unified');
     await expect(domain(page, 'runner').locator('.add-runner')).toBeEnabled();
@@ -411,7 +411,7 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     }
     await page.reload();
     await expect(page.locator('.runner-row')).toHaveAttribute('data-runner-id', id);
-    await expect(page.locator('.runner-section-label .sidebar-label')).toHaveCount(0);
+    await expect(domain(page, 'runner')).toHaveCount(0);
     await page.locator('.runner-row .nav-row').click();
     await expect(page.locator('.xterm-rows')).toContainText('pty-1: 안녕 🌍');
     expect(await page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).presentation.executedModes)).toEqual([]);
@@ -478,17 +478,18 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     else await expect(field).toBeEnabled();
   }
   test('navigation production domains observe starts, persist, add and reorder without changing ownership', async ({ page }, info) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
     await transport(page, undefined, { auto: true, work: true }); await configure(page);
     await expect(domain(page, 'runner')).toBeVisible(); await expect(domain(page, 'runner').locator('.runner-row')).toHaveCount(0);
     await display(page, 'run-mode');
-    await expect(page.locator('.runner-domain, .add-runner, .runner-section-label .sidebar-label')).toHaveCount(0);
+    await expect(page.locator('.runner-domain, .add-runner')).toHaveCount(0);
     await expect(page.locator('.single-entry')).toBeVisible();
     await display(page, 'unified');
     await create(page);
     const firstPty = await selectedPty(page);
     await display(page, 'run-mode');
     await expect(page.locator('.runner-row')).toHaveCount(1);
-    await expect(page.locator('.runner-section-label .sidebar-label')).toHaveCount(0);
+    await expect(domain(page, 'runner')).toHaveCount(0);
     await publish(page, firstPty, 'issue-run', false);
     await page.waitForTimeout(2100);
     await expect(page.locator('.runner-row')).toHaveCount(1);
@@ -500,6 +501,32 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     }
     await display(page, 'run-mode');
     for (const mode of modes) await expect(domain(page, mode).locator('.runner-row')).toHaveCount(1);
+    const headings = page.locator('.runner-domain > .sidebar-label');
+    const measure = () => headings.evaluateAll(labels => labels.map(label => {
+      const { x, y } = label.getBoundingClientRect();
+      const tab = label.parentElement.querySelector('.runner-row .nav-row').getBoundingClientRect();
+      const previous = label.parentElement.previousElementSibling?.querySelector('.add-runner')
+        ?? document.querySelector('.single-entry');
+      const { fontFamily, fontSize, fontWeight, color, letterSpacing, textAlign } = getComputedStyle(label);
+      return { x, y, tabX: tab.x, tabY: tab.y, gap: y - previous.getBoundingClientRect().bottom,
+        tabOffset: tab.y - y, style: { fontFamily, fontSize, fontWeight, color, letterSpacing, textAlign } };
+    }));
+    await expect(headings).toHaveText(['Pure Direct Run', 'Direct Run', 'Task Run', 'Issue Run']);
+    const byModeIds = await ids(page.locator('.runner-domains'));
+    const byMode = await measure();
+    await info.attach('navigation-by-mode-layout', { body: await page.screenshot(), contentType: 'image/png' });
+    await display(page, 'unified');
+    await expect(headings).toHaveText(['Runner']);
+    expect((await ids(page.locator('.runner-domains'))).sort()).toEqual(byModeIds.sort());
+    const unified = await measure();
+    expect(unified[0]).toEqual(byMode[0]);
+    for (const layout of [...unified, ...byMode]) {
+      expect(layout).toMatchObject({ x: unified[0].x, tabX: unified[0].tabX,
+        gap: 24, tabOffset: unified[0].tabOffset, style: unified[0].style });
+    }
+    await info.attach('navigation-unified-layout', { body: await page.screenshot(), contentType: 'image/png' });
+    await info.attach('navigation-domain-geometry', { body: JSON.stringify({ unified, byMode }), contentType: 'application/json' });
+    await display(page, 'run-mode');
     const beforeAdd = await page.evaluate(() => [...window.__nativeFixture.sessions.values()].flatMap(s => s.feature?.requests ?? []).filter(r => r.operation === 'work.submit').length);
     await domain(page, 'task-run').locator('.add-runner').click();
     await expect(domain(page, 'task-run').locator('.runner-row')).toHaveCount(2);
@@ -542,7 +569,7 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
       expect(add.width).toBe(last.width);
       await expect(d.locator('.add-runner')).toHaveCSS('background-color', 'rgb(214, 239, 223)');
     }
-    await expect(page.locator('.runner-section-label, .runner-management')).toHaveCount(0);
+    await expect(page.locator('.runner-management')).toHaveCount(0);
     await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
     await page.keyboard.press('Control+3');
     await expect(task.locator('.runner-row').first().locator('.nav-row')).toHaveAttribute('aria-current', 'page');
@@ -564,7 +591,6 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
       await expect(add).toHaveCSS('height', '36px');
       await expect(add).toHaveCSS('font-size', '22px');
       await expect(add).toHaveCSS('border-radius', '6px');
-      await expect(page.locator('.runner-domain').first()).toHaveCSS('padding-bottom', '10px');
       await expect(add).toHaveCSS('color', theme === 'light' ? 'rgb(23, 101, 59)' : 'rgb(161, 237, 190)');
       await expect(add).toHaveCSS('border-color', theme === 'light' ? 'rgb(138, 197, 161)' : 'rgb(57, 121, 82)');
       await expect(add).toHaveCSS('background-color', theme === 'light' ? 'rgb(214, 239, 223)' : 'rgb(25, 59, 41)');

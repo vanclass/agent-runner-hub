@@ -1,6 +1,6 @@
 import { useHubTranslation, t } from './i18n';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent, type ReactNode } from 'react';
-import type { DomainCapture, DomainDisplay, RunMode, RunnerDomain, RunnerDrop } from './RunnerNavigation';
+import type { DomainCapture, RunMode, RunnerDomain, RunnerDrop } from './RunnerNavigation';
 import { runModeLabel } from './runModeLabel';
 import type { RunnerView, SidebarActivity } from './model';
 import { RunnerTabRemoval } from './RunnerTabRemoval';
@@ -33,7 +33,6 @@ type SidebarProps = {
   accountUsage: ReactNode;
   domains: readonly RunnerDomain[];
   runners: readonly RunnerView[];
-  domainDisplay: DomainDisplay;
   canDropRunner: (id: string, source: RunnerDomain['id'], destination: RunnerDomain['id']) => boolean;
   onDropRunner: (drop: RunnerDrop) => void;
   selectedId: string | null;
@@ -151,7 +150,7 @@ function listDisplacement(geometry: TabGeometry | undefined, placement: RunnerDr
 // Mouse motion below this distance in CSS pixels remains a normal tab press.
 const tabDragThreshold = 6;
 
-export function Sidebar({ accountUsage, domains, runners, domainDisplay, canDropRunner, onDropRunner, selectedId, onSelect, onRename, onRemove, confirmRemoval, failures, onAdd, addDisabled }: SidebarProps) {
+export function Sidebar({ accountUsage, domains, runners, canDropRunner, onDropRunner, selectedId, onSelect, onRename, onRemove, confirmRemoval, failures, onAdd, addDisabled }: SidebarProps) {
   useHubTranslation();
   const dragging = useRef<TabPress>();
   const skipClick = useRef(false);
@@ -298,9 +297,6 @@ export function Sidebar({ accountUsage, domains, runners, domainDisplay, canDrop
         aria-current={selectedId === null ? 'page' : undefined} onClick={() => onSelect(null)}>
         <span className="entry-icon" aria-hidden="true">⌘</span><span>{t('common.singleEntry')}</span>
       </button>
-      {domainDisplay === 'unified' && <div className="runner-section-label">
-        <p className="sidebar-label">{t('sidebar.runners')}</p><span>{runners.length}</span>
-      </div>}
       <div className="runner-domains" onPointerDown={pressTab} onPointerMove={moveTab} onPointerUp={releaseTab}
         onScroll={event => {
           const current = dragging.current;
@@ -314,7 +310,7 @@ export function Sidebar({ accountUsage, domains, runners, domainDisplay, canDrop
           const slot = listDisplacement(drag?.geometry, placement, list);
           const sameList = placement?.source.domain === domain.id && placement.destination.domain === domain.id;
           return <section className="runner-domain" key={domain.id} data-domain={domain.id}>
-            {domain.id !== 'runner' && <p className="sidebar-label">{runModeLabel(domain.id)}</p>}
+            <p className="sidebar-label">{domain.id === 'runner' ? t('sidebar.runners') : runModeLabel(domain.id)}</p>
             <ul className="runner-list" style={slot?.extraSpace ? { paddingBottom: `calc(var(--runner-list-padding) + ${slot.extraSpace}px)` } : undefined}>
               {domain.runners.map((runner, index) => <RunnerRow key={runner.id} runner={runner}
                 origin={drag?.id === runner.id} offset={slot?.offset(index) ?? 0}

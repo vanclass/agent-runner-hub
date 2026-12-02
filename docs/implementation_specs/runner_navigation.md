@@ -38,7 +38,9 @@ Between visible run-mode domains, RunnerSessions accepts only an idle Runner eli
 
 Rejection, cancellation and stale captures before dispatch clear the insertion feedback without applying the drop. Runner-required confirmation remains on the affected tab in Quick Settings. After completing the Runner-owned interaction, the user can retry the drop. A successful move retains the UUID, selection, session, terminal, work and composer draft. Workspace and preferences restore confirmed placement, order and settings through their existing v1 records. Dragging sends no work submission.
 
-Management remains right-aligned, and by-mode display omits the generic Runner heading/count. The domain add button follows the last row and is available in an empty unified domain. It shares the Runner rows' 36px height, width, horizontal alignment and 6px radius. The centered 22px plus uses the existing Light and Black colors and hover styling. Domain spacing is unchanged.
+Management remains right-aligned. Both displays render each domain through the same heading and list layout, using the run-mode heading typography and horizontal inset. Unified display shows the localized title “Runner” without a count. By-mode display uses the established title-case mode labels, including “Task Run” and “Issue Run”. The gap from Single Entry to the first heading and from each domain's add button to the next heading is 24px. Heading-to-list spacing is shared, so the first heading and tab start at the same positions in equivalent layouts.
+
+The domain add button follows the last row and is available in an empty unified domain. It shares the Runner rows' 36px height, width, horizontal alignment and 6px radius. The centered 22px plus uses the existing Light and Black colors and hover styling.
 
 The Runner tab hover tooltip displays the complete current name, including after rename or visual truncation. The status marker inherits that tooltip and retains its accessible status label. Rename, close and unread state retain their existing controls and labels.
 

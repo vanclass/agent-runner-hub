@@ -84,8 +84,8 @@ test('Runner order, truncation, selection and inline rename preserve navigation 
   await expect(nav.locator('.nav-row').first()).toHaveAccessibleName('Single Entry');
   await expect(nav.locator(':scope > :first-child')).toHaveClass(/single-entry/);
   await expect(nav.locator('.runner-management')).toHaveCount(0);
-  await expect(nav.locator('.runner-section-label .sidebar-label')).toHaveText('RUNNERS');
-  await expect(nav.locator('.runner-section-label > span')).toHaveText('23');
+  await expect(nav.locator('.runner-domain[data-domain="runner"] > .sidebar-label')).toHaveText('Runner');
+  await expect(nav).not.toContainText(/\b23\b/);
   const longRow = page.locator('[data-runner-id="second"]');
   const statusMarker = longRow.locator('.status-dot');
   await expect(longRow.locator('.runner-name')).toHaveText(longName);

@@ -576,7 +576,7 @@
     "rename": "Rename Runner",
     "navigation": "Workspace navigation",
     "workspace": "WORKSPACE",
-    "runners": "RUNNERS",
+    "runners": "Runner",
     "domainDisplay": "Domain display",
     "unified": "Unified",
     "byMode": "By execution mode",

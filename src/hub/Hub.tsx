@@ -172,7 +172,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
     {sessions.workspace.issue && <p role="alert" className="runner-error">{tr(sessions.workspace.issue)}</p>}
     {windowIssue && <p role="alert" className="runner-error">{tr(windowIssue)}</p>}
     <div ref={workspace} className="shell-body">
-      <Sidebar domains={domains} runners={allRunners} domainDisplay={domainDisplay}
+      <Sidebar domains={domains} runners={allRunners}
         accountUsage={<AccountUsage store={accountUsage} />}
         selectedId={selectedId} onSelect={setSelectedId} onRename={rename}
         canDropRunner={(id, source, destination) => sessions.canDropRunner(id, source, destination)}

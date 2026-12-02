@@ -104,12 +104,10 @@
 .nav-row:hover, .rename-action:hover { background: var(--hover); }
 .nav-row.active, .runner-row.active { background: var(--selected); color: var(--selected-text); }
 .entry-icon { font-size: 18px; width: 14px; }
-.runner-section-label { display: flex; align-items: center; justify-content: space-between; gap: 4px; margin: 28px 0 8px; }
-.runner-section-label .sidebar-label { margin: 0; }
-.runner-section-label > span { font-size: 10px; color: var(--muted); }
-/* 도메인 간격이다. 늘리면 더 넓게, 줄이면 더 조밀하게 표시한다. */
 .runner-domains { overflow-y: auto; min-height: 0; }
-.runner-domain { --runner-list-padding: 4px; padding-bottom: 10px; }
+/* 도메인 간격이다. 늘리면 더 넓게, 줄이면 더 조밀하게 표시한다. */
+.runner-domain { --runner-list-padding: 4px; padding-top: 24px; }
+.runner-domain:last-child { padding-bottom: 10px; }
 .runner-list { list-style: none; margin: 0; padding: var(--runner-list-padding); min-height: 0; }
 .setup-preference { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 14px; }
 .setup-preference input[type='number'] { width: 9em; }
