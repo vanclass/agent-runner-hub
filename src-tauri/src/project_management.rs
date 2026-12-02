@@ -1,0 +1,427 @@
+
+#[path = "project_management_pipes.rs"]
+mod pipes;
+#[cfg(test)]
+#[path = "project_management_tests.rs"]
+mod tests;
+
+use crate::desktop_terminal::installation;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    collections::HashMap,
+    io::{BufRead, BufReader, Read, Write},
+    process::Command,
+    sync::{mpsc, Arc, Condvar, Mutex},
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+use tauri::{AppHandle, Emitter, EventTarget, Manager, Runtime, WebviewUrl, WebviewWindowBuilder, Window, WindowEvent};
+use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE, SW_SHOWNOACTIVATE};
+
+const LABEL: &str = "project-management";
+const PROTOCOL: &str = "runner.project-management.v1";
+const EVENT: &str = "project-management-event";
+const APPEARANCE: &str = "project-management-appearance";
+const READY_TIMEOUT: Duration = Duration::from_secs(45);
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(30);
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FailureKind { Startup, Transport, ProcessExit, Shutdown, Request }
+#[derive(Debug, Clone, Serialize)]
+pub struct Failure {
+    kind: FailureKind,
+    detail: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    request_id: Option<String>,
+}
+impl Failure {
+    fn new(kind: FailureKind, detail: impl Into<String>) -> Self {
+        Self { kind, detail: detail.into(), request_id: None }
+    }
+}
+
+#[derive(Clone, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum Notice {
+    Event { record: Value },
+    Failure { failure: Failure },
+}
+
+type PendingResponse = mpsc::Sender<Result<Value, Failure>>;
+struct Link {
+    writer: Option<mpsc::Sender<Vec<u8>>>,
+    pending: HashMap<String, PendingResponse>,
+    methods: Option<Vec<String>>,
+    failure: Option<Failure>,
+    closing: bool,
+    next_id: u64,
+}
+
+struct Connection {
+    link: Mutex<Link>,
+    ready: Condvar,
+    notify: Box<dyn Fn(Notice) + Send + Sync>,
+}
+
+impl Connection {
+    fn fail(&self, failure: Failure) {
+        let mut link = self.link.lock().unwrap();
+        if link.failure.is_some() { return; }
+        let intentional = link.closing;
+        link.writer.take();
+        link.failure = Some(failure.clone());
+        for (id, reply) in link.pending.drain() {
+            let _ = reply.send(Err(Failure { request_id: Some(id), ..failure.clone() }));
+        }
+        self.ready.notify_all();
+        drop(link);
+        if !intentional {
+            (self.notify)(Notice::Failure { failure });
+        }
+    }
+
+    fn read(&self, mut output: impl BufRead) {
+        let mut line = Vec::new();
+        let result = loop {
+            line.clear();
+            match output.read_until(b'\n', &mut line) {
+                Ok(0) => break Ok(()),
+                Ok(_) if line.ends_with(b"\n") => {
+                    if let Err(reason) = self.record(serde_json::from_slice(&line)) { break Err(reason); }
+                }
+                Ok(_) => break Err("Runner management stdout ended mid-record".into()),
+                Err(error) => break Err(format!("Could not read Runner management stdout: {error}")),
+            }
+        };
+        if let Err(reason) = result {
+            let startup = self.link.lock().unwrap().methods.is_none();
+            self.fail(Failure::new(if startup { FailureKind::Startup } else { FailureKind::Transport }, reason));
+        }
+        self.link.lock().unwrap().writer.take();
+    }
+
+    fn record(&self, value: serde_json::Result<Value>) -> Result<(), String> {
+        let record = value.map_err(|e| format!("Invalid Runner management JSON at column {}", e.column()))?;
+        if record["protocol"] != PROTOCOL {
+            if let Some(code) = record["failure_code"].as_str().filter(|code| code.len() <= 100
+                && code.bytes().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'_')) {
+                return Err(format!("Runner startup reported {code} before protocol readiness"));
+            }
+            return Err(format!("Expected protocol {PROTOCOL}. Verify that the installed Runner supports Project Management."));
+        }
+        let mut link = self.link.lock().unwrap();
+        match (record["type"].as_str(), &link.methods) {
+            (Some("ready"), None) => {
+                let methods: Vec<String> = serde_json::from_value(record["methods"].clone())
+                    .map_err(|_| "Runner management ready record has no method list")?;
+                link.methods = Some(methods);
+                self.ready.notify_all();
+            }
+            (Some("response"), Some(_)) => {
+                let id = record["id"].as_str().ok_or("Runner management response has no request ID")?;
+                if !record["outcome"].is_string() { return Err("Runner management response has no outcome".into()); }
+                let sender = link.pending.remove(id).ok_or("Runner management response has an unknown request ID")?;
+                let _ = sender.send(Ok(record));
+            }
+            (Some("event"), Some(_)) if record["event"].is_string() => {
+                drop(link);
+                (self.notify)(Notice::Event { record });
+            }
+            _ => return Err("Unexpected Runner management record before or after readiness".into()),
+        }
+        Ok(())
+    }
+
+    fn methods(&self) -> Result<Vec<String>, Failure> {
+        let link = self.link.lock().unwrap();
+        let (link, _) = self.ready.wait_timeout_while(link, READY_TIMEOUT, |link|
+            link.methods.is_none() && link.failure.is_none() && !link.closing).unwrap();
+        if let Some(failure) = &link.failure { return Err(failure.clone()); }
+        if let (Some(methods), Some(_)) = (&link.methods, &link.writer) {
+            return Ok(methods.clone());
+        }
+        Err(Failure::new(FailureKind::Startup, format!("Runner did not become ready on {PROTOCOL}")))
+    }
+
+    fn request(&self, method: String, params: Value) -> Result<Value, Failure> {
+        let response = {
+            let mut link = self.link.lock().unwrap();
+            if let Some(failure) = &link.failure { return Err(failure.clone()); }
+            if !params.is_object() || !link.methods.as_ref().is_some_and(|methods| methods.contains(&method)) {
+                return Err(Failure::new(FailureKind::Request, format!("Unavailable management request: {method}")));
+            }
+            let writer = link.writer.clone().ok_or_else(||
+                Failure::new(FailureKind::Request, "Runner management stdin is closed"))?;
+            link.next_id += 1;
+            let id = link.next_id.to_string();
+            let mut bytes = serde_json::to_vec(&json!({ "id": id, "method": method, "params": params }))
+                .map_err(|e| Failure::new(FailureKind::Request, e.to_string()))?;
+            bytes.push(b'\n');
+            let (sender, response) = mpsc::channel();
+            writer.send(bytes).map_err(|_| Failure::new(FailureKind::Request, "Runner management writer stopped"))?;
+            link.pending.insert(id, sender);
+            response
+        };
+        response.recv().map_err(|_| Failure::new(FailureKind::Transport, "Runner management response channel closed"))?
+    }
+}
+
+struct Process {
+    connection: Arc<Connection>,
+    monitor: Option<JoinHandle<Result<(), String>>>,
+}
+
+impl Process {
+    fn start(command: &Command, notify: impl Fn(Notice) + Send + Sync + 'static) -> Result<Self, Failure> {
+        let (child, mut stdin, stdout, mut stderr) = pipes::spawn(command)
+            .map_err(|e| Failure::new(FailureKind::Startup, e))?;
+        let (writer, output) = mpsc::channel::<Vec<u8>>();
+        let connection = Arc::new(Connection {
+            link: Mutex::new(Link { writer: Some(writer), pending: HashMap::new(), methods: None,
+                failure: None, closing: false, next_id: 0 }),
+            ready: Condvar::new(),
+            notify: Box::new(notify),
+        });
+        let writing = connection.clone();
+        let input = thread::spawn(move || {
+            for record in output {
+                if let Err(error) = stdin.write_all(&record) {
+                    writing.fail(Failure::new(FailureKind::Transport, format!("Runner management stdin write failed: {error}")));
+                    break;
+                }
+            }
+        });
+        let reading = connection.clone();
+        let output = thread::spawn(move || reading.read(BufReader::new(stdout)));
+        // Stderr is unstructured and can contain secrets from Runner's children.
+        // Drain it concurrently and retain its byte count separately from protocol input.
+        let errors = thread::spawn(move || {
+            let mut total = 0;
+            let mut bytes = [0; 8192];
+            loop {
+                match stderr.read(&mut bytes) {
+                    Ok(0) | Err(_) => return total,
+                    Ok(size) => total += size as u64,
+                }
+            }
+        });
+        let observing = connection.clone();
+        let monitor = thread::spawn(move || {
+            let mut deadline = None;
+            let exit = loop {
+                match child.wait(Duration::from_millis(25)) {
+                    Ok(None) => {}
+                    exit => break exit,
+                }
+                let link = observing.link.lock().unwrap();
+                if link.writer.is_none() {
+                    let grace = if link.methods.is_some() { SHUTDOWN_GRACE } else { Duration::ZERO };
+                    if Instant::now() >= *deadline.get_or_insert_with(|| Instant::now() + grace) {
+                        break Ok(None);
+                    }
+                }
+            };
+            let cleanup = child.settle_tree();
+            drop(child);
+            observing.link.lock().unwrap().writer.take();
+            let _ = input.join();
+            let _ = output.join();
+            let stderr_size = errors.join().unwrap_or(0);
+            let forced = matches!(exit, Ok(None)) && observing.link.lock().unwrap().methods.is_some();
+            let (kind, detail) = match exit {
+                Ok(Some(code)) => (FailureKind::ProcessExit, format!("Runner management exited with status {code}")),
+                Ok(None) => (FailureKind::Shutdown, "Runner management did not settle after stdin closed".into()),
+                Err(error) => (FailureKind::ProcessExit, format!("Could not observe Runner management exit: {error}")),
+            };
+            let cleanup_detail = cleanup.as_ref().err().map_or(String::new(), |e| format!(". {e}"));
+            observing.fail(Failure::new(kind, format!("{detail} ({stderr_size} stderr bytes){cleanup_detail}")));
+            if forced {
+                return cleanup.and(Err("Runner management was terminated after its shutdown deadline. Operation outcomes require verification.".into()));
+            }
+            cleanup
+        });
+        Ok(Self { connection, monitor: Some(monitor) })
+    }
+
+    fn stop(mut self) -> Result<(), String> {
+        {
+            let mut link = self.connection.link.lock().unwrap();
+            link.closing = true;
+            link.writer.take();
+            self.connection.ready.notify_all();
+        }
+        self.monitor.take().unwrap().join().map_err(|_| "Runner management monitor panicked".to_string())?
+    }
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+pub struct Appearance { language: String, theme: String }
+
+impl Appearance {
+    fn title(&self) -> &'static str {
+        if self.language == "ko" { "프로젝트 관리" } else { "Project Management" }
+    }
+}
+
+#[derive(Default)]
+pub struct ProjectManagementProcess {
+    root: Mutex<Option<String>>,
+    process: Mutex<Option<(String, Process)>>,
+    appearance: Mutex<Option<Appearance>>,
+    // Serialize open/activate without holding any process or renderer-state lock.
+    window_open: tauri::async_runtime::Mutex<()>,
+    shutting_down: std::sync::atomic::AtomicBool,
+}
+
+impl ProjectManagementProcess {
+    fn closing(&self) -> bool {
+        self.shutting_down.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    fn connect(&self, root: String, notify: impl Fn(Notice) + Send + Sync + 'static) -> Result<Vec<String>, Failure> {
+        let mut active = self.process.lock().unwrap();
+        if self.closing() { return Err(Failure::new(FailureKind::Shutdown, "Hub is exiting")); }
+        if let Some((current, process)) = active.as_ref() {
+            if current != &root {
+                return Err(Failure::new(FailureKind::Request, "Exit Hub before switching the active Project Management installation"));
+            }
+            if let Ok(methods) = process.connection.methods() { return Ok(methods); }
+            if let Some((_, old)) = active.take() {
+                old.stop().map_err(|e| Failure::new(FailureKind::Shutdown, e))?;
+            }
+        }
+        let verified = installation::resolve(&root).map_err(|e|
+            Failure::new(FailureKind::Startup, format!("{}: {}", e.code, e.detail)))?;
+        if self.closing() { return Err(Failure::new(FailureKind::Shutdown, "Hub is exiting")); }
+        let mut command = Command::new(verified.python);
+        command.args(["-B", "-m", "runner", "project", "manage", "--repo-root"])
+            .arg(&verified.root).current_dir(&verified.root);
+        installation::clean_environment(&mut command);
+        command.env("PYTHONIOENCODING", "utf-8");
+        let process = Process::start(&command, notify)?;
+        let ready = process.connection.methods();
+        if let Err(failure) = &ready {
+            process.connection.fail(failure.clone());
+        }
+        *active = Some((root, process));
+        ready
+    }
+}
+
+#[tauri::command]
+pub async fn project_management_open<R: Runtime>(window: Window<R>, root: String, appearance: Appearance) -> Result<(), String> {
+    if window.label() != "main" { return Err("Project Management opens from the Hub menu".into()); }
+    let app = window.app_handle();
+    let state = app.state::<Arc<ProjectManagementProcess>>();
+    let _opening = state.window_open.lock().await;
+    if state.closing() { return Err("Hub is exiting".into()); }
+    // The verified location is passed by the main window only. The child receives
+    // it through native state, and native resolves it again before executing it.
+    {
+        let mut bound = state.root.lock().unwrap();
+        if bound.as_ref().is_some_and(|current| current != &root) {
+            return Err("Exit Hub before switching the active Project Management installation".into());
+        }
+        *bound = Some(root);
+    }
+    project_management_appearance(window.clone(), Some(appearance.clone()))?;
+    let activate = window.is_focused().map_err(|e| e.to_string())?;
+    let secondary = match app.get_webview_window(LABEL) {
+        Some(existing) => existing,
+        None => WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App(format!("index.html?{LABEL}").into()))
+            .title(appearance.title()).inner_size(890., 640.).min_inner_size(520., 380.)
+            .visible(false).focused(false).decorations(true).resizable(true)
+            .build().map_err(|e| e.to_string())?,
+    };
+    if state.closing() {
+        let _ = secondary.destroy();
+        return Err("Hub is exiting".into());
+    }
+    if activate {
+        crate::hub_window::activate(&secondary).and_then(|_| secondary.set_focus()).map_err(|e| e.to_string())?;
+    } else {
+        let hwnd = secondary.hwnd().map_err(|e| e.to_string())?;
+        unsafe { ShowWindow(hwnd.0, SW_SHOWNOACTIVATE); }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn project_management_appearance<R: Runtime>(window: Window<R>, appearance: Option<Appearance>) -> Result<Option<Appearance>, String> {
+    let state = window.state::<Arc<ProjectManagementProcess>>();
+    match (window.label(), appearance) {
+        ("main", Some(value)) => {
+            *state.appearance.lock().unwrap() = Some(value.clone());
+            if let Some(secondary) = window.app_handle().get_webview_window(LABEL) {
+                secondary.set_title(value.title()).map_err(|e| e.to_string())?;
+                secondary.emit(APPEARANCE, &value).map_err(|e| e.to_string())?;
+            }
+            Ok(Some(value))
+        }
+        (LABEL, None) => Ok(state.appearance.lock().unwrap().clone()),
+        _ => Err("Unexpected Project Management appearance caller".into()),
+    }
+}
+
+#[tauri::command]
+pub async fn project_management_connect<R: Runtime>(window: Window<R>) -> Result<Vec<String>, Failure> {
+    if window.label() != LABEL { return Err(Failure::new(FailureKind::Request, "Expected Project Management window")); }
+    let owner = window.state::<Arc<ProjectManagementProcess>>().inner().clone();
+    let app = window.app_handle().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = owner.root.lock().unwrap().clone()
+            .ok_or_else(|| Failure::new(FailureKind::Startup, "No verified Runner installation is selected"))?;
+        owner.connect(root, move |notice| {
+            for label in ["main", LABEL] {
+                let _ = app.emit_to(EventTarget::webview_window(label), EVENT, &notice);
+            }
+        })
+    }).await.map_err(|e| Failure::new(FailureKind::Transport, e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn project_management_request<R: Runtime>(window: Window<R>, method: String, params: Value) -> Result<Value, Failure> {
+    if window.label() != LABEL { return Err(Failure::new(FailureKind::Request, "Expected Project Management window")); }
+    let owner = window.state::<Arc<ProjectManagementProcess>>().inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let connection = owner.process.lock().unwrap().as_ref().map(|(_, process)| process.connection.clone())
+            .ok_or_else(|| Failure::new(FailureKind::Request, "No Runner management process is available"))?;
+        if owner.closing() { return Err(Failure::new(FailureKind::Shutdown, "Hub is exiting")); }
+        connection.request(method, params)
+    }).await.map_err(|e| Failure::new(FailureKind::Transport, e.to_string()))?
+}
+
+pub fn on_window_event<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
+    match (window.label(), event) {
+        (LABEL, WindowEvent::CloseRequested { api, .. }) => {
+            api.prevent_close();
+            // A nonactivating Win32 show does not update Tao's cached visibility.
+            if let Ok(hwnd) = window.hwnd() {
+                unsafe { ShowWindow(hwnd.0, SW_HIDE); }
+            }
+            let _ = window.hide();
+        }
+        ("main", WindowEvent::Destroyed) => {
+            let app = window.app_handle().clone();
+            app.state::<Arc<ProjectManagementProcess>>().shutting_down.store(true, std::sync::atomic::Ordering::Release);
+            thread::spawn(move || {
+                shutdown(&app);
+                if let Some(secondary) = app.get_webview_window(LABEL) { let _ = secondary.destroy(); }
+            });
+        }
+        _ => {}
+    }
+}
+
+pub fn shutdown<R: Runtime>(app: &AppHandle<R>) {
+    let owner = app.state::<Arc<ProjectManagementProcess>>();
+    owner.shutting_down.store(true, std::sync::atomic::Ordering::Release);
+    let mut active = owner.process.lock().unwrap();
+    if let Some((_, process)) = active.take() {
+        if let Err(error) = process.stop() {
+            eprintln!("Project Management shutdown: {error}");
+        }
+    }
+}

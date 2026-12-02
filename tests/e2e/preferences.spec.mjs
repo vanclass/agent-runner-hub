@@ -309,9 +309,11 @@ for (const language of ['en', 'ko']) for (const theme of ['light', 'black']) {
     await seed(page, JSON.stringify({ ...defaults, language, theme }));
     await page.goto('/tests/fixtures/hub.html');
     const nav = page.locator('.application-menu');
-    const names = language === 'en' ? ['Runner', 'View', 'Settings', 'Help'] : ['러너', '보기', '설정', '도움말'];
+    const names = language === 'en' ? ['Runner', 'Project', 'View', 'Settings', 'Help'] : ['러너', '프로젝트', '보기', '설정', '도움말'];
     await expect(nav.locator('.application-menu-trigger:visible')).toHaveText(names);
     await appTrigger(page, 'runner').focus();
+    await page.keyboard.press('ArrowRight');
+    await expect(appTrigger(page, 'project')).toBeFocused();
     await page.keyboard.press('ArrowRight');
     await expect(appTrigger(page, 'view')).toBeFocused();
     await page.keyboard.press('ArrowDown');

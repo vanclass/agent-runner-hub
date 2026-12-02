@@ -1,0 +1,268 @@
+
+import assert from 'node:assert/strict';
+import { execFile, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { BlockedPrerequisite, defineNativeCase } from '../../../tools/native-probe/case.mjs';
+import { commandMs, startupMs } from '../../../tools/native-probe/limits.mjs';
+import { HubActions } from './hub-actions.mjs';
+import { readyHub } from './probe.mjs';
+import { watchObservations } from './runner-flow.mjs';
+
+const exec = promisify(execFile);
+const label = 'project-management';
+const fixture = fileURLToPath(new URL('./project-management-fixture.py', import.meta.url));
+const company = 'project.metadata.company_name';
+const entry = id => '[data-entry-id=' + JSON.stringify(id) + ']';
+const options = { timeout: startupMs, windowsHide: true };
+
+async function disposableInstallation(installed, profile) {
+  if (!installed) throw new BlockedPrerequisite('Pass --runner-root for the verified installed Runner.');
+  const root = path.join(profile, 'project-fixture');
+  await fs.mkdir(root);
+  const archive = path.join(root, 'runner.tar');
+  const installedEnvironment = path.join(installed, 'local/runtime/python-env');
+  const envRoot = path.join(root, 'local/runtime/python-env');
+  const installedPython = path.join(installedEnvironment, 'Scripts/python.exe');
+  const python = path.join(envRoot, 'Scripts/python.exe');
+  const git = (await exec('where.exe', ['git.exe'], options)).stdout.trim().split(/\r?\n/)[0];
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: 'NUL', GIT_CONFIG_NOSYSTEM: '1', GIT_ALLOW_PROTOCOL: 'file' };
+  const runGit = args => exec(git, ['-C', root, ...args], { ...options, env });
+  try {
+    await exec(git, ['-C', installed, 'archive', '-o', archive, 'HEAD', '--', 'src', 'tests/support',
+      'resources', 'tools', 'docs', '.agent', '.codex', '.gitignore', 'AGENTS.md',
+      'config.json', 'source_topology_contract.json'], { ...options, env });
+    await exec('tar.exe', ['-xf', archive, '-C', root], options);
+    await fs.unlink(archive);
+    await runGit(['init', '-b', 'main', '--template=']);
+    await runGit(['add', '--all']);
+    await runGit(['-c', 'user.name=Hub test', '-c', 'user.email=hub-test@example.invalid', 'commit', '-qm', 'Isolated Runner source']);
+    await exec(installedPython, ['-I', '-B', '-m', 'venv', '--without-pip', envRoot], options);
+    const packages = path.join(envRoot, 'Lib/site-packages');
+    await fs.writeFile(path.join(packages, 'hub-project-fixture.pth'),
+      [root, path.join(root, 'src'), path.join(installedEnvironment, 'Lib/site-packages'), ''].join('\n'), { flag: 'wx' });
+    await exec(python, ['-B', '-I', fixture, 'register', root, installed], { ...options, cwd: root, env });
+  } catch (error) {
+    throw new BlockedPrerequisite('Could not stage disposable Runner: ' + (error.stderr || error.message));
+  }
+  return { root, python };
+}
+
+async function holdQueue({ root, python }) {
+  const blocker = spawn(python, ['-B', '-I', fixture, 'hold', root], {
+    cwd: root, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'], timeout: startupMs,
+  });
+  const exit = once(blocker, 'exit');
+  const lines = createInterface({ input: blocker.stdout });
+  const [ready] = await Promise.race([once(lines, 'line'), exit]);
+  if (typeof ready !== 'string') throw new Error('Runner queue predecessor did not start');
+  return async () => {
+    blocker.stdin.end();
+    const [code] = await exit;
+    assert.equal(code, 0, 'Runner queue predecessor did not settle');
+  };
+}
+
+function request(browser, method, params = {}) {
+  return browser.execute(({ method, params }) => window.__TAURI_INTERNALS__.invoke('project_management_request',
+    { method, params }), { method, params });
+}
+async function visible(browser) {
+  return browser.execute(() => window.__TAURI_INTERNALS__.invoke('plugin:window|is_visible'));
+}
+
+async function waitForSettings(browser, condition, description, timeout = commandMs) {
+  try {
+    await browser.waitUntil(condition, { timeout, timeoutMsg: description });
+  } catch (error) {
+    const state = await browser.execute(() => ({
+      screen: document.querySelector('[data-settings-screen]')?.dataset.settingsScreen,
+      draft: document.querySelector('[data-draft-id]')?.dataset.draftId,
+      selected: document.querySelector('.management-projects [aria-current]')?.textContent,
+      feedback: [...document.querySelectorAll('.project-management [role="alert"], .management-feedback [role="status"]')]
+        .map(node => node.textContent),
+    }));
+    throw new Error(description + ' · ' + JSON.stringify(state), { cause: error });
+  }
+}
+
+async function operationOwner({ root, python }, id) {
+  const result = await exec(python, ['-B', '-I', fixture, 'owner', root, id], { ...options, cwd: root });
+  return JSON.parse(result.stdout);
+}
+
+export function projectManagementCase(installed, isolated = true) {
+  let installation;
+  return defineNativeCase({
+    id: isolated ? 'project-management' : 'project-management-installed',
+    presentation: 'background',
+    configuredRunnerProfile: true,
+    ...(isolated ? {
+      async afterRestart(_browser, prior) {
+        const exited = await operationOwner(installation, prior.operation);
+        assert.deepEqual(exited.identity, prior.managementProcess);
+        assert.equal(exited.presence, 'dead', 'The original management process survived explicit Hub Exit');
+        return exited;
+      },
+    } : {}),
+    async ready(browser, { profile }) {
+      if (installation) {
+        await browser.waitUntil(() => browser.execute(() => !!document.querySelector('[data-menu-trigger="project"]')),
+          { timeout: startupMs, timeoutMsg: 'Hub did not restore the verified installation' });
+        return;
+      }
+      await readyHub(browser);
+      installation = isolated ? await disposableInstallation(installed, profile) : { root: installed };
+      if (!installation.root) throw new BlockedPrerequisite('Pass --runner-root for the installed read-only case.');
+      await watchObservations(browser);
+      const hub = new HubActions(browser);
+      await hub.installationPath(installation.root);
+      const result = await hub.verifyInstallation();
+      assert.equal(result.rejection, null, JSON.stringify(result));
+    },
+    async run(browser) {
+      const hub = new HubActions(browser);
+      const open = async () => {
+        await hub.settings.openMenu('project');
+        await hub.dom.click('[data-menu-item="project-management"]');
+        await browser.waitUntil(async () => (await browser.getWindowHandles()).includes(label), {
+          timeout: commandMs, timeoutMsg: 'Project menu did not open a secondary WebView',
+        });
+        await browser.switchToWindow(label);
+        await browser.waitUntil(() => browser.execute(() =>
+          !!document.querySelector('.management-projects button:not(:disabled)') ||
+          !!document.querySelector('.management-feedback [role="alert"]')), { timeout: startupMs });
+        const error = await browser.execute(() => document.querySelector('.management-feedback [role="alert"]')?.textContent);
+        assert.equal(error ?? '', '');
+        assert.equal(await visible(browser), true);
+      };
+      const hubIdentity = () => browser.execute(() => ({
+        tabs: [...document.querySelectorAll('.runner-row[data-runner-id]')].map(row => row.dataset.runnerId),
+        domains: [...document.querySelectorAll('.runner-domain')].map(row => row.dataset.domain),
+        singleEntry: !!document.querySelector('.sidebar .single-entry.active'),
+        allocation: JSON.parse(localStorage.getItem('agent-runner-hub.preferences.v1') || '{}').singleEntry?.allocationPolicy ?? null,
+        workspaceInert: Array.from(document.querySelectorAll('[inert]')).some(node => node.contains(document.querySelector('.workspace'))),
+      }));
+
+      const before = await hubIdentity();
+      await open();
+      const list = (await request(browser, 'projects.list')).result.projects;
+      assert.ok(list.some(item => item.owner === 'Workspace'));
+      const rendered = () => browser.execute(() => [...document.querySelectorAll('[data-project-key]')].map(row => row.dataset.projectKey));
+      const key = item => item.owner === 'Workspace' ? 'Workspace' :
+        JSON.stringify([item.owner, item.project, item.registration_id ?? null]);
+      assert.deepEqual(await rendered(), list.map(key));
+      if (!isolated) return { projects: list.length, managementRoot: installation.root, protocol: 'runner.project-management.v1' };
+
+      const game = list.find(item => item.owner === 'Project' && item.project === 'Game');
+      const other = list.find(item => item.owner === 'Project' && item.project === 'Other');
+      assert.ok(game && other);
+      const projectRow = item => '[data-project-key=' + JSON.stringify(key(item)) + ']';
+      await hub.dom.changeValue('.management-projects input[type="search"]', 'Other');
+      assert.deepEqual(await rendered(), [key(other)]);
+      await hub.dom.changeValue('.management-projects input[type="search"]', '');
+      assert.equal(await hub.dom.drag(projectRow(game), projectRow(other)), true);
+      await browser.waitUntil(async () => (await rendered()).indexOf(key(game)) > (await rendered()).indexOf(key(other)),
+        { timeout: commandMs, timeoutMsg: 'Complete Project order was not returned' });
+      assert.deepEqual(await rendered(), (await request(browser, 'projects.list')).result.projects.map(key));
+
+      async function click(selector) {
+        await hub.wait(async () => (await hub.dom.state(selector))?.disabled === false, 'Control unavailable: ' + selector);
+        await hub.dom.click(selector);
+      }
+      const clickEntry = id => click(entry(id) + ' button');
+      async function settingsAction(id, label) {
+        await browser.waitUntil(() => browser.execute(([selector, label]) => {
+          const buttons = [...document.querySelectorAll('.management-buttons button')];
+          const button = document.querySelector(selector) ?? buttons.find(node => node.textContent.trim() === label);
+          if (!button || button.disabled) return false;
+          button.click();
+          return true;
+        }, [entry(id) + ' button', label]), { timeout: commandMs, timeoutMsg: 'Missing Settings action ' + id });
+      }
+      async function editCompany(value) {
+        await clickEntry('domain:Project Information');
+        await clickEntry(company);
+        await hub.wait(() => hub.dom.state('#project-setting-input'), 'Runner did not provide its typed input');
+        await hub.dom.changeValue('#project-setting-input', value);
+        await click('.management-input button[type="submit"]');
+        await waitForSettings(browser, () => browser.execute(([selector, value]) =>
+          document.querySelector(selector)?.textContent.includes(value), [entry(company), value]), 'Company input was not reflected');
+        if (await hub.dom.state('.management-path')) await settingsAction('return', 'Back');
+      }
+      await hub.dom.click(projectRow(game) + ' button');
+      await editCompany('Discarded Company');
+      await settingsAction('discard', 'Discard draft');
+      await waitForSettings(browser, () => browser.execute(() => !document.querySelector('[data-draft-id]')), 'Discard did not close its draft');
+      const projectConfig = path.join(installation.root, 'Game/.project-config/project.json');
+      assert.equal(JSON.parse(await fs.readFile(projectConfig, 'utf8')).company_name, 'Example Co');
+
+      await hub.dom.click(projectRow(other) + ' button');
+      await clickEntry('domain:Add-ons');
+      await hub.wait(() => hub.dom.state('.management-path'), 'Other Project did not reach its Add-ons page');
+      const retained = await browser.execute(() => ({
+        id: document.querySelector('[data-draft-id]').dataset.draftId,
+        path: document.querySelector('.management-path').textContent,
+      }));
+      await hub.dom.click(projectRow(game) + ' button');
+      await editCompany('Hub Protocol Co');
+      await settingsAction('review', 'Review');
+      await hub.wait(() => hub.dom.state(entry('apply') + ' button'), 'Runner Review did not expose Apply');
+
+      const release = await holdQueue(installation);
+      let operation;
+      try {
+        await clickEntry('apply');
+        await browser.waitUntil(async () => {
+          const list = await request(browser, 'operations.list');
+          operation = list.result.operations.find(item => item.project === 'Game');
+          return operation && !operation.terminal;
+        }, { timeout: commandMs, timeoutMsg: 'Apply was not admitted while the Runner queue was held' });
+        await browser.switchToWindow('main');
+        assert.deepEqual(await hubIdentity(), before);
+        const draft = '.composer textarea';
+        const priorValue = (await hub.dom.state(draft)).value;
+        await hub.dom.changeValue(draft, 'Main Hub remains editable with Project Management open.');
+        assert.equal((await hub.dom.state(draft)).value, 'Main Hub remains editable with Project Management open.');
+        await hub.dom.changeValue(draft, priorValue);
+        await browser.switchToWindow(label);
+        await browser.closeWindow();
+        await waitForSettings(browser, async () => !await visible(browser), 'Close did not hide the Project Management window');
+        assert.equal((await request(browser, 'operations.get', { operation_id: operation.request_id })).result.operation.terminal, false);
+        await browser.switchToWindow('main');
+        assert.deepEqual(await hubIdentity(), before);
+        await browser.closeWindow();
+        assert.equal(await visible(browser), false);
+        await hub.settings.setTheme('black');
+        await hub.settings.edit('language', 'ko');
+      } finally { await release(); }
+
+      await open();
+      assert.equal((await browser.getWindowHandles()).filter(value => value === label).length, 1);
+      await browser.waitUntil(() => browser.execute(() =>
+        document.documentElement.lang === 'ko' && document.querySelector('.hub').dataset.theme === 'black'),
+      { timeout: commandMs, timeoutMsg: 'Project window did not synchronize Hub language and theme' });
+      assert.equal(await browser.execute(() => document.querySelector('.management-projects [aria-current="true"]').textContent.trim()), 'Game');
+      await browser.waitUntil(() => browser.execute(id => {
+        const row = [...document.querySelectorAll('[data-operation-id]')].find(node => node.dataset.operationId === id);
+        return row?.dataset.operationTerminal === 'true' && row.dataset.operationOutcome === 'success';
+      }, operation.request_id), { timeout: startupMs, timeoutMsg: 'Retained Apply did not settle successfully' });
+      assert.equal(JSON.parse(await fs.readFile(projectConfig, 'utf8')).company_name, 'Hub Protocol Co');
+      assert.equal((await request(browser, 'settings.view', { draft_id: retained.id })).result.draft_id, retained.id);
+      await hub.dom.click(projectRow(other) + ' button');
+      assert.deepEqual(await browser.execute(() => ({
+        id: document.querySelector('[data-draft-id]').dataset.draftId,
+        path: document.querySelector('.management-path').textContent,
+      })), retained);
+      await browser.switchToWindow('main');
+      assert.deepEqual(await hubIdentity(), before);
+      const process = await operationOwner(installation, operation.request_id);
+      assert.equal(process.presence, 'alive');
+      return { operation: operation.request_id, managementProcess: process.identity, retainedDraft: retained, projects: list.length };
+    },
+  });
+}

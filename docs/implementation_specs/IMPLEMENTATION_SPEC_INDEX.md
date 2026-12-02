@@ -57,6 +57,8 @@
 
 - Forward-compatible mode admission, subagent Work identity/result compatibility and deferred role selection and mixed known/unknown presentation: [Runner terminal work](runner_terminals.md#single-entry-assignment) and [navigation storage](runner_navigation.md#ownership-and-storage); focused checks `../../tests/e2e/mode-compatibility.spec.mjs`, `../../tests/e2e/runner-interactions.mjs`, `../../src-tauri/src/desktop_terminal/work_tests.rs` and `../../src-tauri/src/desktop_terminal/run_tests.rs`. Retired Hub role-selection case (blocked pending separate interaction support): `../../tests/native/webdriver/subagent.mjs` through `../../tools/native-probe/hub.mjs --case subagent-run`.
 
+- [Hub Project Management](project_management.md) covers the dedicated Windows management process, reusable window, owner-qualified order, dynamic Settings and retained operations. The owners are `../../src-tauri/src/project_management.rs` and `../../src/hub/useProjectManagement.ts`. Focused coverage is in `../../src-tauri/src/project_management_tests.rs` and `../../tests/native/webdriver/project-management.mjs`.
+
 ## 신규 domain 등록 조건
 
 - 반복 작업에서 책임 경계나 현재 동작을 다시 추론해야 하는 안정된 기능 영역이어야 한다.

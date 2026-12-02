@@ -1,10 +1,10 @@
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 #[path = "process.rs"] mod process;
 #[path = "startup.rs"] mod startup;
-#[path = "runner.rs"] pub(super) mod runner;
+#[path = "runner.rs"] pub(crate) mod runner;
 #[path = "control.rs"] pub(super) mod control;
 #[cfg(windows)]
-#[path = "job.rs"] mod job;
+use super::job;
 #[cfg(windows)]
 #[path = "clipboard.rs"] pub(super) mod clipboard;
 use process::ProcessKiller;

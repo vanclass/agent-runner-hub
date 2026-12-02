@@ -16,6 +16,7 @@ import { AccountUsage } from './AccountUsage';
 import { resolveTerminalTheme } from './terminalTheme';
 import { initializeHubLanguage, useHubTranslation } from './i18n';
 import { ApplicationMenu, type ApplicationPreferences } from './ApplicationMenu';
+import { projectManagementAvailable, syncProjectManagementAppearance } from './projectManagement';
 import { InstallationDialog } from './InstallationDialog';
 import { defaultShortcuts, useHubShortcuts } from './shortcuts';
 import { useRunnerRootDialog } from './RunnerRootDialog';
@@ -65,6 +66,10 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
   const [soundPlayer] = useState(() => new NotificationSoundPlayer());
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [theme, setTheme] = useState<'light' | 'black'>(preferences.value.theme);
+  const language = preferences.value.language;
+  useEffect(() => {
+    if (projectManagementAvailable()) void syncProjectManagementAppearance({ language, theme }).catch(() => {});
+  }, [language, theme]);
   const desktopToasts = useDesktopWorkToasts(sessions, liveRunners, theme, preferences.value.language, setSelectedId, preferences, hubLog);
   const [workNotifications] = useState(() => new HubWorkNotifications(
     () => preferences.notificationSounds, sound => soundPlayer.notify(sound), desktopToasts.show));

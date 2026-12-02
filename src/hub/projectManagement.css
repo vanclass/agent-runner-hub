@@ -1,0 +1,41 @@
+
+.management-header, .management-feedback { padding: 12px 20px; border-bottom: 1px solid var(--border); background: var(--toolbar); }
+.management-header h1 { margin: 0; font-size: 17px; }
+.management-feedback { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; }
+.management-feedback p { white-space: pre-wrap; margin: 0; }
+.project-management [role='alert'] { color: var(--attention); white-space: pre-wrap; overflow-wrap: anywhere; }
+.management-main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(168px, 28%) minmax(0, 1fr); }
+.management-projects, .management-content { min-height: 0; overflow: auto; }
+.management-projects { padding: 12px; border-right: 1px solid var(--border); background: var(--sidebar); }
+.management-content { padding: 14px 18px; }
+.management-content h2 { margin: 0 0 10px; font-size: 17px; overflow-wrap: anywhere; }
+.management-projects ul, .management-entries, .management-operations ul { padding: 0; margin: 10px 0; list-style: none; }
+.management-projects button { width: 100%; text-align: start; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.management-projects li { margin-bottom: 4px; border-radius: 5px; }
+.management-projects li[data-drop-target='true'] { outline: 2px solid var(--focus); outline-offset: 1px; }
+.management-projects button[aria-current='true'] { background: var(--selected); color: var(--selected-text); }
+.management-projects input { width: 100%; box-sizing: border-box; }
+.project-management button, .project-management input:not([type='checkbox']), .project-management select, .project-management textarea {
+  border: 1px solid var(--border); border-radius: 5px; padding: 6px 9px; background: var(--surface); color: inherit;
+}
+.project-management button:disabled { color: var(--disabled); }
+.project-management button:not(:disabled):hover { background: var(--hover); }
+.project-management a { color: var(--accent); }
+.management-path, .management-content small { color: var(--muted); }
+.management-entry { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 9px 0;
+  border-block-end: 1px solid var(--border); overflow-wrap: anywhere; }
+.management-entry[data-child='true'] { padding-inline-start: 18px; }
+.management-content small { display: block; margin-top: 3px; white-space: pre-wrap; }
+.management-entry :is(button, input, select) { flex-shrink: 0; max-width: 48%; }
+.management-entry button { min-width: 36px; }
+.management-buttons { display: flex; flex-wrap: wrap; gap: 6px; }
+.management-input { display: grid; gap: 8px; max-width: 420px; margin-block: 10px; }
+.management-input button { justify-self: start; }
+.management-review { background: var(--inset); border: 1px solid var(--border); border-radius: 6px; padding: 8px 12px;
+  max-height: 40vh; overflow: auto; overflow-wrap: anywhere; }
+.management-review h3 { margin-block: 4px; }
+.management-review dl, .management-review ul { margin-block: 4px; }
+.management-review dd { margin-inline-start: 16px; }
+.management-operations, .management-activity { margin-block-start: 16px; padding-block-start: 10px; border-block-start: 1px solid var(--border); }
+.management-operations li { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-block: 6px; }
+.management-operations small { flex-basis: 100%; }

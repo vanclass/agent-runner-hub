@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent, type RefObject } from 'react';
-import { i18n, useHubTranslation, type HubText, type MessageKey } from './i18n';
+import { errorText, i18n, useHubTranslation, type HubText, type MessageKey } from './i18n';
 import { allocationOptions, domainOptions } from './applicationChoices';
 import { MenuItem, MenuPanel } from './MenuPanel';
 import { InstallationDialog } from './InstallationDialog';
@@ -11,6 +11,7 @@ import type { RunnerInstallation } from './runnerInstallation';
 import type { HubLanguage } from './preferences';
 import type { TerminalThemePreference } from './terminalTheme';
 import type { ShortcutMap } from './shortcuts';
+import { projectManagementAvailable, showProjectManagement } from './projectManagement';
 import './applicationMenu.css';
 
 type Choice<T> = readonly { value: T; label: MessageKey }[];
@@ -31,7 +32,7 @@ export type ApplicationPreferences = {
   notificationSounds: NotificationSoundSettingsProps;
 };
 
-const groupLabels = { runner: 'menu.runner', view: 'menu.view', settings: 'menu.settings', help: 'menu.help' } as const;
+const groupLabels = { runner: 'menu.runner', project: 'project.menu', view: 'menu.view', settings: 'menu.settings', help: 'menu.help' } as const;
 type Group = keyof typeof groupLabels;
 const groups = Object.keys(groupLabels) as Group[];
 type Trigger = Group | 'compact';
@@ -55,7 +56,8 @@ function isMouseClick(event: MouseEvent<HTMLButtonElement>) {
 }
 
 export function ApplicationMenu({ workspace, ...props }: ApplicationPreferences & { workspace: RefObject<HTMLDivElement> }) {
-  const { t } = useHubTranslation();
+  const { t, tr } = useHubTranslation();
+  const [projectIssue, setProjectIssue] = useState<HubText>();
   const [path, setPath] = useState<MenuPath>();
   const [editor, setEditor] = useState<{ kind: Editor; trigger: Trigger }>();
   const root = useRef<HTMLElement>(null);
@@ -198,6 +200,17 @@ export function ApplicationMenu({ workspace, ...props }: ApplicationPreferences 
         props.onAllocationPolicy, false, t('work.allocationHelp'))}
       <MenuItem id="removal" label={t('tabs.confirmPreference')} checked={props.confirmRemoval}
         value={t(props.confirmRemoval ? 'menu.on' : 'menu.off')} onSelect={() => props.onConfirmRemoval(!props.confirmRemoval)} />
+    </>,
+    project: () => <>
+      <MenuItem id="project-management" label={t('project.title')} disabled={!props.installation || !projectManagementAvailable()}
+        title={projectManagementAvailable() ? undefined : t('project.nativeRequired')} onSelect={() => {
+          if (!props.installation) return;
+          close();
+          setProjectIssue(undefined);
+          void showProjectManagement(props.installation, { language, theme: props.theme })
+            .catch(error => setProjectIssue(errorText(error)));
+        }} />
+      {projectIssue && <p role="alert">{tr(projectIssue)}</p>}
     </>,
     view: () => <>
       {choiceItem('theme', 'preferences.theme', '◐', themes, props.theme, props.onTheme)}

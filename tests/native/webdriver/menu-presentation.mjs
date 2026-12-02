@@ -62,7 +62,7 @@ export const menuPresentation = runnerRoot => defineNativeCase({
         itemHeight: installation.getBoundingClientRect().height,
       };
     });
-    assert.deepEqual(menu.labels, ['러너', '보기', '설정', '도움말']);
+    assert.deepEqual(menu.labels, ['러너', '프로젝트', '보기', '설정', '도움말']);
     assert.equal(menu.installation, (await hub.installationState()).saved);
     assert.ok(menu.shownPath && menu.active && menu.fits, JSON.stringify(menu));
     assert.ok(menu.itemHeight >= 32 && menu.itemHeight <= 36);

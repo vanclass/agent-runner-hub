@@ -1,0 +1,32 @@
+
+"""Disposable registered workspace and controlled Runner queue predecessor."""
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[2]).resolve()
+if sys.argv[1] == "register":
+    from tests.support import composition
+    composition.WORKSPACE = Path(sys.argv[3]).resolve()
+    composition.prepare(root)
+    composition.prepare(root, "Other", "Other")
+elif sys.argv[1] == "hold":
+    from runner.project_management.coordination import ProjectManagementQueue
+
+    queue = ProjectManagementQueue(root)
+    request = queue.register(dict(project="Other", operation="settings_apply"))
+    with queue.operation(request) as operation:
+        operation.running()
+        print(request.request_id, flush=True)
+        sys.stdin.read()
+elif sys.argv[1] == "owner":
+    import json
+    import sqlite3
+    from runner.project_management.coordination import QUEUE_PATH
+    from runner.resource_coordination.model import ProcessIdentity
+
+    with sqlite3.connect((root / QUEUE_PATH).as_uri() + "?mode=ro", uri=True) as db:
+        owner, = db.execute("SELECT owner FROM requests WHERE request_id = ?", (sys.argv[3],)).fetchone()
+    identity = ProcessIdentity.parse(json.loads(owner))
+    print(json.dumps(dict(identity=identity.payload(), presence=identity.observe(exact=True))))
+else:
+    raise ValueError("Expected register, hold or owner")

@@ -4,6 +4,8 @@ mod desktop_terminal;
 mod desktop_work_toasts;
 #[cfg(all(feature = "desktop-terminal", windows))]
 mod hub_window;
+#[cfg(all(feature = "desktop-terminal", windows))]
+mod project_management;
 #[cfg(all(feature = "desktop-terminal", any(target_os = "windows", target_os = "macos")))]
 mod hub_log;
 #[cfg(all(feature = "desktop-terminal", any(target_os = "windows", target_os = "macos")))]
@@ -67,7 +69,16 @@ pub fn run() {
                 if matches!(event, tauri::RunEvent::Ready) { native_automation_macos::ready(app); }
             });
     }
-    #[cfg(not(all(feature = "native-webdriver", debug_assertions, target_os = "macos")))]
+    #[cfg(all(feature = "desktop-terminal", windows))]
+    builder.build(context).expect("Web App native runtime failed").run(|app, event| {
+        if matches!(event, tauri::RunEvent::Exit) {
+            project_management::shutdown(app);
+        }
+    });
+    #[cfg(not(any(
+        all(feature = "desktop-terminal", windows),
+        all(feature = "native-webdriver", debug_assertions, target_os = "macos")
+    )))]
     builder
         .run(context)
         .expect("Web App native runtime failed");

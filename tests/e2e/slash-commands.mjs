@@ -22,7 +22,7 @@ export function registerSlashCommands({ test, expect, transport, configure, crea
       await fixture.publish('pty-1');
     });
     const input = page.locator('.runner-composer textarea');
-    const commands = [' /sta ', '/status', '/resume'];
+    const commands = ['/st', ' /sta ', '/status', '/resume'];
     for (const command of commands) { await input.fill(command); await input.press('Enter'); }
     await input.fill('new draft during active work');
     await expect.poll(() => page.evaluate(() => window.__nativeFixture.commands.map(c => c.command))).toEqual(commands);

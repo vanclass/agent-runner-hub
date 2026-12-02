@@ -1,6 +1,11 @@
 mod pty;
 #[cfg(windows)]
-use crate::{desktop_work_toasts, hub_window};
+#[path = "desktop_terminal/job.rs"]
+pub(crate) mod job;
+#[cfg(windows)]
+pub(crate) use pty::runner as installation;
+#[cfg(windows)]
+use crate::{desktop_work_toasts, hub_window, project_management};
 use pty::{control, runner, OpenRequest, PtyEvent, Sessions};
 use std::sync::Arc;
 use tauri::{ipc::Channel, Manager, Runtime, State, Window};
@@ -16,20 +21,24 @@ pub fn configure<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
         desktop_work_toasts::desktop_work_displays, desktop_work_toasts::desktop_work_toasts_settings,
         desktop_work_toasts::desktop_work_toasts_region, desktop_work_toasts::desktop_work_toasts_activate,
         desktop_work_toasts::desktop_work_toasts_client_failure,
-        hub_window::configure_hub_tray]);
+        hub_window::configure_hub_tray, project_management::project_management_open,
+        project_management::project_management_appearance, project_management::project_management_connect,
+        project_management::project_management_request]);
     #[cfg(not(windows))]
     let builder = builder.invoke_handler(tauri::generate_handler![runner_resolve, runner_observe, runner_command,
         runner_presentation, runner_feature, runner_reference, runner_stage_clipboard, pty_open, pty_write, pty_resize, pty_ack, pty_close, local_file_preview, crate::hub_log::hub_log,
         crate::notification_sounds::list_notification_sounds, crate::notification_sounds::read_notification_sound,
         crate::notification_sounds::open_notification_sound_folder]);
     #[cfg(windows)]
-    let builder = builder.manage(desktop_work_toasts::State::default());
+    let builder = builder.manage(desktop_work_toasts::State::default())
+        .manage(Arc::new(project_management::ProjectManagementProcess::default()));
     builder.manage(Arc::new(crate::hub_log::Store::default())).manage(Arc::new(Sessions::default()))
         .on_window_event(|window, event| {
             #[cfg(windows)]
             {
                 hub_window::on_window_event(window, event);
                 desktop_work_toasts::on_window_event(window, event);
+                project_management::on_window_event(window, event);
             }
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 window.state::<Arc<Sessions>>().close_window(window.label());

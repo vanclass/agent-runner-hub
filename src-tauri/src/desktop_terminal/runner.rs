@@ -35,7 +35,7 @@ fn path_failure(error: std::io::Error, fallback: &'static str) -> LaunchFailure 
     LaunchFailure::new(code, error.to_string())
 }
 
-fn clean_environment(command: &mut Command) {
+pub(crate) fn clean_environment(command: &mut Command) {
     for (key, _) in std::env::vars_os() {
         if key.to_string_lossy().starts_with("AGENT_RUNNER_") { command.env_remove(key); }
     }

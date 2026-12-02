@@ -22,6 +22,10 @@ impl Job {
         unsafe { command.set_windows_job(self.0.as_raw_handle() as usize); }
     }
 
+    pub fn raw_handle(&self) -> windows_sys::Win32::Foundation::HANDLE {
+        self.0.as_raw_handle()
+    }
+
     pub fn terminate(&self) -> Result<(), String> {
         let handle = self.0.as_raw_handle();
         if unsafe { TerminateJobObject(handle, 1) } == 0 {
