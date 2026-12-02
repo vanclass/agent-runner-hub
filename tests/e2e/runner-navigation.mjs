@@ -686,7 +686,18 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     await page.evaluate(() => {
       window.__nativeFixture.sessions.get('pty-1').feature.config.holdOperation = 'session_config.apply';
     });
-    await mouseMove(page, row(moved), row(taskPeer), false, info);
+    const taskBeforeDisplacement = await row(taskPeer).boundingBox();
+    await hoverDrop(page, row(moved), row(purePeer), true);
+    await expect(domain(page, 'pure-direct-run').locator('.runner-drop-space')).toHaveAttribute('data-before', '');
+    const displacedTask = await row(taskPeer).boundingBox();
+    expect(displacedTask.y).toBeGreaterThanOrEqual(taskBeforeDisplacement.y + taskBeforeDisplacement.height);
+    for (const dx of [50, 51, 50]) {
+      await page.mouse.move(displacedTask.x + dx, displacedTask.y + 10);
+      await expect(domain(page, 'task-run').locator('.runner-drop-space')).toHaveAttribute('data-before', taskPeer);
+    }
+    await info.attach('navigation-displaced-domain', { body: await page.screenshot(), contentType: 'image/png' });
+    await page.mouse.up();
+    await expectDragCleared(page);
     await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.config.features.results
       .some(r => r.operation === 'session_config.apply' && r.phase === 'queued'))).toBe(true);
     expect(await ids(domain(page, 'direct-run'))).toEqual([moved]);
@@ -717,8 +728,18 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     expect(await presentation()).toEqual(beforeRootChoice);
     expect(await settings()).toEqual(settingsBeforeRootChoice);
 
+    const pureList = domain(page, 'pure-direct-run').locator('.runner-list');
+    const originalPure = await pureList.boundingBox();
     await hoverDrop(page, row(moved), row(purePeer), true);
     await expect(domain(page, 'pure-direct-run').locator('.runner-drop-space')).toHaveAttribute('data-before', '');
+    const endSlot = await marker.boundingBox();
+    const endY = endSlot.y + endSlot.height - 2;
+    expect(endY).toBeGreaterThan(originalPure.y + originalPure.height);
+    for (const dx of [50, 51, 50]) {
+      await page.mouse.move(endSlot.x + dx, endY);
+      await expect(pureList.locator('.runner-drop-space')).toHaveAttribute('data-before', '');
+    }
+    await info.attach('navigation-expanded-end-slot', { body: await page.screenshot(), contentType: 'image/png' });
     await page.mouse.up();
     await expect(marker).toHaveCount(0);
     await expect(dialog).toBeVisible();

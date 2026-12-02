@@ -113,11 +113,12 @@ function RunnerRow({ runner, active, onSelect, onRename, onRemove, origin, offse
 
 type DragList = {
   capture: DomainCapture;
+  element: HTMLUListElement;
   bounds: DOMRect;
   rows: { id: string; bounds: DOMRect; margin: number }[];
 };
 type TabGeometry = {
-  lists: DragList[]; viewport: DOMRect; scrollTop: number;
+  lists: DragList[];
   sourceIndex: number; bounds: DOMRect; pitch: number; grabX: number; grabY: number;
 };
 type TabPress = {
@@ -126,12 +127,11 @@ type TabPress = {
 };
 type TabDrag = { id: string; x: number; y: number; geometry: TabGeometry; drop: RunnerDrop | null };
 
-function listDisplacement(drag: TabDrag | undefined, placement: RunnerDrop | undefined, domain: RunnerDomain['id']) {
-  if (!drag || placement?.destination.domain !== domain) return;
-  const { lists, sourceIndex, pitch, bounds } = drag.geometry;
-  const list = lists.find(candidate => candidate.capture === placement.destination)!;
+function listDisplacement(geometry: TabGeometry | undefined, placement: RunnerDrop | undefined, list: DragList | undefined) {
+  if (!geometry || !list || placement?.destination !== list.capture) return;
+  const { sourceIndex, pitch, bounds } = geometry;
   const index = placement.before === null ? list.rows.length : list.capture.ids.indexOf(placement.before);
-  const sameList = placement.source.domain === domain;
+  const sameList = placement.source === placement.destination;
   const slotIndex = sameList && index > sourceIndex ? index - 1 : index;
   const anchor = list.rows[index];
   const last = list.rows.at(-1);
@@ -224,28 +224,32 @@ export function Sidebar({ accountUsage, domains, runners, domainDisplay, canDrop
       x: event.clientX, y: event.clientY };
   }
   function measureTabs(container: HTMLElement, current: TabPress): TabGeometry {
-    const lists = [...container.querySelectorAll<HTMLElement>('.runner-list')].map((list, index) => ({
-      capture: current.domains[index], bounds: list.getBoundingClientRect(),
+    const lists = [...container.querySelectorAll<HTMLUListElement>('.runner-list')].map((list, index) => ({
+      capture: current.domains[index], element: list, bounds: list.getBoundingClientRect(),
       rows: [...list.querySelectorAll<HTMLElement>('.runner-row')].map(row => ({
         id: row.dataset.runnerId!, bounds: row.getBoundingClientRect(), margin: parseFloat(getComputedStyle(row).marginBottom),
       })),
     }));
     const sourceIndex = current.source.ids.indexOf(current.id);
     const row = lists.find(list => list.capture === current.source)!.rows[sourceIndex];
-    return { lists, viewport: container.getBoundingClientRect(), scrollTop: container.scrollTop,
+    return { lists,
       sourceIndex, bounds: row.bounds, pitch: row.bounds.height + row.margin,
       grabX: current.x - row.bounds.left, grabY: current.y - row.bounds.top };
   }
   function hitDrop(container: HTMLElement, current: TabPress, x: number, y: number): RunnerDrop | null {
     const geometry = current.geometry;
-    if (!geometry || current.signature !== signature || !container.contains(document.elementFromPoint(x, y))) return null;
-    // Use the unshifted list and row positions in scroll-content coordinates throughout the gesture.
-    const baselineY = y - container.getBoundingClientRect().top + geometry.viewport.top
-      + container.scrollTop - geometry.scrollTop;
-    const list = geometry.lists.find(({ bounds }) => x >= bounds.left && x < bounds.right
-      && baselineY >= bounds.top && baselineY < bounds.bottom);
+    if (!geometry || current.signature !== signature) return null;
+    const element = document.elementFromPoint(x, y)?.closest('.runner-list');
+    if (!element || !container.contains(element)) return null;
+    const list = geometry.lists.find(list => list.element === element);
     if (!list) return null;
-    const anchor = list.rows.find(({ bounds }) => baselineY < bounds.top + bounds.height / 2);
+    const bounds = list.element.getBoundingClientRect();
+    if (x < bounds.left || x >= bounds.right || y < bounds.top || y >= bounds.bottom) return null;
+    const baselineY = y - bounds.top + list.bounds.top;
+    // Use settled cross-domain offsets so the open space keeps its anchor during row transitions.
+    const slot = listDisplacement(geometry, placement, list);
+    const anchor = list.rows.find(({ bounds }, index) => baselineY < bounds.top + bounds.height / 2
+      + (slot?.extraSpace ? slot.offset(index) : 0));
     return { id: current.id, source: current.source, destination: list.capture, before: anchor?.id ?? null };
   }
   function moveTab(event: PointerEvent<HTMLDivElement>) {
@@ -265,7 +269,10 @@ export function Sidebar({ accountUsage, domains, runners, domainDisplay, canDrop
     const current = dragging.current;
     if (!current || current.pointerId !== event.pointerId) return;
     const hit = document.elementFromPoint(event.clientX, event.clientY);
-    const intent = hitDrop(event.currentTarget, current, event.clientX, event.clientY);
+    // At the last resolved point, commit the indicated slot even if opening or closing it moved the lists.
+    const intent = current.signature === signature && drag?.geometry === current.geometry
+      && drag?.x === event.clientX && drag?.y === event.clientY
+      ? drag.drop : hitDrop(event.currentTarget, current, event.clientX, event.clientY);
     if (!current.button.contains(hit)) skipClick.current = true;
     clearDrag();
     if (event.button === 0 && intent && eligible(intent)) onDropRunner(intent);
@@ -303,7 +310,8 @@ export function Sidebar({ accountUsage, domains, runners, domainDisplay, canDrop
         }}
         onPointerCancel={cancelPointer} onLostPointerCapture={cancelPointer}>
         {domains.map(domain => {
-          const slot = listDisplacement(drag, placement, domain.id);
+          const list = drag?.geometry.lists.find(list => list.capture.domain === domain.id);
+          const slot = listDisplacement(drag?.geometry, placement, list);
           const sameList = placement?.source.domain === domain.id && placement.destination.domain === domain.id;
           return <section className="runner-domain" key={domain.id} data-domain={domain.id}>
             {domain.id !== 'runner' && <p className="sidebar-label">{runModeLabel(domain.id)}</p>}
