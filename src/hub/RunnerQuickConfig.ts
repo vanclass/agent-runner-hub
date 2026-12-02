@@ -19,6 +19,7 @@ export const modeAssignmentMessages = {
   unavailable: 'assignment.unavailable',
   unsupported: 'assignment.unsupported',
   rejected: 'assignment.rejected',
+  confirmation_required: 'assignment.confirmationRequired',
   failed: 'assignment.failed',
   uncertain: 'assignment.uncertain',
   cancelled: 'assignment.cancelled',
@@ -144,7 +145,10 @@ export class RunnerQuickConfig {
         }
         if (plan?.errors.length) this.detail = msg('config.requestFailed', { code: plan.errors.join(', ') });
         else if (!this.confirmations.length) this.detail = config.error;
-        const planFailure = planOutcome === 'rejected' || plan && plan.plan_status !== 'ready' ? 'rejected'
+        // A completed plan can carry validation or confirmation details in a rejected receipt.
+        const planFailure = plan?.plan_status === 'confirmation_required' ? 'confirmation_required'
+          : plan?.plan_status === 'invalid' ? 'failed'
+          : planOutcome === 'rejected' ? 'rejected'
           : planOutcome === 'outcome-unknown' ? 'uncertain' : 'failed';
         return { planFailure } as const;
       }

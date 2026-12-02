@@ -544,6 +544,7 @@
     "unavailable": "Runner settings are unavailable.",
     "unsupported": "The Runner does not support this mode change.",
     "rejected": "The Runner rejected the configuration.",
+    "confirmationRequired": "The Runner requires confirmation before applying this configuration.",
     "failed": "The configuration could not be applied.",
     "uncertain": "The resulting mode could not be verified.",
     "cancelled": "Configuration was cancelled.",

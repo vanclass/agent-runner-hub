@@ -544,6 +544,7 @@
     "unavailable": "Runner 설정을 사용할 수 없습니다.",
     "unsupported": "Runner가 이 모드 변경을 지원하지 않습니다.",
     "rejected": "Runner가 설정을 거부했습니다.",
+    "confirmationRequired": "Runner가 이 설정을 적용하려면 확인이 필요합니다.",
     "failed": "설정을 적용하지 못했습니다.",
     "uncertain": "변경된 모드를 확인하지 못했습니다.",
     "cancelled": "설정이 취소되었습니다.",

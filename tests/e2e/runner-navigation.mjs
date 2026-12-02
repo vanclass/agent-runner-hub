@@ -221,9 +221,9 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     expect(settings[1]).toMatchObject({ run_mode: 'pure-direct-run', root: 'C:/kept-root' });
   });
 
-  for (const outcome of ['rejected', 'mismatch']) {
+  for (const outcome of ['rejected', 'mismatch', 'failed', 'uncertain', 'confirmation_required']) {
     test(`navigation concurrent Issue and Task additions preserve unresolved Issue placement after ${outcome}`, async ({ page }) => {
-      await transport(page, undefined, { auto: true, work: true, captureHubLog: true });
+      await transport(page, undefined, { auto: true, work: true, captureHubLog: true, quickConfirm: true, quickAccept: true });
       await configure(page); await create(page);
       await chooseQuick(page, 'Run Mode', 'Issue Run');
       await create(page);
@@ -238,8 +238,11 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
           first = false;
           const id = await invoke(command, args);
           const config = window.__nativeFixture.sessions.get(id).feature.config;
+          config.current.target = 'project:Exact';
           if (outcome === 'rejected') config.applyOutcome = 'rejected';
-          else config.fault = 'applied-mode-mismatch';
+          else if (outcome === 'mismatch') config.fault = 'applied-mode-mismatch';
+          else if (outcome === 'uncertain') config.applyOutcome = 'unknown';
+          else config.planStatus = outcome === 'failed' ? 'invalid' : outcome;
           window.__heldIssuePty = id;
           await new Promise(resolve => { window.__releaseIssueAdd = resolve; });
           return id;
@@ -257,21 +260,44 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
       await expect.poll(() => page.evaluate(() => typeof window.__releaseIssueAdd)).toBe('function');
       const heldPty = await page.evaluate(() => window.__heldIssuePty);
       expect(laterPty).not.toBe(heldPty);
+      const heldRow = issue.locator(`[data-runner-id="${held}"]`);
+      await heldRow.locator('.rename-action').click();
+      const name = 'Requested Issue Runner';
+      const rename = page.getByRole('textbox', { name: 'Runner name', exact: true });
+      await rename.fill(name);
+      await rename.press('Enter');
       await page.evaluate(() => window.__releaseIssueAdd());
-      await issue.locator(`[data-runner-id="${held}"] .nav-row`).click();
+      await heldRow.locator('.nav-row').click();
       await expect(page.getByRole('alert').filter({ hasText: `RUNNER_ASSIGNMENT_${outcome.toUpperCase()}` })).toBeVisible();
       expect(await selectedPty(page)).toBe(heldPty);
       await expect(quickField(page, 'Run Mode')).toHaveText('Task Run');
-      const name = await issue.locator('.runner-row.active .runner-name').innerText();
+      const expectedEvents = {
+        rejected: [['configuration-apply', 'rejected']],
+        mismatch: [['configuration-apply', 'applied'], ['runner-mode-assignment', 'mismatch']],
+        uncertain: [['configuration-apply', 'unknown']],
+        failed: [['runner-mode-assignment', 'failed']],
+        confirmation_required: [['runner-mode-assignment', 'confirmation_required']],
+      };
       await expect.poll(() => page.evaluate(name => window.__nativeFixture.logRecords.filter(event => event.runner === name
         && ['configuration-apply', 'runner-mode-assignment'].includes(event.operation))
-        .map(event => [event.operation, event.actual]), name)).toEqual(outcome === 'rejected'
-        ? [['configuration-apply', 'rejected']] : [['configuration-apply', 'applied'], ['runner-mode-assignment', 'mismatch']]);
+        .map(event => [event.operation, event.actual, event.target]), name))
+        .toEqual(expectedEvents[outcome].map(event => [...event, 'Project/Exact']));
       const presentation = await page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).presentation);
       expect(presentation.requestedPlacements[held]).toBe('issue-run');
       expect(presentation.affinities[held]).toBe('task-run');
       expect(presentation.executedModes).toEqual([]);
       expect(await page.evaluate(() => window.__nativeFixture.closed.includes(window.__heldIssuePty))).toBe(false);
+      if (outcome === 'confirmation_required') {
+        await page.getByRole('button', { name: 'Release the current context and Target with /clear' }).click();
+        await page.getByRole('button', { name: 'Release context', exact: true }).click();
+        await expect(page.getByText('Runner finished the interaction.', { exact: false })).toBeVisible();
+        const readPlacement = () => page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).presentation);
+        expect((await readPlacement()).requestedPlacements[held]).toBe('issue-run');
+        await chooseQuick(page, 'Run Mode', 'Issue Run');
+        await expect.poll(async () => (await readPlacement()).affinities[held]).toBe('issue-run');
+        expect((await readPlacement()).requestedPlacements?.[held]).toBeUndefined();
+        await expect(page.getByRole('alert').filter({ hasText: 'RUNNER_ASSIGNMENT_CONFIRMATION_REQUIRED' })).toHaveCount(0);
+      }
       if (outcome === 'mismatch') {
         await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
         await expect(page.getByRole('region', { name: 'Hub log' })).toContainText('RUNNER_ASSIGNMENT_MISMATCH');

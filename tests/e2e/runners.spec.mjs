@@ -211,6 +211,8 @@ async function transport(page, freshTarget, referenceOptions) {
               fixture.features.interaction = { version: 1, operations: ['interaction.observe', 'interaction.respond'] };
               sessions.get(id).control.observation.commands.push({ id: 'provider', text: '/provider',
                 aliases: [], visible: true, enabled: true, children: [] });
+              sessions.get(id).control.observation.commands.push({ id: 'clear', text: '/clear',
+                aliases: [], visible: true, enabled: true, children: [] });
             }
             if (referenceOptions.brief !== undefined && referenceOptions.brief !== 'unsupported')
               fixture.features.brief = { version: 1, operations: ['brief.stage'] };
@@ -301,7 +303,7 @@ async function transport(page, freshTarget, referenceOptions) {
           commands.push(args);
           const control = sessions.get(args.id).control;
           control.results = [{ id: commands.length, command: args.command, state: 'queued', changed: true }];
-          if (referenceOptions?.quickConfirm && ['/provider', '/queue'].includes(args.command)) {
+          if (referenceOptions?.quickConfirm && ['/provider', '/queue', '/clear'].includes(args.command)) {
             control.results[0].state = 'pending-interaction';
             control.observation.attention.foreground_interaction_active = true;
           }
@@ -324,6 +326,10 @@ async function transport(page, freshTarget, referenceOptions) {
                 || (!accepted && request.choice_id !== 'no')) throw new Error('Expected an explicit confirmation choice');
               if (accepted && reservation) fixture.config.reservedAccount = fixture.config.accounts[1];
               if (accepted && !reservation) fixture.config.providerRejection = '';
+              if (accepted && control.results[0]?.command === '/clear') {
+                fixture.config.current.target = '';
+                fixture.config.planStatus = 'ready';
+              }
               Object.assign(control.results[0], { state: 'accepted', phase: 'completed', ownerStatus: accepted ? 'SUCCESS' : 'CANCELLED' });
               control.observation.attention.foreground_interaction_active = false;
             }

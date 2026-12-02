@@ -155,6 +155,14 @@ test('localized outcomes, exact local timestamp dates, safe legacy fallback, nar
     const result = {};
     for (const lang of ['en', 'ko']) {
       initializeHubLanguage(lang);
+      const assignment = { ...base, component: 'settings', operation: 'runner-mode-assignment',
+        runner: 'Renamed Runner', target: 'Project/Verified Target', expected: 'issue-run' };
+      result[`${lang}Assignments`] = ['rejected', 'failed', 'mismatch', 'confirmation_required', 'uncertain',
+        'cancelled', 'unsupported', 'unavailable'].map(actual => formatHubRecord({ ...assignment, actual }));
+      result[`${lang}ApplyRejection`] = formatHubRecord({ ...base, component: 'settings',
+        operation: 'configuration-apply', actual: 'rejected' });
+      result[`${lang}ApplyCancellation`] = formatHubRecord({ ...base, component: 'settings',
+        operation: 'configuration-apply', actual: 'cancelled', target: 'Workspace/' });
       result[lang] = [base, { ...base, component: 'system', operation: 'spare-prepared' }, { ...base, component: 'settings', operation: 'configuration-apply', actual: 'applied' }, { ...base, actual: 'failed' }, { ...base, actual: 'unknown' }, { ...base, component: 'work', code: 'FAILED' }].map(formatHubRecord);
       result[`${lang}History`] = ['connection', 'work', 'configuration', 'runner'].map((component, i) => formatHubRecord({ ...base,
         component, operation: ['observe', 'observe', 'session_config.apply', 'spare.preparing/SECRET'][i],
@@ -174,6 +182,20 @@ test('localized outcomes, exact local timestamp dates, safe legacy fallback, nar
   expect(result.ko[1].message).toContain('예비 러너 준비됨'); expect(result.ko[2].message).toContain('설정 적용');
   expect(result.en[5].message).toContain('outcome unverified'); expect(JSON.stringify(result)).not.toContain('SECRET');
   for (const lang of ['en', 'ko']) {
+    const assignments = result[`${lang}Assignments`];
+    expect(assignments.map(row => row.tone)).toEqual([
+      'failure', 'failure', 'failure', 'warning', 'warning', 'warning', 'warning', 'warning',
+    ]);
+    expect(assignments[3].message).toContain('RUNNER_ASSIGNMENT_CONFIRMATION_REQUIRED');
+    expect(assignments[3].message).toContain(lang === 'en' ? 'requires confirmation' : '확인이 필요합니다');
+    for (const row of assignments) {
+      expect(row.message).toContain('Renamed Runner');
+      expect(row.message).toContain('Project/Verified Target');
+    }
+    expect(result[`${lang}ApplyRejection`].tone).toBe('failure');
+    const cancelled = result[`${lang}ApplyCancellation`];
+    expect(cancelled.tone).toBe('warning');
+    expect(cancelled.message).toContain(lang === 'en' ? 'Runner cancelled the change. · Workspace' : 'Runner에서 변경을 취소했습니다. · 작업 공간');
     const history = result[`${lang}History`];
     expect(new Set(history.map(r => r.message)).size).toBe(4);
     expect(history.map(r => r.tone)).toEqual(Array(4).fill('normal'));

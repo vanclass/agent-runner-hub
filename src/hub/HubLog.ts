@@ -37,14 +37,17 @@ export function formatHubTimestamp(timestamp: number) {
 }
 
 export function formatHubRecord(record: HubEvent) {
+  const runner = /^[\p{L}\p{N}_. -]{1,256}$/u.test(record.runner) ? record.runner : '';
+  const target = record.target === 'Workspace/' ? t('hub.workspace')
+    : /^(Project|Workspace)\/[\p{L}\p{N}_. /-]{1,256}$/u.test(record.target) ? record.target : '';
   if (record.operation === 'runner-mode-assignment') {
     const mode = runModes.find(mode => mode === record.expected);
     const status = record.actual as ModeAssignmentFailure['status'];
     if (mode && Object.hasOwn(modeAssignmentMessages, status)) {
-      const runner = /^Runner \d+$/.test(record.runner) ? record.runner : '';
       const detail = t('assignment.result', { mode: runModeLabel(mode), status: t(modeAssignmentMessages[status]),
         code: modeAssignmentCode(status) });
-      return { category: t('hubLog.categories.settings'), message: [runner, detail].filter(Boolean).join(' · '), tone: 'warning' };
+      const tone = ['rejected', 'failed', 'mismatch'].includes(status) ? 'failure' : 'warning';
+      return { category: t('hubLog.categories.settings'), message: [runner, detail, target].filter(Boolean).join(' · '), tone };
     }
   }
   const oversizedTypedRun = record.component === 'delivery' && record.operation === 'typed-run'
@@ -54,7 +57,8 @@ export function formatHubRecord(record: HubEvent) {
   const category = record.component === 'settings' || record.component === 'configuration' ? 'settings'
     : record.component === 'task' || record.component === 'work' ? 'task' : 'system';
   const label = eventLabels[record.operation];
-  const outcome = outcomeLabels[record.actual] ?? 'hubLog.outcomes.unknown';
+  const cancelledApply = record.operation === 'configuration-apply' && record.actual === 'cancelled';
+  const outcome = cancelledApply ? 'quick.cancelled' : outcomeLabels[record.actual] ?? 'hubLog.outcomes.unknown';
   const contextual = ['runner-lifecycle', 'connection', 'work-outcome', 'work-submission', 'configuration-apply'].includes(record.operation);
   let message = oversizedTypedRun ? t('runtime.control.slashCommandTooLong', { maxBytes: slashCommandMaxBytes })
     : modern && label ? t(label) : t('hubLog.events.other');
@@ -72,11 +76,10 @@ export function formatHubRecord(record: HubEvent) {
     if (context) message += ` · ${Object.hasOwn(description, component) ? t(description[component]) + ' · ' : ''}${context}`;
     message += ` · ${t('hubLog.historical')}`;
   }
-  const runner = /^[\p{L}\p{N}_. -]{1,256}$/u.test(record.runner) ? record.runner : '';
   if (runner) message = modern && record.operation === 'spare-promoted' ? t('hubLog.promoted', { runner }) : `${runner} · ${message}`;
-  const target = /^(Project|Workspace)\/[\p{L}\p{N}_. /-]{1,256}$/u.test(record.target) ? record.target : '';
   if (target) message += ` · ${target}`;
-  const tone = !modern ? 'normal' : ['failed', 'failure'].includes(record.actual) || record.operation === 'runner-recovery-failed' ? 'failure'
+  const applyFailed = record.operation === 'configuration-apply' && ['rejected', 'partial', 'not-sent'].includes(record.actual);
+  const tone = !modern ? 'normal' : ['failed', 'failure'].includes(record.actual) || applyFailed || record.operation === 'runner-recovery-failed' ? 'failure'
     : ['succeeded', 'applied'].includes(record.actual) ? 'success'
     : (contextual && !outcomeLabels[record.actual]) || ['unknown', 'outcome-unknown', 'partial', 'incomplete', 'interrupted', 'rejected', 'not-sent', 'disconnected'].includes(record.actual) ? 'warning' : 'normal';
   const categoryKey = category === 'system' ? 'hubLog.categories.system'
