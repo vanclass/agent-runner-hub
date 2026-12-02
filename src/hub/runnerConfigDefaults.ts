@@ -18,10 +18,14 @@ export function configuredTarget(target: EntryDefaults['target']) {
     && !/[\r\n\v\f\x1c-\x1e\x85\u2028\u2029]/.test(target.project)) return `project:${target.project}`;
 }
 
+export function isUnboundTarget(target: EntryDefaults['target']) {
+  return target?.binding_state === 'unset' && target.owner === '' && target.project === '';
+}
+
 export function observedSettings(observation: RunnerObservation) {
   const { selection, target, context_location, run_mode } = observation;
   return {
-    target: target.binding_state === 'unset' && !target.owner && !target.project ? '' : configuredTarget(target),
+    target: isUnboundTarget(target) ? '' : configuredTarget(target),
     account: observation.session_config?.current_account
       ?? (selection.agent_id ? { agent_id: selection.agent_id, profile_name: selection.account } : undefined),
     model: { id: selection.next_model ?? selection.model, reasoning_effort: selection.next_reasoning_effort ?? selection.reasoning_effort },

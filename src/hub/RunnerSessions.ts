@@ -18,7 +18,7 @@ import { launchFailure, type RunnerInstallation } from './runnerInstallation';
 import { copy, isDirectRunMode, same } from './runnerConfigContract';
 import { RunnerOptionCatalogs } from './RunnerOptionCatalogs';
 import { isIssueInputAttempt, issueUserAction, runModes, type WorkAttempt } from './runnerWork';
-import { HubSelections } from './HubSelections';
+import { HubSelections, restoredTabDefaults } from './HubSelections';
 import { projectEntryDefaults } from './preferences';
 import { RunnerQuickConfig } from './RunnerQuickConfig';
 import { InstructionHistory } from './instructionHistory';
@@ -163,17 +163,21 @@ export class RunnerSession {
       ...(this.control.recovery.saved ? { recovery: this.control.recovery.saved } : {}) };
   }
   get reusableIdle() { return !this.view.closing && this.idleForClose; }
+  private get restartInventoryUnresolved() {
+    const inventory = this.control.work.progress;
+    return inventory?.operation === 'work.list' && inventory.state === 'outcome-unknown';
+  }
   get restartReady() {
     const activity = this.control.work.activity;
-    const inventory = this.control.work.progress;
     return !this.view.closing && activity !== 'unknown'
       && (activity !== 'attention' || this.retainedWorkloadSettled)
-      && !(inventory?.operation === 'work.list' && inventory.state === 'outcome-unknown') && this.safeIdle(true);
+      && !this.restartInventoryUnresolved && this.safeIdle(true);
   }
   get restartObservation() {
     const { snapshot } = this.control;
     return JSON.stringify([this.view.status, this.view.closing, snapshot.state, snapshot.subscription,
-      snapshot.observation, this.control.work.activity, this.control.recovery.connectedReference, this.references.prepared]);
+      snapshot.observation, this.control.work.activity, this.restartInventoryUnresolved,
+      this.control.recovery.connectedReference, this.references.prepared]);
   }
   retireTab() {
     this.control.tabClosing = true;
@@ -234,7 +238,9 @@ export class RunnerSession {
     this.quick = new RunnerQuickConfig(this.control, () => this.hubSelections,
       () => !this.disposed && !this.reservation && !this.view.closing && this.view.status === 'running'
         && !this.recoveringCrash && !this.view.submitting && !this.submissionUncertain,
-      () => { if (!this.disposed) this.changed(); }, () => this.canRestoreSelections());
+      () => {
+        if (!this.disposed) { this.captureVerified(); this.changed(); }
+      }, () => this.canRestoreSelections());
     const historicalModes = [this.tabRecord?.recoveryHint?.runMode, this.tabRecord?.lastVerified?.runMode]
       .filter((mode): mode is string => !!mode);
     this.control.recovery.restore(this.tabRecord?.recovery, restored && this.tabRecord?.launchOnOpen === true, historicalModes);
@@ -278,9 +284,11 @@ export class RunnerSession {
       || recovery.saved?.reference && !recovery.saved.runMode) return;
     if (features?.generation && this.hubSelections)
       this.reconcileObservedSettings(features.generation, observation.run_mode, observation.target);
+    const target = this.quick.restorationPending && !recovery.saved?.reference
+      ? this.tabRecord.lastVerified?.target ?? observation.target : observation.target;
     // Fresh settings do not confirm historical work recovery or retire its retained hint.
     this.tabRecord = { ...this.tabRecord, lastVerified: {
-      target: { ...observation.target }, runMode: observation.run_mode,
+      target: { ...target }, runMode: observation.run_mode,
       workflowKind: observation.execution.workflow_kind,
     } };
   }
@@ -359,8 +367,14 @@ export class RunnerSession {
       || !this.references.capable || this.references.prepared) return false;
     if (control.config.plan || Object.entries(control.config.draft).some(([key, value]) =>
       !same(value, control.config.settings?.[key as keyof typeof control.config.draft]))) return false;
-    if (!retained) return !idleReason(this);
     const { execution, attention } = observation;
+    if (!retained) {
+      if (preserveDraft && (execution.lifecycle_state !== 'INTERACTIVE_READY' || execution.owned_execution_alive
+        || execution.workflow_kind || attention.suspension_status !== 'inactive'
+        || attention.foreground_interaction_active || attention.restart_confirmation_required
+        || attention.termination_confirmation_active)) return false;
+      return !idleReason(this);
+    }
     return !execution.owned_execution_alive && !attention.foreground_interaction_active
       && !attention.restart_confirmation_required && !attention.termination_confirmation_active && !attention.account_setup_required;
   }
@@ -922,7 +936,7 @@ export class RunnerSessions {
   private bindSelections(session: RunnerSession, retained?: EntryDefaults, restore = false) {
     const id = session.view.id, saved = this.savedSelections[id];
     if (saved) this.prepareSavedOptions(session.tab.installationRoot, saved);
-    const defaults = retained ?? saved ?? {};
+    const defaults = restoredTabDefaults(retained ?? saved ?? {}, session.tab.lastVerified?.target);
     const selections = new HubSelections(() => session.control.snapshot.state === 'ready'
       && !session.control.recovery.busy ? session.control.config : undefined,
     this.changed, defaults, (value, observed) => {
@@ -934,7 +948,8 @@ export class RunnerSessions {
       && !session.control.recovery.busy && !session.control.assignmentLocked && !session.view.closing
       && !session.view.submitting && !session.submissionUncertain,
     () => session.control.observationFresh ? session.control.snapshot.observation : undefined,
-    mode => this.navigation.confirmMode(id, session.control.work, mode), restore && !!saved);
+    mode => this.navigation.confirmMode(id, session.control.work, mode),
+    restore && (!!saved || Object.keys(defaults).length > 0));
     this.selections.set(id, selections);
     session.hubSelections = selections;
   }
@@ -1023,7 +1038,8 @@ export class RunnerSessions {
     await session.quick.change({ run_mode: mode, ...(root !== undefined && { root }) }, undefined, confirmed);
   }
   restartAll() {
-    if (this.disposed || this.restarts.pending) return false;
+    if (this.disposed) return false;
+    if (this.restarts.pending) return this.restarts.retryPending();
     const targets = [...this.sessions].map(([id, session]) => this.restartTarget(id, session));
     for (const [id, item] of this.retired) {
       if (item.state === 'idle' || item.state === 'restarting') {

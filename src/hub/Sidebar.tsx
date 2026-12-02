@@ -46,7 +46,7 @@ type SidebarProps = {
   onAdd: (mode?: RunMode) => void;
   addDisabled: boolean;
   adding: boolean;
-  restarts: RunnerRestarts;
+  restart: RunnerRestarts['snapshot'];
 };
 
 function RunnerRow({ runner, active, onSelect, onRename, onRemove, dropBefore }: {
@@ -113,7 +113,7 @@ type TabPress = {
 // Mouse motion below this distance in CSS pixels remains a normal tab press.
 const tabDragThreshold = 6;
 
-export function Sidebar({ accountUsage, domains, runners, domainDisplay, canDropRunner, onDropRunner, selectedId, onSelect, onRename, onRemove, confirmRemoval, failures, onAdd, addDisabled, adding, restarts }: SidebarProps) {
+export function Sidebar({ accountUsage, domains, runners, domainDisplay, canDropRunner, onDropRunner, selectedId, onSelect, onRename, onRemove, confirmRemoval, failures, onAdd, addDisabled, adding, restart }: SidebarProps) {
   useHubTranslation();
   const dragging = useRef<TabPress>();
   const skipClick = useRef(false);
@@ -137,7 +137,6 @@ export function Sidebar({ accountUsage, domains, runners, domainDisplay, canDrop
   const signature = JSON.stringify(captures);
   useLayoutEffect(cancelDrag, [signature, cancelDrag]);
   const [removing, setRemoving] = useState<{ runner: RunnerView; invoker: HTMLButtonElement }>();
-  const restart = restarts.snapshot;
   useEffect(() => {
     const resetClick = (event: globalThis.PointerEvent) => {
       if (event.isPrimary && event.button === 0) skipClick.current = false;
@@ -241,7 +240,7 @@ export function Sidebar({ accountUsage, domains, runners, domainDisplay, canDrop
       {domainDisplay === 'unified' && <div className="runner-section-label">
         <p className="sidebar-label">{t('sidebar.runners')}</p><span>{runners.length}</span>
       </div>}
-      {(restarts.pending || restart.failures.length > 0) && <p className="restart-status" role="status">{t('restart.progress', {
+      {(restart.pending + restart.running + restart.failures.length > 0) && <p className="restart-status" role="status">{t('restart.progress', {
         restarted: restart.restarted + restart.contextRestored + restart.modeRestored,
         running: restart.running, pending: restart.pending, failed: restart.failures.length, removed: restart.removed })}</p>}
       {restart.pending > 0 && <p className="restart-status">{t('restart.pending')}</p>}

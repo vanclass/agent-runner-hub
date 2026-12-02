@@ -109,7 +109,7 @@ export class RunnerTabs {
 
   restartStatus() {
     return this.browser.execute(() => ({
-      pending: document.querySelector('.toolbar-restart')?.disabled ?? null,
+      pending: JSON.parse(document.querySelector('.toolbar-restart')?.getAttribute('aria-busy') ?? 'null'),
       messages: Array.from(document.querySelectorAll('.restart-status'), node => node.textContent),
       failures: Array.from(document.querySelectorAll('.restart-status[role="alert"]'), node => node.textContent)
     }));

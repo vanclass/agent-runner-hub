@@ -91,7 +91,7 @@ export class HubActions {
       if (name === 'model') return { agent_id: provider, model: value,
         reasoning_effort: controls[3].text, service_tier: controls[4].pressed ? 'fast' : 'default' };
       if (name === 'mode') return modes[value] ?? value;
-      if (name === 'target') return value.toLowerCase() === 'workspace'
+      if (name === 'target') return ['workspace', 'agent-workspace'].includes(value.toLowerCase())
         ? { binding_state: 'bound', owner: 'Workspace', project: '' }
         : { binding_state: 'bound', owner: 'Project', project: value };
       return value;

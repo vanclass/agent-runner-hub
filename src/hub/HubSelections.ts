@@ -4,7 +4,7 @@ import type { EntryDefaults } from './singleEntry';
 import type { RunnerConfigService } from './RunnerConfigService';
 import type { OptionCatalog } from './RunnerOptionCatalogs';
 import { copy, same, isSessionProvider, type ConfigDesired, type ConfigInspect } from './runnerConfigContract';
-import { configToEntryDefaults, currentProviderDefaults, savedProvider } from './runnerConfigDefaults';
+import { configuredTarget, configToEntryDefaults, currentProviderDefaults, isUnboundTarget, savedProvider } from './runnerConfigDefaults';
 import type { ConfigAccount, SessionProvider } from './runnerConfigContract';
 import type { RunnerObservation } from './runnerControl';
 import { runModes } from './runnerWork';
@@ -14,6 +14,13 @@ export type EntryCatalogAccess = {
   matching: (provider: SessionProvider, source: RunnerConfigService) => RunnerConfigService | undefined;
   loadSpare: (provider: SessionProvider, account?: ConfigAccount) => Promise<void> | undefined;
 };
+
+export function restoredTabDefaults(saved: EntryDefaults, target: EntryDefaults['target']): EntryDefaults {
+  if (configuredTarget(target)) return { ...saved, target };
+  if (!isUnboundTarget(target)) return saved;
+  const { target: _stale, ...defaults } = saved;
+  return defaults;
+}
 
 /** Owns saved requests independently of the Runner's actual settings. */
 export class HubSelections {

@@ -42,7 +42,15 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
       await expect.poll(async () => (await snapshot(page))[counter]).toBe(1);
       const batch = await snapshot(page);
       expect(batch).toMatchObject({ restarted: 0, pending: 0, running: 0, failed: 0 });
+      expect(await page.evaluate(() => {
+        const { items } = window.__restartOwner.restarts.snapshot;
+        const [item] = items;
+        return Object.isFrozen(items) && Object.isFrozen(item)
+          && (!item.detail || Object.isFrozen(item.detail) && Object.isFrozen(item.detail.values));
+      })).toBe(true);
       expect(batch.failures).toHaveLength(code ? 1 : 0);
+      if (code) expect(batch.items).toEqual([{ ...batch.failures[0],
+        status: scenario === 'blocked' ? 'restoration-failed' : 'restoration-uncertain' }]);
       if (code) expect(batch.failures[0].detail).toMatchObject({
         key: scenario === 'blocked' ? 'restart.restorationFailed' : 'restart.restorationUncertain',
         values: { detail: { key: 'lifecycle.recovery', values: { code } } },
@@ -107,7 +115,7 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
         const restarts = window.__sidebarRestarts = new RunnerRestarts(() => render());
         function render() { root.render(createElement(Sidebar, { runners: [], domains: [], domainDisplay: 'unified', selectedId: null,
           failures: [], onSelect: noop, onRename: noop, onRemove: noop, onAdd: noop,
-          restarts })); }
+          restart: restarts.snapshot })); }
         render();
       }, theme);
       const sidebar = page.locator('.sidebar').last(), status = sidebar.locator('.restart-status');
@@ -144,22 +152,30 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
       await expect.poll(() => page.evaluate(() => window.__originals[0].reusableIdle)).toBe(true);
     }
     await page.evaluate(mode => {
-      window.__replacementMode = mode;
-      window.__replacementObservations = 0;
-      const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
+      const native = window.__TAURI_INTERNALS__, invoke = native.invoke, fixture = window.__nativeFixture;
       native.invoke = async (command, args) => {
-        if (args.id === 'pty-2' && command === 'runner_observe') {
-          window.__replacementObservations++;
-          if (window.__replacementMode !== 'ready') return { state: window.__replacementMode, results: [] };
+        const result = await invoke(command, args);
+        if (command === 'pty_open' && result === 'pty-2') {
+          const { control } = fixture.sessions.get(result);
+          control.state = mode === 'post-open' ? 'connecting' : mode;
+          if (mode === 'post-open') setTimeout(() => {
+            control.state = 'disconnected';
+            control.detail = 'replacement initialization failed';
+            void fixture.publish(result);
+          }, 50);
         }
-        if (args.id === 'pty-2' && command === 'pty_resize' && window.__replacementMode === 'post-open')
-          throw new Error('replacement initialization failed');
-        return invoke(command, args);
+        return result;
       };
       window.__restartOwner.restartAll();
     }, mode);
     await expect.poll(() => page.evaluate(() => window.__nativeFixture.count())).toBe(2);
   }
+  const replacementObserved = page => page.evaluate(() => window.__nativeFixture.observed.has('pty-2'));
+  const releaseReplacement = () => {
+    const fixture = window.__nativeFixture;
+    fixture.sessions.get('pty-2').control.state = 'ready';
+    return fixture.publish('pty-2');
+  };
 
   test('global restart unchanged eligible pending target cannot feed its own microtask loop', async ({ page }) => {
     await owner(page, 0);
@@ -186,12 +202,12 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
   for (const path of ['visible', 'hidden', 'speculative']) {
     test(`global restart ${path} replacement awaits authenticated readiness after PTY open`, async ({ page }) => {
       await replacement(page, path);
-      await expect.poll(() => page.evaluate(() => window.__replacementObservations)).toBeGreaterThan(1);
+      await expect.poll(() => replacementObserved(page)).toBe(true);
       expect((await snapshot(page)).restarted).toBe(0);
       expect((await snapshot(page)).running).toBe(1);
-      expect(await page.evaluate(() => window.__restartOwner.restartAll())).toBe(false);
+      expect(await page.evaluate(() => window.__restartOwner.restartAll())).toBe(true);
       expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual(['pty-1']);
-      await page.evaluate(() => { window.__replacementMode = 'ready'; });
+      await page.evaluate(releaseReplacement);
       await expect.poll(async () => (await snapshot(page)).restarted).toBe(1);
       expect(await page.evaluate(() => window.__nativeFixture.count())).toBe(2);
       await cleanup(page);
@@ -224,23 +240,25 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
       await page.evaluate(fault => {
         const s = window.__originals[0], verify = s.verifyRestart.bind(s);
         s.control.work.suspendDiscovery();
+        s.control.work.coverageChanged(true);
         window.__verificationCount = 0; window.__inspectionFailed = true;
         s.verifyRestart = async () => {
           window.__verificationCount++;
           if (fault === 'transient' && window.__inspectionFailed) throw new Error('transient verification');
           return verify();
         };
-        const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
-        native.invoke = async (command, args) => {
-          const op = command === 'runner_feature' ? args.request.request.operation : args.request?.operation;
-          if (window.__inspectionFailed && args.id === 'pty-1' && op === fault) {
-            if (fault !== 'work.list') throw new Error('inspection unavailable');
-            const admission = await invoke(command, args);
-            const fixture = window.__nativeFixture.sessions.get(args.id).feature;
+        const fixture = window.__nativeFixture.sessions.get('pty-1').feature, submit = fixture.submit.bind(fixture);
+        fixture.submit = async request => {
+          const admission = await submit(request);
+          if (window.__inspectionFailed && fault === 'work.list' && request.operation === fault)
             Object.assign(fixture.features.results.find(r => r.id === admission.id),
               { state: 'failure', phase: 'completed', reply: null, code: 'INSPECTION_UNAVAILABLE' });
-            return admission;
-          }
+          return admission;
+        };
+        const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
+        native.invoke = async (command, args) => {
+          if (window.__inspectionFailed && fault === 'references.list' && args.id === 'pty-1'
+            && args.request?.operation === fault) throw new Error('inspection unavailable');
           return invoke(command, args);
         };
         window.__restartOwner.restartAll();
@@ -252,7 +270,11 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
       expect((await snapshot(page)).pending).toBe(1);
       expect(await page.evaluate(() => window.__originals[0].restartReady)).toBe(true);
       expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual([]);
-      await page.evaluate(() => { window.__inspectionFailed = false; });
+      await page.evaluate(() => {
+        window.__inspectionFailed = false;
+        window.__restartOwner.restartAll();
+        window.__restartOwner.restartAll();
+      });
       await expect.poll(async () => (await snapshot(page)).restarted).toBe(1);
       expect(await page.evaluate(() => window.__verificationCount)).toBe(2);
       expect(await page.evaluate(() => window.__nativeFixture.count())).toBe(2);
@@ -282,9 +304,10 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
     await page.evaluate(() => {
       window.__inventoryRequests = 0;
       window.__originals[0].control.work.suspendDiscovery();
+      window.__originals[0].control.work.coverageChanged(true);
       const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
       native.invoke = async (command, args) => {
-        if (command === 'runner_feature' && args.request.request.operation === 'work.list') {
+        if (command === 'runner_feature' && args.id === 'pty-1' && args.request.request.operation === 'work.list') {
           window.__inventoryRequests++;
           await new Promise(resolve => { window.__releaseInventory = resolve; });
         }
@@ -294,10 +317,44 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
     });
     await expect.poll(() => page.evaluate(() => window.__inventoryRequests)).toBe(1);
     await page.waitForTimeout(1800);
-    expect(await page.evaluate(() => [window.__inventoryRequests, window.__restartOwner.restartAll()])).toEqual([1, false]);
+    expect(await page.evaluate(() => [window.__inventoryRequests, window.__restartOwner.restartAll()])).toEqual([1, true]);
     expect((await snapshot(page)).running).toBe(1);
     await page.evaluate(() => window.__releaseInventory());
     await expect.poll(async () => (await snapshot(page)).restarted).toBe(1);
+    await cleanup(page);
+  });
+
+  test('global restart retry preserves two slots and skips running and settled items', async ({ page }) => {
+    await owner(page, 3);
+    await page.evaluate(() => {
+      window.__releases = [];
+      for (const [index, session] of window.__originals.entries()) {
+        const verify = session.verifyRestart.bind(session);
+        session.verifyRestart = async () => {
+          await new Promise(resolve => { window.__releases.push({ index, resolve }); });
+          return verify();
+        };
+      }
+      window.__restartOwner.restartAll();
+    });
+    await expect.poll(async () => (await snapshot(page)).items.map(item => item.status)).toEqual(['running', 'running', 'pending']);
+    await page.evaluate(async () => {
+      const owner = window.__restartOwner;
+      const { launched } = owner.create('/fixture/install');
+      await launched;
+      owner.restartAll();
+      owner.restartAll();
+    });
+    expect(await page.evaluate(() => window.__releases.map(item => item.index))).toEqual([0, 1]);
+    await page.evaluate(() => window.__releases[0].resolve());
+    await expect.poll(async () => (await snapshot(page)).items.map(item => item.status)).toEqual(['restarted', 'running', 'running']);
+    await page.evaluate(() => {
+      window.__restartOwner.restartAll();
+      window.__releases.forEach(item => item.resolve());
+    });
+    await expect.poll(async () => (await snapshot(page)).restarted).toBe(3);
+    expect(await page.evaluate(() => [window.__releases.map(item => item.index), [...window.__nativeFixture.closed].sort(),
+      window.__nativeFixture.count()])).toEqual([[0, 1, 2], ['pty-1', 'pty-2', 'pty-3'], 7]);
     await cleanup(page);
   });
 
@@ -306,9 +363,10 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
     await page.evaluate(() => {
       window.__inventoryRequests = 0; window.__inspectionFailed = true;
       window.__originals[0].control.work.suspendDiscovery();
+      window.__originals[0].control.work.coverageChanged(true);
       const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
       native.invoke = async (command, args) => {
-        if (command === 'runner_feature' && args.request.request.operation === 'work.list') {
+        if (command === 'runner_feature' && args.id === 'pty-1' && args.request.request.operation === 'work.list') {
           window.__inventoryRequests++;
           if (window.__inspectionFailed) throw new Error('unknown native admission');
         }
@@ -318,18 +376,25 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
     });
     await expect.poll(async () => (await snapshot(page)).pending === 1
       && await page.evaluate(() => window.__inventoryRequests === 1)).toBe(true);
+    await page.evaluate(() => window.__restartOwner.restartAll());
     await page.waitForTimeout(6000);
     expect(await page.evaluate(() => window.__inventoryRequests)).toBe(1);
     expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual([]);
-    await page.evaluate(async () => { window.__inspectionFailed = false; await window.__originals[0].control.work.refreshInventory(); });
+    await page.evaluate(async () => {
+      window.__inspectionFailed = false;
+      const work = window.__originals[0].control.work;
+      work.coverageChanged(true);
+      await work.refreshInventory();
+    });
     await expect.poll(async () => (await snapshot(page)).restarted).toBe(1);
+    expect(await page.evaluate(() => window.__inventoryRequests)).toBe(2);
     await cleanup(page);
   });
 
   for (const path of ['visible', 'hidden', 'speculative']) {
     test(`global restart ${path} pending replacement is revoked by shutdown`, async ({ page }) => {
       await replacement(page, path);
-      await expect.poll(() => page.evaluate(() => window.__replacementObservations)).toBeGreaterThan(0);
+      await expect.poll(() => replacementObserved(page)).toBe(true);
       await cleanup(page);
       expect((await snapshot(page)).restarted).toBe(0);
       expect((await snapshot(page)).removed).toBe(1);
@@ -340,13 +405,13 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
   for (const path of ['visible', 'speculative']) {
     test(`global restart ${path} replacement revocation cannot report delayed success`, async ({ page }) => {
       await replacement(page, path);
-      await expect.poll(() => page.evaluate(() => window.__replacementObservations)).toBeGreaterThan(0);
+      await expect.poll(() => replacementObserved(page)).toBe(true);
       await page.evaluate(path => {
         const o = window.__restartOwner;
         if (path === 'visible') o.close(window.__originals[0].view.id);
         else o.setInstallation(null);
-        window.__replacementMode = 'ready';
       }, path);
+      await page.evaluate(releaseReplacement);
       await expect.poll(async () => (await snapshot(page)).removed).toBe(1);
       expect((await snapshot(page)).restarted).toBe(0);
       expect(await page.evaluate(() => window.__nativeFixture.count())).toBe(2);
@@ -402,9 +467,11 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
     await expect.poll(() => page.evaluate(() => window.__originals[2].reusableIdle)).toBe(true);
     await expect.poll(() => page.evaluate(() => window.__restartOwner.getSelections(window.__beforeTabs[0].id).initialized)).toBe(true);
     await page.evaluate(() => {
-      window.__beforeDefaults = structuredClone(window.__restartOwner.getSelections(window.__beforeTabs[0].id).defaults);
+      const selection = window.__restartOwner.getSelections(window.__beforeTabs[0].id);
+      selection.confirmRestoredProvider(selection.defaults, 'codex');
+      window.__beforeDefaults = structuredClone(selection.defaults);
     });
-    expect(await page.evaluate(() => [window.__restartOwner.restartAll(), window.__restartOwner.restartAll()])).toEqual([true, false]);
+    expect(await page.evaluate(() => [window.__restartOwner.restartAll(), window.__restartOwner.restartAll()])).toEqual([true, true]);
     await expect.poll(async () => (await snapshot(page)).restarted).toBe(4);
     const result = await page.evaluate(() => {
       const o = window.__restartOwner, f = window.__nativeFixture;
@@ -446,8 +513,13 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
         window.__restoreInvoke = () => { native.invoke = invoke; };
         native.invoke = async (command, args) => {
           if (failure === 'cleanup' && command === 'pty_close' && args.id === 'pty-1') throw new Error('owned spare cleanup failure');
-          if (failure === 'post-open' && command === 'pty_resize' && args.id === 'pty-2') throw new Error('replacement initialization failed');
-          return invoke(command, args);
+          const result = await invoke(command, args);
+          if (failure === 'post-open' && command === 'pty_open' && result === 'pty-2') {
+            const { control } = window.__nativeFixture.sessions.get(result);
+            control.state = 'disconnected';
+            control.detail = 'replacement initialization failed';
+          }
+          return result;
         };
         if (failure === 'launch') window.__nativeFixture.failNext();
         window.__restartOwner.restartAll();
@@ -468,7 +540,7 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
 
   for (const mode of ['direct-run', 'task-run', 'issue-run']) {
     test(`global restart waits for authoritative whole ${mode} settlement and safe release`, async ({ page }) => {
-      await owner(page);
+      await owner(page, 2);
       await page.evaluate(async mode => {
         const s = window.__originals[0], f = window.__nativeFixture.sessions.get(s.control.sessionId);
         f.feature.config.current.run_mode = mode;
@@ -476,14 +548,16 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
         Object.assign(f.control.observation.execution, { owned_execution_alive: true, workflow_kind: mode });
         await s.control.fresh(); window.__restartOwner.restartAll();
       }, mode);
+      await expect.poll(async () => (await snapshot(page)).restarted).toBe(1);
       expect((await snapshot(page)).pending).toBe(1);
+      expect(await page.evaluate(() => window.__restartOwner.restartAll())).toBe(true);
       await page.evaluate(async () => {
         const s = window.__originals[0], f = window.__nativeFixture.sessions.get(s.control.sessionId);
         // An intermediate Turn / TaskRun / IssueRun completion cannot settle the outer Work observation.
         f.control.observation.execution = { lifecycle_state: 'INTERACTIVE_READY', owned_execution_alive: false, workflow_kind: '' };
         await s.control.fresh(); await s.control.work.refreshInventory();
       });
-      expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual([]);
+      expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual(['pty-2']);
       expect((await snapshot(page)).pending).toBe(1);
       await page.evaluate(async () => {
         const s = window.__originals[0], f = window.__nativeFixture.sessions.get(s.control.sessionId);
@@ -492,15 +566,16 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
         f.control.observation.execution.workflow_kind = 'retained-work';
         await s.control.work.refreshStatus(); await s.control.fresh();
       });
-      expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual([]);
+      expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual(['pty-2']);
       await page.evaluate(async () => {
         const s = window.__originals[0], f = window.__nativeFixture.sessions.get(s.control.sessionId);
         f.control.observation.execution.workflow_kind = '';
         await s.control.fresh();
       });
-      await expect.poll(async () => (await snapshot(page)).restarted).toBe(1);
+      await expect.poll(async () => (await snapshot(page)).restarted).toBe(2);
+      expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual(['pty-2', 'pty-1']);
       expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests.filter(r => r.operation === 'work.submit').length)).toBe(1);
-      expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-2').feature.requests.filter(r => r.operation === 'work.submit').length)).toBe(0);
+      expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-4').feature.requests.filter(r => r.operation === 'work.submit').length)).toBe(0);
       await cleanup(page);
     });
   }
@@ -519,6 +594,7 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
         if (reason === 'incomplete') {
           const { terminalWork } = await import('/tests/fixtures/work.ts');
           f.feature.observations.set('terminal:1', terminalWork(1, 1, { terminal: true, state: 'incomplete', outcome: 'incomplete' }));
+          s.control.work.coverageChanged(true);
           await s.control.work.refreshInventory();
         }
         if (reason === 'input-unknown') {
@@ -532,7 +608,7 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
       await expect.poll(async () => (await snapshot(page)).restarted).toBe(1);
       expect((await snapshot(page)).pending).toBe(1);
       expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual(['pty-2']);
-      expect(await page.evaluate(() => window.__restartOwner.restartAll())).toBe(false);
+      expect(await page.evaluate(() => window.__restartOwner.restartAll())).toBe(true);
       if (reason === 'attachment') expect(await page.evaluate(() => window.__originals[0].references.paths)).toEqual(['/fixture/unsent.png']);
       await cleanup(page);
     });
@@ -626,6 +702,32 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
     await page.evaluate(() => window.__nativeFixture.exit('pty-1', 0)); await cleanup(page);
   });
 
+  test('global restart restores actual bound and unbound Targets ahead of stale tab preferences', async ({ page }) => {
+    await owner(page, 2, { quick: true, startupConfig: {
+      'pty-3': { current: { target: '' } }, 'pty-4': { current: { target: '' } },
+    } });
+    const tabs = await page.evaluate(async () => {
+      const owner = window.__restartOwner, fixture = window.__nativeFixture;
+      return Promise.all(window.__originals.map(async (session, index) => {
+        const id = session.view.id, selections = owner.getSelections(id);
+        fixture.sessions.get(session.control.sessionId).feature.config.current.target = index === 0 ? 'project:Exact' : '';
+        await session.control.fresh();
+        selections.reconcileObserved(undefined, { binding_state: 'bound', owner: 'Workspace', project: '' });
+        session.setDraft('keep ' + id);
+        return { id, target: session.tab.lastVerified.target, staleOwner: selections.defaults.target?.owner };
+      }));
+    });
+    await page.evaluate(() => window.__restartOwner.restartAll());
+    await expect.poll(async () => (await snapshot(page)).restarted).toBe(2);
+    await expect.poll(() => page.evaluate(tabs => tabs.map(({ id }) => {
+      const session = window.__restartOwner.get(id);
+      return { id: session.view.id, draft: session.view.draft, target: session.control.snapshot.observation?.target };
+    }), tabs)).toEqual(tabs.map(({ id, target }) => ({ id, target, draft: 'keep ' + id })));
+    expect(tabs.map(tab => tab.target.binding_state)).toEqual(['bound', 'unset']);
+    expect(tabs.map(tab => tab.staleOwner)).toEqual(['Workspace', 'Workspace']);
+    await cleanup(page);
+  });
+
   test('global restart success preserves the selected tab and requested settings without replay', async ({ page }) => {
     await transport(page, undefined, { auto: true, work: true }); await configure(page); await create(page);
     const id = await page.locator('.runner-row').getAttribute('data-runner-id');
@@ -685,7 +787,10 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
       const action = page.locator('.toolbar').getByRole('button', { name: label, exact: true });
       await expect(page.getByRole('button', { name: label, exact: true })).toHaveCount(1);
       await expect(action).toHaveAttribute('title', label);
-      await action.click(); await expect(action).toBeDisabled();
+      await action.click(); await expect(action).toBeEnabled();
+      await expect(action).toHaveAttribute('aria-busy', 'true');
+      await expect(page.locator('.sidebar [role=status]').filter({ hasText: language === 'ko' ? '대기 1' : 'pending 1' })).toBeVisible();
+      await action.click();
       await expect(page.locator('.sidebar [role=status]').filter({ hasText: language === 'ko' ? '대기 1' : 'pending 1' })).toBeVisible();
       await expect(page.locator('.sidebar [role=status]').filter({ hasText: language === 'ko' ? '대기 1' : 'pending 1' })).toBeInViewport();
       await expect(page.locator('.workspace textarea')).toHaveValue('retained Single Entry draft');
@@ -693,7 +798,7 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
       await page.locator(`[data-runner-id="${id}"] .nav-row`).click();
       await expect(page.locator('.composer-area textarea')).toHaveValue('retained per-tab draft');
       await expect(page.locator('.attachment-open > span')).toHaveText('image.png');
-      await expect(page.getByRole('button', { name: label, exact: true })).toBeDisabled();
+      await expect(page.getByRole('button', { name: label, exact: true })).toBeEnabled();
       await page.reload();
       await page.locator('.single-entry').click();
       await expect(page.getByRole('button', { name: label, exact: true })).toBeEnabled();

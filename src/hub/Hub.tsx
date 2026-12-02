@@ -167,7 +167,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
       {!setupRequired && <>
         <ApplicationMenu {...appPreferences} workspace={workspace} />
         <button type="button" className="toolbar-restart" aria-label={t('restart.action')} title={t('restart.action')}
-          disabled={sessions.restarts.pending} onClick={() => sessions.restartAll()}>
+          aria-busy={sessions.restarts.pending} onClick={() => sessions.restartAll()}>
           <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none"
             stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
             <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" />
@@ -188,7 +188,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
         selectedId={selectedId} onSelect={setSelectedId} onRename={rename}
         canDropRunner={(id, source, destination) => sessions.canDropRunner(id, source, destination)}
         onDropRunner={drop => void sessions.dropRunner(fixtures, domainDisplay, drop, pickRoot)}
-        restarts={sessions.restarts}
+        restart={sessions.restarts.snapshot}
         onAdd={mode => void createRunner(mode)} addDisabled={!installation || launching} adding={launching}
         onRemove={closeRunner} confirmRemoval={confirmRemoval} failures={sessions.failures} />
       <Workspace key={selectedId ?? 'single-entry'} runner={selected}

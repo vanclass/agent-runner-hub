@@ -14,6 +14,13 @@ type RestartItem = { name: string; target?: RestartTarget;
   state: Exclude<RestartOutcome, object> | RestorationProblem | 'running' | 'failed'; detail?: HubText;
   waiting?: { key?: string }; wasReady?: boolean };
 
+function immutableDetail(detail: HubText): HubText {
+  if (typeof detail === 'string') return detail;
+  const values = detail.values && Object.freeze(Object.fromEntries(Object.entries(detail.values)
+    .map(([key, value]) => [key, typeof value === 'object' ? immutableDetail(value) : value])));
+  return Object.freeze({ key: detail.key, ...(values && { values }) });
+}
+
 // One explicit, process-local capture. Session owners alone decide safe release and replacement.
 export class RunnerRestarts {
   private items: RestartItem[] = [];
@@ -28,13 +35,24 @@ export class RunnerRestarts {
       restarted: count('restarted'), removed: count('removed'), failed: count('failed'),
       contextRestored: count('context-restored'), modeRestored: count('mode-restored'),
       restorationFailed: count('restoration-failed'), restorationUncertain: count('restoration-uncertain'),
-      failures: this.items.filter(item => item.detail !== undefined).map(item => ({ name: item.name, detail: item.detail! })) };
+      failures: this.items.filter(item => item.detail !== undefined).map(item => ({ name: item.name, detail: item.detail! })),
+      items: Object.freeze(this.items.map(({ name, state, detail }) => Object.freeze({
+        name, status: state, ...(detail !== undefined && { detail }),
+      }))) };
   }
   request(targets: readonly RestartTarget[]) {
     if (this.disposed || this.pending) return false;
     this.requested = true;
     this.items = targets.map(target => ({ target, name: target.name, state: 'pending' }));
     this.changed();
+    this.observe();
+    return true;
+  }
+  retryPending() {
+    if (this.disposed || !this.pending) return false;
+    for (const item of this.items) {
+      if (item.state === 'pending') item.waiting = undefined;
+    }
     this.observe();
     return true;
   }
@@ -65,9 +83,9 @@ export class RunnerRestarts {
     try {
       const outcome = await target.restart();
       if (typeof outcome === 'string') item.state = outcome;
-      else { item.state = outcome.state; item.detail = outcome.detail; }
+      else { item.state = outcome.state; item.detail = immutableDetail(outcome.detail); }
     }
-    catch (reason) { item.state = 'failed'; item.detail = errorText(reason); }
+    catch (reason) { item.state = 'failed'; item.detail = immutableDetail(errorText(reason)); }
     if (item.state === 'pending') {
       // Verification's own receipts must not re-admit the same unchanged context.
       item.waiting = { key: target.revalidation?.() };

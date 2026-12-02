@@ -52,6 +52,27 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
     expect((await preferences(page)).singleEntry).toEqual(singleEntry);
   });
 
+  test('startup restoration prefers verified bound and unbound Targets while keeping independent selections', async ({ page }) => {
+    const workspace = { binding_state: 'bound', owner: 'Workspace', project: '' };
+    const unbound = { binding_state: 'unset', owner: '', project: '' };
+    const singleEntry = { target: workspace, runMode: 'task-run' };
+    const first = saved('codex', 'first', 'm2', { target: workspace, runMode: 'direct-run', root: '/fixture/root' });
+    const second = saved('codex', 'first', 'm2', { target: project, runMode: 'issue-run' });
+    const verified = target => ({ target, runMode: 'task-run', workflowKind: '' });
+    await restore(page, [first, second, null, { target: project }], { singleEntry,
+      startupConfig: { 'pty-2': { current: { target: '' } } } },
+      [], [verified(project), verified(unbound), verified(project)]);
+    await expect.poll(async () => (await evidence(page)).slice(0, 4).map(e => e.settings.target))
+      .toEqual(['project:Exact', '', 'project:Exact', 'project:Exact']);
+    const [bound, cleared] = await evidence(page);
+    expect(bound.settings).toMatchObject({ account: first.accountIdentity, model: { id: 'm2' },
+      run_mode: 'direct-run', root: '/fixture/root' });
+    expect(cleared.settings).toMatchObject({ account: second.accountIdentity, model: { id: 'm2' }, run_mode: 'issue-run' });
+    expect(effects(cleared).find(r => r.operation === 'session_config.plan')?.desired).not.toHaveProperty('target');
+    expect((await preferences(page)).singleEntry).toEqual(singleEntry);
+    expect((await preferences(page)).runnerSelections[tabId(0)]).toEqual(first);
+  });
+
   test('startup restoration accepts a matching model and applies a target/model change with incomplete options', async ({ page }) => {
     const matching = { model: { agent_id: 'codex', model: 'm0', reasoning_effort: 'medium', service_tier: 'default' } };
     const changed = saved('codex', 'first', 'm2', { target: project });

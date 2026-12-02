@@ -72,6 +72,14 @@ export function backgroundWorkspace(runnerRoot) {
       }, 'No alternate Task or Issue Run mode available');
       await hub.edit('mode', savedMode);
       await hub.wait(async () => (await settings.savedTab(first))?.runMode === savedMode, 'Confirmed mode was not saved');
+      const workspace = { binding_state: 'bound', owner: 'Workspace', project: '' };
+      if ((await observations.snapshot(firstConnection)).observation.target.owner !== 'Workspace')
+        await hub.edit('target', workspace);
+      await hub.wait(async () => (await observations.snapshot(firstConnection)).observation.target.owner === 'Workspace',
+        'First Runner did not verify the Workspace Target');
+      const firstTarget = (await observations.snapshot(firstConnection)).observation.target;
+      const secondTarget = (await observations.snapshot(secondConnection)).observation.target;
+      assert.deepEqual(secondTarget, { binding_state: 'unset', owner: '', project: '' });
 
       await hub.draft('runner', '/help');
       await hub.submit('runner');
@@ -93,19 +101,31 @@ export function backgroundWorkspace(runnerRoot) {
       await tabs.restartAll();
       await hub.wait(async () => (await tabs.restartStatus()).pending === false, 'Global Runner restart did not settle');
       assert.deepEqual((await tabs.restartStatus()).failures, []);
+      await hub.wait(async () => (await logs.history()).records.some(r => r.sequence > sequence && r.operation === 'runner-restarted'),
+        'Global Runner restart did not commit its lifecycle log');
       const history = await logs.history();
       assert.equal(history.issue, null);
-      assert.ok(history.records.some(r => r.sequence > sequence && r.operation === 'runner-restarted'));
       const replaced = [];
-      for (const connection of [firstConnection, secondConnection]) {
+      for (const [connection, target] of [[firstConnection, firstTarget], [secondConnection, secondTarget]]) {
         await tabs.select(connection.tab);
         const replacement = await visibleConnection(browser, runnerRoot);
         assert.notEqual(replacement.session, connection.session);
         assert.equal(await observations.exited(connection.session), true);
+        await hub.wait(async () => JSON.stringify((await observations.snapshot(replacement)).observation.target) === JSON.stringify(target),
+          'Global replacement did not restore the verified Target');
         replaced.push(identity(replacement));
       }
       assert.deepEqual(ordered(await tabs.inventory()), [second, first]);
-      return { first, second, replaced, scroll, obsolete, missing, diagnostic, savedMode };
+      const stale = { binding_state: 'bound', owner: 'Project', project: 'AgentRunnerHub' };
+      await browser.execute((first, second, stale, workspace) => {
+        const key = 'agent-runner-hub.preferences.v1';
+        const prefs = JSON.parse(localStorage.getItem(key));
+        prefs.runnerSelections[first] = { ...prefs.runnerSelections[first], target: stale };
+        prefs.runnerSelections[second] = { ...prefs.runnerSelections[second], target: workspace };
+        prefs.singleEntry.target = stale;
+        localStorage.setItem(key, JSON.stringify(prefs));
+      }, first, second, stale, workspace);
+      return { first, second, replaced, scroll, obsolete, missing, diagnostic, savedMode, firstTarget, secondTarget, stale };
     },
     async afterRestart(browser, before) {
       const hub = new HubActions(browser);
@@ -123,6 +143,7 @@ export function backgroundWorkspace(runnerRoot) {
       assert.equal(preferences.domainDisplay, 'unified');
       assert.equal(preferences.hubLogRetentionDays, 7);
       assert.equal(preferences.singleEntry.allocationPolicy, 'reuse-idle');
+      assert.deepEqual(preferences.singleEntry.target, before.stale);
       assert.equal(preferences.shortcuts.entry, 'F9');
       assert.equal((await settings.field('language')).value, 'ko');
       assert.equal((await settings.appearance()).theme, 'black');
@@ -132,6 +153,8 @@ export function backgroundWorkspace(runnerRoot) {
       assert.equal(connection.tab, first);
       await hub.openConfiguration();
       await hub.wait(async () => (await hub.field('mode'))?.value === savedMode, 'Saved tab mode was not restored');
+      await hub.wait(async () => JSON.stringify((await observations.snapshot(connection)).observation.target) === JSON.stringify(before.firstTarget),
+        'Hub restoration did not recover the first Runner Target');
 
       await tabs.requestRemoval(second);
       assert.ok(await tabs.removalPrompt());
@@ -139,6 +162,8 @@ export function backgroundWorkspace(runnerRoot) {
       assert.deepEqual(ordered(await tabs.inventory()), [second, first]);
       await tabs.select(second);
       const removedConnection = await visibleConnection(browser, runnerRoot);
+      assert.deepEqual((await observations.snapshot(removedConnection)).observation.target, before.secondTarget);
+      assert.deepEqual((await settings.saved()).singleEntry.target, before.stale);
       await hub.draft('runner', 'Keep this unsent draft out of the reuse pool.');
       await tabs.select(first);
       await tabs.requestRemoval(second);
