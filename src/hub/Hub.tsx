@@ -65,7 +65,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
   const [soundPlayer] = useState(() => new NotificationSoundPlayer());
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [theme, setTheme] = useState<'light' | 'black'>(preferences.value.theme);
-  const desktopToasts = useDesktopWorkToasts(sessions, liveRunners, theme, preferences.value.language, setSelectedId, preferences);
+  const desktopToasts = useDesktopWorkToasts(sessions, liveRunners, theme, preferences.value.language, setSelectedId, preferences, hubLog);
   const [workNotifications] = useState(() => new HubWorkNotifications(
     () => preferences.notificationSounds, sound => soundPlayer.notify(sound), desktopToasts.show));
   useEffect(() => workNotifications.subscribe(sessions), [sessions, workNotifications]);

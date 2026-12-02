@@ -94,8 +94,11 @@ export async function ownedConnection(browser, runnerRoot, sessionId = null) {
     if (diagnostic.launchFailure) throw new BlockedPrerequisite('Owned Runner launch failed: ' + diagnostic.launchFailure);
     throw new UnverifiedObservation(error.message + ': ' + JSON.stringify(diagnostic));
   });
-  if (connection.snapshot.state !== 'ready') throw new BlockedPrerequisite(
-    'Owned Runner not ready: ' + connection.snapshot.state + '; ordinary startup account/authentication is required.');
+  if (connection.snapshot.state !== 'ready') {
+    const detail = connection.snapshot.detail;
+    throw new BlockedPrerequisite('Owned Runner control ' + connection.snapshot.state
+      + (typeof detail === 'string' ? ' / ' + detail : ''));
+  }
   const { snapshot } = connection;
   assert.ok(snapshot.observationSerial > 0);
   assert.ok(snapshot.observationAgeMs >= 0);

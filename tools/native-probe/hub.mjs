@@ -13,7 +13,7 @@ import { hubLogCase } from '../../tests/native/webdriver/hub-log.mjs';
 import { subagentRun } from '../../tests/native/webdriver/subagent.mjs';
 import { terminalCommands } from '../../tests/native/webdriver/terminal-presentation.mjs';
 import { terminalGeometryCase } from '../../tests/native/webdriver/terminal-geometry.mjs';
-import { semanticWorkCase } from '../../tests/native/webdriver/semantic-work.mjs';
+import { runnerToastCase, semanticWorkCase } from '../../tests/native/webdriver/semantic-work.mjs';
 import { singleEntryIssueCase } from '../../tests/native/webdriver/single-entry-issue.mjs';
 import { issueSidebarLifecycle } from '../../tests/native/webdriver/issue-sidebar-lifecycle.mjs';
 import { domInteractions } from '../../tests/native/webdriver/dom-interactions.mjs';
@@ -46,7 +46,12 @@ export async function runProbe(args, { smoke = false } = {}) {
   const cases = [...defaults, rendererProbe, languageCase(), languagePresentation,
     hubLogCase(runnerRoot), hubLogCase(runnerRoot, true), subagentRun(runnerRoot), terminalCommands(runnerRoot), terminalCommands(runnerRoot, true),
     configurationPresentation(runnerRoot), domInteractions, notificationSoundsCase, notificationSoundEventsCase(runnerRoot)];
-  if (process.platform === 'win32') cases.push(desktopWorkToastsCase, desktopWorkToastClickCase);
+  if (process.platform === 'win32') {
+    cases.push(desktopWorkToastsCase, desktopWorkToastClickCase);
+    for (const mode of ['background', 'minimized', 'tray', 'disabled']) {
+      cases.push(runnerToastCase(runnerRoot, root, mode));
+    }
+  }
   for (const surface of ['runner', 'single-entry']) {
     cases.push(semanticWorkCase(runnerRoot, root, surface));
     cases.push(semanticWorkCase(runnerRoot, root, surface, true));

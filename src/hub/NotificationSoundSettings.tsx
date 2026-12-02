@@ -59,7 +59,9 @@ function DesktopWorkSettings({ settings, setEnabled, setDisplay,
   const heading = useId();
   const monitorLabel = useId();
   const [displays, setDisplays] = useState<DesktopDisplay[] | null>();
-  const { enabled, display, copyRevision, activateHub } = settings;
+  const { enabled, display, displayName, copyRevision, activateHub } = settings;
+  const selected = (option: DesktopDisplay) => display !== null
+    && (displayName ? option.name === displayName : option.number === display);
   useEffect(() => {
     let active = true;
     let request = 0;
@@ -90,13 +92,13 @@ function DesktopWorkSettings({ settings, setEnabled, setDisplay,
       <MenuItem id="work-display-primary" label={t('desktopNotifications.usePrimary')} radio
         disabled={!enabled} checked={display === null} onSelect={() => setDisplay(null)} />
       {displays?.map(option => <MenuItem key={option.number} id={'work-display-' + option.number}
-        label={t('desktopNotifications.display', { number: option.number })}
+        label={t('desktopNotifications.display', { number: option.number }) + ' (' + option.name + ')'}
         value={option.primary ? t('desktopNotifications.primary') : undefined}
-        radio disabled={!enabled} checked={display === option.number} onSelect={() => setDisplay(option.number)} />)}
+        radio disabled={!enabled} checked={selected(option)} onSelect={() => setDisplay(option)} />)}
       {displays === null && <div role="status" className="notification-sound-menu-status">{t('desktopNotifications.listFailed')}</div>}
-      {displays && display !== null && !displays.some(option => option.number === display)
+      {displays && display !== null && !displays.some(selected)
         && <div role="status" className="notification-sound-menu-status">
-          {t('desktopNotifications.missing', { number: display })}
+          {t('desktopNotifications.missing', { display: displayName ?? t('desktopNotifications.display', { number: display }) })}
         </div>}
     </div>
   </div>;

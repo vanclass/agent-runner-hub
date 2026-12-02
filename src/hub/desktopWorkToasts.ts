@@ -5,13 +5,17 @@ import type { WorkCompletion } from './HubWorkNotifications';
 import type { RunnerSessions } from './RunnerSessions';
 import type { RunnerView } from './model';
 import type { HubPreferences } from './preferences';
+import type { HubLog } from './HubLog';
 
 export const toastWindow = 'work-completion-toasts';
 export const toastReady = 'desktop-work-toasts-ready';
 export const toastState = 'desktop-work-toasts-state';
 export const toastClicked = 'desktop-work-toast-clicked';
 export const desktopDisplaysChanged = 'desktop-work-displays-changed';
-export type DesktopDisplay = { number: number; primary: boolean };
+const toastFailure = 'desktop-work-toasts-failure';
+const readyDeadlineMs = 15_000;
+export type DesktopDisplay = { number: number; primary: boolean; name: string };
+type PopupFailure = { operation: string; code: string; cause: string; display?: number; monitor?: string };
 
 export type ToastIdentity = Pick<WorkCompletion, 'tabId' | 'workId'>;
 type ToastClick = ToastIdentity & { activateHub: boolean };
@@ -32,37 +36,66 @@ export function desktopWorkToastsAvailable() {
 
 export function useDesktopWorkToasts(sessions: Pick<RunnerSessions, 'get'>,
   runners: readonly RunnerView[], theme: DesktopToastState['theme'], language: DesktopToastState['language'],
-  select: (id: string) => void, preferences: HubPreferences) {
+  select: (id: string) => void, preferences: HubPreferences, log: HubLog) {
   const [cards, setCards] = useState<WorkCompletion[]>([]);
   const [listening, setListening] = useState(false);
   const [ready, setReady] = useState(false);
+  const [opened, setOpened] = useState(false);
   const opening = useRef(false);
+  const readyTimer = useRef<number>();
   const [settings, setSettings] = useState(() => ({
-    enabled: preferences.desktopWorkPopups, display: preferences.desktopWorkDisplay, generation: 0,
+    enabled: preferences.desktopWorkPopups, display: preferences.desktopWorkDisplay,
+    displayName: preferences.desktopWorkDisplayName, generation: 0,
   }));
   const [clickSettings, setClickSettings] = useState(() => ({
     copyRevision: preferences.desktopWorkCopyRevision, activateHub: preferences.desktopWorkActivateHub,
   }));
   const applied = useRef<Promise<boolean>>();
+  const context = useRef({ cards, settings });
+  context.current = { cards, settings };
+  const failures = useRef(new Map<string, string>());
+  const report = useCallback((failure: PopupFailure, native = false) => {
+    const { operation, code, cause, monitor } = failure;
+    const { cards, settings } = context.current;
+    const card = cards[0];
+    const destination = ['Display', (native ? failure.display : settings.display) ?? 'primary',
+      monitor ?? settings.displayName].filter(Boolean).join('/');
+    const signature = JSON.stringify([code, cause, destination, card && toastKey(card)]);
+    if (!native && failures.current.get(operation) === signature) return;
+    if (!native) failures.current.set(operation, signature);
+    void log.record({ component: 'system', operation: 'desktop-work-popup/' + operation,
+      runner: card?.tabId ?? '', target: destination, expected: 'confirmed-outcome', actual: cause, code,
+      nextAction: operation.includes('display') ? 'inspect-windows-displays' : 'inspect-popup-delivery' });
+  }, [log]);
 
   useEffect(() => {
     if (!desktopWorkToastsAvailable()) return;
     let active = true;
     const main = { target: { kind: 'WebviewWindow', label: 'main' } } as const;
     const listeners = [
-      listen(toastReady, () => { if (active) setReady(true); }, main),
+      listen<PopupFailure>(toastFailure, ({ payload }) => { if (active) report(payload, true); }, main),
+      listen(toastReady, () => {
+        if (!active) return;
+        clearTimeout(readyTimer.current);
+        readyTimer.current = undefined;
+        setReady(true);
+      }, main),
       listen<ToastClick>(toastClicked, ({ payload }) => {
         if (!active) return;
         if (payload.activateHub && sessions.get(payload.tabId)) select(payload.tabId);
         setCards(current => current.filter(card => toastKey(card) !== toastKey(payload)));
       }, main),
     ];
-    void Promise.all(listeners).then(() => { if (active) setListening(true); }).catch(() => {});
+    void Promise.all(listeners).then(() => { if (active) setListening(true); }, () => {
+      if (active) report({ operation: 'bind-events', code: 'WORK_POPUP_LISTEN_FAILED', cause: 'Hub event registration rejected' });
+    });
     return () => {
       active = false;
+      clearTimeout(readyTimer.current);
+      readyTimer.current = undefined;
       for (const listener of listeners) void listener.then(stop => stop()).catch(() => {});
     };
-  }, [sessions, select]);
+  }, [sessions, select, report]);
 
   useEffect(() => {
     const open = new Set(runners.map(runner => runner.id));
@@ -71,24 +104,43 @@ export function useDesktopWorkToasts(sessions: Pick<RunnerSessions, 'get'>,
   }, [runners]);
 
   useEffect(() => {
-    if (!desktopWorkToastsAvailable()) return;
-    applied.current = invoke('desktop_work_toasts_settings', { settings }).then(() => true, () => false);
-  }, [settings]);
+    if (!listening) return;
+    applied.current = invoke('desktop_work_toasts_settings', { settings }).then(() => {
+      failures.current.delete('apply-settings');
+      return true;
+    }, () => {
+      report({ operation: 'apply-settings', code: 'WORK_POPUP_SETTINGS_FAILED', cause: 'Native settings command rejected' });
+      return false;
+    });
+  }, [settings, listening, report]);
 
   useEffect(() => {
     let active = true;
     void applied.current?.then(configured => {
       if (!active || !configured) return;
-      if (ready) {
+      if (ready && opened) {
         const state: DesktopToastState = { theme, language, cards, generation: settings.generation, ...clickSettings };
-        void emitTo({ kind: 'WebviewWindow', label: toastWindow }, toastState, state).catch(() => {});
-      } else if (listening && settings.enabled && cards.length && !opening.current) {
+        void emitTo({ kind: 'WebviewWindow', label: toastWindow }, toastState, state).then(() => {
+          failures.current.delete('send-cards');
+        }, () => report({ operation: 'send-cards', code: 'WORK_POPUP_SEND_FAILED', cause: 'Toast state event rejected' }));
+      } else if (settings.enabled && cards.length && !opening.current) {
         opening.current = true;
-        void invoke('desktop_work_toasts_open').catch(() => { opening.current = false; });
+        readyTimer.current = window.setTimeout(() => {
+          readyTimer.current = undefined;
+          if (preferences.desktopWorkPopups && context.current.cards.length) report({
+            operation: 'await-ready', code: 'WORK_POPUP_NOT_READY', cause: 'Toast renderer did not acknowledge readiness',
+          });
+        }, readyDeadlineMs);
+        void invoke('desktop_work_toasts_open').then(() => setOpened(true), () => {
+          clearTimeout(readyTimer.current);
+          readyTimer.current = undefined;
+          opening.current = false;
+          report({ operation: 'open-window', code: 'WORK_POPUP_OPEN_FAILED', cause: 'Native window creation command rejected' });
+        });
       }
     });
     return () => { active = false; };
-  }, [cards, theme, language, listening, ready, settings, clickSettings]);
+  }, [cards, theme, language, opened, ready, settings, clickSettings, preferences, report]);
 
   const show = useCallback((work: WorkCompletion) => {
     if (desktopWorkToastsAvailable() && preferences.desktopWorkPopups) setCards(current => [...current, work]);
@@ -111,9 +163,10 @@ export function useDesktopWorkToasts(sessions: Pick<RunnerSessions, 'get'>,
         ...current, enabled: preferences.desktopWorkPopups, generation: current.generation + (enabled ? 0 : 1),
       }));
     },
-    setDisplay(display: number | null) {
-      preferences.update({ desktopWorkDisplay: display });
-      setSettings(current => ({ ...current, display: preferences.desktopWorkDisplay }));
+    setDisplay(display: DesktopDisplay | null) {
+      preferences.update({ desktopWorkDisplay: display?.number ?? null, desktopWorkDisplayName: display?.name ?? null });
+      setSettings(current => ({ ...current, display: preferences.desktopWorkDisplay,
+        displayName: preferences.desktopWorkDisplayName }));
     },
   };
 }

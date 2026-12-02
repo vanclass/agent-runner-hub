@@ -1,5 +1,5 @@
 use serde::Serialize;
-use std::{io, mem::size_of, ptr::null_mut};
+use std::{collections::HashSet, io, mem::size_of, ptr::null_mut};
 use tauri::{window::Monitor, AppHandle, Runtime};
 use windows_sys::Win32::{
     Devices::Display::{
@@ -14,6 +14,12 @@ use windows_sys::Win32::{
 pub(crate) struct Display {
     number: u32,
     primary: bool,
+    name: String,
+}
+
+pub(super) fn display_name(name: &str) -> Option<String> {
+    let display = name.strip_prefix(r"\\.\DISPLAY")?;
+    display.parse::<u32>().ok().map(|number| format!("DISPLAY{number}"))
 }
 
 fn active_paths() -> io::Result<Vec<DISPLAYCONFIG_PATH_INFO>> {
@@ -66,7 +72,10 @@ fn numbered<R: Runtime>(app: &AppHandle<R>) -> io::Result<Vec<(u32, Monitor)>> {
     let sources = active_paths()?.iter().map(source_name).collect::<io::Result<Vec<_>>>()?;
     let mut monitors = app.available_monitors().map_err(io::Error::other)?;
     let mut displays = Vec::with_capacity(sources.len());
+    let mut seen = HashSet::new();
     for (index, source) in sources.iter().enumerate() {
+        // Clone targets sharing a desktop source have one placement surface.
+        if !seen.insert(source.to_ascii_uppercase()) { continue; }
         let matches = |monitor: &Monitor| monitor.name().is_some_and(|name| name.eq_ignore_ascii_case(source));
         let mut candidates = monitors.iter().enumerate().filter(|(_, monitor)| matches(monitor));
         let candidate = candidates.next().filter(|_| candidates.next().is_none());
@@ -86,24 +95,36 @@ pub(super) fn options<R: Runtime>(app: &AppHandle<R>) -> io::Result<Vec<Display>
     let primary = app.primary_monitor().map_err(io::Error::other)?
         .and_then(|monitor| monitor.name().cloned())
         .ok_or_else(|| io::Error::other("Windows primary display unavailable"))?;
-    let displays: Vec<_> = numbered(app)?.into_iter().map(|(number, monitor)| Display {
-        number,
-        primary: monitor.name().is_some_and(|name| name.eq_ignore_ascii_case(&primary)),
-    }).collect();
+    let displays = numbered(app)?.into_iter().map(|(number, monitor)| {
+        let device = monitor.name().ok_or_else(|| io::Error::other("Windows display name unavailable"))?;
+        let name = display_name(device).ok_or_else(|| io::Error::other("Unsupported Windows display name"))?;
+        Ok(Display { number, primary: device.eq_ignore_ascii_case(&primary), name })
+    }).collect::<io::Result<Vec<_>>>()?;
     if !displays.iter().any(|display| display.primary) {
         return Err(io::Error::other("Windows primary display is missing from the active paths"));
     }
     Ok(displays)
 }
 
-pub(super) fn destination<R: Runtime>(app: &AppHandle<R>, display: Option<u32>) -> io::Result<Monitor> {
+pub(super) fn destination<R: Runtime>(
+    app: &AppHandle<R>, display: Option<u32>, name: Option<&str>,
+) -> io::Result<(Monitor, Option<io::Error>)> {
+    let mut numbering_failure = None;
     if let Some(number) = display {
-        if let Ok(displays) = numbered(app) {
-            if let Some((_, monitor)) = displays.into_iter().find(|(active, _)| *active == number) {
-                return Ok(monitor);
+        match numbered(app) {
+            Ok(displays) => {
+                let selected = displays.into_iter().find(|(active, monitor)| match name {
+                    Some(name) => monitor.name().and_then(|device| display_name(device)).as_deref() == Some(name),
+                    None => *active == number,
+                });
+                if let Some((_, monitor)) = selected {
+                    return Ok((monitor, None));
+                }
             }
+            Err(error) => numbering_failure = Some(error),
         }
     }
     app.primary_monitor().map_err(io::Error::other)?
+        .map(|monitor| (monitor, numbering_failure))
         .ok_or_else(|| io::Error::other("Windows primary display unavailable"))
 }

@@ -2,8 +2,8 @@
 mod displays;
 
 use crate::hub_window::{activate, MAIN};
-use serde::Deserialize;
-use std::{io, ptr::null_mut, sync::Mutex};
+use serde::{Deserialize, Serialize};
+use std::{collections::HashMap, io, ptr::null_mut, sync::Mutex};
 use tauri::{AppHandle, Emitter, EventTarget, Manager, Runtime, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Window, WindowEvent};
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
@@ -32,14 +32,30 @@ const WIDTH: f64 = 320.0;
 // 작업 영역 여백입니다. 늘리면 화면 가장자리에서 멀어지고, 줄이면 가까워집니다.
 const MARGIN: f64 = 12.0;
 
-#[derive(Clone, Copy, Default, Deserialize, PartialEq)]
+#[derive(Clone, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct PopupSettings {
     enabled: bool,
     display: Option<u32>,
+    display_name: Option<String>,
     generation: u32,
 }
 
-pub type State = Mutex<PopupSettings>;
+#[derive(Default)]
+pub struct State {
+    settings: Mutex<PopupSettings>,
+    failures: Mutex<HashMap<&'static str, PopupFailure>>,
+    watch_failure: Mutex<Option<&'static str>>,
+}
+
+#[derive(Clone, PartialEq, Serialize)]
+struct PopupFailure {
+    operation: &'static str,
+    code: &'static str,
+    cause: String,
+    display: Option<u32>,
+    monitor: Option<String>,
+}
 
 #[derive(Deserialize)]
 pub struct CardRect {
@@ -50,10 +66,41 @@ pub struct CardRect {
     radius: i32,
 }
 
+fn report<R: Runtime>(app: &AppHandle<R>, failure: PopupFailure) {
+    let state = app.state::<State>();
+    let mut failures = state.failures.lock().unwrap();
+    if failures.get(failure.operation) == Some(&failure) { return; }
+    failures.insert(failure.operation, failure.clone());
+    drop(failures);
+    if app.emit_to(EventTarget::webview_window(MAIN), "desktop-work-toasts-failure", &failure).is_err() {
+        eprintln!("Work popup {} failed: {} ({})", failure.operation, failure.code, failure.cause);
+    }
+}
+
+fn failed<R: Runtime>(app: &AppHandle<R>, operation: &'static str, code: &'static str, cause: impl Into<String>) {
+    let display = app.state::<State>().settings.lock().unwrap().display;
+    report(app, PopupFailure { operation, code, cause: cause.into(), display, monitor: None });
+}
+
+fn succeeded<R: Runtime>(app: &AppHandle<R>, operation: &'static str) {
+    app.state::<State>().failures.lock().unwrap().remove(operation);
+}
+
+fn win32_cause(call: &str) -> String {
+    io_cause(&format!("{call} failed"), &io::Error::last_os_error())
+}
+
+fn io_cause(cause: &str, error: &io::Error) -> String {
+    match error.raw_os_error().filter(|&code| code != 0) {
+        Some(code) => format!("{cause} / Win32 {code}"),
+        None => cause.into(),
+    }
+}
+
 struct Region(HRGN);
 impl Region {
-    fn new(handle: HRGN) -> io::Result<Self> {
-        if handle.is_null() { Err(io::Error::last_os_error()) } else { Ok(Self(handle)) }
+    fn new(handle: HRGN, operation: &'static str) -> Result<Self, String> {
+        if handle.is_null() { Err(format!("{operation} failed")) } else { Ok(Self(handle)) }
     }
 }
 impl Drop for Region {
@@ -62,8 +109,23 @@ impl Drop for Region {
     }
 }
 
-fn position<R: Runtime>(app: &AppHandle<R>, display: Option<u32>, toast: HWND) -> io::Result<()> {
-    let monitor = displays::destination(app, display)?;
+fn position<R: Runtime>(app: &AppHandle<R>, settings: &PopupSettings, toast: HWND) -> bool {
+    let display = settings.display;
+    let (monitor, numbering_failure) = match displays::destination(app, display, settings.display_name.as_deref()) {
+        Ok(destination) => destination,
+        Err(error) => {
+            failed(app, "select-display", "WORK_POPUP_DISPLAY_UNAVAILABLE", io_cause("No primary Windows monitor", &error));
+            return false;
+        }
+    };
+    let monitor_name = monitor.name().and_then(|name| displays::display_name(name));
+    if let Some(error) = numbering_failure {
+        report(app, PopupFailure { operation: "select-display", code: "WORK_POPUP_DISPLAY_FALLBACK",
+            cause: io_cause("Windows display identification failed / using primary", &error),
+            display, monitor: monitor_name.clone() });
+    } else {
+        succeeded(app, "select-display");
+    }
     let work = monitor.work_area();
     let scale = monitor.scale_factor();
     let margin = (MARGIN * scale).round() as i32;
@@ -75,11 +137,17 @@ fn position<R: Runtime>(app: &AppHandle<R>, display: Option<u32>, toast: HWND) -
     if unsafe { GetWindowRect(toast, &mut current) } != 0
         && (current.left, current.top, current.right, current.bottom) == (x, y, x + width, y + height)
     {
-        return Ok(());
+        succeeded(app, "position-window");
+        return true;
     }
     let moved = unsafe { SetWindowPos(toast, HWND_TOPMOST, x, y, width, height, SWP_NOACTIVATE) };
-    if moved == 0 { return Err(io::Error::last_os_error()); }
-    Ok(())
+    if moved == 0 {
+        report(app, PopupFailure { operation: "position-window", code: "WORK_POPUP_POSITION_FAILED",
+            cause: win32_cause("SetWindowPos"), display, monitor: monitor_name });
+        return false;
+    }
+    succeeded(app, "position-window");
+    true
 }
 
 unsafe extern "system" fn toast_window_proc(hwnd: HWND, message: u32, wparam: WPARAM,
@@ -91,11 +159,15 @@ unsafe extern "system" fn toast_window_proc(hwnd: HWND, message: u32, wparam: WP
 }
 
 pub fn watch_displays<R: Runtime>(main: WebviewWindow<R>) {
-    let Ok(hwnd) = main.hwnd() else { return };
+    let app = main.app_handle().clone();
+    let Ok(hwnd) = main.hwnd() else {
+        *app.state::<State>().watch_failure.lock().unwrap() = Some("Main window handle unavailable");
+        return;
+    };
     let data = Box::into_raw(Box::new(main));
     if unsafe { SetWindowSubclass(hwnd.0, Some(display_window_proc::<R>), 1, data as usize) } == 0 {
         unsafe { drop(Box::from_raw(data)); }
-        eprintln!("Cannot watch Windows display changes for Work notifications");
+        *app.state::<State>().watch_failure.lock().unwrap() = Some("SetWindowSubclass rejected display watcher");
     }
 }
 
@@ -110,10 +182,20 @@ unsafe extern "system" fn display_window_proc<R: Runtime>(hwnd: HWND, message: u
         (WM_SETTINGCHANGE, SPI_SETWORKAREA) | (WM_DEVICECHANGE, DBT_DEVNODES_CHANGED))
     {
         let main = unsafe { &*(data as *const WebviewWindow<R>) }.clone();
-        let _ = main.clone().run_on_main_thread(move || {
+        let app = main.app_handle().clone();
+        if main.clone().run_on_main_thread(move || {
             update_position(main.app_handle(), false);
-            let _ = main.emit_to(EventTarget::webview_window(MAIN), DISPLAYS_CHANGED, ());
-        });
+            let app = main.app_handle();
+            if main.emit_to(EventTarget::webview_window(MAIN), DISPLAYS_CHANGED, ()).is_err() {
+                failed(app, "notify-display-change", "WORK_POPUP_DISPLAY_EVENT_FAILED", "Display change event rejected");
+            } else {
+                succeeded(app, "notify-display-change");
+            }
+        }).is_err() {
+            failed(&app, "update-display", "WORK_POPUP_DISPLAY_DISPATCH_FAILED", "Main thread rejected display update");
+        } else {
+            succeeded(&app, "update-display");
+        }
     }
     unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
 }
@@ -136,18 +218,25 @@ pub async fn desktop_work_toasts_open<R: Runtime>(window: Window<R>) -> Result<(
         .always_on_top(true)
         .build().map_err(|e| e.to_string())?;
     let child = toast.clone();
+    let (initialized, mut result) = tauri::async_runtime::channel(1);
     toast.run_on_main_thread(move || {
         if child.app_handle().get_webview_window(MAIN).is_none() {
             let _ = child.destroy();
             return;
         }
         if let Ok(hwnd) = child.hwnd() {
-            unsafe { SetWindowSubclass(hwnd.0, Some(toast_window_proc), 1, 0); }
             let app = child.app_handle();
-            let settings = *app.state::<State>().lock().unwrap();
-            let _ = position(app, settings.display, hwnd.0);
+            if unsafe { SetWindowSubclass(hwnd.0, Some(toast_window_proc), 1, 0) } == 0 {
+                failed(app, "configure-window", "WORK_POPUP_SUBCLASS_FAILED", "SetWindowSubclass rejected toast window");
+            }
+            let settings = app.state::<State>().settings.lock().unwrap().clone();
+            position(app, &settings, hwnd.0);
+        } else {
+            failed(child.app_handle(), "configure-window", "WORK_POPUP_HWND_UNAVAILABLE", "Toast window handle unavailable");
         }
-    }).map_err(|e| e.to_string())
+        let _ = initialized.try_send(());
+    }).map_err(|e| e.to_string())?;
+    result.recv().await.ok_or_else(|| "Toast window initialization cancelled".into())
 }
 
 fn require_toast<R: Runtime>(window: &Window<R>) -> Result<(), String> {
@@ -155,17 +244,21 @@ fn require_toast<R: Runtime>(window: &Window<R>) -> Result<(), String> {
 }
 
 fn settings<R: Runtime>(window: &Window<R>) -> PopupSettings {
-    *window.state::<State>().lock().unwrap()
+    window.state::<State>().settings.lock().unwrap().clone()
 }
 
 fn update_position<R: Runtime>(app: &AppHandle<R>, reset: bool) {
-    let settings = *app.state::<State>().lock().unwrap();
+    let settings = app.state::<State>().settings.lock().unwrap().clone();
     let Some(toast) = app.get_webview_window(TOASTS) else { return };
-    let Ok(hwnd) = toast.hwnd() else { return };
+    let Ok(hwnd) = toast.hwnd() else {
+        failed(app, "update-window", "WORK_POPUP_HWND_UNAVAILABLE", "Toast window handle unavailable");
+        return;
+    };
+    succeeded(app, "update-window");
     if reset || !settings.enabled {
-        let _ = shape(hwnd.0, Vec::new());
+        apply_shape(app, hwnd.0, Vec::new(), settings.display);
     } else if unsafe { IsWindowVisible(hwnd.0) } != 0 {
-        let _ = position(app, settings.display, hwnd.0);
+        position(app, &settings, hwnd.0);
     }
 }
 
@@ -173,7 +266,11 @@ fn update_position<R: Runtime>(app: &AppHandle<R>, reset: bool) {
 pub fn desktop_work_toasts_settings<R: Runtime>(window: Window<R>, settings: PopupSettings) -> Result<(), String> {
     if window.label() != MAIN { return Err("Expected Hub window".into()); }
     let state = window.state::<State>();
-    let mut current = state.lock().unwrap();
+    let watch_failure = state.watch_failure.lock().unwrap().take();
+    if let Some(cause) = watch_failure {
+        failed(window.app_handle(), "watch-displays", "WORK_POPUP_DISPLAY_WATCH_FAILED", cause);
+    }
+    let mut current = state.settings.lock().unwrap();
     if *current != settings {
         let reset = current.generation != settings.generation;
         *current = settings;
@@ -190,10 +287,45 @@ pub fn desktop_work_toasts_ready<R: Runtime>(window: Window<R>) -> Result<(), St
         .map_err(|e| e.to_string())
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ClientFailure {
+    Listen,
+    Ready,
+    Region,
+    Clipboard,
+    Activate,
+}
+
+#[tauri::command]
+pub fn desktop_work_toasts_client_failure<R: Runtime>(window: Window<R>, failure: ClientFailure) -> Result<(), String> {
+    require_toast(&window)?;
+    let (operation, code, cause) = match failure {
+        ClientFailure::Listen => ("listen-for-cards", "WORK_POPUP_STATE_LISTEN_FAILED", "Toast state listener registration rejected"),
+        ClientFailure::Ready => ("signal-ready", "WORK_POPUP_READY_FAILED", "Readiness command rejected"),
+        ClientFailure::Region => ("dispatch-region", "WORK_POPUP_REGION_DISPATCH_FAILED", "Native region command rejected"),
+        ClientFailure::Clipboard => ("copy-revision", "WORK_POPUP_CLIPBOARD_FAILED", "Clipboard write rejected"),
+        ClientFailure::Activate => ("dispatch-click", "WORK_POPUP_CLICK_DISPATCH_FAILED", "Native click command rejected"),
+    };
+    failed(window.app_handle(), operation, code, cause);
+    Ok(())
+}
+
 #[tauri::command]
 pub fn desktop_work_displays<R: Runtime>(window: Window<R>) -> Result<Vec<displays::Display>, String> {
     if window.label() != MAIN { return Err("Expected Hub window".into()); }
-    displays::options(window.app_handle()).map_err(|err| err.to_string())
+    let app = window.app_handle();
+    match displays::options(app) {
+        Ok(options) => {
+            succeeded(app, "list-displays");
+            Ok(options)
+        }
+        Err(error) => {
+            let cause = io_cause("Windows display numbers unavailable", &error);
+            failed(app, "list-displays", "WORK_POPUP_DISPLAY_LIST_FAILED", cause);
+            Err("WORK_POPUP_DISPLAY_LIST_FAILED".into())
+        }
+    }
 }
 
 #[tauri::command]
@@ -203,47 +335,65 @@ pub fn desktop_work_toasts_region<R: Runtime>(window: Window<R>, regions: Vec<Ca
     window.run_on_main_thread(move || {
         let settings = settings(&toast);
         if !settings.enabled || settings.generation != generation { return; }
-        let Ok(hwnd) = toast.hwnd() else { return };
+        let app = toast.app_handle();
+        let Ok(hwnd) = toast.hwnd() else {
+            failed(app, "apply-region", "WORK_POPUP_HWND_UNAVAILABLE", "Toast window handle unavailable");
+            return;
+        };
         if unsafe { IsWindowVisible(hwnd.0) } == 0 && !regions.is_empty() {
-            if position(toast.app_handle(), settings.display, hwnd.0).is_err() { return; }
+            if !position(app, &settings, hwnd.0) { return; }
         }
-        let _ = shape(hwnd.0, regions);
+        apply_shape(app, hwnd.0, regions, settings.display);
     }).map_err(|e| e.to_string())
 }
 
-fn shape(hwnd: HWND, cards: Vec<CardRect>) -> io::Result<()> {
+fn apply_shape<R: Runtime>(app: &AppHandle<R>, hwnd: HWND, regions: Vec<CardRect>, display: Option<u32>) {
+    match shape(hwnd, regions) {
+        Ok(()) => succeeded(app, "apply-region"),
+        Err(cause) => {
+            let monitor = app.get_webview_window(TOASTS).and_then(|win| win.current_monitor().ok().flatten())
+                .and_then(|monitor| monitor.name().and_then(|name| displays::display_name(name)));
+            report(app, PopupFailure { operation: "apply-region", code: "WORK_POPUP_REGION_FAILED", cause, display, monitor });
+        }
+    }
+}
+
+fn shape(hwnd: HWND, cards: Vec<CardRect>) -> Result<(), String> {
     let mut outer = RECT::default();
     let mut client = RECT::default();
     let mut origin = POINT::default();
     if unsafe { GetWindowRect(hwnd, &mut outer) == 0 || GetClientRect(hwnd, &mut client) == 0
         || ClientToScreen(hwnd, &mut origin) == 0 }
     {
-        return Err(io::Error::last_os_error());
+        return Err("Could not read toast window and client bounds".into());
     }
     let x = origin.x - outer.left;
     let y = origin.y - outer.top;
-    let combined = Region::new(unsafe { CreateRectRgn(0, 0, 0, 0) })?;
+    let has_cards = !cards.is_empty();
+    let combined = Region::new(unsafe { CreateRectRgn(0, 0, 0, 0) }, "CreateRectRgn")?;
     for card in cards {
         let diameter = card.radius * 2;
         let part = Region::new(unsafe { CreateRoundRectRgn(x + card.left, y + card.top,
-            x + card.right, y + card.bottom, diameter, diameter) })?;
+            x + card.right, y + card.bottom, diameter, diameter) }, "CreateRoundRectRgn")?;
         if unsafe { CombineRgn(combined.0, combined.0, part.0, RGN_OR) } == 0 {
-            return Err(io::Error::last_os_error());
+            return Err("Could not combine card hit regions".into());
         }
     }
-    let clip = Region::new(unsafe { CreateRectRgn(x, y, x + client.right, y + client.bottom) })?;
+    let clip = Region::new(unsafe { CreateRectRgn(x, y, x + client.right, y + client.bottom) }, "CreateRectRgn")?;
     let kind = unsafe { CombineRgn(combined.0, combined.0, clip.0, RGN_AND) };
     let visible = match kind {
-        0 => return Err(io::Error::last_os_error()),
+        0 => return Err("Could not clip card hit regions to the window".into()),
         NULLREGION => false,
         _ => true,
     };
     if unsafe { SetWindowRgn(hwnd, combined.0, 1) } == 0 {
-        return Err(io::Error::last_os_error());
+        return Err("SetWindowRgn rejected the card hit region".into());
     }
     // The window manager owns the applied region and releases it on replacement or destruction.
     std::mem::forget(combined);
-    if (unsafe { IsWindowVisible(hwnd) } != 0) == visible { return Ok(()); }
+    let result = if has_cards && !visible { Err("All card bounds are outside the toast client area".into()) }
+        else { Ok(()) };
+    if (unsafe { IsWindowVisible(hwnd) } != 0) == visible { return result; }
     let visibility = if visible {
         // Tao can leave WS_EX_APPWINDOW set even after requesting skip_taskbar.
         let old = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) };
@@ -252,7 +402,7 @@ fn shape(hwnd: HWND, cards: Vec<CardRect>) -> io::Result<()> {
         if old != style {
             unsafe { SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style); }
             if unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } != style {
-                return Err(io::Error::last_os_error());
+                return Err("Could not apply nonactivating toast window style".into());
             }
         }
         SWP_SHOWWINDOW | SWP_FRAMECHANGED
@@ -261,9 +411,9 @@ fn shape(hwnd: HWND, cards: Vec<CardRect>) -> io::Result<()> {
     };
     if unsafe { SetWindowPos(hwnd, null_mut(), 0, 0, 0, 0,
         SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | visibility) } == 0 {
-        return Err(io::Error::last_os_error());
+        return Err(win32_cause(if visible { "SetWindowPos show" } else { "SetWindowPos hide" }));
     }
-    Ok(())
+    result
 }
 
 #[tauri::command]
@@ -275,12 +425,21 @@ pub fn desktop_work_toasts_activate<R: Runtime>(
     window.run_on_main_thread(move || {
         let settings = settings(&toast);
         if !settings.enabled || settings.generation != generation { return; }
-        let Some(main) = toast.app_handle().get_webview_window(MAIN) else { return };
+        let app = toast.app_handle();
+        let Some(main) = app.get_webview_window(MAIN) else { return };
         if activate_hub {
-            let _ = activate(&main);
+            if activate(&main).is_err() {
+                failed(app, "activate-hub", "WORK_POPUP_ACTIVATE_FAILED", "Could not restore Hub window");
+            } else {
+                succeeded(app, "activate-hub");
+            }
         }
-        let _ = main.emit_to(EventTarget::webview_window(MAIN), "desktop-work-toast-clicked",
-            serde_json::json!({ "tabId": tab_id, "workId": work_id, "activateHub": activate_hub }));
+        if main.emit_to(EventTarget::webview_window(MAIN), "desktop-work-toast-clicked",
+            serde_json::json!({ "tabId": tab_id, "workId": work_id, "activateHub": activate_hub })).is_err() {
+            failed(app, "send-click", "WORK_POPUP_CLICK_EVENT_FAILED", "Toast click event rejected");
+        } else {
+            succeeded(app, "send-click");
+        }
     }).map_err(|e| e.to_string())
 }
 

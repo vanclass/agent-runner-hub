@@ -9,8 +9,8 @@ import { commandMs, pollMs } from '../../../tools/native-probe/limits.mjs';
 const toast = 'work-completion-toasts';
 const command = (browser, cmd, args = {}) => browser.execute(
   (cmd, args) => window.__TAURI_INTERNALS__.invoke(cmd, args), cmd, args);
-const configure = (browser, display, enabled = true, generation = 0) =>
-  command(browser, 'desktop_work_toasts_settings', { settings: { display, enabled, generation } });
+const configure = (browser, display, enabled = true, generation = 0, displayName = null) =>
+  command(browser, 'desktop_work_toasts_settings', { settings: { display, displayName, enabled, generation } });
 const ready = browser => browser.waitUntil(() => browser.execute(() => !!window.__TAURI_INTERNALS__?.invoke
   && !!document.querySelector('.installation-setup[open]')), { timeout: commandMs });
 
@@ -67,7 +67,8 @@ async function verifyWindowsClipboard(revision, click) {
 async function placement(browser, monitor) {
   let result;
   await browser.waitUntil(async () => {
-    if (!await command(browser, 'plugin:window|is_visible', { label: toast })) return false;
+    if (!(await browser.getWindowHandles()).includes(toast)
+      || !await command(browser, 'plugin:window|is_visible', { label: toast })) return false;
     const target = await command(browser, 'plugin:window|current_monitor', { label: toast });
     if (target?.name !== monitor.name) return false;
     const position = await command(browser, 'plugin:window|outer_position', { label: toast });
@@ -80,6 +81,57 @@ async function placement(browser, monitor) {
     return true;
   }, { timeout: commandMs, timeoutMsg: 'Visible toast stack did not reach the requested work area' });
   return result;
+}
+
+export async function prepareRunnerToast(browser, hub, mode) {
+  const displays = await command(browser, 'desktop_work_displays');
+  const monitors = await command(browser, 'plugin:window|available_monitors');
+  const display = displays.find(display => !display.primary) ?? displays.find(display => display.primary);
+  assert.ok(display, 'Expected an active Windows display option');
+  const monitor = monitors.find(monitor => monitor.name.split('\\').at(-1) === display.name);
+  assert.ok(monitor, 'Hub display option must name an active GDI desktop surface');
+  await hub.settings.openMenu('settings');
+  await hub.dom.click('[data-menu-item="notification-sounds"]');
+  await hub.wait(() => hub.dom.state(`[data-menu-item="work-display-${display.number}"]`), 'Display menu unavailable');
+  await hub.dom.click(`[data-menu-item="work-display-${display.number}"]`);
+  if (mode === 'disabled') await hub.dom.click('[data-menu-item="work-popup"]');
+  await hub.dom.click('.application-menu-shield');
+  assert.equal(await browser.execute(() => JSON.parse(localStorage.getItem('agent-runner-hub.preferences.v1'))
+    .notificationSounds?.workCompleted ?? null), null, 'Work sound must be Silent');
+  if (mode === 'minimized') {
+    await browser.minimizeWindow();
+    await hub.wait(() => command(browser, 'plugin:window|is_minimized'), 'Main Hub did not minimize');
+  } else if (mode === 'tray') {
+    await browser.closeWindow();
+    await hub.wait(async () => !await command(browser, 'plugin:window|is_visible'), 'Main Hub did not hide to tray');
+  }
+  assert.ok(!(await browser.getWindowHandles()).includes(toast), 'No toast window before Work');
+  return { monitor, display, mode };
+}
+
+export async function verifyRunnerToast(browser, { monitor, display, mode }, completion) {
+  const main = { visible: await command(browser, 'plugin:window|is_visible'),
+    minimized: await command(browser, 'plugin:window|is_minimized') };
+  assert.equal(main.minimized, mode === 'minimized');
+  if (mode !== 'minimized') assert.equal(main.visible, mode === 'background');
+  if (mode === 'disabled') {
+    assert.ok(!(await browser.getWindowHandles()).includes(toast), 'Disabled completion opened a toast window');
+    return { main, suppressed: true };
+  }
+  const position = await placement(browser, monitor);
+  await browser.switchToWindow(toast);
+  try {
+    const cards = await browser.execute(() => [...document.querySelectorAll('.work-toast-card')].map(card => ({
+      name: card.querySelector('.work-toast-name').textContent,
+      height: card.getBoundingClientRect().height
+    })));
+    assert.equal(cards.length, 1, 'Exactly one card for the confirmed Work');
+    assert.equal(cards[0].name, completion.tabName);
+    assert.ok(cards[0].height > 0);
+    return { main, display, position, cardCount: cards.length };
+  } finally {
+    await browser.switchToWindow('main');
+  }
 }
 
 export const desktopWorkToastsCase = defineNativeCase({
@@ -107,6 +159,9 @@ export const desktopWorkToastsCase = defineNativeCase({
     await sendCards(browser, [{ tabId: 'probe', workId: 'probe', tabName: 'Placement probe',
       runMode: 'task-run', completedAt: Date.now() }]);
     const shownOnSecondary = await placement(browser, secondary);
+    assert.equal(secondaryDisplay.name, secondary.name.split('\\').at(-1));
+    await configure(browser, primaryDisplay.number, true, 0, secondaryDisplay.name);
+    await placement(browser, secondary);
     await configure(browser, primaryDisplay.number);
     const movedToPrimary = await placement(browser, primary);
     const unavailable = Math.max(...displays.map(display => display.number)) + 1;
@@ -114,8 +169,31 @@ export const desktopWorkToastsCase = defineNativeCase({
     await placement(browser, secondary);
     await configure(browser, unavailable);
     const unavailableFallback = await placement(browser, primary);
+    await configure(browser, secondaryDisplay.number, true, 0, 'DISPLAY4294967295');
+    await placement(browser, primary);
     await configure(browser, unavailable, false, 1);
     assert.equal(await command(browser, 'plugin:window|is_visible', { label: toast }), false);
+    await configure(browser, unavailable, true, 1);
+    await browser.switchToWindow(toast);
+    try {
+      for (let left = -300; left < -295; left++) {
+        await command(browser, 'desktop_work_toasts_region', {
+          regions: [{ left, top: 0, right: left + 20, bottom: 20, radius: 6 }], generation: 1,
+        });
+      }
+    } finally {
+      await browser.switchToWindow('main');
+    }
+    let failures;
+    await browser.waitUntil(async () => {
+      const history = await command(browser, 'hub_log', { request: { retentionDays: 30, event: null } });
+      failures = history.records.filter(record => record.code === 'WORK_POPUP_REGION_FAILED');
+      return failures.length > 0;
+    }, { timeout: commandMs });
+    assert.deepEqual(failures.map(({ operation, actual, target }) => ({ operation, actual, target })), [{
+      operation: 'desktop-work-popup/apply-region', actual: 'All card bounds are outside the toast client area',
+      target: `Display/${unavailable}/${primary.name.split('\\').at(-1)}`,
+    }]);
     assert.equal(await hubMonitor(), primary.name);
     return { primaryDisplay, secondaryDisplay, shownOnSecondary, movedToPrimary, unavailable, unavailableFallback,
       hubMonitor: primary.name, hiddenWhenDisabled: true };
@@ -136,7 +214,7 @@ export const desktopWorkToastClickCase = defineNativeCase({
     await browser.minimizeWindow();
     const minimized = () => command(browser, 'plugin:window|is_minimized', { label: 'main' });
     assert.equal(await minimized(), true);
-    const selector = '.work-toast-card';
+    const selector = '.work-toast-card:not(:disabled)';
     const dom = new Dom(browser);
     for (const activateHub of [false, true]) {
       await browser.execute(() => { window.toastProbeClick = null; });

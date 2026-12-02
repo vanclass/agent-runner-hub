@@ -5,6 +5,7 @@ import { inspection, planRequest, readyInstalledHub, stopWatching, visibleConnec
 import { executionReleased, observeSession, workSubmissions, workObservations } from './runner-observations.mjs';
 import { HubActions } from './hub-actions.mjs';
 import { mountedRunner } from './mounted-runner.mjs';
+import { prepareRunnerToast, verifyRunnerToast } from './desktop-work-toasts.mjs';
 
 async function quickDirect(browser, hub, connection, root) {
   const { admission, result } = await planRequest(browser, connection, { run_mode: 'pure-direct-run', root });
@@ -67,7 +68,7 @@ async function geometry(browser) {
 }
 
 // One explicit harmless Provider instruction; inherit the verified startup account/model.
-async function semanticWork(browser, hub, connection, workRoot, route, presentation) {
+async function semanticWork(browser, hub, connection, workRoot, route, presentation, popupMode) {
   const { terminal } = hub;
   const single = route === 'single-entry';
   const quick = route === 'runner-quick';
@@ -122,6 +123,9 @@ async function semanticWork(browser, hub, connection, workRoot, route, presentat
     observer.observe(row, { subtree: true, attributes: true, childList: true, attributeFilter: ['class'] });
     window.__sidebarWork = { states, observer };
   }, connection.tab);
+  const popup = popupMode ? await prepareRunnerToast(browser, hub, popupMode) : undefined;
+  const tabName = popup ? await browser.execute(id => [...document.querySelectorAll('.runner-row')]
+    .find(row => row.dataset.runnerId === id)?.querySelector('.runner-name').textContent, connection.tab) : undefined;
   await hub.submit(surface);
   const entered = presentation ? await geometry(browser) : undefined;
   connection = await visibleConnection(browser);
@@ -165,6 +169,8 @@ async function semanticWork(browser, hub, connection, workRoot, route, presentat
     }, 'Completed work did not release its owned execution');
     if (single) await hub.selectSingleEntry();
     assert.equal((await hub.instructionState(surface)).value, '', 'Canonical start clears the originating draft');
+    if (popup) return { ...result, executionReleased: true,
+      popup: await verifyRunnerToast(browser, popup, { tabName }) };
     if (quickSettings) {
       const verified = await visibleConfiguration(browser, connection);
       assert.equal(verified.current.run_mode, quickSettings.current.run_mode);
@@ -240,6 +246,26 @@ async function semanticWork(browser, hub, connection, workRoot, route, presentat
     geometry: { compact, editing, entered, confirmed }, instructionPublication,
     scrollback,
     accountAndModel: 'inherited from verified canonical startup configuration' };
+}
+
+export function runnerToastCase(runnerRoot, workRoot, mode) {
+  const displayed = mode !== 'disabled';
+  const exercise = async browser => {
+    const hub = new HubActions(browser);
+    try {
+      await hub.addRunner();
+      const connection = await visibleConnection(browser, runnerRoot);
+      return await semanticWork(browser, hub, connection, workRoot, 'runner', false, mode);
+    } finally { await stopWatching(browser); }
+  };
+  return defineNativeCase({
+    id: 'desktop-work-toast-' + mode,
+    presentation: displayed ? 'nonactivating' : 'background',
+    configuredRunnerProfile: true,
+    ready: browser => readyInstalledHub(browser, runnerRoot),
+    run: displayed ? async () => {} : exercise,
+    ...(displayed && { observe: exercise }),
+  });
 }
 
 export function semanticWorkCase(runnerRoot, workRoot, route = 'runner', presentation = false) {

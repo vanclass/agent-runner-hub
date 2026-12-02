@@ -15,6 +15,7 @@ pub fn configure<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
         desktop_work_toasts::desktop_work_toasts_open, desktop_work_toasts::desktop_work_toasts_ready,
         desktop_work_toasts::desktop_work_displays, desktop_work_toasts::desktop_work_toasts_settings,
         desktop_work_toasts::desktop_work_toasts_region, desktop_work_toasts::desktop_work_toasts_activate,
+        desktop_work_toasts::desktop_work_toasts_client_failure,
         hub_window::configure_hub_tray]);
     #[cfg(not(windows))]
     let builder = builder.invoke_handler(tauri::generate_handler![runner_resolve, runner_observe, runner_command,

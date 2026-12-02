@@ -27,9 +27,16 @@ function visibleCards(previous: WorkCompletion[], cards: readonly WorkCompletion
   return retained.some(card => !cards.includes(card)) ? retained : cards.slice(0, capacity);
 }
 
+function reportClientFailure(failure: 'listen' | 'ready' | 'region' | 'clipboard' | 'activate') {
+  void invoke('desktop_work_toasts_client_failure', { failure }).catch(() => {
+    console.warn('Could not report Work popup failure', failure);
+  });
+}
+
 function useCardRegions(host: React.RefObject<HTMLElement>, generation: number) {
   // Sync native hit coverage only when the visible card bounds change, including during animations.
   const last = useRef('');
+  const dispatchFailed = useRef(false);
   useLayoutEffect(() => {
     const element = host.current!;
     let frame = 0;
@@ -44,7 +51,12 @@ function useCardRegions(host: React.RefObject<HTMLElement>, generation: number) 
       const next = JSON.stringify(regions);
       if (next !== last.current) {
         last.current = next;
-        void invoke('desktop_work_toasts_region', { regions, generation }).catch(() => {});
+        void invoke('desktop_work_toasts_region', { regions, generation }).then(() => {
+          dispatchFailed.current = false;
+        }, () => {
+          if (!dispatchFailed.current) reportClientFailure('region');
+          dispatchFailed.current = true;
+        });
       }
       if (element.getAnimations({ subtree: true }).some(animation => animation.pending || animation.playState === 'running')) {
         frame = requestAnimationFrame(update);
@@ -71,7 +83,11 @@ export function DesktopWorkToastStack() {
         return { ...payload, cards: payload.cards.map(card => existing.get(toastKey(card)) ?? card) };
       });
     }, { target: { kind: 'WebviewWindow', label: toastWindow } });
-    void listening.then(() => active && invoke('desktop_work_toasts_ready')).catch(() => {});
+    void listening.then(() => {
+      if (active) void invoke('desktop_work_toasts_ready').catch(() => reportClientFailure('ready'));
+    }, () => {
+      if (active) reportClientFailure('listen');
+    });
     return () => {
       active = false;
       void listening.then(stop => stop()).catch(() => {});
@@ -107,11 +123,11 @@ function ToastCards({ state }: { state: DesktopToastState }) {
 
   async function activate({ tabId, workId, revision }: WorkCompletion) {
     if (state.copyRevision && revision) {
-      await writeText(revision).catch(() => {});
+      await writeText(revision).catch(() => reportClientFailure('clipboard'));
     }
     await invoke('desktop_work_toasts_activate', {
       tabId, workId, generation: state.generation, activateHub: state.activateHub,
-    }).catch(() => {});
+    }).catch(() => reportClientFailure('activate'));
   }
 
   return <div ref={host} className="hub work-toast-stack" data-theme={state.theme} style={stackStyle}>

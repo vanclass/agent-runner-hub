@@ -38,6 +38,12 @@ export function formatHubTimestamp(timestamp: number) {
 
 export function formatHubRecord(record: HubEvent) {
   const runner = /^[\p{L}\p{N}_. -]{1,256}$/u.test(record.runner) ? record.runner : '';
+  if (record.component === 'system' && record.operation.startsWith('desktop-work-popup/')) {
+    const operation = record.operation.slice('desktop-work-popup/'.length);
+    const heading = t('hubLog.popupFailure');
+    return { category: t('hubLog.categories.system'), tone: 'failure',
+      message: [heading, operation, record.actual, record.code, record.target, runner].filter(Boolean).join(' · ') };
+  }
   const target = record.target === 'Workspace/' ? t('hub.workspace')
     : /^(Project|Workspace)\/[\p{L}\p{N}_. /-]{1,256}$/u.test(record.target) ? record.target : '';
   if (record.operation === 'runner-mode-assignment') {

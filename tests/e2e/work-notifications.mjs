@@ -7,7 +7,7 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
       run_mode: 'task-run', state: 'succeeded', admission: 'admitted', work_id: { kind: 'task', id: 'old' },
       execution_id: 'old', event_id: 2, started_event_id: 1, terminal: true, outcome: 'succeeded', code: '',
       owner: 'task_completion', owner_revision: 0 };
-    await transport(page, undefined, { work: true, auto: true, workHistory: [historical] });
+    await transport(page, undefined, { work: true, auto: true, workHistory: [historical], captureHubLog: true });
     await page.addInitScript(audio => {
       const native = window.__TAURI_INTERNALS__;
       const invoke = native.invoke;
@@ -15,7 +15,7 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
       window.soundStarts = 0;
       window.toastOpens = 0;
       window.toastCards = [];
-      window.displayOptions = [{ number: 1, primary: false }, { number: 2, primary: true }];
+      window.displayOptions = [{ number: 1, primary: false, name: 'DISPLAY6' }, { number: 2, primary: true, name: 'DISPLAY1' }];
       Object.defineProperty(navigator, 'userAgent', { value: 'Windows desktop fixture' });
       window.toastEvent = (event, payload) => invoke('plugin:event|emit_to', {
         target: { kind: 'WebviewWindow', label: 'main' }, event, payload,
@@ -25,9 +25,14 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
         if (command === 'desktop_work_toasts_settings') { window.toastSettings = args.settings; return; }
         if (command === 'desktop_work_toasts_open') {
           window.toastOpens++;
-          return window.toastEvent('desktop-work-toasts-ready');
+          await window.toastEvent('desktop-work-toasts-ready');
+          return new Promise(resolve => { window.finishToastOpen = resolve; });
         }
         if (command === 'plugin:event|emit_to' && args.event === 'desktop-work-toasts-state') {
+          if (window.failToastSend) {
+            window.failedToastSends = (window.failedToastSends ?? 0) + 1;
+            throw new Error('private fixture payload');
+          }
           window.toastState = args.payload;
           window.toastCards = args.payload.cards;
           return;
@@ -101,6 +106,9 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     const revision = ' ABC123 ';
     await work(first, 20, 3, { state: 'succeeded', outcome: 'succeeded', terminal: true, result: { revision } });
     await work(first, 21, 4, { state: 'interrupted', outcome: 'interrupted', terminal: true });
+    await expect.poll(() => page.evaluate(() => typeof window.finishToastOpen)).toBe('function');
+    expect(await toastCards()).toEqual([]);
+    await page.evaluate(() => window.finishToastOpen());
     await expect.poll(toastCards).toMatchObject([{ workId: '["task","task-20",""]', runMode: 'task-run', revision }]);
     const outcomes = [
       ['direct-run', 'direct_turn'], ['issue-run', 'issue'], ['subagent-run', 'subagent_turn'], ['task-run', 'task'],
@@ -231,11 +239,18 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     await expect(appItem(page, 'work-display-primary')).toHaveAttribute('aria-checked', 'true');
     await display.click();
     await expect.poll(() => page.evaluate(() => window.toastSettings.display)).toBe(1);
+    expect(JSON.parse(await stored()).desktopWorkDisplayName).toBe('DISPLAY6');
     await page.evaluate(() => {
-      window.displayOptions = [{ number: 2, primary: true }];
+      window.displayOptions = [{ number: 1, primary: true, name: 'DISPLAY1' }, { number: 2, primary: false, name: 'DISPLAY6' }];
       return window.toastEvent('desktop-work-displays-changed');
     });
-    await expect(page.getByRole('status').filter({ hasText: 'Display 1 is unavailable' })).toBeVisible();
+    await expect(display).toHaveAttribute('aria-checked', 'false');
+    await expect(appItem(page, 'work-display-2')).toHaveAttribute('aria-checked', 'true');
+    await page.evaluate(() => {
+      window.displayOptions = [{ number: 1, primary: true, name: 'DISPLAY1' }];
+      return window.toastEvent('desktop-work-displays-changed');
+    });
+    await expect(page.getByRole('status').filter({ hasText: 'DISPLAY6 is unavailable' })).toBeVisible();
     expect(JSON.parse(await stored()).desktopWorkDisplay).toBe(1);
     await popup.click();
     await expect(popup).toContainText('Do not show');
@@ -246,7 +261,7 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     await expect.poll(started).toBe(soundCount + 1);
     expect(await toastCards()).toEqual([]);
     await page.evaluate(() => {
-      window.displayOptions = [{ number: 1, primary: false }, { number: 2, primary: true }];
+      window.displayOptions = [{ number: 1, primary: false, name: 'DISPLAY6' }, { number: 2, primary: true, name: 'DISPLAY1' }];
       return window.toastEvent('desktop-work-displays-changed');
     });
     await expect(display).toBeDisabled();
@@ -258,6 +273,17 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     expect(await page.evaluate(() => window.toastOpens)).toBe(1);
     await expect.poll(started).toBe(soundCount + 2);
     const survivingCard = (await toastCards())[0];
+    await page.evaluate(() => { window.failToastSend = true; });
+    for (const attempt of [1, 2]) {
+      await copyRevision.click();
+      await expect.poll(() => page.evaluate(() => window.failedToastSends)).toBe(attempt);
+    }
+    const popupFailures = () => page.evaluate(() => window.__nativeFixture.logRecords
+      .filter(record => record.operation === 'desktop-work-popup/send-cards'));
+    await expect.poll(popupFailures).toMatchObject([{
+      code: 'WORK_POPUP_SEND_FAILED', actual: 'Toast state event rejected', runner: survivingCard.tabId, target: 'Display/1/DISPLAY6',
+    }]);
+    await page.evaluate(() => { window.failToastSend = false; });
 
     await work(first, 10, 17, {});
     await page.evaluate(id => window.__nativeFixture.exit(id, 0), first);
@@ -274,5 +300,9 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     await active.locator('.remove-action').click();
     await page.locator('.tab-close-dialog .tab-close-actions button').last().click();
     await expect.poll(toastCards).toEqual([survivingCard]);
+    await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
+    const log = page.locator('.hub-log-records');
+    await expect(log).toContainText('Work completion popup · send-cards · Toast state event rejected · WORK_POPUP_SEND_FAILED');
+    await expect(log).not.toContainText('private fixture payload');
   });
 }

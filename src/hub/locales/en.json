@@ -76,10 +76,10 @@
     "hide": "Do not show",
     "monitor": "Display monitor",
     "usePrimary": "Use primary display",
-    "display": "Display {{number}}",
+    "display": "Hub display {{number}}",
     "primary": "Primary",
     "listFailed": "Windows display numbers unavailable",
-    "missing": "Display {{number}} is unavailable. Using the primary display."
+    "missing": "{{display}} is unavailable. Using the primary display."
   },
   "notificationSounds": {
     "title": "Notifications",
@@ -130,6 +130,7 @@
     "inspectionFailed": "Could not inspect Runner settings."
   },
   "hubLog": {
+    "popupFailure": "Work completion popup",
     "recovered": "Runner recovered",
     "recoveryFailed": "Runner recovery failed",
     "outcomes": {"succeeded":"Completed","failed":"Failed","applied":"Applied","partial":"Partially applied","unknown":"Outcome unconfirmed","incomplete":"Incomplete","interrupted":"Interrupted","rejected":"Rejected","failure":"Operation failed","notSent":"Not sent","ready":"Ready","disconnected":"Disconnected","running":"Running","exited":"Exited"},
