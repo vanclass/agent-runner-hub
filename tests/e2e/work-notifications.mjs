@@ -35,6 +35,7 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
           }
           window.toastState = args.payload;
           window.toastCards = args.payload.cards;
+          window.deliveredToastStates = (window.deliveredToastStates ?? 0) + 1;
           return;
         }
         if (command === 'list_notification_sounds') return ['request-test.wav', 'success-test.wav', 'interrupt-test.wav',
@@ -283,6 +284,17 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     await expect.poll(popupFailures).toMatchObject([{
       code: 'WORK_POPUP_SEND_FAILED', actual: 'Toast state event rejected', runner: survivingCard.tabId, target: 'Display/1/DISPLAY6',
     }]);
+    await page.evaluate(() => { window.failToastSend = false; });
+    const sentBeforeRecovery = await page.evaluate(() => window.deliveredToastStates);
+    await copyRevision.click();
+    await expect.poll(() => page.evaluate(() => window.deliveredToastStates)).toBeGreaterThan(sentBeforeRecovery);
+    await page.evaluate(() => { window.failToastSend = true; });
+    for (const attempt of [3, 4]) {
+      await copyRevision.click();
+      await expect.poll(() => page.evaluate(() => window.failedToastSends)).toBe(attempt);
+    }
+    await expect.poll(async () => (await popupFailures()).map(record => record.code))
+      .toEqual(['WORK_POPUP_SEND_FAILED', 'WORK_POPUP_SEND_FAILED']);
     await page.evaluate(() => { window.failToastSend = false; });
 
     await work(first, 10, 17, {});

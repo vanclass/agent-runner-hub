@@ -60,7 +60,7 @@ export function useDesktopWorkToasts(sessions: Pick<RunnerSessions, 'get'>,
     const card = cards[0];
     const destination = ['Display', (native ? failure.display : settings.display) ?? 'primary',
       monitor ?? settings.displayName].filter(Boolean).join('/');
-    const signature = JSON.stringify([code, cause, destination, card && toastKey(card)]);
+    const signature = JSON.stringify([code, cause, destination, settings.generation, card && toastKey(card)]);
     if (!native && failures.current.get(operation) === signature) return;
     if (!native) failures.current.set(operation, signature);
     void log.record({ component: 'system', operation: 'desktop-work-popup/' + operation,
@@ -78,6 +78,7 @@ export function useDesktopWorkToasts(sessions: Pick<RunnerSessions, 'get'>,
         if (!active) return;
         clearTimeout(readyTimer.current);
         readyTimer.current = undefined;
+        failures.current.delete('await-ready');
         setReady(true);
       }, main),
       listen<ToastClick>(toastClicked, ({ payload }) => {
@@ -86,7 +87,11 @@ export function useDesktopWorkToasts(sessions: Pick<RunnerSessions, 'get'>,
         setCards(current => current.filter(card => toastKey(card) !== toastKey(payload)));
       }, main),
     ];
-    void Promise.all(listeners).then(() => { if (active) setListening(true); }, () => {
+    void Promise.all(listeners).then(() => {
+      if (!active) return;
+      failures.current.delete('bind-events');
+      setListening(true);
+    }, () => {
       if (active) report({ operation: 'bind-events', code: 'WORK_POPUP_LISTEN_FAILED', cause: 'Hub event registration rejected' });
     });
     return () => {
@@ -131,7 +136,10 @@ export function useDesktopWorkToasts(sessions: Pick<RunnerSessions, 'get'>,
             operation: 'await-ready', code: 'WORK_POPUP_NOT_READY', cause: 'Toast renderer did not acknowledge readiness',
           });
         }, readyDeadlineMs);
-        void invoke('desktop_work_toasts_open').then(() => setOpened(true), () => {
+        void invoke('desktop_work_toasts_open').then(() => {
+          failures.current.delete('open-window');
+          setOpened(true);
+        }, () => {
           clearTimeout(readyTimer.current);
           readyTimer.current = undefined;
           opening.current = false;

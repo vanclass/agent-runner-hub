@@ -72,14 +72,22 @@ fn report<R: Runtime>(app: &AppHandle<R>, failure: PopupFailure) {
     if failures.get(failure.operation) == Some(&failure) { return; }
     failures.insert(failure.operation, failure.clone());
     drop(failures);
+    emit_failure(app, failure);
+}
+
+fn emit_failure<R: Runtime>(app: &AppHandle<R>, failure: PopupFailure) {
     if app.emit_to(EventTarget::webview_window(MAIN), "desktop-work-toasts-failure", &failure).is_err() {
         eprintln!("Work popup {} failed: {} ({})", failure.operation, failure.code, failure.cause);
     }
 }
 
-fn failed<R: Runtime>(app: &AppHandle<R>, operation: &'static str, code: &'static str, cause: impl Into<String>) {
+fn failure<R: Runtime>(app: &AppHandle<R>, operation: &'static str, code: &'static str, cause: impl Into<String>) -> PopupFailure {
     let display = app.state::<State>().settings.lock().unwrap().display;
-    report(app, PopupFailure { operation, code, cause: cause.into(), display, monitor: None });
+    PopupFailure { operation, code, cause: cause.into(), display, monitor: None }
+}
+
+fn failed<R: Runtime>(app: &AppHandle<R>, operation: &'static str, code: &'static str, cause: impl Into<String>) {
+    report(app, failure(app, operation, code, cause));
 }
 
 fn succeeded<R: Runtime>(app: &AppHandle<R>, operation: &'static str) {
@@ -307,7 +315,9 @@ pub fn desktop_work_toasts_client_failure<R: Runtime>(window: Window<R>, failure
         ClientFailure::Clipboard => ("copy-revision", "WORK_POPUP_CLIPBOARD_FAILED", "Clipboard write rejected"),
         ClientFailure::Activate => ("dispatch-click", "WORK_POPUP_CLICK_DISPATCH_FAILED", "Native click command rejected"),
     };
-    failed(window.app_handle(), operation, code, cause);
+    // Renderer reports are already scoped to a failure streak or a single click.
+    let app = window.app_handle();
+    emit_failure(app, self::failure(app, operation, code, cause));
     Ok(())
 }
 
@@ -427,18 +437,12 @@ pub fn desktop_work_toasts_activate<R: Runtime>(
         if !settings.enabled || settings.generation != generation { return; }
         let app = toast.app_handle();
         let Some(main) = app.get_webview_window(MAIN) else { return };
-        if activate_hub {
-            if activate(&main).is_err() {
-                failed(app, "activate-hub", "WORK_POPUP_ACTIVATE_FAILED", "Could not restore Hub window");
-            } else {
-                succeeded(app, "activate-hub");
-            }
+        if activate_hub && activate(&main).is_err() {
+            emit_failure(app, failure(app, "activate-hub", "WORK_POPUP_ACTIVATE_FAILED", "Could not restore Hub window"));
         }
         if main.emit_to(EventTarget::webview_window(MAIN), "desktop-work-toast-clicked",
             serde_json::json!({ "tabId": tab_id, "workId": work_id, "activateHub": activate_hub })).is_err() {
-            failed(app, "send-click", "WORK_POPUP_CLICK_EVENT_FAILED", "Toast click event rejected");
-        } else {
-            succeeded(app, "send-click");
+            emit_failure(app, failure(app, "send-click", "WORK_POPUP_CLICK_EVENT_FAILED", "Toast click event rejected"));
         }
     }).map_err(|e| e.to_string())
 }

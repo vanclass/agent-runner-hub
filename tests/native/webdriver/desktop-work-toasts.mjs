@@ -194,6 +194,29 @@ export const desktopWorkToastsCase = defineNativeCase({
       operation: 'desktop-work-popup/apply-region', actual: 'All card bounds are outside the toast client area',
       target: `Display/${unavailable}/${primary.name.split('\\').at(-1)}`,
     }]);
+    await browser.switchToWindow(toast);
+    try {
+      const region = (left) => command(browser, 'desktop_work_toasts_region', {
+        regions: [{ left, top: 0, right: left + 20, bottom: 20, radius: 6 }], generation: 1,
+      });
+      await region(0);
+      await browser.switchToWindow('main');
+      await browser.waitUntil(() => command(browser, 'plugin:window|is_visible', { label: toast }), { timeout: commandMs });
+      await browser.switchToWindow(toast);
+      await region(-300);
+      await region(-301);
+      // Two separately detected renderer failure streaks must both reach the Hub log.
+      for (let occurrence = 0; occurrence < 2; occurrence++) {
+        await command(browser, 'desktop_work_toasts_client_failure', { failure: 'region' });
+      }
+    } finally {
+      await browser.switchToWindow('main');
+    }
+    await browser.waitUntil(async () => {
+      const { records } = await command(browser, 'hub_log', { request: { retentionDays: 30, event: null } });
+      return records.filter(record => record.code === 'WORK_POPUP_REGION_FAILED').length === 2
+        && records.filter(record => record.code === 'WORK_POPUP_REGION_DISPATCH_FAILED').length === 2;
+    }, { timeout: commandMs });
     assert.equal(await hubMonitor(), primary.name);
     return { primaryDisplay, secondaryDisplay, shownOnSecondary, movedToPrimary, unavailable, unavailableFallback,
       hubMonitor: primary.name, hiddenWhenDisabled: true };
