@@ -1,4 +1,4 @@
-import { quickField, quickMenu, chooseQuick, setQuickRoot } from './quick-settings-actions.mjs';
+import { quickField, chooseQuick, setQuickRoot } from './quick-settings-actions.mjs';
 import { appItem, chooseAppPreference } from './application-menu.mjs';
 export function registerRunnerNavigation({ test, expect, transport, configure, create }) {
   const modes = ['pure-direct-run', 'direct-run', 'task-run', 'issue-run'];
@@ -162,7 +162,7 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
       await pure.locator('.add-runner').click();
       const dialog = page.getByRole('dialog', { name: 'Pure Direct Run' });
       await expect(dialog).toBeVisible();
-      await expect(pure.locator('.runner-row')).toHaveCount(1);
+      await expect(pure.locator('.runner-row')).toHaveCount(2);
       const newPty = await selectedPty(page);
       expect(newPty).not.toBe(peerPty);
       if (apply) {
@@ -172,7 +172,8 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
         await expect(quickField(page, 'Run Mode')).toHaveText('Pure Direct Run');
       } else {
         await page.keyboard.press('Escape');
-        await expect(domain(page, 'task-run').locator('.runner-row.active')).toHaveCount(1);
+        await expect(pure.locator('.runner-row.active')).toHaveCount(1);
+        await expect(page.getByRole('alert').filter({ hasText: 'RUNNER_ASSIGNMENT_CANCELLED' })).toBeVisible();
         await expect(quickField(page, 'Run Mode')).toHaveText('Task Run');
       }
       await expect(dialog).toHaveCount(0);
@@ -185,6 +186,98 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
       expect(observed.created).toMatchObject(apply
         ? { run_mode: 'pure-direct-run', root: 'C:/created-root' } : { run_mode: 'task-run', root: '' });
       expect(observed.submit).toEqual([]);
+    });
+  }
+  test('navigation queues Direct and Pure Direct Root requests for their original Runners', async ({ page }) => {
+    await transport(page, undefined, { auto: true, work: true }); await configure(page);
+    await create(page); await chooseQuick(page, 'Run Mode', 'Direct Run'); await setQuickRoot(page, 'C:/direct-peer');
+    await create(page); await chooseQuick(page, 'Run Mode', 'Pure Direct Run'); await setQuickRoot(page, 'C:/pure-peer');
+    await display(page, 'run-mode');
+    const direct = domain(page, 'direct-run'), pure = domain(page, 'pure-direct-run');
+    await page.evaluate(() => {
+      document.querySelector('[data-domain="direct-run"] .add-runner').click();
+      document.querySelector('[data-domain="pure-direct-run"] .add-runner').click();
+    });
+    await expect(direct.locator('.runner-row')).toHaveCount(2);
+    await expect(pure.locator('.runner-row')).toHaveCount(2);
+    const first = page.getByRole('dialog', { name: 'Direct Run', exact: true });
+    const second = page.getByRole('dialog', { name: 'Pure Direct Run', exact: true });
+    await expect(first).toHaveAccessibleDescription('Runner 3');
+    await expect(second).toHaveCount(0);
+    await first.getByRole('textbox').fill('C:/cancelled-root');
+    await page.keyboard.press('Escape');
+    await expect(second).toHaveAccessibleDescription('Runner 4');
+    await expect(second.getByRole('textbox')).toHaveValue('');
+    await second.getByRole('textbox').fill('C:/kept-root');
+    await second.getByRole('button', { name: 'Apply' }).click();
+    await expect(quickField(page, 'Run Mode')).toHaveText('Pure Direct Run');
+    const purePty = await selectedPty(page);
+    await direct.locator('.runner-row .nav-row').last().click();
+    await expect(page.getByRole('alert').filter({ hasText: 'RUNNER_ASSIGNMENT_CANCELLED' })).toBeVisible();
+    const directPty = await selectedPty(page);
+    const settings = await page.evaluate(ids => ids.map(id => window.__nativeFixture.sessions.get(id).feature.config.current),
+      [directPty, purePty]);
+    expect(settings[0]).toMatchObject({ run_mode: 'task-run', root: '' });
+    expect(settings[1]).toMatchObject({ run_mode: 'pure-direct-run', root: 'C:/kept-root' });
+  });
+
+  for (const outcome of ['rejected', 'mismatch']) {
+    test(`navigation concurrent Issue and Task additions preserve unresolved Issue placement after ${outcome}`, async ({ page }) => {
+      await transport(page, undefined, { auto: true, work: true, captureHubLog: true });
+      await configure(page); await create(page);
+      await chooseQuick(page, 'Run Mode', 'Issue Run');
+      await create(page);
+      await display(page, 'run-mode');
+      const issue = domain(page, 'issue-run'), task = domain(page, 'task-run');
+      const oldIssue = await ids(issue), oldTask = await ids(task);
+      await page.evaluate(outcome => {
+        const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
+        let first = true;
+        native.invoke = async (command, args) => {
+          if (command !== 'pty_open' || !first) return invoke(command, args);
+          first = false;
+          const id = await invoke(command, args);
+          const config = window.__nativeFixture.sessions.get(id).feature.config;
+          if (outcome === 'rejected') config.applyOutcome = 'rejected';
+          else config.fault = 'applied-mode-mismatch';
+          window.__heldIssuePty = id;
+          await new Promise(resolve => { window.__releaseIssueAdd = resolve; });
+          return id;
+        };
+      }, outcome);
+      // Consume the ready Spare before holding the next fresh open.
+      await issue.locator('.add-runner').evaluate(button => { button.click(); button.click(); });
+      await expect(issue.locator('.runner-row')).toHaveCount(oldIssue.length + 2);
+      const held = await issue.locator('.runner-row.active').getAttribute('data-runner-id');
+      expect(await ids(task)).toEqual(oldTask);
+      await expect(task.locator('.add-runner')).toBeEnabled();
+      await task.locator('.add-runner').click();
+      await expect(task.locator('.runner-row')).toHaveCount(oldTask.length + 1);
+      const laterPty = await selectedPty(page);
+      await expect.poll(() => page.evaluate(() => typeof window.__releaseIssueAdd)).toBe('function');
+      const heldPty = await page.evaluate(() => window.__heldIssuePty);
+      expect(laterPty).not.toBe(heldPty);
+      await page.evaluate(() => window.__releaseIssueAdd());
+      await issue.locator(`[data-runner-id="${held}"] .nav-row`).click();
+      await expect(page.getByRole('alert').filter({ hasText: `RUNNER_ASSIGNMENT_${outcome.toUpperCase()}` })).toBeVisible();
+      expect(await selectedPty(page)).toBe(heldPty);
+      await expect(quickField(page, 'Run Mode')).toHaveText('Task Run');
+      const name = await issue.locator('.runner-row.active .runner-name').innerText();
+      await expect.poll(() => page.evaluate(name => window.__nativeFixture.logRecords.filter(event => event.runner === name
+        && ['configuration-apply', 'runner-mode-assignment'].includes(event.operation))
+        .map(event => [event.operation, event.actual]), name)).toEqual(outcome === 'rejected'
+        ? [['configuration-apply', 'rejected']] : [['configuration-apply', 'applied'], ['runner-mode-assignment', 'mismatch']]);
+      const presentation = await page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).presentation);
+      expect(presentation.requestedPlacements[held]).toBe('issue-run');
+      expect(presentation.affinities[held]).toBe('task-run');
+      expect(presentation.executedModes).toEqual([]);
+      expect(await page.evaluate(() => window.__nativeFixture.closed.includes(window.__heldIssuePty))).toBe(false);
+      if (outcome === 'mismatch') {
+        await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
+        await expect(page.getByRole('region', { name: 'Hub log' })).toContainText('RUNNER_ASSIGNMENT_MISMATCH');
+      }
+      await page.reload();
+      await expect(issue.locator(`[data-runner-id="${held}"]`)).toBeVisible();
     });
   }
   for (const source of ['fresh', 'retired', 'spare']) {
@@ -210,7 +303,7 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
       if (source === 'spare') await expect.poll(() => page.evaluate(() => window.__domainOwner.spareSnapshot.state)).toBe('ready');
       const result = await page.evaluate(async () => {
         const owner = window.__domainOwner, installation = window.__domainInstallation;
-        const { session, launched, promoted } = owner.allocate(installation.root, undefined, 'issue-run');
+        const { session, launched, promoted } = owner.add(installation.root, 'issue-run');
         await launched;
         const config = window.__nativeFixture.sessions.get(session.control.sessionId).feature.config;
         const result = { reused: session === window.__retiredRunner, promoted: !!promoted,
@@ -306,14 +399,14 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
   async function setOwnedExecution(page, pty, active) {
     await page.evaluate(async ({ pty, active }) => {
       const fixture = window.__nativeFixture;
-      fixture.sessions.get(pty).control.observation.execution.owned_execution_alive = active;
+      const session = fixture.sessions.get(pty);
+      session.control.observation.execution.owned_execution_alive = active;
+      session.feature.config.availability.run_mode = !active;
       await fixture.publish(pty);
     }, { pty, active });
-    await quickField(page, 'Run Mode').click();
-    const option = quickMenu(page).getByRole('button', { name: 'Issue Run', exact: true });
-    if (active) await expect(option).toBeDisabled();
-    else await expect(option).toBeEnabled();
-    await page.keyboard.press('Escape');
+    const field = quickField(page, 'Run Mode');
+    if (active) await expect(field).toBeDisabled();
+    else await expect(field).toBeEnabled();
   }
   test('navigation production domains observe starts, persist, add and reorder without changing ownership', async ({ page }, info) => {
     await transport(page, undefined, { auto: true, work: true }); await configure(page);

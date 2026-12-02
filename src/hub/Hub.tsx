@@ -14,13 +14,11 @@ import { useDesktopWorkToasts } from './desktopWorkToasts';
 import { HubAccountUsage } from './HubAccountUsage';
 import { AccountUsage } from './AccountUsage';
 import { resolveTerminalTheme } from './terminalTheme';
-import { errorText, initializeHubLanguage, useHubTranslation, type HubText } from './i18n';
+import { initializeHubLanguage, useHubTranslation } from './i18n';
 import { ApplicationMenu, type ApplicationPreferences } from './ApplicationMenu';
 import { InstallationDialog } from './InstallationDialog';
 import { defaultShortcuts, useHubShortcuts } from './shortcuts';
-import { DirectRootForm } from './DirectoryInput';
-import { HubDialog } from './HubDialog';
-import { runModeLabel } from './runModeLabel';
+import { useRunnerRootDialog } from './RunnerRootDialog';
 import type { RunnerView } from './model';
 import type { DomainDisplay, RunMode } from './RunnerNavigation';
 import './hub.css';
@@ -71,24 +69,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
   const [workNotifications] = useState(() => new HubWorkNotifications(
     () => preferences.notificationSounds, sound => soundPlayer.notify(sound), desktopToasts.show));
   useEffect(() => workNotifications.subscribe(sessions), [sessions, workNotifications]);
-  const [launching, setLaunching] = useState(false);
-  const launchPending = useRef(false);
-  const [launchError, setLaunchError] = useState<HubText>('');
-  const [rootRequest, setRootRequest] = useState<{ runner: RunnerView; mode: RunMode; value: string }>();
-  const resolveRoot = useRef<(value?: string) => void>();
-  useEffect(() => () => { resolveRoot.current?.(); resolveRoot.current = undefined; }, []);
-  function pickRoot(runner: RunnerView, mode: RunMode, value: string) {
-    return new Promise<string | undefined>(resolve => {
-      if (resolveRoot.current) { resolve(undefined); return; }
-      resolveRoot.current = resolve;
-      setRootRequest({ runner, mode, value });
-    });
-  }
-  function finishRoot(value?: string) {
-    resolveRoot.current?.(value);
-    resolveRoot.current = undefined;
-    setRootRequest(undefined);
-  }
+  const { pickRoot, dialog: rootDialog } = useRunnerRootDialog();
   useEffect(() => sessions.retain(), [sessions]);
   const windowIssue = useHubWindowLifecycle(sessions);
   useHubShortcuts(shortcuts, runners.map(runner => runner.id), selectedId === null && !!installation, {
@@ -118,16 +99,10 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
     if (session) { session.rename(name); return; }
     setRunners(current => current.map(runner => runner.id === id ? { ...runner, name } : runner));
   }
-  async function createRunner(mode?: RunMode) {
-    if (!installation || launchPending.current) return;
-    launchPending.current = true;
-    setLaunching(true); setLaunchError('');
-    try {
-      const { session, launched } = sessions.allocate(installation.root, undefined, mode, undefined, pickRoot);
-      setSelectedId(session.view.id);
-      await launched;
-    } catch (reason) { setLaunchError(errorText(reason)); }
-    finally { launchPending.current = false; setLaunching(false); }
+  function createRunner(mode?: RunMode) {
+    if (!installation) return;
+    const { session } = sessions.add(installation.root, mode, pickRoot);
+    setSelectedId(session.view.id);
   }
   function closeRunner(id: string) {
     const index = runners.findIndex(runner => runner.id === id);
@@ -196,14 +171,13 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
     {preferences.issue && <p role="alert" className="runner-error preferences-error">{tr(preferences.issue)}</p>}
     {sessions.workspace.issue && <p role="alert" className="runner-error">{tr(sessions.workspace.issue)}</p>}
     {windowIssue && <p role="alert" className="runner-error">{tr(windowIssue)}</p>}
-    {launchError && <p role="alert" className="runner-error">{tr(launchError)}</p>}
     <div ref={workspace} className="shell-body">
       <Sidebar domains={domains} runners={allRunners} domainDisplay={domainDisplay}
         accountUsage={<AccountUsage store={accountUsage} />}
         selectedId={selectedId} onSelect={setSelectedId} onRename={rename}
         canDropRunner={(id, source, destination) => sessions.canDropRunner(id, source, destination)}
         onDropRunner={drop => void sessions.dropRunner(fixtures, domainDisplay, drop, pickRoot)}
-        onAdd={mode => void createRunner(mode)} addDisabled={!installation || launching} adding={launching}
+        onAdd={createRunner} addDisabled={!installation}
         onRemove={closeRunner} confirmRemoval={confirmRemoval} failures={sessions.failures} />
       <Workspace key={selectedId ?? 'single-entry'} runner={selected}
         fileDropActive={fileDrop.active} fileDropUnavailable={fileDrop.unavailable}
@@ -216,11 +190,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
         installation={installation} hubLog={hubLog}
         entry={sessions.entry} onSelectRunner={setSelectedId} />
     </div>
-    {rootRequest && <HubDialog className="installation-dialog" title={runModeLabel(rootRequest.mode)}
-      description={rootRequest.runner.name} onClose={() => finishRoot()}>
-      <DirectRootForm scope={rootRequest.runner.id} value={rootRequest.value} onApply={finishRoot}
-        onChange={value => setRootRequest({ ...rootRequest, value })} />
-    </HubDialog>}
+    {rootDialog}
     {setupRequired && <InstallationDialog installation={installation} onVerified={appPreferences.onVerified}
       onClose={() => {}} setup={appPreferences} />}
   </div>;

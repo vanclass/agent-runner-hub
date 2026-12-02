@@ -1,6 +1,7 @@
 import { useHubTranslation, t } from './i18n';
 import { useEffect, useRef, useState } from 'react';
 import type { RunnerSession } from './RunnerSessions';
+import { runModeLabel } from './runModeLabel';
 
 export type FailureActions = { retry: () => void; dismiss: () => void };
 
@@ -13,6 +14,10 @@ export function RunnerTerminal({ session, failureActions, recover }: {
   const showingCrash = !!crash && (session.recoveringCrash || showCrash);
   const diagnostics = showingCrash ? [...crash.diagnostics, ...session.diagnostics] : session.diagnostics;
   return <section className="runner-terminal" aria-label={t('terminal.label')}>
+    {session.modeAssignment?.state === 'pending' &&
+      <div className="runner-output-status" role="status">
+        {t('assignment.pending', { mode: runModeLabel(session.modeAssignment.mode) })}
+      </div>}
     {session.view.status === 'exited' && session.view.exitCode === 0 && !session.view.detail
       && <div className="runner-output-status" role="status">{t('lifecycle.normalExit')}</div>}
     {(diagnostics.length > 0 || session.showRecover || session.recoveringCrash || crash) && <div className="runner-output-diagnostics">

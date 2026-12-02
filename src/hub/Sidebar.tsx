@@ -44,7 +44,6 @@ type SidebarProps = {
   failures: readonly RunnerView[];
   onAdd: (mode?: RunMode) => void;
   addDisabled: boolean;
-  adding: boolean;
 };
 
 function RunnerRow({ runner, active, onSelect, onRename, onRemove, dropBefore }: {
@@ -111,7 +110,7 @@ type TabPress = {
 // Mouse motion below this distance in CSS pixels remains a normal tab press.
 const tabDragThreshold = 6;
 
-export function Sidebar({ accountUsage, domains, runners, domainDisplay, canDropRunner, onDropRunner, selectedId, onSelect, onRename, onRemove, confirmRemoval, failures, onAdd, addDisabled, adding }: SidebarProps) {
+export function Sidebar({ accountUsage, domains, runners, domainDisplay, canDropRunner, onDropRunner, selectedId, onSelect, onRename, onRemove, confirmRemoval, failures, onAdd, addDisabled }: SidebarProps) {
   useHubTranslation();
   const dragging = useRef<TabPress>();
   const skipClick = useRef(false);
@@ -249,8 +248,8 @@ export function Sidebar({ accountUsage, domains, runners, domainDisplay, canDrop
               onRemove={invoker => remove(runner, invoker)} />)}
           </ul>
           <button type="button" className="add-runner nav-row" aria-label={t('hub.newRunner')}
-            title={t(adding ? 'hub.launching' : addDisabled ? 'hub.verifyFirst' : 'hub.newRunner')}
-            disabled={addDisabled} aria-busy={adding} onClick={() => onAdd(domain.id === 'runner' ? undefined : domain.id)}>+</button>
+            title={t(addDisabled ? 'hub.verifyFirst' : 'hub.newRunner')}
+            disabled={addDisabled} onClick={() => onAdd(domain.id === 'runner' ? undefined : domain.id)}>+</button>
         </section>)}
       </div>
       {failures.length > 0 && <section className="termination-failures" aria-label={t('tabs.failures')}>

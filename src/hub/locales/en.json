@@ -537,8 +537,19 @@
     "target": "Project / Target",
     "runMode": "Run Mode"
   },
+  "assignment": {
+    "result": "{{mode}} assignment unresolved. {{status}} ({{code}})",
+    "pending": "Preparing {{mode}}…",
+    "unresolved": "{{mode}} assignment unresolved. {{status}} ({{code}}) Review Runner Quick Settings or Hub Log.",
+    "unavailable": "Runner settings are unavailable.",
+    "unsupported": "The Runner does not support this mode change.",
+    "rejected": "The Runner rejected the configuration.",
+    "failed": "The configuration could not be applied.",
+    "uncertain": "The resulting mode could not be verified.",
+    "cancelled": "Configuration was cancelled.",
+    "mismatch": "The Runner confirmed a different mode."
+  },
   "hub": {
-    "launching": "Creating Runner…",
     "verifyFirst": "Verify the Runner installation to add a Runner",
     "newRunner": "New Runner",
     "workspace": "Workspace"

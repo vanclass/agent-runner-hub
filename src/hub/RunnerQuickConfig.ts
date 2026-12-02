@@ -4,7 +4,7 @@ import { isSessionProvider, record, same, type ConfigAccount, type ConfigDesired
   type InteractionAction } from './runnerConfigContract';
 import type { HubSelections } from './HubSelections';
 import type { EntryDefaults } from './singleEntry';
-import { confirmedSettings } from './RunnerConfigService';
+import { confirmedSettings, type ConfigApplication } from './RunnerConfigService';
 import { entryDefaultsToDesired, observedSettings, savedProvider, settingChanges } from './runnerConfigDefaults';
 
 type Choice = { choice_id: string; label: string; description: string; enabled: boolean; disabled_reason: string };
@@ -14,6 +14,29 @@ type Control = Pick<RunnerControl, 'snapshot' | 'config' | 'work' | 'assignmentL
   | 'observationFresh' | 'commandUnresolved' | 'fresh' | 'command' | 'interaction' | 'when'>;
 const applyOutcomes = { partial: 'quick.partial', rejected: 'quick.rejected', cancelled: 'quick.cancelled',
   failed: 'quick.failed', unknown: 'quick.unknown' } as const;
+
+export const modeAssignmentMessages = {
+  unavailable: 'assignment.unavailable',
+  unsupported: 'assignment.unsupported',
+  rejected: 'assignment.rejected',
+  failed: 'assignment.failed',
+  uncertain: 'assignment.uncertain',
+  cancelled: 'assignment.cancelled',
+  mismatch: 'assignment.mismatch',
+} as const;
+export type ModeAssignmentFailure = {
+  status: keyof typeof modeAssignmentMessages;
+  hasApplyReceipt?: boolean;
+};
+export const modeAssignmentCode = (status: ModeAssignmentFailure['status']) => `RUNNER_ASSIGNMENT_${status.toUpperCase()}`;
+
+function appliedMode(application: ConfigApplication) {
+  if (application.verification !== 'verified') return;
+  const result = application.result;
+  const step = result?.results.find(step => step.setting === 'run_mode' && step.outcome === 'success');
+  if (result?.apply_status === 'applied' || result?.apply_status === 'partial' && step)
+    return result.current?.run_mode ?? step?.committed?.run_mode;
+}
 
 export class RunnerQuickConfig {
   detail: HubText = '';
@@ -105,7 +128,7 @@ export class RunnerQuickConfig {
         throw new HubError(msg('config.stalePlan'));
       config.resetDraft();
       config.setDraft(desired);
-      await config.createPlan();
+      const planOutcome = await config.createPlan();
       const plan = config.plan;
       this.confirmations = plan?.required_confirmations ?? [];
       this.accountReservationConfirmation = plan?.impact.account_selection === 'reservation';
@@ -121,7 +144,9 @@ export class RunnerQuickConfig {
         }
         if (plan?.errors.length) this.detail = msg('config.requestFailed', { code: plan.errors.join(', ') });
         else if (!this.confirmations.length) this.detail = config.error;
-        return;
+        const planFailure = planOutcome === 'rejected' || plan && plan.plan_status !== 'ready' ? 'rejected'
+          : planOutcome === 'outcome-unknown' ? 'uncertain' : 'failed';
+        return { planFailure } as const;
       }
       const change = plan.changes.model;
       if (reasoningAccount && (!same(reasoningAccount, config.settings?.account)
@@ -137,12 +162,21 @@ export class RunnerQuickConfig {
           for (const key of verified) Object.assign(committed, { [key]: step.committed[key] });
         }
         if (application.result.apply_status === 'applied') {
-          const { account, ...other } = application.plan.desired;
+          const { account, run_mode, root, ...other } = application.plan.desired;
           Object.assign(committed, other,
+            !run_mode && root !== undefined ? { root } : {},
             application.plan.impact.account_selection !== 'reservation' && account ? { account } : {});
         }
-        if (!application.result.outcome_unknown && desired.run_mode && committed.run_mode === desired.run_mode)
-          onModeConfirmed?.();
+        if (desired.run_mode) {
+          if (appliedMode(application) === desired.run_mode) {
+            committed.run_mode = desired.run_mode;
+            if (application.result.current?.root !== undefined) committed.root = application.result.current.root;
+            onModeConfirmed?.();
+          } else {
+            delete committed.run_mode;
+            delete committed.root;
+          }
+        }
         if (Object.keys(committed).length) owner?.synchronizeConfirmed(config, committed,
           confirmedSettings(application));
       });
@@ -165,6 +199,26 @@ export class RunnerQuickConfig {
       this.control.assignmentLocked = false;
       this.changed();
     }
+  }
+
+  async assignMode(mode: NonNullable<ConfigDesired['run_mode']>, root?: string): Promise<ModeAssignmentFailure | undefined> {
+    const { config } = this.control;
+    const previous = config.latestApplication;
+    const attempt = await this.change({ run_mode: mode, ...(root !== undefined && { root }) });
+    const application = config.latestApplication;
+    if (!application || application === previous) {
+      return { status: attempt?.planFailure ?? 'failed' };
+    }
+    const result = application.result;
+    if (application.receipt.state === 'rejected' || result?.apply_status === 'rejected')
+      return { status: 'rejected', hasApplyReceipt: true };
+    if (result?.apply_status === 'cancelled') return { status: 'cancelled', hasApplyReceipt: true };
+    if (application.receipt.state === 'failure' || application.receipt.state === 'not-sent'
+      || result?.apply_status === 'failed' || result?.apply_status === 'partial')
+      return { status: 'failed', hasApplyReceipt: true };
+    const confirmed = appliedMode(application);
+    if (confirmed === undefined) return { status: 'uncertain', hasApplyReceipt: result?.apply_status !== 'applied' };
+    if (confirmed !== mode) return { status: 'mismatch' };
   }
 
   async selectProvider(agentId: string, restoration?: EntryDefaults) {

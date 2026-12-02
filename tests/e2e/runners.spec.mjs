@@ -164,14 +164,14 @@ async function transport(page, freshTarget, referenceOptions) {
           return { root: args.location === '/fixture/other' ? '/fixture/other' : '/fixture/install', python: '/fixture/python' };
         }
         if (command === 'pty_open') {
-          count++;
+          const opening = ++count;
           const failure = referenceOptions?.failedLocations?.[args.request.runnerLocation];
           if (failure) throw failure;
           if (failNext) { failNext = false; throw { code: 'process-launch', detail: 'fixture process launch failed' }; }
           if (!['/fixture/install', '/fixture/other'].includes(args.request.runnerLocation)) throw new Error('Wrong configured installation');
-          const id = `pty-${count}`;
+          const id = `pty-${opening}`;
           sessions.set(id, { channel: args.onEvent, sequence: 0, control: { state: 'ready', activity: 'idle', observation: canonical(id), results: [],
-            features: { generation: count, results: [] },
+            features: { generation: opening, results: [] },
             clipboardStaging: !!referenceOptions?.clipboard } });
           if (referenceOptions?.inputBeforeReady) {
             const session = sessions.get(id);
@@ -179,7 +179,7 @@ async function transport(page, freshTarget, referenceOptions) {
           }
           if (referenceOptions?.work) {
             const { WorkFixture } = await import('/tests/fixtures/work.ts');
-            const fixture = new WorkFixture(id, count);
+            const fixture = new WorkFixture(id, opening);
             if (referenceOptions.workOperations) fixture.features.work.operations = [...referenceOptions.workOperations];
             fixture.mode = referenceOptions.workMode ?? 'started';
             for (const work of referenceOptions.workHistory ?? []) fixture.observations.set(work.observation_id, work);
@@ -229,8 +229,8 @@ async function transport(page, freshTarget, referenceOptions) {
           if (referenceOptions?.generatedImages) {
             sessions.get(id).control.generatedImagesSupported = true;
             sessions.get(id).images = referenceOptions.generatedImages.map((image, index) => ({ ...image,
-              imageId: (count * 10 + index).toString(16).padStart(32, '0') }));
-            if (count === 1 && referenceOptions.pauseFirstImage) {
+              imageId: (opening * 10 + index).toString(16).padStart(32, '0') }));
+            if (opening === 1 && referenceOptions.pauseFirstImage) {
               const session = sessions.get(id);
               session.imageReadGate = new Promise(resolve => { session.releaseImage = resolve; });
             }

@@ -537,8 +537,19 @@
     "target": "프로젝트 / 대상",
     "runMode": "실행 모드"
   },
+  "assignment": {
+    "result": "{{mode}} 할당이 완료되지 않았습니다. {{status}} ({{code}})",
+    "pending": "{{mode}} 준비 중…",
+    "unresolved": "{{mode}} 할당이 완료되지 않았습니다. {{status}} ({{code}}) Runner 빠른 설정 또는 허브 로그를 확인하세요.",
+    "unavailable": "Runner 설정을 사용할 수 없습니다.",
+    "unsupported": "Runner가 이 모드 변경을 지원하지 않습니다.",
+    "rejected": "Runner가 설정을 거부했습니다.",
+    "failed": "설정을 적용하지 못했습니다.",
+    "uncertain": "변경된 모드를 확인하지 못했습니다.",
+    "cancelled": "설정이 취소되었습니다.",
+    "mismatch": "Runner에서 다른 모드가 확인되었습니다."
+  },
   "hub": {
-    "launching": "Runner 생성 중…",
     "verifyFirst": "Runner를 추가하려면 설치 경로를 검증하세요",
     "newRunner": "새 Runner",
     "workspace": "작업 공간"

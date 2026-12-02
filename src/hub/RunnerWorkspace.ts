@@ -1,5 +1,6 @@
 import { msg, errorText, HubError, type HubText } from './i18n';
-import { emptyPresentation, type NavigationPresentation } from './RunnerNavigation';
+import { emptyPresentation, type NavigationPresentation, type RunMode } from './RunnerNavigation';
+import { runModes } from './runnerWork';
 import { recoveryRecord, type RecoveryRecord } from './RunnerRecovery';
 export type VerifiedContext = {
   target: { binding_state: string; owner: string; project: string };
@@ -47,7 +48,7 @@ function record(value: unknown): RunnerTabRecord | undefined {
 }
 
 function presentation(value: unknown, tabs: readonly RunnerTabRecord[]): NavigationPresentation | undefined {
-  if (!object(value) || Object.keys(value).some(k => !['executedModes', 'order', 'affinities'].includes(k))
+  if (!object(value) || Object.keys(value).some(k => !['executedModes', 'order', 'affinities', 'requestedPlacements'].includes(k))
     || !Array.isArray(value.executedModes) || !Array.isArray(value.order) || !object(value.affinities)
     || value.executedModes.some(m => !text(m) || !m)
     || new Set(value.executedModes).size !== value.executedModes.length
@@ -59,7 +60,16 @@ function presentation(value: unknown, tabs: readonly RunnerTabRecord[]): Navigat
     if (!uuid.test(id) || !text(mode) || !mode) return;
     if (ids.has(id)) affinities[id] = mode;
   }
-  return { executedModes: [...value.executedModes], order: value.order.filter(id => ids.has(id)), affinities };
+  const requestedPlacements: Record<string, RunMode> = {};
+  if (value.requestedPlacements !== undefined) {
+    if (!object(value.requestedPlacements)) return;
+    for (const [id, mode] of Object.entries(value.requestedPlacements)) {
+      if (!uuid.test(id) || !runModes.includes(mode as RunMode)) return;
+      if (ids.has(id)) requestedPlacements[id] = mode as RunMode;
+    }
+  }
+  return { executedModes: [...value.executedModes], order: value.order.filter(id => ids.has(id)), affinities,
+    ...(Object.keys(requestedPlacements).length ? { requestedPlacements } : {}) };
 }
 
 export class RunnerWorkspace {

@@ -1,6 +1,9 @@
 import { invoke } from '@tauri-apps/api/core';
 import { i18n, t, type MessageKey } from './i18n';
 import { slashCommandMaxBytes } from './RunnerTypedRun';
+import { modeAssignmentCode, modeAssignmentMessages, type ModeAssignmentFailure } from './RunnerQuickConfig';
+import { runModes } from './runnerWork';
+import { runModeLabel } from './runModeLabel';
 
 export type HubEvent = { component: string; operation: string; runner: string; target: string;
   expected: string; actual: string; code: string; nextAction: string };
@@ -34,6 +37,16 @@ export function formatHubTimestamp(timestamp: number) {
 }
 
 export function formatHubRecord(record: HubEvent) {
+  if (record.operation === 'runner-mode-assignment') {
+    const mode = runModes.find(mode => mode === record.expected);
+    const status = record.actual as ModeAssignmentFailure['status'];
+    if (mode && Object.hasOwn(modeAssignmentMessages, status)) {
+      const runner = /^Runner \d+$/.test(record.runner) ? record.runner : '';
+      const detail = t('assignment.result', { mode: runModeLabel(mode), status: t(modeAssignmentMessages[status]),
+        code: modeAssignmentCode(status) });
+      return { category: t('hubLog.categories.settings'), message: [runner, detail].filter(Boolean).join(' · '), tone: 'warning' };
+    }
+  }
   const oversizedTypedRun = record.component === 'delivery' && record.operation === 'typed-run'
     && record.actual === 'not-sent' && record.code === 'runtime.control.slashCommandTooLong';
   const modern = oversizedTypedRun

@@ -32,7 +32,8 @@ export function RunnerQuickSettings({ session }: { session: RunnerSession }) {
   const { control, quick } = session, { config } = control;
   const observation = control.snapshot.state === 'ready' ? control.snapshot.observation : undefined;
   const effective = observation?.selection, location = observation?.context_location;
-  const pending = config.busy || quick.interactionBusy;
+  const pending = config.busy || quick.interactionBusy || session.modeAssignment?.state === 'pending';
+  const available = quick.available && session.modeAssignment?.state !== 'pending';
   const catalog = config.currentCatalog;
   const settings = config.settings;
   const current = settings?.account && settings.model && {
@@ -40,7 +41,7 @@ export function RunnerQuickSettings({ session }: { session: RunnerSession }) {
     account: settings.account, model: settings.model, service_tier: settings.service_tier,
   };
   const canEdit = !!effective?.agent_id && effective.agent_id !== 'none'
-    && quick.available && config.supports('plan') && config.supports('apply');
+    && available && config.supports('plan') && config.supports('apply');
   const providers = config.providerOutcomeUnknown ? undefined : config.providers?.providers;
   const root = location?.kind === 'direct_root' ? location.path : '';
   const locationLabel = location?.kind === 'target' ? location.label
@@ -64,11 +65,14 @@ export function RunnerQuickSettings({ session }: { session: RunnerSession }) {
     reservedAccount={config.reservedAccount} unavailableReason={unavailableReason}
     mode={session.requestedRunMode ?? observation?.run_mode} root={root} locationLabel={locationLabel} catalog={catalog}
     optionsFor={account => config.optionsFor(account)} providers={providers} pending={pending}
-    canEdit={canEdit} available={quick.available} supported={supported}
-    canOpen={field => quick.available && !!effective?.agent_id && (field === 'provider'
+    canEdit={canEdit} available={available} supported={supported}
+    canOpen={field => available && !!effective?.agent_id && (field === 'provider'
       ? config.supports('providers') : canEdit && config.supports('inspect'))}
     selectProvider={provider => void quick.selectProvider(provider)}
-    change={(desired, account) => quick.change(desired, account)}
+    change={async (desired, account) => {
+      const result = await quick.change(desired, account);
+      if (result?.account) return { account: result.account };
+    }}
     loading={field => field === 'provider' ? config.providersRefreshing : config.optionsRefreshing}
     error={field => field === 'provider' ? config.providersError : config.optionsError}
     feedback={<RunnerFeedback quick={quick} pending={pending}

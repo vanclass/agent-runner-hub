@@ -7,6 +7,7 @@ export type NavigationPresentation = {
   executedModes: string[];
   order: string[];
   affinities: Record<string, string>;
+  requestedPlacements?: Record<string, RunMode>;
 };
 export type RunnerDomain = { id: 'runner' | RunMode; runners: readonly RunnerView[] };
 export type DomainCapture = { domain: RunnerDomain['id']; ids: readonly string[] };
@@ -28,11 +29,15 @@ export class RunnerNavigation {
   restore(value: NavigationPresentation) { this.value = structuredClone(value); }
   forget(id: string, work: RunnerWork) {
     this.provisionalModes.delete(id);
+    delete this.value.requestedPlacements?.[id];
     delete this.value.affinities[id];
     this.value.order = this.value.order.filter(candidate => candidate !== id);
     this.latest.get(work)?.delete(id);
   }
   beginPlacement(id: string, mode: RunMode) { this.provisionalModes.set(id, mode); }
+  requestPlacement(id: string, mode: RunMode) {
+    (this.value.requestedPlacements ??= {})[id] = mode;
+  }
   settlePlacement(id: string, work: RunnerWork, verifiedMode?: string) {
     if (!this.provisionalModes.delete(id)) return;
     const mode = runModes.find(candidate => candidate === verifiedMode);
@@ -53,6 +58,7 @@ export class RunnerNavigation {
     if (newest && newest.work!.started_event_id > (seen.get(id) ?? 0)) {
       seen.set(id, newest.work!.started_event_id);
       this.value.affinities[id] = newest.work!.run_mode as RunMode;
+      delete this.value.requestedPlacements?.[id];
     } else if (!newest && !this.value.affinities[id] && runModes.includes(context as RunMode)) {
       this.value.affinities[id] = context as RunMode;
     }
@@ -60,6 +66,7 @@ export class RunnerNavigation {
   confirmMode(id: string, work: RunnerWork, mode: RunMode) {
     this.observe(id, work);
     this.value.affinities[id] = mode;
+    delete this.value.requestedPlacements?.[id];
   }
   project(runners: readonly RunnerView[], display: DomainDisplay): RunnerDomain[] {
     const ordered = [...runners].sort((a, b) => {
@@ -68,7 +75,8 @@ export class RunnerNavigation {
     });
     if (display === 'unified') return [{ id: 'runner', runners: ordered }];
     const placement = (runner: RunnerView) => {
-      const mode = this.provisionalModes.get(runner.id) ?? this.value.affinities[runner.id];
+      const mode = this.value.requestedPlacements?.[runner.id]
+        ?? this.provisionalModes.get(runner.id) ?? this.value.affinities[runner.id];
       return runModes.includes(mode as RunMode) ? mode : 'task-run';
     };
     return runModes.map(mode => ({ id: mode, runners: ordered.filter(runner => placement(runner) === mode) }))

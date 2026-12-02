@@ -644,8 +644,10 @@ export class RunnerConfigService {
       this.error = msg('config.notReady'); this.changed(); return;
     }
     this.activity = 'planning'; this.changed();
+    let outcome: FeatureResult['state'] | undefined;
     try {
       const receipt = await this.request({ operation: 'session_config.plan', api_version: 1, desired });
+      outcome = receipt.state;
       this.assertIdentity(identity);
       const reply = this.completion(receipt);
       if (!isPlan(reply) || !same(reply.desired, desired) || (reply.plan_status === 'ready' && receipt.state !== 'accepted'))
@@ -656,6 +658,7 @@ export class RunnerConfigService {
       this.planned = { identity: copy(identity), draftVersion: version };
     } catch (reason) { this.error = errorText(reason); }
     finally { if (!this.closed) this.activity = 'idle'; this.changed(); }
+    return outcome;
   }
   private publishConfirmation(application: ConfigApplication) {
     if (!application.result) return;

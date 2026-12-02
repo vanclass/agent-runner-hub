@@ -186,7 +186,32 @@ export function backgroundWorkspace(runnerRoot) {
       assert.deepEqual(identity(await visibleConnection(browser, runnerRoot)), identity(connection));
       assert.equal(await settings.savedTab(second), null);
       await hub.wait(() => observations.exited(removedConnection.session), 'Removed Runner with an unsent draft did not exit');
-      return { restored, removed: identity(removedConnection), surviving: identity(connection) };
+      await settings.edit('domainDisplay', 'run-mode');
+      await hub.wait(async () => (await tabs.inventory()).domains.some(domain => domain.id === savedMode),
+        'Restored Run Mode domain was unavailable for rapid Add');
+      await browser.execute(mode => {
+        const add = document.querySelector(`[data-domain="${mode}"] .add-runner`);
+        if (!add || add.disabled) throw new Error('Domain Add was unavailable');
+        add.click();
+        if (add.disabled) throw new Error('The first Add disabled its domain action');
+        add.click();
+      }, savedMode);
+      let added;
+      await hub.wait(async () => {
+        const inventory = await tabs.inventory();
+        added = inventory.domains.find(domain => domain.id === savedMode)?.tabs.filter(tab => tab.id !== first);
+        return added?.length === 2 && inventory.active === added[1].id;
+      }, 'Rapid additions did not immediately select and publish two distinct tabs in the clicked domain');
+      const additions = [];
+      for (const tab of added) {
+        await tabs.select(tab.id);
+        const native = await visibleConnection(browser, runnerRoot);
+        assert.equal(native.tab, tab.id);
+        assert.ok((await tabs.inventory()).domains.find(domain => domain.id === savedMode)?.tabs.some(row => row.id === tab.id));
+        additions.push(identity(native));
+      }
+      assert.equal(new Set([connection.session, ...additions.map(item => item.session)]).size, 3);
+      return { restored, removed: identity(removedConnection), surviving: identity(connection), requestedDomain: savedMode, additions };
     }
   });
 }

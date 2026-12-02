@@ -34,9 +34,9 @@ export function registerRunnerAddDirectory({ test, expect, transport, configure,
     await ready(page);
     await expect(page.locator('.toolbar .new-runner')).toHaveCount(0);
     await expect(page.locator('.runner-row')).toHaveCount(0);
-    await add(page).evaluate(button => { button.click(); button.click(); });
+    await add(page).click();
     await expect(page.locator('.runner-row')).toHaveCount(1);
-    await expect(page.locator('.runner-row .nav-row')).toBeFocused();
+    await expect(page.locator('.runner-row .nav-row')).toHaveAttribute('aria-current', 'page');
     await expect(page.locator('.xterm-rows')).toContainText('pty-1: 안녕 🌍');
     await expect.poll(() => page.evaluate(() => window.__nativeFixture.count())).toBe(2);
     expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual([]);
@@ -46,8 +46,9 @@ export function registerRunnerAddDirectory({ test, expect, transport, configure,
     await expect(page.locator('.xterm-rows')).toContainText('pty-2: 안녕 🌍');
     await home(page);
     await expect(page.locator('.spare-status')).toHaveCount(0);
-    await page.getByLabel('Single Entry instructions', { exact: true }).fill('same append order');
-    await page.getByRole('button', { name: 'Assign instruction', exact: true }).click();
+    const instructions = page.getByLabel('Single Entry instructions', { exact: true });
+    await instructions.fill('same append order');
+    await instructions.press('Enter');
     await expect.poll(() => page.evaluate(() => [...window.__nativeFixture.sessions.values()].map(s => s.feature.work).filter(Boolean)), { timeout: 35000 }).toEqual(expect.arrayContaining([expect.objectContaining({ started_event_id: expect.any(Number), work_id: expect.any(Object) })]));
     await expect(page.locator('.runner-name')).toHaveText(['Runner 1', 'Runner 2', 'Runner 3']);
     await expect(page.locator('.runner-domain .add-runner')).toBeVisible();
@@ -59,21 +60,34 @@ export function registerRunnerAddDirectory({ test, expect, transport, configure,
     await expect(page.locator('.runner-name')).toHaveText(['Runner 1', 'Runner 2', 'Runner 3']);
     await expect(page.locator('.runner-domain .add-runner')).toBeVisible();
   });
-  test('add directory: fallback launch is single flight and a failed launch has one honest diagnostic tab', async ({ page }) => {
+  test('add directory: a pending fresh launch admits another click and retains its own failure', async ({ page }) => {
     await transport(page); await configure(page);
-    await page.evaluate(() => {
+    await page.evaluate(async () => {
       const f = window.__nativeFixture;
       f.sessions.get('pty-1').control.state = 'disconnected';
-      f.failNext();
+      await f.publish('pty-1');
     });
     await expect.poll(() => page.evaluate(() => window.__nativeFixture.closed.includes('pty-1'))).toBe(true);
-    await add(page).evaluate(button => { button.click(); button.click(); });
+    await page.evaluate(() => {
+      const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
+      let first = true;
+      native.invoke = async (command, args) => {
+        if (command !== 'pty_open' || !first) return invoke(command, args);
+        first = false;
+        await new Promise(resolve => { window.__releaseFailedAdd = resolve; });
+        window.__nativeFixture.failNext();
+        return invoke(command, args);
+      };
+    });
+    await add(page).click();
     await expect(page.locator('.runner-row')).toHaveCount(1);
-    await expect(page.getByRole('alert').filter({ hasText: 'fixture process launch failed' })).toBeVisible();
-    expect(await page.evaluate(() => window.__nativeFixture.count())).toBe(2);
+    await expect(add(page)).toBeEnabled();
     await add(page).click();
     await expect(page.locator('.runner-row')).toHaveCount(2);
-    await expect(page.locator('.terminal-host .xterm-screen')).toBeVisible();
+    await expect(page.locator('.xterm-rows')).toContainText('pty-2: 안녕 🌍');
+    await page.evaluate(() => window.__releaseFailedAdd());
+    await page.locator('.runner-row .nav-row').first().click();
+    await expect(page.getByRole('alert').filter({ hasText: 'fixture process launch failed' })).toBeVisible();
     expect(await page.evaluate(() => window.__nativeFixture.count())).toBe(3);
     await expect(page.locator('.runner-domain .add-runner')).toBeVisible();
   });
@@ -111,7 +125,7 @@ export function registerRunnerAddDirectory({ test, expect, transport, configure,
       expect(await page.evaluate(() => window.__directoryPicker.resolves)).toBe(0);
       await expect(add(page)).toBeEnabled();
       await page.getByRole('navigation').locator('.single-entry').focus();
-      await page.keyboard.press('Tab'); await page.keyboard.press('Tab'); await expect(add(page)).toBeFocused();
+      await page.keyboard.press('Tab'); await expect(add(page)).toBeFocused();
       await page.keyboard.press('Enter');
       await expect(page.locator('.runner-row')).toHaveCount(1);
       const row = await page.locator('.runner-row').boundingBox(), plus = await add(page).boundingBox();

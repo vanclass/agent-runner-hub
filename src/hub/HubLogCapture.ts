@@ -2,6 +2,7 @@ import type { HubText } from './i18n';
 import { isInputAttempt } from './runnerWork';
 import type { RunnerSessions } from './RunnerSessions';
 import type { HubEvent, HubLog } from './HubLog';
+import { modeAssignmentCode } from './RunnerQuickConfig';
 
 const token = (value: unknown) => typeof value === 'string' && /^[a-zA-Z0-9_.:/ -]{1,256}$/.test(value) ? value : '';
 const diagnosticCode = (value: unknown) => typeof value === 'string' && /^[A-Z][A-Z0-9_]{0,127}$/.test(value) ? value : '';
@@ -42,6 +43,13 @@ export function createHubLogCapture(log: HubLog) {
         component, operation, runner, target: destination, expected: 'confirmed-outcome', actual,
         code: diagnostic, nextAction: 'inspect-operation-status' });
       const snapshot = session.control.snapshot;
+      const assignment = session.modeAssignment;
+      if (assignment?.state === 'unresolved' && !assignment.failure.hasApplyReceipt) {
+        const { status } = assignment.failure;
+        once(`${id}:mode-assignment`, { component: 'settings', operation: 'runner-mode-assignment',
+          runner: `Runner ${view.createdOrder}`, target: '', expected: assignment.mode, actual: status,
+          code: modeAssignmentCode(status), nextAction: 'inspect-runner-settings' });
+      }
       const target = snapshot.observation?.target;
       const destination = target ? token(`${target.owner}/${target.project}`) : '';
       if (['running', 'failed', 'exited'].includes(view.status))

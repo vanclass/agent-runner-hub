@@ -167,6 +167,7 @@ export class ConfigFixture {
           return { setting, outcome: 'success', owner_status: 'SUCCESS', committed };
         });
         this.revision = 'e'.repeat(64); this.applied = true;
+        if (this.fault === 'applied-mode-mismatch') this.current.run_mode = 'task-run';
         result.state = this.applyOutcome ? this.applyOutcome === 'unknown' ? 'outcome-unknown' : 'failure' : 'accepted';
         result.reply = { api_version: 1, apply_status: this.applyOutcome || 'applied', atomic: false,
           results, outcome_unknown: this.applyOutcome === 'unknown', revision: this.revision, current: copy(this.current),
