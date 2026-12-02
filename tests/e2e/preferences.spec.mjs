@@ -108,6 +108,28 @@ test('saved Korean is ready for the first rendered shell and survives a new page
   await testInfo.attach('korean-cold-start', { body: await page.screenshot(), contentType: 'image/png' });
   await next.close();
 });
+for (const { group, entry, taller } of [
+  { group: 'settings', entry: 'notification-sounds', taller: 'flyout' },
+  { group: 'view', entry: 'terminal-theme', taller: 'flyout' },
+  { group: 'settings', entry: 'language', taller: 'parent' },
+]) {
+  test(`application menu panels size independently for ${entry} in Korean/Black`, async ({ page }) => {
+    await seed(page, JSON.stringify({ ...defaults, language: 'ko', theme: 'black' }));
+    await page.goto('/tests/fixtures/hub.html');
+    await openAppEntry(page, group, entry);
+
+    const parent = page.locator('#application-menu-panel');
+    const flyout = page.locator('#application-menu-flyout');
+    await expect(parent).toBeVisible();
+    await expect(flyout).toBeVisible();
+    const parentBox = await parent.boundingBox();
+    const flyoutBox = await flyout.boundingBox();
+    expect(parentBox.y).toBeCloseTo(flyoutBox.y);
+    const heightDifference = flyoutBox.height - parentBox.height;
+    expect(taller === 'flyout' ? heightDifference : -heightDifference).toBeGreaterThan(0);
+  });
+}
+
 for (const language of ['en', 'ko']) for (const theme of ['light', 'black']) {
   test(language + '/' + theme + ' language changes preserve selection, draft, keyboard access and layout', async ({ page }, testInfo) => {
     await seed(page, JSON.stringify({ ...defaults, language, theme }));

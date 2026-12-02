@@ -23,6 +23,7 @@
 }
 .application-menu-panels {
   position: absolute; z-index: 2; inset-inline-start: 0; top: calc(100% + 5px); display: flex;
+  align-items: flex-start;
 }
 .application-menu-panels > .application-menu-panel { position: static; flex: none; width: var(--parent-width); }
 .application-menu-panels > #application-menu-flyout { width: var(--flyout-width); }
