@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { getCurrentWindow } from '@tauri-apps/api/window';
 import { RunnerSessions } from './RunnerSessions';
+import { useHubWindowLifecycle } from './useHubWindowLifecycle';
 import { Sidebar } from './Sidebar';
 import { Workspace } from './Workspace';
 import { useHubFileDrop, runnerAttachmentsDisabled } from './hubFileDrop';
@@ -80,18 +80,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
     setRootRequest(undefined);
   }
   useEffect(() => sessions.retain(), [sessions]);
-  useEffect(() => {
-    const closing = () => sessions.intentionalShutdown();
-    window.addEventListener('beforeunload', closing);
-    let removed = false;
-    let unlisten: (() => void) | undefined;
-    void Promise.resolve().then(() => {
-      if (!removed) return getCurrentWindow().onCloseRequested(closing);
-    }).then(stop => {
-      if (removed) stop?.(); else unlisten = stop;
-    }).catch(() => { /* Browser previews have no native window. */ });
-    return () => { removed = true; unlisten?.(); window.removeEventListener('beforeunload', closing); };
-  }, [sessions]);
+  const windowIssue = useHubWindowLifecycle(sessions);
   useHubShortcuts(shortcuts, runners.map(runner => runner.id), selectedId === null && !!installation, {
     selectedId,
     select: id => { setSelectedId(id); requestAnimationFrame(() => {
@@ -191,6 +180,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
     </header>
     {preferences.issue && <p role="alert" className="runner-error preferences-error">{tr(preferences.issue)}</p>}
     {sessions.workspace.issue && <p role="alert" className="runner-error">{tr(sessions.workspace.issue)}</p>}
+    {windowIssue && <p role="alert" className="runner-error">{tr(windowIssue)}</p>}
     {launchError && <p role="alert" className="runner-error">{tr(launchError)}</p>}
     <div ref={workspace} className="shell-body">
       <Sidebar domains={domains} runners={allRunners} domainDisplay={domainDisplay}

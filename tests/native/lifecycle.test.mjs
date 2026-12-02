@@ -10,7 +10,11 @@ function fixture(overrides = {}) {
   const hidden = { pid: 123, hwnd: 42, visible: false, activationObserved: false };
   const shown = { ...hidden, visible: true, foregroundAbove: true };
   let visible = false;
-  const browser = { async deleteSession() { calls.push('deleteSession'); } };
+  const browser = {
+    async deleteSession() { calls.push('deleteSession'); },
+    async switchToWindow(label) { assert.equal(label, 'main'); calls.push('switch-to-main'); },
+    async execute() { calls.push('request-exit'); },
+  };
   const owner = { pid: 123,
     async request(action) {
       calls.push(action);
@@ -87,6 +91,17 @@ test('background mode never shows a native window', async () => {
   assert.equal(result.outcome, 'passed');
   assert.ok(!f.calls.includes('show'));
   assert.ok(!f.calls.includes('capture'));
+});
+
+test('Windows requests explicit exit before observing process settlement on restart and teardown', async () => {
+  const f = fixture();
+  const result = await executeCase({
+    ...spec('windows-shutdown', f.calls),
+    async afterRestart() { assert.ok(f.calls.includes('stop')); },
+  }, { platform: 'win32' }, f.resources);
+  assert.equal(result.outcome, 'passed');
+  assert.deepEqual(f.calls.filter(call => ['switch-to-main', 'request-exit', 'stop', 'deleteSession', 'show'].includes(call)),
+    ['switch-to-main', 'request-exit', 'stop', 'switch-to-main', 'request-exit', 'stop']);
 });
 
 test('a background case fails if its Hub becomes visible during actions', async () => {
@@ -206,7 +221,7 @@ test('focus-required mode stays nonactivating until ready and settles before dri
     async settle() { f.calls.push('settle'); return { authority: 'fixture only' }; }
   }, { platform: 'win32' }, f.resources);
   assert.equal(result.outcome, 'passed');
-  assert.ok(f.calls.indexOf('settle') < f.calls.indexOf('deleteSession'));
+  assert.ok(f.calls.indexOf('settle') < f.calls.indexOf('request-exit'));
   assert.equal(result.stages.afterActions.activationObserved, true);
 });
 
@@ -217,7 +232,7 @@ test('unsettled focus-required authority preserves driver, process and profile',
   }, { platform: 'win32' }, f.resources);
   assert.equal(result.outcome, 'failed');
   assert.equal(result.cleanupErrors[0].stage, 'case-settlement');
-  for (const call of ['deleteSession', 'stop', 'release']) assert.ok(!f.calls.includes(call));
+  for (const call of ['request-exit', 'deleteSession', 'stop', 'release']) assert.ok(!f.calls.includes(call));
 });
 
 test('ordinary path still fails if actions activate the owned Hub', async () => {

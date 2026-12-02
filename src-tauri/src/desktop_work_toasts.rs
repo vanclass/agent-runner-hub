@@ -1,6 +1,7 @@
 #[path = "desktop_work_displays.rs"]
 mod displays;
 
+use crate::hub_window::{activate, MAIN};
 use serde::Deserialize;
 use std::{io, ptr::null_mut, sync::Mutex};
 use tauri::{AppHandle, Emitter, EventTarget, Manager, Runtime, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Window, WindowEvent};
@@ -13,10 +14,10 @@ use windows_sys::Win32::{
     UI::{
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::{
-            GetClientRect, GetWindowLongPtrW, GetWindowRect, IsIconic, IsWindowVisible,
-            SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE,
+            GetClientRect, GetWindowLongPtrW, GetWindowRect, IsWindowVisible,
+            SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE,
             HWND_TOPMOST, MA_NOACTIVATE, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE,
-            SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_RESTORE, WM_MOUSEACTIVATE,
+            SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, WM_MOUSEACTIVATE,
             WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
             DBT_DEVNODES_CHANGED, SPI_SETWORKAREA, WM_DEVICECHANGE, WM_DISPLAYCHANGE,
             WM_NCDESTROY, WM_SETTINGCHANGE,
@@ -24,7 +25,6 @@ use windows_sys::Win32::{
     },
 };
 
-const MAIN: &str = "main";
 const TOASTS: &str = "work-completion-toasts";
 const DISPLAYS_CHANGED: &str = "desktop-work-displays-changed";
 // 카드 너비입니다. 늘리면 더 긴 이름을 표시하고, 줄이면 화면을 덜 가립니다.
@@ -277,12 +277,7 @@ pub fn desktop_work_toasts_activate<R: Runtime>(
         if !settings.enabled || settings.generation != generation { return; }
         let Some(main) = toast.app_handle().get_webview_window(MAIN) else { return };
         if activate_hub {
-            if let Ok(hwnd) = main.hwnd() {
-                unsafe {
-                    if IsIconic(hwnd.0) != 0 || IsWindowVisible(hwnd.0) == 0 { ShowWindow(hwnd.0, SW_RESTORE); }
-                    SetForegroundWindow(hwnd.0);
-                }
-            }
+            let _ = activate(&main);
         }
         let _ = main.emit_to(EventTarget::webview_window(MAIN), "desktop-work-toast-clicked",
             serde_json::json!({ "tabId": tab_id, "workId": work_id, "activateHub": activate_hub }));

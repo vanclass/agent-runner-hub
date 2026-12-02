@@ -2,6 +2,21 @@ import assert from 'node:assert/strict';
 import { defineNativeCase, outcome } from './case.mjs';
 import { until, noActivation, displayed } from './observations.mjs';
 
+async function endSession(browser, platform) {
+  if (platform !== 'win32') return browser.deleteSession();
+  await browser.switchToWindow('main');
+  // Use the tray's persistence handoff. The in-process WebDriver listener
+  // and its session retire with the Hub, which the native owner observes.
+  await browser.execute(() => {
+    window.setTimeout(() => {
+      void window.__TAURI_INTERNALS__.invoke('plugin:event|emit_to', {
+        target: { kind: 'WebviewWindow', label: 'main' },
+        event: 'hub-exit-requested', payload: null,
+      });
+    }, 0);
+  });
+}
+
 // One invocation, one case, one process/profile and one driver session.
 // Resource owners implement settlement; this pipeline orders those boundaries.
 export async function executeCase(spec, environment, resources) {
@@ -67,7 +82,9 @@ export async function executeCase(spec, environment, resources) {
         noActivation(evidence.stages.beforeRestart);
         assert.equal(evidence.stages.beforeRestart.visible, false, 'Background Hub became visible before restart');
       }
-      await browser.deleteSession(); browser = undefined;
+      const connected = browser;
+      browser = undefined;
+      await endSession(connected, environment.platform);
       evidence.firstTeardown = await owner.stop();
       noActivation(evidence.firstTeardown);
       assert.equal(evidence.firstTeardown.stopped, true);
@@ -124,8 +141,10 @@ export async function executeCase(spec, environment, resources) {
       }
     }
     if (browser && mayTeardown) {
-      try { await browser.deleteSession(); }
-      catch (error) { cleanupErrors.push({ stage: 'driver', message: error.message }); }
+      try { await endSession(browser, environment.platform); }
+      catch (error) {
+        cleanupErrors.push({ stage: environment.platform === 'win32' ? 'exit-request' : 'driver', message: error.message });
+      }
     }
     if (owner && mayTeardown) {
       try {

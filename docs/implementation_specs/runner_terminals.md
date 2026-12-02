@@ -208,6 +208,16 @@ Progress reports completed, active, pending, removed and failed outcomes. Succes
 
 ## Native launch and shutdown
 
+### Windows tray lifecycle
+
+The Windows desktop Hub uses its application icon in the native system tray. The tray menu follows the Hub language and offers Open Hub and Exit, or 허브 열기 and 종료. The main window's X hides the existing window without prompting. The mounted Hub, selected tab, drafts, attachments, authenticated Runner sessions and PTYs stay live. PTY parsing and work-completion delivery continue while hidden. If the tray icon is unavailable or hiding fails, the window stays reachable and the Hub reports the failure.
+
+Clicking the icon or choosing Open Hub shows the same main window and requests foreground activation. Completion-card activation uses the same native operation. Windows controls foreground admission. [Windows Hub window owner](../../src-tauri/src/hub_window.rs)
+
+Tray Exit sends an explicit request to the main WebView. The Hub calls `RunnerSessions.intentionalShutdown()` to save the workspace and stop recovery before requesting native destruction. Destruction closes the notification window and invokes `Sessions.close_window()` for the owned PTYs. Tauri exits after its windows close. Relaunch restores the durable tab records under the existing workspace contract. [WebView shutdown handoff](../../src/hub/useHubWindowLifecycle.ts) · [Native teardown](../../src-tauri/src/desktop_terminal.rs) · [Native restart verification](native_automation.md#windows-process-window-and-observation)
+
+### Runner process ownership
+
 `src-tauri/src/desktop_terminal/runner.rs` uses the selected Workspace root containing `src/runner/__main__.py`, regardless of the checkout directory name. The interpreter must use that root's `local/runtime/python-env/` and import its `src/runner/__init__.py`. Windows launch resolves the underlying interpreter and supplies the managed venv launcher context, avoiding an extra venv redirector PID while retaining the same environment. Fresh, spare, restored and replacement sessions share the retained `-I -m runner run --repo-root <workspace> --hub-presentation` launch. Runner suppresses its regular composer and Context Footer at the source. Hub receives original PTY output and applies its independent terminal theme. Shell aliases are not executables. Invocation-scoped Runner coordination variables and Python path overrides are removed from the launch environment. Runner source, environments, credentials and runtime data stay in the configured installation.
 
 On Windows, verification still uses the canonical filesystem identity, while returned DOS/UNC installation paths use ordinary external argument spelling. This prevents verbatim canonicalization prefixes from creating a mismatch with paths reported by Runner's App Server. Other device path kinds retain their original spelling.

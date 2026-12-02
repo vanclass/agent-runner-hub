@@ -52,7 +52,11 @@ try {
         stage('Starting owned Vite server', 'Binding an owned loopback listener' + (port === undefined ? '.' : ' on port ' + port + '.'));
         server = await startDevServer(root, port, signal);
         stage('Development server ready', server.origin + '; frontend changes reload from this checkout.');
-        stage('Opening Tauri desktop window', 'Frontend edits reload from this checkout. Close the native window or press Ctrl+C to stop; the checkout build lease remains owned until cleanup.');
+        const stopHint = process.platform === 'win32' && nativeConfig.build?.features?.includes('desktop-terminal')
+          ? 'Closing the window hides Hub to the system tray. Choose Exit from the tray or press Ctrl+C to stop.'
+          : 'Close the native window or press Ctrl+C to stop.';
+        stage('Opening Tauri desktop window', 'Frontend edits reload from this checkout. ' + stopHint
+          + ' The checkout build lease remains owned until cleanup.');
         const override = ownedOverride(config.output, server.origin, process.platform, nativeConfig.app?.windows, root);
         const result = await command(process.execPath, [environment.cli, 'dev', '--target', targetTriple,
           '--config', JSON.stringify(override), '--no-watch', '--', '--locked'], backend, signal, { env, quiet: false });

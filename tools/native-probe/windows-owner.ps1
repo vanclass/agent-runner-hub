@@ -19,7 +19,6 @@ public static class ProbeWindows {
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder text, int count);
   [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h, uint command);
   [DllImport("user32.dll", SetLastError=true)] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int height, uint flags);
-  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);
   public static ConcurrentQueue<uint> ForegroundPids = new ConcurrentQueue<uint>();
   public static Timer Monitor;
@@ -105,8 +104,6 @@ try {
   if ($started) {
     $forced = $false
     if (-not $owned.HasExited) {
-      $window = [ProbeWindows]::Window($owned.Id)
-      if ($window -ne [IntPtr]::Zero) { $null = [ProbeWindows]::PostMessage($window, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) }
       if (-not $owned.WaitForExit($BudgetMs)) { $owned.Kill(); $forced = $true; $owned.WaitForExit() }
     }
     [ProbeWindows]::Monitor.Dispose()

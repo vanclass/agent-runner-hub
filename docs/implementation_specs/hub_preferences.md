@@ -62,7 +62,7 @@ The native window shows without activation or a taskbar entry. Its input region 
 
 When copying is enabled, a card click writes the exact revision from the held TaskRun Work observation to the Windows clipboard before invoking the native click command. Revision evidence stays in the in-memory card state and is never rendered. Direct Run, Issue Run and Subagent Run supply no copyable revision. The toast window uses the existing TauriNativeIO clipboard plugin with text-write permission scoped to that window.
 
-The native click proceeds after a clipboard failure or when revision evidence is absent. With activation enabled it restores a minimized Hub, requests Windows foreground activation and selects the originating Runner tab. Windows controls whether a foreground request succeeds. With activation disabled, the Hub window and selected tab are left alone. Both branches dismiss only the card identified by its Runner tab and Work. Closing the main Hub destroys the notification window and releases the queue.
+The native click proceeds after a clipboard failure or when revision evidence is absent. With activation enabled it uses the Hub's native activation operation to restore the same minimized or tray-hidden window and selects the originating Runner tab. With activation disabled, the Hub window and selected tab are left alone. Both branches dismiss only the card identified by its Runner tab and Work. The notification queue operates while the Hub is hidden. Explicit Exit destroys the notification window and releases the queue. [Windows tray lifecycle](runner_terminals.md#windows-tray-lifecycle)
 
 ## Single Entry boundary and reuse
 
