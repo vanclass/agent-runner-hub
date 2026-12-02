@@ -432,6 +432,9 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     const name = await from.locator('.runner-name').innerText();
     const id = await from.getAttribute('data-runner-id');
     const margin = await from.evaluate(row => parseFloat(getComputedStyle(row).marginBottom));
+    // A previous drop can clear its drag markers before the rows finish moving.
+    await expect(from).toHaveCSS('transform', 'none');
+    await expect(to).toHaveCSS('transform', 'none');
     const { from: baseline, target, x, y } = await hoverDrop(page, from, to, after);
     const preview = page.locator('.runner-drag-preview');
     const slot = page.locator('.runner-drop-space');
@@ -478,7 +481,6 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     else await expect(field).toBeEnabled();
   }
   test('navigation production domains observe starts, persist, add and reorder without changing ownership', async ({ page }, info) => {
-    await page.emulateMedia({ reducedMotion: 'reduce' });
     await transport(page, undefined, { auto: true, work: true }); await configure(page);
     await expect(domain(page, 'runner')).toBeVisible(); await expect(domain(page, 'runner').locator('.runner-row')).toHaveCount(0);
     await display(page, 'run-mode');
