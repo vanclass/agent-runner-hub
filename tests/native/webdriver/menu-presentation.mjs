@@ -6,6 +6,36 @@ import { readyInstalledHub } from './runner-flow.mjs';
 
 const formats = JSON.parse(readFileSync(new URL('../../../src-tauri/src/preview_formats.json', import.meta.url), 'utf8'));
 
+async function observePanelHeights(browser, { settings, dom }) {
+  const observations = [];
+  for (const { group, entry, taller } of [
+    { group: 'settings', entry: 'notification-sounds', taller: 'flyout' },
+    { group: 'view', entry: 'terminal-theme', taller: 'flyout' },
+    { group: 'settings', entry: 'language', taller: 'parent' },
+  ]) {
+    await settings.openMenu(group);
+    // A click with zero detail opens the single-panel keyboard submenu.
+    await dom.dispatch(`#application-menu-panel [data-menu-item="${entry}"]`,
+      'click', { detail: 1, button: 0 }, 'MouseEvent');
+    const panels = await browser.execute(() => {
+      function measure(id) {
+        const panel = document.getElementById(id);
+        if (!panel) return null;
+        const { top, height, width, bottom, left, right } = panel.getBoundingClientRect();
+        const { display, visibility, opacity, maxHeight, overflowY } = getComputedStyle(panel);
+        const visible = width > 0 && height > 0 && display !== 'none' && visibility === 'visible' &&
+          Number(opacity) > 0 && bottom > 0 && top < innerHeight && right > 0 && left < innerWidth;
+        return { visible, top, height, maxHeight, overflowY };
+      }
+      return { parent: measure('application-menu-panel'), flyout: measure('application-menu-flyout'),
+        viewport: { width: innerWidth, height: innerHeight } };
+    });
+    await dom.click('.application-menu-shield');
+    observations.push({ group, entry, taller, ...panels });
+  }
+  return observations;
+}
+
 export const menuPresentation = runnerRoot => defineNativeCase({
   id: 'menu-presentation', presentation: 'nonactivating',
   ready: browser => readyInstalledHub(browser, runnerRoot),
@@ -37,6 +67,21 @@ export const menuPresentation = runnerRoot => defineNativeCase({
     assert.ok(menu.shownPath && menu.active && menu.fits, JSON.stringify(menu));
     assert.ok(menu.itemHeight >= 32 && menu.itemHeight <= 36);
     await dom.click('.application-menu-shield');
+    const panelHeights = await observePanelHeights(browser, hub);
+    const detail = JSON.stringify(panelHeights);
+    for (const { parent, flyout, taller, viewport } of panelHeights) {
+      assert.ok(parent?.visible && flyout?.visible, 'Both panels must be visible. ' + detail);
+      assert.ok(Math.abs(parent.top - flyout.top) <= 1, 'Panel top edges must align. ' + detail);
+      assert.ok(taller === 'flyout' ? flyout.height > parent.height : parent.height > flyout.height,
+        'The expected panel must be taller. ' + detail);
+      for (const panel of [parent, flyout]) {
+        const limit = Number.parseFloat(panel.maxHeight);
+        assert.ok(panel.maxHeight.endsWith('px') && Number.isFinite(limit) &&
+          limit > 0 && limit < viewport.height && panel.height <= limit + 1,
+          'Each panel must retain a finite viewport height limit. ' + detail);
+        assert.equal(panel.overflowY, 'auto', detail);
+      }
+    }
     await settings.openMenu('help');
     await dom.click('[data-menu-item="preview"]');
     const guide = await browser.execute(() => {
@@ -51,8 +96,8 @@ export const menuPresentation = runnerRoot => defineNativeCase({
     assert.equal(guide.theme, 'black');
     assert.equal(guide.title, '파일 미리 보기 안내');
     assert.ok(guide.fits && guide.width >= 460 && guide.width <= 520);
-    assert.deepEqual(guide.tags, ['image', 'text', 'pdf'].map(category => formats.filter(format => format.category === category)
+    assert.deepEqual(guide.tags, ['image', 'text', 'pdf', 'archive'].map(category => formats.filter(format => format.category === category)
       .flatMap(({ extensions, filenames }) => [...(extensions ?? []).map(ext => '.' + ext), ...(filenames ?? [])])));
-    return { menu, guide };
+    return { menu, panelHeights, guide };
   }
 });
