@@ -1,5 +1,57 @@
 import { quickField, chooseQuick } from './quick-settings-actions.mjs';
+import { mountedRunner } from '../native/webdriver/mounted-runner.mjs';
+import { testBrowser } from './test-browser.mjs';
+
+async function issueReceipt(page, state) {
+  await page.evaluate(state => {
+    const f = window.__nativeFixture, { feature } = f.sessions.get('pty-1');
+    const values = { pending: ['pending', 'pending', false], delivered: ['admitted', 'succeeded', true],
+      rejected: ['rejected', 'rejected', true], unknown: ['unknown', 'unknown', false] };
+    const [admission, outcome, terminal] = values[state];
+    const work = Object.assign(feature.work, { state, admission, outcome, terminal,
+      work_id: { kind: 'issue_input', id: 'fixture-work' }, owner_revision: 12,
+      event_id: feature.work.event_id + 1, code: state === 'rejected' ? 'ISSUE_RUN_DISCUSSION_WAIT_CHANGED' : '' });
+    if (state === 'pending') feature.releaseSubmit();
+    else f.notify('pty-1', 'work.changed', { change: 'updated', work });
+  }, state);
+}
 export function registerAttachmentOutcomes({ test, expect, ready, paste, requests, send, drop }) {
+  for (const outcome of ['delivered', 'rejected', 'unknown']) test('attachment outcomes IssueRun follow-up ' + outcome, async ({ page }) => {
+    await ready(page, { captureHubLog: true });
+    await chooseQuick(page, 'Run Mode', 'Issue Run');
+    await send(page, 'Initial IssueRun discussion');
+    const active = () => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.work);
+    await expect.poll(active).toMatchObject({ state: 'active', work_id: { kind: 'issue' } });
+    await page.evaluate(() => {
+      const { feature } = window.__nativeFixture.sessions.get('pty-1');
+      feature.mode = 'dispatch'; feature.holdSubmit = true;
+    });
+    const draft = 'Follow-up with a captured image';
+    await paste(page); await expect(page.locator('.attachment-chip')).toHaveCount(1);
+    await send(page, draft);
+    await expect.poll(active).toMatchObject({ state: 'dispatching' });
+    await issueReceipt(page, 'pending');
+    const browser = testBrowser(page, expect);
+    const state = () => mountedRunner(browser, 'submission-state', 'pty-1');
+    await expect.poll(state).toMatchObject({ detail: { key: 'work.retained', values: { state: 'pending' } } });
+    const diagnostic = page.locator('.runner-output-diagnostic');
+    await issueReceipt(page, outcome);
+    const input = page.locator('textarea[data-instruction]');
+    await expect(input).toHaveValue(outcome === 'rejected' ? draft : '');
+    await expect(page.locator('.attachment-chip')).toHaveCount(outcome === 'rejected' ? 1 : 0);
+    const expected = {
+      delivered: { key: 'work.inputDelivered' },
+      rejected: { key: 'work.inputRejected', values: { code: 'ISSUE_RUN_DISCUSSION_WAIT_CHANGED' } },
+      unknown: { key: 'work.retained', values: { state: 'unknown' } },
+    };
+    await expect.poll(state).toMatchObject({ detail: expected[outcome], attachmentLocked: outcome === 'unknown' });
+    if (outcome === 'unknown') await expect(diagnostic).toContainText('do not resend');
+    expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests
+      .filter(request => request.operation === 'work.submit').length)).toBe(2);
+    const log = await page.evaluate(() => window.__nativeFixture.logRecords);
+    expect(log.filter(event => event.operation === 'work-outcome')).toEqual([]);
+  });
+
   test('attachment outcomes other pending references require explicit review of complete inventory', async ({ page }) => {
     await ready(page);
     await page.evaluate(() => { window.__nativeFixture.sessions.get('pty-1').items = [1, 2, 3].map(n => ({

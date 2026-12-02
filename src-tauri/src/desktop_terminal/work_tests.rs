@@ -147,6 +147,39 @@ fn followup_delivery_receipts_keep_their_message_identity_without_a_work_start()
 }
 
 #[test]
+fn issue_followup_receipts_preserve_the_parent_and_admitted_revision() {
+    for (state, admission, outcome, terminal) in [
+        ("pending", "pending", "pending", false),
+        ("delivered", "admitted", "succeeded", true),
+        ("rejected", "rejected", "rejected", true),
+        ("unknown", "unknown", "unknown", false),
+    ] {
+        let mut reply = packet(3, "accepted", "completed");
+        let mut input = evidence(2, state, 5, 0);
+        input["run_mode"] = json!("issue-run");
+        input["work_id"] = json!({"kind":"issue_input","id":"ir-42"});
+        input["admission"] = json!(admission);
+        input["outcome"] = json!(outcome);
+        input["terminal"] = json!(terminal);
+        input["owner_revision"] = json!(17);
+        reply["work"] = input;
+        let features::Response::Work(response) = status(2).response(&reply, 3).unwrap()
+            else { panic!("Expected a Work response"); };
+        let work = response.work.unwrap();
+        assert_eq!(work.work_id.unwrap().id, "ir-42");
+        assert_eq!(work.observation_id, "api:2");
+        assert_eq!(work.submission_request_id, Some(2));
+        assert_eq!(work.owner_revision, 17);
+        assert!(status(4).response(&reply, 3).is_err());
+        reply["work"]["started_event_id"] = json!(4);
+        assert!(status(2).response(&reply, 3).is_err());
+        reply["work"]["started_event_id"] = json!(0);
+        reply["work"]["admission"] = json!(if admission == "admitted" { "pending" } else { "admitted" });
+        assert!(status(2).response(&reply, 3).is_err());
+    }
+}
+
+#[test]
 fn unfinished_and_terminal_states_survive_without_inferred_task_completion() {
     for (state,terminal,outcome) in [("suspended",false,"interrupted"),("incomplete",false,"incomplete"),
         ("failed",false,"failed"),("unknown",false,"unknown"),("succeeded",true,"succeeded"),

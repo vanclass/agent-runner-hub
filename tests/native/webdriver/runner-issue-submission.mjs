@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import { PNG } from 'pngjs';
 import { BlockedPrerequisite, defineNativeCase, UnverifiedObservation } from '../../../tools/native-probe/case.mjs';
 import { subagentCompletionMs } from '../../../tools/native-probe/limits.mjs';
@@ -6,6 +8,55 @@ import { HubActions } from './hub-actions.mjs';
 import { readyInstalledHub, stopWatching, visibleConnection } from './runner-flow.mjs';
 import { workObservations } from './runner-observations.mjs';
 import { mountedRunner } from './mounted-runner.mjs';
+import { acceptedInputs } from './single-entry-issue.mjs';
+
+async function discussionWait(hub, observe, issue, afterRevision = -1) {
+  let wait;
+  await hub.wait(async () => {
+    const { observation } = await observe();
+    const action = observation.issue_run_user_action;
+    const execution = observation.issue_run_execution;
+    if (action?.issue_run_id !== issue || action.state_revision <= afterRevision
+      || action.status !== 'required' || execution?.status !== 'idle'
+      || execution.issue_run_id !== issue || execution.state_revision !== action.state_revision
+      || action.requirements?.map(item => item.kind).join(',') !== 'discussion') return false;
+    wait = action;
+    return true;
+  }, 'Committed Discussion wait was not observed', subagentCompletionMs);
+  return wait;
+}
+
+async function followupReceipt(hub, readOrigin, previous) {
+  let work, dispatchWork;
+  await hub.wait(async () => {
+    const origin = await readOrigin();
+    const attempts = origin?.work.filter(item => !previous.has(item.requestId)) ?? [];
+    assert.ok(attempts.length <= 1, 'Follow-up must be sent once');
+    const attempt = attempts[0];
+    work = attempt?.evidence;
+    dispatchWork = attempt?.dispatchWork;
+    if (!origin?.submitting && (attempt?.uncertain || attempt?.notSent || work?.state === 'rejected'))
+      throw new Error('Follow-up did not settle: ' + JSON.stringify({ attempt, detail: origin?.detail }));
+    return work?.state === 'delivered' && origin?.detail?.key === 'work.inputDelivered'
+      && origin.draft === '' && !origin.submitting && !origin.attachmentLocked;
+  }, 'Delivered follow-up receipt and composer settlement were not observed', subagentCompletionMs);
+  assert.equal(work.observation_id, 'api:' + work.submission_request_id);
+  assert.equal(work.started_event_id, 0);
+  assert.equal(dispatchWork?.state, 'pending', 'Matching pending dispatch receipt');
+  for (const field of ['observation_id', 'submission_request_id', 'work_id', 'owner_revision'])
+    assert.deepEqual(work[field], dispatchWork[field], 'Input identity at dispatch and settlement: ' + field);
+  return work;
+}
+
+function verifyDiscussion(runnerRoot, issue, waits) {
+  const inputs = acceptedInputs(runnerRoot, issue, false, '', true).sort((a, b) => a.response.sequence - b.response.sequence);
+  assert.deepEqual(inputs.map(input => input.referenceIds.length), [0, 1, 0]);
+  const responses = inputs.map(input => input.response);
+  assert.ok(responses[0].thread_id && responses.every(turn => turn.thread_id === responses[0].thread_id && turn.text.trim()));
+  assert.equal(new Set(responses.map(turn => turn.turn_id).filter(Boolean)).size, 3);
+  assert.match(responses[1].text, /\bblue\b/i);
+  return responses.map((response, i) => ({ ...response, waitRevision: waits[i].state_revision, referenceIds: inputs[i].referenceIds }));
+}
 
 async function chooseQuick(browser, hub, field, label) {
   const button = `.quick-grid > button:nth-child(${field})`;
@@ -27,10 +78,18 @@ async function chooseQuick(browser, hub, field, label) {
 }
 
 export function runnerIssueSubmission(runnerRoot, brief, unbound = false, project) {
+  let attachment;
   return defineNativeCase({
     id: unbound ? 'runner-issue-unbound' : brief ? 'runner-issue-brief' : 'runner-issue-discussion',
     presentation: 'background',
-    ready: browser => readyInstalledHub(browser, runnerRoot),
+    async ready(browser, { profile }) {
+      await readyInstalledHub(browser, runnerRoot);
+      if (brief || unbound) return;
+      attachment = path.join(profile, 'discussion-blue.png');
+      const bytes = PNG.sync.write({ width: 32, height: 32,
+        data: Buffer.alloc(32 * 32 * 4, Buffer.from([0, 0, 255, 255])) });
+      await fs.writeFile(attachment, bytes, { flag: 'wx' });
+    },
     async run(browser) {
       const hub = new HubActions(browser);
       try {
@@ -70,14 +129,10 @@ export function runnerIssueSubmission(runnerRoot, brief, unbound = false, projec
         await hub.wait(async () => modeLine.test((await hub.terminal.buffer()).full),
           'No Runner-generated Task Run → Issue Run result in the terminal');
         const modeResult = (await hub.terminal.buffer()).full.match(modeLine)[0];
-        const draft = brief || unbound
-          ? 'Describe the attached image in one sentence. Do not use tools, modify files or settings, publish anything, or start implementation.'
-          : 'For Discussion only, state the dominant color in the attached image in one sentence. Complete the required context reads using read-only tools before answering. Do not modify files or settings, start planning or implementation, or publish anything.';
+        const draft = brief
+          ? 'Prepare a read-only brief on how to identify a solid color. Ask for clarification before any implementation. Do not modify files or settings or publish anything.'
+          : 'For Discussion only, explain in one sentence how to identify the dominant color in a solid-color image. Complete any required context reads with read-only tools. Do not modify files or settings, start implementation, or publish anything.';
         await hub.draft('runner', draft);
-        const bytes = PNG.sync.write({ width: 1, height: 1, data: Buffer.from([31, 87, 201, 255]) });
-        await hub.attachments.pasteImage('runner', { bytes, name: 'issue-probe.png', type: 'image/png' });
-        await hub.wait(async () => (await hub.attachments.inventory('runner'))?.items.length === 1,
-          'Runner image card did not stage');
 
         const before = await observe();
         const exactTarget = ({ binding_state, owner, project }) => ({ binding_state, owner, project });
@@ -85,7 +140,6 @@ export function runnerIssueSubmission(runnerRoot, brief, unbound = false, projec
         const commandAvailability = before.observation.commands.filter(c => ['/target', '/files', '/run'].includes(c.text))
           .map(({ text, enabled, disabled_reason }) => ({ text, enabled, disabled_reason }));
         const previous = new Set((before.features.results ?? []).map(r => r.id));
-        const previousReferences = new Set(before.references.results.map(r => r.id));
         const operation = brief ? 'run.invoke' : 'work.submit';
         const readOrigin = () => mountedRunner(browser, 'submission-state', connection.session);
         const beforeSubmit = await readOrigin();
@@ -98,8 +152,6 @@ export function runnerIssueSubmission(runnerRoot, brief, unbound = false, projec
           assert.ok(new Set(matching.map(r => r.id)).size <= 1, 'Submission must be attempted at most once');
           const result = matching.at(-1);
           const stage = receipts.find(r => r.operation === 'brief.stage');
-          const registration = snapshot.references.results.find(r => !previousReferences.has(r.id)
-            && r.operation === 'references.register' && r.state === 'registered');
           const origin = await readOrigin();
           const run = origin?.run;
           const attempt = result && origin?.work?.find(w => w.requestId === result.id);
@@ -110,7 +162,7 @@ export function runnerIssueSubmission(runnerRoot, brief, unbound = false, projec
             && (await hub.attachments.inventory('runner'))?.items.length === 0;
           evidence = { commands: commandAvailability, target: exactTarget(snapshot.observation.target), modeResult,
             requestId: result?.id, state: result?.state, code: result?.code,
-            stage: stage?.state, registration: registration?.state, run, work,
+            stage: stage?.state, run, work,
             draftRetired, attachmentRetired,
             uncertain: attempt?.uncertain, diagnostic: origin?.detail,
             attention: before.observation.attention, execution: before.observation.execution,
@@ -120,7 +172,6 @@ export function runnerIssueSubmission(runnerRoot, brief, unbound = false, projec
           if (result?.state === 'outcome-unknown') throw new UnverifiedObservation('Original request outcome unknown');
           if (unbound && origin?.detail?.key === 'config.chooseTarget' && !origin.submitting) {
             assert.equal(result, undefined);
-            assert.equal(registration, undefined);
             assert.equal(origin?.draft, draft);
             const guidance = await hub.dom.state('.runner-output-diagnostic');
             assert.match(guidance?.text ?? '', /no selected Target|선택된 Target이 없습니다/);
@@ -131,10 +182,10 @@ export function runnerIssueSubmission(runnerRoot, brief, unbound = false, projec
           if (!result && origin?.detail && !origin.submitting
             && JSON.stringify(origin.detail) !== JSON.stringify(beforeSubmit.detail))
             throw new Error('Hub stopped the submission before sending it');
-          return !!registration && (brief ? stage?.state === 'accepted' && !!result
+          return brief ? stage?.state === 'accepted' && !!result
             && run?.initiation_status === 'started' && run.invocation_request_id === result.id
             : result?.state === 'accepted' && work?.work_id?.kind === 'issue'
-              && work.started_event_id > 0 && draftRetired && attachmentRetired);
+              && work.started_event_id > 0 && draftRetired && attachmentRetired;
         }, 'Original IssueRun initiation or Target guidance was not observed',
         brief || unbound ? undefined : subagentCompletionMs).catch(async error => {
           const detail = await browser.execute(() => [...document.querySelectorAll('[role="status"]')]
@@ -143,6 +194,53 @@ export function runnerIssueSubmission(runnerRoot, brief, unbound = false, projec
           throw error;
         });
         assert.deepEqual(evidence.target, exactTarget(initialTarget));
+        if (!brief && !unbound) {
+          const issue = evidence.work.work_id.id;
+          const turns = [await discussionWait(hub, observe, issue)];
+          console.log('Initial Discussion settled:', JSON.stringify({ issue, waitRevision: turns[0].state_revision }));
+          for (const attached of [true, false]) {
+            const text = attached
+              ? 'Continue our Discussion. Identify the dominant color of the newly attached image in one sentence.'
+              : 'Continue our Discussion. In one sentence, recap the color you just identified.';
+            await hub.draft('runner', text);
+            if (attached) {
+              await hub.attachments.dropPaths('runner', [attachment]);
+              await hub.wait(async () => (await hub.attachments.inventory('runner'))?.items[0]?.path === attachment,
+                'Follow-up image did not stage');
+            }
+            const requestIds = new Set((await readOrigin()).work.map(attempt => attempt.requestId));
+            assert.equal(await hub.submit('runner'), false);
+            const input = await followupReceipt(hub, readOrigin, requestIds);
+            assert.deepEqual(input.work_id, { kind: 'issue_input', id: issue });
+            assert.ok(input.owner_revision >= turns.at(-1).state_revision, 'Admitted revision predates the displayed wait');
+            turns.push(await discussionWait(hub, observe, issue, input.owner_revision));
+            const active = await hub.observations.active();
+            assert.deepEqual(active.identity, { tab: connection.tab, session: connection.session });
+            assert.equal(active.activity, 'attention');
+            assert.equal(active.work.observation_id, evidence.work.observation_id, 'Parent Work observation');
+            assert.equal(active.work.started_event_id, evidence.work.started_event_id, 'Parent Work start event');
+            assert.deepEqual(active.work.work_id, evidence.work.work_id);
+            evidence.followups ??= [];
+            evidence.followups.push(input);
+            console.log('Follow-up settled:', JSON.stringify({ issue, attached, observation: input.observation_id,
+              admittedRevision: input.owner_revision, waitRevision: turns.at(-1).state_revision }));
+          }
+          evidence.turns = verifyDiscussion(runnerRoot, issue, turns);
+        } else if (brief) {
+          console.log('Brief/Run started:', JSON.stringify({ issue: evidence.run.issue_run_id, request: evidence.requestId }));
+          const inputs = acceptedInputs(runnerRoot, evidence.run.issue_run_id, true, evidence.run.authority_digest);
+          assert.deepEqual(inputs[0].bodies, [draft]);
+          assert.equal(inputs[0].referenceIds.length, 0);
+          assert.ok(evidence.requests.every(receipt => receipt.operation !== 'work.submit'));
+          let marker;
+          await hub.wait(async () => {
+            const tabs = await hub.tabs.inventory();
+            marker = tabs.domains.flatMap(domain => domain.tabs).find(tab => tab.id === connection.tab);
+            return tabs.active === connection.tab && ['running', 'attention'].includes(marker?.marker);
+          }, 'Run initiation did not produce a visible activity marker');
+          evidence.briefInput = inputs[0];
+          evidence.activityMarker = marker;
+        }
         return { tab: connection.tab, session: connection.session, generation: connection.generation, ...evidence };
       } finally {
         await stopWatching(browser);

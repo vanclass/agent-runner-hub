@@ -17,7 +17,7 @@ import { RunnerRestarts, type RestartTarget, type RestartOutcome } from './Runne
 import { launchFailure, type RunnerInstallation } from './runnerInstallation';
 import { copy, isDirectRunMode, same } from './runnerConfigContract';
 import { RunnerOptionCatalogs } from './RunnerOptionCatalogs';
-import { issueUserAction, runModes, type WorkAttempt } from './runnerWork';
+import { isIssueInputAttempt, issueUserAction, runModes, type WorkAttempt } from './runnerWork';
 import { HubSelections } from './HubSelections';
 import { projectEntryDefaults } from './preferences';
 import { RunnerQuickConfig } from './RunnerQuickConfig';
@@ -57,7 +57,8 @@ export class RunnerSession {
   }
   private readonly submissions = new SubmissionQueue();
   readonly failedDrafts = new FailedSubmissionDrafts();
-  private readonly receipts = new Map<SubmissionReceipt, { selection?: RunnerReferenceSelection; restore: (staged?: boolean) => void }>();
+  private readonly receipts = new Map<SubmissionReceipt, { selection?: RunnerReferenceSelection;
+    restore: (staged?: boolean) => void; detail: RunnerView['detail'] }>();
   private draftRevision = 0;
 
   private readonly fit = new FitAddon();
@@ -133,8 +134,11 @@ export class RunnerSession {
   get diagnostics() {
     const recovery = this.control.recovery;
     const detail = this.view.detail;
+    const uncertainInput = typeof detail === 'object' && detail.key === 'work.retained' && detail.values?.state === 'unknown'
+      && [...this.receipts].some(([receipt, submission]) => submission.detail === detail
+        && 'notSent' in receipt && isIssueInputAttempt(receipt));
     return [
-      ['failed', 'exited'].includes(this.view.status) || typeof detail === 'object' && detail.key === 'lifecycle.initialization'
+      uncertainInput || ['failed', 'exited'].includes(this.view.status) || typeof detail === 'object' && detail.key === 'lifecycle.initialization'
         ? detail : undefined,
       this.recoveryDiagnostic,
       this.crashRecoveryFailure,
@@ -544,7 +548,14 @@ export class RunnerSession {
     for (const [receipt, submission] of this.receipts) {
       const { selection, restore } = submission;
       const { state, detail } = submissionOutcome(this.control, receipt, this.view.name);
-      if (state === 'pending' || state === 'unknown') continue;
+      if (state === 'pending' || state === 'unknown') {
+        if (state === 'unknown' && 'notSent' in receipt && isIssueInputAttempt(receipt)
+          && this.view.detail === submission.detail && !same(detail, submission.detail)) {
+          submission.detail = detail;
+          this.view = { ...this.view, detail };
+        }
+        continue;
+      }
       this.receipts.delete(receipt);
       this.view = { ...this.view, detail };
       selection?.finishSubmission(state === 'delivered');
@@ -621,8 +632,9 @@ export class RunnerSession {
       receipt = brief ? await control.brief.submit(text, lease) : await control.work.submit(prepared, lease);
       if (!selection.ownsPendingReferences) selection.finishSubmission(false);
     }
-    this.receipts.set(receipt, { selection, restore });
-    this.update({ detail: submissionOutcome(control, receipt, this.view.name).detail });
+    const { detail } = submissionOutcome(control, receipt, this.view.name);
+    this.receipts.set(receipt, { selection, restore, detail });
+    this.update({ detail });
     this.observeSubmission();
   }
 

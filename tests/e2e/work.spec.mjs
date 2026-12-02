@@ -1,5 +1,54 @@
 import { test, expect } from '../../.project-config/managed/web-app-testing/fixture.mjs';
 
+test('IssueRun admission rejection before the submission receipt leaves the lifecycle current', async ({ page }) => {
+  await page.goto('/');
+  const samples = await page.evaluate(async () => {
+    const { RunnerWork } = await import('/src/hub/runnerWork.ts');
+    const { terminalWork, WorkFixture } = await import('/tests/fixtures/work.ts');
+    const fixture = new WorkFixture('issue'), identity = { session: 'issue', generation: 1 };
+    fixture.holdSubmit = true; fixture.config.current.run_mode = 'issue-run';
+    const work = new RunnerWork({ identity: () => identity, available: () => true,
+      submit: (_, request) => fixture.submit(request) }, () => {});
+    fixture.changed = () => work.observe('issue', 'ready', structuredClone(fixture.features), 'issue-run');
+    fixture.changed();
+    const parent = terminalWork(1, 4, { run_mode: 'issue-run', state: 'suspended', work_id: { kind: 'issue', id: 'ir-1' } });
+    const sample = () => ({ current: work.current?.work, activity: work.activity, unread: work.unread,
+      presented: work.presentedAttempts.map(attempt => attempt.observationId) });
+    work.receive({ change: 'created', work: parent });
+    fixture.observations.set(parent.observation_id, parent);
+    const submission = work.submit('follow-up');
+    await Promise.resolve();
+    const queued = sample();
+    Object.assign(fixture.work, { state: 'rejected', outcome: 'rejected', admission: 'rejected',
+      terminal: true, owner: 'input_admission', code: 'RUNNER_NOT_IDLE' });
+    work.receive({ change: 'created', work: fixture.work });
+    const beforeReceipt = sample();
+    fixture.releaseSubmit();
+    const attempt = await submission;
+    const settled = sample();
+    const delivered = { ...fixture.work, observation_id: 'api:2', submission_request_id: 2, event_id: 2,
+      work_id: { kind: 'issue_input', id: parent.work_id.id }, started_event_id: 0, owner_revision: 7,
+      admission: 'admitted', state: 'delivered', outcome: 'succeeded' };
+    fixture.observations.set(delivered.observation_id, delivered);
+    const discovered = new RunnerWork({ identity: () => identity, available: () => true,
+      submit: (_, request) => fixture.submit(request) }, () => {});
+    fixture.changed = () => discovered.observe('issue', 'ready', structuredClone(fixture.features), 'issue-run');
+    fixture.changed();
+    await discovered.refreshInventory();
+    return { parent, queued, beforeReceipt, settled, delivery: work.delivery(attempt),
+      discovered: discovered.current?.work, discoveredUnread: discovered.unread,
+      discoveredInput: discovered.attempts.find(entry => entry.observationId === 'api:2')?.work };
+  });
+  const parentState = { current: samples.parent, activity: 'attention', unread: false, presented: ['terminal:1'] };
+  expect(samples.queued).toEqual(parentState);
+  expect(samples.beforeReceipt).toEqual(parentState);
+  expect(samples.settled).toEqual(parentState);
+  expect(samples.delivery).toBe('rejected');
+  expect(samples.discovered).toEqual(samples.parent);
+  expect(samples.discoveredUnread).toBe(false);
+  expect(samples.discoveredInput).toMatchObject({ state: 'delivered', owner_revision: 7, observation_id: 'api:2' });
+});
+
 test('work v1 binds only authenticated ready generations', async ({ page }) => {
   await page.goto('/');
   const result = await page.evaluate(async () => {

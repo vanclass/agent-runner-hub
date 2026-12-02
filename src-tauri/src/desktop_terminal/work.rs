@@ -120,11 +120,19 @@ impl Observation {
             (observation, "terminal", None) => observation.starts_with("terminal:") && observation_identity(observation),
             _ => false,
         };
+        let issue_input = self.run_mode == "issue-run"
+            && self.work_id.as_ref().is_some_and(|work| work.kind == "issue_input");
         let input = self.work_id.as_ref().is_some_and(|work| matches!(
             (work.kind.as_str(), self.run_mode.as_str()),
             ("direct_input", "direct-run" | "pure-direct-run") | ("task_input", "task-run")
         ));
-        let valid_state = if input {
+        let valid_state = if issue_input {
+            self.started_event_id == 0 && matches!(
+                (self.state.as_str(), self.admission.as_str(), self.outcome.as_str(), self.terminal),
+                ("pending", "pending", "pending", false) | ("delivered", "admitted", "succeeded", true)
+                | ("rejected", "rejected", "rejected", true) | ("unknown", "unknown", "unknown", false)
+            )
+        } else if input {
             self.started_event_id == 0 && self.admission == "admitted" && matches!(
                 (self.state.as_str(), self.outcome.as_str(), self.terminal),
                 ("accepted" | "pending", "pending", false) | ("delivered", "succeeded", true)
@@ -141,7 +149,7 @@ impl Observation {
             && ["pending", "succeeded", "failed", "interrupted", "incomplete", "unknown", "rejected"].contains(&self.outcome.as_str())
             && (self.code.is_empty() || valid_code(&self.code)) && identifier(&self.execution_id) && identifier(&self.owner)
             && self.work_id.as_ref().is_none_or(|work| (!RUN_MODES.contains(&self.run_mode.as_str())
-                || input || ["direct_turn", "task", "issue", "subagent_turn"].contains(&work.kind.as_str()))
+                || input || issue_input || ["direct_turn", "task", "issue", "subagent_turn"].contains(&work.kind.as_str()))
                 && !work.kind.is_empty() && identifier(&work.kind) && !work.id.is_empty() && identifier(&work.id)
                 && [&work.role_id, &work.workload_name, &work.original_session_id].iter()
                     .all(|value| value.as_ref().is_none_or(|text| identifier(text))))

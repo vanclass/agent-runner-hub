@@ -19,7 +19,7 @@ import hashlib, json, sys
 from pathlib import Path
 from runner.issue_run.references import bundles
 from runner.storage import RunnerStoragePaths
-repo, issue, kind, authority = Path(sys.argv[1]), *sys.argv[2:]
+repo, issue, kind, authority, include_response = Path(sys.argv[1]), *sys.argv[2:]
 root = RunnerStoragePaths(repo).resolve_issue_run_root(issue)
 paths = sorted((root / 'artifacts' / kind / 'inputs').glob('*.json'))
 assert len(paths) <= 4, 'Probe must read only its own single-submission workload'
@@ -28,13 +28,22 @@ for file in paths:
     raw = file.read_bytes()
     data = json.loads(raw)
     assert data['issue_run_id'] == issue
-    assert data['schema_version'] == ('issue-run-brief-input-v2' if kind == 'brief' else 'issue-run-discussion-input-v2')
+    schema = data['schema_version']
+    assert schema in (('issue-run-brief-input-v1', 'issue-run-brief-input-v2') if kind == 'brief'
+                      else ('issue-run-discussion-input-v2',))
     body = [item['body'] for item in data['entries']] if kind == 'brief' else [data['prompt']]
-    binding = data['reference_bundle']
-    delivery = bundles(root).delivery(binding['bundle_id'], expected_sha256=binding['sha256'])
+    binding = data.get('reference_bundle')
+    assert kind != 'brief' or bool(binding) == (schema == 'issue-run-brief-input-v2')
+    delivery = bundles(root).delivery(binding['bundle_id'], expected_sha256=binding['sha256']) if binding else []
     records.append(dict(bodies=body, referenceIds=[item.reference.reference_id for item in delivery],
                         artifact=file.as_posix(), sha256=hashlib.sha256(raw).hexdigest(), bundle=binding,
                         actionId=data.get('action_id')))
+    if include_response:
+        response = json.loads((root / 'artifacts' / 'discussion' / 'responses' / file.name).read_bytes())
+        assert response['issue_run_id'] == issue and response['action_id'] == data['action_id']
+        assert response['schema_version'] == 'issue-run-discussion-response-v1'
+        records[-1]['response'] = {key: response[key] for key in ('sequence', 'thread_id', 'turn_id')}
+        records[-1]['response']['text'] = response['response']['response_text']
 if kind == 'brief':
     assert len(records) == 1
     files = sorted((root / 'artifacts' / 'lifecycle' / 'shoot').glob('*.json'))
@@ -49,11 +58,11 @@ if kind == 'brief':
 print(json.dumps(records))
 `;
 
-function acceptedInputs(runnerRoot, issue, brief, authority = '') {
+export function acceptedInputs(runnerRoot, issue, brief, authority = '', includeResponse = false) {
   if (!/^ir-[1-9][0-9]*$/.test(issue)) throw new UnverifiedObservation('Invalid native test IssueRun identity');
   const python = path.join(runnerRoot, 'local/runtime/python-env/Scripts/python.exe');
   return JSON.parse(execFileSync(python, ['-B', '-X', 'utf8', '-c', readInputs,
-    runnerRoot, issue, brief ? 'brief' : 'discussion', authority], {
+    runnerRoot, issue, brief ? 'brief' : 'discussion', authority, includeResponse ? 'yes' : ''], {
     encoding: 'utf8', timeout: 10_000, env: { ...process.env, PYTHONPATH: path.join(runnerRoot, 'src') }
   }));
 }

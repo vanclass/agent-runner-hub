@@ -159,6 +159,13 @@ Use the normally installed runtime, never an already-running Hub or Runner sessi
 If startup authentication or inspection is unavailable, retain the exact blocked
 reason and complete independent installation/UI, fixture and headless checks.
 
+For IssueRun composer acceptance, select `runner-issue-discussion` and
+`runner-issue-brief` with this installed Runner. The Discussion case submits
+three messages in one Runner tab and checks the settled Interpreter responses,
+matching input receipts, consumed attachment bundles and renewed waits. The
+Brief case uses a separate owned workload to check Ctrl+Enter staging and Run
+initiation.
+
 Read-only instrumentation forwards callbacks unchanged. Native Tauri has immutable
 `invoke`; its existing callback map exposes the Hub-created PTY event ID without
 retaining terminal bytes. The case observes that exact session with `runner_observe`.

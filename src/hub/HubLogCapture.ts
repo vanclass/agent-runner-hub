@@ -1,5 +1,5 @@
 import type { HubText } from './i18n';
-import { isInputDelivery } from './runnerWork';
+import { isInputAttempt } from './runnerWork';
 import type { RunnerSessions } from './RunnerSessions';
 import type { HubEvent, HubLog } from './HubLog';
 
@@ -69,7 +69,7 @@ export function createHubLogCapture(log: HubLog) {
       for (const attempt of session.control.work.attempts) {
         const work = attempt.work, key = `${instance}:work:${identity(attempt)}`;
         if (work) {
-          if (isInputDelivery(work)) {
+          if (isInputAttempt(attempt)) {
             once(`${key}:input:${work.state}`, event('delivery', 'work-input', work.state, diagnosticCode(work.code) || work.state));
             continue;
           }
@@ -79,7 +79,8 @@ export function createHubLogCapture(log: HubLog) {
             once(`${key}:${work.state}:${work.outcome}`, event('task', 'work-outcome', work.state, token(work.outcome)));
         } else if (attempt.submission && ['rejected', 'failure', 'outcome-unknown', 'not-sent'].includes(attempt.submission.state)) {
           const receipt = attempt.submission;
-          once(`${key}:${receipt.state}`, event('task', 'work-submission', receipt.state, diagnosticCode(receipt.code) || receipt.state));
+          once(`${key}:${receipt.state}`, event(isInputAttempt(attempt) ? 'delivery' : 'task',
+            'work-submission', receipt.state, diagnosticCode(receipt.code) || receipt.state));
         }
       }
     }

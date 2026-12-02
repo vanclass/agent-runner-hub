@@ -62,13 +62,15 @@ export function mountedRunner(browser, operation, argument) {
         case 'submission-state': return identity.session === (argument?.session ?? argument) ? {
           generation: session.control.snapshot.features?.generation,
           detail: session.view.detail, draft: session.view.draft, submitting: session.view.submitting,
+          attachmentLocked: session.control.attachmentLocked,
           requestedMode: session.requestedRunMode, requestedAccount: !!session.hubSelections?.defaults.accountIdentity,
           requestedTarget: session.hubSelections?.defaults.target,
           work: session.control.work.attempts.filter(attempt => !!attempt.instruction)
             .map(attempt => ({ identity: attempt.identity, requestId: attempt.submissionId,
               matchesInstruction: attempt.instruction === argument?.instruction,
               uncertain: attempt.uncertain, notSent: attempt.notSent,
-              receiptState: attempt.submission?.state, receiptCode: attempt.submission?.code, evidence: attempt.work })),
+              receiptState: attempt.submission?.state, receiptCode: attempt.submission?.code,
+              dispatchWork: attempt.submission?.reply?.work, evidence: attempt.work })),
           run: session.control.brief.result?.initiation,
         } : null;
         case 'quick-state': {

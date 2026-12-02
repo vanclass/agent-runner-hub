@@ -22,11 +22,23 @@ export type WorkObservation = {
   outcome: 'pending' | 'succeeded' | 'failed' | 'interrupted' | 'incomplete' | 'unknown' | 'rejected';
   code: string; owner: string; owner_revision: number;
 };
-export type WorkAttempt = { identity: ConfigIdentity; readonly instruction?: string; submissionId?: number; submission?: FeatureResult; observationId?: string;
+export type WorkAttempt = { identity: ConfigIdentity; readonly instruction?: string; readonly issueFollowup?: boolean;
+  submissionId?: number; submission?: FeatureResult; observationId?: string;
   status?: FeatureResult; work?: WorkObservation; uncertain: boolean; notSent: boolean; notified?: boolean };
 export type WorkActivity = 'idle' | 'running' | 'attention' | 'completed' | 'failed' | 'interrupted' | 'unknown';
 export function isInputDelivery(work?: WorkObservation) {
-  return work?.work_id?.kind === 'direct_input' || work?.work_id?.kind === 'task_input';
+  const kind = work?.work_id?.kind;
+  return kind === 'direct_input' || kind === 'task_input' || kind === 'issue_input';
+}
+export function isIssueInputAttempt(attempt: WorkAttempt) {
+  const work = attempt.work;
+  return work?.work_id?.kind === 'issue_input' || !work && attempt.issueFollowup === true
+    // An IssueRun admission rejection can be published before any input identity is bound.
+    || work?.run_mode === 'issue-run' && work.work_id === null
+      && work.owner === 'input_admission' && work.admission === 'rejected';
+}
+export function isInputAttempt(attempt: WorkAttempt) {
+  return isInputDelivery(attempt.work) || isIssueInputAttempt(attempt);
 }
 function issueActionSignal(attempt: WorkAttempt | undefined, observation: RunnerObservation) {
   const signal = observation.issue_run_user_action;
@@ -93,11 +105,15 @@ function validWork(value: unknown, original?: number, allowUnknown = false): val
     || !allowUnknown && !runModes.includes(value.run_mode as typeof runModes[number])) return false;
   const input = record(value.work_id) && (value.work_id.kind === 'task_input' && value.run_mode === 'task-run'
     || value.work_id.kind === 'direct_input' && ['direct-run', 'pure-direct-run'].includes(value.run_mode));
+  const issueInput = record(value.work_id) && value.work_id.kind === 'issue_input' && value.run_mode === 'issue-run';
   const deliveryState = { accepted: 'pending', pending: 'pending', delivered: 'succeeded',
     rejected: 'rejected', uncertain: 'unknown', unknown: 'unknown' };
-  const validState = input ? typeof value.state === 'string' && Object.hasOwn(deliveryState, value.state)
+  const issueAdmission = { pending: 'pending', delivered: 'admitted', rejected: 'rejected', unknown: 'unknown' };
+  const validState = input || issueInput ? typeof value.state === 'string' && Object.hasOwn(deliveryState, value.state)
     && value.outcome === deliveryState[value.state as keyof typeof deliveryState] && value.started_event_id === 0
-    && value.admission === 'admitted' && value.terminal === ['delivered', 'rejected'].includes(value.state)
+    && (issueInput ? Object.hasOwn(issueAdmission, value.state)
+      && value.admission === issueAdmission[value.state as keyof typeof issueAdmission] : value.admission === 'admitted')
+    && value.terminal === ['delivered', 'rejected'].includes(value.state)
     : ['dispatching', 'instruction_admitted', 'execution_started', 'active', 'suspended', 'incomplete', 'succeeded',
       'failed', 'interrupted', 'unknown', 'rejected'].includes(String(value.state));
   return validState
@@ -105,7 +121,7 @@ function validWork(value: unknown, original?: number, allowUnknown = false): val
     && ['pending', 'succeeded', 'failed', 'interrupted', 'incomplete', 'unknown', 'rejected'].includes(String(value.outcome))
     && typeof value.terminal === 'boolean' && ['code', 'owner', 'execution_id'].every(k => typeof value[k] === 'string')
     && (value.work_id === null || record(value.work_id) && (allowUnknown && !runModes.includes(value.run_mode as typeof runModes[number])
-      || input || ['direct_turn', 'task', 'issue', 'subagent_turn'].includes(String(value.work_id.kind)))
+      || input || issueInput || ['direct_turn', 'task', 'issue', 'subagent_turn'].includes(String(value.work_id.kind)))
       && typeof value.work_id.kind === 'string' && !!value.work_id.kind
       && typeof value.work_id.id === 'string' && !!value.work_id.id
       && ['role_id', 'workload_name', 'original_session_id'].every(k => (value.work_id as Record<string, unknown>)[k] === undefined
@@ -156,7 +172,7 @@ export class RunnerWork {
     }
     return latest;
   }
-  get current() { return this.latest(this.attempts.filter(attempt => !isInputDelivery(attempt.work))); }
+  get current() { return this.latest(this.attempts.filter(attempt => !isInputAttempt(attempt))); }
   hasExecution(mode: string) {
     return this.attempts.some(attempt => attempt.work?.run_mode === mode && !attempt.work.terminal
       && ['execution_started', 'active'].includes(attempt.work.state)
@@ -193,7 +209,7 @@ export class RunnerWork {
         .every(id => typeof id === 'string' && id.length > 0);
   }
   get presentedAttempts() {
-    return this.attempts.filter(a => !isInputDelivery(a.work) && !this.previousAttempts.has(a)
+    return this.attempts.filter(a => !isInputAttempt(a) && !this.previousAttempts.has(a)
       && (!a.work || a.work.event_id > this.presentationAfter));
   }
   beginPresentation() {
@@ -248,7 +264,7 @@ export class RunnerWork {
   get inventoryCurrent() { return this.coverage && this.discoverySupported && this.inventoryVerified; }
   get writing() { return this.waiting?.request.operation === 'work.submit'; }
   get activity(): WorkActivity {
-    const attempt = this.latest(this.attempts.filter(a => !isInputDelivery(a.work) && !a.notSent && (a.uncertain || !a.work?.terminal))) ?? this.current;
+    const attempt = this.latest(this.attempts.filter(a => !isInputAttempt(a) && !a.notSent && (a.uncertain || !a.work?.terminal))) ?? this.current;
     return this.activityFor(attempt);
   }
   private activityFor(attempt?: WorkAttempt): WorkActivity {
@@ -386,6 +402,7 @@ export class RunnerWork {
     if (previous && (previous.started_event_id > 0 && work.started_event_id !== previous.started_event_id
       || previous.admission === 'admitted' && work.admission !== 'admitted' || work.owner_revision < previous.owner_revision
       || previous.work_id && !same(previous.work_id, work.work_id)
+      || previous.work_id?.kind === 'issue_input' && work.owner_revision !== previous.owner_revision
       || isInputDelivery(previous) && previous.terminal && previous.state !== work.state
       || work.event_id === previous.event_id && !same(work, previous))) {
       this.confirmedStarts.delete(attempt); attempt.uncertain = true; return;
@@ -400,7 +417,7 @@ export class RunnerWork {
     if (work.started_event_id > 0) this.confirmedStarts.add(attempt);
     else this.confirmedStarts.delete(attempt);
     attempt.uncertain = work.outcome === 'unknown' || work.admission === 'unknown';
-    if (!isInputDelivery(work) && work.terminal && !attempt.notified
+    if (!isInputAttempt(attempt) && work.terminal && !attempt.notified
       && ['succeeded', 'failed', 'interrupted', 'incomplete', 'rejected'].includes(work.outcome)) {
       attempt.notified = true;
       this.unread ||= !this.viewed && this.presentedAttempts.includes(attempt);
@@ -456,7 +473,9 @@ export class RunnerWork {
       throw new HubError(msg('work.unavailable'));
     const identity = this.transport.identity();
     if (!identity) throw new HubError(msg('work.unavailable'));
-    const attempt: WorkAttempt = { identity: copy(identity), instruction, uncertain: false, notSent: true };
+    const parent = this.current?.work;
+    const issueFollowup = this.runMode === 'issue-run' && parent?.work_id?.kind === 'issue' && !parent.terminal;
+    const attempt: WorkAttempt = { identity: copy(identity), instruction, issueFollowup, uncertain: false, notSent: true };
     this.attempts.push(attempt);
     try {
       const result = await this.request({ operation: 'work.submit', api_version: 1, instruction }, attempt, attachmentLease);

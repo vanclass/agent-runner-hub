@@ -4,7 +4,7 @@ import { confirmedSettings, type RunnerConfigService } from './RunnerConfigServi
 import type { RunnerWork } from './runnerWork';
 import { configuredTarget, entryDefaultsToDesired, observedSettings, settingChanges } from './runnerConfigDefaults';
 import { same } from './runnerConfigContract';
-import { isInputDelivery, type WorkAttempt } from './runnerWork';
+import { isInputDelivery, isIssueInputAttempt, type WorkAttempt } from './runnerWork';
 import type { RunnerControl, RunnerObservation, CommandAttempt } from './runnerControl';
 import type { BriefResult } from './RunnerBrief';
 import type { RunnerTypedRun } from './RunnerTypedRun';
@@ -61,14 +61,15 @@ export function submissionOutcome(control: RunnerControl, receipt: SubmissionRec
     if (isInputDelivery(receipt.work) && (state === 'delivered' || state === 'rejected')) {
       const result = receipt.work?.result;
       const reason = result && typeof result === 'object' && 'reason' in result && typeof result.reason === 'string' ? result.reason : '';
-      return { state, detail: state === 'delivered' ? msg('work.inputDelivered') : msg('work.inputRejected', { code: reason }) };
+      const code = reason || (receipt.work?.work_id?.kind === 'issue_input' ? receipt.work.code : '');
+      return { state, detail: state === 'delivered' ? msg('work.inputDelivered') : msg('work.inputRejected', { code }) };
     }
     return { state, detail: state === 'rejected'
       ? msg('work.rejected', { code: receipt.work?.code || receipt.submission?.code || '' })
       : state === 'delivered' ? receipt.work?.started_event_id
         ? msg('work.started', { name, event: receipt.work.started_event_id })
         : receipt.work?.state === 'delivered' ? '' : msg('work.liveStarted', { name })
-        : msg('work.retained', { state: receipt.work?.state || 'unknown' }) };
+        : msg('work.retained', { state: state === 'unknown' && isIssueInputAttempt(receipt) ? state : receipt.work?.state || 'unknown' }) };
   }
   if ('state' in receipt) {
     const rejected = receipt.state === 'completed' && receipt.result?.state !== 'accepted';
