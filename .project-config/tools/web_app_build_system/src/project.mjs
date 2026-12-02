@@ -1,318 +1,98 @@
-import fs from 'node:fs/promises';
-import path from 'node:path';
-import { createHash, randomUUID } from 'node:crypto';
-import { spawn, spawnSync } from 'node:child_process';
-import { createRequire } from 'node:module';
-import { pathToFileURL } from 'node:url';
-import { withBuildOwnership, buildEnvironment, buildWriter } from './ownership.mjs';
-import { foundation, generatedMetadataDirectories, ASTRO, VITE } from './foundation.mjs';
-
-const digest = value => createHash('sha256').update(value).digest('hex');
-
-export async function treeHash(root, exclude = () => false, ancestors = new Set()) {
-  const hash = createHash('sha256');
-  async function visit(folder, relative, parents) {
-    const real = await fs.realpath(folder);
-    if (parents.has(real)) throw new Error('Cyclic filesystem input: ' + folder);
-    const next = new Set([...parents, real]);
-    for (const name of (await fs.readdir(folder)).sort()) {
-      const key = relative ? relative + '/' + name : name;
-      if (exclude(key)) continue;
-      const file = path.join(folder, name);
-      const stat = await fs.stat(file);
-      if (stat.isDirectory()) await visit(file, key, next);
-      else if (stat.isFile()) {
-        const content = await fs.readFile(file);
-        hash.update(JSON.stringify([key, content.length]));
-        hash.update(content);
-      }
-      else throw new Error('Unsupported build input: ' + file);
-    }
-  }
-  await visit(root, '', ancestors);
-  return hash.digest('hex');
-}
-
-export async function npmEntry() {
-  const directories = [path.dirname(process.execPath), ...(process.env.PATH || '').split(path.delimiter)];
-  for (const directory of directories) {
-    for (const candidate of [path.join(directory, 'node_modules/npm/bin/npm-cli.js'),
-                             path.join(directory, 'npm'), path.join(directory, 'npm.cmd')]) {
-      try {
-        const real = await fs.realpath(candidate);
-        if (real.endsWith('npm-cli.js')) return real;
-        if (candidate.endsWith('npm.cmd')) {
-          const adjacent = path.join(directory, 'node_modules/npm/bin/npm-cli.js');
-          await fs.access(adjacent);
-          return adjacent;
-        }
-      } catch { /* Continue through the current host PATH. */ }
-    }
-  }
-  throw new Error('npm was not found beside Node or on PATH. Install Node.js with npm and retry.');
-}
-
-export function npm(npmPath, args, root, signal, quiet = false) {
-  signal.throwIfAborted();
-  const env = buildEnvironment(root);
-  const outputIndex = args.indexOf('--outDir');
-  const outputEnvironment = env.RUNNER_WEB_APP_BUILD_LEASE && outputIndex >= 0 && args[outputIndex + 1]
-    ? { ...env, RUNNER_WEB_APP_BUILD_OUTPUT: path.resolve(root, args[outputIndex + 1]) } : env;
-  return new Promise((resolve, reject) => {
-    const settled = buildWriter(root);
-    const child = spawn(process.execPath, [npmPath, ...args], {
-      cwd: root, stdio: quiet ? 'ignore' : ['ignore', 'inherit', 'inherit'],
-      env: outputEnvironment,
-      detached: process.platform !== 'win32', windowsHide: true,
-    });
-    const cancel = () => {
-      if (child.exitCode !== null || !child.pid) return;
-      if (process.platform === 'win32') {
-        spawnSync('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'],
-                  { stdio: 'ignore', windowsHide: true });
-      } else {
-        try { process.kill(-child.pid, 'SIGTERM'); } catch (error) {
-          if (error.code !== 'ESRCH') reject(error);
-        }
-      }
-    };
-    signal.addEventListener('abort', cancel, { once: true });
-    child.once('error', error => { settled(); reject(error); });
-    child.once('close', code => {
-      settled();
-      signal.removeEventListener('abort', cancel);
-      if (signal.aborted) reject(signal.reason);
-      else resolve(code);
-    });
-  });
-}
-
-function contained(root, candidate) {
-  const relative = path.relative(root, candidate);
-  return relative !== '' && !relative.startsWith('..' + path.sep) && relative !== '..' && !path.isAbsolute(relative);
-}
-
-function platformMatches(values, actual) {
-  if (!values) return true;
-  if (values.includes('!' + actual)) return false;
-  const included = values.filter(value => !value.startsWith('!'));
-  return included.length === 0 || included.includes(actual);
-}
-
-async function optionalDependencyNeeded(root, packages, name) {
-  if (!packages) return true;
-  const dependency = name.slice(name.lastIndexOf('node_modules/') + 'node_modules/'.length);
-  for (const [parent, entry] of Object.entries(packages)) {
-    if (!entry.dependencies?.[dependency] && !entry.optionalDependencies?.[dependency]
-        && !(parent === '' && entry.devDependencies?.[dependency])) continue;
-    let directory = parent;
-    while (true) {
-      const candidate = path.posix.join(directory, 'node_modules', dependency);
-      if (packages[candidate]) {
-        if (candidate === name && await fs.access(path.join(root, parent, 'package.json')).then(() => true, () => false)) return true;
-        break;
-      }
-      if (!directory) break;
-      const next = path.posix.dirname(directory);
-      directory = next === '.' ? '' : next;
-    }
-  }
-  return false;
-}
-
-export async function lockMatches(root, packageJson) {
-  let lock;
-  try { lock = JSON.parse(await fs.readFile(path.join(root, 'package-lock.json'), 'utf8')); } catch (error) {
-    if (error.code === 'ENOENT') return true;
-    throw error;
-  }
-  const hostLibc = process.platform === 'linux'
-    ? (process.report.getReport().header.glibcVersionRuntime ? 'glibc' : 'musl') : undefined;
-  const entries = lock.packages
-    ? Object.entries(lock.packages).filter(([name]) => name.startsWith('node_modules/'))
-    : Object.entries(lock.dependencies || {}).map(([name, value]) => ['node_modules/' + name, value]);
-  if (lock.packages) {
-    const declared = lock.packages[''];
-    if (!declared) return false;
-    for (const section of ['dependencies', 'devDependencies', 'optionalDependencies']) {
-      const ordered = value => JSON.stringify(Object.entries(value || {}).sort(([a], [b]) => a.localeCompare(b)));
-      if (ordered(declared[section]) !== ordered(packageJson[section])) return false;
-    }
-  }
-  for (const [name, expected] of entries) {
-    if (!platformMatches(expected.os, process.platform) || !platformMatches(expected.cpu, process.arch)
-        || (hostLibc && !platformMatches(expected.libc, hostLibc))) continue;
-    const folder = path.resolve(root, name);
-    if (!contained(root, folder)) throw new Error('Lockfile dependency path escapes this checkout.');
-    let installed;
-    try { installed = JSON.parse(await fs.readFile(path.join(folder, 'package.json'), 'utf8')); } catch (error) {
-      // Foreign optional binary subtrees can leave platform-neutral lock entries.
-      if (error.code === 'ENOENT' && expected.optional && !await optionalDependencyNeeded(root, lock.packages, name)) continue;
-      return false;
-    }
-    if (!expected.link && expected.version && installed.version !== expected.version) return false;
-  }
-  return true;
-}
-
-export async function configuration(root, choice) {
-  choice ||= await foundation(root, { requireApplied: true });
-  const vitePath = createRequire(path.join(root, 'package.json')).resolve('vite');
-  const localVite = path.join(root, 'node_modules', 'vite');
-  const viteRoot = await fs.realpath(localVite);
-  if (!vitePath.startsWith(viteRoot + path.sep)) {
-    throw new Error('Vite must resolve from this checkout\'s installed dependencies.');
-  }
-  const { resolveConfig } = await import(pathToFileURL(vitePath).href);
-  const config = await resolveConfig({ root }, 'build', 'production', 'production');
-  const sourceDirectories = [config.root, config.envDir, config.publicDir].filter(Boolean).map(value => path.resolve(value));
-  const output = path.resolve(config.root, config.build.outDir);
-  const outputOwner = path.relative(root, output).split(path.sep)[0];
-  if (!contained(root, output) || ['node_modules', '.runner', '.project-config', '.git', 'src', 'public', 'tests'].includes(outputOwner)) {
-    throw new Error('Vite build.outDir must be a dedicated directory inside this checkout.');
-  }
-  if (sourceDirectories.some(value => value === output || contained(output, value))) {
-    throw new Error('Vite build.outDir cannot contain the application root, publicDir or envDir.');
-  }
-  const realOutput = await fs.realpath(output).catch(error => {
-    if (error.code === 'ENOENT') return output;
-    throw error;
-  });
-  let ancestor = path.dirname(output);
-  while (ancestor !== root && !await fs.access(ancestor).then(() => true, () => false)) {
-    ancestor = path.dirname(ancestor);
-  }
-  if (realOutput !== output || await fs.realpath(ancestor) !== ancestor) {
-    throw new Error('Vite build.outDir must use a plain checkout directory without filesystem indirection.');
-  }
-  for (const candidate of [config.root, config.envDir, config.publicDir].filter(Boolean)) {
-    if (path.resolve(candidate) !== root && !contained(root, path.resolve(candidate))) {
-      throw new Error('Vite root, envDir and publicDir must be inside this checkout.');
-    }
-  }
-  if (!config.build.write || config.build.lib || config.build.ssr || config.build.watch) {
-    throw new Error('This launcher requires a finite Vite browser build with HTML output.');
-  }
-  const testResults = path.join(root, 'test-results');
-  const excludeTestResults = !sourceDirectories.some(value => value === testResults || contained(testResults, value));
-  return { output, base: config.base.startsWith('/') ? config.base : '/', excludeTestResults };
-}
-
-export async function inputs(root, output, excludeTestResults, choice = VITE) {
-  const excludedOutput = path.relative(root, output).split(path.sep).join('/');
-  const metadata = generatedMetadataDirectories(choice);
-  const source = await treeHash(root, key => {
-    const first = key.split('/')[0];
-    // Keep explicitly configured application/public/env inputs even in the usual test output directory.
-    return ['.git', 'node_modules', ...metadata].includes(first)
-      || (first === 'test-results' && excludeTestResults)
-      || key === excludedOutput || key.startsWith(excludedOutput + '/')
-      || key === '.project-config/managed/web-app-launch/cache' || key.startsWith('.project-config/managed/web-app-launch/cache/')
-      || key === '.project-config/managed/web-app-tauri/cache' || key.startsWith('.project-config/managed/web-app-tauri/cache/')
-      || key === '.project-config/managed/web-app-electron/cache' || key.startsWith('.project-config/managed/web-app-electron/cache/')
-      || key === '.project-config/managed/web-app-electron/node_modules' || key.startsWith('.project-config/managed/web-app-electron/node_modules/')
-      || key === '.project-config/managed/web-app-launch/settings.json'
-      || key === 'src-tauri/target' || key.startsWith('src-tauri/target/')
-      || key === 'src-tauri/gen' || key.startsWith('src-tauri/gen/')
-      || key === '.project-config/tools/buildweave/output/activity'
-      || key.startsWith('.project-config/tools/buildweave/output/activity/')
-      || key === '.project-config/tools/web_app_build_system' || key.startsWith('.project-config/tools/web_app_build_system/')
-      || ['build.cmd', 'build.sh', 'build.command'].includes(key);
-  });
-  const dependencies = await treeHash(path.join(root, 'node_modules'), key =>
-    ['.vite', '.vite-temp', '.cache', '.vite-web-app-testing', ...metadata].includes(key.split('/')[0]));
-  const git = spawnSync('git', ['-C', root, 'rev-parse', '--verify', 'HEAD'],
-                       { encoding: 'utf8', windowsHide: true });
-  return digest(JSON.stringify({
-    schema: 1, root, source, dependencies, node: process.version, platform: process.platform,
-    environment: Object.entries(process.env).sort(([a], [b]) => a.localeCompare(b)),
-    head: git.status === 0 ? git.stdout.trim() : null,
-  }));
-}
-
-export async function verifiedOutput(output, choice = VITE) {
-  const html = await fs.readFile(path.join(output, 'index.html'));
-  if (!html.length) throw new Error('The build did not produce a nonempty index.html.');
-  if (choice === ASTRO && !['html', 'head', 'body'].every(tag => new RegExp('<' + tag + '(?:\\s|>)', 'i').test(html.toString('utf8')))) {
-    throw new Error('Astro static output must contain a complete HTML document; JavaScript assets are optional.');
-  }
-  return treeHash(output);
-}
-
-export async function currentBuild(root, cache, signal, stage) {
-  return withBuildOwnership(root, cache, signal, stage, async () => {
-  let snapshot;
-  try {
-    stage('Checking dependencies', 'Check Node/npm, dependency declarations and lockfile, then retry.');
-    const cli = await npmEntry();
-    const packageJson = JSON.parse(await fs.readFile(path.join(root, 'package.json'), 'utf8'));
-    const choice = await foundation(root, { requireApplied: true });
-    const semver = createRequire(cli)('semver');
-    const nodeRange = choice === ASTRO ? '>=22.12.0' : '^20.19.0 || >=22.12.0';
-    if (!semver.satisfies(process.version, nodeRange) || choice === ASTRO && Number(process.versions.node.split('.')[0]) % 2
-        || (packageJson.engines?.node && !semver.satisfies(process.version, packageJson.engines.node))) {
-      throw new Error('The current Node version does not satisfy this project. Install a compatible Node.js version.');
-    }
-    if (choice === ASTRO) {
-      const installedNpm = JSON.parse(await fs.readFile(path.resolve(path.dirname(cli), '../package.json'), 'utf8'));
-      if (!semver.satisfies(installedNpm.version, '>=9.6.5')) throw new Error('Astro requires npm 9.6.5+. Install compatible npm and retry.');
-    }
-    if (!packageJson.scripts?.build) throw new Error('package.json must define the canonical build script.');
-    if (await npm(cli, ['ls', '--all', '--include=dev'], root, signal, true) !== 0
-        || !await lockMatches(root, packageJson)) {
-      stage('Installing dependencies', 'Check dependency declarations, lockfile and registry access, then retry.');
-      const locked = await fs.access(path.join(root, 'package-lock.json')).then(() => true, () => false);
-      if (await npm(cli, [locked ? 'ci' : 'install', '--include=dev', '--include=optional', '--no-audit', '--no-fund'], root, signal) !== 0) {
-        throw new Error('npm dependency installation failed.');
-      }
-      if (await npm(cli, ['ls', '--all', '--include=dev'], root, signal, true) !== 0
-          || !await lockMatches(root, packageJson)) {
-        throw new Error('Installed dependencies are missing or incompatible with the project declarations.');
-      }
-    }
-    stage('Checking build inputs', 'Check the selected Foundation configuration and readable project inputs, then retry.');
-    const { output, base, excludeTestResults } = await configuration(root, choice);
-    const before = await inputs(root, output, excludeTestResults, choice);
-    const records = path.join(cache, 'builds');
-    await fs.mkdir(records, { recursive: true });
-    const recordPath = path.join(records, before + '.json');
-    let record;
-    try { record = JSON.parse(await fs.readFile(recordPath, 'utf8')); } catch { /* No verified cache. */ }
-    let outputHash;
-    try { outputHash = await verifiedOutput(output, choice); } catch { /* Missing or invalid output. */ }
-    const reuse = record?.schema === 1 && record.root === root && record.inputs === before
-      && record.output === output && record.integrity === outputHash && Boolean(outputHash);
-    if (!reuse) {
-      await fs.rm(recordPath, { force: true });
-      stage('Building application', 'Fix the npm/TypeScript/Foundation error shown above, then reopen the launcher.');
-      // A successful command must emit HTML again; never accept an old entry point.
-      await fs.rm(path.join(output, 'index.html'), { force: true });
-      if (await npm(cli, ['run', 'build'], root, signal) !== 0) throw new Error('npm run build failed.');
-      stage('Verifying build', 'Check build outputs and avoid editing inputs during compilation, then retry.');
-      outputHash = await verifiedOutput(output, choice);
-      if (await inputs(root, output, excludeTestResults, choice) !== before) throw new Error('Build inputs changed during compilation. Retry with stable inputs.');
-    }
-    signal.throwIfAborted();
-    snapshot = path.join(cache, 'previews', randomUUID());
-    await fs.mkdir(snapshot, { recursive: true });
-    await fs.cp(output, path.join(snapshot, 'app'), { recursive: true, dereference: true });
-    if (await verifiedOutput(path.join(snapshot, 'app'), choice) !== outputHash || await inputs(root, output, excludeTestResults, choice) !== before) {
-      await fs.rm(recordPath, { force: true });
-      throw new Error('Inputs or output changed while the preview snapshot was being verified. Retry.');
-    }
-    if (!reuse) {
-      const staging = recordPath + '.' + randomUUID() + '.tmp';
-      try {
-        await fs.writeFile(staging, JSON.stringify({ schema: 1, root, inputs: before, output,
-                                                   integrity: outputHash }) + '\n', { flag: 'wx' });
-        await fs.rename(staging, recordPath);
-      } finally { await fs.rm(staging, { force: true }); }
-    }
-    console.log('[Web App] ' + (reuse ? 'Reusing verified current build.' : 'Current build verified.'));
-    return { snapshot, base, foundation: choice };
-  } catch (error) {
-    if (snapshot) await fs.rm(snapshot, { recursive: true, force: true });
-    throw error;
-  }
-  });
-}
+import e from"node:fs/promises";import t from"node:path";import{createHash as i,randomUUID as n}from"node:crypto"
+;import{spawn as r,spawnSync as o}from"node:child_process";import{createRequire as s}from"node:module"
+;import{pathToFileURL as a}from"node:url"
+;import{withBuildOwnership as c,buildEnvironment as p,buildWriter as d}from"./ownership.mjs"
+;import{foundation as l,generatedMetadataDirectories as u,ASTRO as f,VITE as h}from"./foundation.mjs"
+;const w=e=>i("sha256").update(e).digest("hex");export async function treeHash(n,r=()=>!1,o=new Set){const s=i("sha256")
+;return await async function i(n,o,a){const c=await e.realpath(n)
+;if(a.has(c))throw new Error("Cyclic filesystem input: "+n);const p=new Set([...a,c])
+;for(const a of(await e.readdir(n)).sort()){const c=o?o+"/"+a:a;if(r(c))continue;const d=t.join(n,a),l=await e.stat(d)
+;if(l.isDirectory())await i(d,c,p);else{if(!l.isFile())throw new Error("Unsupported build input: "+d);{
+const t=await e.readFile(d);s.update(JSON.stringify([c,t.length])),s.update(t)}}}}(n,"",o),s.digest("hex")}
+export async function npmEntry(){const i=[t.dirname(process.execPath),...(process.env.PATH||"").split(t.delimiter)]
+;for(const n of i)for(const i of[t.join(n,"node_modules/npm/bin/npm-cli.js"),t.join(n,"npm"),t.join(n,"npm.cmd")])try{
+const r=await e.realpath(i);if(r.endsWith("npm-cli.js"))return r;if(i.endsWith("npm.cmd")){
+const i=t.join(n,"node_modules/npm/bin/npm-cli.js");return await e.access(i),i}}catch{}
+throw new Error("npm was not found beside Node or on PATH. Install Node.js with npm and retry.")}
+export function npm(e,i,n,s,a=!1){s.throwIfAborted()
+;const c=p(n),l=i.indexOf("--outDir"),u=c.RUNNER_WEB_APP_BUILD_LEASE&&l>=0&&i[l+1]?{...c,
+RUNNER_WEB_APP_BUILD_OUTPUT:t.resolve(n,i[l+1])}:c;return new Promise((t,c)=>{
+const p=d(n),l=r(process.execPath,[e,...i],{cwd:n,stdio:a?"ignore":["ignore","inherit","inherit"],env:u,
+detached:"win32"!==process.platform,windowsHide:!0}),f=()=>{
+if(null===l.exitCode&&l.pid)if("win32"===process.platform)o("taskkill.exe",["/PID",String(l.pid),"/T","/F"],{
+stdio:"ignore",windowsHide:!0});else try{process.kill(-l.pid,"SIGTERM")}catch(e){"ESRCH"!==e.code&&c(e)}}
+;s.addEventListener("abort",f,{once:!0}),l.once("error",e=>{p(),c(e)}),l.once("close",e=>{p(),
+s.removeEventListener("abort",f),s.aborted?c(s.reason):t(e)})})}function m(e,i){const n=t.relative(e,i)
+;return""!==n&&!n.startsWith(".."+t.sep)&&".."!==n&&!t.isAbsolute(n)}function g(e,t){if(!e)return!0
+;if(e.includes("!"+t))return!1;const i=e.filter(e=>!e.startsWith("!"));return 0===i.length||i.includes(t)}
+async function b(i,n,r){if(!n)return!0;const o=r.slice(r.lastIndexOf("node_modules/")+13)
+;for(const[s,a]of Object.entries(n)){
+if(!(a.dependencies?.[o]||a.optionalDependencies?.[o]||""===s&&a.devDependencies?.[o]))continue;let c=s;for(;;){
+const a=t.posix.join(c,"node_modules",o);if(n[a]){
+if(a===r&&await e.access(t.join(i,s,"package.json")).then(()=>!0,()=>!1))return!0;break}if(!c)break
+;const p=t.posix.dirname(c);c="."===p?"":p}}return!1}export async function lockMatches(i,n){let r;try{
+r=JSON.parse(await e.readFile(t.join(i,"package-lock.json"),"utf8"))}catch(e){if("ENOENT"===e.code)return!0;throw e}
+const o="linux"===process.platform?process.report.getReport().header.glibcVersionRuntime?"glibc":"musl":void 0,s=r.packages?Object.entries(r.packages).filter(([e])=>e.startsWith("node_modules/")):Object.entries(r.dependencies||{}).map(([e,t])=>["node_modules/"+e,t])
+;if(r.packages){const e=r.packages[""];if(!e)return!1
+;for(const t of["dependencies","devDependencies","optionalDependencies"]){
+const i=e=>JSON.stringify(Object.entries(e||{}).sort(([e],[t])=>e.localeCompare(t)));if(i(e[t])!==i(n[t]))return!1}}
+for(const[n,a]of s){if(!g(a.os,process.platform)||!g(a.cpu,process.arch)||o&&!g(a.libc,o))continue
+;const s=t.resolve(i,n);if(!m(i,s))throw new Error("Lockfile dependency path escapes this checkout.");let c;try{
+c=JSON.parse(await e.readFile(t.join(s,"package.json"),"utf8"))}catch(e){
+if("ENOENT"===e.code&&a.optional&&!await b(i,r.packages,n))continue;return!1}
+if(!a.link&&a.version&&c.version!==a.version)return!1}return!0}export async function configuration(i,n){n||=await l(i,{
+requireApplied:!0})
+;const r=s(t.join(i,"package.json")).resolve("vite"),o=t.join(i,"node_modules","vite"),c=await e.realpath(o)
+;if(!r.startsWith(c+t.sep))throw new Error("Vite must resolve from this checkout's installed dependencies.")
+;const{resolveConfig:p}=await(import(a(r).href)),d=await p({root:i
+},"build","production","production"),u=[d.root,d.envDir,d.publicDir].filter(Boolean).map(e=>t.resolve(e)),f=t.resolve(d.root,d.build.outDir),h=t.relative(i,f).split(t.sep)[0]
+;if(!m(i,f)||["node_modules",".runner",".project-config",".git","src","public","tests"].includes(h))throw new Error("Vite build.outDir must be a dedicated directory inside this checkout.")
+;if(u.some(e=>e===f||m(f,e)))throw new Error("Vite build.outDir cannot contain the application root, publicDir or envDir.")
+;const w=await e.realpath(f).catch(e=>{if("ENOENT"===e.code)return f;throw e});let g=t.dirname(f)
+;for(;g!==i&&!await e.access(g).then(()=>!0,()=>!1);)g=t.dirname(g)
+;if(w!==f||await e.realpath(g)!==g)throw new Error("Vite build.outDir must use a plain checkout directory without filesystem indirection.")
+;for(const e of[d.root,d.envDir,d.publicDir].filter(Boolean))if(t.resolve(e)!==i&&!m(i,t.resolve(e)))throw new Error("Vite root, envDir and publicDir must be inside this checkout.")
+;if(!d.build.write||d.build.lib||d.build.ssr||d.build.watch)throw new Error("This launcher requires a finite Vite browser build with HTML output.")
+;const b=t.join(i,"test-results"),v=!u.some(e=>e===b||m(b,e));return{output:f,base:d.base.startsWith("/")?d.base:"/",
+excludeTestResults:v}}export async function inputs(e,i,n,r=h){
+const s=t.relative(e,i).split(t.sep).join("/"),a=u(r),c=await treeHash(e,e=>{const t=e.split("/")[0]
+;return[".git","node_modules",...a].includes(t)||"test-results"===t&&n||e===s||e.startsWith(s+"/")||".project-config/managed/web-app-launch/cache"===e||e.startsWith(".project-config/managed/web-app-launch/cache/")||".project-config/managed/web-app-tauri/cache"===e||e.startsWith(".project-config/managed/web-app-tauri/cache/")||".project-config/managed/web-app-electron/cache"===e||e.startsWith(".project-config/managed/web-app-electron/cache/")||".project-config/managed/web-app-electron/node_modules"===e||e.startsWith(".project-config/managed/web-app-electron/node_modules/")||".project-config/managed/web-app-launch/settings.json"===e||"src-tauri/target"===e||e.startsWith("src-tauri/target/")||"src-tauri/gen"===e||e.startsWith("src-tauri/gen/")||".project-config/tools/buildweave/output/activity"===e||e.startsWith(".project-config/tools/buildweave/output/activity/")||".project-config/tools/web_app_build_system"===e||e.startsWith(".project-config/tools/web_app_build_system/")||["build.cmd","build.sh","build.command"].includes(e)
+}),p=await treeHash(t.join(e,"node_modules"),e=>[".vite",".vite-temp",".cache",".vite-web-app-testing",...a].includes(e.split("/")[0])),d=o("git",["-C",e,"rev-parse","--verify","HEAD"],{
+encoding:"utf8",windowsHide:!0});return w(JSON.stringify({schema:1,root:e,source:c,dependencies:p,node:process.version,
+platform:process.platform,environment:Object.entries(process.env).sort(([e],[t])=>e.localeCompare(t)),
+head:0===d.status?d.stdout.trim():null}))}export async function verifiedOutput(i,n=h){
+const r=await e.readFile(t.join(i,"index.html"))
+;if(!r.length)throw new Error("The build did not produce a nonempty index.html.")
+;if(n===f&&!["html","head","body"].every(e=>new RegExp("<"+e+"(?:\\s|>)","i").test(r.toString("utf8"))))throw new Error("Astro static output must contain a complete HTML document; JavaScript assets are optional.")
+;return treeHash(i)}export async function currentBuild(i,r,o,a){return c(i,r,o,a,async()=>{let c;try{
+a("Checking dependencies","Check Node/npm, dependency declarations and lockfile, then retry.")
+;const p=await npmEntry(),d=JSON.parse(await e.readFile(t.join(i,"package.json"),"utf8")),u=await l(i,{requireApplied:!0
+}),h=s(p)("semver"),w=u===f?">=22.12.0":"^20.19.0 || >=22.12.0"
+;if(!h.satisfies(process.version,w)||u===f&&Number(process.versions.node.split(".")[0])%2||d.engines?.node&&!h.satisfies(process.version,d.engines.node))throw new Error("The current Node version does not satisfy this project. Install a compatible Node.js version.")
+;if(u===f){const i=JSON.parse(await e.readFile(t.resolve(t.dirname(p),"../package.json"),"utf8"))
+;if(!h.satisfies(i.version,">=9.6.5"))throw new Error("Astro requires npm 9.6.5+. Install compatible npm and retry.")}
+if(!d.scripts?.build)throw new Error("package.json must define the canonical build script.")
+;if(0!==await npm(p,["ls","--all","--include=dev"],i,o,!0)||!await lockMatches(i,d)){
+a("Installing dependencies","Check dependency declarations, lockfile and registry access, then retry.")
+;const n=await e.access(t.join(i,"package-lock.json")).then(()=>!0,()=>!1)
+;if(0!==await npm(p,[n?"ci":"install","--include=dev","--include=optional","--no-audit","--no-fund"],i,o))throw new Error("npm dependency installation failed.")
+;if(0!==await npm(p,["ls","--all","--include=dev"],i,o,!0)||!await lockMatches(i,d))throw new Error("Installed dependencies are missing or incompatible with the project declarations.")
+}a("Checking build inputs","Check the selected Foundation configuration and readable project inputs, then retry.")
+;const{output:m,base:g,excludeTestResults:b}=await configuration(i,u),v=await inputs(i,m,b,u),j=t.join(r,"builds")
+;await e.mkdir(j,{recursive:!0});const y=t.join(j,v+".json");let k,E;try{k=JSON.parse(await e.readFile(y,"utf8"))
+}catch{}try{E=await verifiedOutput(m,u)}catch{}
+const x=1===k?.schema&&k.root===i&&k.inputs===v&&k.output===m&&k.integrity===E&&Boolean(E);if(!x){if(await e.rm(y,{
+force:!0}),a("Building application","Fix the npm/TypeScript/Foundation error shown above, then reopen the launcher."),
+await e.rm(t.join(m,"index.html"),{force:!0
+}),0!==await npm(p,["run","build"],i,o))throw new Error("npm run build failed.")
+;if(a("Verifying build","Check build outputs and avoid editing inputs during compilation, then retry."),
+E=await verifiedOutput(m,u),
+await inputs(i,m,b,u)!==v)throw new Error("Build inputs changed during compilation. Retry with stable inputs.")}
+if(o.throwIfAborted(),c=t.join(r,"previews",n()),await e.mkdir(c,{recursive:!0}),await e.cp(m,t.join(c,"app"),{
+recursive:!0,dereference:!0
+}),await verifiedOutput(t.join(c,"app"),u)!==E||await inputs(i,m,b,u)!==v)throw await e.rm(y,{force:!0}),
+new Error("Inputs or output changed while the preview snapshot was being verified. Retry.");if(!x){
+const t=y+"."+n()+".tmp";try{await e.writeFile(t,JSON.stringify({schema:1,root:i,inputs:v,output:m,integrity:E})+"\n",{
+flag:"wx"}),await e.rename(t,y)}finally{await e.rm(t,{force:!0})}}
+return console.log("[Web App] "+(x?"Reusing verified current build.":"Current build verified.")),{snapshot:c,base:g,
+foundation:u}}catch(t){throw c&&await e.rm(c,{recursive:!0,force:!0}),t}})}

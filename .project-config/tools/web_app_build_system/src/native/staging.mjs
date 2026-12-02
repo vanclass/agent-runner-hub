@@ -1,92 +1,29 @@
-import fs from 'node:fs/promises';
-import path from 'node:path';
-import { stageDesktop } from './desktop.mjs';
-
-function mergeConfiguration(base, patch) {
-  const result = { ...base };
-  for (const [key, value] of Object.entries(patch)) {
-    if (value === null) delete result[key];
-    else result[key] = typeof value === 'object' && !Array.isArray(value)
-      ? mergeConfiguration(result[key] || {}, value) : value;
-  }
-  return result;
-}
-
-export async function stageBackend(root, destination, { platform }) {
-  const source = path.join(root, 'src-tauri');
-  const manifests = [];
-  // External workspaces/path dependencies need an explicit staging integration.
-  if (await fs.access(path.join(root, 'Cargo.toml')).then(() => true, () => false)) {
-    throw new Error('Custom Cargo workspace at the Web App root requires a staging integration; original workspace/lockfiles are preserved.');
-  }
-  async function copy(folder, output) {
-    await fs.mkdir(output);
-    for (const name of await fs.readdir(folder)) {
-      if (folder === source && ['target', 'gen'].includes(name)) continue;
-      const input = path.join(folder, name), target = path.join(output, name);
-      const stat = await fs.lstat(input);
-      if (stat.isSymbolicLink()) throw new Error('Custom native filesystem indirection requires a staging integration: ' + input);
-      if (stat.isDirectory()) await copy(input, target);
-      else if (stat.isFile()) {
-        await fs.copyFile(input, target, fs.constants.COPYFILE_EXCL);
-        if (name === 'Cargo.toml') manifests.push(target);
-      }
-      else throw new Error('Unsupported native input: ' + input);
-    }
-  }
-  await copy(source, destination);
-  let config = JSON.parse(await fs.readFile(path.join(destination, 'tauri.conf.json'), 'utf8'));
-  let overlayName;
-  if (platform === 'windows') overlayName = 'tauri.windows.conf.json';
-  if (overlayName) {
-    const overlay = path.join(destination, overlayName);
-    try {
-      config = mergeConfiguration(config, JSON.parse(await fs.readFile(overlay, 'utf8')));
-      // Fold the effective platform configuration once before owned development/feature overrides.
-      await fs.unlink(overlay);
-    } catch (error) { if (error.code !== 'ENOENT') throw error; }
-  }
-  for (const hook of ['beforeDevCommand', 'beforeBuildCommand', 'beforeBundleCommand']) {
-    if (config.build?.[hook]) throw new Error('Custom Tauri ' + hook + ' requires an explicit staging integration. Its source is preserved.');
-  }
-  if (config.bundle?.externalBin?.length || config.bundle?.resources
-      || platform === 'windows' && config.bundle?.windows?.signCommand
-  ) {
-    throw new Error('Custom Tauri sidecars/resources/sign commands require a complete staging integration; native source is preserved.');
-  }
-  for (const file of manifests) {
-    const manifest = await fs.readFile(file, 'utf8');
-    for (const match of manifest.matchAll(/\b(?:path|build)\s*=\s*["']([^"']+)["']/g)) {
-      const relative = path.relative(destination, path.resolve(path.dirname(file), match[1]));
-      if (match[1].includes('\\') || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) {
-        throw new Error('External or escaped Cargo source paths require a staging integration; original dependencies/locks are preserved.');
-      }
-    }
-  }
-  if (overlayName) {
-    await stageDesktop(root, destination, config);
-    await fs.writeFile(path.join(destination, 'tauri.conf.json'), JSON.stringify(config, null, 2) + '\n');
-  }
-  return config;
-}
-
-
-export async function prepareCargo(environment, folder, target, signal, run) {
-  const childEnvironment = { ...environment.developerEnvironment, CARGO_TARGET_DIR: target, ...(environment.rustToolchain
-    ? { RUSTUP_TOOLCHAIN: environment.rustToolchain } : {}) };
-  // Tauri launches Cargo by name even when our own probes use its absolute path.
-  const pathKeys = Object.keys(childEnvironment).filter(key => key.toLowerCase() === 'path');
-  const inheritedPath = childEnvironment[pathKeys[0]] ?? process.env.PATH ?? '';
-  const toolDirectories = [environment.cargo, environment.rustc, environment.rustup]
-    .filter(file => file && path.isAbsolute(file)).map(file => path.dirname(file));
-  for (const key of pathKeys) delete childEnvironment[key];
-  childEnvironment.PATH = [...new Set(toolDirectories), inheritedPath].filter(Boolean).join(path.delimiter);
-  if (environment.allowDependencyInstall === false) childEnvironment.CARGO_NET_OFFLINE = 'true';
-  const locked = await fs.access(path.join(folder, 'Cargo.lock')).then(() => true, () => false);
-  if (!locked) {
-    const result = await run(environment.cargo, ['generate-lockfile', '--manifest-path', path.join(folder, 'Cargo.toml')],
-      folder, signal, { env: childEnvironment, quiet: false });
-    if (result.code !== 0) throw new Error('Native lock resolution failed. Resolve Cargo access/dependencies; original project lockfiles are preserved.');
-  }
-  return childEnvironment;
-}
+import e from"node:fs/promises";import r from"node:path";import{stageDesktop as o}from"./desktop.mjs";function t(e,r){
+const o={...e}
+;for(const[e,i]of Object.entries(r))null===i?delete o[e]:o[e]="object"!=typeof i||Array.isArray(i)?i:t(o[e]||{},i)
+;return o}export async function stageBackend(i,n,{platform:a}){const s=r.join(i,"src-tauri"),c=[]
+;if(await e.access(r.join(i,"Cargo.toml")).then(()=>!0,()=>!1))throw new Error("Custom Cargo workspace at the Web App root requires a staging integration; original workspace/lockfiles are preserved.")
+;await async function o(t,i){await e.mkdir(i);for(const n of await e.readdir(t)){
+if(t===s&&["target","gen"].includes(n))continue;const a=r.join(t,n),l=r.join(i,n),u=await e.lstat(a)
+;if(u.isSymbolicLink())throw new Error("Custom native filesystem indirection requires a staging integration: "+a)
+;if(u.isDirectory())await o(a,l);else{if(!u.isFile())throw new Error("Unsupported native input: "+a)
+;await e.copyFile(a,l,e.constants.COPYFILE_EXCL),"Cargo.toml"===n&&c.push(l)}}}(s,n)
+;let l,u=JSON.parse(await e.readFile(r.join(n,"tauri.conf.json"),"utf8"))
+;if("windows"===a&&(l="tauri.windows.conf.json"),l){const o=r.join(n,l);try{
+u=t(u,JSON.parse(await e.readFile(o,"utf8"))),await e.unlink(o)}catch(e){if("ENOENT"!==e.code)throw e}}
+for(const e of["beforeDevCommand","beforeBuildCommand","beforeBundleCommand"])if(u.build?.[e])throw new Error("Custom Tauri "+e+" requires an explicit staging integration. Its source is preserved.")
+;if(u.bundle?.externalBin?.length||u.bundle?.resources||"windows"===a&&u.bundle?.windows?.signCommand)throw new Error("Custom Tauri sidecars/resources/sign commands require a complete staging integration; native source is preserved.")
+;for(const o of c){const t=await e.readFile(o,"utf8")
+;for(const e of t.matchAll(/\b(?:path|build)\s*=\s*["']([^"']+)["']/g)){
+const t=r.relative(n,r.resolve(r.dirname(o),e[1]))
+;if(e[1].includes("\\")||".."===t||t.startsWith(".."+r.sep)||r.isAbsolute(t))throw new Error("External or escaped Cargo source paths require a staging integration; original dependencies/locks are preserved.")
+}}return l&&(await o(i,n,u),await e.writeFile(r.join(n,"tauri.conf.json"),JSON.stringify(u,null,2)+"\n")),u}
+export async function prepareCargo(o,t,i,n,a){const s={...o.developerEnvironment,CARGO_TARGET_DIR:i,...o.rustToolchain?{
+RUSTUP_TOOLCHAIN:o.rustToolchain}:{}
+},c=Object.keys(s).filter(e=>"path"===e.toLowerCase()),l=s[c[0]]??process.env.PATH??"",u=[o.cargo,o.rustc,o.rustup].filter(e=>e&&r.isAbsolute(e)).map(e=>r.dirname(e))
+;for(const e of c)delete s[e];s.PATH=[...new Set(u),l].filter(Boolean).join(r.delimiter),
+!1===o.allowDependencyInstall&&(s.CARGO_NET_OFFLINE="true")
+;if(!await e.access(r.join(t,"Cargo.lock")).then(()=>!0,()=>!1)){
+if(0!==(await a(o.cargo,["generate-lockfile","--manifest-path",r.join(t,"Cargo.toml")],t,n,{env:s,quiet:!1
+})).code)throw new Error("Native lock resolution failed. Resolve Cargo access/dependencies; original project lockfiles are preserved.")
+}return s}

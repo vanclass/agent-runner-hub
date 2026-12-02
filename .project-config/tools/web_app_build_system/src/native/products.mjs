@@ -1,47 +1,17 @@
-import fs from 'node:fs/promises';
-import { createHash } from 'node:crypto';
-import path from 'node:path';
-import { treeHash } from '../project.mjs';
-
-const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
-
-export async function verifyPortableExecutable(file, { installer = false, nsis = installer } = {}) {
-  const stat = await fs.lstat(file);
-  if (!stat.isFile() || stat.isSymbolicLink() || stat.size < 512) throw new Error('Missing, empty or indirect Windows product: ' + file);
-  const bytes = await fs.readFile(file);
-  if (bytes.readUInt16LE(0) !== 0x5a4d) throw new Error('Windows product has no MZ header: ' + file);
-  const offset = bytes.readUInt32LE(0x3c);
-  if (offset < 64 || offset + 26 > bytes.length || bytes.readUInt32LE(offset) !== 0x4550) {
-    throw new Error('Windows product has no valid PE header: ' + file);
-  }
-  const machine = bytes.readUInt16LE(offset + 4);
-  const optionalSize = bytes.readUInt16LE(offset + 20);
-  const characteristics = bytes.readUInt16LE(offset + 22);
-  const magic = bytes.readUInt16LE(offset + 24);
-  if (optionalSize < 96 || offset + 24 + optionalSize > bytes.length
-      || !(characteristics & 2) || characteristics & 0x2000
-      || (installer ? ![0x14c, 0x8664].includes(machine) : machine !== 0x8664)
-      || (machine === 0x8664 ? magic !== 0x20b : magic !== 0x10b)) {
-    throw new Error('Windows product has the wrong executable target/shape: ' + file);
-  }
-  if (nsis && !bytes.includes(Buffer.from('NullsoftInst'))) throw new Error('Installer is not an NSIS product: ' + file);
-  return { bytes: bytes.length, sha256: sha256(bytes), machine };
-}
-
-export async function verifyProducts(output, identity) {
-  if (identity.target !== 'windows-tauri' || !identity.identifier || !identity.version || !identity.binary || !identity.productName) {
-    throw new Error('Native product identity is incomplete.');
-  }
-  const names = (await fs.readdir(output)).sort();
-  const binary = identity.binary + '.exe';
-  const installers = names.filter(name => name === `${identity.productName}_${identity.version}_x64-setup.exe`);
-  if (installers.length !== 1 || !names.includes(binary) || names.some(name => ![binary, installers[0]].includes(name))) {
-    throw new Error('Expected exactly one target executable and one versioned x64 NSIS installer.');
-  }
-  const executable = await verifyPortableExecutable(path.join(output, binary));
-  const installer = await verifyPortableExecutable(path.join(output, installers[0]), { installer: true });
-  const evidence = { schema: 1, ...identity, products: {
-    executable: { name: binary, ...executable }, installer: { name: installers[0], ...installer } } };
-  await fs.writeFile(path.join(output, 'products.json'), JSON.stringify(evidence, null, 2) + '\n', { flag: 'wx' });
-  return treeHash(output);
-}
+import e from"node:fs/promises";import{createHash as r}from"node:crypto";import t from"node:path"
+;import{treeHash as n}from"../project.mjs";const o=e=>r("sha256").update(e).digest("hex")
+;export async function verifyPortableExecutable(r,{installer:t=!1,nsis:n=t}={}){const i=await e.lstat(r)
+;if(!i.isFile()||i.isSymbolicLink()||i.size<512)throw new Error("Missing, empty or indirect Windows product: "+r)
+;const a=await e.readFile(r);if(23117!==a.readUInt16LE(0))throw new Error("Windows product has no MZ header: "+r)
+;const s=a.readUInt32LE(60)
+;if(s<64||s+26>a.length||17744!==a.readUInt32LE(s))throw new Error("Windows product has no valid PE header: "+r)
+;const d=a.readUInt16LE(s+4),c=a.readUInt16LE(s+20),l=a.readUInt16LE(s+22),u=a.readUInt16LE(s+24)
+;if(c<96||s+24+c>a.length||!(2&l)||8192&l||(t?![332,34404].includes(d):34404!==d)||(34404===d?523!==u:267!==u))throw new Error("Windows product has the wrong executable target/shape: "+r)
+;if(n&&!a.includes(Buffer.from("NullsoftInst")))throw new Error("Installer is not an NSIS product: "+r);return{
+bytes:a.length,sha256:o(a),machine:d}}export async function verifyProducts(r,o){
+if(!("windows-tauri"===o.target&&o.identifier&&o.version&&o.binary&&o.productName))throw new Error("Native product identity is incomplete.")
+;const i=(await e.readdir(r)).sort(),a=o.binary+".exe",s=i.filter(e=>e===`${o.productName}_${o.version}_x64-setup.exe`)
+;if(1!==s.length||!i.includes(a)||i.some(e=>![a,s[0]].includes(e)))throw new Error("Expected exactly one target executable and one versioned x64 NSIS installer.")
+;const d=await verifyPortableExecutable(t.join(r,a)),c=await verifyPortableExecutable(t.join(r,s[0]),{installer:!0}),l={
+schema:1,...o,products:{executable:{name:a,...d},installer:{name:s[0],...c}}}
+;return await e.writeFile(t.join(r,"products.json"),JSON.stringify(l,null,2)+"\n",{flag:"wx"}),n(r)}

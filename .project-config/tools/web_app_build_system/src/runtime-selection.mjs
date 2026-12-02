@@ -1,15 +1,6 @@
-import fs from 'node:fs/promises';
-import path from 'node:path';
-export async function runtimeEnabled(root, runtime, buildSystem = false) {
-  try {
-    const manifest = JSON.parse(await fs.readFile(path.join(root, '.project-config/components.json'), 'utf8'));
-    if (manifest.schema_version !== 1 || manifest.kind !== 'project_management') return false;
-    const child = (state, group, option) => state?.components?.some(c => c.component_id === 'WebApp'
-      && c.children?.some(item => state === manifest.desired
-        ? item.group_id === group && item.options?.some(o => o.option_id === option)
-        : item.group_id === group && item.option_id === option));
-    return child(manifest.desired, 'Runtimes', runtime) && child(manifest.applied, 'Runtimes', runtime)
-      && (!buildSystem || (child(manifest.desired, 'Tools', 'WebAppBuildSystem')
-        && child(manifest.applied, 'Tools', 'WebAppBuildSystem')));
-  } catch { return false; }
-}
+import e from"node:fs/promises";import o from"node:path";export async function runtimeEnabled(n,i,t=!1){try{
+const p=JSON.parse(await e.readFile(o.join(n,".project-config/components.json"),"utf8"))
+;if(1!==p.schema_version||"project_management"!==p.kind)return!1
+;const r=(e,o,n)=>e?.components?.some(i=>"WebApp"===i.component_id&&i.children?.some(i=>e===p.desired?i.group_id===o&&i.options?.some(e=>e.option_id===n):i.group_id===o&&i.option_id===n))
+;return r(p.desired,"Runtimes",i)&&r(p.applied,"Runtimes",i)&&(!t||r(p.desired,"Tools","WebAppBuildSystem")&&r(p.applied,"Tools","WebAppBuildSystem"))
+}catch{return!1}}

@@ -1,66 +1,23 @@
-import fs from 'node:fs/promises';
-import path from 'node:path';
-import { command } from '../native/process.mjs';
-import { verifyPortableExecutable } from '../native/products.mjs';
-import { certificates, requireCertificate, signingSelection, windowsEvidence } from './certificates.mjs';
-
-export async function resolveSigning(root, value, signal) {
-  const selected = signingSelection(value);
-  if (!selected) return null;
-  const certificate = requireCertificate(await certificates(root, signal), selected);
-  const tools = await windowsEvidence('Tools', root, signal);
-  for (const [file, args] of [[tools.signtool, ['sign', '/?']], [tools.extractor, ['i']]]) {
-    const result = await command(file, args, root, signal);
-    if (result.code !== 0) throw new Error('Signing capability is unavailable: ' + file + '. ' + result.output);
-    if (file === tools.extractor && !/\bnsis\b/i.test(result.stdout || '')) {
-      throw new Error('7-Zip has no NSIS extraction capability. Install its matching 7z.dll alongside 7z.exe, or select a complete 7-Zip installation.');
-    }
-  }
-  return { ...selected, certificate, ...tools };
-}
-
-export function signingOverride(signing) {
-  return { certificateThumbprint: signing?.thumbprint || null, digestAlgorithm: 'sha256',
-    timestampUrl: signing?.timestampUrl || null, tsp: Boolean(signing), signCommand: null };
-}
-
-export async function verifySignature(file, signing, signal) {
-  const proof = await windowsEvidence('Verify', path.dirname(file), signal, { file });
-  if (proof.thumbprint !== signing.thumbprint || proof.subject !== signing.certificate.subject
-      || proof.cryptographicSignature !== 'verified' || proof.peDigest !== 'sha256-verified'
-      || proof.timestamp !== 'rfc3161-sha256-verified' || !Number.isFinite(Date.parse(proof.timestampTime))) {
-    throw new Error('Signature, signer identity or RFC 3161 timestamp mismatch: ' + path.basename(file));
-  }
-  return proof;
-}
-
-export async function signProducts(output, signing, binary, installer, signal, workspace) {
-  const executable = path.join(output, binary);
-  const result = await command(signing.signtool, ['sign', '/s', 'My', '/sha1', signing.thumbprint,
-    '/fd', 'sha256', '/tr', signing.timestampUrl, '/td', 'sha256', executable], output, signal);
-  if (result.code !== 0) throw new Error('Application signing/timestamp failed: ' + result.output + '. No unsigned fallback.');
-  const applicationProof = await verifySignature(executable, signing, signal);
-  const installerProof = await verifySignature(path.join(output, installer), signing, signal);
-  const extracted = path.join(workspace, 'signed-payload');
-  await fs.mkdir(extracted);
-  const unpacked = await command(signing.extractor, ['x', '-y', '-o' + extracted, path.join(output, installer)], workspace, signal);
-  if (unpacked.code !== 0) throw new Error('Signed NSIS payload extraction failed: ' + unpacked.output);
-  const matches = [];
-  async function find(folder) {
-    for (const entry of await fs.readdir(folder, { withFileTypes: true })) {
-      const file = path.join(folder, entry.name);
-      if (entry.isSymbolicLink()) throw new Error('Indirect installer payload is unsupported.');
-      if (entry.isDirectory()) await find(file);
-      else if (entry.isFile() && entry.name.toLowerCase() === binary.toLowerCase()) matches.push(file);
-    }
-  }
-  await find(extracted);
-  if (matches.length !== 1) throw new Error('Expected exactly one signed application in the NSIS payload.');
-  const payloadProof = await verifySignature(matches[0], signing, signal);
-  const payloadIntegrity = await verifyPortableExecutable(matches[0]);
-  // NSIS-specific binary patching can make the payload differ from the standalone EXE.
-  return { status: 'signed-verified', certificate: signing.certificate,
-    timestampUrl: signing.timestampUrl, publicCaTrust: 'not-verified',
-    executable: applicationProof, installer: installerProof,
-    embeddedApplication: { ...payloadProof, ...payloadIntegrity } };
-}
+import t from"node:fs/promises";import i from"node:path";import{command as e}from"../native/process.mjs"
+;import{verifyPortableExecutable as r}from"../native/products.mjs"
+;import{certificates as a,requireCertificate as n,signingSelection as o,windowsEvidence as s}from"./certificates.mjs"
+;export async function resolveSigning(t,i,r){const c=o(i);if(!c)return null
+;const p=n(await a(t,r),c),l=await s("Tools",t,r);for(const[i,a]of[[l.signtool,["sign","/?"]],[l.extractor,["i"]]]){
+const n=await e(i,a,t,r);if(0!==n.code)throw new Error("Signing capability is unavailable: "+i+". "+n.output)
+;if(i===l.extractor&&!/\bnsis\b/i.test(n.stdout||""))throw new Error("7-Zip has no NSIS extraction capability. Install its matching 7z.dll alongside 7z.exe, or select a complete 7-Zip installation.")
+}return{...c,certificate:p,...l}}export function signingOverride(t){return{certificateThumbprint:t?.thumbprint||null,
+digestAlgorithm:"sha256",timestampUrl:t?.timestampUrl||null,tsp:Boolean(t),signCommand:null}}
+export async function verifySignature(t,e,r){const a=await s("Verify",i.dirname(t),r,{file:t})
+;if(a.thumbprint!==e.thumbprint||a.subject!==e.certificate.subject||"verified"!==a.cryptographicSignature||"sha256-verified"!==a.peDigest||"rfc3161-sha256-verified"!==a.timestamp||!Number.isFinite(Date.parse(a.timestampTime)))throw new Error("Signature, signer identity or RFC 3161 timestamp mismatch: "+i.basename(t))
+;return a}export async function signProducts(a,n,o,s,c,p){
+const l=i.join(a,o),m=await e(n.signtool,["sign","/s","My","/sha1",n.thumbprint,"/fd","sha256","/tr",n.timestampUrl,"/td","sha256",l],a,c)
+;if(0!==m.code)throw new Error("Application signing/timestamp failed: "+m.output+". No unsigned fallback.")
+;const u=await verifySignature(l,n,c),f=await verifySignature(i.join(a,s),n,c),d=i.join(p,"signed-payload")
+;await t.mkdir(d);const g=await e(n.extractor,["x","-y","-o"+d,i.join(a,s)],p,c)
+;if(0!==g.code)throw new Error("Signed NSIS payload extraction failed: "+g.output);const w=[]
+;if(await async function e(r){for(const a of await t.readdir(r,{withFileTypes:!0})){const t=i.join(r,a.name)
+;if(a.isSymbolicLink())throw new Error("Indirect installer payload is unsupported.")
+;a.isDirectory()?await e(t):a.isFile()&&a.name.toLowerCase()===o.toLowerCase()&&w.push(t)}}(d),
+1!==w.length)throw new Error("Expected exactly one signed application in the NSIS payload.")
+;const h=await verifySignature(w[0],n,c),y=await r(w[0]);return{status:"signed-verified",certificate:n.certificate,
+timestampUrl:n.timestampUrl,publicCaTrust:"not-verified",executable:u,installer:f,embeddedApplication:{...h,...y}}}

@@ -1,27 +1,10 @@
-import fs from 'node:fs/promises';
-import path from 'node:path';
-
-export async function desktopFeatures(root) {
-  let manifest;
-  try { manifest = JSON.parse(await fs.readFile(path.join(root, '.project-config/components.json'), 'utf8')); }
-  catch (error) { if (error.code === 'ENOENT') return []; throw error; }
-  const options = (state, applied) => state?.components?.filter(c => c.component_id === 'WebApp')
-    .flatMap(c => c.children || []).filter(c => c.group_id === 'Tools')
-    .flatMap(c => applied ? [c.option_id] : c.options.map(o => o.option_id)) || [];
-  const desired = options(manifest.desired, false), applied = options(manifest.applied, true);
-  return [['DesktopTerminal', 'desktop-terminal'], ['TauriNativeIO', 'native-io']]
-    .filter(([id]) => desired.includes(id) && applied.includes(id)).map(([, feature]) => feature);
-}
-
-export async function stageDesktop(root, destination, config) {
-  const features = await desktopFeatures(root);
-  if (!features.length) return;
-  config.build ||= {};
-  config.build.features = [...new Set([...(config.build.features || []), ...features])];
-  if (features.includes('native-io')) {
-    const file = path.join(root, '.project-config/managed/web-app-desktop/io/capability.json');
-    const capability = JSON.parse(await fs.readFile(file, 'utf8'));
-    await fs.writeFile(path.join(destination, 'capabilities/desktop-native-io.json'), JSON.stringify(capability), { flag: 'wx' });
-    if (config.app?.security?.capabilities) config.app.security.capabilities.push(capability.identifier);
-  }
-}
+import i from"node:fs/promises";import e from"node:path";export async function desktopFeatures(t){let o;try{
+o=JSON.parse(await i.readFile(e.join(t,".project-config/components.json"),"utf8"))}catch(i){
+if("ENOENT"===i.code)return[];throw i}
+const a=(i,e)=>i?.components?.filter(i=>"WebApp"===i.component_id).flatMap(i=>i.children||[]).filter(i=>"Tools"===i.group_id).flatMap(i=>e?[i.option_id]:i.options.map(i=>i.option_id))||[],n=a(o.desired,!1),p=a(o.applied,!0)
+;return[["DesktopTerminal","desktop-terminal"],["TauriNativeIO","native-io"]].filter(([i])=>n.includes(i)&&p.includes(i)).map(([,i])=>i)
+}export async function stageDesktop(t,o,a){const n=await desktopFeatures(t);if(n.length&&(a.build||={},
+a.build.features=[...new Set([...a.build.features||[],...n])],n.includes("native-io"))){
+const n=e.join(t,".project-config/managed/web-app-desktop/io/capability.json"),p=JSON.parse(await i.readFile(n,"utf8"))
+;await i.writeFile(e.join(o,"capabilities/desktop-native-io.json"),JSON.stringify(p),{flag:"wx"}),
+a.app?.security?.capabilities&&a.app.security.capabilities.push(p.identifier)}}

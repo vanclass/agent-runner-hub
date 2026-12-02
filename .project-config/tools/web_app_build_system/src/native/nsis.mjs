@@ -1,173 +1,61 @@
-import fs from 'node:fs/promises';
-import path from 'node:path';
-import os from 'node:os';
-import { createHash, randomUUID } from 'node:crypto';
-import { inflateRawSync } from 'node:zlib';
-import { command } from './process.mjs';
-
-const zipSource = {
-  url: 'https://github.com/tauri-apps/binary-releases/releases/download/nsis-3.11/nsis-3.11.zip',
-  sha256: 'c7d27f780ddb6cffb4730138cd1591e841f4b7edb155856901cdf5f214394fa1',
-};
-const pluginSource = {
-  url: 'https://github.com/tauri-apps/nsis-tauri-utils/releases/download/nsis_tauri_utils-v0.5.3/nsis_tauri_utils.dll',
-  sha256: '5ba143b5db4a87d32d6e7802e033330aae56cbceabe0d1e3ba41948385ad4709',
-};
-const pluginPath = 'Plugins/x86-unicode/additional/nsis_tauri_utils.dll';
-const requiredFiles = ['makensis.exe', 'Bin/makensis.exe', 'Stubs/lzma-x86-unicode',
-  'Stubs/lzma_solid-x86-unicode', pluginPath, 'Include/MUI2.nsh', 'Include/FileFunc.nsh',
-  'Include/x64.nsh', 'Include/nsDialogs.nsh', 'Include/WinMessages.nsh',
-  'Include/Win/COM.nsh', 'Include/Win/Propkey.nsh', 'Include/Win/RestartManager.nsh'];
-const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
-
-function archiveFiles(bytes) {
-  let end = -1;
-  for (let offset = bytes.length - 22; offset >= Math.max(0, bytes.length - 65557); offset--) {
-    if (bytes.readUInt32LE(offset) === 0x06054b50) { end = offset; break; }
-  }
-  if (end < 0 || bytes.readUInt16LE(end + 4) || bytes.readUInt16LE(end + 6)) throw new Error('Unsupported NSIS ZIP directory.');
-  const count = bytes.readUInt16LE(end + 10);
-  let offset = bytes.readUInt32LE(end + 16);
-  const files = new Map(), names = new Set();
-  for (let index = 0; index < count; index++) {
-    if (offset + 46 > bytes.length || bytes.readUInt32LE(offset) !== 0x02014b50) throw new Error('Invalid NSIS ZIP record.');
-    const flags = bytes.readUInt16LE(offset + 8), method = bytes.readUInt16LE(offset + 10);
-    const compressed = bytes.readUInt32LE(offset + 20), size = bytes.readUInt32LE(offset + 24);
-    const length = bytes.readUInt16LE(offset + 28), extra = bytes.readUInt16LE(offset + 30), comment = bytes.readUInt16LE(offset + 32);
-    const external = bytes.readUInt32LE(offset + 38), local = bytes.readUInt32LE(offset + 42);
-    const name = bytes.subarray(offset + 46, offset + 46 + length).toString('utf8');
-    offset += 46 + length + extra + comment;
-    if (!name.startsWith('nsis-3.11/') || name.includes('\\') || name.includes(':')
-        || name.split('/').includes('..') || ((external >>> 16) & 0xf000) === 0xa000 || flags & 1) {
-      throw new Error('Unsupported NSIS archive destination: ' + name);
-    }
-    const relative = name.slice('nsis-3.11/'.length);
-    if (!relative || relative.endsWith('/')) continue;
-    if (names.has(relative.toLowerCase())) throw new Error('Duplicate NSIS ZIP destination.');
-    names.add(relative.toLowerCase());
-    if (local + 30 > bytes.length || bytes.readUInt32LE(local) !== 0x04034b50) throw new Error('Invalid NSIS ZIP local record.');
-    const start = local + 30 + bytes.readUInt16LE(local + 26) + bytes.readUInt16LE(local + 28);
-    if (start + compressed > bytes.length) throw new Error('Truncated NSIS ZIP data.');
-    const payload = bytes.subarray(start, start + compressed);
-    const content = method === 0 ? payload : method === 8 ? inflateRawSync(payload) : null;
-    if (!content || content.length !== size) throw new Error('Unsupported NSIS ZIP compression/content.');
-    files.set(relative, content);
-  }
-  return files;
-}
-
-function trustedFiles(zip, plugin) {
-  if (sha256(zip) !== zipSource.sha256 || sha256(plugin) !== pluginSource.sha256) throw new Error('NSIS package integrity mismatch.');
-  const files = archiveFiles(zip);
-  files.set(pluginPath, plugin);
-  if (requiredFiles.some(name => !files.get(name)?.length)) throw new Error('NSIS package is incomplete.');
-  return files;
-}
-
-async function verifyDirectory(folder, files, signal) {
-  if (await fs.realpath(folder) !== path.resolve(folder)) throw new Error('NSIS tools must use a plain owned directory.');
-  const found = new Set();
-  async function visit(directory, prefix = '') {
-    signal.throwIfAborted();
-    for (const name of await fs.readdir(directory)) {
-      const relative = prefix + name, target = path.join(directory, name);
-      const stat = await fs.lstat(target);
-      if (stat.isSymbolicLink()) throw new Error('NSIS tool tree has filesystem indirection.');
-      if (stat.isDirectory()) await visit(target, relative + '/');
-      else if (stat.isFile() && files.has(relative) && (await fs.readFile(target)).equals(files.get(relative))) found.add(relative);
-      else throw new Error('NSIS tool file differs from its pinned package: ' + relative);
-    }
-  }
-  await visit(folder);
-  if (found.size !== files.size) throw new Error('NSIS tool tree has missing pinned files.');
-}
-
-async function verifyCache(cache, root, signal, folder = path.join(cache, 'NSIS')) {
-  const zip = await fs.readFile(path.join(cache, 'nsis-3.11.zip'));
-  const plugin = await fs.readFile(path.join(cache, 'nsis_tauri_utils.dll'));
-  const files = trustedFiles(zip, plugin);
-  await verifyDirectory(folder, files, signal);
-  // NSIS's launcher cannot reliably execute from deep cache/preparation paths.
-  const workspace = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'runner-nsis-'));
-  try {
-    const probe = path.join(workspace, 'NSIS');
-    await fs.cp(folder, probe, { recursive: true, errorOnExist: true, force: false });
-    await verifyDirectory(probe, files, signal);
-    const version = await command(path.join(probe, 'makensis.exe'), ['/VERSION'], workspace, signal);
-    if (version.code !== 0 || !/^v?3\.11\s*$/.test(version.stdout)) throw new Error('Pinned NSIS compiler /VERSION did not report 3.11. Check application-control/permissions.');
-  } finally {
-    await fs.rm(workspace, { recursive: true, force: true });
-  }
-  return { cache, folder, integrity: sha256(zipSource.sha256 + pluginSource.sha256), version: '3.11' };
-}
-
-export async function inspectNsis(root, signal) {
-  const cache = path.join(root, '.project-config/managed/web-app-tauri/cache/nsis');
-  try { return { ready: true, ...await verifyCache(cache, root, signal) }; }
-  catch (error) {
-    signal.throwIfAborted();
-    return { ready: false, cache, hint: 'Prepare pinned NSIS 3.11 packaging tools in the project-owned cache (HTTPS and local write permission required): ' + error.message };
-  }
-}
-
-async function download(source, signal) {
-  const response = await fetch(source.url, { signal: AbortSignal.any([signal, AbortSignal.timeout(60000)]) });
-  if (!response.ok) throw new Error('NSIS download failed: HTTP ' + response.status + '. Check HTTPS/proxy access and retry Prepare.');
-  const bytes = Buffer.from(await response.arrayBuffer());
-  if (sha256(bytes) !== source.sha256) throw new Error('NSIS download integrity check failed; no package was published.');
-  return bytes;
-}
-
-export async function prepareNsis(root, signal, stage, allowed) {
-  const current = await inspectNsis(root, signal);
-  if (current.ready) return current;
-  if (!allowed) throw new Error('NSIS acquisition requires allowDependencyInstall; prepare compatible pinned tools yourself or enable permitted installation.');
-  stage('Preparing NSIS', 'Downloading and verifying pinned portable packaging tools; no installer/elevation or license-consent switch is invoked. Ctrl+C cancels.');
-  const parent = path.dirname(current.cache);
-  await fs.mkdir(parent, { recursive: true });
-  if (await fs.realpath(parent) !== parent) throw new Error('NSIS cache must be a plain checkout directory.');
-  const attempt = path.join(parent, 'nsis-preparing-' + randomUUID());
-  const backup = path.join(parent, 'nsis-previous-' + randomUUID());
-  await fs.mkdir(attempt);
-  let backedUp = false, published = false;
-  try {
-    const zip = await download(zipSource, signal);
-    const plugin = await download(pluginSource, signal);
-    const files = trustedFiles(zip, plugin);
-    await fs.writeFile(path.join(attempt, 'nsis-3.11.zip'), zip, { flag: 'wx' });
-    await fs.writeFile(path.join(attempt, 'nsis_tauri_utils.dll'), plugin, { flag: 'wx' });
-    for (const [name, content] of files) {
-      const target = path.join(attempt, 'NSIS', name);
-      await fs.mkdir(path.dirname(target), { recursive: true });
-      await fs.writeFile(target, content, { flag: 'wx' });
-    }
-    await verifyCache(attempt, root, signal);
-    signal.throwIfAborted();
-    try { await fs.rename(current.cache, backup); backedUp = true; }
-    catch (error) { if (error.code !== 'ENOENT') throw error; }
-    await fs.rename(attempt, current.cache);
-    published = true;
-    const verified = await inspectNsis(root, signal);
-    if (!verified.ready) throw new Error(verified.hint);
-    if (backedUp) {
-      try { await fs.rm(backup, { recursive: true }); }
-      catch { stage('NSIS tools ready', 'Previous owned cache cleanup remains at ' + backup + '; the verified current tools are available.'); }
-      backedUp = false;
-    }
-    return verified;
-  } catch (error) {
-    if (published) await fs.rm(current.cache, { recursive: true, force: true });
-    if (backedUp) await fs.rename(backup, current.cache);
-    throw error;
-  } finally {
-    await fs.rm(attempt, { recursive: true, force: true });
-  }
-}
-
-export async function copyNsis(environment, targetDirectory, root, signal) {
-  if (!environment.nsis?.ready) throw new Error('Prepare verified NSIS tools before packaging.');
-  const destination = path.join(targetDirectory, '.tauri/NSIS');
-  await fs.mkdir(path.dirname(destination), { recursive: true });
-  await fs.cp(environment.nsis.folder, destination, { recursive: true, errorOnExist: true, force: false });
-  await verifyCache(environment.nsis.cache, root, signal, destination);
-}
+import e from"node:fs/promises";import r from"node:path";import i from"node:os"
+;import{createHash as t,randomUUID as a}from"node:crypto";import{inflateRawSync as n}from"node:zlib"
+;import{command as o}from"./process.mjs";const s={
+url:"https://github.com/tauri-apps/binary-releases/releases/download/nsis-3.11/nsis-3.11.zip",
+sha256:"c7d27f780ddb6cffb4730138cd1591e841f4b7edb155856901cdf5f214394fa1"},c={
+url:"https://github.com/tauri-apps/nsis-tauri-utils/releases/download/nsis_tauri_utils-v0.5.3/nsis_tauri_utils.dll",
+sha256:"5ba143b5db4a87d32d6e7802e033330aae56cbceabe0d1e3ba41948385ad4709"
+},d="Plugins/x86-unicode/additional/nsis_tauri_utils.dll",l=["makensis.exe","Bin/makensis.exe","Stubs/lzma-x86-unicode","Stubs/lzma_solid-x86-unicode",d,"Include/MUI2.nsh","Include/FileFunc.nsh","Include/x64.nsh","Include/nsDialogs.nsh","Include/WinMessages.nsh","Include/Win/COM.nsh","Include/Win/Propkey.nsh","Include/Win/RestartManager.nsh"],w=e=>t("sha256").update(e).digest("hex")
+;function u(e){let r=-1;for(let i=e.length-22;i>=Math.max(0,e.length-65557);i--)if(101010256===e.readUInt32LE(i)){r=i
+;break}if(r<0||e.readUInt16LE(r+4)||e.readUInt16LE(r+6))throw new Error("Unsupported NSIS ZIP directory.")
+;const i=e.readUInt16LE(r+10);let t=e.readUInt32LE(r+16);const a=new Map,o=new Set;for(let r=0;r<i;r++){
+if(t+46>e.length||33639248!==e.readUInt32LE(t))throw new Error("Invalid NSIS ZIP record.")
+;const r=e.readUInt16LE(t+8),i=e.readUInt16LE(t+10),s=e.readUInt32LE(t+20),c=e.readUInt32LE(t+24),d=e.readUInt16LE(t+28),l=e.readUInt16LE(t+30),w=e.readUInt16LE(t+32),u=e.readUInt32LE(t+38),h=e.readUInt32LE(t+42),f=e.subarray(t+46,t+46+d).toString("utf8")
+;if(t+=46+d+l+w,
+!f.startsWith("nsis-3.11/")||f.includes("\\")||f.includes(":")||f.split("/").includes("..")||40960==(u>>>16&61440)||1&r)throw new Error("Unsupported NSIS archive destination: "+f)
+;const p=f.slice(10);if(!p||p.endsWith("/"))continue
+;if(o.has(p.toLowerCase()))throw new Error("Duplicate NSIS ZIP destination.");if(o.add(p.toLowerCase()),
+h+30>e.length||67324752!==e.readUInt32LE(h))throw new Error("Invalid NSIS ZIP local record.")
+;const I=h+30+e.readUInt16LE(h+26)+e.readUInt16LE(h+28);if(I+s>e.length)throw new Error("Truncated NSIS ZIP data.")
+;const S=e.subarray(I,I+s),m=0===i?S:8===i?n(S):null
+;if(!m||m.length!==c)throw new Error("Unsupported NSIS ZIP compression/content.");a.set(p,m)}return a}function h(e,r){
+if(w(e)!==s.sha256||w(r)!==c.sha256)throw new Error("NSIS package integrity mismatch.");const i=u(e);if(i.set(d,r),
+l.some(e=>!i.get(e)?.length))throw new Error("NSIS package is incomplete.");return i}async function f(i,t,a){
+if(await e.realpath(i)!==r.resolve(i))throw new Error("NSIS tools must use a plain owned directory.");const n=new Set
+;if(await async function i(o,s=""){a.throwIfAborted();for(const a of await e.readdir(o)){
+const c=s+a,d=r.join(o,a),l=await e.lstat(d)
+;if(l.isSymbolicLink())throw new Error("NSIS tool tree has filesystem indirection.")
+;if(l.isDirectory())await i(d,c+"/");else{
+if(!(l.isFile()&&t.has(c)&&(await e.readFile(d)).equals(t.get(c))))throw new Error("NSIS tool file differs from its pinned package: "+c)
+;n.add(c)}}}(i),n.size!==t.size)throw new Error("NSIS tool tree has missing pinned files.")}
+async function p(t,a,n,d=r.join(t,"NSIS")){
+const l=h(await e.readFile(r.join(t,"nsis-3.11.zip")),await e.readFile(r.join(t,"nsis_tauri_utils.dll")));await f(d,l,n)
+;const u=await e.mkdtemp(r.join(await e.realpath(i.tmpdir()),"runner-nsis-"));try{const i=r.join(u,"NSIS")
+;await e.cp(d,i,{recursive:!0,errorOnExist:!0,force:!1}),await f(i,l,n)
+;const t=await o(r.join(i,"makensis.exe"),["/VERSION"],u,n)
+;if(0!==t.code||!/^v?3\.11\s*$/.test(t.stdout))throw new Error("Pinned NSIS compiler /VERSION did not report 3.11. Check application-control/permissions.")
+}finally{await e.rm(u,{recursive:!0,force:!0})}return{cache:t,folder:d,integrity:w(s.sha256+c.sha256),version:"3.11"}}
+export async function inspectNsis(e,i){const t=r.join(e,".project-config/managed/web-app-tauri/cache/nsis");try{return{
+ready:!0,...await p(t,e,i)}}catch(e){return i.throwIfAborted(),{ready:!1,cache:t,
+hint:"Prepare pinned NSIS 3.11 packaging tools in the project-owned cache (HTTPS and local write permission required): "+e.message
+}}}async function I(e,r){const i=await fetch(e.url,{signal:AbortSignal.any([r,AbortSignal.timeout(6e4)])})
+;if(!i.ok)throw new Error("NSIS download failed: HTTP "+i.status+". Check HTTPS/proxy access and retry Prepare.")
+;const t=Buffer.from(await i.arrayBuffer())
+;if(w(t)!==e.sha256)throw new Error("NSIS download integrity check failed; no package was published.");return t}
+export async function prepareNsis(i,t,n,o){const d=await inspectNsis(i,t);if(d.ready)return d
+;if(!o)throw new Error("NSIS acquisition requires allowDependencyInstall; prepare compatible pinned tools yourself or enable permitted installation.")
+;n("Preparing NSIS","Downloading and verifying pinned portable packaging tools; no installer/elevation or license-consent switch is invoked. Ctrl+C cancels.")
+;const l=r.dirname(d.cache);if(await e.mkdir(l,{recursive:!0
+}),await e.realpath(l)!==l)throw new Error("NSIS cache must be a plain checkout directory.")
+;const w=r.join(l,"nsis-preparing-"+a()),u=r.join(l,"nsis-previous-"+a());await e.mkdir(w);let f=!1,S=!1;try{
+const a=await I(s,t),o=await I(c,t),l=h(a,o);await e.writeFile(r.join(w,"nsis-3.11.zip"),a,{flag:"wx"}),
+await e.writeFile(r.join(w,"nsis_tauri_utils.dll"),o,{flag:"wx"});for(const[i,t]of l){const a=r.join(w,"NSIS",i)
+;await e.mkdir(r.dirname(a),{recursive:!0}),await e.writeFile(a,t,{flag:"wx"})}await p(w,i,t),t.throwIfAborted();try{
+await e.rename(d.cache,u),f=!0}catch(e){if("ENOENT"!==e.code)throw e}await e.rename(w,d.cache),S=!0
+;const m=await inspectNsis(i,t);if(!m.ready)throw new Error(m.hint);if(f){try{await e.rm(u,{recursive:!0})}catch{
+n("NSIS tools ready","Previous owned cache cleanup remains at "+u+"; the verified current tools are available.")}f=!1}
+return m}catch(r){throw S&&await e.rm(d.cache,{recursive:!0,force:!0}),f&&await e.rename(u,d.cache),r}finally{
+await e.rm(w,{recursive:!0,force:!0})}}export async function copyNsis(i,t,a,n){
+if(!i.nsis?.ready)throw new Error("Prepare verified NSIS tools before packaging.");const o=r.join(t,".tauri/NSIS")
+;await e.mkdir(r.dirname(o),{recursive:!0}),await e.cp(i.nsis.folder,o,{recursive:!0,errorOnExist:!0,force:!1}),
+await p(i.nsis.cache,a,n,o)}

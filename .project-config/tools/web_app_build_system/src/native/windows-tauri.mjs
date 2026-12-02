@@ -1,54 +1,20 @@
-import fs from 'node:fs/promises';
-import os from 'node:os';
-import path from 'node:path';
-import { desktopAdapter } from '../tauri.mjs';
-import { copyNsis } from './nsis.mjs';
-import { verifyProducts } from './products.mjs';
-import { resolveSigning, signingOverride, signProducts } from '../signing/build.mjs';
-
-export const tauriAdapter = desktopAdapter({
-  id: 'windows-tauri',
-  label: 'Windows / Tauri 2',
-  platform: 'windows',
-  expectedPlatform: 'win32',
-
-  async workspace() {
-    // MSVC build scripts need a short path even on long-path-enabled Windows.
-    return fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'runner-tauri-'));
-  },
-
-  async preflight({ root, config, signal, stage }) {
-    if (config?.windowsSigning) {
-      stage('Resolving Windows signing', 'Checking the selected CurrentUser certificate and signing tools; Ctrl+C cancels.');
-    }
-    return resolveSigning(root, config?.windowsSigning, signal);
-  },
-
-  async packaging({ root, backend, frontend, cargoOutput, environment, preflight: signing, env, signal, stage }) {
-    await copyNsis(environment, cargoOutput, root, signal);
-    return {
-      // A relative path selects embedded frontend assets instead of a runtime URL.
-      frontendDist: path.relative(backend, frontend).split(path.sep).join('/'),
-      bundle: { active: true, targets: ['nsis'], useLocalToolsDir: true, windows: signingOverride(signing) },
-      args: ['--bundles', 'nsis', '--ci'],
-      env: signing ? { ...env, TAURI_WINDOWS_SIGNTOOL_PATH: signing.signtool } : env,
-      async verify(release, output, identity, workspace) {
-        const nsis = path.join(release, 'bundle/nsis');
-        const installers = (await fs.readdir(nsis)).filter(name => name.endsWith('-setup.exe'));
-        if (installers.length !== 1) throw new Error('Expected one newly generated NSIS installer in the selected target output.');
-        const executable = identity.binary + '.exe';
-        await fs.mkdir(output);
-        await fs.copyFile(path.join(release, executable), path.join(output, executable), fs.constants.COPYFILE_EXCL);
-        await fs.copyFile(path.join(nsis, installers[0]), path.join(output, installers[0]), fs.constants.COPYFILE_EXCL);
-        let evidence = { status: 'unsigned', publicCaTrust: 'not-applicable' };
-        if (signing) {
-          stage('Signing and verifying Windows products', 'Verifying EXE, NSIS installer and embedded application signatures and RFC 3161 timestamps; Ctrl+C cancels.', 'verify');
-          evidence = await signProducts(output, signing, executable, installers[0], signal, workspace);
-        }
-        stage('Verifying native products', 'Checking architecture, identity, integrity and stable inputs. Windows signing: '
-          + evidence.status + '. Installation and GUI execution are unverified.', 'verify');
-        return verifyProducts(output, { ...identity, signatureStatus: evidence.status, signing: evidence });
-      },
-    };
-  },
-});
+import i from"node:fs/promises";import n from"node:os";import t from"node:path"
+;import{desktopAdapter as e}from"../tauri.mjs";import{copyNsis as s}from"./nsis.mjs"
+;import{verifyProducts as a}from"./products.mjs"
+;import{resolveSigning as r,signingOverride as o,signProducts as d}from"../signing/build.mjs"
+;export const tauriAdapter=e({id:"windows-tauri",label:"Windows / Tauri 2",platform:"windows",expectedPlatform:"win32",
+workspace:async()=>i.mkdtemp(t.join(await i.realpath(n.tmpdir()),"runner-tauri-")),
+preflight:async({root:i,config:n,signal:t,stage:e})=>(n?.windowsSigning&&e("Resolving Windows signing","Checking the selected CurrentUser certificate and signing tools; Ctrl+C cancels."),
+r(i,n?.windowsSigning,t)),
+packaging:async({root:n,backend:e,frontend:r,cargoOutput:l,environment:g,preflight:c,env:p,signal:u,stage:m})=>(await s(g,l,n,u),
+{frontendDist:t.relative(e,r).split(t.sep).join("/"),bundle:{active:!0,targets:["nsis"],useLocalToolsDir:!0,windows:o(c)
+},args:["--bundles","nsis","--ci"],env:c?{...p,TAURI_WINDOWS_SIGNTOOL_PATH:c.signtool}:p,async verify(n,e,s,r){
+const o=t.join(n,"bundle/nsis"),l=(await i.readdir(o)).filter(i=>i.endsWith("-setup.exe"))
+;if(1!==l.length)throw new Error("Expected one newly generated NSIS installer in the selected target output.")
+;const g=s.binary+".exe";await i.mkdir(e),await i.copyFile(t.join(n,g),t.join(e,g),i.constants.COPYFILE_EXCL),
+await i.copyFile(t.join(o,l[0]),t.join(e,l[0]),i.constants.COPYFILE_EXCL);let p={status:"unsigned",
+publicCaTrust:"not-applicable"}
+;return c&&(m("Signing and verifying Windows products","Verifying EXE, NSIS installer and embedded application signatures and RFC 3161 timestamps; Ctrl+C cancels.","verify"),
+p=await d(e,c,g,l[0],u,r)),
+m("Verifying native products","Checking architecture, identity, integrity and stable inputs. Windows signing: "+p.status+". Installation and GUI execution are unverified.","verify"),
+a(e,{...s,signatureStatus:p.status,signing:p})}})});

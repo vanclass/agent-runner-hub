@@ -1,71 +1,24 @@
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { command } from '../native/process.mjs';
-import { localSettings, updateLocalSettings } from '../local-settings.mjs';
-export { localSettings };
-
-export function thumbprint(value) {
-  const result = String(value || '').replace(/\s/g, '').toUpperCase();
-  if (!/^[A-F0-9]{40}$/.test(result)) throw new Error('Use the certificate’s 40-hex thumbprint from CurrentUser\\My.');
-  return result;
-}
-
-export function signingSelection(value) {
-  if (value === undefined || value === null) return null;
-  const endpoint = new URL(value.timestampUrl);
-  if (!['http:', 'https:'].includes(endpoint.protocol) || endpoint.username || endpoint.password || endpoint.search || endpoint.hash) {
-    throw new Error('Use an HTTP(S) RFC 3161 timestamp endpoint without credentials, query or fragment.');
-  }
-  return { thumbprint: thumbprint(value.thumbprint), timestampUrl: endpoint.href };
-}
-
-export async function windowsEvidence(action, root, signal, values = {}) {
-  if (process.platform !== 'win32' || process.arch !== 'x64') throw new Error('Certificate management and signing require Windows x64.');
-  const script = fileURLToPath(new URL('./windows.ps1', import.meta.url));
-  const shell = path.join(process.env.SystemRoot || 'C:/Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe');
-  const result = await command(shell, ['-NoProfile', '-NonInteractive', '-Command',
-    '& $env:BUILD_SIGN_SCRIPT -Action $env:BUILD_SIGN_ACTION -File $env:BUILD_SIGN_FILE'], root, signal,
-    { env: { BUILD_SIGN_SCRIPT: script, BUILD_SIGN_ACTION: action, BUILD_SIGN_FILE: values.file || '' } });
-  if (result.code !== 0 || result.truncated) throw new Error('Windows signing ' + action + ' failed: ' + result.output);
-  try { return JSON.parse(result.stdout); }
-  catch { throw new Error('Windows signing returned incomplete evidence. Retry with a working Windows PowerShell/SDK.'); }
-}
-
-export async function certificates(root, signal) {
-  return windowsEvidence('List', root, signal);
-}
-
-export function requireCertificate(list, selected) {
-  const certificate = list.find(item => item.thumbprint === selected.thumbprint);
-  if (!certificate) throw new Error('Selected certificate is missing from CurrentUser\\My. Select a replacement or remove selection to build unsigned.');
-  if (!certificate.usable) throw new Error('Selected certificate is expired, not yet valid, or has no private key. Select a usable code-signing certificate.');
-  return certificate;
-}
-
-
-export async function savedCertificate(local) {
-  return signingSelection((await localSettings(local)).windowsSigning);
-}
-
-export async function certificateStatus(root, local, signal) {
-  const selected = await savedCertificate(local);
-  if (!selected) return { status: 'unsigned', selected: null };
-  try {
-    const certificate = requireCertificate(await certificates(root, signal), selected);
-    return { status: 'selected', selected, certificate, keyStatus: 'Signing proves private-key access; not tested by listing.' };
-  } catch (error) {
-    signal.throwIfAborted();
-    return { status: 'invalid', selected, reason: error.message };
-  }
-}
-
-export async function selectCertificate(root, local, signal, value) {
-  return updateLocalSettings(root, local, signal, async settings => {
-    if (value === null) delete settings.windowsSigning;
-    else {
-      const selected = signingSelection(value);
-      const certificate = requireCertificate(await certificates(root, signal), selected);
-      settings.windowsSigning = { ...selected, subject: certificate.subject, notAfter: certificate.notAfter };
-    }
-  });
-}
+import e from"node:path";import{fileURLToPath as t}from"node:url";import{command as r}from"../native/process.mjs"
+;import{localSettings as i,updateLocalSettings as n}from"../local-settings.mjs";export{i as localSettings}
+;export function thumbprint(e){const t=String(e||"").replace(/\s/g,"").toUpperCase()
+;if(!/^[A-F0-9]{40}$/.test(t))throw new Error("Use the certificate’s 40-hex thumbprint from CurrentUser\\My.");return t}
+export function signingSelection(e){if(null==e)return null;const t=new URL(e.timestampUrl)
+;if(!["http:","https:"].includes(t.protocol)||t.username||t.password||t.search||t.hash)throw new Error("Use an HTTP(S) RFC 3161 timestamp endpoint without credentials, query or fragment.")
+;return{thumbprint:thumbprint(e.thumbprint),timestampUrl:t.href}}export async function windowsEvidence(i,n,o,s={}){
+if("win32"!==process.platform||"x64"!==process.arch)throw new Error("Certificate management and signing require Windows x64.")
+;const c=t(new URL("./windows.ps1",import.meta.url)),a=e.join(process.env.SystemRoot||"C:/Windows","System32/WindowsPowerShell/v1.0/powershell.exe"),u=await r(a,["-NoProfile","-NonInteractive","-Command","& $env:BUILD_SIGN_SCRIPT -Action $env:BUILD_SIGN_ACTION -File $env:BUILD_SIGN_FILE"],n,o,{
+env:{BUILD_SIGN_SCRIPT:c,BUILD_SIGN_ACTION:i,BUILD_SIGN_FILE:s.file||""}})
+;if(0!==u.code||u.truncated)throw new Error("Windows signing "+i+" failed: "+u.output);try{return JSON.parse(u.stdout)
+}catch{throw new Error("Windows signing returned incomplete evidence. Retry with a working Windows PowerShell/SDK.")}}
+export async function certificates(e,t){return windowsEvidence("List",e,t)}export function requireCertificate(e,t){
+const r=e.find(e=>e.thumbprint===t.thumbprint)
+;if(!r)throw new Error("Selected certificate is missing from CurrentUser\\My. Select a replacement or remove selection to build unsigned.")
+;if(!r.usable)throw new Error("Selected certificate is expired, not yet valid, or has no private key. Select a usable code-signing certificate.")
+;return r}export async function savedCertificate(e){return signingSelection((await i(e)).windowsSigning)}
+export async function certificateStatus(e,t,r){const i=await savedCertificate(t);if(!i)return{status:"unsigned",
+selected:null};try{return{status:"selected",selected:i,certificate:requireCertificate(await certificates(e,r),i),
+keyStatus:"Signing proves private-key access; not tested by listing."}}catch(e){return r.throwIfAborted(),{
+status:"invalid",selected:i,reason:e.message}}}export async function selectCertificate(e,t,r,i){
+return n(e,t,r,async t=>{if(null===i)delete t.windowsSigning;else{
+const n=signingSelection(i),o=requireCertificate(await certificates(e,r),n);t.windowsSigning={...n,subject:o.subject,
+notAfter:o.notAfter}}})}

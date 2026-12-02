@@ -1,87 +1,32 @@
-import fs from 'node:fs/promises';
-import path from 'node:path';
-import { randomUUID } from 'node:crypto';
-import { treeHash } from './project.mjs';
-import { writeReleaseEvidence } from './release-evidence.mjs';
-
-export async function beginResult(local) {
-  await fs.mkdir(local, { recursive: true });
-  if (await fs.realpath(local) !== path.resolve(local)) throw new Error('Build System local state must be a plain tool-owned directory.');
-  const id = randomUUID();
-  const tool = path.dirname(path.resolve(local));
-  const stagingRoot = path.join(tool, 'temp', 'staging');
-  await fs.mkdir(stagingRoot, { recursive: true });
-  if (await fs.realpath(stagingRoot) !== stagingRoot) throw new Error('Result staging cannot use filesystem indirection.');
-  const staging = path.join(stagingRoot, id);
-  await fs.mkdir(staging);
-  return { id, staging, output: path.join(staging, 'app'), local, tool };
-}
-
-export async function verifyOutput(output, base = '/', foundation = 'ViteVanillaTS') {
-  let javascript = 0;
-  async function visit(folder) {
-    for (const name of await fs.readdir(folder)) {
-      const file = path.join(folder, name);
-      const stat = await fs.lstat(file);
-      if (stat.isSymbolicLink()) throw new Error('Build products cannot contain filesystem indirection.');
-      if (stat.isDirectory()) await visit(file);
-      else if (stat.isFile()) {
-        const artifact = path.relative(output, file);
-        if (/\.(?:[cm]?js|css)\.map$/i.test(name)) {
-          throw new Error('Output verification failed: source-map artifact ' + artifact
-            + '. Disable Vite build.sourcemap and remove generated source maps before retrying.');
-        }
-        if (/\.(?:[cm]?js|css)$/i.test(name)) {
-          const text = await fs.readFile(file, 'utf8');
-          if (/(?:\/\/[#@]|\/\*[#@])\s*sourceMappingURL\s*=/.test(text)) {
-            throw new Error('Output verification failed: sourceMappingURL reference in ' + artifact
-              + '. Disable source-map emission (including inline maps) before retrying.');
-          }
-        }
-        if (stat.size && name.endsWith('.js')) javascript++;
-      }
-    }
-  }
-  await visit(output);
-  const html = await fs.readFile(path.join(output, 'index.html'), 'utf8');
-  if (!html.trim() || !javascript) throw new Error('Output verification failed: nonempty index.html and JavaScript assets are required.');
-  let scripts = 0;
-  for (const match of html.matchAll(/<(script|link)\b[^>]*?\b(?:src|href)=["']([^"']+)["']/gi)) {
-    let reference = match[2].split(/[?#]/)[0];
-    if (/^(https?:|data:|\/\/)/.test(reference)) continue;
-    if (reference.startsWith(base)) reference = reference.slice(base.length);
-    const file = path.resolve(output, '.' + path.sep + decodeURIComponent(reference.replace(/^\//, '')));
-    const relative = path.relative(output, file);
-    if (relative.startsWith('..') || path.isAbsolute(relative)) throw new Error('HTML asset reference escapes the verified output.');
-    const stat = await fs.stat(file);
-    if (!stat.isFile() || !stat.size) throw new Error('Missing or empty HTML asset: ' + reference);
-    if (match[1].toLowerCase() === 'script') scripts++;
-  }
-  if (!scripts) throw new Error('Output verification failed: index.html must reference a generated local script.');
-  return treeHash(output);
-}
-
-export async function publishResult(attempt, target, integrity, inputs, capture) {
-  const result = { schema: 1, id: attempt.id, target: target.id, outputFormat: target.outputFormat,
-    verificationStatus: 'verified', integrity, inputs, createdAt: new Date().toISOString(), product: 'app' };
-  const resultBytes = JSON.stringify(result, null, 2) + '\n';
-  await fs.writeFile(path.join(attempt.staging, 'result.json'), resultBytes, { flag: 'wx' });
-  await writeReleaseEvidence(attempt, result, resultBytes, capture);
-  const results = path.join(attempt.tool, 'output');
-  await fs.mkdir(results, { recursive: true });
-  if (await fs.realpath(results) !== results) throw new Error('Result publication cannot use filesystem indirection.');
-  const destination = path.join(results, attempt.id);
-  await fs.rename(attempt.staging, destination);
-  return { ...result, location: destination };
-}
-
-export async function discardResult(attempt) {
-  const backup = path.join(attempt.staging, 'previous-output');
-  if (await fs.lstat(backup).then(() => true, error => {
-    if (error.code === 'ENOENT') return false;
-    throw error;
-  })) throw new Error('Prior project output could not be restored and is preserved at ' + backup
-    + '. Restore that exact output before retrying; this attempt was not published.');
-  // The attempt owns this newly allocated UUID directory, never previous results.
-  await fs.rm(attempt.staging, { recursive: true, force: true });
-}
+import t from"node:fs/promises";import e from"node:path";import{randomUUID as i}from"node:crypto"
+;import{treeHash as r}from"./project.mjs";import{writeReleaseEvidence as o}from"./release-evidence.mjs"
+;export async function beginResult(r){if(await t.mkdir(r,{recursive:!0
+}),await t.realpath(r)!==e.resolve(r))throw new Error("Build System local state must be a plain tool-owned directory.")
+;const o=i(),a=e.dirname(e.resolve(r)),n=e.join(a,"temp","staging");if(await t.mkdir(n,{recursive:!0}),
+await t.realpath(n)!==n)throw new Error("Result staging cannot use filesystem indirection.");const s=e.join(n,o)
+;return await t.mkdir(s),{id:o,staging:s,output:e.join(s,"app"),local:r,tool:a}}
+export async function verifyOutput(i,o="/",a="ViteVanillaTS"){let n=0;await async function r(o){
+for(const a of await t.readdir(o)){const s=e.join(o,a),c=await t.lstat(s)
+;if(c.isSymbolicLink())throw new Error("Build products cannot contain filesystem indirection.")
+;if(c.isDirectory())await r(s);else if(c.isFile()){const r=e.relative(i,s)
+;if(/\.(?:[cm]?js|css)\.map$/i.test(a))throw new Error("Output verification failed: source-map artifact "+r+". Disable Vite build.sourcemap and remove generated source maps before retrying.")
+;if(/\.(?:[cm]?js|css)$/i.test(a)){const e=await t.readFile(s,"utf8")
+;if(/(?:\/\/[#@]|\/\*[#@])\s*sourceMappingURL\s*=/.test(e))throw new Error("Output verification failed: sourceMappingURL reference in "+r+". Disable source-map emission (including inline maps) before retrying.")
+}c.size&&a.endsWith(".js")&&n++}}}(i);const s=await t.readFile(e.join(i,"index.html"),"utf8")
+;if(!s.trim()||!n)throw new Error("Output verification failed: nonempty index.html and JavaScript assets are required.")
+;let c=0;for(const r of s.matchAll(/<(script|link)\b[^>]*?\b(?:src|href)=["']([^"']+)["']/gi)){
+let a=r[2].split(/[?#]/)[0];if(/^(https?:|data:|\/\/)/.test(a))continue;a.startsWith(o)&&(a=a.slice(o.length))
+;const n=e.resolve(i,"."+e.sep+decodeURIComponent(a.replace(/^\//,""))),s=e.relative(i,n)
+;if(s.startsWith("..")||e.isAbsolute(s))throw new Error("HTML asset reference escapes the verified output.")
+;const u=await t.stat(n);if(!u.isFile()||!u.size)throw new Error("Missing or empty HTML asset: "+a)
+;"script"===r[1].toLowerCase()&&c++}
+if(!c)throw new Error("Output verification failed: index.html must reference a generated local script.");return r(i)}
+export async function publishResult(i,r,a,n,s){const c={schema:1,id:i.id,target:r.id,outputFormat:r.outputFormat,
+verificationStatus:"verified",integrity:a,inputs:n,createdAt:(new Date).toISOString(),product:"app"
+},u=JSON.stringify(c,null,2)+"\n";await t.writeFile(e.join(i.staging,"result.json"),u,{flag:"wx"}),await o(i,c,u,s)
+;const l=e.join(i.tool,"output");if(await t.mkdir(l,{recursive:!0
+}),await t.realpath(l)!==l)throw new Error("Result publication cannot use filesystem indirection.")
+;const p=e.join(l,i.id);return await t.rename(i.staging,p),{...c,location:p}}export async function discardResult(i){
+const r=e.join(i.staging,"previous-output");if(await t.lstat(r).then(()=>!0,t=>{if("ENOENT"===t.code)return!1;throw t
+}))throw new Error("Prior project output could not be restored and is preserved at "+r+". Restore that exact output before retrying; this attempt was not published.")
+;await t.rm(i.staging,{recursive:!0,force:!0})}

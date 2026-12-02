@@ -1,84 +1,29 @@
-import readline from 'node:readline/promises';
-import { certificates, localSettings, signingSelection, selectCertificate, requireCertificate } from './certificates.mjs';
-
-async function endpointInput(lines, signal) {
-  const prompt = 'RFC 3161 endpoint (HTTP/S; B / Esc / empty: Back): ';
-  if (lines) { console.log(prompt); return lines.next(); }
-  const input = readline.createInterface({ input: process.stdin, output: process.stdout });
-  try { return await input.question(prompt, { signal }); }
-  finally { input.close(); }
-}
-
-export async function certificateMenu(root, local, lines, signal, choose) {
-  let selected = 'refresh';
-  while (true) {
-    signal.throwIfAborted();
-    console.log('[Build System] Checking Windows certificates in CurrentUser\\My...');
-    let list = [], inventoryError, current;
-    try { list = await certificates(root, signal); }
-    catch (error) { signal.throwIfAborted(); inventoryError = error.message; }
-    const stored = (await localSettings(local)).windowsSigning;
-    let status = 'Unsigned — no certificate selected';
-    try { current = signingSelection(stored); }
-    catch (error) { status = 'Invalid selection: ' + error.message; }
-    if (current) {
-      try { status = 'Selected: ' + requireCertificate(list, current).subject; }
-      catch (error) { status = 'Invalid selection: ' + error.message; }
-    }
-    const actions = [{ id: 'refresh', label: 'Refresh status and certificate list' },
-      { id: 'remove', label: 'Remove selection — future Windows/Tauri builds will be unsigned' },
-      ...list.map(item => ({ id: item.thumbprint, label: item.subject, certificate: item }))]
-      .map((item, index) => ({ ...item, hostReadiness: 'ready', implementationStatus: 'implemented', selectionShortcut: String(index + 1) }));
-    const presentation = {
-      footer: 'Up/Down: Select | Enter/Number: Choose | B/Q/Esc: Back',
-      lines: (entries, focus) => ['Windows code-signing certificates', '', 'Project status: ' + status,
-        ...(current ? ['Thumbprint: ' + current.thumbprint, 'Timestamp endpoint: ' + current.timestampUrl] : []),
-        'Store: CurrentUser\\My | Key access is proven during signing', '',
-        ...(inventoryError ? ['Certificate discovery unavailable: ' + inventoryError] : []),
-        ...entries.flatMap(item => ['  ' + (item.id === focus ? '> ' : '  ') + item.selectionShortcut + '. ' + item.label,
-          ...(item.certificate ? ['      Thumbprint: ' + item.id,
-            '      Expires: ' + item.certificate.notAfter + ' | ' + (item.certificate.usable ? 'Usable (key access untested)' : 'Unavailable: expired/not yet valid/private key missing')] : [])]),
-        ...(!list.length ? ['  No code-signing certificates found.'] : []),
-        'Number / Enter: Choose certificate or action', 'Up / Down: Select', 'B / Q / Esc: Back'],
-    };
-    const answer = await choose(actions, selected, lines, signal, presentation);
-    selected = answer.selected;
-    if (['q','b','back','exit','0','escape','cancel','\x1b','\x03'].includes(answer.choice)) return;
-    const action = actions.find(item => answer.choice === '' ? item.id === selected
-      : item.selectionShortcut === answer.choice || item.id.toLowerCase() === answer.choice);
-    if (!action) continue;
-    selected = action.id;
-    try {
-      if (action.id === 'refresh') continue;
-      if (action.id === 'remove') {
-        console.log('[Build System] Removing certificate selection; waiting for this checkout’s build to finish if needed. Ctrl+C cancels.');
-        await selectCertificate(root, local, signal, null);
-        console.log('Certificate selection removed. Future Windows/Tauri products: unsigned.');
-      } else {
-        requireCertificate(list, { thumbprint: action.id });
-        const endpoint = (await endpointInput(lines, signal))?.trim();
-        if (!endpoint || ['b','back','q','exit','escape','\x1b'].includes(endpoint.toLowerCase())) continue;
-        console.log('[Build System] Saving certificate selection; waiting for this checkout’s build to finish if needed. Ctrl+C cancels.');
-        await selectCertificate(root, local, signal, { thumbprint: action.id, timestampUrl: endpoint });
-        console.log('Certificate selected: ' + action.label + '\n  Thumbprint: ' + action.id);
-      }
-    } catch (error) { signal.throwIfAborted(); console.error('Certificate action failed: ' + error.message); }
-  }
-}
-
-export async function certificateCli(root, local, args, signal) {
-  const { certificateStatus, savedCertificate } = await import('./certificates.mjs');
-  const action = args[1];
-  if (action === 'selection' && args.length === 2) return { selected: await savedCertificate(local) };
-  if (action === 'list' && args.length === 2) return certificates(root, signal);
-  if (action === 'status' && args.length === 2) return certificateStatus(root, local, signal);
-  if (action === 'remove' && args.length === 2) {
-    await selectCertificate(root, local, signal, null);
-    return { status: 'unsigned', selected: null };
-  }
-  if (action === 'select' && args.length === 4) {
-    await selectCertificate(root, local, signal, { thumbprint: args[2], timestampUrl: args[3] });
-    return certificateStatus(root, local, signal);
-  }
-  throw new Error('Use --certificate list | status | remove | select <thumbprint> <RFC3161-url>.');
-}
+import e from"node:readline/promises"
+;import{certificates as t,localSettings as i,signingSelection as c,selectCertificate as n,requireCertificate as s}from"./certificates.mjs"
+;async function r(t,i){const c="RFC 3161 endpoint (HTTP/S; B / Esc / empty: Back): ";if(t)return console.log(c),t.next()
+;const n=e.createInterface({input:process.stdin,output:process.stdout});try{return await n.question(c,{signal:i})
+}finally{n.close()}}export async function certificateMenu(e,o,a,l,u){let d="refresh";for(;;){l.throwIfAborted(),
+console.log("[Build System] Checking Windows certificates in CurrentUser\\My...");let f,m,h=[];try{h=await t(e,l)
+}catch(e){l.throwIfAborted(),f=e.message}const p=(await i(o)).windowsSigning;let g="Unsigned — no certificate selected"
+;try{m=c(p)}catch(e){g="Invalid selection: "+e.message}if(m)try{g="Selected: "+s(h,m).subject}catch(e){
+g="Invalid selection: "+e.message}const b=[{id:"refresh",label:"Refresh status and certificate list"},{id:"remove",
+label:"Remove selection — future Windows/Tauri builds will be unsigned"},...h.map(e=>({id:e.thumbprint,label:e.subject,
+certificate:e}))].map((e,t)=>({...e,hostReadiness:"ready",implementationStatus:"implemented",
+selectionShortcut:String(t+1)})),w={footer:"Up/Down: Select | Enter/Number: Choose | B/Q/Esc: Back",
+lines:(e,t)=>["Windows code-signing certificates","","Project status: "+g,...m?["Thumbprint: "+m.thumbprint,"Timestamp endpoint: "+m.timestampUrl]:[],"Store: CurrentUser\\My | Key access is proven during signing","",...f?["Certificate discovery unavailable: "+f]:[],...e.flatMap(e=>["  "+(e.id===t?"> ":"  ")+e.selectionShortcut+". "+e.label,...e.certificate?["      Thumbprint: "+e.id,"      Expires: "+e.certificate.notAfter+" | "+(e.certificate.usable?"Usable (key access untested)":"Unavailable: expired/not yet valid/private key missing")]:[]]),...h.length?[]:["  No code-signing certificates found."],"Number / Enter: Choose certificate or action","Up / Down: Select","B / Q / Esc: Back"]
+},y=await u(b,d,a,l,w);if(d=y.selected,["q","b","back","exit","0","escape","cancel","",""].includes(y.choice))return
+;const C=b.find(e=>""===y.choice?e.id===d:e.selectionShortcut===y.choice||e.id.toLowerCase()===y.choice);if(C){d=C.id
+;try{if("refresh"===C.id)continue
+;if("remove"===C.id)console.log("[Build System] Removing certificate selection; waiting for this checkout’s build to finish if needed. Ctrl+C cancels."),
+await n(e,o,l,null),console.log("Certificate selection removed. Future Windows/Tauri products: unsigned.");else{s(h,{
+thumbprint:C.id});const t=(await r(a,l))?.trim()
+;if(!t||["b","back","q","exit","escape",""].includes(t.toLowerCase()))continue
+;console.log("[Build System] Saving certificate selection; waiting for this checkout’s build to finish if needed. Ctrl+C cancels."),
+await n(e,o,l,{thumbprint:C.id,timestampUrl:t}),console.log("Certificate selected: "+C.label+"\n  Thumbprint: "+C.id)}
+}catch(e){l.throwIfAborted(),console.error("Certificate action failed: "+e.message)}}}}
+export async function certificateCli(e,i,c,s){
+const{certificateStatus:r,savedCertificate:o}=await(import("./certificates.mjs")),a=c[1]
+;if("selection"===a&&2===c.length)return{selected:await o(i)};if("list"===a&&2===c.length)return t(e,s)
+;if("status"===a&&2===c.length)return r(e,i,s);if("remove"===a&&2===c.length)return await n(e,i,s,null),{
+status:"unsigned",selected:null};if("select"===a&&4===c.length)return await n(e,i,s,{thumbprint:c[2],timestampUrl:c[3]
+}),r(e,i,s);throw new Error("Use --certificate list | status | remove | select <thumbprint> <RFC3161-url>.")}

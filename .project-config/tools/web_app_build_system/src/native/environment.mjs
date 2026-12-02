@@ -1,255 +1,105 @@
-import fs from 'node:fs/promises';
-import path from 'node:path';
-import { createRequire } from 'node:module';
-import { inspectEnvironment, prepareEnvironment } from '../environment.mjs';
-import { npm } from '../project.mjs';
-import { executable, command } from './process.mjs';
-import { runtimeSelection } from './selection.mjs';
-
-export const targetTriple = (
-  process.platform === 'win32' ? 'x86_64-pc-windows-msvc' :
-  undefined
-);
-const exists = file => fs.stat(file).then(s => s.isFile(), () => false);
-
-function versionAtLeast(value, minimum) {
-  if (!/^\d+\.\d+\.\d+$/.test(value || '') || !/^\d+\.\d+\.\d+$/.test(minimum || '')) return false;
-  const actual = value.split('.').map(Number), required = minimum.split('.').map(Number);
-  for (let index = 0; index < 3; index++) {
-    if (actual[index] !== required[index]) return actual[index] > required[index];
-  }
-  return true;
-}
-
-export async function windowsTools(root, signal, { inspectWebview = true } = {}) {
-  const programFiles = process.env['ProgramFiles(x86)'] || process.env.ProgramFiles;
-  if (!programFiles) return { cpp: false, sdk: false, webview: false };
-  const vswhere = path.join(programFiles, 'Microsoft Visual Studio/Installer/vswhere.exe');
-  let cpp = false, sdk = false, webview = false, sdkVersion, webviewVersion, msvcVersion;
-  let developerEnvironment = {};
-  if (await exists(vswhere)) {
-    const result = await command(vswhere, ['-latest', '-products', '*', '-requires',
-      'Microsoft.VisualStudio.Component.VC.Tools.x86.x64', '-property', 'installationPath'], root, signal);
-    if (result.code === 0 && result.output) {
-      const tools = path.join(result.output, 'VC/Tools/MSVC');
-      for (const version of (await fs.readdir(tools).catch(() => [])).sort().reverse()) {
-        const bin = path.join(tools, version, 'bin/Hostx64/x64');
-        if (await exists(path.join(bin, 'cl.exe')) && await exists(path.join(bin, 'link.exe'))) {
-          const developer = path.join(result.output, 'Common7/Tools/VsDevCmd.bat');
-          if (/["%!^\r\n]/.test(developer)) break;
-          const shell = path.join(process.env.SystemRoot, 'System32/cmd.exe');
-          const invocation = '""' + developer + '" -no_logo -arch=x64 -host_arch=x64 >nul'
-            + ' && set PATH && set INCLUDE && set LIB && set WindowsSdkDir && set WindowsSDKVersion"';
-          const initialized = await command(shell, ['/u', '/d', '/s', '/c', invocation], root, signal,
-            { windowsVerbatimArguments: true, outputEncoding: 'utf16le' });
-          const allowed = new Map(['PATH', 'INCLUDE', 'LIB', 'LIBPATH', 'WindowsSdkDir', 'WindowsSDKVersion']
-            .map(key => [key.toLowerCase(), key]));
-          for (const line of initialized.output.split(/\r?\n/)) {
-            const index = line.indexOf('=');
-            const key = allowed.get(line.slice(0, index).toLowerCase());
-            if (key) developerEnvironment[key] = line.slice(index + 1);
-          }
-          cpp = initialized.code === 0 && Boolean(developerEnvironment.INCLUDE && developerEnvironment.LIB);
-          msvcVersion = version; break;
-        }
-      }
-    }
-  }
-  const kits = developerEnvironment.WindowsSdkDir || path.join(programFiles, 'Windows Kits/10');
-  const selectedSdk = developerEnvironment.WindowsSDKVersion?.replace(/[\\/]+$/, '');
-  for (const version of selectedSdk ? [selectedSdk] : (await fs.readdir(path.join(kits, 'Include')).catch(() => [])).sort().reverse()) {
-    if (await exists(path.join(kits, 'Include', version, 'um/Windows.h'))
-        && await exists(path.join(kits, 'Include', version, 'ucrt/stdio.h'))
-        && await exists(path.join(kits, 'Lib', version, 'um/x64/kernel32.lib'))
-        && await exists(path.join(kits, 'Lib', version, 'ucrt/x64/ucrt.lib'))
-        && await exists(path.join(kits, 'bin', version, 'x64/rc.exe'))) {
-      sdk = true; sdkVersion = version; break;
-    }
-  }
-  const powershell = path.join(process.env.SystemRoot || 'C:/Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe');
-  const script = "$ErrorActionPreference='Stop'; $roots=@('HKCU:\\Software\\Microsoft\\EdgeUpdate\\Clients','HKLM:\\Software\\Microsoft\\EdgeUpdate\\Clients','HKLM:\\Software\\WOW6432Node\\Microsoft\\EdgeUpdate\\Clients'); foreach($root in $roots){ if(Test-Path -LiteralPath $root){ Get-ChildItem -LiteralPath $root | ForEach-Object { $v=Get-ItemProperty -LiteralPath $_.PSPath; if($v.name -match 'WebView2' -and $v.pv -match '^\\d+\\.\\d+\\.\\d+\\.\\d+$' -and $v.pv -ne '0.0.0.0'){ $v.pv } } } }";
-  const versions = inspectWebview
-    ? await command(powershell, ['-NoProfile', '-NonInteractive', '-Command', script], root, signal)
-    : { code: 1 };
-  if (versions.code === 0 && versions.output) {
-    webviewVersion = versions.output.split(/\r?\n/).find(value => /^\d+\.\d+\.\d+\.\d+$/.test(value));
-    webview = Boolean(webviewVersion);
-  }
-  return { cpp, sdk, webview, msvcVersion, sdkVersion, webviewVersion, developerEnvironment };
-}
-
-export async function inspectNative(root, signal, { buildSystem = false, expectedPlatform } = {}) {
-  let host, hint, tooling, supported = false;
-  if (expectedPlatform === 'win32') {
-    host = 'Windows x64';
-    hint = 'Windows x64 host required for MSVC/NSIS packaging.';
-    tooling = 'Windows / Tauri 2 requires Rust/Cargo, MSVC, Windows SDK and WebView2.';
-    supported = process.platform === expectedPlatform && process.arch === 'x64';
-  }
-  const selection = await runtimeSelection(root, buildSystem, tooling);
-  if (!selection.enabled) return { ...selection, ready: false, preparable: false };
-  if (!supported) return {
-    enabled: true, ready: false, preparable: false, verificationStatus: 'unavailable',
-    requirements: [{ id: 'build-host', action: 'unavailable',
-      values: { host } }], hints: [hint] };
-  const web = await inspectEnvironment(root, signal);
-  const hints = [...web.hints], requirements = [];
-  const requireTool = (id, condition, message, action, values = {}) => {
-    if (!condition) { hints.push(message); requirements.push({ id, action, message, values }); }
-  };
-  const folder = path.join(root, '.project-config/managed/web-app-tauri');
-  let recipe;
-  try { recipe = JSON.parse(await fs.readFile(path.join(folder, 'cli-package.json'), 'utf8')); }
-  catch (error) { return { enabled: false, ready: false, preparable: false, hints: ['Apply current Tauri resources: ' + error.message],
-    requirements: [{ id: 'runner-runtime-tool', action: 'selection', diagnostic: error.message, values: { runtime: 'Tauri 2' } }] }; }
-  const rustup = await executable('rustup');
-  const rustc = await executable('rustc');
-  const cargo = await executable('cargo');
-  let rustToolchain;
-  let rustArguments = [];
-  let tools;
-  if (expectedPlatform === 'win32') {
-    tools = await windowsTools(root, signal);
-    requireTool('msvc', tools.cpp, 'Install Microsoft C++ Build Tools with Desktop development with C++ (x64/x86 MSVC). Administrator/installer consent may be required; do not elevate from this menu.', 'external');
-    requireTool('sdk', tools.sdk, 'Install Windows 10/11 SDK with x64 headers, libraries and resource compiler in Visual Studio Installer. Finish any requested restart, then retry Prepare.', 'external');
-    requireTool('webview2', tools.webview, 'Install Microsoft Edge WebView2 Evergreen Runtime for this user or machine. Installer consent/privileges may be required; finish installation/restart and retry.', 'external');
-  }
-  const rustRequirement = { target: targetTriple, minimum: recipe.runnerTauri.minimumRust };
-  requireTool('rust', rustc && cargo, 'Install Rust/Cargo (rustup) for ' + targetTriple + '; finish the installer, open a fresh terminal and retry Prepare. Compatible installations are reused.', 'external', rustRequirement);
-  let rustVersion, cargoVersion, rustHost, targetReady = false;
-  if (rustc && cargo) {
-    let rust = await command(rustc, ['--version', '--verbose'], root, signal);
-    let cargoResult = await command(cargo, ['--version'], root, signal);
-    const defaultVersion = rust.output.match(/rustc (\d+\.\d+\.\d+)/)?.[1] || '0.0.0';
-    const defaultCargo = cargoResult.output.match(/cargo (\d+\.\d+\.\d+)/)?.[1] || '0.0.0';
-    if (rustup && (rust.code !== 0 || cargoResult.code !== 0
-        || rust.output.match(/host: ([^\s]+)/)?.[1] !== targetTriple
-        || !versionAtLeast(defaultVersion, recipe.runnerTauri.minimumRust)
-        || !versionAtLeast(defaultCargo, recipe.runnerTauri.minimumRust))) {
-      rustToolchain = 'stable-' + targetTriple;
-      rustArguments = ['+' + rustToolchain];
-      rust = await command(rustc, [...rustArguments, '--version', '--verbose'], root, signal);
-      cargoResult = await command(cargo, [...rustArguments, '--version'], root, signal);
-    }
-    if (rustup && !rustToolchain) {
-      const active = await command(rustup, ['show', 'active-toolchain'], root, signal);
-      rustToolchain = active.code === 0 ? active.stdout.match(/^(\S+)/)?.[1] : undefined;
-      requireTool('rust-toolchain', rustToolchain,
-        'Cannot identify the verified active Rust toolchain. Resolve rustup state and retry Prepare.', 'external',
-        { toolchain: 'stable-' + targetTriple });
-      if (rustToolchain) rustArguments = ['+' + rustToolchain];
-    }
-    rustVersion = rust.output.match(/rustc (\d+\.\d+\.\d+)/)?.[1];
-    rustHost = rust.output.match(/host: ([^\s]+)/)?.[1];
-    cargoVersion = cargoResult.output.match(/cargo (\d+\.\d+\.\d+)/)?.[1];
-    requireTool('rust-version', rust.code === 0 && cargoResult.code === 0
-      && versionAtLeast(rustVersion, recipe.runnerTauri.minimumRust)
-      && versionAtLeast(cargoVersion, recipe.runnerTauri.minimumRust),
-      'Rust/Cargo must start and Rust must be >= ' + recipe.runnerTauri.minimumRust + '. Prepare ' + targetTriple + ', then retry.', rustup ? 'rustup-toolchain' : 'external',
-      { ...rustRequirement, toolchain: rustToolchain || 'stable-' + targetTriple });
-    requireTool('rust-host', rustHost === targetTriple,
-      'Prepare Rust host ' + targetTriple + '; selected only for the child process.', rustup ? 'rustup-toolchain' : 'external',
-      { ...rustRequirement, toolchain: rustToolchain || 'stable-' + targetTriple });
-    const library = await command(rustc, [...rustArguments, '--print', 'target-libdir', '--target', targetTriple], root, signal);
-    targetReady = library.code === 0 && (await fs.readdir(library.output).catch(() => []))
-      .some(name => /^libstd.*\.rlib$/.test(name));
-    requireTool('rust-target', targetReady, 'Install the Rust standard library target: rustup target add ' + targetTriple + '.', rustup ? 'rustup-target' : 'external',
-      { target: targetTriple, toolchain: rustToolchain || 'stable-' + targetTriple });
-  }
-  const cliRoot = path.join(folder, 'cache/cli');
-  let cli;
-  try {
-    if (await fs.realpath(cliRoot) !== cliRoot) throw new Error('Tauri CLI must use the plain runtime-owned cache.');
-    const localRecipe = JSON.parse(await fs.readFile(path.join(cliRoot, 'package.json'), 'utf8'));
-    const installed = JSON.parse(await fs.readFile(path.join(cliRoot, 'node_modules/@tauri-apps/cli/package.json'), 'utf8'));
-    const semver = web.cli ? createRequire(web.cli)('semver') : null;
-    if (JSON.stringify(localRecipe) === JSON.stringify(recipe) && semver
-        && semver.satisfies(installed.version, recipe.devDependencies['@tauri-apps/cli'])) {
-      cli = path.join(cliRoot, 'node_modules/@tauri-apps/cli/tauri.js');
-      const [check, build, dev] = await Promise.all([
-        command(process.execPath, [cli, '--version'], root, signal),
-        command(process.execPath, [cli, 'build', '--help'], root, signal),
-        command(process.execPath, [cli, 'dev', '--help'], root, signal),
-      ]);
-      if (check.code !== 0 || check.stdout.trim() !== 'tauri-cli ' + installed.version
-          || build.code !== 0 || dev.code !== 0 || !build.stdout.includes('--bundles')
-          || !build.stdout.includes('--no-sign') || !dev.stdout.includes('--no-watch')) cli = undefined;
-    }
-  } catch { signal.throwIfAborted(); }
-  requireTool('tauri-cli', cli, 'Prepare the project-local Tauri 2 CLI dependencies. Application package settings and lockfiles are preserved.', 'npm-cli',
-    { folder: cliRoot, version: recipe.devDependencies['@tauri-apps/cli'] });
-  let nsis;
-  nsis = buildSystem && expectedPlatform === 'win32' ? await (await import('./nsis.mjs')).inspectNsis(root, signal) : undefined;
-  if (nsis) requireTool('nsis', nsis.ready, nsis.hint || 'Prepare verified NSIS tools.', 'nsis');
-  return { enabled: true, ready: web.ready && requirements.length === 0,
-    preparable: Boolean((!web.ready && web.preparable) || requirements.some(r => r.action !== 'external')),
-    hints, requirements, web, recipe, cliRoot, cli, rustup, rustc, cargo, rustToolchain, nsis, packaging: buildSystem,
-    platform: process.platform, targetTriple, expectedPlatform,
-    developerEnvironment: tools.developerEnvironment,
-    versions: { rust: rustVersion, cargo: cargoVersion, host: rustHost,
-      msvc: tools.msvcVersion, sdk: tools.sdkVersion, webview2: tools.webviewVersion,
-      tauriCli: recipe.devDependencies['@tauri-apps/cli'] } };
-}
-
-export async function prepareFrontend(root, environment, signal, stage, allowed) {
-  const snapshot = new Map();
-  for (const name of ['package.json', 'package-lock.json']) {
-    const file = path.join(root, name);
-    const stat = await fs.lstat(file).catch(error => { if (error.code !== 'ENOENT') throw error; });
-    if (stat && (!stat.isFile() || stat.isSymbolicLink())) throw new Error('Native preparation requires plain project dependency files: ' + name);
-    snapshot.set(file, stat ? await fs.readFile(file) : null);
-  }
-  try { await prepareEnvironment(root, environment, signal, stage, allowed); }
-  catch (cause) {
-    for (const [file, before] of snapshot) {
-      const stat = await fs.lstat(file).catch(error => { if (error.code !== 'ENOENT') throw error; });
-      if (stat && (!stat.isFile() || stat.isSymbolicLink())) throw new Error('Restore dependency files before retrying native preparation; unexpected indirection: ' + file, { cause });
-      const after = stat ? await fs.readFile(file) : null;
-      if (before === null ? after === null : after !== null && before.equals(after)) continue;
-      if (before === null) await fs.unlink(file); else await fs.writeFile(file, before);
-      if (before && !before.equals(await fs.readFile(file))) throw new Error('Dependency restoration failed; restore original declarations/lock before retrying.', { cause });
-    }
-    throw cause;
-  }
-}
-
-export async function prepareNative(root, environment, signal, stage, allowed) {
-  if (environment.ready) return environment;
-  if (!allowed) throw new Error('Installation is disabled by allowDependencyInstall. Prepare the listed tools yourself or enable permitted dependency installation in local settings.');
-  const blockers = (environment.requirements || []).filter(r => r.action === 'external');
-  if (blockers.length) throw new Error('External installation/user action required:\n' + blockers.map(r => r.message).join('\n'));
-  if (!environment.enabled || environment.verificationStatus === 'unavailable') throw new Error(environment.hints.join('\n'));
-  if (!environment.web.ready) {
-    await prepareFrontend(root, environment.web, signal, stage, allowed);
-  }
-  const prepared = new Set();
-  for (const requirement of environment.requirements || []) {
-    if (prepared.has(requirement.action)) continue;
-    prepared.add(requirement.action);
-    if (requirement.action === 'rustup-toolchain') {
-      stage('Preparing Rust', 'Updating the existing user-owned Rust toolchain; registry/network access is required. Ctrl+C cancels.');
-      if ((await command(environment.rustup, ['toolchain', 'install', environment.rustToolchain, '--profile', 'minimal'], root, signal, { quiet: false })).code !== 0) {
-        throw new Error('Rust update failed. Resolve access/permissions or restart requirements, then retry Prepare.');
-      }
-    } else if (requirement.action === 'rustup-target') {
-      stage('Preparing Rust target', 'Installing ' + targetTriple + '; Ctrl+C cancels.');
-      if ((await command(environment.rustup, ['target', 'add', targetTriple,
-        ...(environment.rustToolchain ? ['--toolchain', environment.rustToolchain] : [])], root, signal, { quiet: false })).code !== 0) {
-        throw new Error('Rust target preparation failed. Check rustup output and retry.');
-      }
-    } else if (requirement.action === 'npm-cli') {
-      stage('Preparing Tauri CLI', 'Installing declared Tauri 2 CLI in the runtime-owned cache; project lockfiles stay intact. Ctrl+C cancels.');
-      await fs.mkdir(environment.cliRoot, { recursive: true });
-      if (await fs.realpath(environment.cliRoot) !== environment.cliRoot) throw new Error('Tauri dependency cache must be a plain checkout directory.');
-      await fs.writeFile(path.join(environment.cliRoot, 'package.json'), JSON.stringify(environment.recipe, null, 2) + '\n');
-      if (await npm(environment.web.cli, ['install', '--include=dev', '--include=optional', '--no-audit', '--no-fund'],
-        environment.cliRoot, signal) !== 0) throw new Error('Tauri CLI installation failed; check network/permissions and retry Prepare.');
-    } else if (requirement.action === 'nsis') {
-      await (await import('./nsis.mjs')).prepareNsis(root, signal, stage, allowed);
-    }
-  }
-  const current = await inspectNative(root, signal, { buildSystem: environment.packaging, expectedPlatform: environment.expectedPlatform });
-  if (!current.ready) throw new Error('Preparation is incomplete: ' + current.hints.join('\n'));
-  stage('Tauri desktop environment ready', 'Reverified ' + targetTriple + '; continuing the selected action.');
-  return current;
-}
+import e from"node:fs/promises";import t from"node:path";import{createRequire as r}from"node:module"
+;import{inspectEnvironment as i,prepareEnvironment as a}from"../environment.mjs";import{npm as o}from"../project.mjs"
+;import{executable as n,command as s}from"./process.mjs";import{runtimeSelection as l}from"./selection.mjs"
+;export const targetTriple="win32"===process.platform?"x86_64-pc-windows-msvc":void 0
+;const c=t=>e.stat(t).then(e=>e.isFile(),()=>!1);function u(e,t){
+if(!/^\d+\.\d+\.\d+$/.test(e||"")||!/^\d+\.\d+\.\d+$/.test(t||""))return!1
+;const r=e.split(".").map(Number),i=t.split(".").map(Number);for(let e=0;e<3;e++)if(r[e]!==i[e])return r[e]>i[e]
+;return!0}export async function windowsTools(r,i,{inspectWebview:a=!0}={}){
+const o=process.env["ProgramFiles(x86)"]||process.env.ProgramFiles;if(!o)return{cpp:!1,sdk:!1,webview:!1}
+;const n=t.join(o,"Microsoft Visual Studio/Installer/vswhere.exe");let l,u,d,p=!1,w=!1,m=!1,h={};if(await c(n)){
+const a=await s(n,["-latest","-products","*","-requires","Microsoft.VisualStudio.Component.VC.Tools.x86.x64","-property","installationPath"],r,i)
+;if(0===a.code&&a.output){const o=t.join(a.output,"VC/Tools/MSVC")
+;for(const n of(await e.readdir(o).catch(()=>[])).sort().reverse()){const e=t.join(o,n,"bin/Hostx64/x64")
+;if(await c(t.join(e,"cl.exe"))&&await c(t.join(e,"link.exe"))){const e=t.join(a.output,"Common7/Tools/VsDevCmd.bat")
+;if(/["%!^\r\n]/.test(e))break
+;const o=t.join(process.env.SystemRoot,"System32/cmd.exe"),l='""'+e+'" -no_logo -arch=x64 -host_arch=x64 >nul && set PATH && set INCLUDE && set LIB && set WindowsSdkDir && set WindowsSDKVersion"',c=await s(o,["/u","/d","/s","/c",l],r,i,{
+windowsVerbatimArguments:!0,outputEncoding:"utf16le"
+}),u=new Map(["PATH","INCLUDE","LIB","LIBPATH","WindowsSdkDir","WindowsSDKVersion"].map(e=>[e.toLowerCase(),e]))
+;for(const e of c.output.split(/\r?\n/)){const t=e.indexOf("="),r=u.get(e.slice(0,t).toLowerCase())
+;r&&(h[r]=e.slice(t+1))}p=0===c.code&&Boolean(h.INCLUDE&&h.LIB),d=n;break}}}}
+const f=h.WindowsSdkDir||t.join(o,"Windows Kits/10"),g=h.WindowsSDKVersion?.replace(/[\\/]+$/,"")
+;for(const r of g?[g]:(await e.readdir(t.join(f,"Include")).catch(()=>[])).sort().reverse())if(await c(t.join(f,"Include",r,"um/Windows.h"))&&await c(t.join(f,"Include",r,"ucrt/stdio.h"))&&await c(t.join(f,"Lib",r,"um/x64/kernel32.lib"))&&await c(t.join(f,"Lib",r,"ucrt/x64/ucrt.lib"))&&await c(t.join(f,"bin",r,"x64/rc.exe"))){
+w=!0,l=r;break}
+const v=t.join(process.env.SystemRoot||"C:/Windows","System32/WindowsPowerShell/v1.0/powershell.exe"),b=a?await s(v,["-NoProfile","-NonInteractive","-Command","$ErrorActionPreference='Stop'; $roots=@('HKCU:\\Software\\Microsoft\\EdgeUpdate\\Clients','HKLM:\\Software\\Microsoft\\EdgeUpdate\\Clients','HKLM:\\Software\\WOW6432Node\\Microsoft\\EdgeUpdate\\Clients'); foreach($root in $roots){ if(Test-Path -LiteralPath $root){ Get-ChildItem -LiteralPath $root | ForEach-Object { $v=Get-ItemProperty -LiteralPath $_.PSPath; if($v.name -match 'WebView2' -and $v.pv -match '^\\d+\\.\\d+\\.\\d+\\.\\d+$' -and $v.pv -ne '0.0.0.0'){ $v.pv } } } }"],r,i):{
+code:1};return 0===b.code&&b.output&&(u=b.output.split(/\r?\n/).find(e=>/^\d+\.\d+\.\d+\.\d+$/.test(e)),m=Boolean(u)),{
+cpp:p,sdk:w,webview:m,msvcVersion:d,sdkVersion:l,webviewVersion:u,developerEnvironment:h}}
+export async function inspectNative(a,o,{buildSystem:c=!1,expectedPlatform:d}={}){let p,w,m,h=!1
+;"win32"===d&&(p="Windows x64",w="Windows x64 host required for MSVC/NSIS packaging.",
+m="Windows / Tauri 2 requires Rust/Cargo, MSVC, Windows SDK and WebView2.",h=process.platform===d&&"x64"===process.arch)
+;const f=await l(a,c,m);if(!f.enabled)return{...f,ready:!1,preparable:!1};if(!h)return{enabled:!0,ready:!1,
+preparable:!1,verificationStatus:"unavailable",requirements:[{id:"build-host",action:"unavailable",values:{host:p}}],
+hints:[w]};const g=await i(a,o),v=[...g.hints],b=[],y=(e,t,r,i,a={})=>{t||(v.push(r),b.push({id:e,action:i,message:r,
+values:a}))},T=t.join(a,".project-config/managed/web-app-tauri");let x;try{
+x=JSON.parse(await e.readFile(t.join(T,"cli-package.json"),"utf8"))}catch(e){return{enabled:!1,ready:!1,preparable:!1,
+hints:["Apply current Tauri resources: "+e.message],requirements:[{id:"runner-runtime-tool",action:"selection",
+diagnostic:e.message,values:{runtime:"Tauri 2"}}]}}const j=await n("rustup"),S=await n("rustc"),C=await n("cargo")
+;let k,P,I=[]
+;"win32"===d&&(P=await windowsTools(a,o),y("msvc",P.cpp,"Install Microsoft C++ Build Tools with Desktop development with C++ (x64/x86 MSVC). Administrator/installer consent may be required; do not elevate from this menu.","external"),
+y("sdk",P.sdk,"Install Windows 10/11 SDK with x64 headers, libraries and resource compiler in Visual Studio Installer. Finish any requested restart, then retry Prepare.","external"),
+y("webview2",P.webview,"Install Microsoft Edge WebView2 Evergreen Runtime for this user or machine. Installer consent/privileges may be required; finish installation/restart and retry.","external"))
+;const E={target:targetTriple,minimum:x.runnerTauri.minimumRust}
+;y("rust",S&&C,"Install Rust/Cargo (rustup) for "+targetTriple+"; finish the installer, open a fresh terminal and retry Prepare. Compatible installations are reused.","external",E)
+;let R,N,L,V=!1;if(S&&C){let t=await s(S,["--version","--verbose"],a,o),r=await s(C,["--version"],a,o)
+;const i=t.output.match(/rustc (\d+\.\d+\.\d+)/)?.[1]||"0.0.0",n=r.output.match(/cargo (\d+\.\d+\.\d+)/)?.[1]||"0.0.0"
+;if(!j||0===t.code&&0===r.code&&t.output.match(/host: ([^\s]+)/)?.[1]===targetTriple&&u(i,x.runnerTauri.minimumRust)&&u(n,x.runnerTauri.minimumRust)||(k="stable-"+targetTriple,
+I=["+"+k],t=await s(S,[...I,"--version","--verbose"],a,o),r=await s(C,[...I,"--version"],a,o)),j&&!k){
+const e=await s(j,["show","active-toolchain"],a,o);k=0===e.code?e.stdout.match(/^(\S+)/)?.[1]:void 0,
+y("rust-toolchain",k,"Cannot identify the verified active Rust toolchain. Resolve rustup state and retry Prepare.","external",{
+toolchain:"stable-"+targetTriple}),k&&(I=["+"+k])}R=t.output.match(/rustc (\d+\.\d+\.\d+)/)?.[1],
+L=t.output.match(/host: ([^\s]+)/)?.[1],N=r.output.match(/cargo (\d+\.\d+\.\d+)/)?.[1],
+y("rust-version",0===t.code&&0===r.code&&u(R,x.runnerTauri.minimumRust)&&u(N,x.runnerTauri.minimumRust),"Rust/Cargo must start and Rust must be >= "+x.runnerTauri.minimumRust+". Prepare "+targetTriple+", then retry.",j?"rustup-toolchain":"external",{
+...E,toolchain:k||"stable-"+targetTriple
+}),y("rust-host",L===targetTriple,"Prepare Rust host "+targetTriple+"; selected only for the child process.",j?"rustup-toolchain":"external",{
+...E,toolchain:k||"stable-"+targetTriple})
+;const l=await s(S,[...I,"--print","target-libdir","--target",targetTriple],a,o)
+;V=0===l.code&&(await e.readdir(l.output).catch(()=>[])).some(e=>/^libstd.*\.rlib$/.test(e)),
+y("rust-target",V,"Install the Rust standard library target: rustup target add "+targetTriple+".",j?"rustup-target":"external",{
+target:targetTriple,toolchain:k||"stable-"+targetTriple})}const W=t.join(T,"cache/cli");let q,D;try{
+if(await e.realpath(W)!==W)throw new Error("Tauri CLI must use the plain runtime-owned cache.")
+;const i=JSON.parse(await e.readFile(t.join(W,"package.json"),"utf8")),n=JSON.parse(await e.readFile(t.join(W,"node_modules/@tauri-apps/cli/package.json"),"utf8")),l=g.cli?r(g.cli)("semver"):null
+;if(JSON.stringify(i)===JSON.stringify(x)&&l&&l.satisfies(n.version,x.devDependencies["@tauri-apps/cli"])){
+q=t.join(W,"node_modules/@tauri-apps/cli/tauri.js")
+;const[e,r,i]=await Promise.all([s(process.execPath,[q,"--version"],a,o),s(process.execPath,[q,"build","--help"],a,o),s(process.execPath,[q,"dev","--help"],a,o)])
+;0===e.code&&e.stdout.trim()==="tauri-cli "+n.version&&0===r.code&&0===i.code&&r.stdout.includes("--bundles")&&r.stdout.includes("--no-sign")&&i.stdout.includes("--no-watch")||(q=void 0)
+}}catch{o.throwIfAborted()}
+return y("tauri-cli",q,"Prepare the project-local Tauri 2 CLI dependencies. Application package settings and lockfiles are preserved.","npm-cli",{
+folder:W,version:x.devDependencies["@tauri-apps/cli"]
+}),D=c&&"win32"===d?await(await(import("./nsis.mjs"))).inspectNsis(a,o):void 0,
+D&&y("nsis",D.ready,D.hint||"Prepare verified NSIS tools.","nsis"),{enabled:!0,ready:g.ready&&0===b.length,
+preparable:Boolean(!g.ready&&g.preparable||b.some(e=>"external"!==e.action)),hints:v,requirements:b,web:g,recipe:x,
+cliRoot:W,cli:q,rustup:j,rustc:S,cargo:C,rustToolchain:k,nsis:D,packaging:c,platform:process.platform,
+targetTriple:targetTriple,expectedPlatform:d,developerEnvironment:P.developerEnvironment,versions:{rust:R,cargo:N,
+host:L,msvc:P.msvcVersion,sdk:P.sdkVersion,webview2:P.webviewVersion,tauriCli:x.devDependencies["@tauri-apps/cli"]}}}
+export async function prepareFrontend(r,i,o,n,s){const l=new Map;for(const i of["package.json","package-lock.json"]){
+const a=t.join(r,i),o=await e.lstat(a).catch(e=>{if("ENOENT"!==e.code)throw e})
+;if(o&&(!o.isFile()||o.isSymbolicLink()))throw new Error("Native preparation requires plain project dependency files: "+i)
+;l.set(a,o?await e.readFile(a):null)}try{await a(r,i,o,n,s)}catch(t){for(const[r,i]of l){
+const a=await e.lstat(r).catch(e=>{if("ENOENT"!==e.code)throw e})
+;if(a&&(!a.isFile()||a.isSymbolicLink()))throw new Error("Restore dependency files before retrying native preparation; unexpected indirection: "+r,{
+cause:t});const o=a?await e.readFile(r):null
+;if(!(null===i?null===o:null!==o&&i.equals(o))&&(null===i?await e.unlink(r):await e.writeFile(r,i),
+i&&!i.equals(await e.readFile(r))))throw new Error("Dependency restoration failed; restore original declarations/lock before retrying.",{
+cause:t})}throw t}}export async function prepareNative(r,i,a,n,l){if(i.ready)return i
+;if(!l)throw new Error("Installation is disabled by allowDependencyInstall. Prepare the listed tools yourself or enable permitted dependency installation in local settings.")
+;const c=(i.requirements||[]).filter(e=>"external"===e.action)
+;if(c.length)throw new Error("External installation/user action required:\n"+c.map(e=>e.message).join("\n"))
+;if(!i.enabled||"unavailable"===i.verificationStatus)throw new Error(i.hints.join("\n"))
+;i.web.ready||await prepareFrontend(r,i.web,a,n,l);const u=new Set
+;for(const c of i.requirements||[])if(!u.has(c.action))if(u.add(c.action),"rustup-toolchain"===c.action){
+if(n("Preparing Rust","Updating the existing user-owned Rust toolchain; registry/network access is required. Ctrl+C cancels."),
+0!==(await s(i.rustup,["toolchain","install",i.rustToolchain,"--profile","minimal"],r,a,{quiet:!1
+})).code)throw new Error("Rust update failed. Resolve access/permissions or restart requirements, then retry Prepare.")
+}else if("rustup-target"===c.action){if(n("Preparing Rust target","Installing "+targetTriple+"; Ctrl+C cancels."),
+0!==(await s(i.rustup,["target","add",targetTriple,...i.rustToolchain?["--toolchain",i.rustToolchain]:[]],r,a,{quiet:!1
+})).code)throw new Error("Rust target preparation failed. Check rustup output and retry.")
+}else if("npm-cli"===c.action){
+if(n("Preparing Tauri CLI","Installing declared Tauri 2 CLI in the runtime-owned cache; project lockfiles stay intact. Ctrl+C cancels."),
+await e.mkdir(i.cliRoot,{recursive:!0
+}),await e.realpath(i.cliRoot)!==i.cliRoot)throw new Error("Tauri dependency cache must be a plain checkout directory.")
+;if(await e.writeFile(t.join(i.cliRoot,"package.json"),JSON.stringify(i.recipe,null,2)+"\n"),
+0!==await o(i.web.cli,["install","--include=dev","--include=optional","--no-audit","--no-fund"],i.cliRoot,a))throw new Error("Tauri CLI installation failed; check network/permissions and retry Prepare.")
+}else"nsis"===c.action&&await(await(import("./nsis.mjs"))).prepareNsis(r,a,n,l);const d=await inspectNative(r,a,{
+buildSystem:i.packaging,expectedPlatform:i.expectedPlatform})
+;if(!d.ready)throw new Error("Preparation is incomplete: "+d.hints.join("\n"))
+;return n("Tauri desktop environment ready","Reverified "+targetTriple+"; continuing the selected action."),d}

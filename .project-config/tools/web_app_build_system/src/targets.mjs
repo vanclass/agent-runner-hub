@@ -1,111 +1,36 @@
-import fs from 'node:fs/promises';
-import { runtimeEnabled } from './runtime-selection.mjs';
-
-const adapters = new Map();
-function tauriDesktop(host) {
-  let load;
-  if (host === 'Windows x64') load = async () => (await import('./native/windows-tauri.mjs')).tauriAdapter;
-  return {
-    async inspect(root, signal) {
-      if (load) return (await load()).inspect(root, signal);
-      if (!await runtimeEnabled(root, 'Tauri2', true)) return { enabled: false, ready: false, preparable: false,
-        requirements: [{ id: 'runner-runtime-tool', action: 'selection', values: { runtime: 'Tauri 2' } }],
-        hints: ['Select Web App > Runtimes > Tauri 2 and Tools > Web App Build System, then Review/Apply in Project Settings.'] };
-      return { enabled: true, ready: false, preparable: false, verificationStatus: 'unavailable',
-        requirements: [{ id: 'build-host', action: 'unavailable', values: { host } }],
-        hints: [host + ' host required for this target.'] };
-    },
-    async prepare(...args) { return (await load()).prepare(...args); },
-    async build(options) { return (await load()).build(options); },
-  };
-}
-adapters.set('windows-tauri', tauriDesktop('Windows x64'));
-
-export async function targetDefinitions(root) {
-  const definitions = JSON.parse(await fs.readFile(new URL('../targets.json', import.meta.url), 'utf8'));
-  return definitions;
-}
-
-export async function targetCatalog(root, signal, { selected, allowInstall } = {}) {
-  const definitions = await targetDefinitions(root);
-  if (selected && !definitions.some(target => target.id === selected)) {
-    throw new Error('Unknown build target: ' + selected);
-  }
-  const targets = [];
-  let shortcut = 0;
-  for (const definition of definitions) {
-    const adapter = adapters.get(definition.adapter);
-    const implemented = definition.implementationStatus === 'implemented' && Boolean(adapter);
-    if (selected && definition.id !== selected && implemented) {
-      targets.push({ ...definition, hostReadiness: 'check-required', hints: [], preparable: false });
-      continue;
-    }
-    const readiness = implemented ? await adapter.inspect(root, signal)
-      : { ready: false, preparable: false, hints: definition.requirements };
-    const enabled = implemented && readiness.enabled !== false;
-    targets.push({ ...definition, implementationStatus: !implemented ? 'not-implemented' : enabled ? 'implemented' : 'selection-required',
-      hostReadiness: !implemented ? 'unavailable' : !enabled ? 'selection-required'
-        : readiness.verificationStatus === 'unavailable' ? 'verification-unavailable'
-        : readiness.ready ? 'ready' : 'preparation-required',
-      selectionShortcut: enabled ? String(++shortcut) : null,
-      verificationStatus: readiness.verificationStatus || (implemented ? 'not-yet-verified' : 'unavailable'),
-      hints: readiness.hints, preparable: readiness.preparable,
-      ...(selected && implemented && !readiness.ready
-        ? { unresolvedRequirements: unresolvedRequirements(readiness, allowInstall) } : {}),
-      ...(selected && enabled && !readiness.ready && readiness.verificationStatus !== 'unavailable'
-        ? { preparationBlock: preparationBlock(definition, readiness, allowInstall) } : {}) });
-  }
-  return targets;
-}
-
-function unresolvedRequirements(environment, allowed) {
-  const requirements = [...(environment.web?.requirements || []),
-    ...(environment.requirements || []).filter(item => item.id !== 'frontend' || !environment.web?.requirements)];
-  const result = requirements.map(({ id, guidanceId, action, message, values, diagnostic }) => ({
-    id, guidanceId, message, values, diagnostic,
-    action: action === 'sdk-license-pending' || guidanceId === 'sdk-tools-pending' ? 'pending'
-      : ['external', 'selection', 'unavailable'].includes(action) ? action
-      : allowed && action === 'electron-prepare' ? 'prepare' : 'automatic',
-  }));
-  if (allowed === false) {
-    for (const [index, item] of requirements.entries()) {
-      if (result[index].action !== 'automatic') continue;
-      if (item.manual || item.values?.command || item.action === 'sdk-tools' && item.values?.url
-          || ['rustup-toolchain', 'rustup-target'].includes(item.action)) {
-        result[index].action = 'manual';
-      } else if (item.action === 'sdk-package') {
-        result[index].action = 'pending';
-      } else {
-        result[index].action = 'policy';
-      }
-    }
-    if (result.some(item => item.action === 'policy')) {
-      result.unshift({ id: 'dependency-install-disabled', action: 'policy', instruction: true });
-    }
-  }
-  const order = { selection: 0, unavailable: 0, external: 0, policy: 1 };
-  result.sort((a, b) => (order[a.action] ?? 2) - (order[b.action] ?? 2));
-  return result;
-}
-
-export function preparationBlock(target, environment, allowed) {
-  const external = environment.requirements?.filter(item => item.action === 'external') || [];
-  if (external.length) return { reason: external.map(item => item.message || item.diagnostic).join('\n'),
-    policySensitive: environment.preparable };
-  if (environment.web && !environment.web.ready && !environment.web.preparable) {
-    return { reason: environment.web.hints.join('\n') };
-  }
-  if (!environment.preparable) return { reason: environment.hints.join('\n') };
-  if (!allowed) return { reason: 'Enable dependency installation in Settings, or prepare the dependencies yourself.', policySensitive: true };
-  return null;
-}
-
-export function adapterFor(target) {
-  if (target.implementationStatus === 'selection-required') {
-    throw new Error(target.label + ' is unavailable until runtime selection is applied. ' + target.hints.join('; '));
-  }
-  if (target.implementationStatus !== 'implemented' || !adapters.has(target.adapter)) {
-    throw new Error(target.label + ' is Not Implemented. Required: ' + target.runtimeDependency + '; ' + target.requirements.join('; '));
-  }
-  return adapters.get(target.adapter);
-}
+import e from"node:fs/promises";import{runtimeEnabled as t}from"./runtime-selection.mjs";const i=new Map;function n(e){
+let i;return"Windows x64"===e&&(i=async()=>(await(import("./native/windows-tauri.mjs"))).tauriAdapter),{
+inspect:async(n,a)=>i?(await i()).inspect(n,a):await t(n,"Tauri2",!0)?{enabled:!0,ready:!1,preparable:!1,
+verificationStatus:"unavailable",requirements:[{id:"build-host",action:"unavailable",values:{host:e}}],
+hints:[e+" host required for this target."]}:{enabled:!1,ready:!1,preparable:!1,requirements:[{id:"runner-runtime-tool",
+action:"selection",values:{runtime:"Tauri 2"}}],
+hints:["Select Web App > Runtimes > Tauri 2 and Tools > Web App Build System, then Review/Apply in Project Settings."]},
+prepare:async(...e)=>(await i()).prepare(...e),build:async e=>(await i()).build(e)}}
+i.set("windows-tauri",n("Windows x64"));export async function targetDefinitions(t){
+return JSON.parse(await e.readFile(new URL("../targets.json",import.meta.url),"utf8"))}
+export async function targetCatalog(e,t,{selected:n,allowInstall:r}={}){const o=await targetDefinitions(e)
+;if(n&&!o.some(e=>e.id===n))throw new Error("Unknown build target: "+n);const s=[];let l=0;for(const u of o){
+const o=i.get(u.adapter),p="implemented"===u.implementationStatus&&Boolean(o);if(n&&u.id!==n&&p){s.push({...u,
+hostReadiness:"check-required",hints:[],preparable:!1});continue}const c=p?await o.inspect(e,t):{ready:!1,preparable:!1,
+hints:u.requirements},d=p&&!1!==c.enabled;s.push({...u,
+implementationStatus:p?d?"implemented":"selection-required":"not-implemented",
+hostReadiness:p?d?"unavailable"===c.verificationStatus?"verification-unavailable":c.ready?"ready":"preparation-required":"selection-required":"unavailable",
+selectionShortcut:d?String(++l):null,verificationStatus:c.verificationStatus||(p?"not-yet-verified":"unavailable"),
+hints:c.hints,preparable:c.preparable,...n&&p&&!c.ready?{unresolvedRequirements:a(c,r)}:{},
+...n&&d&&!c.ready&&"unavailable"!==c.verificationStatus?{preparationBlock:preparationBlock(u,c,r)}:{}})}return s}
+function a(e,t){
+const i=[...e.web?.requirements||[],...(e.requirements||[]).filter(t=>"frontend"!==t.id||!e.web?.requirements)],n=i.map(({id:e,guidanceId:i,action:n,message:a,values:r,diagnostic:o})=>({
+id:e,guidanceId:i,message:a,values:r,diagnostic:o,
+action:"sdk-license-pending"===n||"sdk-tools-pending"===i?"pending":["external","selection","unavailable"].includes(n)?n:t&&"electron-prepare"===n?"prepare":"automatic"
+}));if(!1===t){
+for(const[e,t]of i.entries())"automatic"===n[e].action&&(t.manual||t.values?.command||"sdk-tools"===t.action&&t.values?.url||["rustup-toolchain","rustup-target"].includes(t.action)?n[e].action="manual":"sdk-package"===t.action?n[e].action="pending":n[e].action="policy")
+;n.some(e=>"policy"===e.action)&&n.unshift({id:"dependency-install-disabled",action:"policy",instruction:!0})}const a={
+selection:0,unavailable:0,external:0,policy:1};return n.sort((e,t)=>(a[e.action]??2)-(a[t.action]??2)),n}
+export function preparationBlock(e,t,i){const n=t.requirements?.filter(e=>"external"===e.action)||[];return n.length?{
+reason:n.map(e=>e.message||e.diagnostic).join("\n"),policySensitive:t.preparable
+}:!t.web||t.web.ready||t.web.preparable?t.preparable?i?null:{
+reason:"Enable dependency installation in Settings, or prepare the dependencies yourself.",policySensitive:!0}:{
+reason:t.hints.join("\n")}:{reason:t.web.hints.join("\n")}}export function adapterFor(e){
+if("selection-required"===e.implementationStatus)throw new Error(e.label+" is unavailable until runtime selection is applied. "+e.hints.join("; "))
+;if("implemented"!==e.implementationStatus||!i.has(e.adapter))throw new Error(e.label+" is Not Implemented. Required: "+e.runtimeDependency+"; "+e.requirements.join("; "))
+;return i.get(e.adapter)}

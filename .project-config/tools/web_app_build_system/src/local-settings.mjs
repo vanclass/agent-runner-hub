@@ -1,29 +1,9 @@
-import fs from 'node:fs/promises';
-import path from 'node:path';
-import { randomUUID } from 'node:crypto';
-import { withBuildOwnership } from './ownership.mjs';
-
-export async function localSettings(local) {
-  try {
-    const value = JSON.parse(await fs.readFile(path.join(local, 'settings.json'), 'utf8'));
-    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('local/settings.json must contain a settings object.');
-    return value;
-  }
-  catch (error) { if (error.code === 'ENOENT') return {}; throw error; }
-}
-
-export async function updateLocalSettings(root, local, signal, update) {
-  return withBuildOwnership(root, path.join(root, '.project-config/managed/web-app-launch/cache'), signal,
-    () => {}, async () => {
-      const settings = await localSettings(local);
-      await update(settings);
-      signal.throwIfAborted();
-      await fs.mkdir(local, { recursive: true });
-      const temporary = path.join(local, 'settings-' + randomUUID() + '.next');
-      try {
-        await fs.writeFile(temporary, JSON.stringify(settings, null, 2) + '\n', { flag: 'wx' });
-        signal.throwIfAborted();
-        await fs.rename(temporary, path.join(local, 'settings.json'));
-      } finally { await fs.rm(temporary, { force: true }); }
-    }, true);
-}
+import t from"node:fs/promises";import o from"node:path";import{randomUUID as r}from"node:crypto"
+;import{withBuildOwnership as n}from"./ownership.mjs";export async function localSettings(r){try{
+const n=JSON.parse(await t.readFile(o.join(r,"settings.json"),"utf8"))
+;if(!n||"object"!=typeof n||Array.isArray(n))throw new Error("local/settings.json must contain a settings object.")
+;return n}catch(t){if("ENOENT"===t.code)return{};throw t}}export async function updateLocalSettings(e,i,a,s){
+return n(e,o.join(e,".project-config/managed/web-app-launch/cache"),a,()=>{},async()=>{const n=await localSettings(i)
+;await s(n),a.throwIfAborted(),await t.mkdir(i,{recursive:!0});const e=o.join(i,"settings-"+r()+".next");try{
+await t.writeFile(e,JSON.stringify(n,null,2)+"\n",{flag:"wx"}),a.throwIfAborted(),
+await t.rename(e,o.join(i,"settings.json"))}finally{await t.rm(e,{force:!0})}},!0)}

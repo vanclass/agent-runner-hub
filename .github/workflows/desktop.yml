@@ -27,11 +27,11 @@ jobs:
         with:
           node-version: 24
           cache: npm
-      - name: Check for the Web App deployment target
+      - name: Check for the BuildWeave Web App module
         shell: bash
         run: |
           if [ ! -f .project-config/tools/web_app_build_system/src/entry.mjs ]; then
-            echo "::error::Select BuildWeave and the Web App module in Project Settings > Add-ons > Deployment target, then Review, Apply and publish the managed files."
+            echo "::error::Enable BuildWeave and select the Web App module in Project Settings > Add-ons > BuildWeave settings > Build, then Review, Apply and publish the managed files."
             exit 1
           fi
       - name: Install locked frontend dependencies

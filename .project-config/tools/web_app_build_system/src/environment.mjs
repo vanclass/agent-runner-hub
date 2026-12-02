@@ -1,94 +1,42 @@
-import fs from 'node:fs/promises';
-import path from 'node:path';
-import { createRequire } from 'node:module';
-import { npmEntry, npm, lockMatches } from './project.mjs';
-import { foundation, ASTRO } from './foundation.mjs';
-
-const viteNode = '^20.19.0 || >=22.12.0';
-const dependencyFlags = ['--include=dev', '--include=optional', '--no-audit', '--no-fund'];
-
-function blocked(id, message, values = {}, diagnostic) {
-  return { ready: false, preparable: false, hints: [message],
-    requirements: [{ id, action: id === 'web-foundation' ? 'selection' : 'external', message, values, diagnostic }] };
-}
-
-export async function inspectEnvironment(root, signal) {
-  const hints = [];
-  let cli, packageJson, semver, choice;
-  try {
-    cli = await npmEntry();
-    semver = createRequire(cli)('semver');
-    const version = await npm(cli, ['--version'], root, signal, true);
-    if (version !== 0) throw new Error('npm could not start. Repair the Node/npm installation.');
-  } catch (error) {
-    signal.throwIfAborted();
-    return blocked('node-npm', error.message, {}, error.message);
-  }
-  try { packageJson = JSON.parse(await fs.readFile(path.join(root, 'package.json'), 'utf8')); }
-  catch (error) { return blocked('package-json', 'Restore a valid project package.json: ' + error.message, { root }, error.message); }
-  try { choice = await foundation(root, { requireApplied: true }); }
-  catch (error) { return blocked('web-foundation', error.message, {}, error.message); }
-  let framework = 'vite';
-  if (!semver.satisfies(process.version, viteNode)
-      || (packageJson.engines?.node && !semver.satisfies(process.version, packageJson.engines.node))) {
-    const node = [viteNode, packageJson.engines?.node].filter(Boolean).join(' AND ');
-    return blocked('node-version', 'Install compatible Node.js with npm; required: ' + node + '; current: ' + process.version,
-      { node, current: process.version });
-  }
-  if (framework === 'vite' && !/\bvite\s+build\b/.test(packageJson.scripts?.build || '')) {
-    return blocked('vite-build-script',
-      'Define npm run build with a browser Vite build that accepts --outDir. Preserve your package declarations.',
-      { root, script: 'vite build' });
-  }
-  if (packageJson.engines?.npm) {
-    const { spawnSync } = await import('node:child_process');
-    const version = spawnSync(process.execPath, [cli, '--version'], { encoding: 'utf8', windowsHide: true });
-    if (version.status !== 0 || !semver.satisfies(version.stdout.trim(), packageJson.engines.npm)) {
-      return blocked('npm-version', 'Install npm satisfying ' + packageJson.engines.npm + '.',
-        { npm: packageJson.engines.npm });
-    }
-  }
-  let exact = false;
-  try {
-    exact = await npm(cli, ['ls', '--all', '--include=dev', '--include=optional'], root, signal, true) === 0
-      && await lockMatches(root, packageJson);
-    const require = createRequire(path.join(root, 'package.json'));
-    for (const name of [framework, 'typescript']) {
-      const resolved = require.resolve(name + '/package.json');
-      const local = await fs.realpath(path.join(root, 'node_modules', name));
-      if (!resolved.startsWith(local + path.sep)) exact = false;
-      const installed = JSON.parse(await fs.readFile(resolved, 'utf8'));
-      if (installed.engines?.node && !semver.satisfies(process.version, installed.engines.node)) {
-        return blocked('node-version', name + ' requires Node ' + installed.engines.node + '; install a compatible Node version.',
-          { node: installed.engines.node, current: process.version });
-      }
-    }
-  } catch { signal.throwIfAborted(); }
-  if (!exact) hints.push('Missing or incompatible project dependencies. Prepare Environment installs the declared npm dependencies, including development/optional packages.');
-  const requirements = exact ? [] : [{ id: 'project-dependencies', action: 'npm-frontend', message: hints[0],
-    values: { root, command: 'npm ' + (await hasLock(root) ? 'ci' : 'install') + ' ' + dependencyFlags.join(' ') } }];
-  return { ready: exact, preparable: !exact, hints, requirements, cli, packageJson };
-}
-
-const hasLock = root => fs.access(path.join(root, 'package-lock.json')).then(() => true, () => false);
-
-export async function prepareEnvironment(root, environment, signal, stage, allowed) {
-  if (environment.ready) return environment;
-  if (!environment.preparable) throw new Error(environment.hints.join('\n'));
-  if (!allowed) throw new Error('Dependency installation is disabled. Enable allowDependencyInstall in local/settings.json, or prepare npm dependencies yourself.');
-  stage('Preparing environment', 'Installing declared npm dependencies; Ctrl+C cancels. Registry access and local write permission are required.');
-  const locked = await hasLock(root);
-  const manifest = await fs.readFile(path.join(root, 'package.json'));
-  const lock = locked ? await fs.readFile(path.join(root, 'package-lock.json')) : null;
-  if (await npm(environment.cli, [locked ? 'ci' : 'install', ...dependencyFlags], root, signal) !== 0) {
-    throw new Error('Preparation failed. Check npm output, registry access, filesystem permissions and package/lock consistency; retry Prepare Environment.');
-  }
-  if (!manifest.equals(await fs.readFile(path.join(root, 'package.json')))
-      || (lock && !lock.equals(await fs.readFile(path.join(root, 'package-lock.json'))))) {
-    throw new Error('Preparation changed user dependency declarations or the existing lockfile. Review npm configuration before retrying.');
-  }
-  const current = await inspectEnvironment(root, signal);
-  if (!current.ready) throw new Error('Preparation did not establish readiness: ' + current.hints.join('\n'));
-  stage('Environment ready', 'Continuing the selected Web build.');
-  return current;
-}
+import e from"node:fs/promises";import n from"node:path";import{createRequire as i}from"node:module"
+;import{npmEntry as r,npm as t,lockMatches as o}from"./project.mjs"
+;import{foundation as s,ASTRO as a}from"./foundation.mjs"
+;const c="^20.19.0 || >=22.12.0",p=["--include=dev","--include=optional","--no-audit","--no-fund"]
+;function d(e,n,i={},r){return{ready:!1,preparable:!1,hints:[n],requirements:[{id:e,
+action:"web-foundation"===e?"selection":"external",message:n,values:i,diagnostic:r}]}}
+export async function inspectEnvironment(a,m){const u=[];let g,f,w,h;try{g=await r(),w=i(g)("semver")
+;if(0!==await t(g,["--version"],a,m,!0))throw new Error("npm could not start. Repair the Node/npm installation.")
+}catch(e){return m.throwIfAborted(),d("node-npm",e.message,{},e.message)}try{
+f=JSON.parse(await e.readFile(n.join(a,"package.json"),"utf8"))}catch(e){
+return d("package-json","Restore a valid project package.json: "+e.message,{root:a},e.message)}try{h=await s(a,{
+requireApplied:!0})}catch(e){return d("web-foundation",e.message,{},e.message)}let v="vite"
+;if(!w.satisfies(process.version,c)||f.engines?.node&&!w.satisfies(process.version,f.engines.node)){
+const e=[c,f.engines?.node].filter(Boolean).join(" AND ")
+;return d("node-version","Install compatible Node.js with npm; required: "+e+"; current: "+process.version,{node:e,
+current:process.version})}
+if(!/\bvite\s+build\b/.test(f.scripts?.build||""))return d("vite-build-script","Define npm run build with a browser Vite build that accepts --outDir. Preserve your package declarations.",{
+root:a,script:"vite build"});if(f.engines?.npm){
+const{spawnSync:e}=await(import("node:child_process")),n=e(process.execPath,[g,"--version"],{encoding:"utf8",
+windowsHide:!0})
+;if(0!==n.status||!w.satisfies(n.stdout.trim(),f.engines.npm))return d("npm-version","Install npm satisfying "+f.engines.npm+".",{
+npm:f.engines.npm})}let j=!1;try{
+j=0===await t(g,["ls","--all","--include=dev","--include=optional"],a,m,!0)&&await o(a,f)
+;const r=i(n.join(a,"package.json"));for(const i of[v,"typescript"]){
+const t=r.resolve(i+"/package.json"),o=await e.realpath(n.join(a,"node_modules",i));t.startsWith(o+n.sep)||(j=!1)
+;const s=JSON.parse(await e.readFile(t,"utf8"))
+;if(s.engines?.node&&!w.satisfies(process.version,s.engines.node))return d("node-version",i+" requires Node "+s.engines.node+"; install a compatible Node version.",{
+node:s.engines.node,current:process.version})}}catch{m.throwIfAborted()}
+j||u.push("Missing or incompatible project dependencies. Prepare Environment installs the declared npm dependencies, including development/optional packages.")
+;return{ready:j,preparable:!j,hints:u,requirements:j?[]:[{id:"project-dependencies",action:"npm-frontend",message:u[0],
+values:{root:a,command:"npm "+(await l(a)?"ci":"install")+" "+p.join(" ")}}],cli:g,packageJson:f}}
+const l=i=>e.access(n.join(i,"package-lock.json")).then(()=>!0,()=>!1)
+;export async function prepareEnvironment(i,r,o,s,a){if(r.ready)return r
+;if(!r.preparable)throw new Error(r.hints.join("\n"))
+;if(!a)throw new Error("Dependency installation is disabled. Enable allowDependencyInstall in local/settings.json, or prepare npm dependencies yourself.")
+;s("Preparing environment","Installing declared npm dependencies; Ctrl+C cancels. Registry access and local write permission are required.")
+;const c=await l(i),d=await e.readFile(n.join(i,"package.json")),m=c?await e.readFile(n.join(i,"package-lock.json")):null
+;if(0!==await t(r.cli,[c?"ci":"install",...p],i,o))throw new Error("Preparation failed. Check npm output, registry access, filesystem permissions and package/lock consistency; retry Prepare Environment.")
+;if(!d.equals(await e.readFile(n.join(i,"package.json")))||m&&!m.equals(await e.readFile(n.join(i,"package-lock.json"))))throw new Error("Preparation changed user dependency declarations or the existing lockfile. Review npm configuration before retrying.")
+;const u=await inspectEnvironment(i,o)
+;if(!u.ready)throw new Error("Preparation did not establish readiness: "+u.hints.join("\n"))
+;return s("Environment ready","Continuing the selected Web build."),u}
