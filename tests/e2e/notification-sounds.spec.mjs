@@ -139,7 +139,7 @@ for (const navigation of ['hover', 'click']) {
 test('notification sound discovery, fixed geometry and category persistence through Settings', async ({ page }) => {
   await installSoundTransport(page);
   await openSettings(page);
-  const rows = page.locator('[data-menu-item]').filter({ has: page.locator('.menu-value') });
+  const rows = page.locator(categories.map(id => `[data-menu-item="${id}"]`).join(', '));
   await expect(rows).toHaveText(['User RequestSilent', 'Work CompletedSilent', 'Work InterruptedSilent']);
   const positions = () => Promise.all(categories.map(category => appItem(page, category).boundingBox()));
   const originalRows = await positions();

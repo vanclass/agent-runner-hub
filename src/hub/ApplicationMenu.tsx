@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type RefObject } from 'react';
+import { useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent, type RefObject } from 'react';
 import { i18n, useHubTranslation, type HubText, type MessageKey } from './i18n';
 import { allocationOptions, domainOptions } from './applicationChoices';
 import { MenuItem, MenuPanel } from './MenuPanel';
@@ -41,8 +41,6 @@ type MenuPath = {
   trigger: Trigger; group?: Group; submenu?: Submenu; focusItem?: string;
   mouse?: 'click' | 'hover'; flyout?: Submenu;
 };
-// 메뉴 사이의 여백을 지나갈 때 닫힘을 미루는 시간이다. 늘리면 더 느린 이동이 가능하고 줄이면 메뉴 밖에서 더 빨리 닫힌다.
-const menuLeaveDelay = 180;
 const themes: Choice<Theme> = [{ value: 'light', label: 'preferences.light' }, { value: 'black', label: 'preferences.black' }];
 const terminalThemes: Choice<TerminalThemePreference> = [
   { value: 'follow', label: 'preferences.followAppTheme' },
@@ -51,22 +49,20 @@ const terminalThemes: Choice<TerminalThemePreference> = [
 ];
 const languages: Choice<HubLanguage> = [{ value: 'en', label: 'menu.english' }, { value: 'ko', label: 'menu.korean' }];
 
+function isMouseClick(event: MouseEvent<HTMLButtonElement>) {
+  const pointerType = (event.nativeEvent as globalThis.PointerEvent).pointerType;
+  return event.detail > 0 && (!pointerType || pointerType === 'mouse');
+}
+
 export function ApplicationMenu({ workspace, ...props }: ApplicationPreferences & { workspace: RefObject<HTMLDivElement> }) {
   const { t } = useHubTranslation();
   const [path, setPath] = useState<MenuPath>();
   const [editor, setEditor] = useState<{ kind: Editor; trigger: Trigger }>();
   const root = useRef<HTMLElement>(null);
   const restore = useRef<Trigger>();
-  const pointerDismiss = useRef<number>();
   const group = path?.group;
   const submenu = path?.submenu;
   const menuOpen = !!path;
-
-  function cancelPointerDismiss() {
-    window.clearTimeout(pointerDismiss.current);
-    pointerDismiss.current = undefined;
-  }
-  useLayoutEffect(() => cancelPointerDismiss, [path]);
 
   useLayoutEffect(() => {
     const element = workspace.current;
@@ -90,7 +86,6 @@ export function ApplicationMenu({ workspace, ...props }: ApplicationPreferences 
   }, [path, editor]);
 
   function close() {
-    cancelPointerDismiss();
     restore.current = path?.trigger ?? editor?.trigger;
     setPath(undefined);
     setEditor(undefined);
@@ -111,7 +106,6 @@ export function ApplicationMenu({ workspace, ...props }: ApplicationPreferences 
     if (editor || event.altKey || event.ctrlKey || event.metaKey) return;
     const target = event.target as HTMLElement;
     if (target.closest('dialog')) return;
-    cancelPointerDismiss();
     const trigger = target.dataset.menuTrigger as Trigger | undefined;
     const items = [...(target.closest('[role="menu"]')?.querySelectorAll<HTMLButtonElement>('[role^="menuitem"]') ?? [])];
     const item = items.find(button => button === target);
@@ -153,37 +147,16 @@ export function ApplicationMenu({ workspace, ...props }: ApplicationPreferences 
     if (path) open(next); else focusTrigger(next);
   }
 
-  function hasOpenDialog() {
-    return !!root.current?.querySelector('dialog[open]');
-  }
-
-  function queuePointerDismiss(event: PointerEvent) {
-    if (event.pointerType !== 'mouse' || event.buttons || !path?.mouse || submenu === 'retention'
-      || pointerDismiss.current !== undefined || hasOpenDialog()) return;
-    pointerDismiss.current = window.setTimeout(() => {
-      pointerDismiss.current = undefined;
-      if (!hasOpenDialog()) close();
-    }, menuLeaveDelay);
-  }
-
   function onPanelPointerMove(event: PointerEvent<HTMLDivElement>) {
     if (!path?.mouse || event.pointerType !== 'mouse' || event.buttons) return;
     const row = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-menu-item]');
-    const branch = row?.getAttribute('aria-haspopup') === 'menu' && row.getAttribute('aria-disabled') !== 'true'
-      ? row.dataset.menuItem as Submenu : undefined;
+    if (!row || row.getAttribute('aria-disabled') === 'true') return;
+    const branch = row.getAttribute('aria-haspopup') === 'menu' ? row.dataset.menuItem as Submenu : undefined;
     if (path.flyout === branch) return;
     if (branch) {
-      row?.focus();
+      row.focus();
       setPath({ ...path, flyout: branch });
-      return;
-    }
-    if (!row) {
-      const activeRow = event.currentTarget.querySelector('[aria-expanded="true"]')?.getBoundingClientRect();
-      // The parent receives hits in the padding between the open row and its flyout.
-      if (activeRow && event.clientX >= activeRow.right
-        && event.clientY >= activeRow.top && event.clientY < activeRow.bottom) return;
-    }
-    goBack();
+    } else goBack();
   }
 
   function editorItem(id: Editor, label: MessageKey, icon: string, value?: string, title?: string) {
@@ -193,11 +166,18 @@ export function ApplicationMenu({ workspace, ...props }: ApplicationPreferences 
         setPath(undefined);
       }} />;
   }
+  function openBranch(event: MouseEvent<HTMLButtonElement>, id: Submenu, focusItem?: string) {
+    if (!path) return;
+    if (path.trigger !== 'compact' && isMouseClick(event)) {
+      if (path.flyout !== id) setPath({ ...path, flyout: id });
+    } else setPath({ ...path, flyout: undefined, submenu: id, focusItem });
+  }
+
   function choiceItem<T extends string>(id: Submenu, label: MessageKey, icon: string, options: Choice<T>, value: T,
     apply: (value: T) => void, disabled = false, title?: string) {
     return <MenuItem id={id} label={t(label)} icon={icon} submenu expanded={path?.flyout === id} disabled={disabled} title={title}
       value={t(options.find(option => option.value === value)!.label)}
-      onSelect={() => setPath({ ...path!, flyout: undefined, submenu: id, focusItem: value })} />;
+      onSelect={event => openBranch(event, id, value)} />;
   }
   function choicePanel<T extends string>(label: MessageKey, options: Choice<T>, value: T, apply: (value: T) => void,
     flyout: boolean) {
@@ -231,7 +211,7 @@ export function ApplicationMenu({ workspace, ...props }: ApplicationPreferences 
         onSelect={() => setPath({ ...path!, flyout: undefined, submenu: 'retention' })} />
       {editorItem('shortcuts', 'shortcuts.title', '⌨')}
       <MenuItem id="notification-sounds" label={t('notificationSounds.title')} submenu expanded={path?.flyout === 'notification-sounds'}
-        onSelect={() => setPath({ ...path!, flyout: undefined, submenu: 'notification-sounds' })} />
+        onSelect={event => openBranch(event, 'notification-sounds')} />
     </>,
     help: () => editorItem('preview', 'preview.help', '?'),
   };
@@ -260,12 +240,8 @@ export function ApplicationMenu({ workspace, ...props }: ApplicationPreferences 
       {path?.flyout && renderSubmenu(path.flyout, true)}
     </div>;
   }
-  return <nav className="application-menu" ref={root} aria-label={t('menu.label')} onKeyDown={onKeyDown}
-    onPointerMove={event => {
-      if (event.pointerType === 'mouse' && !(event.target as HTMLElement).closest('.application-menu-shield')) cancelPointerDismiss();
-    }} onPointerLeave={queuePointerDismiss}>
-    {path && <div aria-hidden="true" className="application-menu-shield" onClick={close}
-      onPointerMove={queuePointerDismiss} onPointerDown={cancelPointerDismiss} />}
+  return <nav className="application-menu" ref={root} aria-label={t('menu.label')} onKeyDown={onKeyDown}>
+    {path && <div aria-hidden="true" className="application-menu-shield" onClick={close} />}
     <div className="application-menu-triggers">
     {([...groups, 'compact'] as const).map(id => <button key={id} type="button" className="application-menu-trigger"
       data-menu-trigger={id} aria-haspopup="menu" aria-expanded={path?.trigger === id}
@@ -276,10 +252,7 @@ export function ApplicationMenu({ workspace, ...props }: ApplicationPreferences 
       }}
       onClick={event => {
         if (path?.trigger === id && path.mouse !== 'hover') close();
-        else {
-          const pointerType = (event.nativeEvent as globalThis.PointerEvent).pointerType;
-          open(id, id !== 'compact' && event.detail > 0 && (!pointerType || pointerType === 'mouse') ? 'click' : undefined);
-        }
+        else open(id, id !== 'compact' && isMouseClick(event) ? 'click' : undefined);
       }}>
       {id === 'compact' && <span aria-hidden="true">☰ </span>}{t(id === 'compact' ? 'menu.compact' : groupLabels[id])}
     </button>)}

@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, type PointerEventHandler, type ReactNode } from 'react';
+import { useId, useLayoutEffect, useRef, type MouseEvent, type PointerEventHandler, type ReactNode } from 'react';
 
 export function MenuPanel({ label, focusItem, flyout = false, onPointerMove, children }: {
   label: string; focusItem?: string; children: ReactNode;
@@ -18,7 +18,8 @@ export function MenuPanel({ label, focusItem, flyout = false, onPointerMove, chi
 
 export function MenuItem({ id, label, value, title, icon, submenu, expanded, dialog, checked, radio, disabled, onSelect }: {
   id: string; label: string; value?: string; title?: string; icon?: string; submenu?: boolean;
-  expanded?: boolean; dialog?: boolean; checked?: boolean; radio?: boolean; disabled?: boolean; onSelect: () => void;
+  expanded?: boolean; dialog?: boolean; checked?: boolean; radio?: boolean; disabled?: boolean;
+  onSelect: (event: MouseEvent<HTMLButtonElement>) => void;
 }) {
   const mark = checked ? '✓' : icon;
   const valueId = useId();
@@ -27,7 +28,7 @@ export function MenuItem({ id, label, value, title, icon, submenu, expanded, dia
     aria-label={label} aria-describedby={value ? valueId : undefined} aria-checked={checked}
     aria-disabled={disabled} aria-haspopup={submenu ? 'menu' : dialog ? 'dialog' : undefined}
     aria-expanded={expanded} aria-controls={expanded ? 'application-menu-flyout' : undefined}
-    title={title} onClick={() => { if (!disabled) onSelect(); }}>
+    title={title} onClick={event => { if (!disabled) onSelect(event); }}>
     <span className="menu-mark" aria-hidden="true">{mark}</span>
     <span>{label}</span>
     {value && <span id={valueId} className="menu-value">{value}</span>}
