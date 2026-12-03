@@ -83,22 +83,32 @@ async function placement(browser, monitor) {
   return result;
 }
 
-export async function prepareRunnerToast(browser, hub, mode) {
-  const displays = await command(browser, 'desktop_work_displays');
-  const monitors = await command(browser, 'plugin:window|available_monitors');
-  const display = displays.find(display => !display.primary) ?? displays.find(display => display.primary);
-  assert.ok(display, 'Expected an active Windows display option');
-  const monitor = monitors.find(monitor => monitor.name.split('\\').at(-1) === display.name);
-  assert.ok(monitor, 'Hub display option must name an active GDI desktop surface');
+export async function prepareRunnerToast(browser, hub, mode, completionOnly = false) {
+  let display, monitor;
+  if (!completionOnly) {
+    const displays = await command(browser, 'desktop_work_displays');
+    const monitors = await command(browser, 'plugin:window|available_monitors');
+    display = displays.find(display => !display.primary) ?? displays.find(display => display.primary);
+    assert.ok(display, 'Expected an active Windows display option');
+    monitor = monitors.find(monitor => monitor.name.split('\\').at(-1) === display.name);
+    assert.ok(monitor, 'Hub display option must name an active GDI desktop surface');
+  }
   await hub.settings.openMenu('settings');
   await hub.dom.click('[data-menu-item="notification-sounds"]');
   if (mode !== 'disabled') {
     await hub.dom.click('[data-menu-item="work-popup"]');
-    await hub.wait(() => hub.dom.state(`[data-menu-item="work-display-${display.number}"]`), 'Display menu unavailable');
-    await hub.dom.click(`[data-menu-item="work-display-${display.number}"]`);
+    if (display) {
+      await hub.wait(() => hub.dom.state(`[data-menu-item="work-display-${display.number}"]`), 'Display menu unavailable');
+      await hub.dom.click(`[data-menu-item="work-display-${display.number}"]`);
+    }
   }
   await hub.dom.click('.application-menu-shield');
-  assert.equal(await browser.execute(() => JSON.parse(localStorage.getItem('agent-runner-hub.preferences.v1'))
+  if (completionOnly) {
+    const enabled = await browser.execute(() => JSON.parse(localStorage.getItem('agent-runner-hub.preferences.v1'))
+      ?.desktopWorkPopups === true);
+    if (!enabled) throw new BlockedPrerequisite('Hub Settings did not enable desktop Work popups');
+  }
+  if (!completionOnly) assert.equal(await browser.execute(() => JSON.parse(localStorage.getItem('agent-runner-hub.preferences.v1'))
     ?.notificationSounds?.workCompleted ?? null), null, 'Work sound must be Silent');
   if (mode === 'minimized') {
     await browser.minimizeWindow();
@@ -108,21 +118,28 @@ export async function prepareRunnerToast(browser, hub, mode) {
     await hub.wait(async () => !await command(browser, 'plugin:window|is_visible'), 'Main Hub did not hide to tray');
   }
   assert.ok(!(await browser.getWindowHandles()).includes(toast), 'No toast window before Work');
-  return { monitor, display, mode };
+  return { monitor, display, mode, completionOnly };
 }
 
-export async function verifyRunnerToast(browser, { monitor, display, mode }, completion) {
+export async function verifyRunnerToast(browser, { monitor, display, mode, completionOnly }, completion) {
   const main = { visible: await command(browser, 'plugin:window|is_visible'),
     minimized: await command(browser, 'plugin:window|is_minimized') };
-  assert.equal(main.minimized, mode === 'minimized');
-  if (mode !== 'minimized') assert.equal(main.visible, mode === 'background');
+  if (!completionOnly) {
+    assert.equal(main.minimized, mode === 'minimized');
+    if (mode !== 'minimized') assert.equal(main.visible, mode === 'background');
+  }
   if (mode === 'disabled') {
     assert.ok(!(await browser.getWindowHandles()).includes(toast), 'Disabled completion opened a toast window');
     return { main, suppressed: true };
   }
-  const position = await placement(browser, monitor);
+  if (completionOnly) await browser.waitUntil(async () => (await browser.getWindowHandles()).includes(toast)
+    && await command(browser, 'plugin:window|is_visible', { label: toast }),
+    { timeout: commandMs, timeoutMsg: 'Desktop Work popup did not become visible' });
+  const position = completionOnly ? undefined : await placement(browser, monitor);
   await browser.switchToWindow(toast);
   try {
+    if (completionOnly) await browser.waitUntil(() => browser.execute(() => !!document.querySelector('.work-toast-card')),
+      { timeout: commandMs, timeoutMsg: 'Visible popup did not render a Work card' });
     const cards = await browser.execute(() => [...document.querySelectorAll('.work-toast-card')].map(card => ({
       name: card.querySelector('.work-toast-name').textContent,
       height: card.getBoundingClientRect().height
@@ -130,7 +147,7 @@ export async function verifyRunnerToast(browser, { monitor, display, mode }, com
     assert.equal(cards.length, 1, 'Exactly one card for the confirmed Work');
     assert.equal(cards[0].name, completion.tabName);
     assert.ok(cards[0].height > 0);
-    return { main, display, position, cardCount: cards.length };
+    return { main, display, position, cardCount: cards.length, ...(completionOnly && { visible: true }) };
   } finally {
     await browser.switchToWindow('main');
   }

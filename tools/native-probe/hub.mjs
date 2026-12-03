@@ -34,7 +34,7 @@ export async function runProbe(args, { smoke = false } = {}) {
   const ids = [], values = new Map();
   for (let i = 0; !help && i < args.length; i += 2) {
     const flag = args[i], value = args[i + 1];
-    if (!['--case', '--runner-root', '--target-dir', '--issue-target', '--task-target', '--producer-source'].includes(flag) || !value) throw new Error('Use --help');
+    if (!['--case', '--runner-root', '--target-dir', '--issue-target', '--task-target', '--producer-source', '--direct-root'].includes(flag) || !value) throw new Error('Use --help');
     if (flag === '--case') ids.push(value);
     else {
       const project = flag === '--issue-target' || flag === '--task-target';
@@ -56,7 +56,7 @@ export async function runProbe(args, { smoke = false } = {}) {
     for (const mode of ['background', 'minimized', 'tray', 'disabled']) {
       cases.push(runnerToastCase(runnerRoot, root, mode));
     }
-    cases.push(runnerToastCase(runnerRoot, root, 'background', 'claude'));
+    cases.push(runnerToastCase(runnerRoot, root, 'background', 'claude', values.get('--direct-root')));
   }
   for (const surface of ['runner', 'single-entry']) {
     cases.push(semanticWorkCase(runnerRoot, root, surface));
@@ -87,6 +87,7 @@ export async function runProbe(args, { smoke = false } = {}) {
     console.log('  provider-work (both Quick Settings work cases)');
     console.log('  --task-target <registered disposable Project> is required for task-interrupt-resume');
     console.log('  terminal-geometry uses the configured Runner profile. --task-target adds two TaskRun publications.');
+    console.log('  --direct-root <absolute directory> optionally selects the candidate Root for desktop-work-toast-claude.');
     console.log('See tools/native-probe/README.md for case prerequisites and Provider work effects.');
     return;
   }

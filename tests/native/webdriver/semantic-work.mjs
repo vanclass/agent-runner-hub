@@ -70,7 +70,7 @@ async function geometry(browser) {
 }
 
 // One explicit harmless Provider instruction; inherit the verified startup account/model.
-async function semanticWork(browser, hub, connection, workRoot, route, presentation, popupMode) {
+async function semanticWork(browser, hub, connection, workRoot, route, presentation, popupMode, completionOnly = false) {
   const { terminal } = hub;
   const single = route === 'single-entry';
   const quick = route === 'runner-quick';
@@ -96,7 +96,9 @@ async function semanticWork(browser, hub, connection, workRoot, route, presentat
         && location.path.replaceAll('\\', '/').toLowerCase() === workRoot.replaceAll('\\', '/').toLowerCase();
     }, 'The Runner did not confirm the requested Pure Direct mode and root');
   }
-  const instruction = single
+  const instruction = completionOnly
+    ? 'Reply with exactly HUB_CLAUDE_WORK_OK. Do not use tools or change files or settings.'
+    : single
     ? 'Reply HUB_SINGLE_ENTRY_ACCEPTANCE. No tools or file/settings changes.'
     : ['Reply with exactly HUB_LONG_COMPOSER_ACCEPTANCE. Do not use tools, modify files, run commands or change settings.',
       ...Array.from({ length: 24 }, (_, i) => `읽기 전용 확인 ${i + 1}: Korean/English multiline presentation check only.`)].join('\n');
@@ -112,7 +114,7 @@ async function semanticWork(browser, hub, connection, workRoot, route, presentat
   const priorSnapshots = await Promise.all(observedSessions.map(id => observeSession(browser, id)));
   const priorBySession = new Map(observedSessions.map((id, index) =>
     [id, new Set(workSubmissions(priorSnapshots[index]).map(result => result.id))]));
-  const checkSidebar = !single && !quick && !presentation;
+  const checkSidebar = !single && !quick && !presentation && !completionOnly;
   if (checkSidebar) await browser.execute(tab => {
     const row = [...document.querySelectorAll('.runner-row')].find(row => row.dataset.runnerId === tab);
     const states = [];
@@ -125,7 +127,7 @@ async function semanticWork(browser, hub, connection, workRoot, route, presentat
     observer.observe(row, { subtree: true, attributes: true, childList: true, attributeFilter: ['class'] });
     window.__sidebarWork = { states, observer };
   }, connection.tab);
-  const popup = popupMode ? await prepareRunnerToast(browser, hub, popupMode) : undefined;
+  const popup = popupMode ? await prepareRunnerToast(browser, hub, popupMode, completionOnly) : undefined;
   const tabName = popup ? await browser.execute(id => [...document.querySelectorAll('.runner-row')]
     .find(row => row.dataset.runnerId === id)?.querySelector('.runner-name').textContent, connection.tab) : undefined;
   await hub.submit(surface);
@@ -164,7 +166,15 @@ async function semanticWork(browser, hub, connection, workRoot, route, presentat
   const identity = { tab: connection.tab, session: connection.session, generation: connection.generation };
   const settlement = { originalRequestId: submitted.id, started: completed.started_event_id,
     outcome: completed.outcome, identity };
-  if (popup) return { ...settlement, popup: await verifyRunnerToast(browser, popup, { tabName }) };
+  if (popup) {
+    try {
+      return { ...settlement, popup: await verifyRunnerToast(browser, popup, { tabName }) };
+    } catch (error) {
+      if (!completionOnly) throw error;
+      throw new UnverifiedObservation('Work succeeded but popup observation failed: '
+        + JSON.stringify(settlement) + '. ' + error.message);
+    }
+  }
   assert.ok(completed.started_event_id > 0, 'Canonical work start must be observed');
   const result = { ...settlement, draftCleared: true };
   if (!presentation) {
@@ -250,7 +260,7 @@ async function semanticWork(browser, hub, connection, workRoot, route, presentat
     accountAndModel: 'inherited from verified canonical startup configuration' };
 }
 
-export function runnerToastCase(runnerRoot, workRoot, mode, provider) {
+export function runnerToastCase(runnerRoot, workRoot, mode, provider, directRoot) {
   const displayed = mode !== 'disabled';
   const exercise = async browser => {
     const hub = new HubActions(browser);
@@ -264,10 +274,25 @@ export function runnerToastCase(runnerRoot, workRoot, mode, provider) {
       }
       const selection = (await hub.observations.snapshot(connection)).observation.selection;
       const preference = provider ? await directPreference(runnerRoot) : undefined;
-      if (preference && !await stat(preference.root).then(info => info.isDirectory(), () => false))
-        throw new BlockedPrerequisite('Configured Claude Pure Direct Run requires a valid saved Direct Root');
       try {
-        const evidence = await semanticWork(browser, hub, connection, preference?.root ?? workRoot, 'runner', false, mode);
+        const savedRootValid = preference && await stat(preference.root).then(info => info.isDirectory(), () => false);
+        const root = directRoot ?? (savedRootValid ? preference.root : workRoot);
+        if (preference) {
+          const { result } = await planRequest(browser, connection, { run_mode: 'pure-direct-run', root });
+          const plan = result.reply;
+          const impact = plan?.impact?.direct_root_preference;
+          if (result.state !== 'accepted' || plan?.plan_status !== 'ready') {
+            throw new BlockedPrerequisite('Claude Pure Direct configuration could not be planned: '
+              + JSON.stringify({ root, state: result.state, code: result.code, status: plan?.plan_status, errors: plan?.errors }));
+          }
+          if (impact !== 'unchanged' && !(impact === 'official_owner_update' && root === preference.root)) {
+            throw new BlockedPrerequisite('Runner did not plan a preference-preserving selection for ' + root
+              + ' (direct_root_preference: ' + impact + '). In Hub Quick Settings, select Pure Direct Run '
+              + 'and apply an existing directory you want to keep as the Direct Root.');
+          }
+          assert.deepEqual(await readFile(preference.file), preference.bytes, 'Shared Direct Root preference changed during preflight');
+        }
+        const evidence = await semanticWork(browser, hub, connection, root, 'runner', false, mode, provider === 'claude');
         return { ...evidence, provider: selection.agent_id, runMode: 'pure-direct-run' };
       } finally {
         if (preference) assert.deepEqual(await readFile(preference.file), preference.bytes, 'Shared Direct Root preference changed');

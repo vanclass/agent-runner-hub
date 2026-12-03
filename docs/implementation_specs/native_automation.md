@@ -219,7 +219,9 @@ composer, correlates the original Work start and completion, and records sidebar
 transitions through Running and settled Idle. An Unknown transition between two
 Running samples leaves the active-work sidebar check unverified.
 
-The Windows `desktop-work-toast-claude` case uses the configured Runner and Claude account in an owned Hub profile. It reuses an existing valid saved Direct Root and submits one read-only Pure Direct Run instruction. The case enables popups through Settings and observes the native popup window and originating tab card after Work settles. Select it with `--case desktop-work-toast-claude --runner-root <installed-root>`.
+The Windows `desktop-work-toast-claude` case uses the configured Runner and Claude account in an owned Hub profile. Pass `--direct-root <absolute directory>` to check a specific existing Root against Runner's Pure Direct requirements. Without that option the probe tries a valid saved Direct Root or the checkout directory. If applying a different directory would update the shared preference, choose Pure Direct Run in Hub Quick Settings and apply an existing directory you want to keep. If Pure Direct Run is already selected, use the Direct Root field.
+
+The case enables popups through Settings, submits one read-only instruction, and checks for successful Work settlement and a visible native popup with the originating tab's card. Select it with `--case desktop-work-toast-claude --runner-root <installed-root>`.
 
 The background Windows [`task-interrupt-resume` case](../../tests/native/webdriver/task-interrupt-resume.mjs)
 uses the normally installed Runner and an explicitly named disposable registered
