@@ -22,6 +22,10 @@ export function failureRecord(value: unknown): RunnerFailure | undefined {
 export class RunnerTabRestoration {
   constructor(private readonly restored: boolean) {}
 
+  request(tab: RunnerTabRecord): RunnerTabRecord {
+    return { ...tab, launchOnOpen: true, manualRecoveryRequired: true };
+  }
+
   initialize(recovery: RunnerRecovery, tab?: RunnerTabRecord) {
     const restore = this.restored && tab?.launchOnOpen === true;
     const historicalModes = [tab?.recoveryHint?.runMode, tab?.lastVerified?.runMode]

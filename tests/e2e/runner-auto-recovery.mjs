@@ -118,12 +118,16 @@ export function registerAutoRecovery({ test, expect, transport }) {
   });
 
   for (const scenario of ['adopts the exact context', 'retains failed evidence',
-    'keeps crash output after launch failure', 'keeps the latest of consecutive crashes']) {
+    'keeps crash output after launch failure', 'keeps the latest of consecutive crashes',
+    'survives shutdown before replacement admission', 'survives shutdown during adoption']) {
     test(`manual crash recovery ${scenario}`, async ({ page }) => {
       const consecutive = scenario === 'keeps the latest of consecutive crashes';
       const fail = scenario === 'retains failed evidence' || consecutive;
       const failLaunch = scenario === 'keeps crash output after launch failure';
-      const context = contexts[0], record = restoreRecords[0];
+      const beforeAdmission = scenario === 'survives shutdown before replacement admission';
+      const duringAdoption = scenario === 'survives shutdown during adoption';
+      const index = beforeAdmission ? 2 : duringAdoption ? 3 : 0;
+      const context = contexts[index], record = restoreRecords[index];
       const id = '10000000-0000-4000-8000-000000000001';
       await page.addInitScript(id => localStorage.setItem('agent-runner-hub.preferences.v1', JSON.stringify({
         version: 1, language: 'en', theme: 'light', confirmRunnerRemoval: true, singleEntry: {},
@@ -131,7 +135,8 @@ export function registerAutoRecovery({ test, expect, transport }) {
           model: { agent_id: 'codex', model: 'm0', reasoning_effort: 'medium', service_tier: 'default' } } },
       })), id);
       await seed(page, [undefined], { recoveryContexts: contexts, workMode: 'dispatch', quick: true, captureHubLog: true,
-        recoveryResults: fail ? { 'pty-2': 'partial', 'pty-3': 'partial', 'pty-4': 'partial' } : undefined,
+        recoveryResults: fail ? { 'pty-2': 'partial', 'pty-3': 'partial', 'pty-4': 'partial' }
+          : duringAdoption ? { 'pty-2': 'queued', 'pty-3': 'queued' } : undefined,
         startupConfig: { 'pty-2': { current: { model: { id: 'm1', reasoning_effort: 'medium' } } },
           'pty-3': { current: { model: { id: 'm1', reasoning_effort: 'medium' } } } } });
       const row = page.locator('.runner-row');
@@ -145,6 +150,31 @@ export function registerAutoRecovery({ test, expect, transport }) {
       }, context);
       await expect.poll(async () => (await saved(page)).tabs[0].recovery).toEqual(record);
       await expect.poll(async () => (await terminal(page))?.baseY).toBeGreaterThan(0);
+      if (beforeAdmission) {
+        await page.evaluate(() => {
+          const fixture = window.__nativeFixture;
+          const tauri = window.__TAURI_INTERNALS__, invoke = tauri.invoke;
+          tauri.invoke = (command, args) => {
+            if (command !== 'pty_close') return invoke(command, args);
+            window.__recoveryClosePending = true;
+            return new Promise(() => {});
+          };
+          fixture.exit('pty-1', 23, undefined, { settled: false, error: 'Fixture crash' });
+        });
+        const recover = page.getByRole('button', { name: 'Recover', exact: true });
+        await expect(recover).toBeEnabled();
+        expect((await saved(page)).tabs[0].launchOnOpen).toBe(false);
+        await recover.click();
+        await expect.poll(() => page.evaluate(() => window.__recoveryClosePending)).toBe(true);
+        expect((await saved(page)).tabs[0]).toMatchObject({ id, launchOnOpen: true, manualRecoveryRequired: true, recovery: record });
+        expect(await calls(page)).toEqual([]);
+        await page.reload();
+        await row.locator('.nav-row').click();
+        await expect.poll(async () => (await terminal(page))?.full).toContain(context.runMode + ' second');
+        expect((await terminal(page)).identity.tab).toBe(id);
+        expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
+        return;
+      }
       const launches = await page.evaluate(() => window.__nativeFixture.count());
       await page.evaluate(() => window.__nativeFixture.exit('pty-1', 23, undefined, { error: 'Fixture crash' }));
       await expect(row.locator('.status-dot')).toHaveClass('status-dot failed');
@@ -160,6 +190,19 @@ export function registerAutoRecovery({ test, expect, transport }) {
       expect((await saved(page)).tabs[0]).toMatchObject({ id, launchOnOpen: false, manualRecoveryRequired: true, recovery: record });
       if (failLaunch) await page.evaluate(() => window.__nativeFixture.failNext());
       await page.getByRole('button', { name: 'Recover', exact: true }).click();
+      if (duringAdoption) {
+        await expect.poll(async () => (await saved(page)).tabs[0]).toMatchObject({
+          id, launchOnOpen: true, manualRecoveryRequired: true, recovery: { ...record, state: 'attempting' },
+        });
+        await page.reload();
+        await row.locator('.nav-row').click();
+        await expect.poll(async () => (await calls(page)).map(call => call.reference)).toEqual([context.reference]);
+        await expect.poll(async () => (await saved(page)).tabs[0].recovery).toEqual(record);
+        await expect.poll(async () => (await terminal(page))?.full).toContain(context.runMode + ' second');
+        expect((await terminal(page)).identity.tab).toBe(id);
+        expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
+        return;
+      }
       if (failLaunch) {
         await expect(page.locator('.runner-output-diagnostic').first()).toContainText('fixture process launch failed');
         await expect(page.getByRole('button', { name: 'Recover', exact: true })).toBeEnabled();
@@ -334,13 +377,12 @@ export function registerAutoRecovery({ test, expect, transport }) {
       expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
     }
     await verify(1);
-    await page.locator('.runner-management summary').click();
     await page.getByRole('button', { name: 'Restart all Runners', exact: true }).click();
     await verify(2);
     await page.reload();
     await verify(1);
   });
-  test('connected recovery restores mode only for ineligible and absent retained work', async ({ page }) => {
+  test('connected recovery restores mode for retired work and mode-only records', async ({ page }) => {
     const closed = { ...contexts[1], disposition: 'discarded', ineligible: true };
     const finished = { ...contexts[2], disposition: 'completed', ineligible: true };
     await seed(page, [restoreRecords[1], restoreRecords[2], { runMode: 'pure-direct-run', state: 'eligible' }],
@@ -361,30 +403,43 @@ export function registerAutoRecovery({ test, expect, transport }) {
     });
     expect(await calls(page)).toEqual([]);
   });
-  test('connected recovery keeps work after uncertain receipt and drops explicitly removed tabs', async ({ page }) => {
-    await seed(page, [restoreRecords[2]], { recoveryContexts: contexts, recoveryResults: { 'pty-1': 'queued' } });
-    await expect.poll(() => calls(page)).toHaveLength(1);
-    await expect.poll(async () => (await saved(page)).tabs[0].recovery.state).toBe('attempting');
-    await page.reload();
+  test('connected recovery keeps in-use work after an uncertain attempt until explicit removal', async ({ page }) => {
+    const unresolved = { ...restoreRecords[2], state: 'attempting' };
+    await seed(page, [unresolved], { recoveryContexts: [
+      { ...contexts[2], observation: { ownership: 'in_use', code: 'RECOVERY_IN_USE' } },
+    ] });
     await page.locator('.runner-row .nav-row').click();
-    await expect(page.locator('.runner-output-diagnostic')).toContainText('RECOVERY_PRIOR_ATTEMPT_UNCERTAIN');
+    await expect(page.locator('.runner-output-diagnostic')).toContainText('RECOVERY_IN_USE');
+    await expect(page.locator('.runner-output-diagnostic')).toContainText('/recover');
     await expect(page.locator('.runner-composer textarea')).toBeEnabled();
-    expect((await saved(page)).tabs[0].recovery).toEqual({ ...restoreRecords[2], state: 'attempting' });
+    expect((await saved(page)).tabs[0].recovery).toEqual(unresolved);
     expect(await calls(page)).toEqual([]);
     await page.locator('.runner-row .nav-row').click({ button: 'middle' });
     await page.getByRole('dialog').locator('.tab-close-confirm').click();
     await page.reload();
     await expect(page.locator('.runner-row')).toHaveCount(0);
   });
-  for (const state of ['eligible', 'attempting', 'partial']) {
-    test(`connected recovery reconciles a verified binding after unresolved ${state} restoration`, async ({ page }) => {
-      const original = contexts[2];
-      const legacy = state === 'eligible';
-      const verified = state === 'partial' ? { ...original, reference: reference(2) } : original;
-      const unresolved = { reference: original.reference, state, ...(!legacy && { runMode: original.runMode }) };
-      await seed(page, [unresolved], { recoveryContexts: [original, verified] },
-        legacy ? [{ lastVerified: { runMode: 'direct-run', workflowKind: '',
-          target: { binding_state: 'bound', owner: 'Project', project: 'Retained' } } }] : []);
+  test('connected recovery recognizes an exact canonical binding without repeating partial adoption', async ({ page }) => {
+    const exact = contexts[2], unresolved = { ...restoreRecords[2], state: 'partial' };
+    await seed(page, [unresolved], { recoveryContexts: [exact], pendingStartups: ['pty-1'] });
+    await page.evaluate(async exact => {
+      const fixture = window.__nativeFixture, session = fixture.sessions.get('pty-1');
+      session.connectedRecovery = exact;
+      session.feature.config.current.run_mode = exact.runMode;
+      session.control.state = 'ready';
+      await fixture.publish('pty-1', true);
+    }, exact);
+    await expect.poll(async () => (await saved(page)).tabs[0].recovery).toEqual(restoreRecords[2]);
+    expect(await calls(page)).toEqual([]);
+    expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
+  });
+  {
+    test('connected recovery reconciles a verified binding after unresolved legacy restoration', async ({ page }) => {
+      const verified = contexts[2];
+      const unresolved = { reference: verified.reference, state: 'eligible' };
+      await seed(page, [unresolved], { recoveryContexts: [verified] },
+        [{ lastVerified: { runMode: 'direct-run', workflowKind: '',
+          target: { binding_state: 'bound', owner: 'Project', project: 'Retained' } } }]);
       const currentRequests = () => page.evaluate(() =>
         window.__nativeFixture.sessions.get('pty-1')?.recoveries?.filter(r => r.operation === 'recovery.current').length ?? 0);
       const initial = await currentRequests();

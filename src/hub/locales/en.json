@@ -298,7 +298,7 @@
     "processLaunch": "The Runner process could not be created. Check the native error and the installation before trying again.",
     "launchUnknown": "The native host did not confirm process creation. Check the Hub log and restart the Hub to run native cleanup.",
     "connection": "Runner control connection failed at {{location}}.\nCheck the Runner output and installation compatibility before reopening the tab.\n{{diagnostic}}",
-    "recovery": "Runner work recovery could not be verified.\n{{cause}}\nCheck the original work in Runner before attempting to resume it. {{code}}",
+    "recovery": "Runner work recovery could not be verified.\n{{cause}}\nWhen available, use /recover in Runner to verify and select the original work before resuming. {{code}}",
     "historyIncomplete": "Runner restored only part of the terminal history. Review the available output in this tab.",
     "historyUnverified": "Runner did not confirm terminal history playback. Check the original Runner output for missing history.",
     "geometrySuspended": "Terminal fitting is suspended. Output may continue, but live progress may be hidden until this Runner session is restarted.",

@@ -120,10 +120,25 @@ export class RunnerSession {
     return this.view.status === 'running' && !this.view.closing && !this.recoveringCrash
       && this.connected && !this.control.connectionFailed;
   }
-  retainConnectionFailure() {
+  private retainConnectionFailure() {
     if (!this.tabRecord || this.tabRecord.failure || !this.control.connectionFailed || this.view.status !== 'running') return;
     const failure = this.restoration.capture(this.terminal, null, this.communicationDiagnostic ?? '');
     this.tabRecord = { ...this.tabRecord, failure };
+  }
+  beginCrashRecovery() {
+    const prior = this.tabRecord;
+    if (!prior) return false;
+    this.retainConnectionFailure();
+    this.tabRecord = this.restoration.request(this.tab);
+    this.recoveringCrash = true;
+    if (this.changed() !== false) {
+      this.control.recovery.close();
+      return true;
+    }
+    this.tabRecord = prior;
+    this.recoveringCrash = false;
+    this.changed();
+    return false;
   }
   confirmCrashRecovery() {
     if (!this.tabRecord) return;
@@ -1079,9 +1094,7 @@ export class RunnerSessions {
   recover(id: string) {
     const session = this.sessions.get(id);
     if (this.disposed || !session?.canRecover) return;
-    session.retainConnectionFailure();
-    session.recoveringCrash = true;
-    this.changed();
+    if (!session.beginCrashRecovery()) return;
     void this.replaceForRestart(id, session, false, true).catch(reason => {
       if (this.sessions.get(id) !== session) return;
       session.recoveringCrash = false;
