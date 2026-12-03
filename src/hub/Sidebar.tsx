@@ -1,5 +1,6 @@
 import { useHubTranslation, t } from './i18n';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from 'react';
+import { SidebarGroupContainer, type SidebarGroupRegistration } from './SidebarGroup';
 import type { DomainCapture, RunMode, RunnerDomain, RunnerDrop } from './RunnerNavigation';
 import { runModeLabel } from './runModeLabel';
 import type { RunnerView, SidebarActivity } from './model';
@@ -30,7 +31,7 @@ export function StatusMarker({ state, label = statusLabel(state), tooltip = fals
 }
 
 type SidebarProps = {
-  accountUsage: ReactNode;
+  managementGroups: readonly (SidebarGroupRegistration | null)[];
   domains: readonly RunnerDomain[];
   runners: readonly RunnerView[];
   canDropRunner: (id: string, source: RunnerDomain['id'], destination: RunnerDomain['id']) => boolean;
@@ -150,8 +151,9 @@ function listDisplacement(geometry: TabGeometry | undefined, placement: RunnerDr
 // Mouse motion below this distance in CSS pixels remains a normal tab press.
 const tabDragThreshold = 6;
 
-export function Sidebar({ accountUsage, domains, runners, canDropRunner, onDropRunner, selectedId, onSelect, onRename, onRemove, confirmRemoval, failures, onAdd, addDisabled }: SidebarProps) {
+export function Sidebar({ managementGroups, domains, runners, canDropRunner, onDropRunner, selectedId, onSelect, onRename, onRemove, confirmRemoval, failures, onAdd, addDisabled }: SidebarProps) {
   useHubTranslation();
+  const singleEntry = useRef<HTMLButtonElement>(null);
   const dragging = useRef<TabPress>();
   const skipClick = useRef(false);
   const skipDoubleClick = useRef(false);
@@ -293,7 +295,7 @@ export function Sidebar({ accountUsage, domains, runners, canDropRunner, onDropR
         : event.key === 'End' ? buttons.length - 1 : -1;
       if (next >= 0) { event.preventDefault(); buttons[next]?.focus(); }
     }}>
-      <button className={`nav-row single-entry ${selectedId === null ? 'active' : ''}`} type="button"
+      <button ref={singleEntry} className={`nav-row single-entry ${selectedId === null ? 'active' : ''}`} type="button"
         aria-current={selectedId === null ? 'page' : undefined} onClick={() => onSelect(null)}>
         <span className="entry-icon" aria-hidden="true">⌘</span><span>{t('common.singleEntry')}</span>
       </button>
@@ -337,7 +339,7 @@ export function Sidebar({ accountUsage, domains, runners, canDropRunner, onDropR
       width: drag.geometry.bounds.width, height: drag.geometry.bounds.height,
       transform: `translate(${drag.x - drag.geometry.grabX}px, ${drag.y - drag.geometry.grabY}px)`,
     }}><RunnerTabContent runner={preview} /></div>}
-    {accountUsage}
+    <SidebarGroupContainer groups={managementGroups} focusNavigation={() => singleEntry.current?.focus()} />
     {removing && <RunnerTabRemoval name={removing.runner.name} invoker={removing.invoker}
       risk={runners.find(runner => runner.id === removing.runner.id)?.removalRisk ?? 'unknown'}
       onCancel={() => setRemoving(undefined)}

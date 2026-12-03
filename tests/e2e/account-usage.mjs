@@ -106,9 +106,39 @@ export function registerAccountUsage({ test, expect, transport, configure, creat
     await create(page);
     await send(page, 'pty-1', sample('codex', 'Profile', 25, { weekly_remaining_percent: '0' }));
     expect(await restored(page)).toEqual([]);
-    await expect(page.getByRole('region', { name: 'Account Usage' })).toContainText('No tracked accounts');
+    await expect(page.getByRole('region', { name: 'Account Usage' })).toHaveCount(0);
+    await expect(page.locator('.sidebar-groups')).toHaveCount(0);
     await expect(page.locator('textarea[data-instruction]')).toBeEnabled();
   });
+  test('account usage frees its sidebar space after the last removal and re-registers on observation', async ({ page }) => {
+    await transport(page, undefined, { auto: true, work: true, accountUsage: true });
+    await configure(page);
+    await create(page);
+    const usage = page.getByRole('region', { name: 'Account Usage' });
+    const container = page.locator('.sidebar > .sidebar-groups');
+    const sidebarGap = () => page.locator('.sidebar').evaluate(sidebar =>
+      sidebar.getBoundingClientRect().bottom - sidebar.querySelector('nav').getBoundingClientRect().bottom);
+    await expect(usage).toHaveCount(0);
+    await expect(container).toHaveCount(0);
+    expect(await sidebarGap()).toBe(0);
+
+    const observation = sample('codex', 'Profile', 25, { weekly_remaining_percent: '42' });
+    await send(page, 'pty-1', observation);
+    await expect(usage.getByRole('listitem')).toHaveCount(1);
+    expect(await sidebarGap()).toBeGreaterThan(0);
+    await usage.getByRole('button', { name: 'Remove Profile from Account Usage' }).press('Enter');
+    await expect(usage).toHaveCount(0);
+    await expect(container).toHaveCount(0);
+    expect(await sidebarGap()).toBe(0);
+    await expect(page.getByRole('button', { name: 'Single Entry', exact: true })).toBeFocused();
+    expect(await restored(page)).toEqual([]);
+
+    await send(page, 'pty-1', observation);
+    await expect(usage.getByRole('button', { name: 'Account Usage', exact: true }))
+      .toHaveAttribute('aria-expanded', 'true');
+    await expect(usage.getByRole('meter', { name: 'Weekly' })).toHaveAttribute('aria-valuetext', '42%');
+  });
+
   test('account usage stays visible across tabs and updates at the retained quota reset', async ({ page }) => {
     const now = Date.UTC(2026, 0, 2);
     await page.clock.install({ time: now });
@@ -157,6 +187,51 @@ export function registerAccountUsage({ test, expect, transport, configure, creat
     await expect(fiveHour).toHaveAttribute('aria-valuetext', '20%');
     await expect(fiveHour.locator('..')).toHaveAttribute('data-color', 'red');
   });
+  test('sidebar groups stack by visible registration and disclose independently', async ({ page }) => {
+    await transport(page, undefined, { auto: true, work: true, accountUsage: true });
+    await configure(page);
+    await page.evaluate(async () => {
+      const resources = performance.getEntriesByType('resource').map(entry => entry.name);
+      const { default: React } = await import(resources.find(url => /\/react\.js\?/.test(url)));
+      const { default: { createRoot } } = await import(resources.find(url => /\/react-dom_client\.js\?/.test(url)));
+      const { SidebarGroupContainer } = await import('/src/hub/SidebarGroup.tsx');
+      const host = document.createElement('div');
+      host.id = 'group-fixture';
+      document.querySelector('.sidebar').append(host);
+      const root = createRoot(host);
+      window.renderGroups = visible => root.render(React.createElement(SidebarGroupContainer, {
+        groups: ['Alpha', 'Beta'].map(title => visible.includes(title) ? {
+          id: title, title, summary: title === 'Beta' ? '2 items' : undefined,
+          content: () => title + ' content',
+        } : null),
+        focusNavigation: () => {},
+      }));
+    });
+    const render = (...titles) => page.evaluate(titles => window.renderGroups(titles), titles);
+    const groups = page.locator('#group-fixture .sidebar-group-heading');
+    const alpha = page.getByRole('region', { name: 'Alpha' });
+    const beta = page.getByRole('region', { name: 'Beta' });
+    await render('Beta');
+    await expect(groups).toHaveText(['Beta2 items']);
+    await beta.getByRole('button').press('Space');
+    await expect(beta.getByText('Beta content')).toBeHidden();
+    await render('Alpha', 'Beta');
+    await expect(groups).toHaveText(['Alpha', 'Beta2 items']);
+    await expect(alpha.getByText('Alpha content')).toBeVisible();
+    await expect(beta.getByText('Beta content')).toBeHidden();
+    expect((await alpha.boundingBox()).y).toBeLessThan((await beta.boundingBox()).y);
+    await alpha.getByRole('button').press('Space');
+    await expect(alpha.getByText('Alpha content')).toBeHidden();
+    await render('Alpha');
+    await expect(beta).toHaveCount(0);
+    await render('Alpha', 'Beta');
+    await expect(groups).toHaveText(['Beta2 items', 'Alpha']);
+    await expect(beta.getByText('Beta content')).toBeVisible();
+    await expect(alpha.getByText('Alpha content')).toBeHidden();
+    await render();
+    await expect(page.locator('#group-fixture .sidebar-groups')).toHaveCount(0);
+  });
+
   test('account usage sidebar scrolls separately and supports keyboard removal and reopening', async ({ page }, info) => {
     await page.setViewportSize({ width: 620, height: 390 });
     await transport(page, undefined, { auto: true, work: true, accountUsage: true });
@@ -166,7 +241,7 @@ export function registerAccountUsage({ test, expect, transport, configure, creat
     const sidebar = page.locator('.sidebar');
     const usage = page.getByRole('region', { name: 'Account Usage' });
     const toggle = usage.getByRole('button', { name: 'Account Usage', exact: true });
-    const body = usage.locator('.account-usage-body');
+    const body = usage.locator('.sidebar-group-body');
     const domains = sidebar.locator('.runner-domains');
     const data = index => sample('codex', 'profile-' + index, 25, {
       five_hour_remaining_percent: '18', weekly_remaining_percent: '68', available_reset_credits: 2,

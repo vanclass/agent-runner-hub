@@ -14,7 +14,7 @@ import { NotificationSoundPlayer } from './notificationSoundPlayback';
 import { HubWorkNotifications } from './HubWorkNotifications';
 import { useDesktopWorkToasts } from './desktopWorkToasts';
 import { HubAccountUsage } from './HubAccountUsage';
-import { AccountUsage } from './AccountUsage';
+import { useAccountUsageGroup } from './AccountUsage';
 import { resolveTerminalTheme } from './terminalTheme';
 import { initializeHubLanguage, useHubTranslation } from './i18n';
 import { ApplicationMenu, type ApplicationPreferences } from './ApplicationMenu';
@@ -36,6 +36,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
   });
   const { t, tr } = useHubTranslation();
   const [accountUsage] = useState(() => new HubAccountUsage());
+  const usageGroup = useAccountUsageGroup(accountUsage);
   const [sessions] = useState(() => {
     const owner = new RunnerSessions(preferences.value.singleEntry,
       singleEntry => preferences.update({ singleEntry }), preferences.value.runnerSelections,
@@ -188,7 +189,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
     {exitDialog}
     <div ref={workspace} className="shell-body">
       <Sidebar domains={domains} runners={allRunners}
-        accountUsage={<AccountUsage store={accountUsage} />}
+        managementGroups={[usageGroup]}
         selectedId={selectedId} onSelect={setSelectedId} onRename={rename}
         canDropRunner={(id, source, destination) => sessions.canDropRunner(id, source, destination)}
         onDropRunner={drop => void sessions.dropRunner(fixtures, domainDisplay, drop, pickRoot)}

@@ -1,5 +1,6 @@
-import { useEffect, useId, useReducer, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useReducer, useState, useSyncExternalStore } from 'react';
 import type { HubAccountUsage, TrackedAccount } from './HubAccountUsage';
+import type { SidebarGroupRegistration } from './SidebarGroup';
 import { i18n, t, useHubTranslation } from './i18n';
 import './accountUsage.css';
 
@@ -105,14 +106,24 @@ function providerName(id: string) {
   return id === 'codex' ? 'Codex' : id === 'claude' ? 'Claude' : id;
 }
 
-export function AccountUsage({ store }: { store: UsageStore }) {
+export function useAccountUsageGroup(store: UsageStore): SidebarGroupRegistration | null {
+  const getVisibility = useCallback(() => store.getSnapshot().length > 0, [store]);
+  const visible = useSyncExternalStore(store.subscribe, getVisibility);
+  if (!visible) return null;
+  return {
+    id: 'account-usage',
+    title: t('accountUsage.title'),
+    content: ({ expanded, restoreFocus }) =>
+      <AccountUsage store={store} expanded={expanded} restoreFocus={restoreFocus} />,
+  };
+}
+
+function AccountUsage({ store, expanded, restoreFocus }: {
+  store: UsageStore; expanded: boolean; restoreFocus: (groupRemains: boolean) => void;
+}) {
   useHubTranslation();
   const accounts = useSyncExternalStore(store.subscribe, store.getSnapshot);
-  const [expanded, setExpanded] = useState(true);
   const [, refresh] = useReducer((version: number) => version + 1, 0);
-  const heading = useRef<HTMLButtonElement>(null);
-  const bodyId = useId();
-  const headingId = useId();
   const groups = new Map<string, TrackedAccount[]>();
   const now = Date.now();
   let nextReset = Infinity;
@@ -138,21 +149,9 @@ export function AccountUsage({ store }: { store: UsageStore }) {
     return () => window.clearTimeout(timer);
   }, [expanded, nextReset]);
 
-  return <section className="account-usage" aria-labelledby={headingId}>
-    <h2><button type="button" ref={heading} id={headingId} aria-expanded={expanded} aria-controls={bodyId}
-      onClick={() => setExpanded(value => !value)}>
-      <span>{t('accountUsage.title')}</span>
-      <svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5">
-        <path d="m3 4.5 3 3 3-3" />
-      </svg>
-    </button></h2>
-    <div id={bodyId} className="account-usage-body" hidden={!expanded}>
-      {accounts.length === 0 ? <p className="account-usage-empty">{t('accountUsage.empty')}</p>
-        : [...groups].map(([id, group]) => <div key={id} className="account-usage-provider">
-          <h3>{providerName(id)}</h3>
-          <ul>{group.map(account => <AccountRow key={account.profile_name} account={account} store={store} now={now}
-            onRemoved={() => heading.current?.focus()} />)}</ul>
-        </div>)}
-    </div>
-  </section>;
+  return <>{[...groups].map(([id, group]) => <div key={id} className="account-usage-provider">
+    <h3>{providerName(id)}</h3>
+    <ul>{group.map(account => <AccountRow key={account.profile_name} account={account} store={store} now={now}
+      onRemoved={() => restoreFocus(store.getSnapshot().length > 0)} />)}</ul>
+  </div>)}</>;
 }

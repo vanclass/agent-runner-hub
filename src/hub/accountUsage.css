@@ -1,20 +1,6 @@
-.account-usage {
-  --usage-low: #b13640;
-  flex: 0 1 auto; min-block-size: 35px; max-block-size: 45%;
-  display: flex; flex-direction: column; border-top: 1px solid var(--border);
-}
-.hub[data-theme='black'] .account-usage { --usage-low: #f1868f; }
-.account-usage h2 { margin: 0; flex: none; font-size: 11px; }
-.account-usage h2 button {
-  display: flex; justify-content: space-between; align-items: center; gap: 4px;
-  width: 100%; min-height: 34px; padding: 4px 6px; text-align: start;
-  background: transparent; border: 0; border-radius: 5px; font-weight: 650;
-}
-.account-usage h2 button:hover, .account-usage-remove:hover { background: var(--hover); }
-.account-usage h2 button[aria-expanded='false'] svg { transform: rotate(-90deg); }
-.account-usage-body { overflow: auto; min-block-size: 0; padding: 0 4px 6px; }
-.account-usage-body[hidden] { padding: 0; }
-.account-usage-empty { margin: 0; padding: 2px 4px; font-size: 11px; color: var(--muted); }
+.account-usage-quota { --usage-low: #b13640; }
+.hub[data-theme='black'] .account-usage-quota { --usage-low: #f1868f; }
+.account-usage-remove:hover { background: var(--hover); }
 .account-usage-provider h3 {
   margin: 6px 4px 4px; color: var(--muted); font-size: 11px; font-weight: 650; overflow-wrap: anywhere;
 }
@@ -43,8 +29,3 @@
 .account-usage-quota .account-usage-value > :last-child { color: var(--usage-fill); }
 .account-usage-meter[data-awaiting='true'] > div { background: repeating-linear-gradient(120deg, var(--usage-fill) 0 3px, transparent 3px 5px); }
 .account-usage-awaiting, .account-usage-error { margin: 0; font-size: 11px; color: var(--attention); overflow-wrap: anywhere; }
-
-@media (max-height: 350px) {
-  .sidebar > nav:has(+ .account-usage) { overflow-y: auto; }
-  .sidebar > nav:has(+ .account-usage) .runner-domains { flex-shrink: 0; overflow: visible; }
-}

@@ -36,7 +36,7 @@ async function assertFresh(peer) {
   assert.equal((await hub.settings.appearance()).theme, 'light');
   assert.equal((await hub.settings.appearance()).language, 'en');
   assert.equal((await tabList(hub)).length, 0);
-  assert.equal(await peer.browser.execute(() => !!document.querySelector('.account-usage-empty')), true);
+  assert.equal(await peer.browser.execute(() => !!document.querySelector('.sidebar-groups')), false);
   assert.deepEqual(await hub.logs.history(), { records: [], issue: null });
   return hub;
 }

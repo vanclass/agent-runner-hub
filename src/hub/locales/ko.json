@@ -656,7 +656,6 @@
   },
   "accountUsage": {
     "title": "계정 사용량",
-    "empty": "추적 중인 계정 없음",
     "fiveHour": "5시간",
     "weekly": "주간",
     "resetCredits": "초기화권",

@@ -656,7 +656,6 @@
   },
   "accountUsage": {
     "title": "Account Usage",
-    "empty": "No tracked accounts",
     "fiveHour": "5-hour",
     "weekly": "Weekly",
     "resetCredits": "Reset credits",
