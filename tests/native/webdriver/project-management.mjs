@@ -174,25 +174,111 @@ export function projectManagementCase(installed, isolated = true) {
         await hub.wait(async () => (await hub.dom.state(selector))?.disabled === false, 'Control unavailable: ' + selector);
         await hub.dom.click(selector);
       }
-      const clickEntry = id => click(entry(id) + ' button');
+      const settingsEntry = id => '.management-settings ' + entry(id);
+      const clickEntry = id => click(settingsEntry(id) + ' button');
+      const registration = '[data-registration-draft]';
+      const registrationButton = kind => '[data-registration-kind="' + kind + '"]';
+      const registrationView = async () => {
+        const draft = await browser.execute(() => document.querySelector('[data-registration-draft]').dataset.registrationDraft);
+        return (await request(browser, 'registration.view', { draft_id: draft })).result;
+      };
+      async function registrationStep(selector) {
+        const previous = await registrationView();
+        await click(selector);
+        await browser.waitUntil(() => browser.execute(({ selector, id }) => {
+          const node = document.querySelector(selector);
+          return node?.getAttribute('aria-busy') === 'false' && node.dataset.registrationInteraction !== id;
+        }, { selector: registration, id: previous.interaction_id }), { timeout: startupMs, timeoutMsg: selector });
+        const view = await registrationView();
+        assert.equal(view.draft_id, previous.draft_id);
+        assert.equal(view.interaction_id, view.operation_id);
+        const { result: { operation } } = await request(browser, 'operations.get', { operation_id: view.operation_id });
+        assert.equal(operation.request_id, view.operation_id);
+        assert.equal(operation.draft_id, view.draft_id);
+        assert.equal(operation.terminal, true);
+        assert.equal(operation.outcome, 'success', JSON.stringify(operation.diagnostic));
+        return view;
+      }
+      const selectRegistration = id => registrationStep(registration + ' ' + entry(id) + ' button');
+      async function registrationInput(id, value) {
+        const view = await selectRegistration(id);
+        assert.equal(view.user_action.kind, 'input');
+        await hub.dom.changeValue(registration + ' #project-registration-input', value);
+        return registrationStep(registration + ' form button[type="submit"]');
+      }
+      async function openRegistration(kind) {
+        await click(registrationButton(kind));
+        await hub.wait(() => browser.execute(kind =>
+          document.querySelector('[data-registration-kind="' + kind + '"]').getAttribute('aria-pressed') === 'true',
+        kind), 'Registration view did not open');
+      }
+      const folderId = folder => 'path:' + Buffer.from(folder.toLowerCase()).toString('hex');
+      async function browseExisting() {
+        await registrationInput('__link_project_id__', 'linked');
+        await registrationInput(company, 'Fixture Co');
+        await selectRegistration('continue');
+        await selectRegistration(folderId(path.join(installation.root, 'sources')));
+        const view = await selectRegistration(folderId(path.join(installation.root, 'sources', 'Existing')));
+        assert.equal(await fs.realpath(view.directory), await fs.realpath(path.join(installation.root, 'sources', 'Existing')));
+        return selectRegistration('current');
+      }
+      async function checkRegistrationList() {
+        const list = (await request(browser, 'projects.list')).result.projects;
+        await browser.waitUntil(async () => JSON.stringify(await rendered()) === JSON.stringify(list.map(key)),
+          { timeout: commandMs, timeoutMsg: 'Hub did not refresh the authoritative Project list' });
+        return list;
+      }
+      await openRegistration('link');
+      let link = await browseExisting();
+      await selectRegistration(link.entries.find(row => row.choice === 'git').id);
+      link = await selectRegistration('continue');
+      assert.equal(link.review_id, link.interaction_id);
+      await selectRegistration('link');
+      const linked = (await checkRegistrationList()).find(item => item.owner === 'Project' && item.project === 'linked');
+      assert.ok(linked);
+      await hub.dom.click(projectRow(linked) + ' button');
+      await openRegistration('unlink');
+      assert.equal((await registrationView()).selection_executes, true);
+      await selectRegistration('linked');
+      assert.ok(!(await checkRegistrationList()).some(item => item.project === 'linked'));
+      await openRegistration('reconnect');
+      const reconnect = await browseExisting();
+      assert.equal(reconnect.review.operation, 'reconnect');
+      assert.equal(reconnect.review_id, reconnect.interaction_id);
+      await selectRegistration('link');
+      assert.ok((await checkRegistrationList()).some(item => item.owner === 'Project' && item.project === 'linked'));
+
+      await openRegistration('new');
+      const input = await selectRegistration('__project_id__');
+      await hub.dom.changeValue(registration + ' #project-registration-input', 'fresh-project');
+      await browser.closeWindow();
+      await browser.waitUntil(async () => !await visible(browser), { timeout: commandMs });
+      await browser.switchToWindow('main');
+      await open();
+      assert.equal((await registrationView()).interaction_id, input.interaction_id);
+      assert.equal((await hub.dom.state(registration + ' #project-registration-input')).value, 'fresh-project');
+      await registrationStep(registration + ' form button[type="submit"]');
+      await selectRegistration('__project_folder__');
+      await registrationInput('create_directory', 'created-in-picker');
+      assert.ok((await fs.stat(path.join(installation.root, 'created-in-picker'))).isDirectory());
       async function settingsAction(id, label) {
         await browser.waitUntil(() => browser.execute(([selector, label]) => {
-          const buttons = [...document.querySelectorAll('.management-buttons button')];
+          const buttons = [...document.querySelectorAll('.management-settings .management-buttons button')];
           const button = document.querySelector(selector) ?? buttons.find(node => node.textContent.trim() === label);
           if (!button || button.disabled) return false;
           button.click();
           return true;
-        }, [entry(id) + ' button', label]), { timeout: commandMs, timeoutMsg: 'Missing Settings action ' + id });
+        }, [settingsEntry(id) + ' button', label]), { timeout: commandMs, timeoutMsg: 'Missing Settings action ' + id });
       }
       async function editCompany(value) {
         await clickEntry('domain:Project Information');
         await clickEntry(company);
         await hub.wait(() => hub.dom.state('#project-setting-input'), 'Runner did not provide its typed input');
         await hub.dom.changeValue('#project-setting-input', value);
-        await click('.management-input button[type="submit"]');
+        await click('.management-settings .management-input button[type="submit"]');
         await waitForSettings(browser, () => browser.execute(([selector, value]) =>
-          document.querySelector(selector)?.textContent.includes(value), [entry(company), value]), 'Company input was not reflected');
-        if (await hub.dom.state('.management-path')) await settingsAction('return', 'Back');
+          document.querySelector(selector)?.textContent.includes(value), [settingsEntry(company), value]), 'Company input was not reflected');
+        if (await hub.dom.state('.management-settings .management-path')) await settingsAction('return', 'Back');
       }
       await hub.dom.click(projectRow(game) + ' button');
       await editCompany('Discarded Company');
@@ -203,15 +289,15 @@ export function projectManagementCase(installed, isolated = true) {
 
       await hub.dom.click(projectRow(other) + ' button');
       await clickEntry('domain:Add-ons');
-      await hub.wait(() => hub.dom.state('.management-path'), 'Other Project did not reach its Add-ons page');
+      await hub.wait(() => hub.dom.state('.management-settings .management-path'), 'Other Project did not reach its Add-ons page');
       const retained = await browser.execute(() => ({
         id: document.querySelector('[data-draft-id]').dataset.draftId,
-        path: document.querySelector('.management-path').textContent,
+        path: document.querySelector('.management-settings .management-path').textContent,
       }));
       await hub.dom.click(projectRow(game) + ' button');
       await editCompany('Hub Protocol Co');
       await settingsAction('review', 'Review');
-      await hub.wait(() => hub.dom.state(entry('apply') + ' button'), 'Runner Review did not expose Apply');
+      await hub.wait(() => hub.dom.state(settingsEntry('apply') + ' button'), 'Runner Review did not expose Apply');
 
       const release = await holdQueue(installation);
       let operation;
@@ -256,7 +342,7 @@ export function projectManagementCase(installed, isolated = true) {
       await hub.dom.click(projectRow(other) + ' button');
       assert.deepEqual(await browser.execute(() => ({
         id: document.querySelector('[data-draft-id]').dataset.draftId,
-        path: document.querySelector('.management-path').textContent,
+        path: document.querySelector('.management-settings .management-path').textContent,
       })), retained);
       await browser.switchToWindow('main');
       assert.deepEqual(await hubIdentity(), before);

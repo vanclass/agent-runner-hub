@@ -5,10 +5,17 @@ from pathlib import Path
 
 root = Path(sys.argv[2]).resolve()
 if sys.argv[1] == "register":
-    from tests.support import composition
+    import subprocess
+    from tests.support import composition, project_fixtures
+
     composition.WORKSPACE = Path(sys.argv[3]).resolve()
     composition.prepare(root)
     composition.prepare(root, "Other", "Other")
+    source = root / "sources" / "Existing"
+    source.mkdir(parents=True)
+    project_fixtures._init_git_project(None, source)
+    subprocess.run(["git", "-C", str(source), "remote", "add", "origin",
+                    "https://github.com/example/source.git"], check=True)
 elif sys.argv[1] == "hold":
     from runner.project_management.coordination import ProjectManagementQueue
 

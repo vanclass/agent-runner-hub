@@ -24,6 +24,8 @@ export type ManagementEvent = {
   draft_id?: string | null; operation_id?: string | null; interaction_id?: string | null; activity_id?: string;
   outcome?: string; label?: string; message?: string; diagnostic?: Diagnostic;
   next_action?: string; requirement?: { kind: string; [key: string]: Json }; operation?: Operation;
+  stage?: string; labels?: string[]; elapsed_seconds?: number; observation?: Json;
+  boundary?: string; evidence?: Json;
 };
 export type ManagementNotice =
   { kind: 'event'; record: ManagementEvent } | { kind: 'failure'; failure: ManagementFailure };
@@ -44,6 +46,8 @@ export const managementRequest = <T>(method: string, params: Record<string, unkn
 
 export type Field = {
   id: string; type: string; value?: Json; choices?: Json[]; protected?: boolean; editable: boolean;
+  dependencies?: { parent_setting: string; requires: string[]; conflicts: string[];
+    exclusive: boolean; creation_only: boolean } | null;
 };
 export type SettingsEntry = {
   id: string; parent_id: string | null; kind: string; label: string; description?: string;
@@ -51,9 +55,11 @@ export type SettingsEntry = {
 };
 export type UserAction =
   | { kind: 'input'; continuation: string; types: string[]; setting_id: string; prompt: string; protected: boolean;
-      required: boolean; empty_allowed: boolean; blank_behavior?: string; consumer_precondition?: string }
+      required: boolean; empty_allowed: boolean; blank_behavior?: string; consumer_precondition?: string;
+      accepted_value?: Json }
   | { kind: 'confirmation'; continuation: string; action: string; target: Json; consequences: Json[]; choices: string[] }
-  | { kind: 'open_url'; url: string };
+  | { kind: 'open_url'; url: string }
+  | { kind: 'ssh_readiness'; continuation: string; choices: string[]; evidence: Json; public_key?: string };
 export type SettingsView = {
   draft_id: string; screen: string; path: string[]; interaction_id?: string | null; review_id?: string;
   operation_id?: string; review?: Json; busy: boolean; closed: boolean; entries: SettingsEntry[];
@@ -62,4 +68,19 @@ export type SettingsView = {
 export type Operation = {
   request_id: string; project?: string; operation: string; state: string; outcome?: string;
   terminal: boolean; cancellable?: boolean; diagnostic?: Diagnostic;
+  operation_id?: string; draft_id?: string; action?: string; elapsed_seconds?: number;
+  stage?: string; last_progress?: ManagementEvent; last_checkpoint?: ManagementEvent;
+  result?: Json; recovery?: Json; evidence?: { boundary: string; payload: Json }[];
+  remaining?: Json; completed_effect_ids?: string[]; remaining_effect_ids?: string[];
 };
+
+export type RegistrationKind = 'new' | 'link' | 'unlink';
+export type RegistrationView = {
+  kind: RegistrationKind; draft_id: string; interaction_id: string; operation_id?: string;
+  screen: string; phase?: string; project_id?: string; directory?: string;
+  busy: boolean; closed: boolean; entries: SettingsEntry[]; guidance?: string;
+  back_available?: boolean; selection_executes?: boolean; consequences?: Json[];
+  review_id?: string; review?: Json; recovery?: Json; result?: Json;
+  diagnostic?: Diagnostic; user_action?: UserAction;
+};
+export type RegistrationAccepted = Pick<RegistrationView, 'draft_id' | 'interaction_id'> & { operation_id: string };

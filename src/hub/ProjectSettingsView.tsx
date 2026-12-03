@@ -8,13 +8,13 @@ type Edit = (method: string, params?: Record<string, unknown>) => void;
 const display = (value: Json | undefined) => value == null ? '—'
   : typeof value === 'string' ? value : JSON.stringify(value);
 
-function InputAction({ action, disabled, edit }: {
-  action: Extract<UserAction, { kind: 'input' }>; disabled: boolean; edit: Edit;
+export function InputAction({ action, disabled, edit, inputId = 'project-setting-input' }: {
+  action: Extract<UserAction, { kind: 'input' }>; disabled: boolean; edit: Edit; inputId?: string;
 }) {
   const { t } = useHubTranslation();
   const [type, setType] = useState(action.types[0] ?? '');
-  const [text, setText] = useState('');
-  const [boolean, setBoolean] = useState(false);
+  const [text, setText] = useState(action.accepted_value == null || action.protected ? '' : display(action.accepted_value));
+  const [boolean, setBoolean] = useState(!action.protected && action.accepted_value === true);
   const [issue, setIssue] = useState(false);
   const numeric = type === 'number' || type === 'integer';
   return <form className="management-input" onSubmit={event => {
@@ -46,19 +46,19 @@ function InputAction({ action, disabled, edit }: {
       edit(action.continuation, { value });
     } catch { setIssue(true); }
   }}>
-    <label htmlFor={type === 'null' ? undefined : 'project-setting-input'}>{action.prompt}</label>
+    <label htmlFor={type === 'null' ? undefined : inputId}>{action.prompt}</label>
     {action.consumer_precondition && <small>{action.consumer_precondition}</small>}
     {action.types.length > 1 && <select aria-label={t('project.valueType')} value={type} disabled={disabled}
       onChange={event => setType(event.target.value)}>
       {action.types.map(kind => <option key={kind} value={kind}>{kind}</option>)}
     </select>}
     {type === 'null' ? null : type === 'boolean'
-      ? <input id="project-setting-input" type="checkbox" checked={boolean} disabled={disabled}
+      ? <input id={inputId} type="checkbox" checked={boolean} disabled={disabled}
           onChange={event => setBoolean(event.target.checked)} />
       : type === 'object' || type === 'array'
-        ? <textarea id="project-setting-input" value={text} disabled={disabled}
+        ? <textarea id={inputId} value={text} disabled={disabled}
             onChange={event => setText(event.target.value)} spellCheck={false} />
-        : <input id="project-setting-input" type={action.protected ? 'password' : numeric ? 'number' : 'text'}
+        : <input id={inputId} type={action.protected ? 'password' : numeric ? 'number' : 'text'}
             step={type === 'integer' ? 1 : numeric ? 'any' : undefined} autoComplete="off"
             required={!action.empty_allowed} disabled={disabled} value={text} onChange={event => setText(event.target.value)} />}
     {issue && <span role="alert">{t('project.invalidValue')}</span>}
@@ -77,8 +77,11 @@ function entryAction(entry: SettingsEntry, view: SettingsView, edit: Edit) {
 }
 
 function Row({ entry, view, disabled, edit }: { entry: SettingsEntry; view: SettingsView; disabled: boolean; edit: Edit }) {
+  const { t } = useHubTranslation();
   const field = entry.field;
-  const locked = disabled || !entry.enabled;
+  const dependencies = field?.dependencies;
+  const editsValue = ['toggle', 'choice', 'scalar'].includes(entry.kind);
+  const locked = disabled || !entry.enabled || (editsValue && field?.editable === false);
   const set = (value: Json) => edit('settings.set', { field_id: entry.id, value });
   return <li className="management-entry" data-entry-id={entry.id} data-child={!!entry.parent_id}>
     <div>
@@ -86,6 +89,14 @@ function Row({ entry, view, disabled, edit }: { entry: SettingsEntry; view: Sett
       {entry.description && <small>{entry.description}</small>}
       {entry.state_text && <small>{entry.state_text}</small>}
       {!entry.state_text && field?.value !== undefined && <small>{display(field.value)}</small>}
+      {field?.type && <small>{t('project.valueType')}: {field.type}</small>}
+      {dependencies && <ul className="management-dependencies">
+        <li>{t('project.parentSetting')}: {dependencies.parent_setting}</li>
+        {dependencies.requires.length > 0 && <li>{t('project.requires')}: {dependencies.requires.join(', ')}</li>}
+        {dependencies.conflicts.length > 0 && <li>{t('project.conflicts')}: {dependencies.conflicts.join(', ')}</li>}
+        {dependencies.exclusive && <li>{t('project.exclusive')}</li>}
+        {dependencies.creation_only && <li>{t('project.creationOnly')}</li>}
+      </ul>}
     </div>
     {entry.kind === 'toggle' && typeof field?.value === 'boolean' && field.editable
       ? <input type="checkbox" aria-label={entry.label} checked={field.value} disabled={locked}
@@ -105,10 +116,10 @@ function Row({ entry, view, disabled, edit }: { entry: SettingsEntry; view: Sett
   </li>;
 }
 
-function Review({ value }: { value: Json }) {
+export function Review({ value }: { value: Json }) {
   if (Array.isArray(value)) return <ul>{value.map((item, index) => <li key={index}><Review value={item} /></li>)}</ul>;
   if (value && typeof value === 'object') return <dl>{Object.entries(value).map(([key, item]) =>
-    <div key={key}><dt>{key}</dt><dd><Review value={item} /></dd></div>)}</dl>;
+    <div key={key}><dt>{key.replaceAll('_', ' ')}</dt><dd><Review value={item} /></dd></div>)}</dl>;
   return <>{display(value)}</>;
 }
 

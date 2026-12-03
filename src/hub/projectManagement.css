@@ -39,3 +39,18 @@
 .management-operations, .management-activity { margin-block-start: 16px; padding-block-start: 10px; border-block-start: 1px solid var(--border); }
 .management-operations li { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-block: 6px; }
 .management-operations small { flex-basis: 100%; }
+.management-registration-actions { padding: 8px 12px; border-bottom: 1px solid var(--border); }
+.management-registration-actions [aria-pressed='true'] { outline: 1px solid var(--focus); }
+.management-registration .management-entry { flex-direction: row-reverse; justify-content: flex-end; }
+.management-registration .management-entry button { white-space: normal; text-align: start; }
+.management-directory, .management-operation-detail, .management-public-key { overflow-wrap: anywhere; }
+.management-public-key { white-space: pre-wrap; user-select: text; }
+.management-dependencies { margin-block: 4px; padding-inline-start: 16px; font-size: 0.85em; color: var(--muted); }
+.management-operation-detail { flex-basis: 100%; padding-inline-start: 10px; }
+.management-operation-detail details { margin-block: 5px; }
+.management-operation-detail ol { padding-inline-start: 24px; }
+.management-operation-detail ol li { display: list-item; }
+.management-operation-detail time { margin-inline-end: 8px; color: var(--muted); }
+.management-diagnostic { margin-block: 6px; }
+.management-diagnostic dt { font-weight: 600; }
+.management-diagnostic dd { margin-inline-start: 12px; white-space: pre-wrap; }

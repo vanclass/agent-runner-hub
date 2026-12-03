@@ -57,7 +57,7 @@
 
 - Forward-compatible mode admission, subagent Work identity/result compatibility and deferred role selection and mixed known/unknown presentation: [Runner terminal work](runner_terminals.md#single-entry-assignment) and [navigation storage](runner_navigation.md#ownership-and-storage); focused checks `../../tests/e2e/mode-compatibility.spec.mjs`, `../../tests/e2e/runner-interactions.mjs`, `../../src-tauri/src/desktop_terminal/work_tests.rs` and `../../src-tauri/src/desktop_terminal/run_tests.rs`. Retired Hub role-selection case (blocked pending separate interaction support): `../../tests/native/webdriver/subagent.mjs` through `../../tools/native-probe/hub.mjs --case subagent-run`.
 
-- [Hub Project Management](project_management.md) covers the dedicated Windows management process, reusable window, owner-qualified order, dynamic Settings and retained operations. The owners are `../../src-tauri/src/project_management.rs` and `../../src/hub/useProjectManagement.ts`. Focused coverage is in `../../src-tauri/src/project_management_tests.rs` and `../../tests/native/webdriver/project-management.mjs`.
+- [Hub Project Management](project_management.md) covers the Windows management process and window, owner-qualified order and Settings, Runner registration and recovery, and operation details. Source routes include `../../src-tauri/src/project_management.rs`, `../../src/hub/useProjectManagement.ts`, and `../../src/hub/useProjectRegistration.ts`. Focused coverage includes the [native probe](../../tests/native/webdriver/project-management.mjs) and [renderer regressions](../../tests/e2e/project-management.spec.mjs).
 
 ## 신규 domain 등록 조건
 
