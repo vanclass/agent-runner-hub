@@ -4,6 +4,7 @@ import { slashCommandMaxBytes } from './RunnerTypedRun';
 import { modeAssignmentCode, modeAssignmentMessages, type ModeAssignmentFailure } from './RunnerQuickConfig';
 import { runModes } from './runnerWork';
 import { runModeLabel } from './runModeLabel';
+import { projectFailure, projectResultText } from './projectManagementResults';
 
 export type HubEvent = { component: string; operation: string; runner: string; target: string;
   expected: string; actual: string; code: string; nextAction: string };
@@ -37,6 +38,16 @@ export function formatHubTimestamp(timestamp: number) {
 }
 
 export function formatHubRecord(record: HubEvent) {
+  if (record.component === 'system' && record.operation === 'project-management-shutdown') {
+    return { category: t('hubLog.categories.system'), tone: 'warning',
+      message: [t('project.title'), t('project.shutdownUnverified')].join(' · ') };
+  }
+  if (record.component === 'project') {
+    const project = /^[\p{L}\p{N}_. /-]{1,256}$/u.test(record.target) ? record.target : '';
+    return { category: t('hubLog.categories.project'), message: projectResultText(record.operation, project, record.actual),
+      tone: record.actual === 'success' ? 'success' : ['unverified', 'partial'].includes(record.actual) ? 'warning'
+        : projectFailure(record.actual) ? 'failure' : 'normal' };
+  }
   const runner = /^[\p{L}\p{N}_. -]{1,256}$/u.test(record.runner) ? record.runner : '';
   if (record.component === 'system' && record.operation.startsWith('desktop-work-popup/')) {
     const operation = record.operation.slice('desktop-work-popup/'.length);

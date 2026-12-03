@@ -16,6 +16,13 @@ if sys.argv[1] == "register":
     project_fixtures._init_git_project(None, source)
     subprocess.run(["git", "-C", str(source), "remote", "add", "origin",
                     "https://github.com/example/source.git"], check=True)
+    from tests.support.project_setup_scm import native_git_setup_environment
+
+    transport = root / "temp" / "external-fixture"
+    native_git_setup_environment(transport, root, new_project=True)
+    packages = root / "local/runtime/python-env/Lib/site-packages"
+    external = Path(__file__).with_name("project-management-external.py")
+    (packages / "sitecustomize.py").write_bytes(external.read_bytes())
 elif sys.argv[1] == "hold":
     from runner.project_management.coordination import ProjectManagementQueue
 

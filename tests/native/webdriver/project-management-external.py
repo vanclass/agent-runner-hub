@@ -1,0 +1,63 @@
+"""Script external GitHub and Git transport in the disposable native Runner only."""
+import io
+import os
+import subprocess
+import sys
+import urllib.request
+from pathlib import Path
+
+root = Path(sys.prefix).resolve().parents[2]
+peer = root / "temp" / "external-fixture"
+transport = peer / "temp" / "native-transport"
+os.environ["GIT_CONFIG_GLOBAL"] = str(transport / "gitconfig")
+os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
+os.environ["GIT_ALLOW_PROTOCOL"] = "file"
+os.environ["PATH"] = str(transport) + os.pathsep + os.environ["PATH"]
+
+account = '{"id":202,"login":"owner","type":"User"}'
+original_urlopen = urllib.request.urlopen
+
+
+def fixture_urlopen(request, *args, **kwargs):
+    url = request.full_url if isinstance(request, urllib.request.Request) else str(request)
+    if url == "https://api.github.com/users/owner":
+        reply = io.BytesIO(account.encode())
+        reply.status = 200
+        return reply
+    if url.startswith("https://api.github.com/"):
+        raise ValueError("No scripted GitHub API response for this request")
+    return original_urlopen(request, *args, **kwargs)
+
+
+urllib.request.urlopen = fixture_urlopen
+
+
+class LocalGitPeer(subprocess.Popen):
+    def __init__(self, args, *rest, **options):
+        if isinstance(args, (tuple, list)) and Path(args[0]).stem.lower() == "gh":
+            assert options.get("env", {}).get("GH_TOKEN") == "fixture-token"
+            if args[1] == "api" and args[-1] in ("user", "users/owner", "user/orgs?per_page=100"):
+                body = "[]" if args[-1].startswith("user/orgs") else account
+                prefix = "HTTP/2.0 200 Fixture\nX-OAuth-Scopes: repo\n\n" if "--include" in args else ""
+                args = [sys.executable, "-c", "import sys; print(sys.argv[1])", prefix + body]
+            elif args[1] == "api" and args[-1] == "repos/owner/test-repository":
+                exists = (transport / "remote-created").exists()
+                status = "200" if exists else "404"
+                body = '{"id":101,"name":"test-repository"}' if exists else '{"message":"Not Found"}'
+                reply = f"HTTP/2.0 {status} Fixture\n\n{body}"
+                args = [sys.executable, "-c", "import sys; print(sys.argv[1]); sys.exit(int(sys.argv[2]))",
+                        reply, str(0 if exists else 1)]
+            else:
+                args = [sys.executable, str(transport / "gh.py"), *args[1:]]
+        # Configure the local rewrite only for the network effect. Canonical origin
+        # configuration and credential authority are still validated by Runner.
+        if isinstance(args, (tuple, list)) and args[0] == "git" and any(
+                word in ("push", "fetch", "ls-remote") for word in args[1:]):
+            args = [args[0], "-c",
+                    f"url.{(peer / 'remote.git').as_uri()}.insteadOf=https://github.com/owner/test-repository.git",
+                    *args[1:]]
+        super().__init__(args, *rest, **options)
+
+
+subprocess.Popen = LocalGitPeer
+

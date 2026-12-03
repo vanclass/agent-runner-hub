@@ -11,7 +11,8 @@ import type { RunnerInstallation } from './runnerInstallation';
 import type { HubLanguage } from './preferences';
 import type { TerminalThemePreference } from './terminalTheme';
 import type { ShortcutMap } from './shortcuts';
-import { projectManagementAvailable, showProjectManagement } from './projectManagement';
+import { projectManagementAvailable, showProjectManagement, type ManagementDestination } from './projectManagement';
+import { projectResultText, type ProjectAttention } from './projectManagementResults';
 import './applicationMenu.css';
 
 type Choice<T> = readonly { value: T; label: MessageKey }[];
@@ -55,7 +56,10 @@ function isMouseClick(event: MouseEvent<HTMLButtonElement>) {
   return event.detail > 0 && (!pointerType || pointerType === 'mouse');
 }
 
-export function ApplicationMenu({ workspace, ...props }: ApplicationPreferences & { workspace: RefObject<HTMLDivElement> }) {
+export function ApplicationMenu({ workspace, projectStatus, ...props }: ApplicationPreferences & {
+  workspace: RefObject<HTMLDivElement>;
+  projectStatus: { active: number; attention: ProjectAttention[]; select: (identity: string) => Promise<void> };
+}) {
   const { t, tr } = useHubTranslation();
   const [projectIssue, setProjectIssue] = useState<HubText>();
   const [path, setPath] = useState<MenuPath>();
@@ -193,6 +197,16 @@ export function ApplicationMenu({ workspace, ...props }: ApplicationPreferences 
   const language: HubLanguage = i18n.resolvedLanguage === 'ko' ? 'ko' : 'en';
   const location = props.installation?.root;
   const displayPath = location && location.length > 22 ? `…${location.slice(-21)}` : location;
+  const errors = projectStatus.attention.filter(item => item.outcome !== 'required').length;
+  const badgeText = [errors && t('project.errorCount', { count: errors }),
+    projectStatus.active && t('project.activeCount', { count: projectStatus.active })].filter(Boolean).join(' · ');
+  function openProject(destination?: ManagementDestination) {
+    if (!props.installation) return;
+    close();
+    setProjectIssue(undefined);
+    void showProjectManagement(props.installation, { language, theme: props.theme }, destination)
+      .catch(error => setProjectIssue(errorText(error)));
+  }
   const entries = {
     runner: () => <>
       {editorItem('installation', 'location.installation', '⌂', displayPath, location)}
@@ -202,14 +216,21 @@ export function ApplicationMenu({ workspace, ...props }: ApplicationPreferences 
         value={t(props.confirmRemoval ? 'menu.on' : 'menu.off')} onSelect={() => props.onConfirmRemoval(!props.confirmRemoval)} />
     </>,
     project: () => <>
-      <MenuItem id="project-management" label={t('project.title')} disabled={!props.installation || !projectManagementAvailable()}
-        title={projectManagementAvailable() ? undefined : t('project.nativeRequired')} onSelect={() => {
-          if (!props.installation) return;
+      {([
+        ['project-management', 'project.title', undefined],
+        ['project-new', 'project.newProject', 'new'],
+        ['project-link', 'project.linkProject', 'link'],
+        ['project-operations', 'project.operationsMenu', 'operations'],
+      ] as const).map(([id, label, page]) => <MenuItem key={id} id={id} label={t(label)}
+        disabled={!props.installation || !projectManagementAvailable()}
+        title={projectManagementAvailable() ? undefined : t('project.nativeRequired')}
+        onSelect={() => openProject(page ? { page } : undefined)} />)}
+      {projectStatus.attention.map(item => <MenuItem key={item.identity} id={item.identity}
+        label={projectResultText(item.effect, item.project, item.outcome)}
+        onSelect={() => {
           close();
-          setProjectIssue(undefined);
-          void showProjectManagement(props.installation, { language, theme: props.theme })
-            .catch(error => setProjectIssue(errorText(error)));
-        }} />
+          void projectStatus.select(item.identity).catch(error => setProjectIssue(errorText(error)));
+        }} />)}
       {projectIssue && <p role="alert">{tr(projectIssue)}</p>}
     </>,
     view: () => <>
@@ -268,6 +289,12 @@ export function ApplicationMenu({ workspace, ...props }: ApplicationPreferences 
         else open(id, id !== 'compact' && isMouseClick(event) ? 'click' : undefined);
       }}>
       {id === 'compact' && <span aria-hidden="true">☰ </span>}{t(id === 'compact' ? 'menu.compact' : groupLabels[id])}
+      {(id === 'project' || id === 'compact') && badgeText && <span className="project-status-badge"
+        data-project-errors={errors} data-project-active={projectStatus.active} title={badgeText} aria-label={badgeText}
+      >
+        {errors > 0 && <span className="project-status-error" aria-hidden="true">{errors}</span>}
+        {projectStatus.active > 0 && <span className="project-status-active" aria-hidden="true">{projectStatus.active}</span>}
+      </span>}
     </button>)}
     </div>
     {path && renderPanel()}

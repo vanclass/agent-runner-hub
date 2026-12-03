@@ -1,3 +1,8 @@
+.application-menu-trigger .project-status-badge { display: inline-flex; gap: 3px; margin-inline-start: 5px; }
+.project-status-badge > span { min-width: 1.45em; border: 1px solid currentColor;
+  border-radius: 1em; text-align: center; }
+.project-status-active { color: var(--accent); }
+.project-status-error { color: var(--attention); font-weight: 700; }
 .application-menu {
   position: relative;
   --flyout-width: min(280px, calc((100vw - 190px) * .42));

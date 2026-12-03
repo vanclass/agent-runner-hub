@@ -1,22 +1,29 @@
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useHubTranslation } from './i18n';
 import type { Json, SettingsEntry, SettingsView, UserAction } from './projectManagement';
-import { diagnosticText } from './useProjectManagement';
+import { DiagnosticDetails, Review } from './ProjectDiagnostic';
 
 type Edit = (method: string, params?: Record<string, unknown>) => void;
+type InputBuffer = { type: string; text: string; boolean: boolean };
+export type SettingsInputMemory = Map<string, { identity: string; value: InputBuffer }>;
 const display = (value: Json | undefined) => value == null ? '—'
   : typeof value === 'string' ? value : JSON.stringify(value);
 
-export function InputAction({ action, disabled, edit, inputId = 'project-setting-input' }: {
+export function InputAction({ action, disabled, edit, retained, remember, inputId = 'project-setting-input' }: {
   action: Extract<UserAction, { kind: 'input' }>; disabled: boolean; edit: Edit; inputId?: string;
+  retained?: InputBuffer; remember?: (value: InputBuffer) => void;
 }) {
   const { t } = useHubTranslation();
-  const [type, setType] = useState(action.types[0] ?? '');
-  const [text, setText] = useState(action.accepted_value == null || action.protected ? '' : display(action.accepted_value));
-  const [boolean, setBoolean] = useState(!action.protected && action.accepted_value === true);
+  const [type, setType] = useState(retained?.type ?? action.types[0] ?? '');
+  const [text, setText] = useState(retained?.text ??
+    (action.accepted_value == null || action.protected ? '' : display(action.accepted_value)));
+  const [boolean, setBoolean] = useState(retained?.boolean ?? (!action.protected && action.accepted_value === true));
   const [issue, setIssue] = useState(false);
   const numeric = type === 'number' || type === 'integer';
+  useEffect(() => {
+    if (!action.protected) remember?.({ type, text, boolean });
+  }, [action.protected, remember, type, text, boolean]);
   return <form className="management-input" onSubmit={event => {
     event.preventDefault();
     setIssue(false);
@@ -44,6 +51,7 @@ export function InputAction({ action, disabled, edit, inputId = 'project-setting
         default: throw new Error();
       }
       edit(action.continuation, { value });
+      if (action.protected) { setText(''); setBoolean(false); }
     } catch { setIssue(true); }
   }}>
     <label htmlFor={type === 'null' ? undefined : inputId}>{action.prompt}</label>
@@ -116,27 +124,30 @@ function Row({ entry, view, disabled, edit }: { entry: SettingsEntry; view: Sett
   </li>;
 }
 
-export function Review({ value }: { value: Json }) {
-  if (Array.isArray(value)) return <ul>{value.map((item, index) => <li key={index}><Review value={item} /></li>)}</ul>;
-  if (value && typeof value === 'object') return <dl>{Object.entries(value).map(([key, item]) =>
-    <div key={key}><dt>{key.replaceAll('_', ' ')}</dt><dd><Review value={item} /></dd></div>)}</dl>;
-  return <>{display(value)}</>;
-}
-
-export function ProjectSettingsView({ view, disabled, edit }: { view: SettingsView; disabled: boolean; edit: Edit }) {
+export function ProjectSettingsView({ view, disabled, edit, openLog, inputMemory }: {
+  view: SettingsView; disabled: boolean; edit: Edit; openLog?: () => void; inputMemory: SettingsInputMemory;
+}) {
   const { t } = useHubTranslation();
   const action = view.user_action;
+  const inputIdentity = action?.kind === 'input' && JSON.stringify([view.draft_id, view.interaction_id, action.setting_id,
+    action.continuation, action.types, action.protected ? undefined : action.accepted_value]);
+  const retained = inputMemory.get(view.draft_id);
+  useEffect(() => {
+    if (!inputIdentity || action?.kind !== 'input' || action.protected) inputMemory.delete(view.draft_id);
+  }, [view.draft_id, inputIdentity, action, inputMemory]);
   const canReview = view.screen === 'project_settings_root' && !view.path.length && !action
     && !view.entries.some(entry => entry.id === 'review');
   return <section className="management-settings" aria-label={t('project.settings')}
     aria-busy={view.busy} data-draft-id={view.draft_id} data-settings-screen={view.screen}>
     {!!view.path.length && <p className="management-path">{view.path.join(' / ')}</p>}
     {view.guidance && <p role="status">{view.guidance}</p>}
-    {view.diagnostic && <p role="alert">{diagnosticText(view.diagnostic)}</p>}
+    {view.diagnostic && <DiagnosticDetails diagnostic={view.diagnostic} openLog={openLog} />}
     {view.busy && <p role="status">{t('project.working')}</p>}
     {view.review != null && <div className="management-review"><h3>{t('project.review')}</h3><Review value={view.review} /></div>}
-    {action?.kind === 'input' && <InputAction key={view.interaction_id ?? action.setting_id}
-      action={action} disabled={disabled} edit={edit} />}
+    {action?.kind === 'input' && inputIdentity && <InputAction key={inputIdentity}
+      action={action} disabled={disabled} edit={edit}
+      retained={!action.protected && retained?.identity === inputIdentity ? retained.value : undefined}
+      remember={value => inputMemory.set(view.draft_id, { identity: inputIdentity, value })} />}
     {action?.kind === 'confirmation' && <div className="management-review">
       <h3>{action.action}</h3><Review value={action.target} /><Review value={action.consequences} />
     </div>}

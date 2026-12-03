@@ -1,16 +1,18 @@
 import { useHubTranslation, type MessageKey } from './i18n';
 import type { RegistrationView } from './projectManagement';
-import { InputAction, Review } from './ProjectSettingsView';
-import { DiagnosticDetails, ResultEvidence, readableLabel } from './ProjectOperationDetails';
+import { InputAction } from './ProjectSettingsView';
+import { DiagnosticDetails, ResultEvidence, Review } from './ProjectDiagnostic';
+import { readableLabel } from './ProjectOperationDetails';
 import type { RegistrationEntryPoint } from './useProjectRegistration';
 
 export const registrationLabels: Record<RegistrationEntryPoint, MessageKey> = {
   new: 'project.newProject', link: 'project.linkProject', reconnect: 'project.reconnectProject', unlink: 'project.unlinkProject',
 };
 
-export function ProjectRegistrationView({ view, entryPoint, disabled, edit }: {
+export function ProjectRegistrationView({ view, entryPoint, disabled, edit, openLog }: {
   view: RegistrationView; entryPoint: RegistrationEntryPoint; disabled: boolean;
   edit: (method: string, params?: Record<string, unknown>) => void;
+  openLog?: () => void;
 }) {
   const { t } = useHubTranslation();
   const action = view.user_action;
@@ -23,8 +25,12 @@ export function ProjectRegistrationView({ view, entryPoint, disabled, edit }: {
     <p className="management-path">{readableLabel(view.screen)}{view.phase && ' · ' + readableLabel(view.phase)}</p>
     {view.directory && <p className="management-directory">{t('project.directory')}: {view.directory}</p>}
     {view.guidance && <p role="status">{view.guidance}</p>}
-    {view.diagnostic && <DiagnosticDetails diagnostic={view.diagnostic} />}
+    {view.diagnostic && <DiagnosticDetails diagnostic={view.diagnostic} openLog={openLog} />}
     {(view.busy || (disabled && !view.closed)) && <p role="status">{t('project.working')}</p>}
+      {action?.kind === 'input' && <div hidden={view.busy}>
+        <InputAction key={view.inputIdentity ?? view.interaction_id} inputId="project-registration-input"
+          action={action} disabled={locked} edit={edit} />
+      </div>}
     {!view.busy && <>
       {view.review != null && <div className="management-review"><h3>{t('project.review')}</h3>
         <Review value={view.review} /></div>}
@@ -32,8 +38,6 @@ export function ProjectRegistrationView({ view, entryPoint, disabled, edit }: {
         <h3>{t(view.selection_executes ? 'project.selectionExecutes' : 'project.consequences')}</h3>
         <Review value={view.consequences} />
       </div>}
-      {action?.kind === 'input' && <InputAction key={view.interaction_id} inputId="project-registration-input"
-        action={action} disabled={locked} edit={edit} />}
       {action?.kind === 'confirmation' && <div className="management-review">
         <h3>{action.action}</h3><Review value={action.target} /><Review value={action.consequences} />
       </div>}

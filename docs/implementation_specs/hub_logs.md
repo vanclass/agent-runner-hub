@@ -2,7 +2,7 @@
 
 ## Lifetime and ownership
 
-`Hub.tsx` composes `HubLog` and its `HubLogCapture` adapter independently of the keyed Workspace. New records use stable `system`, `task` and `settings` components; outcomes remain in actual/code fields. View detachment affects presentation only. The recorder neither launches processes nor sends or retries Runner instructions. `HubPreferences` owns retention selection; workspace restoration and Runner buffers remain separate owners.
+`Hub.tsx` composes `HubLog` and its `HubLogCapture` adapter independently of the keyed Workspace. New records use stable `system`, `task`, `settings` and `project` components. Outcomes remain in actual/code fields. View detachment affects presentation only. The recorder neither launches processes nor sends or retries Runner instructions. `HubPreferences` owns retention selection; workspace restoration and Runner buffers remain separate owners.
 
 The projection retains component/operation, relevant Runner and Target, expected/actual state, safe code and next action. Raw exceptions and interpolated user content, instruction bodies, credentials and media are excluded. Structured message identities remain visible when arbitrary details cannot safely be retained.
 
@@ -22,7 +22,7 @@ Malformed history is preserved byte-for-byte, with valid lines exposed and furth
 
 ## Presentation and evidence
 
-`HubLogView.tsx` uses the central Single Entry output area and existing terminal/theme vocabulary. Read-only rows align local `YYYY-MM-DD HH:mm:ss` timestamps, neutral localized System/Task/Settings categories and wrapping event messages. `HubLog.ts` projects known operations and confirmed structured outcomes without displaying raw diagnostics. Success is green, uncertainty/warnings yellow and verified failures red. Legacy records retain safe context and an explicit unverified historical label; presentation never rewrites their persisted fields.
+`HubLogView.tsx` uses the central Single Entry output area and existing terminal/theme vocabulary. Read-only rows align local `YYYY-MM-DD HH:mm:ss` timestamps, neutral localized System, Task, Settings and Project categories and wrapping event messages. `HubLog.ts` projects known operations and confirmed structured outcomes without displaying raw diagnostics. Success is green, uncertainty/warnings yellow and verified failures red. Legacy records retain safe context and an explicit unverified historical label; presentation never rewrites their persisted fields.
 
 Historical context uses recognized original component names and operation identifiers, including the known message-key prefix before diagnostic suffixes. Available neutral descriptions are localized; identifiers remain stable across languages. Arbitrary identifiers and diagnostic suffixes are omitted. Historical expected/actual values never determine an outcome description or color.
 

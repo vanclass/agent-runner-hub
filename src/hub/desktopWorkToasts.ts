@@ -6,6 +6,7 @@ import type { RunnerSessions } from './RunnerSessions';
 import type { RunnerView } from './model';
 import type { HubPreferences } from './preferences';
 import type { HubLog } from './HubLog';
+import type { ProjectAttention } from './projectManagementResults';
 
 export const toastWindow = 'work-completion-toasts';
 export const toastReady = 'desktop-work-toasts-ready';
@@ -17,9 +18,12 @@ const readyDeadlineMs = 15_000;
 export type DesktopDisplay = { number: number; primary: boolean; name: string };
 type PopupFailure = { operation: string; code: string; cause: string; display?: number; monitor?: string };
 
-export type ToastIdentity = Pick<WorkCompletion, 'tabId' | 'workId'>;
-type ToastClick = ToastIdentity & { activateHub: boolean };
-export const toastKey = ({ tabId, workId }: ToastIdentity) => JSON.stringify([tabId, workId]);
+type WorkToastIdentity = Pick<WorkCompletion, 'tabId' | 'workId'>;
+export type ProjectToast = { projectNotice: string; detail: ProjectAttention; completedAt: number };
+export type DesktopToast = WorkCompletion | ProjectToast;
+type ToastClick = (WorkToastIdentity & { activateHub: boolean }) | Pick<ProjectToast, 'projectNotice'>;
+export const toastKey = (card: WorkToastIdentity | Pick<ProjectToast, 'projectNotice'>) =>
+  'projectNotice' in card ? JSON.stringify(['project', card.projectNotice]) : JSON.stringify([card.tabId, card.workId]);
 
 export type DesktopToastState = {
   theme: 'light' | 'black';
@@ -27,7 +31,7 @@ export type DesktopToastState = {
   generation: number;
   copyRevision: boolean;
   activateHub: boolean;
-  cards: readonly WorkCompletion[];
+  cards: readonly DesktopToast[];
 };
 
 export function desktopWorkToastsAvailable() {
@@ -37,7 +41,7 @@ export function desktopWorkToastsAvailable() {
 export function useDesktopWorkToasts(sessions: Pick<RunnerSessions, 'get'>,
   runners: readonly RunnerView[], theme: DesktopToastState['theme'], language: DesktopToastState['language'],
   select: (id: string) => void, preferences: HubPreferences, log: HubLog) {
-  const [cards, setCards] = useState<WorkCompletion[]>([]);
+  const [cards, setCards] = useState<DesktopToast[]>([]);
   const [listening, setListening] = useState(false);
   const [ready, setReady] = useState(false);
   const [opened, setOpened] = useState(false);
@@ -64,7 +68,7 @@ export function useDesktopWorkToasts(sessions: Pick<RunnerSessions, 'get'>,
     if (!native && failures.current.get(operation) === signature) return;
     if (!native) failures.current.set(operation, signature);
     void log.record({ component: 'system', operation: 'desktop-work-popup/' + operation,
-      runner: card?.tabId ?? '', target: destination, expected: 'confirmed-outcome', actual: cause, code,
+      runner: card && 'tabId' in card ? card.tabId : '', target: destination, expected: 'confirmed-outcome', actual: cause, code,
       nextAction: operation.includes('display') ? 'inspect-windows-displays' : 'inspect-popup-delivery' });
   }, [log]);
 
@@ -83,7 +87,7 @@ export function useDesktopWorkToasts(sessions: Pick<RunnerSessions, 'get'>,
       }, main),
       listen<ToastClick>(toastClicked, ({ payload }) => {
         if (!active) return;
-        if (payload.activateHub && sessions.get(payload.tabId)) select(payload.tabId);
+        if ('tabId' in payload && payload.activateHub && sessions.get(payload.tabId)) select(payload.tabId);
         setCards(current => current.filter(card => toastKey(card) !== toastKey(payload)));
       }, main),
     ];
@@ -104,8 +108,10 @@ export function useDesktopWorkToasts(sessions: Pick<RunnerSessions, 'get'>,
 
   useEffect(() => {
     const open = new Set(runners.map(runner => runner.id));
-    setCards(current => current.every(card => open.has(card.tabId)) ? current
-      : current.filter(card => open.has(card.tabId)));
+    setCards(current => {
+      const retained = current.filter(card => 'projectNotice' in card || open.has(card.tabId));
+      return retained.length === current.length ? current : retained;
+    });
   }, [runners]);
 
   useEffect(() => {
@@ -150,11 +156,13 @@ export function useDesktopWorkToasts(sessions: Pick<RunnerSessions, 'get'>,
     return () => { active = false; };
   }, [cards, theme, language, opened, ready, settings, clickSettings, preferences, report]);
 
-  const show = useCallback((work: WorkCompletion) => {
+  const show = useCallback((work: DesktopToast) => {
     if (desktopWorkToastsAvailable() && preferences.desktopWorkPopups) setCards(current => [...current, work]);
   }, [preferences]);
   return {
-    show, settings: { ...settings, ...clickSettings },
+    show, dismissProject: (identity: string) =>
+      setCards(current => current.filter(card => !('projectNotice' in card) || card.projectNotice !== identity)),
+    settings: { ...settings, ...clickSettings },
     setCopyRevision(copyRevision: boolean) {
       preferences.update({ desktopWorkCopyRevision: copyRevision });
       setClickSettings(current => ({ ...current, copyRevision }));

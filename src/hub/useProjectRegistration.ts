@@ -31,20 +31,28 @@ export function useProjectRegistration() {
       kind: kind === 'reconnect' ? 'link' : kind,
     });
     if (version === generation.current && reply.result) {
-      keep(reply.result);
+      keep({ ...reply.result, inputIdentity: reply.result.interaction_id });
       setEntryPoint(kind);
     }
     return reply;
   }
 
-  async function refresh(draftId: string, operationId?: string) {
+  async function refresh(draftId: string, operationId?: string, rejected = false) {
     const version = generation.current;
+    const previous = current.current;
     const reply = await managementRequest<RegistrationView>('registration.view', { draft_id: draftId });
     if (version !== generation.current || current.current?.draft_id !== draftId ||
         (operationId && current.current.operation_id !== operationId)) return;
     if (reply.result?.draft_id === draftId && (!operationId || reply.result.operation_id === operationId)) {
-      keep(reply.result);
-      return reply.result;
+      const before = previous?.user_action;
+      const after = reply.result.user_action;
+      const sameInput = rejected && before?.kind === 'input' && after?.kind === 'input' &&
+        !before.protected && !after.protected && before.setting_id === after.setting_id &&
+        before.continuation === after.continuation && JSON.stringify(before.types) === JSON.stringify(after.types) &&
+        JSON.stringify(before.accepted_value) === JSON.stringify(after.accepted_value);
+      const view = { ...reply.result, inputIdentity: sameInput ? previous?.inputIdentity : reply.result.interaction_id };
+      keep(view);
+      return view;
     }
   }
 
@@ -65,7 +73,7 @@ export function useProjectRegistration() {
           accepted.interaction_id === accepted.operation_id) {
         keep({ ...active, interaction_id: accepted.interaction_id, operation_id: accepted.operation_id, busy: true });
       } else {
-        await refresh(draft_id);
+        await refresh(draft_id, undefined, true);
       }
       return reply;
     } catch (error) {
@@ -82,7 +90,8 @@ export function useProjectRegistration() {
   async function settle(operation: Operation) {
     const active = current.current;
     if (!active?.busy || operation.draft_id !== active.draft_id || operation.request_id !== active.operation_id) return;
-    return refresh(active.draft_id, operation.request_id);
+    return refresh(active.draft_id, operation.request_id, operation.action === 'submit' &&
+      ['rejected', 'failed'].includes(operation.outcome ?? ''));
   }
 
   return { view, entryPoint, uncertain, disconnect, open, send, settle,

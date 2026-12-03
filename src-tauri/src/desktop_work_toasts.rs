@@ -428,20 +428,27 @@ fn shape(hwnd: HWND, cards: Vec<CardRect>) -> Result<(), String> {
 
 #[tauri::command]
 pub fn desktop_work_toasts_activate<R: Runtime>(
-    window: Window<R>, tab_id: String, work_id: String, generation: u32, activate_hub: bool,
+    window: Window<R>, tab_id: Option<String>, work_id: Option<String>, project_notice: Option<String>,
+    generation: u32, activate_hub: bool,
 ) -> Result<(), String> {
     require_toast(&window)?;
+    let click = match (tab_id, work_id, project_notice) {
+        (Some(tab), Some(work), None) =>
+            serde_json::json!({ "tabId": tab, "workId": work, "activateHub": activate_hub }),
+        (None, None, Some(notice)) => serde_json::json!({ "projectNotice": notice }),
+        _ => return Err("Expected a Runner work or Project notification identity".into()),
+    };
     let toast = window.clone();
     window.run_on_main_thread(move || {
         let settings = settings(&toast);
         if !settings.enabled || settings.generation != generation { return; }
         let app = toast.app_handle();
         let Some(main) = app.get_webview_window(MAIN) else { return };
-        if activate_hub && activate(&main).is_err() {
+        if click["activateHub"].as_bool() == Some(true) && activate(&main).is_err() {
             emit_failure(app, failure(app, "activate-hub", "WORK_POPUP_ACTIVATE_FAILED", "Could not restore Hub window"));
         }
         if main.emit_to(EventTarget::webview_window(MAIN), "desktop-work-toast-clicked",
-            serde_json::json!({ "tabId": tab_id, "workId": work_id, "activateHub": activate_hub })).is_err() {
+            click).is_err() {
             emit_failure(app, failure(app, "send-click", "WORK_POPUP_CLICK_EVENT_FAILED", "Toast click event rejected"));
         }
     }).map_err(|e| e.to_string())

@@ -5,11 +5,13 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { errorText, i18n, type HubText } from './i18n';
 import type { RunnerSessions } from './RunnerSessions';
 
-export function useHubWindowLifecycle(sessions: Pick<RunnerSessions, 'intentionalShutdown'>) {
+export function useHubWindowLifecycle(sessions: Pick<RunnerSessions, 'intentionalShutdown'>,
+  settleProject: () => Promise<void>) {
   const [issue, setIssue] = useState<HubText>();
   useEffect(() => {
     let removed = false;
     let shuttingDown = false;
+    let settling = false;
     const stops: UnlistenFn[] = [];
     const report = (error: unknown) => { if (!removed) setIssue(errorText(error)); };
     const shutdown = () => {
@@ -18,13 +20,17 @@ export function useHubWindowLifecycle(sessions: Pick<RunnerSessions, 'intentiona
       shuttingDown = true;
     };
     const exit = async () => {
-      if (shuttingDown) return;
+      if (shuttingDown || settling) return;
+      settling = true;
       try {
+        await settleProject();
         shutdown();
         await getCurrentWindow().destroy();
       } catch (error) {
         shuttingDown = false;
         report(error);
+      } finally {
+        settling = false;
       }
     };
     const keep = (stop: UnlistenFn) => {
@@ -55,6 +61,6 @@ export function useHubWindowLifecycle(sessions: Pick<RunnerSessions, 'intentiona
       for (const stop of stops) stop();
       window.removeEventListener('beforeunload', shutdown);
     };
-  }, [sessions]);
+  }, [sessions, settleProject]);
   return issue;
 }

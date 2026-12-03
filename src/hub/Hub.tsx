@@ -16,7 +16,8 @@ import { AccountUsage } from './AccountUsage';
 import { resolveTerminalTheme } from './terminalTheme';
 import { initializeHubLanguage, useHubTranslation } from './i18n';
 import { ApplicationMenu, type ApplicationPreferences } from './ApplicationMenu';
-import { projectManagementAvailable, syncProjectManagementAppearance } from './projectManagement';
+import { projectManagementAvailable, showProjectManagement, syncProjectManagementAppearance } from './projectManagement';
+import { useHubProjectManagement } from './useHubProjectManagement';
 import { InstallationDialog } from './InstallationDialog';
 import { defaultShortcuts, useHubShortcuts } from './shortcuts';
 import { useRunnerRootDialog } from './RunnerRootDialog';
@@ -74,9 +75,13 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
   const [workNotifications] = useState(() => new HubWorkNotifications(
     () => preferences.notificationSounds, sound => soundPlayer.notify(sound), desktopToasts.show));
   useEffect(() => workNotifications.subscribe(sessions), [sessions, workNotifications]);
+  const projectStatus = useHubProjectManagement(hubLog, workNotifications, desktopToasts.show,
+    desktopToasts.dismissProject, operationId => installation ?
+      showProjectManagement(installation, { language, theme }, { page: 'operations', operationId }, true) :
+      Promise.reject(new Error(t('project.connectionProblem'))));
   const { pickRoot, dialog: rootDialog } = useRunnerRootDialog();
   useEffect(() => sessions.retain(), [sessions]);
-  const windowIssue = useHubWindowLifecycle(sessions);
+  const windowIssue = useHubWindowLifecycle(sessions, projectStatus.settle);
   useHubShortcuts(shortcuts, runners.map(runner => runner.id), selectedId === null && !!installation, {
     selectedId,
     select: id => { setSelectedId(id); requestAnimationFrame(() => {
@@ -155,7 +160,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
   return <div ref={dropHost} className="hub" data-theme={theme}>
     <header className="toolbar">
       {!setupRequired && <>
-        <ApplicationMenu {...appPreferences} workspace={workspace} />
+        <ApplicationMenu {...appPreferences} workspace={workspace} projectStatus={projectStatus} />
         <button ref={restartButton} type="button" className="toolbar-restart" aria-label={t('restart.action')} title={t('restart.action')}
           aria-busy={restartActive} onClick={restartAll}>
           <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none"

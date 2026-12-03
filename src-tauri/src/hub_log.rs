@@ -30,7 +30,10 @@ fn safe(value: &str) -> bool {
     value.len() <= 256 && value.bytes().all(|b| b.is_ascii_alphanumeric() || b"._:/ -".contains(&b))
 }
 fn valid(event: &Event) -> bool {
-    [&event.component, &event.operation, &event.runner, &event.target, &event.expected,
+    let target = safe(&event.target) || (event.component == "project"
+        && event.target.chars().count() <= 256
+        && event.target.chars().all(|c| c.is_alphanumeric() || "_. /-".contains(c)));
+    target && [&event.component, &event.operation, &event.runner, &event.expected,
         &event.actual, &event.code, &event.next_action].iter().all(|s| safe(s))
 }
 

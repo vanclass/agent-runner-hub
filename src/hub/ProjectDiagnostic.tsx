@@ -1,0 +1,88 @@
+import { useState } from 'react';
+import { isTauri } from '@tauri-apps/api/core';
+import { writeText } from '@tauri-apps/plugin-clipboard-manager';
+import { useHubTranslation } from './i18n';
+import type { Diagnostic, Json } from './projectManagement';
+
+const evidenceFields = new Set([
+  'status', 'state', 'outcome', 'stage', 'phase', 'project_id', 'target_project', 'project_folder', 'project_root',
+  'project_identity', 'renamed_from', 'identity',
+  'registration_state', 'reactivated', 'project_type', 'product_name', 'scm', 'path', 'branch', 'revision',
+  'operations', 'operation', 'action', 'effect_id', 'component_id', 'component_operations', 'effects',
+  'completed_effect_ids', 'remaining_effect_ids', 'completed_side_effect_ids', 'pending_side_effect_ids',
+  'completed_checkpoints', 'completed_operations', 'written_paths', 'missing_configuration',
+  'entry_point_publication', 'final_git_publication', 'initial_build', 'publication', 'output_path',
+  'commit_created', 'published', 'failure_code', 'actual_result', 'recommended_next_action', 'diagnostic',
+  'report_path', 'artifact_path', 'child_failure_code', 'child_actual_result', 'child_recommended_next_action',
+  'details', 'cause', 'error', 'errors', 'diagnostics', 'setup', 'new_source_completion',
+  'failed_step', 'step', 'failed_path', 'repository_path', 'settings_path', 'destination',
+  'reason', 'failure_reason', 'next_action', 'consumer_precondition',
+]);
+
+function record(value: Json | undefined) {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+}
+
+function displayEvidence(value: Json): Json | undefined {
+  if (value == null) return;
+  if (Array.isArray(value)) {
+    const items = value.map(displayEvidence).filter((item): item is Json => item !== undefined);
+    return items.length ? items : undefined;
+  }
+  if (typeof value !== 'object') return value;
+  const fields: [string, Json][] = [];
+  for (const [key, item] of Object.entries(value)) {
+    if (!evidenceFields.has(key)) continue;
+    const display = key === 'effects' && record(item) === item ? Object.keys(record(item)) : displayEvidence(item);
+    if (display !== undefined) fields.push([key, display]);
+  }
+  return fields.length ? Object.fromEntries(fields) : undefined;
+}
+
+export function ResultEvidence({ value }: { value: Json }) {
+  const content = displayEvidence(value);
+  return content !== undefined ? <Review value={content} /> : null;
+}
+
+export function evidenceText(value: Json) {
+  const evidence = displayEvidence(value);
+  return evidence === undefined ? '' : JSON.stringify(evidence, null, 2);
+}
+
+export function Review({ value }: { value: Json }) {
+  if (Array.isArray(value)) return <ul>{value.map((item, index) => <li key={index}><Review value={item} /></li>)}</ul>;
+  if (value && typeof value === 'object') return <dl>{Object.entries(value).map(([key, item]) =>
+    <div key={key}><dt>{key.replaceAll('_', ' ')}</dt><dd><Review value={item} /></dd></div>)}</dl>;
+  return <>{typeof value === 'string' ? value : value == null ? '—' : JSON.stringify(value)}</>;
+}
+
+export function diagnosticText(diagnostic: Diagnostic | undefined) {
+  if (!diagnostic) return '';
+  return [diagnostic.failure_code, diagnostic.actual_result, diagnostic.recommended_next_action]
+    .filter(value => typeof value === 'string' && value).join('\n');
+}
+
+export function copyManagementText(text: string) {
+  return isTauri() ? writeText(text) : navigator.clipboard.writeText(text);
+}
+
+export function DiagnosticDetails({ diagnostic, openLog }: { diagnostic: Diagnostic; openLog?: () => void }) {
+  const { t } = useHubTranslation();
+  const [copy, setCopy] = useState<'ok' | 'failed'>();
+  const evidence = displayEvidence(diagnostic as Json);
+  return <section className="management-diagnostic" role="alert">
+    {diagnostic.failure_code && <strong aria-label={t('project.diagnosticCode')}>{diagnostic.failure_code}</strong>}
+    {typeof diagnostic.actual_result === 'string' && <p aria-label={t('project.actualResult')}>{diagnostic.actual_result}</p>}
+    {typeof diagnostic.recommended_next_action === 'string' &&
+      <p>{t('project.nextAction')} · {diagnostic.recommended_next_action}</p>}
+    {evidence !== undefined && <details><summary>{t('project.diagnostics')}</summary><Review value={evidence} /></details>}
+    <div className="management-buttons">
+      {evidence !== undefined && <button type="button" onClick={() => {
+        void copyManagementText(evidenceText(diagnostic as Json)).then(() => setCopy('ok'), () => setCopy('failed'));
+      }}>{t('project.copy')}</button>}
+      {openLog && <button type="button" onClick={openLog}>{t('project.openLog')}</button>}
+    </div>
+    {copy && <small role="status">{t(copy === 'ok' ? 'project.copied' : 'preview.copyFailed')}</small>}
+  </section>;
+}
+

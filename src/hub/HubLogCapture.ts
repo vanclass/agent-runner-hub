@@ -3,6 +3,17 @@ import { isInputAttempt } from './runnerWork';
 import type { RunnerSessions } from './RunnerSessions';
 import type { HubEvent, HubLog } from './HubLog';
 import { modeAssignmentCode } from './RunnerQuickConfig';
+import { projectLogEvent, projectResultKey, type ProjectResult } from './projectManagementResults';
+
+export function captureProjectResults(log: HubLog) {
+  const seen = new Set<string>();
+  return (result: ProjectResult) => {
+    const key = projectResultKey(result);
+    if (seen.has(key)) return;
+    seen.add(key);
+    void log.record(projectLogEvent(result));
+  };
+}
 
 const token = (value: unknown) => typeof value === 'string' && /^[a-zA-Z0-9_.:/ -]{1,256}$/.test(value) ? value : '';
 const diagnosticCode = (value: unknown) => typeof value === 'string' && /^[A-Z][A-Z0-9_]{0,127}$/.test(value) ? value : '';

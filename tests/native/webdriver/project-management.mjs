@@ -8,7 +8,7 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { BlockedPrerequisite, defineNativeCase } from '../../../tools/native-probe/case.mjs';
-import { commandMs, startupMs } from '../../../tools/native-probe/limits.mjs';
+import { commandMs, startupMs, subagentCompletionMs } from '../../../tools/native-probe/limits.mjs';
 import { HubActions } from './hub-actions.mjs';
 import { readyHub } from './probe.mjs';
 import { watchObservations } from './runner-flow.mjs';
@@ -95,17 +95,27 @@ async function operationOwner({ root, python }, id) {
   return JSON.parse(result.stdout);
 }
 
-export function projectManagementCase(installed, isolated = true) {
+async function projectLog(browser, count) {
+  const rows = () => browser.execute(() => [...document.querySelectorAll('.hub-log-row')]
+    .filter(row => ['Project', '프로젝트'].includes(row.querySelector('.hub-log-category')?.textContent))
+    .map(row => row.dataset.sequence));
+  await browser.waitUntil(async () => (await rows()).length === count,
+    { timeout: commandMs, timeoutMsg: 'Single Entry did not retain exactly one row for each Project effect' });
+  return rows();
+}
+
+export function projectManagementCase(installed, isolated = true, partial = false) {
   let installation;
   return defineNativeCase({
-    id: isolated ? 'project-management' : 'project-management-installed',
+    id: partial ? 'project-management-partial' : isolated ? 'project-management' : 'project-management-installed',
     presentation: 'background',
     configuredRunnerProfile: true,
-    ...(isolated ? {
-      async afterRestart(_browser, prior) {
+    ...(isolated && !partial ? {
+      async afterRestart(browser, prior) {
         const exited = await operationOwner(installation, prior.operation);
         assert.deepEqual(exited.identity, prior.managementProcess);
         assert.equal(exited.presence, 'dead', 'The original management process survived explicit Hub Exit');
+        assert.deepEqual(await projectLog(browser, prior.log.length), prior.log);
         return exited;
       },
     } : {}),
@@ -182,13 +192,25 @@ export function projectManagementCase(installed, isolated = true) {
         const draft = await browser.execute(() => document.querySelector('[data-registration-draft]').dataset.registrationDraft);
         return (await request(browser, 'registration.view', { draft_id: draft })).result;
       };
-      async function registrationStep(selector) {
+      async function registrationStep(selector, hide = false, expected = 'success') {
         const previous = await registrationView();
         await click(selector);
-        await browser.waitUntil(() => browser.execute(({ selector, id }) => {
+        if (hide) {
+          await browser.closeWindow();
+          await browser.waitUntil(async () => !await visible(browser), { timeout: commandMs });
+          await browser.switchToWindow('main');
+          assert.deepEqual(await hubIdentity(), before);
+          const draft = '.composer textarea';
+          const prior = (await hub.dom.state(draft)).value;
+          await hub.dom.changeValue(draft, 'Project work is independent of this draft.');
+          assert.equal((await hub.dom.state(draft)).value, 'Project work is independent of this draft.');
+          await hub.dom.changeValue(draft, prior);
+          await browser.switchToWindow(label);
+        }
+        await waitForSettings(browser, () => browser.execute(({ selector, id }) => {
           const node = document.querySelector(selector);
           return node?.getAttribute('aria-busy') === 'false' && node.dataset.registrationInteraction !== id;
-        }, { selector: registration, id: previous.interaction_id }), { timeout: startupMs, timeoutMsg: selector });
+        }, { selector: registration, id: previous.interaction_id }), selector, hide ? subagentCompletionMs : startupMs);
         const view = await registrationView();
         assert.equal(view.draft_id, previous.draft_id);
         assert.equal(view.interaction_id, view.operation_id);
@@ -196,10 +218,13 @@ export function projectManagementCase(installed, isolated = true) {
         assert.equal(operation.request_id, view.operation_id);
         assert.equal(operation.draft_id, view.draft_id);
         assert.equal(operation.terminal, true);
-        assert.equal(operation.outcome, 'success', JSON.stringify(operation.diagnostic));
+        assert.equal(operation.outcome, expected, JSON.stringify({
+          selector, screen: view.screen, guidance: view.guidance, diagnostic: operation.diagnostic,
+        }));
         return view;
       }
-      const selectRegistration = id => registrationStep(registration + ' ' + entry(id) + ' button');
+      const selectRegistration = (id, hide, outcome) =>
+        registrationStep(registration + ' ' + entry(id) + ' button', hide, outcome);
       async function registrationInput(id, value) {
         const view = await selectRegistration(id);
         assert.equal(view.user_action.kind, 'input');
@@ -233,9 +258,11 @@ export function projectManagementCase(installed, isolated = true) {
       await selectRegistration(link.entries.find(row => row.choice === 'git').id);
       link = await selectRegistration('continue');
       assert.equal(link.review_id, link.interaction_id);
-      await selectRegistration('link');
+      await selectRegistration('link', true);
       const linked = (await checkRegistrationList()).find(item => item.owner === 'Project' && item.project === 'linked');
       assert.ok(linked);
+      await browser.switchToWindow('main');
+      await open();
       await hub.dom.click(projectRow(linked) + ' button');
       await openRegistration('unlink');
       assert.equal((await registrationView()).selection_executes, true);
@@ -259,8 +286,45 @@ export function projectManagementCase(installed, isolated = true) {
       assert.equal((await hub.dom.state(registration + ' #project-registration-input')).value, 'fresh-project');
       await registrationStep(registration + ' form button[type="submit"]');
       await selectRegistration('__project_folder__');
-      await registrationInput('create_directory', 'created-in-picker');
-      assert.ok((await fs.stat(path.join(installation.root, 'created-in-picker'))).isDirectory());
+      await registrationInput('create_directory', 'test-repository');
+      assert.ok((await fs.stat(path.join(installation.root, 'test-repository'))).isDirectory());
+      await selectRegistration(folderId(path.join(installation.root, 'test-repository')));
+      await selectRegistration('current');
+      await registrationInput(company, 'Fixture Co');
+      await selectRegistration('continue');
+      await selectRegistration('type:General');
+      await selectRegistration('continue');
+      await selectRegistration('project.git.github_token');
+      await registrationInput('project.git.github_token/direct', 'fixture-token');
+      await selectRegistration('project.scm.git.transport');
+      await selectRegistration('project.scm.git.transport::https');
+      await selectRegistration('continue');
+      await selectRegistration('continue');
+      if (partial) {
+        const hook = path.join(installation.root, 'temp/external-fixture/remote.git/hooks/pre-receive');
+        await fs.writeFile(hook, '#!/bin/sh\necho project-fixture-receive-rejected >&2\nexit 1\n', { flag: 'wx', mode: 0o755 });
+        const failed = await selectRegistration('start', true, 'partial');
+        await browser.switchToWindow('main');
+        const badge = '[data-menu-trigger="project"] [data-project-errors="1"]';
+        await hub.wait(() => hub.dom.state(badge), 'Partial Create did not expose an unacknowledged error');
+        await browser.waitUntil(async () => (await browser.getWindowHandles()).includes('work-completion-toasts'),
+          { timeout: commandMs, timeoutMsg: 'Partial Create did not open the Hub notification stack' });
+        await browser.switchToWindow('work-completion-toasts');
+        await hub.wait(() => browser.execute(() => !![...document.querySelectorAll('button')].find(
+          node => node.textContent.includes('fresh-project') && node.textContent.includes('Partially completed'))),
+        'Project notification did not identify the partial Create');
+        assert.equal(await browser.execute(() => document.hasFocus()), false);
+        await browser.switchToWindow('main');
+        return { operation: failed.operation_id, log: await projectLog(browser, 4),
+          externalService: 'scripted GitHub and rejecting local bare Git peer' };
+      }
+      const created = await selectRegistration('start', true);
+      assert.equal(created.result?.project_id, 'fresh-project');
+      assert.ok((await checkRegistrationList()).some(item => item.owner === 'Project' && item.project === 'fresh-project'));
+      const attempts = await fs.readFile(path.join(installation.root, 'temp/external-fixture/temp/native-transport/create-attempts'), 'utf8');
+      assert.deepEqual(attempts.split(/\r?\n/), ['owner/test-repository', '']);
+      await browser.switchToWindow('main');
+      await open();
       async function settingsAction(id, label) {
         await browser.waitUntil(() => browser.execute(([selector, label]) => {
           const buttons = [...document.querySelectorAll('.management-settings .management-buttons button')];
@@ -348,7 +412,9 @@ export function projectManagementCase(installed, isolated = true) {
       assert.deepEqual(await hubIdentity(), before);
       const process = await operationOwner(installation, operation.request_id);
       assert.equal(process.presence, 'alive');
-      return { operation: operation.request_id, managementProcess: process.identity, retainedDraft: retained, projects: list.length };
+      const log = await projectLog(browser, 5);
+      return { operation: operation.request_id, managementProcess: process.identity, retainedDraft: retained,
+        projects: list.length, log, externalService: 'scripted GitHub and local bare Git peer' };
     },
   });
 }

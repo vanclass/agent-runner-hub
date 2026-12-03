@@ -49,7 +49,8 @@ export async function runProbe(args, { smoke = false } = {}) {
     configurationPresentation(runnerRoot), domInteractions, notificationSoundsCase, notificationSoundEventsCase(runnerRoot)];
   if (process.platform === 'win32') {
     cases.push(desktopWorkToastsCase, desktopWorkToastClickCase,
-      projectManagementCase(runnerRoot), projectManagementCase(runnerRoot, false));
+      projectManagementCase(runnerRoot), projectManagementCase(runnerRoot, false),
+      projectManagementCase(runnerRoot, true, true));
     for (const mode of ['background', 'minimized', 'tray', 'disabled']) {
       cases.push(runnerToastCase(runnerRoot, root, mode));
     }

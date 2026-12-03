@@ -6,7 +6,11 @@ import type { HubLanguage } from './preferences';
 
 export const managementWindow = 'project-management';
 export const managementAppearanceEvent = 'project-management-appearance';
-export const projectManagementAvailable = () => isTauri() && navigator.userAgent.includes('Windows');
+export const managementDestinationEvent = 'project-management-destination';
+export type ManagementDestination = { page: 'new' | 'link' | 'operations'; operationId?: string };
+export const projectManagementAvailable = () => isTauri() && navigator.userAgent.includes('Windows') &&
+  typeof (window as Window & { __TAURI_INTERNALS__?: { transformCallback?: unknown } })
+    .__TAURI_INTERNALS__?.transformCallback === 'function';
 
 export type Appearance = { language: HubLanguage; theme: 'light' | 'black' };
 export type ProjectIdentity = { owner: 'Workspace' } |
@@ -25,16 +29,19 @@ export type ManagementEvent = {
   outcome?: string; label?: string; message?: string; diagnostic?: Diagnostic;
   next_action?: string; requirement?: { kind: string; [key: string]: Json }; operation?: Operation;
   stage?: string; labels?: string[]; elapsed_seconds?: number; observation?: Json;
+  action?: string; project?: string | null;
   boundary?: string; evidence?: Json;
 };
 export type ManagementNotice =
-  { kind: 'event'; record: ManagementEvent } | { kind: 'failure'; failure: ManagementFailure };
+  { kind: 'event'; record: ManagementEvent } | { kind: 'failure'; failure: ManagementFailure } | { kind: 'drained' };
 export function subscribeProjectManagement(receive: (notice: ManagementNotice) => void) {
   return listen<ManagementNotice>('project-management-event', event => receive(event.payload));
 }
-export function showProjectManagement(installation: RunnerInstallation, appearance: Appearance) {
-  return invoke<void>('project_management_open', { root: installation.root, appearance });
+export function showProjectManagement(installation: RunnerInstallation, appearance: Appearance,
+  destination?: ManagementDestination, activate = false) {
+  return invoke<void>('project_management_open', { root: installation.root, appearance, destination, activate });
 }
+export const readManagementDestination = () => invoke<ManagementDestination | undefined>('project_management_destination');
 export function syncProjectManagementAppearance(appearance: Appearance) {
   return invoke('project_management_appearance', { appearance });
 }
@@ -77,6 +84,7 @@ export type Operation = {
 export type RegistrationKind = 'new' | 'link' | 'unlink';
 export type RegistrationView = {
   kind: RegistrationKind; draft_id: string; interaction_id: string; operation_id?: string;
+  inputIdentity?: string;
   screen: string; phase?: string; project_id?: string; directory?: string;
   busy: boolean; closed: boolean; entries: SettingsEntry[]; guidance?: string;
   back_available?: boolean; selection_executes?: boolean; consequences?: Json[];

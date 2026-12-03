@@ -25,6 +25,23 @@ const EVENT: &str = "project-management-event";
 const APPEARANCE: &str = "project-management-appearance";
 const READY_TIMEOUT: Duration = Duration::from_secs(45);
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(30);
+// CPython has already opened the management pipe as sys.stdin. Keep it for
+// the protocol and give native subprocesses a separate default input handle.
+const MANAGEMENT_ENTRY: &str = r#"
+import ctypes
+import msvcrt
+import os
+import runpy
+from ctypes import wintypes
+
+set_standard_handle = ctypes.WinDLL("kernel32", use_last_error=True).SetStdHandle
+set_standard_handle.argtypes = (wintypes.DWORD, wintypes.HANDLE)
+set_standard_handle.restype = wintypes.BOOL
+with open(os.devnull, "rb") as empty:
+    if not set_standard_handle(0xfffffff6, msvcrt.get_osfhandle(empty.fileno())):
+        raise ctypes.WinError(ctypes.get_last_error())
+    runpy.run_module("runner", run_name="__main__", alter_sys=True)
+"#;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -47,6 +64,7 @@ impl Failure {
 enum Notice {
     Event { record: Value },
     Failure { failure: Failure },
+    Drained,
 }
 
 type PendingResponse = mpsc::Sender<Result<Value, Failure>>;
@@ -259,6 +277,13 @@ impl Process {
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Appearance { language: String, theme: String }
 
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Destination {
+    page: String,
+    operation_id: Option<String>,
+}
+
 impl Appearance {
     fn title(&self) -> &'static str {
         if self.language == "ko" { "프로젝트 관리" } else { "Project Management" }
@@ -270,6 +295,7 @@ pub struct ProjectManagementProcess {
     root: Mutex<Option<String>>,
     process: Mutex<Option<(String, Process)>>,
     appearance: Mutex<Option<Appearance>>,
+    destination: Mutex<Option<Destination>>,
     // Serialize open/activate without holding any process or renderer-state lock.
     window_open: tauri::async_runtime::Mutex<()>,
     shutting_down: std::sync::atomic::AtomicBool,
@@ -295,10 +321,13 @@ impl ProjectManagementProcess {
         let verified = installation::resolve(&root).map_err(|e|
             Failure::new(FailureKind::Startup, format!("{}: {}", e.code, e.detail)))?;
         if self.closing() { return Err(Failure::new(FailureKind::Shutdown, "Hub is exiting")); }
-        let mut command = Command::new(verified.python);
-        command.args(["-B", "-m", "runner", "project", "manage", "--repo-root"])
+        // Keep the owned native process handle on the verified interpreter.
+        // The Windows venv launcher otherwise introduces a redirector process.
+        let mut command = Command::new(verified.interpreter);
+        command.args(["-I", "-B", "-c", MANAGEMENT_ENTRY, "project", "manage", "--repo-root"])
             .arg(&verified.root).current_dir(&verified.root);
         installation::clean_environment(&mut command);
+        command.env("__PYVENV_LAUNCHER__", verified.python);
         command.env("PYTHONIOENCODING", "utf-8");
         let process = Process::start(&command, notify)?;
         let ready = process.connection.methods();
@@ -311,7 +340,8 @@ impl ProjectManagementProcess {
 }
 
 #[tauri::command]
-pub async fn project_management_open<R: Runtime>(window: Window<R>, root: String, appearance: Appearance) -> Result<(), String> {
+pub async fn project_management_open<R: Runtime>(window: Window<R>, root: String, appearance: Appearance,
+    destination: Option<Destination>, activate: Option<bool>) -> Result<(), String> {
     if window.label() != "main" { return Err("Project Management opens from the Hub menu".into()); }
     let app = window.app_handle();
     let state = app.state::<Arc<ProjectManagementProcess>>();
@@ -327,7 +357,8 @@ pub async fn project_management_open<R: Runtime>(window: Window<R>, root: String
         *bound = Some(root);
     }
     project_management_appearance(window.clone(), Some(appearance.clone()))?;
-    let activate = window.is_focused().map_err(|e| e.to_string())?;
+    let activate = activate.unwrap_or(false) || window.is_focused().map_err(|e| e.to_string())?;
+    *state.destination.lock().unwrap() = destination;
     let secondary = match app.get_webview_window(LABEL) {
         Some(existing) => existing,
         None => WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App(format!("index.html?{LABEL}").into()))
@@ -339,6 +370,7 @@ pub async fn project_management_open<R: Runtime>(window: Window<R>, root: String
         let _ = secondary.destroy();
         return Err("Hub is exiting".into());
     }
+    secondary.emit("project-management-destination", ()).map_err(|e| e.to_string())?;
     if activate {
         crate::hub_window::activate(&secondary).and_then(|_| secondary.set_focus()).map_err(|e| e.to_string())?;
     } else {
@@ -346,6 +378,12 @@ pub async fn project_management_open<R: Runtime>(window: Window<R>, root: String
         unsafe { ShowWindow(hwnd.0, SW_SHOWNOACTIVATE); }
     }
     Ok(())
+}
+
+#[tauri::command]
+pub fn project_management_destination<R: Runtime>(window: Window<R>) -> Result<Option<Destination>, String> {
+    if window.label() != LABEL { return Err("Expected Project Management window".into()); }
+    Ok(window.state::<Arc<ProjectManagementProcess>>().destination.lock().unwrap().take())
 }
 
 #[tauri::command]
@@ -374,9 +412,7 @@ pub async fn project_management_connect<R: Runtime>(window: Window<R>) -> Result
         let root = owner.root.lock().unwrap().clone()
             .ok_or_else(|| Failure::new(FailureKind::Startup, "No verified Runner installation is selected"))?;
         owner.connect(root, move |notice| {
-            for label in ["main", LABEL] {
-                let _ = app.emit_to(EventTarget::webview_window(label), EVENT, &notice);
-            }
+            let _ = app.emit_to(EventTarget::webview_window(LABEL), EVENT, &notice);
         })
     }).await.map_err(|e| Failure::new(FailureKind::Transport, e.to_string()))?
 }
@@ -415,13 +451,24 @@ pub fn on_window_event<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
     }
 }
 
-pub fn shutdown<R: Runtime>(app: &AppHandle<R>) {
+fn settle<R: Runtime>(app: &AppHandle<R>) -> Option<Result<(), String>> {
     let owner = app.state::<Arc<ProjectManagementProcess>>();
     owner.shutting_down.store(true, std::sync::atomic::Ordering::Release);
     let mut active = owner.process.lock().unwrap();
-    if let Some((_, process)) = active.take() {
-        if let Err(error) = process.stop() {
-            eprintln!("Project Management shutdown: {error}");
-        }
-    }
+    active.take().map(|(_, process)| process.stop())
+}
+
+pub fn shutdown<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(Err(error)) = settle(app) { eprintln!("Project Management shutdown: {error}"); }
+}
+
+#[tauri::command]
+pub async fn project_management_settle<R: Runtime>(window: Window<R>) -> Result<Option<bool>, String> {
+    if window.label() != "main" { return Err("Expected main Hub window".into()); }
+    let app = window.app_handle().clone();
+    tauri::async_runtime::spawn_blocking(move || settle(&app).map(|result| {
+        let _ = app.emit_to(EventTarget::webview_window(LABEL), EVENT, Notice::Drained);
+        if let Err(error) = &result { eprintln!("Project Management shutdown: {error}"); }
+        result.is_ok()
+    })).await.map_err(|e| e.to_string())
 }

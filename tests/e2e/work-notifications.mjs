@@ -2,6 +2,57 @@ import { openAppEntry, appItem } from './application-menu.mjs';
 import { fixtureWav } from '../fixtures/notification-audio.mjs';
 
 export function registerWorkNotifications({ test, expect, transport, configure, create }) {
+  test('Project attention uses the desktop popup and exact operation destination', async ({ page }) => {
+    await transport(page, undefined, { work: true, auto: true, captureHubLog: true });
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'userAgent', { value: 'Windows desktop fixture' });
+      const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
+      window.projectEvent = (event, payload) => invoke('plugin:event|emit_to', {
+        target: { kind: 'WebviewWindow', label: 'main' }, event, payload,
+      });
+      native.invoke = async (command, args) => {
+        if (command === 'project_management_open') { window.openedProject = args.destination; return; }
+        if (command === 'desktop_work_toasts_settings') return;
+        if (command === 'desktop_work_toasts_open') return window.projectEvent('desktop-work-toasts-ready');
+        if (command === 'plugin:event|emit_to' && args.event === 'desktop-work-toasts-state') {
+          window.projectCards = args.payload.cards;
+          return;
+        }
+        return invoke(command, args);
+      };
+    });
+    await configure(page);
+    const draft = page.locator('.composer textarea');
+    await draft.fill('Keep typing');
+    await draft.focus();
+    const result = { operationId: 'exact-project-attempt', effect: 'settings', project: 'Game', outcome: 'partial' };
+    const update = results => page.evaluate(results => window.projectEvent('project-management-update',
+      { active: 2, results, requests: [], drained: false }), results);
+    await update([result, result]);
+    await expect(draft).toBeFocused();
+    const badge = page.locator('[data-menu-trigger="project"] .project-status-badge');
+    await expect(badge.locator('.project-status-error')).toHaveText('1');
+    await expect(badge.locator('.project-status-active')).toHaveText('2');
+    await expect(badge).toHaveAttribute('data-project-active', '2');
+    const cards = () => page.evaluate(() => window.projectCards);
+    await expect.poll(cards).toMatchObject([{ detail: result }]);
+    expect((await cards())[0].tabId).toBeUndefined();
+    await update([{ ...result, outcome: 'success' }, result]);
+    const entries = () => page.evaluate(() => window.__nativeFixture.logRecords.filter(record => record.component === 'project'));
+    await expect.poll(async () => (await entries()).map(entry => entry.actual)).toEqual(['partial', 'success']);
+    await page.evaluate(() => window.projectEvent('desktop-work-toast-clicked',
+      { projectNotice: window.projectCards[0].projectNotice }));
+    await expect.poll(() => page.evaluate(() => window.openedProject))
+      .toEqual({ page: 'operations', operationId: result.operationId });
+    await expect(badge.locator('.project-status-error')).toHaveCount(0);
+    await expect(draft).toHaveValue('Keep typing');
+    await update([result, { ...result, operationId: 'cancelled-operation', outcome: 'cancelled' },
+      { ...result, operationId: 'unchanged-operation', outcome: 'unchanged' }]);
+    await expect.poll(async () => (await entries()).map(entry => entry.actual))
+      .toEqual(['partial', 'success', 'cancelled', 'unchanged']);
+    await expect(badge).toHaveAttribute('data-project-errors', '0');
+  });
+
   test('work notifications follow live authoritative events across inactive tabs and reconnects', async ({ page }) => {
     const historical = { observation_id: 'terminal:1', origin: 'terminal', submission_request_id: null,
       run_mode: 'task-run', state: 'succeeded', admission: 'admitted', work_id: { kind: 'task', id: 'old' },

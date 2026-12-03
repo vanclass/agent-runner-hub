@@ -66,6 +66,8 @@ When copying is enabled, a card click writes the exact revision from the held Ta
 
 The native click proceeds after a clipboard failure or when revision evidence is absent. With activation enabled it uses the Hub's native activation operation to restore the same minimized or tray-hidden window and selects the originating Runner tab. With activation disabled, the Hub window and selected tab are left alone. Both branches dismiss only the card identified by its Runner tab and Work. The notification queue operates while the Hub is hidden. Explicit Exit destroys the notification window and releases the queue. [Windows tray lifecycle](runner_terminals.md#windows-tray-lifecycle)
 
+Project Management uses the same desktop queue for operation attention. Project cards carry the exact operation destination and use the Work interrupted or User action request sound preference. Selecting one opens that operation in the management window. See [Project Management integration](project_management.md#main-hub-integration).
+
 ## Single Entry boundary and reuse
 
 `EntryDefaults` carries requested Target, Provider-qualified model/reasoning/tier and account selections, Run Mode, explicit Direct Root and allocation policy. `projectEntryDefaults` validates and copies these nonsecret fields. The Runner allocation submenu offers always-new (the absent-policy default), reuse-same-mode and unrestricted reuse-idle. It uses the Single Entry selection writer and assignment edit lock. An empty account displays Select an account / 계정 선택 and requires explicit selection before submission. The assigned Runner supplies current settings and decides whether requested changes can apply.

@@ -5,8 +5,8 @@ import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 import { initializeHubLanguage, useHubTranslation } from './i18n';
 import { runModeLabel } from './runModeLabel';
 import { StatusMarker } from './Sidebar';
-import { toastKey, toastState, toastWindow, type DesktopToastState } from './desktopWorkToasts';
-import type { WorkCompletion } from './HubWorkNotifications';
+import { toastKey, toastState, toastWindow, type DesktopToast, type DesktopToastState } from './desktopWorkToasts';
+import { projectResultText } from './projectManagementResults';
 import './desktopWorkToasts.css';
 
 // 카드 높이입니다. 값을 늘리면 카드가 높아지고, 줄이면 더 많은 카드가 화면에 들어갑니다.
@@ -22,7 +22,7 @@ const empty: DesktopToastState = {
 const stackStyle = { '--toast-height': cardHeight + 'px', '--toast-radius': radius + 'px' } as CSSProperties;
 const viewport = () => ({ height: innerHeight, scale: devicePixelRatio });
 
-function visibleCards(previous: WorkCompletion[], cards: readonly WorkCompletion[], capacity: number) {
+function visibleCards(previous: DesktopToast[], cards: readonly DesktopToast[], capacity: number) {
   const retained = previous.slice(0, capacity);
   return retained.some(card => !cards.includes(card)) ? retained : cards.slice(0, capacity);
 }
@@ -99,7 +99,7 @@ export function DesktopWorkToastStack() {
 
 function ToastCards({ state }: { state: DesktopToastState }) {
   const [{ height, scale }, setViewport] = useState(viewport);
-  const [shown, setShown] = useState<WorkCompletion[]>([]);
+  const [shown, setShown] = useState<DesktopToast[]>([]);
   const host = useRef<HTMLDivElement>(null);
   const { t } = useHubTranslation();
   const capacity = Math.max(0, Math.floor((height + gap) / (cardHeight + gap)));
@@ -121,7 +121,14 @@ function ToastCards({ state }: { state: DesktopToastState }) {
   }, [state.cards, capacity]);
   useCardRegions(host, state.generation);
 
-  async function activate({ tabId, workId, revision }: WorkCompletion) {
+  async function activate(card: DesktopToast) {
+    if ('projectNotice' in card) {
+      await invoke('desktop_work_toasts_activate', {
+        projectNotice: card.projectNotice, generation: state.generation, activateHub: false,
+      }).catch(() => reportClientFailure('activate'));
+      return;
+    }
+    const { tabId, workId, revision } = card;
     if (state.copyRevision && revision) {
       await writeText(revision).catch(() => reportClientFailure('clipboard'));
     }
@@ -133,6 +140,9 @@ function ToastCards({ state }: { state: DesktopToastState }) {
   return <div ref={host} className="hub work-toast-stack" data-theme={state.theme} style={stackStyle}>
     {shown.map((card, index) => {
       const dismissing = !state.cards.includes(card);
+      const project = 'projectNotice' in card ? card.detail : undefined;
+      const marker = !project ? 'idle' : project.outcome === 'unverified' ? 'unknown'
+        : ['required', 'partial'].includes(project.outcome) ? 'attention' : 'failed';
       return <div className="work-toast-slot" key={toastKey(card)} style={{ bottom: index * (cardHeight + gap) }}>
         <button type="button" className={'work-toast-card' + (dismissing ? ' dismissing' : '')}
           disabled={dismissing} onClick={() => { void activate(card); }}
@@ -140,14 +150,15 @@ function ToastCards({ state }: { state: DesktopToastState }) {
             if (dismissing) setShown(current => visibleCards(current.filter(item => item !== card), state.cards, capacity));
           }}>
           <span className="work-toast-heading">
-            <span aria-hidden="true"><StatusMarker state="idle" /></span>
-            <span>{t('notificationSounds.workCompleted')}</span>
+            <span aria-hidden="true"><StatusMarker state={marker} /></span>
+            <span>{t(project ? 'project.title' : 'notificationSounds.workCompleted')}</span>
             <time dateTime={new Date(card.completedAt).toISOString()}>{time.format(card.completedAt)}</time>
           </span>
-          <strong className="work-toast-name" title={card.tabName}>{card.tabName}</strong>
+          {project && <strong className="work-toast-name">{projectResultText(project.effect, project.project, project.outcome)}</strong>}
+          {'tabId' in card && <><strong className="work-toast-name" title={card.tabName}>{card.tabName}</strong>
           <span className="work-toast-context" title={[runModeLabel(card.runMode), card.project].filter(Boolean).join(' · ')}>
             {runModeLabel(card.runMode)}{card.project ? ' · ' + card.project : ''}
-          </span>
+          </span></>}
         </button>
       </div>;
     })}

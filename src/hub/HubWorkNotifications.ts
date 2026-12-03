@@ -75,7 +75,7 @@ export class HubWorkNotifications {
     private readonly play: (sound: NotificationSound) => Promise<boolean>,
     private readonly completed: (work: WorkCompletion) => void) {}
 
-  private notify(category: NotificationCategory) {
+  notify(category: NotificationCategory) {
     const sound = selectedNotificationSound(this.selections(), category);
     if (sound !== null) void this.play(sound).catch(() => {});
   }

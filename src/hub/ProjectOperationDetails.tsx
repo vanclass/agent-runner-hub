@@ -1,6 +1,7 @@
 import { i18n, useHubTranslation, type MessageKey } from './i18n';
-import type { Diagnostic, Json, ManagementEvent, Operation } from './projectManagement';
-import { Review } from './ProjectSettingsView';
+import type { Diagnostic, ManagementEvent, Operation } from './projectManagement';
+import { asRecord as record } from './projectManagementResults';
+import { DiagnosticDetails, ResultEvidence } from './ProjectDiagnostic';
 
 const outcomes: Record<string, MessageKey> = {
   accepted: 'project.accepted', success: 'project.success', completed: 'project.completed',
@@ -12,57 +13,7 @@ export const readableLabel = (value: string) => value.replace(/[_-]+/g, ' ');
 export const outcomeLabel = (value: string, translate: (key: MessageKey) => string) =>
   outcomes[value] ? translate(outcomes[value]) : readableLabel(value);
 
-const evidenceFields = new Set([
-  'status', 'state', 'outcome', 'stage', 'phase', 'project_id', 'target_project', 'project_folder', 'project_root',
-  'project_identity', 'renamed_from', 'identity',
-  'registration_state', 'reactivated', 'project_type', 'product_name', 'scm', 'path', 'branch', 'revision',
-  'operations', 'operation', 'action', 'effect_id', 'component_id', 'component_operations', 'effects',
-  'completed_effect_ids', 'remaining_effect_ids', 'completed_side_effect_ids', 'pending_side_effect_ids',
-  'completed_checkpoints', 'completed_operations', 'written_paths', 'missing_configuration',
-  'entry_point_publication', 'final_git_publication', 'initial_build', 'publication', 'output_path',
-  'commit_created', 'published', 'failure_code', 'actual_result', 'recommended_next_action', 'diagnostic',
-  'report_path', 'artifact_path', 'child_failure_code', 'child_actual_result', 'child_recommended_next_action',
-  'matched', 'account_key_count', 'account_enumeration_verified', 'capability_reason',
-  'authenticated_user', 'usable_local_keys', 'algorithm', 'public_line',
-]);
-
-function record(value: Json | undefined) {
-  return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
-}
-
-function displayEvidence(value: Json): Json | undefined {
-  if (value == null) return;
-  if (Array.isArray(value)) {
-    const items = value.map(displayEvidence).filter((item): item is Json => item !== undefined);
-    return items.length ? items : undefined;
-  }
-  if (typeof value !== 'object') return value;
-  const fields: [string, Json][] = [];
-  for (const [key, item] of Object.entries(value)) {
-    if (!evidenceFields.has(key)) continue;
-    const display = key === 'effects' && record(item) === item ? Object.keys(record(item)) : displayEvidence(item);
-    if (display !== undefined) fields.push([key, display]);
-  }
-  return fields.length ? Object.fromEntries(fields) : undefined;
-}
-
-export function ResultEvidence({ value }: { value: Json }) {
-  const content = displayEvidence(value);
-  return content !== undefined ? <Review value={content} /> : null;
-}
-
-export function DiagnosticDetails({ diagnostic }: { diagnostic: Diagnostic }) {
-  const { t } = useHubTranslation();
-  return <dl className="management-diagnostic">
-    {diagnostic.failure_code && <div><dt>{t('project.diagnosticCode')}</dt><dd>{diagnostic.failure_code}</dd></div>}
-    {diagnostic.actual_result != null && <div><dt>{t('project.actualResult')}</dt>
-      <dd><ResultEvidence value={diagnostic.actual_result} /></dd></div>}
-    {diagnostic.recommended_next_action != null && <div><dt>{t('project.nextAction')}</dt>
-      <dd><ResultEvidence value={diagnostic.recommended_next_action} /></dd></div>}
-  </dl>;
-}
-
-function progressLabel(event: ManagementEvent, translate: (key: MessageKey) => string) {
+export function progressLabel(event: ManagementEvent, translate: (key: MessageKey) => string) {
   if (event.message || event.label || event.labels?.length) return event.message || event.label || event.labels?.join(' · ');
   const { event: state, work, domain } = record(event.observation);
   const labels = [event.stage, domain, work, state, event.boundary].filter(
@@ -71,13 +22,16 @@ function progressLabel(event: ManagementEvent, translate: (key: MessageKey) => s
     outcomeLabel(event.outcome ?? event.event, translate);
 }
 
-export function ProjectOperationDetails({ operation, events, disabled, inspect, cancel }: {
-  operation: Operation; events: ManagementEvent[]; disabled: boolean; inspect: () => void; cancel: () => void;
+export const elapsedLabel = (seconds: number) => new Intl.NumberFormat(i18n.language, {
+  style: 'unit', unit: 'second', maximumFractionDigits: 1,
+}).format(seconds);
+
+export function ProjectOperationDetails({ operation, events, disabled, inspect, cancel, openLog }: {
+  operation: Operation; events: ManagementEvent[]; disabled: boolean;
+  inspect: () => void; cancel: () => void; openLog: () => void;
 }) {
   const { t } = useHubTranslation();
-  const elapsed = (seconds: number) => new Intl.NumberFormat(i18n.language, {
-    style: 'unit', unit: 'second', maximumFractionDigits: 1,
-  }).format(seconds);
+  const elapsed = elapsedLabel;
   const progress = events.length ? events : [operation.last_progress, operation.last_checkpoint]
     .filter((event): event is ManagementEvent => event != null)
     .sort((a, b) => (a.elapsed_seconds ?? 0) - (b.elapsed_seconds ?? 0));
@@ -92,7 +46,7 @@ export function ProjectOperationDetails({ operation, events, disabled, inspect, 
     ?? [...events].reverse().find(event => event.diagnostic)?.diagnostic;
   const name = [operation.project, readableLabel(operation.operation), operation.action && readableLabel(operation.action)]
     .filter(Boolean).join(' · ');
-  return <li data-operation-id={operation.request_id} data-operation-terminal={operation.terminal}
+  return <li tabIndex={-1} data-operation-id={operation.request_id} data-operation-terminal={operation.terminal}
     data-operation-outcome={outcome} data-operation-state={operation.state}>
     <strong>{name}</strong>
     <span>{outcomeLabel(outcome, t)}{showState && ' · ' + outcomeLabel(operation.state, t)}</span>
@@ -104,7 +58,7 @@ export function ProjectOperationDetails({ operation, events, disabled, inspect, 
         stage ? progressLabel(stage, t) : readableLabel(operation.stage!)
       }</small>}
       {duration != null && <small>{t('project.elapsed')}: {elapsed(duration)}</small>}
-      {diagnostic && <DiagnosticDetails diagnostic={diagnostic} />}
+      {diagnostic && <DiagnosticDetails diagnostic={diagnostic} openLog={openLog} />}
       {!!progress.length && <details><summary>{t('project.progress')}</summary>
         <ol>{progress.map((event, index) => <li key={index}>
           {event.elapsed_seconds != null && <time>{elapsed(event.elapsed_seconds)}</time>}

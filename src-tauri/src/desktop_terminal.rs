@@ -23,7 +23,8 @@ pub fn configure<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
         desktop_work_toasts::desktop_work_toasts_client_failure,
         hub_window::configure_hub_tray, project_management::project_management_open,
         project_management::project_management_appearance, project_management::project_management_connect,
-        project_management::project_management_request]);
+        project_management::project_management_request, project_management::project_management_destination,
+        project_management::project_management_settle]);
     #[cfg(not(windows))]
     let builder = builder.invoke_handler(tauri::generate_handler![runner_resolve, runner_observe, runner_command,
         runner_presentation, runner_feature, runner_reference, runner_stage_clipboard, pty_open, pty_write, pty_resize, pty_ack, pty_close, local_file_preview, crate::hub_log::hub_log,

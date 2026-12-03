@@ -5,5 +5,6 @@
   "local": true,
   "windows": ["project-management"],
   "platforms": ["windows"],
-  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten", "core:window:allow-is-visible"]
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten", "core:event:allow-emit-to",
+    "core:window:allow-is-visible", "clipboard-manager:allow-write-text"]
 }
