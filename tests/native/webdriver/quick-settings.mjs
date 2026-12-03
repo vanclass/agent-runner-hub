@@ -36,7 +36,8 @@ export function quickSettings(runnerRoot) {
         });
         return browser.execute(() => [...document.querySelectorAll('.quick-popover button.quick-option')].map(node => ({
           value: node.lastElementChild.firstChild.textContent, selected: node.getAttribute('aria-current') === 'true',
-          enabled: node.getAttribute('aria-disabled') === 'false'
+          enabled: node.getAttribute('aria-disabled') === 'false',
+          isAction: node.hasAttribute('aria-label')
         })));
       }
       const close = () => hub.dom.click('.quick-grid > button[aria-expanded="true"]');
@@ -153,7 +154,7 @@ export function quickSettings(runnerRoot) {
         await observe(o => o.run_mode === (mode.value === 'Issue Run' ? 'issue-run' : 'task-run'));
         await click(7);
         const targets = await choices();
-        const target = targets.find(o => !o.selected && o.enabled);
+        const target = targets.find(o => !o.isAction && !o.selected && o.enabled);
         assert.ok(target, 'No enabled alternate Target (' + targets.length + ' choices, '
           + targets.filter(o => o.enabled).length + ' enabled)');
         await choose(targets, target);
