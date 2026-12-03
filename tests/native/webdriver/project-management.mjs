@@ -139,6 +139,12 @@ export function projectManagementCase(installed, isolated = true, partial = fals
     },
     async run(browser) {
       const hub = new HubActions(browser);
+      if (partial || diagnostic) {
+        await hub.settings.openMenu('settings');
+        await hub.dom.click('[data-menu-item="notification-sounds"]');
+        await hub.dom.click('[data-menu-item="work-popup"]');
+        await hub.dom.click('.application-menu-shield');
+      }
       const open = async () => {
         await hub.settings.openMenu('project');
         await hub.dom.click('[data-menu-item="project-management"]');

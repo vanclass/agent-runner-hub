@@ -167,7 +167,7 @@ export class HubPreferences {
   get logRetentionDays() { return this.value.hubLogRetentionDays ?? defaultRetentionDays; }
   get terminalTheme() { return this.value.terminalTheme ?? 'follow'; }
   get notificationSounds() { return this.value.notificationSounds ?? {}; }
-  get desktopWorkPopups() { return this.value.desktopWorkPopups ?? true; }
+  get desktopWorkPopups() { return this.value.desktopWorkPopups ?? false; }
   get desktopWorkDisplay() { return this.value.desktopWorkDisplay ?? null; }
   get desktopWorkDisplayName() { return this.value.desktopWorkDisplayName ?? null; }
   get desktopWorkCopyRevision() { return this.value.desktopWorkCopyRevision ?? false; }

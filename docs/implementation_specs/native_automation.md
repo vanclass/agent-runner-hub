@@ -219,6 +219,8 @@ composer, correlates the original Work start and completion, and records sidebar
 transitions through Running and settled Idle. An Unknown transition between two
 Running samples leaves the active-work sidebar check unverified.
 
+The Windows `desktop-work-toast-claude` case uses the configured Runner and Claude account in an owned Hub profile. It reuses an existing valid saved Direct Root and submits one read-only Pure Direct Run instruction. The case enables popups through Settings and observes the native popup window and originating tab card after Work settles. Select it with `--case desktop-work-toast-claude --runner-root <installed-root>`.
+
 The background Windows [`task-interrupt-resume` case](../../tests/native/webdriver/task-interrupt-resume.mjs)
 uses the normally installed Runner and an explicitly named disposable registered
 Project with local publication. It submits TaskRun work, interrupts it, and

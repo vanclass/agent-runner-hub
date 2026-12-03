@@ -154,7 +154,7 @@ export function useDesktopWorkToasts(sessions: Pick<RunnerSessions, 'get'>,
       }
     });
     return () => { active = false; };
-  }, [cards, theme, language, opened, ready, settings, clickSettings, preferences, report]);
+  }, [cards, theme, language, listening, opened, ready, settings, clickSettings, preferences, report]);
 
   const show = useCallback((work: DesktopToast) => {
     if (desktopWorkToastsAvailable() && preferences.desktopWorkPopups) setCards(current => [...current, work]);

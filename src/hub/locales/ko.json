@@ -166,6 +166,7 @@
     "title": "알림",
     "userRequest": "사용자 요청",
     "workCompleted": "작업 완료",
+    "taskPublished": "작업 게시 완료",
     "workInterrupted": "작업 중단",
     "selectorTitle": "{{category}} 알림음",
     "silent": "무음",

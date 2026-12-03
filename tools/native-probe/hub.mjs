@@ -56,6 +56,7 @@ export async function runProbe(args, { smoke = false } = {}) {
     for (const mode of ['background', 'minimized', 'tray', 'disabled']) {
       cases.push(runnerToastCase(runnerRoot, root, mode));
     }
+    cases.push(runnerToastCase(runnerRoot, root, 'background', 'claude'));
   }
   for (const surface of ['runner', 'single-entry']) {
     cases.push(semanticWorkCase(runnerRoot, root, surface));

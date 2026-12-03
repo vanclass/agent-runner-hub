@@ -165,7 +165,8 @@ export class RunnerWork {
   private readonly requests = new Map<number, WorkRequest>();
   private readonly seen = new Map<number, FeatureResult>();
   private readonly confirmedStarts = new WeakSet<WorkAttempt>();
-  constructor(private readonly transport: WorkTransport, private readonly changed: () => void) {}
+  constructor(private readonly transport: WorkTransport, private readonly changed: () => void,
+    private readonly observationApplied?: (attempt: WorkAttempt, previous?: WorkObservation) => void) {}
   private latest(attempts: readonly WorkAttempt[]) {
     let latest: WorkAttempt | undefined;
     for (const attempt of attempts) {
@@ -223,9 +224,13 @@ export class RunnerWork {
       && [native.invocation_id, native.thread_id, native.turn_id, native.instance_id]
         .every(id => typeof id === 'string' && id.length > 0);
   }
+  isPresented(attempt: WorkAttempt) {
+    return !isInputAttempt(attempt) && !this.previousAttempts.has(attempt)
+      && (!attempt.work || attempt.work.event_id > this.presentationAfter);
+  }
+
   get presentedAttempts() {
-    return this.attempts.filter(a => !isInputAttempt(a) && !this.previousAttempts.has(a)
-      && (!a.work || a.work.event_id > this.presentationAfter));
+    return this.attempts.filter(a => this.isPresented(a));
   }
   beginPresentation() {
     this.previousAttempts = new Set(this.attempts);
@@ -435,8 +440,10 @@ export class RunnerWork {
     if (!isInputAttempt(attempt) && work.terminal && !attempt.notified
       && ['succeeded', 'failed', 'interrupted', 'incomplete', 'rejected'].includes(work.outcome)) {
       attempt.notified = true;
-      this.unread ||= !this.viewed && this.presentedAttempts.includes(attempt);
+      this.unread ||= !this.viewed && this.isPresented(attempt);
     }
+    if (live && work.event_id !== previous?.event_id && this.isPresented(attempt))
+      this.observationApplied?.(attempt, previous);
     this.changed();
   }
   private request(request: WorkRequest, attempt?: WorkAttempt, attachmentLease?: symbol): Promise<FeatureResult> {

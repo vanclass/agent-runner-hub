@@ -143,6 +143,8 @@ function ToastCards({ state }: { state: DesktopToastState }) {
       const project = 'projectNotice' in card ? card.detail : undefined;
       const marker = !project ? 'idle' : project.outcome === 'unverified' ? 'unknown'
         : ['required', 'partial'].includes(project.outcome) ? 'attention' : 'failed';
+      const heading = 'projectNotice' in card ? 'project.title'
+        : card.runMode === 'task-run' ? 'notificationSounds.taskPublished' : 'notificationSounds.workCompleted';
       return <div className="work-toast-slot" key={toastKey(card)} style={{ bottom: index * (cardHeight + gap) }}>
         <button type="button" className={'work-toast-card' + (dismissing ? ' dismissing' : '')}
           disabled={dismissing} onClick={() => { void activate(card); }}
@@ -151,7 +153,7 @@ function ToastCards({ state }: { state: DesktopToastState }) {
           }}>
           <span className="work-toast-heading">
             <span aria-hidden="true"><StatusMarker state={marker} /></span>
-            <span>{t(project ? 'project.title' : 'notificationSounds.workCompleted')}</span>
+            <span>{t(heading)}</span>
             <time dateTime={new Date(card.completedAt).toISOString()}>{time.format(card.completedAt)}</time>
           </span>
           {project && <strong className="work-toast-name">{projectResultText(project.effect, project.project, project.outcome)}</strong>}

@@ -4,7 +4,7 @@ import type { ReferenceAdmission, ReferenceRequest, ReferenceSnapshot } from './
 import { RunnerImages } from './runnerImages';
 import { RunnerConfigService } from './RunnerConfigService';
 import type { RunnerOptionCatalogs } from './RunnerOptionCatalogs';
-import { RunnerWork } from './runnerWork';
+import { RunnerWork, type WorkAttempt, type WorkObservation } from './runnerWork';
 import { RunnerBrief } from './RunnerBrief';
 import { RunnerTypedRun } from './RunnerTypedRun';
 import { supportsRun, type RunRequest } from './runnerRunContract';
@@ -157,7 +157,8 @@ export class RunnerControl {
     if (this.attachmentLease === lease) { this.attachmentLease = undefined; this.changed(); }
   }
   constructor(private readonly emit: () => boolean | void, catalogs?: RunnerOptionCatalogs,
-    private readonly observeAccountUsage?: (payload: unknown) => void) {
+    private readonly observeAccountUsage?: (payload: unknown) => void,
+    observationApplied?: (attempt: WorkAttempt, previous?: WorkObservation) => void) {
     const changed = this.changed;
     const run = (id: string, request: RunRequest) =>
       invoke<FeatureAdmission>('runner_feature', { id, request: { feature: 'run', request } });
@@ -212,7 +213,7 @@ export class RunnerControl {
           : operation !== 'work.list' || !this.otherControlBusy && !this.assignmentLocked)
         && !this.config.busy && (operation === 'work.submit' || !this.images.busy || this.tabClosing && operation === 'work.list'),
       submit: (id, request) => invoke<FeatureAdmission>('runner_feature', { id, request: { feature: 'work', request } }),
-    }, changed);
+    }, changed, observationApplied);
   }
   start(id: string) {
     this.id = id;

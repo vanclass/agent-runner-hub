@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFile, stat } from 'node:fs/promises';
 import { defineNativeCase, BlockedPrerequisite, UnverifiedObservation } from '../../../tools/native-probe/case.mjs';
 import { startupMs, subagentCompletionMs } from '../../../tools/native-probe/limits.mjs';
 import { inspection, planRequest, readyInstalledHub, stopWatching, visibleConnection, visibleConfiguration, watchObservations } from './runner-flow.mjs';
@@ -6,6 +7,7 @@ import { executionReleased, observeSession, workSubmissions, workObservations } 
 import { HubActions } from './hub-actions.mjs';
 import { mountedRunner } from './mounted-runner.mjs';
 import { prepareRunnerToast, verifyRunnerToast } from './desktop-work-toasts.mjs';
+import { directPreference } from './provider-switch.mjs';
 
 async function quickDirect(browser, hub, connection, root) {
   const { admission, result } = await planRequest(browser, connection, { run_mode: 'pure-direct-run', root });
@@ -158,19 +160,19 @@ async function semanticWork(browser, hub, connection, workRoot, route, presentat
     throw new UnverifiedObservation(error.message);
   });
   if (!submitted) throw new UnverifiedObservation('Original work admission was not observed; do not resubmit');
-  assert.ok(completed?.started_event_id > 0, 'Canonical work start must be observed');
   assert.equal(completed.outcome, 'succeeded', 'Actual read-only Provider work must succeed');
   const identity = { tab: connection.tab, session: connection.session, generation: connection.generation };
-  const result = { originalRequestId: submitted.id, started: completed.started_event_id,
-    outcome: completed.outcome, identity, draftCleared: true };
+  const settlement = { originalRequestId: submitted.id, started: completed.started_event_id,
+    outcome: completed.outcome, identity };
+  if (popup) return { ...settlement, popup: await verifyRunnerToast(browser, popup, { tabName }) };
+  assert.ok(completed.started_event_id > 0, 'Canonical work start must be observed');
+  const result = { ...settlement, draftCleared: true };
   if (!presentation) {
     await hub.wait(async () => {
       return executionReleased(await hub.observations.snapshot(connection));
     }, 'Completed work did not release its owned execution');
     if (single) await hub.selectSingleEntry();
     assert.equal((await hub.instructionState(surface)).value, '', 'Canonical start clears the originating draft');
-    if (popup) return { ...result, executionReleased: true,
-      popup: await verifyRunnerToast(browser, popup, { tabName }) };
     if (quickSettings) {
       const verified = await visibleConfiguration(browser, connection);
       assert.equal(verified.current.run_mode, quickSettings.current.run_mode);
@@ -248,18 +250,32 @@ async function semanticWork(browser, hub, connection, workRoot, route, presentat
     accountAndModel: 'inherited from verified canonical startup configuration' };
 }
 
-export function runnerToastCase(runnerRoot, workRoot, mode) {
+export function runnerToastCase(runnerRoot, workRoot, mode, provider) {
   const displayed = mode !== 'disabled';
   const exercise = async browser => {
     const hub = new HubActions(browser);
     try {
       await hub.addRunner();
       const connection = await visibleConnection(browser, runnerRoot);
-      return await semanticWork(browser, hub, connection, workRoot, 'runner', false, mode);
+      if (provider === 'claude' && connection.snapshot.observation.selection.agent_id !== provider) {
+        await hub.edit('provider', 'Claude');
+        await hub.wait(async () => (await hub.observations.snapshot(connection)).observation?.selection.agent_id === provider,
+          'Configured Claude selection did not become effective');
+      }
+      const selection = (await hub.observations.snapshot(connection)).observation.selection;
+      const preference = provider ? await directPreference(runnerRoot) : undefined;
+      if (preference && !await stat(preference.root).then(info => info.isDirectory(), () => false))
+        throw new BlockedPrerequisite('Configured Claude Pure Direct Run requires a valid saved Direct Root');
+      try {
+        const evidence = await semanticWork(browser, hub, connection, preference?.root ?? workRoot, 'runner', false, mode);
+        return { ...evidence, provider: selection.agent_id, runMode: 'pure-direct-run' };
+      } finally {
+        if (preference) assert.deepEqual(await readFile(preference.file), preference.bytes, 'Shared Direct Root preference changed');
+      }
     } finally { await stopWatching(browser); }
   };
   return defineNativeCase({
-    id: 'desktop-work-toast-' + mode,
+    id: 'desktop-work-toast-' + (provider ?? mode),
     presentation: displayed ? 'nonactivating' : 'background',
     configuredRunnerProfile: true,
     ready: browser => readyInstalledHub(browser, runnerRoot),

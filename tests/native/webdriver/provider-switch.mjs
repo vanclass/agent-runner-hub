@@ -22,7 +22,7 @@ export function verifyProviderWorkSettings({ current }, desired) {
     serviceTier: current.service_tier, runMode: current.run_mode, root: current.root };
 }
 
-async function directPreference(runnerRoot) {
+export async function directPreference(runnerRoot) {
   const file = path.join(runnerRoot, 'local', 'config', 'direct-policy.json');
   const bytes = await readFile(file).catch(error => {
     throw new BlockedPrerequisite('Existing Direct Root preference unavailable: ' + error.code);

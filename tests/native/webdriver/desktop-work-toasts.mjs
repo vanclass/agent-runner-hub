@@ -92,12 +92,14 @@ export async function prepareRunnerToast(browser, hub, mode) {
   assert.ok(monitor, 'Hub display option must name an active GDI desktop surface');
   await hub.settings.openMenu('settings');
   await hub.dom.click('[data-menu-item="notification-sounds"]');
-  await hub.wait(() => hub.dom.state(`[data-menu-item="work-display-${display.number}"]`), 'Display menu unavailable');
-  await hub.dom.click(`[data-menu-item="work-display-${display.number}"]`);
-  if (mode === 'disabled') await hub.dom.click('[data-menu-item="work-popup"]');
+  if (mode !== 'disabled') {
+    await hub.dom.click('[data-menu-item="work-popup"]');
+    await hub.wait(() => hub.dom.state(`[data-menu-item="work-display-${display.number}"]`), 'Display menu unavailable');
+    await hub.dom.click(`[data-menu-item="work-display-${display.number}"]`);
+  }
   await hub.dom.click('.application-menu-shield');
   assert.equal(await browser.execute(() => JSON.parse(localStorage.getItem('agent-runner-hub.preferences.v1'))
-    .notificationSounds?.workCompleted ?? null), null, 'Work sound must be Silent');
+    ?.notificationSounds?.workCompleted ?? null), null, 'Work sound must be Silent');
   if (mode === 'minimized') {
     await browser.minimizeWindow();
     await hub.wait(() => command(browser, 'plugin:window|is_minimized'), 'Main Hub did not minimize');

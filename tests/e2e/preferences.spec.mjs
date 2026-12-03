@@ -75,13 +75,13 @@ test('desktop Work popup settings restore and default within version 1 preferenc
     });
     return { before, copyOnly, persisted, restored, rejected, reset, malformed };
   }, key);
-  expect(result.before).toEqual({ enabled: true, display: null, copyRevision: false, activateHub: true, issue: '' });
+  expect(result.before).toEqual({ enabled: false, display: null, copyRevision: false, activateHub: true, issue: '' });
   expect(result.copyOnly).toEqual({ ...result.before, enabled: false, display: 2, copyRevision: true });
   expect(result.persisted).toEqual({ ...legacy, desktopWorkPopups: false, desktopWorkDisplay: 2,
     desktopWorkCopyRevision: true, desktopWorkActivateHub: false });
   expect(result.restored).toEqual({ ...result.copyOnly, activateHub: false });
   expect(result.rejected).toEqual(result.restored);
-  expect(result.reset).toEqual(result.before);
+  expect(result.reset).toEqual({ ...result.before, enabled: true });
   expect(result.malformed).toEqual([true, true]);
 });
 test('saved Korean is ready for the first rendered shell and survives a new page', async ({ page, context }, testInfo) => {

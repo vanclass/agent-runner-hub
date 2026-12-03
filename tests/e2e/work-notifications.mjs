@@ -22,6 +22,9 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
       };
     });
     await configure(page);
+    await openAppEntry(page, 'settings', 'notification-sounds');
+    await appItem(page, 'work-popup').click();
+    await page.keyboard.press('Tab');
     const draft = page.locator('.composer textarea');
     await draft.fill('Keep typing');
     await draft.focus();
@@ -74,7 +77,7 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     const historical = { observation_id: 'terminal:1', origin: 'terminal', submission_request_id: null,
       run_mode: 'task-run', state: 'succeeded', admission: 'admitted', work_id: { kind: 'task', id: 'old' },
       execution_id: 'old', event_id: 2, started_event_id: 1, terminal: true, outcome: 'succeeded', code: '',
-      owner: 'task_completion', owner_revision: 0 };
+      owner: 'task_completion', owner_revision: 0, result: { published_revision: 'historical' } };
     await transport(page, undefined, { work: true, auto: true, workHistory: [historical], captureHubLog: true });
     await page.addInitScript(audio => {
       const native = window.__TAURI_INTERNALS__;
@@ -128,10 +131,20 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     }, [...fixtureWav()]);
 
     await configure(page);
+    await openAppEntry(page, 'settings', 'notification-sounds');
+    await expect(appItem(page, 'work-popup')).toContainText('Do not show');
+    await appItem(page, 'work-popup').click();
+    await page.keyboard.press('Tab');
+    const activePty = async () => {
+      const rows = page.locator('.terminal-host .xterm-rows');
+      await expect(rows).toContainText(/pty-\d+:/);
+      return (await rows.textContent()).match(/pty-\d+/)[0];
+    };
     await create(page);
+    const first = await activePty();
     await create(page);
-    const ids = await page.evaluate(() => [...window.__nativeFixture.sessions.keys()]);
-    const first = ids[0], second = ids[1];
+    const second = await activePty();
+    expect(second).not.toBe(first);
     const reads = () => page.evaluate(() => window.soundReads);
     const started = () => page.evaluate(() => window.soundStarts);
     const toastCards = () => page.evaluate(() => window.toastCards);
@@ -173,19 +186,21 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     await observation(first, 'issue-run', signal('required', 0, 'silent'));
     await observation(first, 'issue-run', signal('not_required', 0));
     const revision = ' ABC123 ';
-    await work(first, 20, 3, { state: 'succeeded', outcome: 'succeeded', terminal: true, result: { revision } });
+    const publication = { revision: 'unpublished-candidate', published_revision: revision };
+    await work(first, 20, 3, { started_event_id: 0, result: publication });
     await work(first, 21, 4, { state: 'interrupted', outcome: 'interrupted', terminal: true });
     await expect.poll(() => page.evaluate(() => typeof window.finishToastOpen)).toBe('function');
     expect(await toastCards()).toEqual([]);
     await page.evaluate(() => window.finishToastOpen());
     await expect.poll(toastCards).toMatchObject([{ workId: '["task","task-20",""]', runMode: 'task-run', revision }]);
+    await work(first, 20, 5, { state: 'succeeded', outcome: 'succeeded', terminal: true, result: publication });
     const outcomes = [
-      ['direct-run', 'direct_turn'], ['issue-run', 'issue'], ['subagent-run', 'subagent_turn'], ['task-run', 'task'],
+      ['pure-direct-run', 'direct_turn'], ['direct-run', 'direct_turn'], ['issue-run', 'issue'], ['subagent-run', 'subagent_turn'],
     ];
     for (const [index, [run_mode, kind]] of outcomes.entries()) {
-      await work(first, 30 + index, 5 + index, { run_mode,
+      await work(first, 30 + index, 6 + index, { run_mode, started_event_id: 0,
         work_id: { kind, id: 'result-' + index }, state: 'succeeded', outcome: 'succeeded', terminal: true,
-        result: { revision: run_mode === 'task-run' ? '  ' : revision } });
+        result: { revision } });
     }
     await expect.poll(async () => (await toastCards()).slice(1).map(card => card.runMode))
       .toEqual(outcomes.map(([mode]) => mode));
@@ -240,33 +255,38 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
       await f.publish(id);
       const previous = session.feature.observations.get('terminal:5');
       session.feature.observations.set(previous.observation_id,
-        { ...previous, event_id: 10, state: 'succeeded', outcome: 'succeeded', terminal: true });
+        { ...previous, event_id: 10, result: { published_revision: 'reconciled-publication' } });
       Object.assign(session, { subscription: 2, incomplete: false });
       await f.publish(id);
     }, second);
-    await expect.poll(started).toBe(5);
+    await expect.poll(async () => (await toastCards()).at(-1)?.revision).toBe('reconciled-publication');
+    expect(await started()).toBe(4);
     await work(second, 5, 10, {});
-    await work(second, 6, 11, { state: 'failed', outcome: 'failed', terminal: true });
+    await work(second, 5, 11, { state: 'succeeded', outcome: 'succeeded', terminal: true });
+    await expect.poll(started).toBe(5);
+    await work(second, 6, 12, { state: 'failed', outcome: 'failed', terminal: true });
     await expect.poll(started).toBe(6);
 
     await save('workCompleted', 'removed-test.wav');
     await page.evaluate(() => { window.removedSound = true; });
     const stored = () => page.evaluate(() => localStorage.getItem('agent-runner-hub.preferences.v1'));
     const saved = await stored();
-    await work(second, 7, 12, { state: 'succeeded', outcome: 'succeeded', terminal: true });
-    await work(second, 7, 12, {});
+    await work(second, 7, 13, { state: 'succeeded', outcome: 'succeeded', terminal: true,
+      result: { revision: 'candidate-only' } });
+    await work(second, 7, 13, {});
     await expect.poll(reads).toEqual([...Array(4).fill('request-test.wav'), 'success-test.wav',
       'interrupt-test.wav', 'removed-test.wav', 'removed-test.wav']);
     expect(await started()).toBe(7);
     expect(await stored()).toBe(saved);
     await save('workCompleted', 'Silent');
-    await work(second, 8, 13, { state: 'succeeded', outcome: 'succeeded', terminal: true });
+    await work(second, 8, 14, { state: 'succeeded', outcome: 'succeeded', terminal: true,
+      result: { published_revision: 'terminal-publication' } });
     await expect.poll(async () => (await toastCards()).map(card => JSON.parse(card.workId)[1]))
-      .toEqual(['task-20', 'task-5', 'task-7', 'task-8']);
+      .toEqual(['task-20', 'task-5', 'task-8']);
     expect(await page.evaluate(() => window.toastOpens)).toBe(1);
     const [firstCard, ...secondCards] = await toastCards();
     expect(secondCards.every(card => card.tabId === secondCards[0].tabId && card.tabId !== firstCard.tabId)).toBe(true);
-    expect(secondCards[0]).not.toHaveProperty('revision');
+    expect(secondCards[0].revision).toBe('reconciled-publication');
     await page.evaluate(card => window.toastEvent('desktop-work-toast-clicked', { ...card, activateHub: true }), secondCards[0]);
     await expect(page.locator('.runner-row.active')).toContainText(secondCards[0].tabName);
     await expect.poll(async () => (await toastCards()).map(card => card.workId))
@@ -277,7 +297,7 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     await preview.getByRole('option', { name: 'success-test.wav', exact: true }).click();
     await expect.poll(started).toBe(8);
     await page.evaluate(() => { window.holdEventSound = true; });
-    await work(second, 9, 14, { state: 'interrupted', outcome: 'interrupted', terminal: true });
+    await work(second, 9, 15, { state: 'interrupted', outcome: 'interrupted', terminal: true });
     await preview.getByRole('button', { name: 'Cancel', exact: true }).click();
     await page.evaluate(() => { window.holdEventSound = false; window.releaseEventSound(); });
     await expect.poll(started).toBe(9);
@@ -326,7 +346,8 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     await expect(appItem(page, 'work-display-primary')).toBeDisabled();
     await expect.poll(toastCards).toEqual([]);
     const soundCount = await started();
-    await work(second, 12, 15, { state: 'succeeded', outcome: 'succeeded', terminal: true });
+    await work(second, 12, 16, { state: 'succeeded', outcome: 'succeeded', terminal: true,
+      result: { published_revision: 'disabled-publication' } });
     await expect.poll(started).toBe(soundCount + 1);
     expect(await toastCards()).toEqual([]);
     await page.evaluate(() => {
@@ -337,7 +358,11 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     await expect(display).toHaveAttribute('aria-checked', 'true');
     await popup.click();
     await expect(display).toBeEnabled();
-    await work(first, 13, 16, { state: 'succeeded', outcome: 'succeeded', terminal: true });
+    // Another observation for the same Work still represents the publication suppressed while disabled.
+    await work(second, 17, 17, { work_id: { kind: 'task', id: 'task-12' },
+      state: 'succeeded', outcome: 'succeeded', terminal: true, result: { published_revision: 'disabled-publication' } });
+    await work(first, 13, 16, { state: 'succeeded', outcome: 'succeeded', terminal: true,
+      result: { published_revision: 'enabled-publication' } });
     await expect.poll(async () => (await toastCards()).map(card => JSON.parse(card.workId)[1])).toEqual(['task-13']);
     expect(await page.evaluate(() => window.toastOpens)).toBe(1);
     await expect.poll(started).toBe(soundCount + 2);
