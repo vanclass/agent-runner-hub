@@ -1,3 +1,5 @@
+import { hubStorage } from './hubStorage';
+
 export const hubAccountUsageKey = 'agent-runner-hub.account-usage.v1';
 
 const fields = [
@@ -126,7 +128,7 @@ export class HubAccountUsage {
   private restore(): readonly TrackedAccount[] {
     const accounts: TrackedAccount[] = [];
     try {
-      const raw = localStorage.getItem(hubAccountUsageKey);
+      const raw = hubStorage.getItem(hubAccountUsageKey);
       const value: unknown = raw === null ? [] : JSON.parse(raw);
       if (Array.isArray(value)) {
         for (const candidate of value) {
@@ -141,7 +143,7 @@ export class HubAccountUsage {
 
   private persist(accounts: readonly TrackedAccount[]) {
     try {
-      localStorage.setItem(hubAccountUsageKey, JSON.stringify(accounts));
+      hubStorage.setItem(hubAccountUsageKey, JSON.stringify(accounts));
       return true;
     } catch {
       return false;

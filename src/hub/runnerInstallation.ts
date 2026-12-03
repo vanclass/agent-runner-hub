@@ -1,4 +1,5 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
+import { hubStorage } from './hubStorage';
 import { errorText, HubError, msg, type MessageKey } from './i18n';
 
 export type RunnerInstallation = { root: string; python: string };
@@ -25,10 +26,10 @@ export function launchFailure(location: string, reason: unknown, verifying = fal
 const storageKey = 'agent-runner-hub.installation';
 
 export function savedRunnerLocation() {
-  try { return localStorage.getItem(storageKey) ?? ''; } catch { return ''; }
+  try { return hubStorage.getItem(storageKey) ?? ''; } catch { return ''; }
 }
 export function saveRunnerLocation(root: string) {
-  try { localStorage.setItem(storageKey, root); } catch { /* Verification remains valid for this window. */ }
+  try { hubStorage.setItem(storageKey, root); } catch { /* Verification remains valid for this window. */ }
 }
 const resolving = new Map<string, Promise<RunnerInstallation>>();
 

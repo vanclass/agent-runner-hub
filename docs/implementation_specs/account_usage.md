@@ -10,7 +10,7 @@ The Windows native Local Control client includes `account.usage.changed` from so
 
 The store keys each account by the exact, case-sensitive `agent_id` and `profile_name` pair and retains a separate `account_label` from the newest sample. Each supplied field carries its own `observed_at_unix_us`. A newer sample replaces only the fields it supplies. An older sample can fill a field with older or missing evidence, and the first retained value wins a timestamp tie. Explicit null records unavailability at that time. Zero remains a value, reset timestamps are independent of percentages, and decimal strings retain the exact received text.
 
-The store restores tracked accounts and field timestamps from the dedicated `agent-runner-hub.account-usage.v1` key in Hub origin-local storage at startup. Runner process shutdown, tab removal and selection changes do not remove tracked accounts. `subscribe` and `getSnapshot` expose immutable, reactive account snapshots. `remove(agentId, profileName)` removes the local record after successfully saving the remaining accounts. A later valid observation can register the account again.
+The store restores tracked accounts and field timestamps from the dedicated `agent-runner-hub.account-usage.v1` key in [the instance's Hub storage](hub_preferences.md#independent-preference-storage). A transient process begins with empty history and keeps new observations in memory. Runner process shutdown, tab removal and selection changes do not remove tracked accounts. `subscribe` and `getSnapshot` expose immutable, reactive account snapshots. `remove(agentId, profileName)` removes the local record after successfully saving the remaining accounts. A later valid observation can register the account again.
 
 ## Sidebar presentation
 

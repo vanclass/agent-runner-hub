@@ -1,4 +1,5 @@
 import type { EntryDefaults } from './singleEntry';
+import { hubStorage } from './hubStorage';
 import { isSessionProvider } from './runnerConfigContract';
 import type { DomainDisplay } from './RunnerNavigation';
 import { defaultRetentionDays, validRetentionDays } from './HubLog';
@@ -113,7 +114,7 @@ export class HubPreferences {
   private committed: string | null = null;
   constructor() {
     try {
-      const raw = localStorage.getItem(hubPreferencesKey);
+      const raw = hubStorage.getItem(hubPreferencesKey);
       this.committed = raw;
       if (raw === null) return;
       const value: unknown = JSON.parse(raw);
@@ -197,8 +198,8 @@ export class HubPreferences {
     if (raw === this.committed) return;
     try {
       // Do not replace data modified by another window after this store loaded it.
-      if (localStorage.getItem(hubPreferencesKey) !== this.committed) { this.retainOriginal(); return; }
-      localStorage.setItem(hubPreferencesKey, raw);
+      if (hubStorage.getItem(hubPreferencesKey) !== this.committed) { this.retainOriginal(); return; }
+      hubStorage.setItem(hubPreferencesKey, raw);
       this.committed = raw;
       this.issue = '';
     } catch (reason) { this.issue = msg('preferences.saveFailed', { diagnostic: errorText(reason) }); }

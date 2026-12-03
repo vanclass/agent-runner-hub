@@ -59,6 +59,42 @@ export async function executeCase(spec, environment, resources) {
     startedAt: new Date().toISOString(), stage: 'prerequisites', stages: {},
     focusRequired: focusRequired ? 'input requires existing Computer Use ownership' : 'not requested' };
   let owner, browser, failure;
+  const peers = new Set();
+  async function openPeer() {
+    assert.equal(environment.platform, 'win32');
+    assert.equal(testCase.presentation, 'background');
+    const owner = await resources.startPeer();
+    let browser;
+    const peer = {
+      async snapshot() {
+        const state = await owner.request('snapshot');
+        noActivation(state);
+        assert.equal(state.visible, false);
+        assert.equal(state.pid, owner.pid);
+        return state;
+      },
+      async close() {
+        try {
+          if (browser) await endSession(browser, environment.platform);
+        } finally {
+          browser = undefined;
+          const result = await owner.stop();
+          peers.delete(peer);
+          noActivation(result);
+          assert.equal(result.stopped, true);
+          assert.equal(result.forced, false);
+          assert.equal(result.exitCode, 0);
+          assert.equal(result.listenerReleased, true);
+        }
+      },
+    };
+    peers.add(peer);
+    await until(async () => (await peer.snapshot()).hwnd, resources.signal);
+    await until(async () => (await owner.request('listener')).listeners.length, resources.signal);
+    browser = await owner.connect();
+    await testCase.ready(browser, { profile: environment.profile, executable: environment.executable });
+    return { ...peer, browser };
+  }
   try {
     owner = await resources.start();
     evidence.pid = owner.pid;
@@ -104,7 +140,8 @@ export async function executeCase(spec, environment, resources) {
     }
     evidence.stage = 'assertions';
     evidence.observations = await testCase.run(browser, focusRequired
-      ? Object.freeze({ pid: owner.pid, hwnd: evidence.stages.initial.hwnd }) : undefined);
+      ? Object.freeze({ pid: owner.pid, hwnd: evidence.stages.initial.hwnd })
+      : testCase.concurrent ? Object.freeze({ openPeer, snapshot: () => owner.request('snapshot') }) : undefined);
     if (testCase.afterRestart) {
       if (testCase.presentation === 'background') {
         evidence.stages.beforeRestart = await owner.request('snapshot');
@@ -132,7 +169,8 @@ export async function executeCase(spec, environment, resources) {
       browser = await resources.connect();
       noActivation(await owner.request('snapshot'));
       await testCase.ready(browser, { profile: environment.profile, executable: environment.executable });
-      evidence.restartObservations = await testCase.afterRestart(browser, evidence.observations);
+      evidence.restartObservations = await testCase.afterRestart(browser, evidence.observations,
+        testCase.concurrent ? () => owner.request('snapshot') : undefined);
     }
     evidence.stages.afterActions = await owner.request('snapshot');
     if (focusRequired) {
@@ -161,6 +199,10 @@ export async function executeCase(spec, environment, resources) {
     evidence.failure = { stage: evidence.stage, name: error.name, message: error.message };
   } finally {
     const cleanupErrors = [];
+    for (const peer of peers) {
+      try { await peer.close(); }
+      catch (error) { cleanupErrors.push({ stage: 'peer-teardown', message: error.message }); }
+    }
     let mayTeardown = true;
     if (focusRequired && browser) {
       try { evidence.settlement = await testCase.settle(browser); }

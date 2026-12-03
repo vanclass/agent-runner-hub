@@ -1,6 +1,7 @@
 param([Parameter(Mandatory=$true)][string]$Executable, [Parameter(Mandatory=$true)][int]$Port,
       [Parameter(Mandatory=$true)][int]$BudgetMs, [int]$WindowWidth = 0)
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 Add-Type -TypeDefinition @"
 using System;
 using System.Collections.Concurrent;
@@ -30,12 +31,17 @@ public static class ProbeWindows {
     EnumWindows((h,l) => {
       uint p; GetWindowThreadProcessId(h,out p);
       if(p == pid) {
-        var title = new StringBuilder(256); GetWindowText(h,title,title.Capacity);
-        if(title.ToString() == "AgentRunnerHub native probe") { found=h; return false; }
+        var title = Title(h);
+        if(title == "AgentRunnerHub native probe" || title.StartsWith("AgentRunnerHub \u2014 ")) {
+          found=h; return false;
+        }
       }
       return true;
     }, IntPtr.Zero);
     return found;
+  }
+  public static string Title(IntPtr h) {
+    var title = new StringBuilder(256); GetWindowText(h,title,title.Capacity); return title.ToString();
   }
   public static bool ForegroundAbove(IntPtr h) {
     var foreground = GetForegroundWindow();
@@ -57,7 +63,7 @@ $started = $false
 function Snapshot {
   if ($owned.HasExited) { throw "Owned Hub exited: $($owned.ExitCode)" }
   $window = [ProbeWindows]::Window($owned.Id)
-  return @{ pid=$owned.Id; hwnd=$window.ToInt64(); visible=[ProbeWindows]::IsWindowVisible($window);
+  return @{ pid=$owned.Id; hwnd=$window.ToInt64(); title=[ProbeWindows]::Title($window); visible=[ProbeWindows]::IsWindowVisible($window);
     foreground=[ProbeWindows]::GetForegroundWindow().ToInt64(); initialForeground=$initialForeground;
     foregroundAbove=[ProbeWindows]::ForegroundAbove($window);
     activationObserved=([ProbeWindows]::ForegroundPids.ToArray() -contains [uint32]$owned.Id) }

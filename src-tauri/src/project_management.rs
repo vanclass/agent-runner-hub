@@ -296,8 +296,9 @@ pub struct Destination {
 }
 
 impl Appearance {
-    fn title(&self) -> &'static str {
-        if self.language == "ko" { "프로젝트 관리" } else { "Project Management" }
+    fn title(&self, instance: &crate::hub_instance::Instance) -> String {
+        let base = if self.language == "ko" { "프로젝트 관리" } else { "Project Management" };
+        instance.title(base, &self.language)
     }
 }
 
@@ -372,10 +373,13 @@ pub async fn project_management_open<R: Runtime>(window: Window<R>, root: String
     *state.destination.lock().unwrap() = destination;
     let secondary = match app.get_webview_window(LABEL) {
         Some(existing) => existing,
-        None => WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App(format!("index.html?{LABEL}").into()))
-            .title(appearance.title()).inner_size(890., 640.).min_inner_size(520., 380.)
-            .visible(false).focused(false).decorations(true).resizable(true)
-            .build().map_err(|e| e.to_string())?,
+        None => {
+            let instance = app.state::<crate::hub_instance::Instance>();
+            let builder = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App(format!("index.html?{LABEL}").into()))
+                .title(appearance.title(&instance)).inner_size(890., 640.).min_inner_size(520., 380.)
+                .visible(false).focused(false).decorations(true).resizable(true);
+            instance.webview(builder).build().map_err(|e| e.to_string())?
+        }
     };
     if state.closing() {
         let _ = secondary.destroy();
@@ -404,7 +408,8 @@ pub fn project_management_appearance<R: Runtime>(window: Window<R>, appearance: 
         ("main", Some(value)) => {
             *state.appearance.lock().unwrap() = Some(value.clone());
             if let Some(secondary) = window.app_handle().get_webview_window(LABEL) {
-                secondary.set_title(value.title()).map_err(|e| e.to_string())?;
+                let instance = window.state::<crate::hub_instance::Instance>();
+                secondary.set_title(&value.title(&instance)).map_err(|e| e.to_string())?;
                 secondary.emit(APPEARANCE, &value).map_err(|e| e.to_string())?;
             }
             Ok(Some(value))

@@ -1,0 +1,140 @@
+import assert from 'node:assert/strict';
+import { BlockedPrerequisite, defineNativeCase } from '../../../tools/native-probe/case.mjs';
+import { sameInstallation } from './config-contract.mjs';
+import { HubActions } from './hub-actions.mjs';
+import { visibleConnection } from './runner-flow.mjs';
+
+const persistentTitle = 'AgentRunnerHub native probe';
+const transientTitle = 'AgentRunnerHub — Transient Instance';
+const koreanTitle = 'AgentRunnerHub — 임시 인스턴스';
+const tabList = async hub => (await hub.tabs.inventory()).domains.flatMap(domain => domain.tabs);
+const savedHubState = browser => browser.execute(() => ({
+  installation: localStorage.getItem('agent-runner-hub.installation'),
+  preferences: localStorage.getItem('agent-runner-hub.preferences.v1'),
+  workspace: localStorage.getItem('agent-runner-hub.workspace.v1'),
+}));
+const hubStorageKeys = browser => browser.execute(() =>
+  Object.keys(localStorage).filter(key => key.startsWith('agent-runner-hub.')));
+const appendFixtureEvent = (browser, code) => browser.execute(code => window.__TAURI_INTERNALS__.invoke('hub_log', {
+  request: { retentionDays: 30, event: { component: 'system', operation: 'connection', runner: '',
+    target: '', expected: 'confirmed-outcome', actual: 'ready', code, nextAction: '' } },
+}), code);
+
+async function install(hub, runnerRoot) {
+  await hub.installationPath(runnerRoot);
+  const state = await hub.verifyInstallation();
+  if (state.rejection) throw new BlockedPrerequisite('Installed Runner verification: ' + state.rejection);
+  assert.equal(state.open, false);
+}
+
+async function assertFresh(peer) {
+  const hub = new HubActions(peer.browser);
+  assert.equal((await peer.snapshot()).title, transientTitle);
+  assert.deepEqual(await hubStorageKeys(peer.browser), []);
+  assert.equal((await hub.installationState()).open, true);
+  assert.equal((await hub.dom.state('.runner-location input')).value, '');
+  assert.equal((await hub.settings.appearance()).theme, 'light');
+  assert.equal((await hub.settings.appearance()).language, 'en');
+  assert.equal((await tabList(hub)).length, 0);
+  assert.equal(await peer.browser.execute(() => !!document.querySelector('.account-usage-empty')), true);
+  assert.deepEqual(await hub.logs.history(), { records: [], issue: null });
+  return hub;
+}
+
+export function instanceStorage(runnerRoot) {
+  let survivor;
+  return defineNativeCase({
+    id: 'instance-storage',
+    presentation: 'background',
+    concurrent: true,
+    configuredRunnerProfile: true,
+    async ready(browser) {
+      await browser.waitUntil(() => browser.execute(() => document.readyState === 'complete'
+        && !!document.querySelector('.installation-setup[open], .shell-body')));
+    },
+    async run(browser, { openPeer, snapshot }) {
+      if (!runnerRoot) throw new BlockedPrerequisite('Select --runner-root with the existing installed Runner.');
+      const primary = new HubActions(browser);
+      assert.equal((await snapshot()).title, persistentTitle);
+      // Use a previously ended tab so independent Runner observations cannot
+      // legitimately rewrite the persistent workspace during the comparison.
+      const tab = await browser.execute(installationRoot => {
+        const id = crypto.randomUUID();
+        localStorage.setItem('agent-runner-hub.workspace.v1', JSON.stringify({
+          version: 1, tabs: [{ id, name: 'Persistent fixture', createdOrder: 1, installationRoot, launchOnOpen: false }],
+        }));
+        return id;
+      }, runnerRoot);
+      await primary.settings.setTheme('black');
+      await install(primary, runnerRoot);
+      assert.ok(sameInstallation((await primary.installationState()).saved, runnerRoot));
+      await primary.wait(async () => (await tabList(primary)).some(row => row.id === tab),
+        'Persistent Hub did not restore the existing workspace tab');
+      const initialHistory = await appendFixtureEvent(browser, 'PERSISTENT_INSTANCE_FIXTURE');
+      assert.equal(initialHistory.issue, null);
+      const originalLog = initialHistory.records.find(record => record.code === 'PERSISTENT_INSTANCE_FIXTURE');
+      assert.ok(originalLog);
+      const saved = await savedHubState(browser);
+      assert.ok(saved.workspace?.includes(tab));
+
+      const transient = await openPeer();
+      const hub = await assertFresh(transient);
+      await hub.settings.edit('language', 'ko');
+      await hub.wait(async () => (await transient.snapshot()).title === koreanTitle, 'Missing localized native window title');
+      await hub.settings.edit('language', 'en');
+      await install(hub, runnerRoot);
+      assert.equal((await tabList(hub)).length, 0);
+      await hub.settings.edit('confirmRemoval', false);
+      assert.equal((await hub.settings.field('confirmRemoval')).checked, false);
+      const disposableTab = await hub.tabs.add();
+      const connected = await visibleConnection(transient.browser, runnerRoot);
+      assert.equal(connected.tab, disposableTab);
+      await hub.wait(async () => (await hub.logs.history()).records.some(record =>
+        record.operation === 'connection' && record.actual === 'ready'), 'Transient connection log was not captured');
+      const transientHistory = await appendFixtureEvent(transient.browser, 'TRANSIENT_INSTANCE_FIXTURE');
+      assert.equal(transientHistory.issue, null);
+      assert.ok(transientHistory.records.some(record => record.code === 'TRANSIENT_INSTANCE_FIXTURE'));
+      const transientObservedUsage = await transient.browser.execute(() => !!document.querySelector('.account-usage-account'));
+      await hub.tabs.requestRemoval(disposableTab);
+      await hub.wait(async () => !!(await hub.tabs.removalPrompt()) || !(await tabList(hub)).length,
+        'Transient Runner removal did not begin');
+      if (await hub.tabs.removalPrompt()) await hub.tabs.confirmRemoval();
+      await hub.wait(async () => !(await tabList(hub)).length, 'Transient Runner tab removal did not settle');
+      assert.deepEqual(await hubStorageKeys(transient.browser), []);
+      assert.ok(JSON.stringify(await savedHubState(browser)) === JSON.stringify(saved),
+        'Persistent installation, preferences, or workspace changed during transient use');
+      const persistentLog = (await primary.logs.history()).records;
+      assert.deepEqual(persistentLog.find(row => row.sequence === originalLog.sequence), originalLog);
+      assert.ok(!persistentLog.some(row => row.code === 'TRANSIENT_INSTANCE_FIXTURE'));
+      await transient.close();
+
+      survivor = await openPeer();
+      await assertFresh(survivor);
+      // Seed one valid saved account in the disposable persistent profile for restoration.
+      await browser.execute(() => {
+        localStorage.setItem('agent-runner-hub.account-usage.v1', JSON.stringify([{
+          agent_id: 'codex', profile_name: 'ownership-fixture', account_label: 'Persisted account fixture',
+          observations: { five_hour_remaining_percent: { value: '72', observed_at_unix_us: Date.now() * 1000 } },
+        }]));
+      });
+      return { tab, originalLog, savedPreference: 'black', persistentTitle, transientTitle, koreanTitle,
+        installedRunnerReachedReady: true, transientTabRemoved: true, transientRelaunchEmpty: true, transientObservedUsage };
+    },
+    async afterRestart(browser, before, snapshot) {
+      const hub = new HubActions(browser);
+      assert.equal((await snapshot()).title, persistentTitle);
+      assert.equal((await survivor.snapshot()).title, transientTitle);
+      await assertFresh(survivor);
+      await hub.wait(async () => !(await hub.installationState()).open
+        && (await tabList(hub)).some(tab => tab.id === before.tab && tab.name === 'Persistent fixture'),
+      'New owner did not restore the saved installation and tab');
+      assert.equal((await hub.settings.appearance()).theme, before.savedPreference);
+      assert.ok(await browser.execute(() =>
+        [...document.querySelectorAll('.account-usage-account-heading span')]
+          .some(label => label.textContent === 'Persisted account fixture')));
+      assert.deepEqual((await hub.logs.history()).records.find(row => row.sequence === before.originalLog.sequence),
+        before.originalLog);
+      return { originalSettingsTabAndLogRestored: true, existingTransientRemainedTransient: true };
+    }
+  });
+}

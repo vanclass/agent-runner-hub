@@ -14,7 +14,7 @@ pub fn configure<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
     #[cfg(windows)]
     let builder = builder.invoke_handler(tauri::generate_handler![runner_resolve, runner_observe, runner_refresh_observation, runner_command,
         runner_presentation, runner_terminal_geometry, runner_feature, runner_reference, runner_images_list, runner_image_read, runner_stage_clipboard, pty_open, pty_write,
-        pty_resize, pty_ack, pty_close, local_file_preview, crate::hub_log::hub_log,
+        pty_resize, pty_ack, pty_close, local_file_preview, crate::hub_log::hub_log, crate::hub_instance::hub_instance_language,
         crate::notification_sounds::list_notification_sounds, crate::notification_sounds::read_notification_sound,
         crate::notification_sounds::open_notification_sound_folder,
         desktop_work_toasts::desktop_work_toasts_open, desktop_work_toasts::desktop_work_toasts_ready,
@@ -28,12 +28,13 @@ pub fn configure<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
     #[cfg(not(windows))]
     let builder = builder.invoke_handler(tauri::generate_handler![runner_resolve, runner_observe, runner_command,
         runner_presentation, runner_feature, runner_reference, runner_stage_clipboard, pty_open, pty_write, pty_resize, pty_ack, pty_close, local_file_preview, crate::hub_log::hub_log,
+        crate::hub_instance::hub_instance_language,
         crate::notification_sounds::list_notification_sounds, crate::notification_sounds::read_notification_sound,
         crate::notification_sounds::open_notification_sound_folder]);
     #[cfg(windows)]
     let builder = builder.manage(desktop_work_toasts::State::default())
         .manage(Arc::new(project_management::ProjectManagementProcess::default()));
-    builder.manage(Arc::new(crate::hub_log::Store::default())).manage(Arc::new(Sessions::default()))
+    builder.manage(Arc::new(Sessions::default()))
         .on_window_event(|window, event| {
             #[cfg(windows)]
             {
@@ -104,7 +105,10 @@ async fn runner_stage_clipboard<R: Runtime>(window: Window<R>, state: State<'_, 
     png: Vec<u8>) -> Result<String, String> {
     let session = state.owned(&id, window.label())?;
     #[cfg(windows)]
-    let root = pty::clipboard::staging_root(window.path().app_local_data_dir().map_err(|error| error.to_string()))?;
+    let root = match window.state::<crate::hub_instance::Instance>().scratch_path() {
+        Some(scratch) => scratch.join("clipboard"),
+        None => pty::clipboard::staging_root(window.path().app_local_data_dir().map_err(|error| error.to_string()))?,
+    };
     #[cfg(not(windows))]
     let root = std::path::PathBuf::new();
     tauri::async_runtime::spawn_blocking(move || session.stage_clipboard(&png, &root)).await.map_err(|e| e.to_string())?

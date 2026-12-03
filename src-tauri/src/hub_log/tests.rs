@@ -8,7 +8,7 @@ impl Fixture {
         Self(root)
     }
     fn call(&self, days: u32, event: Option<Event>, now: u64) -> Result<History, String> {
-        transact(&self.0, Request { retention_days: days, event }, now)
+        Storage::Persistent(self.0.clone()).transact(Request { retention_days: days, event }, now)
     }
 }
 impl Drop for Fixture { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
@@ -16,6 +16,17 @@ fn event(code: &str) -> Event {
     Event { component: "configuration".into(), operation: "apply".into(), runner: "owned-runner".into(),
         target: "Project/Example".into(), expected: "completed-receipt".into(), actual: "rejected".into(),
         code: code.into(), next_action: "inspect-configuration-receipt".into() }
+}
+#[test]
+fn memory_history_is_independent_and_retains_by_age() {
+    let mut first = Storage::Memory(Vec::new());
+    let mut second = Storage::Memory(Vec::new());
+    let day = 86_400_000;
+    first.transact(Request { retention_days: 1, event: Some(event("FIRST")) }, day).unwrap();
+    assert!(second.transact(Request { retention_days: 1, event: None }, day).unwrap().records.is_empty());
+    let retained = first.transact(Request { retention_days: 1, event: Some(event("SECOND")) }, 3 * day).unwrap();
+    assert_eq!(retained.records.len(), 1);
+    assert_eq!(retained.records[0].event.code, "SECOND");
 }
 #[test]
 fn disk_roundtrip_restart_order_and_age_cleanup() {

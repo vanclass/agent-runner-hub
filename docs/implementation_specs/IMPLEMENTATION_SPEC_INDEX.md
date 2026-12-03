@@ -14,6 +14,8 @@
 
 ## 영역 등록부
 
+- Native startup ownership, transient windows and Hub persistence select [Hub storage and preferences](hub_preferences.md#independent-preference-storage). Source owners are [native instance ownership](../../src-tauri/src/hub_instance.rs), [frontend storage](../../src/hub/hubStorage.ts) and [native Hub Log](../../src-tauri/src/hub_log.rs). The [multi-instance native case](../../tests/native/webdriver/instance-storage.mjs) exercises Windows ownership handoff and isolation.
+
 - [Hub account usage observations and sidebar](account_usage.md) covers authenticated usage events, cross-session tracking, restoration, freshness display and local account removal. Owners are the [native projection](../../src-tauri/src/desktop_terminal/account_usage.rs), [Hub store](../../src/hub/HubAccountUsage.ts) and [Account Usage section](../../src/hub/AccountUsage.tsx). Focused checks are the [Windows pipe fixture](../../src-tauri/tests/control_handles.rs), [Chromium tests](../../tests/e2e/account-usage.mjs) and [read-only native probe](../../tests/native/webdriver/runner-read-only.mjs).
 
 - Hub-window file ingress and layout-neutral destination feedback: [Attachment selection and delivery](runner_terminals.md#structured-foreground-interactions); owners `../../src/hub/hubFileDrop.ts`, `../../src/hub/Hub.tsx` and `../../src/hub/Workspace.tsx`; focused checks `../../tests/e2e/hub-file-drop.mjs` through `../../tests/e2e/runners.spec.mjs`. Physical transfer evidence routes independently to [Windows file-drop acceptance](native_automation.md#windows-file-drop-acceptance-boundary).

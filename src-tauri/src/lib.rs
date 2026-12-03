@@ -9,6 +9,8 @@ mod project_management;
 #[cfg(all(feature = "desktop-terminal", any(target_os = "windows", target_os = "macos")))]
 mod hub_log;
 #[cfg(all(feature = "desktop-terminal", any(target_os = "windows", target_os = "macos")))]
+mod hub_instance;
+#[cfg(all(feature = "desktop-terminal", any(target_os = "windows", target_os = "macos")))]
 mod image_validation;
 #[cfg(all(feature = "desktop-terminal", any(target_os = "windows", target_os = "macos")))]
 mod local_preview;
@@ -47,17 +49,39 @@ pub fn run() {
     #[cfg(all(feature = "native-webdriver", debug_assertions, any(target_os = "windows", target_os = "macos")))]
     let builder = builder.plugin(tauri_plugin_wdio_webdriver::init_with_port(probe_port));
     #[cfg(all(feature = "desktop-terminal", any(target_os = "windows", target_os = "macos")))]
-    let builder = desktop_terminal::configure(builder).setup(|app| {
-        use tauri::Manager;
-        #[cfg(windows)]
-        if let Some(main) = app.get_webview_window("main") {
-            desktop_work_toasts::watch_displays(main);
+    let (builder, context) = {
+        let mut context = context;
+        // Tauri normally creates configured windows before running setup.
+        let windows: Vec<_> = context.config().app.windows.iter().filter(|w| w.create).cloned().collect();
+        for config in &mut context.config_mut().app.windows {
+            config.create = false;
         }
-        if let Ok(path) = app.path().app_local_data_dir() {
-            let _ = notification_sounds::initialize(&path);
-        }
-        Ok(())
-    });
+        let builder = desktop_terminal::configure(builder).setup(move |app| {
+            use tauri::Manager;
+            let root = app.path().app_local_data_dir()?;
+            let instance = hub_instance::Instance::new(&root)?;
+            let persistent_root = (!instance.is_transient()).then_some(root.as_path());
+            app.manage(std::sync::Arc::new(hub_log::Store::new(persistent_root)));
+            app.manage(notification_sounds::Store::new(persistent_root));
+            app.manage(instance);
+            let instance = app.state::<hub_instance::Instance>();
+            for config in &windows {
+                let mut window = tauri::WebviewWindowBuilder::from_config(app, config)?;
+                if config.label == "main" && instance.is_transient() {
+                    window = window.title(instance.title("AgentRunnerHub", "en"));
+                }
+                let window = instance.webview(window).build()?;
+                #[cfg(windows)]
+                if config.label == "main" {
+                    desktop_work_toasts::watch_displays(window);
+                }
+                #[cfg(not(windows))]
+                let _ = window;
+            }
+            Ok(())
+        });
+        (builder, context)
+    };
     #[cfg(all(feature = "native-io", any(target_os = "windows", target_os = "macos")))]
     let builder = builder.plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init());
@@ -70,11 +94,14 @@ pub fn run() {
             });
     }
     #[cfg(all(feature = "desktop-terminal", windows))]
-    builder.build(context).expect("Web App native runtime failed").run(|app, event| {
-        if matches!(event, tauri::RunEvent::Exit) {
-            project_management::shutdown(app);
-        }
-    });
+    {
+        let code = builder.build(context).expect("Web App native runtime failed").run_return(|app, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                project_management::shutdown(app);
+            }
+        });
+        if code != 0 { std::process::exit(code); }
+    }
     #[cfg(not(any(
         all(feature = "desktop-terminal", windows),
         all(feature = "native-webdriver", debug_assertions, target_os = "macos")

@@ -5,6 +5,7 @@ import { listen } from '@tauri-apps/api/event';
 import { desktopDisplaysChanged, desktopWorkToastsAvailable,
   type DesktopDisplay, type useDesktopWorkToasts } from './desktopWorkToasts';
 import { useHubTranslation } from './i18n';
+import { transientHub } from './hubStorage';
 import { MenuItem, MenuPanel } from './MenuPanel';
 import { NotificationSoundSelector } from './NotificationSoundSelector';
 import { openNotificationSoundFolder, type NotificationSoundPlayer } from './notificationSoundPlayback';
@@ -44,7 +45,8 @@ export function NotificationSoundSettings({ desktopToasts, selections, player, o
         return <MenuItem key={item.id} id={item.id} label={t(item.label)} value={sound ?? t('notificationSounds.silent')}
           title={sound ?? undefined} dialog onSelect={() => setCategory(item)} />;
       })}
-      <MenuItem id="open-sound-folder" label={t('notificationSounds.openFolder')} icon="⌂" onSelect={() => { void openFolder(); }} />
+      {!transientHub && <MenuItem id="open-sound-folder" label={t('notificationSounds.openFolder')} icon="⌂"
+        onSelect={() => { void openFolder(); }} />}
       {folderFailed && <div role="status" className="notification-sound-menu-status">{t('notificationSounds.folderFailed')}</div>}
     </MenuPanel>
     {category && <NotificationSoundSelector title={t('notificationSounds.selectorTitle', { category: t(category.label) })}

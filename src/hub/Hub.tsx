@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { invoke } from '@tauri-apps/api/core';
+import { transientHub } from './hubStorage';
 import { RunnerSessions } from './RunnerSessions';
 import { useHubWindowLifecycle } from './useHubWindowLifecycle';
 import { Sidebar } from './Sidebar';
@@ -68,6 +70,9 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [theme, setTheme] = useState<'light' | 'black'>(preferences.value.theme);
   const language = preferences.value.language;
+  useEffect(() => {
+    if (transientHub) void invoke('hub_instance_language', { language }).catch(console.error);
+  }, [language]);
   useEffect(() => {
     if (projectManagementAvailable()) void syncProjectManagementAppearance({ language, theme }).catch(() => {});
   }, [language, theme]);

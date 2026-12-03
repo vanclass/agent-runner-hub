@@ -25,6 +25,7 @@ import { quickSettings } from '../../tests/native/webdriver/quick-settings.mjs';
 import { runnerIssueSubmission } from '../../tests/native/webdriver/runner-issue-submission.mjs';
 import { taskInterruptCase } from '../../tests/native/webdriver/task-interrupt-resume.mjs';
 import { projectManagementCase } from '../../tests/native/webdriver/project-management.mjs';
+import { instanceStorage } from '../../tests/native/webdriver/instance-storage.mjs';
 
 export async function runProbe(args, { smoke = false } = {}) {
   const root = await fs.realpath(fileURLToPath(new URL('../../', import.meta.url)));
@@ -48,7 +49,7 @@ export async function runProbe(args, { smoke = false } = {}) {
     hubLogCase(runnerRoot), hubLogCase(runnerRoot, true), subagentRun(runnerRoot), terminalCommands(runnerRoot), terminalCommands(runnerRoot, true),
     configurationPresentation(runnerRoot), domInteractions, notificationSoundsCase, notificationSoundEventsCase(runnerRoot)];
   if (process.platform === 'win32') {
-    cases.push(desktopWorkToastsCase, desktopWorkToastClickCase,
+    cases.push(instanceStorage(runnerRoot), desktopWorkToastsCase, desktopWorkToastClickCase,
       projectManagementCase(runnerRoot), projectManagementCase(runnerRoot, false),
       projectManagementCase(runnerRoot, true, true), projectManagementCase(runnerRoot, true, false, true));
     for (const mode of ['background', 'minimized', 'tray', 'disabled']) {

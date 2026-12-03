@@ -1,4 +1,5 @@
 import { msg, errorText, HubError, type HubText } from './i18n';
+import { hubStorage } from './hubStorage';
 import { emptyPresentation, type NavigationPresentation, type RunMode } from './RunnerNavigation';
 import { runModes } from './runnerWork';
 import { recoveryRecord, type RecoveryRecord } from './RunnerRecovery';
@@ -80,7 +81,7 @@ export class RunnerWorkspace {
   private committed?: string;
   load(): RunnerTabRecord[] {
     try {
-      const raw = localStorage.getItem(runnerWorkspaceKey);
+      const raw = hubStorage.getItem(runnerWorkspaceKey);
       if (raw === null) return [];
       const value: unknown = JSON.parse(raw);
       if (!object(value) || value.version !== 1 || !Array.isArray(value.tabs)) throw new HubError(msg('runtime.workspace.unsupported'));
@@ -127,7 +128,7 @@ export class RunnerWorkspace {
     if (raw === this.committed) return true;
     try {
       // One atomic storage replacement leaves the previous committed layout intact on failure.
-      localStorage.setItem(runnerWorkspaceKey, raw);
+      hubStorage.setItem(runnerWorkspaceKey, raw);
       this.presentation = metadata;
       this.committed = raw;
       if (this.saveFailed) { this.issue = ''; this.saveFailed = false; }

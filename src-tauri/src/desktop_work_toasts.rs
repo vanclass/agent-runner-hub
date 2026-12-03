@@ -213,7 +213,7 @@ pub async fn desktop_work_toasts_open<R: Runtime>(window: Window<R>) -> Result<(
     if window.label() != MAIN { return Err("Expected Hub window".into()); }
     let app = window.app_handle();
     if app.get_webview_window(TOASTS).is_some() { return Ok(()); }
-    let toast = WebviewWindowBuilder::new(app, TOASTS, WebviewUrl::App(format!("index.html?{TOASTS}").into()))
+    let builder = WebviewWindowBuilder::new(app, TOASTS, WebviewUrl::App(format!("index.html?{TOASTS}").into()))
         .title("AgentRunnerHub")
         .visible(false)
         .focused(false)
@@ -223,7 +223,8 @@ pub async fn desktop_work_toasts_open<R: Runtime>(window: Window<R>) -> Result<(
         .transparent(true)
         .resizable(false)
         .skip_taskbar(true)
-        .always_on_top(true)
+        .always_on_top(true);
+    let toast = app.state::<crate::hub_instance::Instance>().webview(builder)
         .build().map_err(|e| e.to_string())?;
     let child = toast.clone();
     let (initialized, mut result) = tauri::async_runtime::channel(1);
