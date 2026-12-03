@@ -11,7 +11,7 @@ import { ProjectSettingsView, type SettingsInputMemory } from './ProjectSettings
 import { useProjectManagement } from './useProjectManagement';
 import { DiagnosticDetails } from './ProjectDiagnostic';
 import { ProjectManagementLog } from './ProjectManagementLog';
-import { projectFailure, projectUpdate, projectUpdateEvent } from './projectManagementResults';
+import { projectFailure, projectResultText, projectUpdate, projectUpdateEvent } from './projectManagementResults';
 import './hub.css';
 import './projectManagement.css';
 
@@ -25,6 +25,8 @@ export function ProjectManagement() {
   const [showRegistration, setShowRegistration] = useState(false);
   const settingsInputs = useRef<SettingsInputMemory>(new Map());
   const [destination, setDestination] = useState<ManagementDestination>();
+  const [requestDiagnostic, setRequestDiagnostic] = useState<string>();
+  const diagnosticPanel = useRef<HTMLElement>(null);
   const [logShown, setLogShown] = useState(false);
   const [logOperation, setLogOperation] = useState<string>();
   const announced = useRef(new Map<string, string>());
@@ -41,6 +43,7 @@ export function ProjectManagement() {
   const operationRows = [...model.observer.attempts.values()];
   const canRegister = registrationMethods.every(method => model.methods.includes('registration.' + method));
   const registrationActive = model.registration && !model.registration.closed;
+  const requestIssue = requestDiagnostic && model.observer.requestIssues.get(requestDiagnostic);
   function openLog(id: string) { setLogOperation(id); setLogShown(true); }
   useEffect(() => {
     if (!projectManagementAvailable()) return;
@@ -57,7 +60,15 @@ export function ProjectManagement() {
 
   useEffect(() => {
     if (!destination) return;
-    if (destination.page === 'operations') {
+    if (destination.page !== 'diagnostic') setRequestDiagnostic(undefined);
+    if (destination.page === 'diagnostic') {
+      const issue = model.observer.requestIssues.get(destination.requestNoticeId);
+      if (issue) {
+        if (model.registration?.draft_id === issue.draftId) setShowRegistration(true);
+        else if (model.selectSettingsDraft(issue.draftId)) setShowRegistration(false);
+        setRequestDiagnostic(issue.identity);
+      }
+    } else if (destination.page === 'operations') {
       const id = destination.operationId;
       const attempt = id ? model.observer.attempts.get(id) : undefined;
       const draftId = attempt?.binding?.draftId;
@@ -83,6 +94,10 @@ export function ProjectManagement() {
   }, [destination, canRegister, model.pending]);
 
   useEffect(() => {
+    if (requestIssue) diagnosticPanel.current?.focus();
+  }, [requestIssue]);
+
+  useEffect(() => {
     for (const attempt of operationRows) {
       const item = attempt.operation;
       const outcome = item.outcome ?? '';
@@ -94,7 +109,7 @@ export function ProjectManagement() {
       }
     }
     if (!projectManagementAvailable()) return;
-    const update = projectUpdate(operationRows, model.observer.streamDrained);
+    const update = projectUpdate(operationRows, model.observer.streamDrained, model.observer.requestIssues.values());
     const signature = JSON.stringify(update);
     if (signature === published.current) return;
     published.current = signature;
@@ -104,6 +119,11 @@ export function ProjectManagement() {
   });
   return <main ref={main} className="hub project-management" data-theme={model.appearance.theme}>
     <header className="management-header"><h1>{t('project.title')}</h1></header>
+    {requestIssue && <section ref={diagnosticPanel} tabIndex={-1} className="management-feedback"
+      data-request-diagnostic={requestIssue.identity}>
+      <p>{projectResultText(requestIssue.effect, requestIssue.project ?? '', requestIssue.outcome)}</p>
+      <DiagnosticDetails diagnostic={requestIssue.diagnostic} />
+    </section>}
     {(model.connectionIssue || model.issue || model.diagnostic || model.outcome) && <div className="management-feedback">
       {model.connectionIssue && <p role="alert">{t('project.connectionProblem')} {tr(model.connectionIssue)}</p>}
       {model.issue && <p role="alert">{tr(model.issue)}</p>}

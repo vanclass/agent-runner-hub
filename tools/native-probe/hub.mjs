@@ -50,7 +50,7 @@ export async function runProbe(args, { smoke = false } = {}) {
   if (process.platform === 'win32') {
     cases.push(desktopWorkToastsCase, desktopWorkToastClickCase,
       projectManagementCase(runnerRoot), projectManagementCase(runnerRoot, false),
-      projectManagementCase(runnerRoot, true, true));
+      projectManagementCase(runnerRoot, true, true), projectManagementCase(runnerRoot, true, false, true));
     for (const mode of ['background', 'minimized', 'tray', 'disabled']) {
       cases.push(runnerToastCase(runnerRoot, root, mode));
     }

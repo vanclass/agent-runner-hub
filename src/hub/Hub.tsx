@@ -76,8 +76,8 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
     () => preferences.notificationSounds, sound => soundPlayer.notify(sound), desktopToasts.show));
   useEffect(() => workNotifications.subscribe(sessions), [sessions, workNotifications]);
   const projectStatus = useHubProjectManagement(hubLog, workNotifications, desktopToasts.show,
-    desktopToasts.dismissProject, operationId => installation ?
-      showProjectManagement(installation, { language, theme }, { page: 'operations', operationId }, true) :
+    desktopToasts.dismissProject, destination => installation ?
+      showProjectManagement(installation, { language, theme }, destination, true) :
       Promise.reject(new Error(t('project.connectionProblem'))));
   const { pickRoot, dialog: rootDialog } = useRunnerRootDialog();
   useEffect(() => sessions.retain(), [sessions]);

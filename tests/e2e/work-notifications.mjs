@@ -26,8 +26,9 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     await draft.fill('Keep typing');
     await draft.focus();
     const result = { operationId: 'exact-project-attempt', effect: 'settings', project: 'Game', outcome: 'partial' };
-    const update = results => page.evaluate(results => window.projectEvent('project-management-update',
-      { active: 2, results, requests: [], drained: false }), results);
+    const update = (results, requestFailures = []) => page.evaluate(({ results, requestFailures }) =>
+      window.projectEvent('project-management-update',
+        { active: 2, results, requests: [], requestFailures, drained: false }), { results, requestFailures });
     await update([result, result]);
     await expect(draft).toBeFocused();
     const badge = page.locator('[data-menu-trigger="project"] .project-status-badge');
@@ -37,8 +38,24 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     const cards = () => page.evaluate(() => window.projectCards);
     await expect.poll(cards).toMatchObject([{ detail: result }]);
     expect((await cards())[0].tabId).toBeUndefined();
+    const rejected = { requestNoticeId: 'request:1', effect: 'create', project: 'Fresh', outcome: 'rejected' };
+    const uncertain = { ...rejected, requestNoticeId: 'request:2', effect: 'settings', outcome: 'unverified' };
+    await update([result], [rejected, uncertain]);
+    await expect(badge).toHaveAttribute('data-project-errors', '3');
+    for (const failure of [rejected, uncertain]) {
+      await expect.poll(cards).toEqual(expect.arrayContaining([expect.objectContaining({ detail: expect.objectContaining(failure) })]));
+      await page.evaluate(id => window.projectEvent('desktop-work-toast-clicked', { projectNotice: id }),
+        failure.requestNoticeId);
+      await expect.poll(() => page.evaluate(() => window.openedProject))
+        .toEqual({ page: 'diagnostic', requestNoticeId: failure.requestNoticeId });
+    }
+    await expect(badge).toHaveAttribute('data-project-errors', '1');
     await update([{ ...result, outcome: 'success' }, result]);
-    const entries = () => page.evaluate(() => window.__nativeFixture.logRecords.filter(record => record.component === 'project'));
+    const entries = () => page.evaluate(() => window.__nativeFixture.logRecords.filter(record =>
+      record.component === 'project' && record.expected === 'confirmed-outcome'));
+    await expect.poll(() => page.evaluate(() => window.__nativeFixture.logRecords.filter(record =>
+      record.component === 'project' && record.expected === 'request-admission').map(record => record.actual)))
+      .toEqual(['rejected', 'unverified']);
     await expect.poll(async () => (await entries()).map(entry => entry.actual)).toEqual(['partial', 'success']);
     await page.evaluate(() => window.projectEvent('desktop-work-toast-clicked',
       { projectNotice: window.projectCards[0].projectNotice }));

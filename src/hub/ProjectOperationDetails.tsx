@@ -40,9 +40,8 @@ export function ProjectOperationDetails({ operation, events, disabled, inspect, 
   const outcome = operation.outcome ?? operation.state;
   const showState = outcome !== operation.state && (operation.terminal || outcome !== 'unverified');
   const result = record(operation.result);
-  const diagnostic = operation.diagnostic ?? (result.diagnostic as Diagnostic | undefined)
-    ?? (typeof result.failure_code === 'string' ? { failure_code: result.failure_code,
-      actual_result: result.actual_result, recommended_next_action: result.recommended_next_action } : undefined)
+  const diagnostic = operation.diagnostic
+    ?? (typeof result.failure_code === 'string' ? result as Diagnostic : result.diagnostic as Diagnostic | undefined)
     ?? [...events].reverse().find(event => event.diagnostic)?.diagnostic;
   const name = [operation.project, readableLabel(operation.operation), operation.action && readableLabel(operation.action)]
     .filter(Boolean).join(' · ');

@@ -1,8 +1,13 @@
-import { managementRequest, type Diagnostic, type ManagementEvent, type Operation } from './projectManagement';
+import { managementRequest, type Diagnostic, type ManagementEvent, type ManagementResponse,
+  type Operation } from './projectManagement';
 import type { ProjectEffect } from './projectManagementResults';
 
 type Binding = { draftId?: string; effect?: ProjectEffect; project?: string; live: boolean };
 export type ProjectOperationIntent = { draftId: string; action: string; effect: ProjectEffect; project?: string };
+export type ProjectRequestIssue = ProjectOperationIntent & {
+  identity: string; outcome: 'rejected' | 'unsent' | 'unverified'; diagnostic: Diagnostic;
+};
+type ExecutionRequest = ProjectOperationIntent & { identity: string; previous: Set<string>; candidate?: string };
 export type ProjectOperationAttempt = {
   operation: Operation;
   events: ManagementEvent[];
@@ -21,12 +26,72 @@ const observationLimit = 120_000;
 
 export class ProjectOperationObservation {
   readonly attempts = new Map<string, ProjectOperationAttempt>();
+  readonly requestIssues = new Map<string, ProjectRequestIssue>();
+  private readonly uncertainRequests = new Map<string, ExecutionRequest>();
+  private requestSequence = 0;
   private generation = 0;
   private drained = false;
   get streamDrained() { return this.drained; }
   constructor(private readonly changed: () => void,
     private readonly settled: (operation: Operation, draftId?: string) => Promise<void>,
     private readonly failed: (error: unknown) => void) {}
+
+  beginRequest(intent: ProjectOperationIntent): ExecutionRequest {
+    return { ...intent, identity: `request:${++this.requestSequence}`, previous: new Set(this.attempts.keys()) };
+  }
+
+  requestResponse(request: ExecutionRequest, reply: ManagementResponse<unknown>, operationId?: string) {
+    if (operationId) {
+      for (const pending of this.uncertainRequests.values()) pending.previous.add(operationId);
+      return;
+    }
+    if (reply.outcome === 'accepted' && request.candidate) {
+      this.admitRequest(request, request.candidate);
+      return;
+    }
+    if (!['accepted', 'rejected', 'failed', 'blocked', 'unverified', 'partial'].includes(reply.outcome)) return;
+    const outcome = reply.outcome === 'rejected' ? 'rejected' : 'unverified';
+    this.requestIssue(request, outcome, reply.diagnostic);
+  }
+
+  requestFailed(request: ExecutionRequest, error: unknown) {
+    const failure = error && typeof error === 'object' ? error : {};
+    const unsent = 'unsent' in failure && failure.unsent === true;
+    const nativeDetail = (unsent || 'request_id' in failure) && 'detail' in failure && typeof failure.detail === 'string'
+      ? failure.detail : undefined;
+    this.requestIssue(request, unsent ? 'unsent' : 'unverified', nativeDetail ? { actual_result: nativeDetail } : undefined);
+  }
+
+  private requestIssue(request: ExecutionRequest, outcome: ProjectRequestIssue['outcome'], diagnostic?: Diagnostic) {
+    if (outcome === 'unverified' && request.candidate) {
+      this.admitRequest(request, request.candidate);
+      return;
+    }
+    const { identity, draftId, action, effect, project } = request;
+    this.requestIssues.set(identity, { identity, draftId, action, effect, project, outcome,
+      diagnostic: { ...diagnostic, failure_code: diagnostic?.failure_code ?? ({
+        rejected: 'PROJECT_MANAGEMENT_REQUEST_REJECTED', unsent: 'PROJECT_MANAGEMENT_REQUEST_UNSENT',
+        unverified: 'PROJECT_MANAGEMENT_REQUEST_DELIVERY_UNVERIFIED',
+      })[outcome] } });
+    if (outcome === 'unverified') this.uncertainRequests.set(identity, request);
+    this.changed();
+  }
+
+  private admitRequest(request: ExecutionRequest, operationId: string) {
+    const attempt = this.attempts.get(operationId);
+    if (!attempt) return;
+    this.uncertainRequests.delete(request.identity);
+    this.requestIssues.delete(request.identity);
+    this.bind(operationId, attempt.operation.operation, {
+      draftId: request.draftId, effect: request.effect, project: request.project, live: true,
+    });
+  }
+
+  private matchingRequests(id: string, draftId?: string | null, action?: string, current?: ExecutionRequest) {
+    return [...this.uncertainRequests.values(), ...(current ? [current] : [])].filter(request =>
+      request.draftId === draftId && request.action === action && !request.previous.has(id) &&
+      (!request.candidate || request.candidate === id));
+  }
 
   private ensure(id: string, operation: string, project?: string) {
     let attempt = this.attempts.get(id);
@@ -38,9 +103,23 @@ export class ProjectOperationObservation {
   }
 
   load(items: Operation[]) {
+    const candidates = new Map<ExecutionRequest, Operation[]>();
+    for (const item of items) {
+      for (const request of this.matchingRequests(item.request_id, item.draft_id, item.action)) {
+        const matches = candidates.get(request) ?? [];
+        matches.push(item);
+        candidates.set(request, matches);
+      }
+    }
     for (const item of items) {
       const attempt = this.ensure(item.request_id, item.operation, item.project);
       if (!attempt.detailed && !attempt.binding) attempt.operation = item;
+      const matches = this.matchingRequests(item.request_id, item.draft_id, item.action);
+      if (matches.length === 1 && candidates.get(matches[0])?.length === 1) {
+        this.admitRequest(matches[0], item.request_id);
+        if (!item.outcome) void this.inspect(item.request_id);
+        continue;
+      }
       // Only attempts already bound in this Hub are eligible for delivery upon recovery.
       const settings = item.operation === 'settings_apply' || item.operation === 'publication_retry';
       if (attempt.binding?.live && settings && attempt.operation.outcome === 'unverified') {
@@ -72,14 +151,18 @@ export class ProjectOperationObservation {
     }
   }
 
-  receive(event: ManagementEvent, registration: boolean, intent?: ProjectOperationIntent) {
+  receive(event: ManagementEvent, registration: boolean, intent?: ExecutionRequest) {
     const id = event.operation_id;
+    const matches = id ? this.matchingRequests(id, event.draft_id, event.action, intent) : [];
+    const pendingResponse = matches.length === 1 ? matches[0] : undefined;
+    if (pendingResponse && pendingResponse.effect !== 'settings') registration = true;
     if (!id || (registration && event.interaction_id !== id)) return;
     const operation = event.action === 'settings.retry_publication' ? 'publication_retry' : 'settings_apply';
     const attempt = this.ensure(id, registration ? '' : operation, event.project ?? undefined);
-    const pendingResponse = intent && intent.draftId === event.draft_id && intent.action === event.action;
-    if (!attempt.binding && pendingResponse) {
-      attempt.binding = { draftId: intent.draftId, effect: intent.effect, project: intent.project, live: true };
+    if (pendingResponse && !attempt.binding) {
+      pendingResponse.candidate = id;
+      attempt.binding = { draftId: pendingResponse.draftId, effect: pendingResponse.effect,
+        project: pendingResponse.project, live: true };
     }
     if (event.project && !attempt.operation.project) attempt.operation = { ...attempt.operation, project: event.project };
     if (!registration && !pendingResponse && !attempt.responseBound &&
@@ -99,16 +182,8 @@ export class ProjectOperationObservation {
       if (attempt.querying) attempt.checkAgain = true;
       else void this.inspect(id);
     }
+    if (pendingResponse && pendingResponse !== intent) this.admitRequest(pendingResponse, id);
     this.changed();
-  }
-
-  confirmSettingsResponse(intent: ProjectOperationIntent) {
-    if (intent.effect !== 'settings') return;
-    for (const attempt of this.attempts.values()) {
-      if (attempt.binding?.draftId === intent.draftId && !attempt.responseBound) {
-        this.bind(attempt.operation.request_id, attempt.operation.operation, attempt.binding);
-      }
-    }
   }
 
   private matches(id: string, item: Operation, draftId?: string, registration = false) {

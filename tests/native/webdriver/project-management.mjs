@@ -104,13 +104,16 @@ async function projectLog(browser, count) {
   return rows();
 }
 
-export function projectManagementCase(installed, isolated = true, partial = false) {
+export function projectManagementCase(installed, isolated = true, partial = false, diagnostic = false) {
   let installation;
   return defineNativeCase({
-    id: partial ? 'project-management-partial' : isolated ? 'project-management' : 'project-management-installed',
-    presentation: 'background',
+    id: diagnostic ? 'project-management-diagnostic' : partial ? 'project-management-partial' :
+      isolated ? 'project-management' : 'project-management-installed',
+    // Selecting the notification intentionally activates its secondary window.
+    presentation: diagnostic ? 'focus-required' : 'background',
     configuredRunnerProfile: true,
-    ...(isolated && !partial ? {
+    ...(diagnostic ? { settle: async () => ({ nativeInputIssued: false }) } : {}),
+    ...(isolated && !partial && !diagnostic ? {
       async afterRestart(browser, prior) {
         const exited = await operationOwner(installation, prior.operation);
         assert.deepEqual(exited.identity, prior.managementProcess);
@@ -186,6 +189,35 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       }
       const settingsEntry = id => '.management-settings ' + entry(id);
       const clickEntry = id => click(settingsEntry(id) + ' button');
+      if (diagnostic) {
+        await click(projectRow(game) + ' button');
+        await editCompany('Diagnostic fixture');
+        await settingsAction('review', 'Review');
+        const draftId = await browser.execute(() => document.querySelector('[data-draft-id]').dataset.draftId);
+        const operations = (await request(browser, 'operations.list')).result.operations;
+        assert.equal((await request(browser, 'settings.back', { draft_id: draftId })).outcome, 'success');
+        await browser.closeWindow();
+        await browser.waitUntil(async () => !await visible(browser), { timeout: commandMs });
+        await clickEntry('apply');
+        await browser.switchToWindow('main');
+        const badge = '[data-menu-trigger="project"] [data-project-errors="1"]';
+        await hub.wait(() => hub.dom.state(badge), 'Hidden Apply rejection did not reach the Hub');
+        await browser.waitUntil(async () => (await browser.getWindowHandles()).includes('work-completion-toasts'),
+          { timeout: commandMs, timeoutMsg: 'Rejection did not open the notification stack' });
+        await browser.switchToWindow('work-completion-toasts');
+        await click('.work-toast-card');
+        await browser.switchToWindow(label);
+        const panel = '[data-request-diagnostic]';
+        await waitForSettings(browser, async () => (await visible(browser)) && browser.execute(selector =>
+          document.activeElement?.matches(selector) && document.activeElement.textContent.includes('PROJECT_MANAGEMENT_'),
+        panel), 'Notification did not open and focus the request diagnostic');
+        assert.equal(await browser.execute(() => document.querySelector('[data-draft-id]').dataset.draftId), draftId);
+        assert.deepEqual((await request(browser, 'operations.list')).result.operations, operations);
+        const code = await browser.execute(selector => document.querySelector(selector + ' strong').textContent, panel);
+        await browser.switchToWindow('main');
+        assert.equal(await hub.dom.state(badge), null);
+        return { code, draftId, operations: operations.length, requestLog: await projectLog(browser, 1) };
+      }
       const registration = '[data-registration-draft]';
       const registrationButton = kind => '[data-registration-kind="' + kind + '"]';
       const registrationView = async () => {

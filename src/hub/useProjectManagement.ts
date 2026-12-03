@@ -5,10 +5,10 @@ import { errorText, initializeHubLanguage, msg, type HubText } from './i18n';
 import { useProjectRegistration, type RegistrationEntryPoint } from './useProjectRegistration';
 import {
   connectProjectManagement, managementAppearanceEvent, managementRequest, projectKey, readManagementAppearance,
-  subscribeProjectManagement, type Appearance, type Diagnostic, type ManagementEvent, type Operation,
+  subscribeProjectManagement, type Appearance, type Diagnostic, type ManagementEvent, type ManagementResponse, type Operation,
   type ProjectIdentity, type SettingsView,
 } from './projectManagement';
-import { ProjectOperationObservation, type ProjectOperationIntent } from './ProjectOperationObservation';
+import { ProjectOperationObservation } from './ProjectOperationObservation';
 import type { ProjectEffect } from './projectManagementResults';
 import { diagnosticText } from './ProjectDiagnostic';
 
@@ -49,7 +49,7 @@ export function useProjectManagement() {
     connected: boolean; pending: boolean; interactions: Set<string>;
     version: number; listRevision: number; timers: Set<number>;
     registrationOperations: Map<string, number>;
-    intent?: ProjectOperationIntent;
+    intent?: ReturnType<ProjectOperationObservation['beginRequest']>;
   }>({ connected: false, pending: false,
     interactions: new Set(), version: 0, listRevision: 0, timers: new Set(),
     registrationOperations: new Map() }).current;
@@ -109,12 +109,13 @@ export function useProjectManagement() {
   }
 
   settle.current = async (item, draftId) => {
+    if (!live.connected) return;
     if (item.draft_id && live.registrationOperations.get(item.request_id) === live.version) {
       const updated = await registration.settle(item);
       if (!updated) return;
       if (registration.ownsDraft(item.draft_id)) setOutcome(item.outcome);
       if (updated.closed && updated.result != null) await refreshProjects();
-    } else if (draftId) {
+    } else if (draftId && (item.operation === 'settings_apply' || item.operation === 'publication_retry')) {
       const version = live.version;
       await refreshDraft(draftId);
       if (version === live.version && item.operation === 'settings_apply') {
@@ -258,7 +259,8 @@ export function useProjectManagement() {
     try { await run(); }
     catch (error) {
       setIssue(errorText(error));
-      if (typeof error === 'object' && error && 'request_id' in error) setOutcome('unverified');
+      if (live.intent) observer.requestFailed(live.intent, error);
+      else if (typeof error === 'object' && error && 'request_id' in error) setOutcome('unverified');
     } finally {
       live.pending = false;
       live.intent = undefined;
@@ -266,9 +268,11 @@ export function useProjectManagement() {
     }
   }
 
-  async function request<T>(method: string, params?: Record<string, unknown>) {
+  async function request<T>(method: string, params?: Record<string, unknown>,
+    observeReply?: (reply: ManagementResponse<T>) => void) {
     const version = live.version;
     const reply = await managementRequest<T>(method, params);
+    observeReply?.(reply);
     if (version !== live.version) return;
     setOutcome(reply.outcome);
     setDiagnostic(reply.diagnostic);
@@ -297,16 +301,22 @@ export function useProjectManagement() {
       const effect: ProjectEffect | undefined = !executes ? undefined : view.kind === 'new' ? 'create'
         : view.kind === 'unlink' ? 'unlink' : review.operation === 'reconnect' ? 'reconnect' : 'link';
       const project = view.kind === 'unlink' && typeof action === 'string' ? action : view.project_id;
-      if (effect && typeof action === 'string') live.intent = { draftId: view.draft_id, action, effect, project };
-      const reply = await registration.send(method, params);
-      if (!reply) return;
-      setOutcome(reply.outcome);
-      setDiagnostic(reply.diagnostic);
-      const attempt = reply.result;
-      if (reply.outcome !== 'accepted' || !attempt?.operation_id ||
-          attempt.interaction_id !== attempt.operation_id || !registration.ownsDraft(attempt.draft_id)) return;
-      live.registrationOperations.set(attempt.operation_id, live.version);
-      observer.bind(attempt.operation_id, view.kind, { draftId: attempt.draft_id, live: true, effect, project });
+      if (effect && typeof action === 'string') {
+        live.intent = observer.beginRequest({ draftId: view.draft_id, action, effect, project });
+      }
+      const version = live.version;
+      await registration.send(method, params, (response, id) => {
+        if (version === live.version) {
+          setOutcome(response.outcome);
+          setDiagnostic(response.diagnostic);
+        }
+        if (live.intent) observer.requestResponse(live.intent, response, id);
+        live.intent = undefined;
+        if (id) {
+          live.registrationOperations.set(id, version);
+          observer.bind(id, view.kind, { draftId: view.draft_id, live: true, effect, project });
+        }
+      });
     });
   }
 
@@ -328,22 +338,28 @@ export function useProjectManagement() {
     return act(async () => {
       const apply = method === 'settings.apply' || method === 'settings.retry_publication';
       const project = selected?.owner === 'Project' ? selected.project : undefined;
-      if (apply) live.intent = { draftId: view.draft_id, action: method, effect: 'settings', project };
-      const result = await request<SettingsView>(method, { draft_id: view.draft_id, ...params });
+      if (apply) {
+        live.intent = observer.beginRequest({ draftId: view.draft_id, action: method, effect: 'settings', project });
+      }
+      const result = await request<SettingsView>(method, { draft_id: view.draft_id, ...params }, reply => {
+        const intent = live.intent;
+        if (!intent) return;
+        const next = reply.result;
+        const id = next?.draft_id === intent.draftId && next.operation_id !== view.operation_id
+          ? next.operation_id : undefined;
+        observer.requestResponse(intent, { ...reply, diagnostic: reply.diagnostic ?? next?.diagnostic }, id);
+        if (id) observer.bind(id, method === 'settings.retry_publication' ? 'publication_retry' : 'settings_apply', {
+          draftId: intent.draftId, live: true, effect: 'settings', project,
+        });
+        live.intent = undefined;
+      });
       if (result) {
         keepView(result, selectedKey);
-        if (apply && result.operation_id && result.operation_id !== view.operation_id) {
-          observer.bind(result.operation_id, method === 'settings.retry_publication' ? 'publication_retry' : 'settings_apply', {
-            draftId: result.draft_id, live: true, effect: 'settings',
-            project,
-          });
-        }
         // A quick action can emit completion before its response is written.
         if (result.busy && !result.operation_id) observeInteraction(result);
       } else {
         await refreshDraft(view.draft_id);
       }
-      if (live.connected && apply && live.intent) observer.confirmSettingsResponse(live.intent);
     });
   }
 

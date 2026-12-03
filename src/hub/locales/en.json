@@ -19,6 +19,7 @@
     "effectReconnect": "Project reconnection",
     "effectUnlink": "Project unlinking",
     "effectSettings": "Project Settings application",
+    "requestUnsent": "Request was not sent",
     "effectCompleted": "{{project}} {{effect}} completed.",
     "registration": "Project registration",
     "newProject": "New Project",

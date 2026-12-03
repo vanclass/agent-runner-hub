@@ -3,11 +3,11 @@ import { isInputAttempt } from './runnerWork';
 import type { RunnerSessions } from './RunnerSessions';
 import type { HubEvent, HubLog } from './HubLog';
 import { modeAssignmentCode } from './RunnerQuickConfig';
-import { projectLogEvent, projectResultKey, type ProjectResult } from './projectManagementResults';
+import { projectLogEvent, projectResultKey } from './projectManagementResults';
 
 export function captureProjectResults(log: HubLog) {
   const seen = new Set<string>();
-  return (result: ProjectResult) => {
+  return (result: Parameters<typeof projectLogEvent>[0]) => {
     const key = projectResultKey(result);
     if (seen.has(key)) return;
     seen.add(key);

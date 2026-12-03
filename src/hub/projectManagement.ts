@@ -7,7 +7,8 @@ import type { HubLanguage } from './preferences';
 export const managementWindow = 'project-management';
 export const managementAppearanceEvent = 'project-management-appearance';
 export const managementDestinationEvent = 'project-management-destination';
-export type ManagementDestination = { page: 'new' | 'link' | 'operations'; operationId?: string };
+export type ManagementDestination = { page: 'new' | 'link' | 'operations'; operationId?: string } |
+  { page: 'diagnostic'; requestNoticeId: string };
 export const projectManagementAvailable = () => isTauri() && navigator.userAgent.includes('Windows') &&
   typeof (window as Window & { __TAURI_INTERNALS__?: { transformCallback?: unknown } })
     .__TAURI_INTERNALS__?.transformCallback === 'function';
@@ -22,7 +23,7 @@ export type Json = null | boolean | number | string | Json[] | { [key: string]: 
 export type Diagnostic = { failure_code?: string; actual_result?: Json; recommended_next_action?: Json; details?: Json };
 export type ManagementResponse<T> = { type: 'response'; id: string; outcome: string; result?: T; diagnostic?: Diagnostic };
 export type ManagementFailure = { kind: 'startup' | 'transport' | 'process_exit' | 'shutdown' | 'request';
-  detail: string; request_id?: string };
+  detail: string; request_id?: string; unsent?: boolean };
 export type ManagementEvent = {
   protocol: 'runner.project-management.v1'; type: 'event'; event: string;
   draft_id?: string | null; operation_id?: string | null; interaction_id?: string | null; activity_id?: string;

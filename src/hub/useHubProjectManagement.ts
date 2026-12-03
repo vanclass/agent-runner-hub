@@ -4,12 +4,13 @@ import { listen } from '@tauri-apps/api/event';
 import { captureProjectResults } from './HubLogCapture';
 import type { HubLog } from './HubLog';
 import type { HubWorkNotifications } from './HubWorkNotifications';
-import { projectManagementAvailable } from './projectManagement';
+import { projectManagementAvailable, type ManagementDestination } from './projectManagement';
 import { projectFailure, projectResultKey, projectUpdateEvent, type ProjectAttention, type ProjectUpdate } from './projectManagementResults';
 import { toastClicked, type ProjectToast } from './desktopWorkToasts';
 
 export function useHubProjectManagement(log: HubLog, sound: HubWorkNotifications,
-  show: (toast: ProjectToast) => void, dismiss: (identity: string) => void, open: (operationId: string) => Promise<void>) {
+  show: (toast: ProjectToast) => void, dismiss: (identity: string) => void,
+  open: (destination: ManagementDestination) => Promise<void>) {
   const [capture] = useState(() => captureProjectResults(log));
   const [status, setStatus] = useState<{ active: number; attention: ProjectAttention[] }>({ active: 0, attention: [] });
   const attention = useRef(new Map<string, ProjectAttention>());
@@ -21,7 +22,9 @@ export function useHubProjectManagement(log: HubLog, sound: HubWorkNotifications
   async function select(identity: string) {
     const item = attention.current.get(identity);
     if (!item) return;
-    await navigation.current.open(item.operationId);
+    await navigation.current.open('requestNoticeId' in item
+      ? { page: 'diagnostic', requestNoticeId: item.requestNoticeId }
+      : { page: 'operations', operationId: item.operationId });
     attention.current.delete(identity);
     navigation.current.dismiss(identity);
     setStatus(current => ({ ...current, attention: [...attention.current.values()] }));
@@ -42,8 +45,10 @@ export function useHubProjectManagement(log: HubLog, sound: HubWorkNotifications
           show({ projectNotice: item.identity, detail: item, completedAt: Date.now() });
         }
         const waiting = new Set(payload.requests.map(item => item.identity));
+        const requestFailures = new Set(payload.requestFailures.map(item => item.requestNoticeId));
         for (const item of attention.current.values()) {
-          if (item.outcome === 'required' && !waiting.has(item.identity)) {
+          if (('requestNoticeId' in item && !requestFailures.has(item.requestNoticeId)) ||
+              (item.outcome === 'required' && !waiting.has(item.identity))) {
             attention.current.delete(item.identity);
             navigation.current.dismiss(item.identity);
           }
@@ -51,6 +56,10 @@ export function useHubProjectManagement(log: HubLog, sound: HubWorkNotifications
         for (const result of payload.results) {
           capture(result);
           if (projectFailure(result.outcome)) notify({ ...result, identity: projectResultKey(result) });
+        }
+        for (const failure of payload.requestFailures) {
+          capture(failure);
+          notify({ ...failure, identity: failure.requestNoticeId });
         }
         payload.requests.forEach(notify);
         setStatus({ active: payload.active, attention: [...attention.current.values()] });

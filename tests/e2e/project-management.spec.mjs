@@ -1,7 +1,7 @@
 import { test, expect } from '../../.project-config/managed/web-app-testing/fixture.mjs';
 
-async function openManagement(page, interactive = false, eventOnly = false) {
-  await page.addInitScript(({ interactive, eventOnly }) => {
+async function openManagement(page, interactive = false, eventOnly = false, requestFailure) {
+  await page.addInitScript(({ interactive, eventOnly, requestFailure }) => {
     const listeners = new Map(), callbacks = new Map(), requests = [];
     const workspace = { owner: 'Workspace' };
     const original = { owner: 'Project', project: 'Game', registration_id: 'a'.repeat(32) };
@@ -19,9 +19,9 @@ async function openManagement(page, interactive = false, eventOnly = false) {
       draft_id: 'draft', operation_id: 'attempt', request_id: 'attempt', operation: 'new',
       state: 'running', terminal: false, cancellable: true, elapsed_seconds: 1.5,
     };
-    function emit(record) {
+    function emit(record, event = 'project-management-event') {
       for (const [id, args] of listeners) {
-        if (args.event === 'project-management-event') callbacks.get(args.handler)?.({ id, payload: record });
+        if (args.event === event) callbacks.get(args.handler)?.({ id, payload: record });
       }
     }
     const response = (result, outcome = 'success', diagnostic) => ({ type: 'response', result, outcome, diagnostic });
@@ -34,7 +34,12 @@ async function openManagement(page, interactive = false, eventOnly = false) {
           state: 'completed', outcome: 'success', result: view.result } } });
     }
     window.isTauri = true;
-    window.managementFixture = { requests, emit, terminal, updates: [], settle() { settled = true; } };
+    let destination;
+    window.managementFixture = { requests, emit, terminal, updates: [], settle() { settled = true; },
+      navigate(id) {
+        destination = { page: 'diagnostic', requestNoticeId: id };
+        emit(null, 'project-management-destination');
+      } };
     window.__TAURI_INTERNALS__ = {
       transformCallback(fn) { callbacks.set(++callback, fn); return callback; },
       unregisterCallback(id) { callbacks.delete(id); },
@@ -44,7 +49,11 @@ async function openManagement(page, interactive = false, eventOnly = false) {
           case 'plugin:event|unlisten': listeners.delete(args.eventId); return;
           case 'plugin:event|emit_to': window.managementFixture.updates.push(args.payload); return;
           case 'project_management_appearance': return { language: 'en', theme: 'light' };
-          case 'project_management_destination': return null;
+          case 'project_management_destination': {
+            const next = destination;
+            destination = undefined;
+            return next;
+          }
           case 'plugin:clipboard-manager|write_text': window.managementFixture.clipboard = args.text; return;
           case 'project_management_connect':
             connected++;
@@ -103,6 +112,34 @@ async function openManagement(page, interactive = false, eventOnly = false) {
               Object.assign(operation, { request_id: id, operation_id: id });
               return response({ draft_id: 'draft', interaction_id: id, operation_id: id }, 'accepted');
             }
+            // Captured from RunnerError.to_payload and management transport redaction on Windows.
+            if (requestFailure === 'rejected') return response(undefined, 'rejected', {
+              status: 'FAILURE', failure_code: 'FIXTURE_REFRESH', failure_reason: 'FIXTURE_REFRESH',
+              failure_detail: '', step: 'management_request', operation: 'registration.invoke',
+              path: '', command: '', expected_result: '', actual_result: '',
+              recommended_next_action: 'Restore read access.', retryable: false,
+              exception_type: 'RunnerError',
+              native_detail: 'FIXTURE_CHILD:readback:read_configuration:Readback unavailable',
+              traceback: [{ path: 'C:\\Fixture\\reader.py', function: '<module>', line: 9 }],
+              exception_chain: [{
+                exception_type: 'PermissionError',
+                native_detail: "[WinError 32] The process cannot access the file: 'C:\\\\Fixture\\\\session.lock'",
+                traceback: [{ path: 'C:\\Fixture\\reader.py', function: '<module>', line: 7 },
+                  { path: 'C:\\Fixture\\reader.py', function: 'read_project', line: 4 }],
+                errno: 13, winerror: 32,
+              }],
+              child_code: 'FIXTURE_CHILD', child_operation: 'read_configuration', child_reason: 'Readback unavailable',
+              child_details: { native_error: 32, token: '[REDACTED]',
+                errors: [{ code: 'NATIVE_JOIN_FAILED', path: 'C:\\Fixture\\session.lock' }] },
+              child_step: 'readback', child_path: 'C:\\Fixture\\project.json',
+              child_actual_result: 'Readback unavailable',
+            });
+            if (requestFailure === 'unsent') throw { kind: 'request', unsent: true, detail: 'Writer stopped' };
+            if (requestFailure === 'unverified') {
+              const failure = { kind: 'process_exit', detail: 'Runner exited' };
+              emit({ kind: 'failure', failure });
+              throw { ...failure, request_id: 'transport-7' };
+            }
             settled = false;
             for (const [stage, elapsed_seconds] of [['scaffold', 0.25], ['setup', 1]]) {
               emit({ kind: 'event', record: { event: 'progress', operation_id: 'attempt', draft_id: 'draft',
@@ -122,7 +159,7 @@ async function openManagement(page, interactive = false, eventOnly = false) {
                   trace: 'trace must stay private' } } } : operation });
           case 'operations.cancel': return response({ operation_id: params.operation_id }, 'accepted');
           case 'registration.view':
-            if (interactive || eventOnly) return response(view);
+            if (interactive || eventOnly || requestFailure) return response(view);
             view = { ...view, operation_id: 'attempt', interaction_id: 'attempt', busy: !settled,
               entries: settled ? [row('recover', 'Resume pending Project')] : [],
               recovery: settled ? { completed_effect_ids: ['scaffold'] } : undefined };
@@ -132,8 +169,57 @@ async function openManagement(page, interactive = false, eventOnly = false) {
       },
     };
     window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
-  }, { interactive, eventOnly });
+  }, { interactive, eventOnly, requestFailure });
   await page.goto('/?project-management');
+}
+
+for (const outcome of ['rejected', 'unsent', 'unverified']) {
+  test(`execution request ${outcome} is navigable before Runner supplies an operation ID`, async ({ page }) => {
+    await openManagement(page, false, false, outcome);
+    await page.locator('[data-registration-kind="new"]').click();
+    await page.getByRole('button', { name: 'Start creation' }).click();
+    const latest = () => page.evaluate(() => window.managementFixture.updates.at(-1));
+    await expect.poll(latest).toMatchObject({ results: [], requestFailures: [{ outcome }] });
+    const [failure] = (await latest()).requestFailures;
+    expect(failure.operationId).toBeUndefined();
+    await expect(page.locator('[data-operation-id]')).toHaveCount(0);
+    await page.evaluate(id => window.managementFixture.navigate(id), failure.requestNoticeId);
+    const panel = page.locator('[data-request-diagnostic]');
+    await expect(panel).toBeFocused();
+    await expect(panel).toContainText(failure.code);
+    if (outcome === 'rejected') {
+      const detail = panel.locator('details');
+      await detail.locator('summary').click();
+      for (const text of ['FIXTURE_CHILD', 'project.json', 'NATIVE_JOIN_FAILED', 'session.lock',
+        'native error', 'The process cannot access the file', 'PermissionError', 'winerror', 'reader.py', 'read_project']) {
+        await expect(detail).toContainText(text);
+      }
+      await panel.getByRole('button', { name: 'Copy' }).click();
+      const copied = await page.evaluate(() => JSON.parse(window.managementFixture.clipboard));
+      expect(copied.child_details).toEqual({ native_error: 32,
+        errors: [{ code: 'NATIVE_JOIN_FAILED', path: 'C:\\Fixture\\session.lock' }] });
+      expect(copied.exception_chain[0]).toMatchObject({ errno: 13, winerror: 32,
+        traceback: expect.arrayContaining([{ path: 'C:\\Fixture\\reader.py', function: 'read_project', line: 4 }]) });
+      expect(copied.child_path).toBe('C:\\Fixture\\project.json');
+    }
+    if (outcome === 'unverified') {
+      await page.getByRole('button', { name: 'Connect to Runner', exact: true }).click();
+      await expect(page.locator('[data-registration-kind="new"]')).toBeEnabled();
+      await page.evaluate(() => {
+        window.managementFixture.terminal();
+        window.managementFixture.terminal();
+      });
+      await expect.poll(latest).toMatchObject({ requestFailures: [],
+        results: [{ operationId: 'attempt', outcome: 'success', effect: 'create' }] });
+      const observed = await page.evaluate(() => ({
+        results: window.managementFixture.updates.flatMap(update => update.results),
+        executionCalls: window.managementFixture.requests.filter(([method]) => method === 'registration.invoke').length,
+      }));
+      expect(observed.results).toHaveLength(1);
+      expect(observed.executionCalls).toBe(1);
+      await expect(panel).toHaveCount(0);
+    }
+  });
 }
 
 test('uses Runner input, SSH readiness, confirmation choices, and Back', async ({ page }) => {

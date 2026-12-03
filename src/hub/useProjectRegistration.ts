@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import {
-  managementRequest, type Operation, type RegistrationAccepted, type RegistrationKind, type RegistrationView,
+  managementRequest, type ManagementResponse, type Operation, type RegistrationAccepted, type RegistrationKind,
+  type RegistrationView,
 } from './projectManagement';
 
 export type RegistrationEntryPoint = RegistrationKind | 'reconnect';
@@ -56,7 +57,8 @@ export function useProjectRegistration() {
     }
   }
 
-  async function send(method: string, params: Record<string, unknown> = {}) {
+  async function send(method: string, params: Record<string, unknown> = {},
+    observeReply?: (reply: ManagementResponse<RegistrationAccepted>, operationId?: string) => void) {
     const active = current.current;
     if (!active || active.closed || active.busy) return;
     const version = generation.current;
@@ -67,14 +69,16 @@ export function useProjectRegistration() {
         ...params, draft_id, interaction_id,
         ...(method === 'registration.invoke' && review_id ? { review_id } : {}),
       });
-      if (version !== generation.current) return;
       const accepted = reply.result;
-      if (reply.outcome === 'accepted' && accepted?.operation_id && accepted.draft_id === draft_id &&
-          accepted.interaction_id === accepted.operation_id) {
-        keep({ ...active, interaction_id: accepted.interaction_id, operation_id: accepted.operation_id, busy: true });
-      } else {
-        await refresh(draft_id, undefined, true);
+      const admitted = reply.outcome === 'accepted' && accepted?.operation_id && accepted.draft_id === draft_id &&
+        accepted.interaction_id === accepted.operation_id ? accepted : undefined;
+      const currentGeneration = version === generation.current;
+      if (currentGeneration && admitted) {
+        keep({ ...active, interaction_id: admitted.interaction_id, operation_id: admitted.operation_id, busy: true });
       }
+      observeReply?.(reply, admitted?.operation_id);
+      if (!currentGeneration) return;
+      if (!admitted) await refresh(draft_id, undefined, true);
       return reply;
     } catch (error) {
       if (version === generation.current) {

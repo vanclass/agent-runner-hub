@@ -17,6 +17,17 @@ const evidenceFields = new Set([
   'details', 'cause', 'error', 'errors', 'diagnostics', 'setup', 'new_source_completion',
   'failed_step', 'step', 'failed_path', 'repository_path', 'settings_path', 'destination',
   'reason', 'failure_reason', 'next_action', 'consumer_precondition',
+  'code', 'message', 'failure_detail', 'expected_result', 'retryable', 'underlying_code',
+  'child_code', 'child_reason', 'child_operation', 'child_path', 'child_step',
+  'child_expected_result', 'child_failure_detail', 'child_details', 'secondary_diagnostics',
+  'native_detail', 'native_error', 'native_classification', 'native_result_error',
+  'exception_type', 'primary_exception_type', 'underlying_exception', 'exception_chain',
+  'errno', 'winerror', 'filename', 'filename2', 'returncode', 'cause_errno', 'remote_code', 'remote_detail',
+  'traceback', 'function', 'line', 'decode_position', 'decode_line', 'decode_column', 'decode_end',
+  'input_chars', 'input_bytes', 'encoding', 'capture_limitation', 'attempts', 'max_attempts',
+  'retry_count', 'retry_classification', 'failed_predicates', 'relevant_path',
+  'unity_setup', 'unity_template_failure', 'deployment_verification', 'development_tool_provisioning',
+  'release_diagnostic', 'failed_operation',
 ]);
 
 function record(value: Json | undefined) {
@@ -78,7 +89,7 @@ export function DiagnosticDetails({ diagnostic, openLog }: { diagnostic: Diagnos
     {evidence !== undefined && <details><summary>{t('project.diagnostics')}</summary><Review value={evidence} /></details>}
     <div className="management-buttons">
       {evidence !== undefined && <button type="button" onClick={() => {
-        void copyManagementText(evidenceText(diagnostic as Json)).then(() => setCopy('ok'), () => setCopy('failed'));
+        void copyManagementText(JSON.stringify(evidence, null, 2)).then(() => setCopy('ok'), () => setCopy('failed'));
       }}>{t('project.copy')}</button>}
       {openLog && <button type="button" onClick={openLog}>{t('project.openLog')}</button>}
     </div>

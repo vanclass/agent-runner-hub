@@ -52,10 +52,19 @@ pub struct Failure {
     detail: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     request_id: Option<String>,
+    #[serde(skip_serializing_if = "is_false")]
+    unsent: bool,
 }
+fn is_false(value: &bool) -> bool { !*value }
 impl Failure {
     fn new(kind: FailureKind, detail: impl Into<String>) -> Self {
-        Self { kind, detail: detail.into(), request_id: None }
+        Self { kind, detail: detail.into(), request_id: None, unsent: false }
+    }
+
+    fn unsent(mut self) -> Self {
+        self.unsent = true;
+        self.request_id = None;
+        self
     }
 }
 
@@ -164,7 +173,7 @@ impl Connection {
     }
 
     fn request(&self, method: String, params: Value) -> Result<Value, Failure> {
-        let response = {
+        let enqueue = || {
             let mut link = self.link.lock().unwrap();
             if let Some(failure) = &link.failure { return Err(failure.clone()); }
             if !params.is_object() || !link.methods.as_ref().is_some_and(|methods| methods.contains(&method)) {
@@ -180,8 +189,9 @@ impl Connection {
             let (sender, response) = mpsc::channel();
             writer.send(bytes).map_err(|_| Failure::new(FailureKind::Request, "Runner management writer stopped"))?;
             link.pending.insert(id, sender);
-            response
+            Ok(response)
         };
+        let response = enqueue().map_err(Failure::unsent)?;
         response.recv().map_err(|_| Failure::new(FailureKind::Transport, "Runner management response channel closed"))?
     }
 }
@@ -282,6 +292,7 @@ pub struct Appearance { language: String, theme: String }
 pub struct Destination {
     page: String,
     operation_id: Option<String>,
+    request_notice_id: Option<String>,
 }
 
 impl Appearance {
@@ -419,12 +430,12 @@ pub async fn project_management_connect<R: Runtime>(window: Window<R>) -> Result
 
 #[tauri::command]
 pub async fn project_management_request<R: Runtime>(window: Window<R>, method: String, params: Value) -> Result<Value, Failure> {
-    if window.label() != LABEL { return Err(Failure::new(FailureKind::Request, "Expected Project Management window")); }
+    if window.label() != LABEL { return Err(Failure::new(FailureKind::Request, "Expected Project Management window").unsent()); }
     let owner = window.state::<Arc<ProjectManagementProcess>>().inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let connection = owner.process.lock().unwrap().as_ref().map(|(_, process)| process.connection.clone())
-            .ok_or_else(|| Failure::new(FailureKind::Request, "No Runner management process is available"))?;
-        if owner.closing() { return Err(Failure::new(FailureKind::Shutdown, "Hub is exiting")); }
+            .ok_or_else(|| Failure::new(FailureKind::Request, "No Runner management process is available").unsent())?;
+        if owner.closing() { return Err(Failure::new(FailureKind::Shutdown, "Hub is exiting").unsent()); }
         connection.request(method, params)
     }).await.map_err(|e| Failure::new(FailureKind::Transport, e.to_string()))?
 }
