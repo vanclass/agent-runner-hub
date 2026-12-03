@@ -1,5 +1,7 @@
 import { chooseQuick, expectQuickChoice, quickField, setQuickRoot } from './quick-settings-actions.mjs';
 import { drop } from './composer-attachments.mjs';
+import { mountedRunner } from '../native/webdriver/mounted-runner.mjs';
+import { testBrowser } from './test-browser.mjs';
 export function registerSessionConfigUI({ test, expect, transport, configure }) {
   const composer = page => page.locator('textarea[data-instruction]');
   const send = page => composer(page).press('Enter');
@@ -186,34 +188,36 @@ export function registerSessionConfigUI({ test, expect, transport, configure }) 
   for (const mode of ['rejected', 'unknown']) {
     test('session submission retains ' + mode + ' without replay and reconciles late start', async ({ page }) => {
       await open(page, { workMode: mode });
+      const { session: id } = await mountedRunner(testBrowser(page, expect), 'identity');
       const original = 'Task: Fix the login error\nOwner: body\nReasoning: HIGH\n';
       await composer(page).fill(original); await send(page);
       await expect.poll(() => page.evaluate(() => [...window.__nativeFixture.sessions.values()].map(s => s.feature.work).filter(Boolean)), { timeout: 35000 }).toEqual(expect.arrayContaining([expect.objectContaining({ state: mode === 'rejected' ? 'rejected' : 'unknown' })]));
-      await expect(composer(page)).toHaveValue(mode === 'rejected' ? original : '');
+      await expect(composer(page)).toHaveValue('');
       if (mode === 'unknown') {
         await expect(composer(page)).toBeEditable();
         await composer(page).fill('Independent draft');
-        await page.evaluate(() => { const f = window.__nativeFixture.sessions.get('pty-1').feature; f.mode = 'started'; });
+        await page.evaluate(id => { const f = window.__nativeFixture.sessions.get(id).feature; f.mode = 'started'; }, id);
         // Canonical Work observation reconciles late starts without a manual refresh action.
         await expect(composer(page)).toHaveValue('Independent draft');
       }
-      expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests.filter(r => r.operation === 'work.submit'))).toHaveLength(1);
+      expect(await page.evaluate(id => window.__nativeFixture.sessions.get(id).feature.requests.filter(r => r.operation === 'work.submit'), id)).toHaveLength(1);
     });
   }
   test('session submission fences late configuration after owning process exit', async ({ page }) => {
     await open(page);
-    await page.evaluate(() => { window.__nativeFixture.sessions.get('pty-1').feature.config.holdOperation = 'session_config.apply'; });
+    const { session: id } = await mountedRunner(testBrowser(page, expect), 'identity');
+    await page.evaluate(id => { window.__nativeFixture.sessions.get(id).feature.config.holdOperation = 'session_config.apply'; }, id);
     await chooseQuick(page, 'Run Mode', 'Issue Run');
-    await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.features.results
-      .some(r => r.operation === 'session_config.apply' && r.state === 'queued'))).toBe(true);
+    await expect.poll(() => page.evaluate(id => window.__nativeFixture.sessions.get(id).feature.features.results
+      .some(r => r.operation === 'session_config.apply' && r.state === 'queued'), id)).toBe(true);
     await composer(page).fill('never replay'); await send(page);
     await expect(composer(page)).toHaveValue('');
-    await page.evaluate(() => { const n = window.__nativeFixture; n.exit('pty-1', 0, n.sessions.get('pty-1').control); });
+    await page.evaluate(id => { const n = window.__nativeFixture; n.exit(id, 0, n.sessions.get(id).control); }, id);
     await expect(composer(page)).toBeDisabled();
     await expect(page.getByText('Process exited (0)', { exact: true })).toHaveCount(0);
-    await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.config.complete());
-    await expect(composer(page)).toHaveValue('never replay');
-    expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests.filter(r => r.operation !== 'work.list'))).toEqual([]);
+    await page.evaluate(id => window.__nativeFixture.sessions.get(id).feature.config.complete(), id);
+    await expect(composer(page)).toHaveValue('');
+    expect(await page.evaluate(id => window.__nativeFixture.sessions.get(id).feature.requests.filter(r => r.operation !== 'work.list'), id)).toEqual([]);
   });
   test('session foreground ownership defers queued composer dispatch', async ({ page }) => {
     await open(page);
@@ -249,19 +253,22 @@ export function registerSessionConfigUI({ test, expect, transport, configure }) 
     await expect(page.locator('.xterm-helper-textarea')).not.toBeFocused();
   });
   for (const fault of ['inventory-change', 'other-pending', 'unknown-registration']) {
-    test('session reference safeguards retain draft on ' + fault, async ({ page }) => {
+    test('session reference safeguards block submission on ' + fault, async ({ page }) => {
       await open(page);
-      await page.evaluate(fault => {
-        const s = window.__nativeFixture.sessions.get('pty-1');
+      const { session: id } = await mountedRunner(testBrowser(page, expect), 'identity');
+      await page.evaluate(({ fault, id }) => {
+        const s = window.__nativeFixture.sessions.get(id);
         if (fault === 'inventory-change') s.changeInventoryAt = 2;
         if (fault === 'other-pending') s.items.push({ reference_id: 'a'.repeat(32), display_name: 'other', kind: 'file' });
         if (fault === 'unknown-registration') s.control.references.results.push({ id: 999,
           operation: 'references.register', state: 'outcome-unknown' });
-      }, fault);
+      }, { fault, id });
       await composer(page).fill('references unsent'); await send(page);
       await expect(composer(page)).toBeEnabled();
+      await expect(composer(page)).toHaveValue('');
+      await composer(page).press('Control+z');
       await expect(composer(page)).toHaveValue('references unsent');
-      expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests.filter(r => r.operation !== 'work.list'))).toEqual([]);
+      expect(await page.evaluate(id => window.__nativeFixture.sessions.get(id).feature.requests.filter(r => r.operation !== 'work.list'), id)).toEqual([]);
     });
   }
   test('session reference preflight still verifies selected inventory before API work', async ({ page }) => {

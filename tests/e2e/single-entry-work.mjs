@@ -191,6 +191,8 @@ export function registerSingleEntryWork({ test, expect, transport, configure, cr
         expect(await history()).toEqual([]);
         expect(await page.evaluate(() => window.__entryDomains[0])).toBe('task-run');
         await home(page);
+        await expect(editor).toHaveValue('');
+        await editor.press('Control+z');
         await expect(editor).toHaveValue(instruction);
       } else {
         await expect.poll(() => page.evaluate(() => window.__entryPreparing)).toBe(true);
@@ -354,7 +356,7 @@ export function registerSingleEntryWork({ test, expect, transport, configure, cr
         fixture.config.holdOperation = ''; fixture.config.applyOutcome = 'cancelled'; fixture.config.complete(); });
       await home(page);
       await expect(page.getByRole('button', { name: language === 'en' ? 'Release unsent assignment' : '미전송 배정 해제' })).toHaveCount(0);
-      await expect(page.locator('.composer textarea')).toHaveValue('unsent during terminal interaction');
+      await expect(page.locator('.composer textarea')).toHaveValue('');
       expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests.filter(r => r.operation !== 'work.list'))).toEqual([]);
     });
     test('work Single Entry catalogs configure exact account model Direct Root in ' + language, async ({ page }, info) => {
@@ -404,7 +406,7 @@ export function registerSingleEntryWork({ test, expect, transport, configure, cr
     });
   }
   for (const fault of ['confirmation', 'partial', 'legacy-account', 'inventory']) {
-    test('work Single Entry holds its draft and exact session on ' + fault, async ({ page }) => {
+    test('work Single Entry keeps its exact session and supports Undo on ' + fault, async ({ page }) => {
       await ready(page);
       await page.evaluate(fault => {
         const s = window.__nativeFixture.sessions.get('pty-1');
@@ -412,7 +414,7 @@ export function registerSingleEntryWork({ test, expect, transport, configure, cr
         if (fault === 'partial') s.feature.config.applyOutcome = 'partial';
         if (fault === 'inventory') s.items.push({ reference_id: 'a'.repeat(32), display_index: 1, display_name: 'pending', kind: 'file' });
       }, fault);
-      if (fault === 'partial') {
+      if (fault === 'partial' || fault === 'confirmation') {
         await expectQuickChoice(page, 'Model', 'm0');
         await chooseQuick(page, 'Run Mode', 'Issue Run');
         await chooseQuick(page, 'Project / Target', 'Exact');
@@ -424,7 +426,10 @@ export function registerSingleEntryWork({ test, expect, transport, configure, cr
       await page.locator('textarea[data-instruction]').fill('retain this draft'); await assign(page);
       await expect(page.locator('.runner-row .nav-row[aria-current="page"]')).toContainText('Runner 1');
       await home(page); await expect(page.getByRole('button', { name: 'Release unsent assignment' })).toHaveCount(0);
-      await expect(page.locator('textarea[data-instruction]')).toHaveValue('retain this draft');
+      const input = page.locator('textarea[data-instruction]');
+      await expect(input).toHaveValue('');
+      await input.press('Control+z');
+      await expect(input).toHaveValue('retain this draft');
       expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests.filter(r => r.operation !== 'work.list'))).toEqual([]);
       expect(await page.evaluate(() => window.__nativeFixture.commands)).toEqual([]);
     });
@@ -436,12 +441,12 @@ export function registerSingleEntryWork({ test, expect, transport, configure, cr
       await page.locator('textarea[data-instruction]').fill(original); await assign(page);
       await expect.poll(() => page.evaluate(() => [...window.__nativeFixture.sessions.values()].map(s => s.feature.work).filter(Boolean)), { timeout: 35000 }).toEqual(expect.arrayContaining([expect.objectContaining({ state: mode === 'rejected' ? 'rejected' : 'unknown' })]));
       await home(page);
-      await expect(page.locator('textarea[data-instruction]')).toHaveValue(mode === 'rejected' ? original : '');
+      await expect(page.locator('textarea[data-instruction]')).toHaveValue('');
       expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests.filter(r => r.operation === 'work.submit').length)).toBe(1);
       await expect(page.locator('textarea[data-instruction]')).toBeEditable();
     });
   }
-  test('work Single Entry confirmed-unsent rejection restores the Runner input without release UI', async ({ page }) => {
+  test('work Single Entry confirmed-unsent rejection keeps the composer empty without release UI', async ({ page }) => {
     await ready(page, { workMode: 'rejected' });
     const input = page.locator('textarea[data-instruction]');
     await input.fill('retained original'); await input.press('Enter');
@@ -449,14 +454,14 @@ export function registerSingleEntryWork({ test, expect, transport, configure, cr
     await expect(input).toBeEnabled(); await input.click();
     await expect(input).toBeFocused(); await input.fill('independent tab draft');
     await home(page);
-    await expect(input).toHaveValue('retained original'); await expect(input).toBeEnabled();
+    await expect(input).toHaveValue(''); await expect(input).toBeEnabled();
     await expect(page.getByRole('button', { name: 'Release unsent assignment' })).toHaveCount(0);
     expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests
       .filter(r => r.operation === 'work.submit').length)).toBe(1);
     await page.keyboard.press('Control+Shift+End');
     await expect(input).toHaveValue('independent tab draft');
   });
-  test('confirmed-unsent Single Entry keeps its selected image and a peer draft without replay', async ({ page }) => {
+  test('confirmed-unsent Single Entry keeps the registered image on its Runner without replay', async ({ page }) => {
     await ready(page, { workMode: 'rejected' });
     await create(page);
     const input = page.locator('textarea[data-instruction]');
@@ -468,15 +473,23 @@ export function registerSingleEntryWork({ test, expect, transport, configure, cr
     await drop(page, ['/fixture/selected.png']);
     await input.press('Enter');
     await expect.poll(() => page.evaluate(() => window.__nativeFixture.deliveredSets.length)).toBe(1);
+    const destination = page.locator('.runner-row .nav-row[aria-current="page"]');
+    await expect(destination).toContainText('Runner 2');
     await home(page);
-    await expect(input).toHaveValue('Keep the rejected origin');
+    await expect(input).toHaveValue('');
     const selected = page.locator('.attachment-chip').filter({ hasText: 'selected.png' });
-    await expect(selected).toContainText('Registered');
+    await expect(selected).toHaveCount(0);
+    const restore = page.getByRole('button', { name: 'Restore failed draft', exact: true });
+    await expect(restore).toBeEnabled();
     await peer.click();
     await expect(input).toHaveValue('Peer draft');
     await expect(page.locator('.attachment-chip')).toContainText('peer.png');
+    await page.locator('.runner-row .nav-row').nth(1).click();
+    await expect(selected).toContainText('Registered');
     await home(page);
-    await expect(selected).toHaveCount(1);
+    await restore.click();
+    await expect(input).toHaveValue('Keep the rejected origin');
+    await expect(selected).toHaveCount(0);
     const evidence = await page.evaluate(() => {
       const fixture = window.__nativeFixture;
       const [delivery] = fixture.deliveredSets;

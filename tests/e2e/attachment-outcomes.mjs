@@ -2,9 +2,9 @@ import { quickField, chooseQuick } from './quick-settings-actions.mjs';
 import { mountedRunner } from '../native/webdriver/mounted-runner.mjs';
 import { testBrowser } from './test-browser.mjs';
 
-async function issueReceipt(page, state) {
-  await page.evaluate(state => {
-    const f = window.__nativeFixture, { feature } = f.sessions.get('pty-1');
+async function issueReceipt(page, id, state) {
+  await page.evaluate(({ id, state }) => {
+    const f = window.__nativeFixture, { feature } = f.sessions.get(id);
     const values = { pending: ['pending', 'pending', false], delivered: ['admitted', 'succeeded', true],
       rejected: ['rejected', 'rejected', true], unknown: ['unknown', 'unknown', false] };
     const [admission, outcome, terminal] = values[state];
@@ -12,32 +12,33 @@ async function issueReceipt(page, state) {
       work_id: { kind: 'issue_input', id: 'fixture-work' }, owner_revision: 12,
       event_id: feature.work.event_id + 1, code: state === 'rejected' ? 'ISSUE_RUN_DISCUSSION_WAIT_CHANGED' : '' });
     if (state === 'pending') feature.releaseSubmit();
-    else f.notify('pty-1', 'work.changed', { change: 'updated', work });
-  }, state);
+    else f.notify(id, 'work.changed', { change: 'updated', work });
+  }, { id, state });
 }
 export function registerAttachmentOutcomes({ test, expect, ready, paste, requests, send, drop }) {
   for (const outcome of ['delivered', 'rejected', 'unknown']) test('attachment outcomes IssueRun follow-up ' + outcome, async ({ page }) => {
     await ready(page, { captureHubLog: true });
     await chooseQuick(page, 'Run Mode', 'Issue Run');
+    const browser = testBrowser(page, expect);
+    const { session: id } = await mountedRunner(browser, 'identity');
     await send(page, 'Initial IssueRun discussion');
-    const active = () => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.work);
+    const active = () => page.evaluate(id => window.__nativeFixture.sessions.get(id).feature.work, id);
     await expect.poll(active).toMatchObject({ state: 'active', work_id: { kind: 'issue' } });
-    await page.evaluate(() => {
-      const { feature } = window.__nativeFixture.sessions.get('pty-1');
+    await page.evaluate(id => {
+      const { feature } = window.__nativeFixture.sessions.get(id);
       feature.mode = 'dispatch'; feature.holdSubmit = true;
-    });
+    }, id);
     const draft = 'Follow-up with a captured image';
     await paste(page); await expect(page.locator('.attachment-chip')).toHaveCount(1);
     await send(page, draft);
     await expect.poll(active).toMatchObject({ state: 'dispatching' });
-    await issueReceipt(page, 'pending');
-    const browser = testBrowser(page, expect);
-    const state = () => mountedRunner(browser, 'submission-state', 'pty-1');
+    await issueReceipt(page, id, 'pending');
+    const state = () => mountedRunner(browser, 'submission-state', id);
     await expect.poll(state).toMatchObject({ detail: { key: 'work.retained', values: { state: 'pending' } } });
     const diagnostic = page.locator('.runner-output-diagnostic');
-    await issueReceipt(page, outcome);
+    await issueReceipt(page, id, outcome);
     const input = page.locator('textarea[data-instruction]');
-    await expect(input).toHaveValue(outcome === 'rejected' ? draft : '');
+    await expect(input).toHaveValue('');
     await expect(page.locator('.attachment-chip')).toHaveCount(outcome === 'rejected' ? 1 : 0);
     const expected = {
       delivered: { key: 'work.inputDelivered' },
@@ -46,24 +47,27 @@ export function registerAttachmentOutcomes({ test, expect, ready, paste, request
     };
     await expect.poll(state).toMatchObject({ detail: expected[outcome], attachmentLocked: outcome === 'unknown' });
     if (outcome === 'unknown') await expect(diagnostic).toContainText('do not resend');
-    expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests
-      .filter(request => request.operation === 'work.submit').length)).toBe(2);
+    expect(await page.evaluate(id => window.__nativeFixture.sessions.get(id).feature.requests
+      .filter(request => request.operation === 'work.submit').length, id)).toBe(2);
     const log = await page.evaluate(() => window.__nativeFixture.logRecords);
     expect(log.filter(event => event.operation === 'work-outcome')).toEqual([]);
   });
 
   test('attachment outcomes other pending references require explicit review of complete inventory', async ({ page }) => {
     await ready(page);
-    await page.evaluate(() => { window.__nativeFixture.sessions.get('pty-1').items = [1, 2, 3].map(n => ({
+    const { session: id } = await mountedRunner(testBrowser(page, expect), 'identity');
+    await page.evaluate(id => { window.__nativeFixture.sessions.get(id).items = [1, 2, 3].map(n => ({
       reference_id: n.toString(16).padStart(32, 'a'), display_index: n, display_name: 'terminal-' + n,
-      kind: 'file', media_kind: null, image_detail: null })); });
+      kind: 'file', media_kind: null, image_detail: null })); }, id);
     await drop(page, ['/fixture/image.png']); await send(page);
     await expect(page.getByRole('button', { name: 'Include other pending references', exact: true })).toBeEnabled();
     expect(await requests(page)).toEqual([]);
     await page.getByRole('button', { name: 'Include other pending references', exact: true }).click();
     await expect(quickField(page, 'Run Mode')).toBeEnabled();
-    await expect(page.getByRole('textbox', { name: 'Runner instructions', exact: true })).toBeEnabled();
-    await page.getByRole('textbox', { name: 'Runner instructions', exact: true }).press('Enter');
+    const input = page.getByRole('textbox', { name: 'Runner instructions', exact: true });
+    await expect(input).toBeEditable();
+    await input.press('Control+z');
+    await input.press('Enter');
     await expect.poll(() => page.evaluate(() => [...window.__nativeFixture.sessions.values()].map(s => s.feature.work).filter(Boolean)), { timeout: 35000 }).toEqual(expect.arrayContaining([expect.objectContaining({ started_event_id: expect.any(Number), work_id: expect.any(Object) })]));
     expect(await page.evaluate(() => window.__nativeFixture.deliveredSets[0].ids.length)).toBe(4);
   });
@@ -82,10 +86,13 @@ export function registerAttachmentOutcomes({ test, expect, ready, paste, request
     expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
   });
   test('attachment outcomes late registration stays on original session and is never replayed', async ({ page }) => {
-    await ready(page, { auto: false }); await paste(page); await send(page);
+    await ready(page, { auto: false });
+    const { session: id } = await mountedRunner(testBrowser(page, expect), 'identity');
+    await paste(page); await send(page);
     await expect.poll(async () => (await requests(page)).length).toBe(1);
     await page.evaluate(() => { const f = window.__nativeFixture, r = f.referenceRequests.find(r => r.request.operation === 'references.register'); f.finishReference(r.id, r.requestId, 'outcome-unknown'); });
     await expect(page.getByRole('textbox', { name: 'Runner instructions', exact: true })).toBeEnabled();
+    await page.getByRole('textbox', { name: 'Runner instructions', exact: true }).press('Control+z');
     await page.getByRole('textbox', { name: 'Runner instructions', exact: true }).press('Enter');
     expect(await requests(page)).toHaveLength(1);
     await page.getByRole('button', { name: 'New Runner', exact: true }).click();
@@ -94,7 +101,7 @@ export function registerAttachmentOutcomes({ test, expect, ready, paste, request
     await page.locator('.runner-row').first().locator('.nav-row').click();
     await expect(page.locator('.attachment-chip')).toContainText('Registered');
     expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
-    expect((await requests(page)).map(r => r.id)).toEqual(['pty-1']);
+    expect((await requests(page)).map(r => r.id)).toEqual([id]);
   });
   for (const entry of [false, true]) {
     test('attachment outcomes preserves failed draft and unregistered attachments in ' + (entry ? 'Single Entry' : 'Runner'), async ({ page }) => {
@@ -133,6 +140,11 @@ export function registerAttachmentOutcomes({ test, expect, ready, paste, request
       await expect(input).toHaveValue(failed);
       await expect(page.locator('.attachment-open').first()).toHaveAttribute('title', '/fixture/original.txt');
       await expect(page.locator('.attachment-open img')).toHaveAttribute('src', /^blob:/);
+      await input.press('Control+z');
+      await expect(input).toHaveValue('');
+      await expect(page.locator('.attachment-open').first()).toHaveAttribute('title', '/fixture/original.txt');
+      await input.press('Control+y');
+      await expect(input).toHaveValue(failed);
       expect(await requests(page)).toEqual([]);
     });
 

@@ -1,7 +1,9 @@
 import { chooseQuick } from './quick-settings-actions.mjs';
+import { mountedRunner } from '../native/webdriver/mounted-runner.mjs';
+import { testBrowser } from './test-browser.mjs';
 export function registerComposerSubmission({ test, expect, transport, configure, create }) {
   for (const single of [false, true]) test(`queued drafts stay editable in ${single ? 'Single Entry' : 'Runner'}`, async ({ page }) => {
-    await transport(page, undefined, { work: true, auto: true, workMode: 'dispatch' });
+    await transport(page, undefined, { work: true, auto: true, workMode: 'rejected' });
     await page.addInitScript(() => {
       const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
       window.__heldInstructions = [];
@@ -29,37 +31,39 @@ export function registerComposerSubmission({ test, expect, transport, configure,
     expect(await trace()).toEqual([first]);
     await page.evaluate(() => window.__releaseFirstInstruction());
     await expect.poll(trace).toEqual([first, second]);
+    await expect(page.getByText(/admission rejected: FIXTURE_REJECTED/).first()).toBeVisible();
     await expect(input).toHaveValue('new unsent draft');
   });
 
   for (const mode of ['direct-run', 'pure-direct-run', 'task-run']) test(`active ${mode} sends exact follow-up text`, async ({ page }) => {
     await transport(page, undefined, { work: true, auto: true, workMode: 'dispatch', captureHubLog: true });
     await configure(page); await create(page);
-    const before = await page.evaluate(async mode => {
-      const f = window.__nativeFixture, session = f.sessions.get('pty-1');
+    const { session: id } = await mountedRunner(testBrowser(page, expect), 'identity');
+    const before = await page.evaluate(async ({ mode, id }) => {
+      const f = window.__nativeFixture, session = f.sessions.get(id);
       session.feature.config.current.run_mode = mode;
       session.control.observation.execution.owned_execution_alive = true;
-      f.emit('pty-1', '\x1b[?9001l\x1b[?2004l');
-      await f.publish('pty-1');
+      f.emit(id, '\x1b[?9001l\x1b[?2004l');
+      await f.publish(id);
       return session.feature.config.requests.length;
-    }, mode);
+    }, { mode, id });
     const input = page.locator('.runner-composer textarea'), followup = '  Follow-up\n  Keep the original text.  ';
     await input.fill(followup); await input.press('Enter');
-    const sent = () => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests
-      .filter(r => r.operation === 'work.submit').map(r => r.instruction));
+    const sent = () => page.evaluate(id => window.__nativeFixture.sessions.get(id).feature.requests
+      .filter(r => r.operation === 'work.submit').map(r => r.instruction), id);
     await expect.poll(sent).toEqual([followup]);
     await input.fill('next draft');
-    await page.evaluate(mode => {
-      const f = window.__nativeFixture, work = f.sessions.get('pty-1').feature.work;
-      f.notify('pty-1', 'work.changed', { change: 'updated', work: { ...work, event_id: work.event_id + 1,
+    await page.evaluate(({ mode, id }) => {
+      const f = window.__nativeFixture, work = f.sessions.get(id).feature.work;
+      f.notify(id, 'work.changed', { change: 'updated', work: { ...work, event_id: work.event_id + 1,
         work_id: { kind: mode === 'task-run' ? 'task_input' : 'direct_input', id: 'message-1' },
         state: 'delivered', admission: 'admitted', terminal: true, outcome: 'succeeded', owner: 'input_delivery' } });
-    }, mode);
+    }, { mode, id });
     await expect.poll(() => page.evaluate(() => window.__nativeFixture.logRecords.some(record =>
       record.operation === 'work-input' && record.actual === 'delivered'))).toBe(true);
     await expect(input).toHaveValue('next draft');
-    const operations = await page.evaluate(before => window.__nativeFixture.sessions.get('pty-1').feature.config.requests
-      .slice(before).map(r => r.operation), before);
+    const operations = await page.evaluate(({ before, id }) => window.__nativeFixture.sessions.get(id).feature.config.requests
+      .slice(before).map(r => r.operation), { before, id });
     expect(operations).not.toContain('session_config.plan');
     expect(operations).not.toContain('session_config.apply');
   });
@@ -68,21 +72,22 @@ export function registerComposerSubmission({ test, expect, transport, configure,
     await transport(page, undefined, { work: true, auto: true, workMode: 'started', captureHubLog: true });
     await configure(page); await create(page);
     await chooseQuick(page, 'Run Mode', 'Issue Run');
+    const { session: id } = await mountedRunner(testBrowser(page, expect), 'identity');
     const input = page.locator('.runner-composer textarea');
-    const evidence = () => page.evaluate(() => {
-      const { feature } = window.__nativeFixture.sessions.get('pty-1');
+    const evidence = () => page.evaluate(id => {
+      const { feature } = window.__nativeFixture.sessions.get(id);
       return [...feature.observations.values()].map(({ work_id, state, terminal }) => [work_id?.kind, state, terminal]);
-    });
+    }, id);
     await input.fill('first IssueRun draft'); await input.press('Enter');
     await expect.poll(evidence).toContainEqual(['issue', 'active', false]);
-    await page.evaluate(() => { window.__nativeFixture.sessions.get('pty-1').feature.mode = 'succeeded'; });
+    await page.evaluate(id => { window.__nativeFixture.sessions.get(id).feature.mode = 'succeeded'; }, id);
     await expect.poll(evidence).toContainEqual(['issue', 'succeeded', true]);
     await expect.poll(() => page.evaluate(() => window.__nativeFixture.logRecords.some(record =>
       record.operation === 'work-outcome' && record.actual === 'succeeded'))).toBe(true);
     await expect(input).toBeEditable();
     await input.fill('next IssueRun draft'); await input.press('Enter');
-    await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests
-      .filter(r => r.operation === 'work.submit').map(r => r.instruction)))
+    await expect.poll(() => page.evaluate(id => window.__nativeFixture.sessions.get(id).feature.requests
+      .filter(r => r.operation === 'work.submit').map(r => r.instruction), id))
       .toEqual(['first IssueRun draft', 'next IssueRun draft']);
   });
 
@@ -110,8 +115,9 @@ export function registerComposerSubmission({ test, expect, transport, configure,
         }
       });
       const body = variant === 'fields' ? 'Task: Fix the login error\nPriority: High\nOwner: body\nProject: body\nReasoning: HIGH\n안녕 🌍\n'
-        : 'Goal\n안녕 🌍\nTarget\nProject: body';
-      const draft = ['complete', 'mismatch'].includes(variant) ? 'Target\nOwner: Project\nProject: Explicit\nReasoning: high\n' + body
+        : 'Goal\n  안녕 🌍  \nTarget\nProject: body  \n';
+      const draft = variant === 'mismatch' ? 'Target\nOwner: Workspace\nProject: agent-workspace\nReasoning: high\n' + body
+        : variant === 'complete' ? 'Target\nOwner: Project\nProject: Explicit\nReasoning: high\n' + body
         : variant === 'owner' ? 'Target\nOwner: Project\n' + body
         : variant === 'project' ? 'Target\nProject: Explicit\n' + body : body;
       const expected = ['complete', 'mismatch'].includes(variant) ? draft : variant === 'owner' ? draft.replace('Target\n', 'Target\nProject: Exact\n')
@@ -119,23 +125,30 @@ export function registerComposerSubmission({ test, expect, transport, configure,
         : 'Target\nOwner: Project\nProject: Exact\n\n' + (variant === 'fields' ? 'Goal\n' : '') + body;
       const input = page.locator('textarea[data-instruction]'); await input.fill(draft); await input.press('Enter');
       if (single) await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
-      if (variant === 'mismatch') { await expect(input).toBeEnabled(); await expect(input).toHaveValue(draft); }
-      else await expect(input).toHaveValue('', { timeout: 35000 });
       const evidence = () => page.evaluate(() => [...window.__nativeFixture.sessions.values()].flatMap(s => s.feature.requests
         .filter(r => r.operation === 'work.submit').map(r => r.instruction)));
       await expect.poll(evidence).toEqual([expected]);
+      if (variant === 'mismatch') await expect(page.getByText(/admission rejected: FIXTURE_REJECTED/).first()).toBeVisible();
+      await expect(input).toHaveValue('');
+      if (variant === 'mismatch') {
+        await input.press('Control+z');
+        await expect(input).toHaveValue(draft);
+        await input.press('Control+y');
+        await expect(input).toHaveValue('');
+        expect(await evidence()).toEqual([expected]);
+        expect(await page.evaluate(() => window.__nativeFixture.commands)).toEqual([]);
+      }
       expect(await page.evaluate(() => window.__nativeFixture.writes)).toEqual([]);
       expect((await planCount()).slice(priorPlans).every(r => !('target' in r.desired) && !('model' in r.desired))).toBe(true);
     });
   for (const single of [false, true]) for (const outcome of ['started', 'rejected', 'unknown', 'not-sent']) test(`compact retained composer ${single ? 'Single Entry' : 'Runner'} ${outcome}`, async ({ page }, info) => {
-    await transport(page, undefined, { work: true, auto: true, workMode: outcome === 'rejected' ? 'rejected' : 'started' });
+    await transport(page, undefined, { work: true, auto: true, workMode: outcome === 'not-sent' ? 'started' : outcome });
     await page.addInitScript(outcome => {
       const native = window.__TAURI_INTERNALS__, original = native.invoke;
       native.invoke = async (command, args) => {
         if (command === 'runner_feature' && args.request.request?.operation === 'work.submit') {
           window.__submitHeld = true;
           await new Promise(resolve => { window.__releaseSubmit = resolve; });
-          if (outcome === 'unknown') throw Error('receipt unavailable');
           if (outcome === 'not-sent') return { state: 'not-sent', detail: 'fixture unsent' };
         }
         const result = await original(command, args);
@@ -168,14 +181,29 @@ export function registerComposerSubmission({ test, expect, transport, configure,
     expect(await height()).toBeCloseTo(base, 0);
     await page.evaluate(() => window.__releaseSubmit());
     if (single) await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
-    const rejected = outcome === 'rejected' || outcome === 'not-sent';
-    await expect(input).toHaveValue(rejected ? draft : '', { timeout: 35000 });
-    await expect(input).toBeEditable();
-    if (rejected) await input.press('End');
-    expect(await height()).toBeCloseTo(base, 0);
-    if (outcome === 'rejected' || outcome === 'not-sent') {
-      await input.fill(draft + ' edited'); expect(await height()).toBeGreaterThan(base);
+    const feedback = {
+      started: /Runner verified start/,
+      rejected: /admission rejected: FIXTURE_REJECTED/,
+      unknown: /Runner work: unknown/,
+      'not-sent': /Instruction unsent or admission rejected/,
+    };
+    if (single || outcome === 'rejected' || outcome === 'not-sent') {
+      await expect(page.getByText(feedback[outcome]).first()).toBeVisible();
+    } else {
+      const browser = testBrowser(page, expect);
+      const { session } = await mountedRunner(browser, 'identity');
+      const detail = outcome === 'started' ? { key: 'work.started' }
+        : { key: 'work.retained', values: { state: 'unknown' } };
+      await expect.poll(() => mountedRunner(browser, 'submission-state', session)).toMatchObject({ detail, submitting: false });
     }
+    await expect(input).toHaveValue('');
+    await expect(input).toBeEditable();
+    expect(await height()).toBeCloseTo(base, 0);
+    await input.press('Control+z');
+    await expect(input).toHaveValue(draft);
+    expect(await height()).toBeGreaterThan(base);
+    await input.press('Control+y');
+    await expect(input).toHaveValue('');
     expect(await page.evaluate(() => window.__nativeFixture.writes)).toEqual([]);
   });
 }

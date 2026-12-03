@@ -177,11 +177,13 @@ export class RunnerSession {
   get diagnostics() {
     const recovery = this.control.recovery;
     const detail = this.view.detail;
+    const rejectedWork = typeof detail === 'object' && detail.key === 'work.rejected';
     const uncertainInput = typeof detail === 'object' && detail.key === 'work.retained' && detail.values?.state === 'unknown'
       && [...this.receipts].some(([receipt, submission]) => submission.detail === detail
         && 'notSent' in receipt && isIssueInputAttempt(receipt));
     return [
-      uncertainInput || ['failed', 'exited'].includes(this.view.status) || typeof detail === 'object' && detail.key === 'lifecycle.initialization'
+      rejectedWork || uncertainInput || ['failed', 'exited'].includes(this.view.status)
+        || typeof detail === 'object' && detail.key === 'lifecycle.initialization'
         ? detail : undefined,
       this.recoveryDiagnostic,
       this.crashRecoveryFailure,
@@ -582,11 +584,16 @@ export class RunnerSession {
   restoreFailedDraft() {
     if (this.view.draft || this.view.closing || this.disposed) return;
     const text = this.failedDrafts.restore(this.references);
-    if (text !== undefined) this.setDraft(text);
+    if (text !== undefined) {
+      this.instructionHistory.record('', text);
+      this.setDraft(text);
+    }
   }
-  private clearDraft() {
+  private clearSubmittedDraft(text: string) {
+    this.instructionHistory.finishComposition(text);
+    this.instructionHistory.record(text, '');
+    this.composerCompact = true;
     this.draftRevision++;
-    this.instructionHistory.reset();
     this.view = { ...this.view, draft: '' };
   }
   private observeSubmission() {
@@ -640,14 +647,20 @@ export class RunnerSession {
     let selection: RunnerReferenceSelection | undefined;
     try {
       if (!command) selection = this.references.takeDraft();
-    } catch (reason) { this.error(reason); return; }
-    this.composerCompact = true; this.clearDraft();
+    } catch (reason) {
+      this.clearSubmittedDraft(text);
+      this.error(reason);
+      return;
+    }
+    this.clearSubmittedDraft(text);
     const revision = this.draftRevision;
     const restore = (staged = false) => {
-      if (this.disposed) { selection?.dispose(); return; }
+      if (this.disposed || !staged && !selection?.hasDraft && !selection?.otherPending.length) {
+        selection?.dispose();
+        return;
+      }
       if (!staged && !this.view.closing && this.references.available
-        && this.draftRevision === revision && (!selection || !this.references.hasDraft)) {
-        this.view = { ...this.view, draft: text };
+        && this.draftRevision === revision && !this.references.hasDraft) {
         if (selection) this.references.takeFrom(selection);
         selection?.dispose();
       } else this.failedDrafts.retain(text, selection, this.references);

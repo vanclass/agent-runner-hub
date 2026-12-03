@@ -127,12 +127,11 @@ export function registerComposerAttachments({ test, expect, transport, configure
     await input.fill(draft); await input.press('Enter');
     await expect.poll(() => page.evaluate(() => window.__nativeFixture.deliveredSets.length)).toBe(1);
     await expect(input).toBeEditable();
+    await expect(input).toHaveValue('');
     if (outcome === 'rejected') {
-      await expect(input).toHaveValue(draft);
       await expect(page.locator('.attachment-chip')).toHaveCount(1);
       return;
     }
-    await expect(input).toHaveValue('');
     await input.fill('New draft before late matching start');
     await drop(page, ['/fixture/next.txt']);
     await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
@@ -309,18 +308,25 @@ export function registerComposerAttachments({ test, expect, transport, configure
       await ready(page, { [fault]: true });
       if (fault === 'staging' || fault === 'unsupported') {
         await paste(page);
-        await page.evaluate(fault => { const f = window.__nativeFixture;
-          if (fault === 'staging') f.stageFailure(true); else f.sessions.get('pty-1').control.clipboardStaging = false;
-        }, fault);
+        const origin = await page.locator('.xterm-rows').innerText();
+        const id = origin.match(/pty-\d+/)[0];
+        await page.evaluate(({ fault, id }) => { const f = window.__nativeFixture;
+          if (fault === 'staging') f.stageFailure(true); else f.sessions.get(id).control.clipboardStaging = false;
+        }, { fault, id });
         await page.waitForTimeout(650);
       } else await drop(page, ['/fixture/image.png']);
       await send(page, 'retain original draft');
-      await expect(page.getByRole('textbox', { name: 'Runner instructions', exact: true })).toBeEnabled();
-      await expect(page.getByRole('textbox', { name: 'Runner instructions', exact: true })).toHaveValue('retain original draft');
+      const input = page.getByRole('textbox', { name: 'Runner instructions', exact: true });
+      await expect(input).toBeEditable();
+      await expect(input).toHaveValue('');
       await expect(page.locator('.attachment-chip')).toHaveCount(1);
       expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
       const before = await requests(page);
-      if (fault === 'unknownAdmission') { await page.getByRole('textbox', { name: 'Runner instructions', exact: true }).press('Enter'); expect(await requests(page)).toEqual(before); }
+      if (fault === 'unknownAdmission') {
+        await input.press('Control+z');
+        await input.press('Enter');
+        expect(await requests(page)).toEqual(before);
+      }
     });
   }
   test('composer attachments partial rejection retains receipts, reconciles exact IDs and never duplicates work', async ({ page }) => {

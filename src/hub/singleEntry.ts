@@ -89,10 +89,12 @@ export class SingleEntry {
   }
   get allocationPolicy() { return this.defaults.allocationPolicy ?? 'always-new'; }
 
-  private clearDraft() {
+  private clearSubmittedDraft(text: string) {
+    this.instructionHistory.finishComposition(text);
+    this.instructionHistory.record(text, '');
+    this.composerCompact = true;
     this.draft = '';
     this.draftRevision++;
-    this.instructionHistory.reset();
   }
   setDraft(value: string) {
     this.composerCompact = false;
@@ -103,7 +105,10 @@ export class SingleEntry {
   restoreFailedDraft() {
     if (this.draft) return;
     const text = this.failedDrafts.restore(this.attachments);
-    if (text !== undefined) this.setDraft(text);
+    if (text !== undefined) {
+      this.instructionHistory.record('', text);
+      this.setDraft(text);
+    }
   }
   setDefault<K extends keyof EntryDefaults>(key: K, value: EntryDefaults[K]) { this.selections.setDefault(key, value); }
   async submit(location?: string, focus: (id: string) => void = () => {}, brief = false) {
@@ -114,9 +119,10 @@ export class SingleEntry {
     try {
       if (!command) selection = this.attachments.takeDraft();
     } catch (reason) {
+      this.clearSubmittedDraft(text);
       this.detail = errorText(reason); this.changed(); return;
     }
-    this.composerCompact = true; this.clearDraft();
+    this.clearSubmittedDraft(text);
     const submission = { text, defaults, selection, brief, command, revision: this.draftRevision, token: Symbol('Single Entry submission') };
     const pending = this.submissions.enqueue(() => this.deliver(submission, location, focus));
     this.changed();
@@ -206,15 +212,12 @@ export class SingleEntry {
   private settle(submission: EntrySubmission, session: RunnerSession | undefined, delivered: boolean, restore = true) {
     const { selection, token } = submission;
     selection?.finishSubmission(delivered, true);
-    if (!delivered) {
-      const current = restore && this.draftRevision === submission.revision
-        && this.attachments.available && (!submission.selection || !this.attachments.hasDraft);
-      if (current && (!selection || selection.unbind())) {
-        this.draft = submission.text;
-        if (selection) this.attachments.takeFrom(selection);
-        selection?.dispose();
-      } else this.failedDrafts.retain(submission.text, selection, session?.references);
-    } else selection?.dispose();
+    if (delivered || restore && !selection?.hasDraft && !selection?.otherPending.length) selection?.dispose();
+    else if (restore && selection && this.draftRevision === submission.revision
+      && this.attachments.available && !this.attachments.hasDraft && selection.unbind()) {
+      this.attachments.takeFrom(selection);
+      selection.dispose();
+    } else this.failedDrafts.retain(submission.text, selection, session?.references);
     session?.release(token);
   }
 

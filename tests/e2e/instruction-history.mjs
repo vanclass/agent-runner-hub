@@ -34,7 +34,11 @@ export function registerInstructionHistory({ test, expect, transport, configure,
     if (await confirm.isVisible()) await confirm.click();
     await expect(row).toHaveCount(0);
     await page.waitForFunction(() => window.__releasedInstructionSession?.reusableIdle);
-    await create(page);
+    await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
+    await input.fill('Allocate the released Runner');
+    await input.press('Enter');
+    await expect(page.locator('.terminal-host .xterm-screen')).toBeAttached();
+    await expect(input).toHaveAccessibleName('Runner instructions');
     const newId = await row.getAttribute('data-runner-id');
     expect(newId).toBeTruthy();
     expect(newId).not.toBe(oldId);
@@ -51,6 +55,7 @@ export function registerInstructionHistory({ test, expect, transport, configure,
         writes: fixture.writes.length,
       };
     });
+    await expect.poll(async () => (await deliveryCounts()).work).toBe(1);
     const before = await deliveryCounts();
     await expect(input).toHaveValue('');
     for (const chord of ['Control+y', 'Control+z', 'Control+y']) {
@@ -60,7 +65,7 @@ export function registerInstructionHistory({ test, expect, transport, configure,
     expect(await deliveryCounts()).toEqual(before);
   });
 
-  test('instruction history stays with the focused draft and clears after delivery', async ({ page }) => {
+  test('instruction history stays with the focused draft and survives delivery', async ({ page }) => {
     await transport(page, undefined, { work: true, auto: true });
     await configure(page);
     await create(page);
@@ -129,13 +134,22 @@ export function registerInstructionHistory({ test, expect, transport, configure,
       await input.press('Control+z');
       await expect(input).toHaveValue(`draft ${index} 한국어\nbranch`);
       await input.press('Control+y');
+      const submitted = `draft ${index} 한국어\n  branch한 🌍  \n`;
+      await input.fill(submitted);
       await input.press('Enter');
       await tab.click();
+      await expect.poll(() => page.evaluate(() => [...window.__nativeFixture.sessions.values()]
+        .filter(session => session.feature?.work?.started_event_id > 0).length)).toBe(index + 1);
       await expect(input).toHaveValue('', { timeout: 35_000 });
       await expect(input).toBeEditable();
       await input.press('Control+z');
+      await expect(input).toHaveValue(submitted);
       await input.press('Control+y');
       await expect(input).toHaveValue('');
+      await input.press('Control+z');
+      await input.fill(submitted + 'new branch');
+      await input.press('Control+y');
+      await expect(input).toHaveValue(submitted + 'new branch');
     }
 
     await runners.nth(1).click();
@@ -144,8 +158,8 @@ export function registerInstructionHistory({ test, expect, transport, configure,
     const after = await requests();
     expect(after.work).toHaveLength(baseline.work.length + 2);
     expect(after.work).toEqual(expect.arrayContaining([
-      expect.stringContaining('draft 0 한국어\nbranch한'),
-      expect.stringContaining('draft 1 한국어\nbranch한'),
+      expect.stringContaining('draft 0 한국어\n  branch한 🌍  \n'),
+      expect.stringContaining('draft 1 한국어\n  branch한 🌍  \n'),
     ]));
     expect(after.commands).toBe(baseline.commands);
     expect(after.writes).toBe(baseline.writes);

@@ -95,14 +95,15 @@ export function registerBriefSubmission({ test, expect, transport, configure, cr
     await expectKeyboardDelivery(page, body, instruction, priorApplies);
   });
 
-  test('Runner keyboard submission keeps a confirmed unset Target and retains the unsent draft', async ({ page }) => {
+  test('Runner keyboard submission keeps a confirmed unset Target and supports Undo', async ({ page }) => {
     await ready(page, true);
     await chooseQuick(page, 'Run Mode', 'Task Run');
-    const publishTarget = target => page.evaluate(async target => {
+    const id = (await page.locator('.xterm-rows').innerText()).match(/pty-\d+/)[0];
+    const publishTarget = target => page.evaluate(async ({ target, id }) => {
       const fixture = window.__nativeFixture;
-      fixture.sessions.get('pty-1').feature.config.current.target = target;
-      await fixture.publish('pty-1');
-    }, target);
+      fixture.sessions.get(id).feature.config.current.target = target;
+      await fixture.publish(id);
+    }, { target, id });
     const savedTarget = () => page.evaluate(() => {
       const id = document.querySelector('.runner-row.active').dataset.runnerId;
       return JSON.parse(localStorage.getItem('agent-runner-hub.preferences.v1')).runnerSelections[id].target ?? null;
@@ -114,15 +115,21 @@ export function registerBriefSubmission({ test, expect, transport, configure, cr
     expect(await savedTarget()).toEqual(exact);
     await publishTarget('');
     await expect.poll(savedTarget).toBeNull();
+    const applyCount = () => page.evaluate(id => window.__nativeFixture.sessions.get(id).feature.config.requests
+      .filter(r => r.operation === 'session_config.apply').length, id);
+    const priorApplies = await applyCount();
     await input(page).fill('Requires a Target');
     await input(page).press('Enter');
     await feedback(page, true, 'config.defaultsUnresolved');
+    await expect(input(page)).toHaveValue('');
+    await input(page).press('Control+z');
     await expect(input(page)).toHaveValue('Requires a Target');
-    expect(await page.evaluate(() => {
-      const { feature, briefRequests, run } = window.__nativeFixture.sessions.get('pty-1');
-      return [feature.config.current.target, feature.config.requests.filter(r => r.operation === 'session_config.apply'),
-        feature.requests.filter(r => r.operation === 'work.submit'), briefRequests ?? [], run.requests];
-    })).toEqual(['', [], [], [], []]);
+    expect(await page.evaluate(id => {
+      const { feature, briefRequests, run } = window.__nativeFixture.sessions.get(id);
+      return [feature.config.current.target, feature.requests.filter(r => r.operation === 'work.submit'),
+        briefRequests ?? [], run.requests];
+    }, id)).toEqual(['', [], [], []]);
+    expect(await applyCount()).toBe(priorApplies);
   });
 
   test('Runner keyboard submission uses the verified bound Target when there is no explicit request', async ({ page }) => {
@@ -234,7 +241,7 @@ export function registerBriefSubmission({ test, expect, transport, configure, cr
         await input(page).fill('ordinary Send remains unavailable'); await input(page).press('Enter');
         if (!tab) await page.keyboard.press('Control+Shift+Home');
         await feedback(page, tab, 'work.unavailable');
-        await expect(input(page)).toHaveValue('ordinary Send remains unavailable');
+        await expect(input(page)).toHaveValue('');
         expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests
           .filter(r => r.operation === 'work.submit'))).toEqual([]);
         expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').run.requests
@@ -249,7 +256,7 @@ export function registerBriefSubmission({ test, expect, transport, configure, cr
         await input(page).fill(body); await run.press('Control+Enter');
         if (!tab) await page.keyboard.press('Control+Shift+Home');
         await feedback(page, tab, 'brief.unavailable');
-        await expect(input(page)).toHaveValue(body); await expect(run).toHaveValue(body);
+        await expect(input(page)).toHaveValue(''); await expect(run).toHaveValue('');
         if (!tab) {
           await page.getByRole('button', { name: 'Verified idle Runner 1', exact: true }).click();
         }
@@ -321,7 +328,7 @@ export function registerBriefSubmission({ test, expect, transport, configure, cr
         const label = brief === 'rejected' ? 'brief.stageRejected' : brief === 'unsupported' ? 'brief.unavailable' : 'brief.stageUnknown';
         await feedback(page, tab, label);
         if (!tab) await page.keyboard.press('Control+Shift+Home');
-        await expect(input(page)).toHaveValue(['rejected', 'unsupported'].includes(brief) ? '  retained 한글\ntrailing  \n' : '');
+        await expect(input(page)).toHaveValue('');
         if (!['rejected', 'unsupported'].includes(brief)) await page.keyboard.press('Control+Enter');
         expect(await page.evaluate(() => window.__nativeFixture.commands)).toEqual([]);
         const requests = await page.evaluate(() => {
@@ -342,16 +349,18 @@ export function registerBriefSubmission({ test, expect, transport, configure, cr
       if (!tab) await page.keyboard.press('Control+Shift+Home');
       await expect(input(page)).toHaveValue('');
       await page.keyboard.press('Control+Enter');
-      expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').run.requests.filter(r => r.operation === 'run.invoke').length)).toBe(1);
-      expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').briefRequests.length)).toBe(1);
+      const runs = () => page.evaluate(() => [...window.__nativeFixture.sessions.values()]
+        .flatMap(s => s.run?.requests ?? []).filter(r => r.operation === 'run.invoke'));
+      const staged = () => page.evaluate(() => [...window.__nativeFixture.sessions.values()].flatMap(s => s.briefRequests ?? []));
+      expect(await runs()).toHaveLength(1);
+      expect(await staged()).toHaveLength(1);
       await expect(page.getByRole('button', { name: 'Restore failed draft', exact: true })).toBeEnabled();
       if (tab) {
         await input(page).fill('/run'); await input(page).press('Enter');
-        await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').run.requests
-          .filter(r => r.operation === 'run.invoke'))).toEqual([
+        await expect.poll(runs).toEqual([
           { operation: 'run.invoke', api_version: 1 }, { operation: 'run.invoke', api_version: 1 },
         ]);
-        expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').briefRequests)).toHaveLength(1);
+        expect(await staged()).toHaveLength(1);
       }
     });
     test(`composer Enter ${path} shares Send and preserves editing composition and mode guards`, async ({ page }) => {
@@ -390,7 +399,7 @@ export function registerBriefSubmission({ test, expect, transport, configure, cr
           await page.clock.fastForward(66000);
         }
         await feedback(page, tab, label);
-        await expect(input(page)).toHaveValue(runResult === 'unsupported' ? 'retained invocation' : '');
+        await expect(input(page)).toHaveValue('');
         if (runResult !== 'unsupported') await page.keyboard.press('Control+Enter');
         const requests = await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').run.requests);
         expect(requests.filter(r => r.operation === 'run.invoke').length).toBe(runResult === 'unsupported' ? 0 : 1);
@@ -413,7 +422,7 @@ export function registerBriefSubmission({ test, expect, transport, configure, cr
         await expect(input(page)).toHaveValue('');
         await page.clock.fastForward(66000);
         await feedback(page, tab, 'runtime.session.inputUnavailable');
-        await expect(input(page)).toHaveValue('/run');
+        await expect(input(page)).toHaveValue('');
       }
       expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').run.requests.filter(r => r.operation === 'run.invoke').length)).toBe(1);
       expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').briefRequests.length)).toBe(1);
@@ -433,7 +442,7 @@ export function registerBriefSubmission({ test, expect, transport, configure, cr
       fixture.finishReference(id, requestId);
     });
     await expect(input(page)).toBeEditable();
-    await expect(input(page)).toHaveValue('Brief must stay out of PTY');
+    await expect(input(page)).toHaveValue('');
     expect(await page.evaluate(() => window.__nativeFixture.writes)).toEqual([]);
     expect(await page.evaluate(() => window.__nativeFixture.commands)).toEqual([]);
     expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').briefRequests ?? [])).toEqual([]);

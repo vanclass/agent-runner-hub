@@ -332,8 +332,9 @@ export function registerSlashCommands({ test, expect, transport, configure, crea
           await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
         }
         if (fault === 'invalid') {
-          // Single Entry restores its draft through textarea.value, which normalizes CR to LF.
-          await expect(input).toHaveValue(path === 'Single Entry' ? text.replace(/\r\n?/g, '\n') : text);
+          await expect(input).toHaveValue('');
+          await input.press('Control+z');
+          await expect(input).toHaveValue(text.replace(/\r\n?/g, '\n'));
           expect(await page.evaluate(() => [window.__nativeFixture.commands, window.__nativeFixture.writes])).toEqual([[], []]); return;
         }
         await expect.poll(() => page.evaluate(() => window.__nativeFixture.commands.map(c => c.command))).toEqual([text]);
@@ -348,7 +349,7 @@ export function registerSlashCommands({ test, expect, transport, configure, crea
           await page.waitForTimeout(650);
         }
         const uncertain = ['outcome-unknown', 'transport-error', 'queued', 'disconnect'].includes(fault);
-        await expect(input).toHaveValue(fault === 'completed' || uncertain ? '' : text);
+        await expect(input).toHaveValue('');
         if (fault === 'transport-error')
           await expect(page.locator('.hub-activity')).toContainText('Delivery outcome unknown');
         if (uncertain) {
@@ -356,8 +357,12 @@ export function registerSlashCommands({ test, expect, transport, configure, crea
           await input.dispatchEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true });
           await page.waitForTimeout(600);
         } else if (fault !== 'completed') {
-          if (path === 'Runner') await expect(input).toBeEnabled();
-          else {
+          await expect(input).toBeEditable();
+          await input.press('Control+z');
+          await expect(input).toHaveValue(text);
+          await input.press('Control+y');
+          await expect(input).toHaveValue('');
+          if (path === 'Single Entry') {
             await expect(page.getByRole('button', { name: 'Move unsent instruction to Runner' })).toHaveCount(0);
             await expect(input).toBeEnabled();
             await expect(page.getByRole('alert').filter({ hasText: 'automatic retry' })).toHaveCount(0);
