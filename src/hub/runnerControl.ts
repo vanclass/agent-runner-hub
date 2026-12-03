@@ -170,6 +170,7 @@ export class RunnerControl {
           && !this.snapshot.deliveryIncomplete ? true : undefined),
       restoreMode: mode => this.observationFresh && this.snapshot.observation?.run_mode === mode
         ? Promise.resolve(true) : this.config.restoreMode(mode),
+      matchesAdmittedWork: (mode, reference) => this.work.matchesAdmittedWork(mode, reference),
       submit: request => invoke<FeatureAdmission>('runner_feature', { id: this.id, request: { feature: 'recovery', request } }),
     }, changed);
     this.brief = new RunnerBrief({

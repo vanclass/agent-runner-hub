@@ -419,6 +419,61 @@ export function registerAutoRecovery({ test, expect, transport }) {
     await page.reload();
     await expect(page.locator('.runner-row')).toHaveCount(0);
   });
+  async function publishReplacement(page, replacement, referenceField, connectedFirst, unresolved) {
+    const notify = (status, id = 'fixture-work') => page.evaluate(({ replacement, status, referenceField, id }) => {
+      const fixture = window.__nativeFixture, session = fixture.sessions.get('pty-1');
+      session.connectedRecovery = { ...replacement, reference: { ...replacement.reference, [referenceField]: id } };
+      session.currentStatus = status;
+      fixture.notify('pty-1', 'recovery.changed', fixture.connectedRecovery(session));
+    }, { replacement, status, referenceField, id });
+    await notify('present');
+    await notify('identity_conflict');
+    if (connectedFirst) await notify('present');
+    expect((await saved(page)).tabs[0].recovery).toEqual(unresolved);
+    await page.evaluate(() => { window.__nativeFixture.sessions.get('pty-1').feature.mode = 'started'; });
+    if (!connectedFirst) {
+      await expect(page.locator('.runner-output-diagnostic')).toHaveCount(0);
+      expect((await saved(page)).tabs[0].recovery).toEqual(unresolved);
+      await notify('present', 'unrelated-work');
+      expect((await saved(page)).tabs[0].recovery).toEqual(unresolved);
+      await notify('present');
+    }
+    const record = { runMode: replacement.runMode, reference: replacement.reference, state: 'eligible' };
+    await expect.poll(async () => (await saved(page)).tabs[0].recovery).toEqual(record);
+    await expect.poll(async () => (await saved(page)).tabs[0].manualRecoveryRequired).toBeUndefined();
+    await page.reload();
+    await expect.poll(async () => (await calls(page)).map(call => call.reference)).toEqual([record.reference]);
+    await expect.poll(async () => (await saved(page)).tabs[0].recovery).toEqual(record);
+    expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
+  }
+
+  for (const [index, referenceField, connectedFirst] of [
+    [0, 'source_exec_run_id', false], [2, 'task_workload_id', true], [3, 'issue_run_id', false],
+  ]) {
+    const historical = contexts[index];
+    test(`connected recovery persists subsequent ${historical.runMode} work after an uncertain attempt`, async ({ page }) => {
+      const replacement = { ...historical, reference: { ...historical.reference, [referenceField]: 'fixture-work' } };
+      const unresolved = { ...restoreRecords[index], state: connectedFirst ? 'partial' : 'attempting' };
+      await seed(page, [unresolved], { recoveryContexts: [
+        { ...historical, observation: { ownership: 'in_use', code: 'RECOVERY_IN_USE' } }, replacement,
+      ] }, [{ manualRecoveryRequired: true }]);
+      await page.locator('.runner-row .nav-row').click();
+      await expect(page.locator('.runner-output-diagnostic')).toContainText('RECOVERY_IN_USE');
+      await page.evaluate(async runMode => {
+        const fixture = window.__nativeFixture, session = fixture.sessions.get('pty-1');
+        session.feature.config.current.run_mode = runMode;
+        session.feature.mode = 'dispatch';
+        await fixture.publish('pty-1', true);
+      }, historical.runMode);
+      expect((await saved(page)).tabs[0].recovery).toEqual(unresolved);
+      // Subsequent work and connected evidence are delivered independently.
+      const composer = page.locator('.runner-composer textarea');
+      await composer.fill('Start subsequent work');
+      await composer.press('Enter');
+      await expect.poll(() => page.evaluate(() => window.__nativeFixture.deliveredSets.length)).toBe(1);
+      await publishReplacement(page, replacement, referenceField, connectedFirst, unresolved);
+    });
+  }
   test('connected recovery recognizes an exact canonical binding without repeating partial adoption', async ({ page }) => {
     const exact = contexts[2], unresolved = { ...restoreRecords[2], state: 'partial' };
     await seed(page, [unresolved], { recoveryContexts: [exact], pendingStartups: ['pty-1'] });

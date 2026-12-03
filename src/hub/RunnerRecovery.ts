@@ -52,6 +52,7 @@ interface RecoveryTransport {
   completionMs: number;
   ready?(): Promise<boolean>;
   restoreMode?(mode: ConnectedRunMode): Promise<boolean>;
+  matchesAdmittedWork?(mode: ConnectedRunMode, reference: RecoveryReference): boolean;
 }
 export class RunnerRecovery {
   saved?: RecoveryRecord;
@@ -66,6 +67,7 @@ export class RunnerRecovery {
   private revision = 0;
   private dirty = true;
   private deferred?: Record<string, unknown>;
+  private unmatchedConnected?: ReturnType<RunnerRecovery['connectedResult']>;
   private protectedEmptyMode?: string;
   private historicalModes: readonly string[] = [];
   code?: string;
@@ -110,7 +112,11 @@ export class RunnerRecovery {
     this.retiredFailure = this.retiredHistory = undefined;
     this.invalidate();
   }
-  invalidate() { this.revision++; this.dirty = true; this.deferred = undefined; }
+  invalidate() {
+    this.revision++;
+    this.dirty = true;
+    this.deferred = this.unmatchedConnected = undefined;
+  }
   receive(reply: Record<string, unknown>) {
     if (this.closed) return;
     this.revision++;
@@ -154,6 +160,10 @@ export class RunnerRecovery {
       this.deferred = undefined;
       this.applyConnected(this.connectedResult(reply));
     }
+    const unmatched = this.unmatchedConnected;
+    if (unmatched?.context?.reference
+      && this.transport.matchesAdmittedWork?.(unmatched.context.runMode, unmatched.context.reference))
+      this.applyConnected(unmatched);
     if (available && this.supportsCurrent(snapshot) && this.dirty)
       void this.refreshConnected();
   }
@@ -222,13 +232,15 @@ export class RunnerRecovery {
     const { generation } = snapshot, epoch = this.epoch;
     const revision = this.revision;
     this.dirty = false;
-    this.verifiedContext = undefined;
+    this.verifiedContext = this.unmatchedConnected = undefined;
     const connected = await this.readConnected(generation);
     if (!this.valid(epoch, generation) || revision !== this.revision) return;
     this.applyConnected(connected);
   }
-  private applyConnected({ context, reply }: ReturnType<RunnerRecovery['connectedResult']>) {
+  private applyConnected(connected: ReturnType<RunnerRecovery['connectedResult']>) {
+    const { context, reply } = connected;
     this.dirty = false;
+    this.unmatchedConnected = undefined;
     const priorAttempt = this.saved?.state === 'attempting' || this.saved?.state === 'partial';
     const retained = this.saved?.reference;
     const unresolvedReference = retained && (this.protectedEmptyMode !== undefined
@@ -236,8 +248,16 @@ export class RunnerRecovery {
     this.verifiedContext = undefined;
     // An unresolved restoration target requires a verified connected reference to replace it.
     if (unresolvedReference && (!context || !('reference' in context))) return;
-    if (priorAttempt && retained && (!context
-      || !this.matchesPriorAdoption(context, reply, retained, this.saved?.runMode))) return;
+    if (priorAttempt && retained && context?.reference
+      && !this.matchesPriorAdoption(context, reply, retained, this.saved?.runMode)) {
+      const reference = context.reference;
+      if (same(reference, retained)) return;
+      if (!this.transport.matchesAdmittedWork?.(context.runMode, reference)) {
+        // Work admission and the connected reference can arrive independently.
+        this.unmatchedConnected = connected;
+        return;
+      }
+    }
     if (!context) {
       if (!this.saved || this.protectedEmptyMode !== undefined) return;
       if (reply?.reference_status === 'unsupported' && reply.run_mode === 'subagent-run') {
@@ -407,7 +427,7 @@ export class RunnerRecovery {
     if (this.busy) this.fail(this.restoring ? 'partial' : 'unverified', 'RECOVERY_CONNECTION_ENDED');
     this.epoch++;
     this.closed = true;
-    this.deferred = undefined;
+    this.deferred = this.unmatchedConnected = undefined;
     this.verifiedContext = undefined;
     this.capturing = undefined;
     this.pending = this.restoring = false;

@@ -1,5 +1,6 @@
 import { HubError, msg } from './i18n';
 import type { RunnerObservation } from './runnerControl';
+import type { ConnectedRunMode, RecoveryReference } from './RunnerRecovery';
 import { copy, record, same, type ConfigIdentity, type FeatureAdmission, type FeatureResult, type FeatureSnapshot } from './runnerConfigContract';
 
 export const runModes = ['pure-direct-run', 'direct-run', 'task-run', 'issue-run', 'subagent-run'] as const;
@@ -187,6 +188,20 @@ export class RunnerWork {
   }
   hasLiveObservation(attempt: WorkAttempt) {
     return this.liveObservations.has(attempt);
+  }
+  matchesAdmittedWork(mode: ConnectedRunMode, reference: RecoveryReference) {
+    if (this.closed) return false;
+    const attempt = this.latest(this.presentedAttempts.filter(a => a.work?.admission === 'admitted'
+      && a.work.work_id && (a.instruction || this.hasLiveObservation(a))));
+    const work = attempt?.work;
+    if (!attempt || attempt.notSent || attempt.uncertain || !same(attempt.identity, this.transport.identity())
+      || !work?.work_id || work.run_mode !== mode) return false;
+    const { kind, id } = work.work_id;
+    switch (reference.family) {
+      case 'direct-run': return kind === 'direct_turn' && (work.execution_id || id) === reference.source_exec_run_id;
+      case 'task-run': return kind === 'task' && id === reference.task_workload_id;
+      case 'issue-run': return kind === 'issue' && id === reference.issue_run_id;
+    }
   }
   hasConfirmedStart(attempt: WorkAttempt) {
     return !attempt.notSent && this.confirmedStarts.has(attempt);
