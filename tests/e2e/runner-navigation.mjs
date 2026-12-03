@@ -1,5 +1,5 @@
 import { quickField, chooseQuick, setQuickRoot } from './quick-settings-actions.mjs';
-import { appItem, chooseAppPreference } from './application-menu.mjs';
+import { appItem, chooseAppPreference, openAppMenu } from './application-menu.mjs';
 export function registerRunnerNavigation({ test, expect, transport, configure, create }) {
   const modes = ['pure-direct-run', 'direct-run', 'task-run', 'issue-run'];
   const domain = (page, mode) => page.locator(`[data-domain="${mode}"]`);
@@ -59,7 +59,9 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     await expect(page.locator('.runner-domain, .add-runner')).toHaveCount(0);
     await expect(page.locator('.single-entry')).toBeVisible();
     await expect(page.locator('.runner-management')).toHaveCount(0);
-    await expect(page.locator('.toolbar').getByRole('button', { name: 'Restart all Runners', exact: true })).toBeEnabled();
+    await openAppMenu(page, 'runner');
+    await expect(appItem(page, 'restart-all')).toBeEnabled();
+    await page.keyboard.press('Escape');
     await display(page, 'unified');
     await expect(domain(page, 'runner').locator('.add-runner')).toBeEnabled();
   });

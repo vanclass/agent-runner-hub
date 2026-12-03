@@ -104,33 +104,33 @@ export class RunnerTabs {
   }
 
   async restartAll() {
-    await this.dom.click('.toolbar-restart');
+    const compact = await this.browser.execute(() => !!document.querySelector('[data-menu-trigger="compact"]')?.offsetWidth);
+    await this.dom.click(`[data-menu-trigger="${compact ? 'compact' : 'runner'}"]`);
+    if (compact) await this.dom.click('[data-menu-item="runner"]');
+    await this.dom.click('[data-menu-item="restart-all"]');
   }
 
   restartStatus() {
-    return this.browser.execute(() => ({
-      pending: JSON.parse(document.querySelector('.toolbar-restart')?.getAttribute('aria-busy') ?? 'null'),
-      presented: !!document.querySelector('.toolbar .restart-progress-trigger'),
-      failures: Array.from(document.querySelectorAll(
-        '.toolbar .restart-progress-panel [data-status="failed"], .toolbar .restart-progress-panel [data-status^="restoration-"]'
-      ), node => node.textContent),
-    }));
+    return this.browser.execute(() => {
+      const group = document.querySelector('[data-sidebar-group="restart"]');
+      const bar = group?.querySelector('progress');
+      return { pending: !!bar && bar.value < bar.max, presented: !!group,
+        failures: Array.from(group?.querySelectorAll('[data-status="failed"], [data-status^="restoration-"]') ?? [],
+          node => node.textContent) };
+    });
   }
 
   async inspectRestartProgress() {
     return this.browser.execute(() => {
-      const trigger = document.querySelector('.toolbar .restart-progress-trigger');
-      const panel = document.querySelector('.toolbar .restart-progress-panel');
-      if (!trigger || !panel) return null;
-      if (trigger.getAttribute('aria-expanded') !== 'true') {
-        trigger.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }));
-      }
-      const bounds = panel.getBoundingClientRect();
-      const bar = trigger.querySelector('progress');
+      const group = document.querySelector('[data-sidebar-group="restart"]');
+      if (!group) return null;
+      const panel = group.querySelector('.sidebar-group-body');
+      const bounds = group.getBoundingClientRect(), bar = group.querySelector('progress');
+      const sidebar = group.closest('.sidebar').getBoundingClientRect();
       return {
-        expanded: trigger.getAttribute('aria-expanded') === 'true' && !panel.hidden,
-        fits: bounds.top >= document.querySelector('.toolbar').getBoundingClientRect().bottom - 1 &&
-          bounds.left >= 0 && bounds.right <= innerWidth && bounds.bottom <= innerHeight,
+        expanded: !panel.hidden,
+        fits: bounds.top >= sidebar.top && bounds.left >= sidebar.left &&
+          bounds.right <= sidebar.right && bounds.bottom <= sidebar.bottom,
         bounds: bounds.toJSON(), viewport: [innerWidth, innerHeight],
         processed: bar.value, total: bar.max,
         statuses: Array.from(panel.querySelectorAll('[data-status]'), row => row.dataset.status),

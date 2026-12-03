@@ -476,7 +476,7 @@ test('application menu Tab dismissal and compact Back restore navigation focus',
   await page.keyboard.press('ArrowDown');
   await page.keyboard.press('Tab');
   await expect(page.locator('#application-menu-panel')).toHaveCount(0);
-  await expect(appTrigger(page, 'view')).toBeFocused();
+  await expect(appTrigger(page, 'project')).toBeFocused();
 
   await runner.click();
   const triggerBox = await runner.boundingBox();

@@ -1,4 +1,4 @@
-import { appItem, chooseAppPreference } from './application-menu.mjs';
+import { appItem, appTrigger, chooseAppPreference } from './application-menu.mjs';
 import { test, expect } from '../../.project-config/managed/web-app-testing/fixture.mjs';
 
 test.use({ navigationTimeout: 60_000 });
@@ -24,16 +24,7 @@ async function expectApplicationToolbar(page, visibleTriggers = ['runner', 'proj
     expect(box.top).toBe(boxes[0].top);
     if (index > 0) expect(box.left - boxes[index - 1].right).toBe(2);
   }
-  const restart = toolbar.getByRole('button', { name: englishLabels ? 'Restart all Runners' : '전체 러너 재시작', exact: true });
-  await expect(restart).toBeInViewport();
-  await expect(restart).toHaveCSS('width', '32px');
-  await expect(restart).toHaveCSS('height', '32px');
-  const rightInset = await restart.evaluate(button => ({
-    actual: button.parentElement.getBoundingClientRect().right - button.getBoundingClientRect().right,
-    padding: parseFloat(getComputedStyle(button.parentElement).paddingRight),
-  }));
-  expect(rightInset.actual).toBe(rightInset.padding);
-  expect((await restart.boundingBox()).x).toBeGreaterThan(boxes.at(-1).right);
+  await expect(toolbar.locator(':scope > button')).toHaveCount(0);
   expect(await menu.evaluate(node => node.getBoundingClientRect().left - node.parentElement.getBoundingClientRect().left))
     .toBeLessThanOrEqual(14);
 }
@@ -183,11 +174,12 @@ for (const theme of ['Light', 'Black']) {
     await expect(active).toHaveCSS('outline-style', 'solid');
     await expect(active).toHaveCSS('outline-width', '2px');
     await expectApplicationToolbar(page);
-    await page.locator('[data-menu-trigger="help"]').focus();
-    await page.keyboard.press('Tab');
-    const restart = page.getByRole('button', { name: 'Restart all Runners', exact: true });
+    await appTrigger(page, 'runner').press('ArrowDown');
+    await page.keyboard.press('End');
+    const restart = page.getByRole('menuitem', { name: 'Restart all Runners', exact: true });
     await expect(restart).toBeFocused();
     await expect(restart).toHaveCSS('outline-width', '2px');
+    await page.keyboard.press('Escape');
     await testInfo.attach(`${theme}-1000x700`, { body: await page.screenshot(), contentType: 'image/png' });
     for (const size of [{ width: 760, height: 560 }, { width: 626, height: 450 }, { width: 1400, height: 900 }]) {
       await page.setViewportSize(size);

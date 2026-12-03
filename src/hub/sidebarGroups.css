@@ -3,9 +3,12 @@
   display: flex; flex-direction: column; overflow: auto;
 }
 .sidebar-group {
-  display: flex; flex-direction: column; min-block-size: 35px; border-top: 1px solid var(--border);
+  display: flex; flex-direction: column;
+  min-block-size: calc(var(--sidebar-group-header-size, 34px) + 1px);
+  border-top: 1px solid var(--border);
 }
-.sidebar-group-heading { margin: 0; flex: none; font-size: 11px; }
+.sidebar-group-header { flex: none; }
+.sidebar-group-heading { margin: 0; font-size: 11px; }
 .sidebar-group-heading button {
   display: flex; justify-content: space-between; align-items: center; gap: 4px;
   width: 100%; min-height: 34px; padding: 4px 6px; text-align: start;

@@ -27,11 +27,12 @@ export class RunnerRestarts {
   private disposed = false;
   private scheduled = false;
   private requested = false;
+  private batch = 0;
   constructor(private readonly changed: () => void) {}
   get pending() { return this.items.some(item => item.state === 'pending' || item.state === 'running'); }
   get snapshot() {
     const count = (state: RestartItem['state']) => this.items.filter(item => item.state === state).length;
-    return { requested: this.requested, total: this.items.length, pending: count('pending'), running: count('running'),
+    return { batch: this.batch, requested: this.requested, total: this.items.length, pending: count('pending'), running: count('running'),
       restarted: count('restarted'), removed: count('removed'), failed: count('failed'),
       contextRestored: count('context-restored'), modeRestored: count('mode-restored'),
       restorationFailed: count('restoration-failed'), restorationUncertain: count('restoration-uncertain'),
@@ -43,6 +44,7 @@ export class RunnerRestarts {
   request(targets: readonly RestartTarget[]) {
     if (this.disposed || this.pending) return false;
     this.requested = true;
+    this.batch += 1;
     this.items = targets.map(target => ({ target, name: target.name, state: 'pending' }));
     this.changed();
     this.observe();

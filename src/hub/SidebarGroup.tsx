@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type ReactNode } from 'react';
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import './sidebarGroups.css';
 
 type GroupContent = {
@@ -10,6 +10,7 @@ export type SidebarGroupRegistration = {
   id: string;
   title: string;
   summary?: ReactNode;
+  persistentSummary?: ReactNode;
   content: (group: GroupContent) => ReactNode;
 };
 
@@ -18,25 +19,47 @@ function SidebarGroup({ group, focusNavigation }: {
   focusNavigation: () => void;
 }) {
   const [expanded, setExpanded] = useState(true);
+  const section = useRef<HTMLElement>(null);
+  const header = useRef<HTMLDivElement>(null);
   const heading = useRef<HTMLButtonElement>(null);
   const headingId = useId();
   const bodyId = useId();
+  const hasPersistentSummary = group.persistentSummary != null;
 
-  return <section className="sidebar-group" data-sidebar-group={group.id} aria-labelledby={headingId}>
-    <h2 className="sidebar-group-heading">
-      <button type="button" ref={heading} aria-expanded={expanded} aria-controls={bodyId}
-        onClick={() => setExpanded(value => !value)}>
-        <span id={headingId}>{group.title}</span>
-        {group.summary}
-        <svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5">
-          <path d="m3 4.5 3 3 3-3" />
-        </svg>
-      </button>
-    </h2>
+  useLayoutEffect(() => {
+    if (!hasPersistentSummary) return;
+    const element = section.current!, measured = header.current!;
+    const update = () => element.style.setProperty('--sidebar-group-header-size', `${measured.offsetHeight}px`);
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(measured);
+    return () => {
+      observer.disconnect();
+      element.style.removeProperty('--sidebar-group-header-size');
+    };
+  }, [hasPersistentSummary]);
+
+  return <section ref={section} className="sidebar-group" data-sidebar-group={group.id} aria-labelledby={headingId}>
+    <div ref={header} className="sidebar-group-header">
+      <h2 className="sidebar-group-heading">
+        <button type="button" ref={heading} aria-expanded={expanded} aria-controls={bodyId}
+          onClick={() => setExpanded(value => !value)}>
+          <span id={headingId}>{group.title}</span>
+          {group.summary}
+          <svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5">
+            <path d="m3 4.5 3 3 3-3" />
+          </svg>
+        </button>
+      </h2>
+      {group.persistentSummary}
+    </div>
     <div id={bodyId} className="sidebar-group-body" hidden={!expanded}>
       {group.content({
         expanded,
-        restoreFocus: groupRemains => groupRemains ? heading.current?.focus() : focusNavigation(),
+        restoreFocus: groupRemains => {
+          if (groupRemains && heading.current) heading.current.focus();
+          else focusNavigation();
+        },
       })}
     </div>
   </section>;

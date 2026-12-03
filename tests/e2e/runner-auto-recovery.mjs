@@ -1,4 +1,4 @@
-import { chooseAppPreference } from './application-menu.mjs';
+import { chooseAppPreference, openAppEntry } from './application-menu.mjs';
 import { mountedRunner } from '../native/webdriver/mounted-runner.mjs';
 
 export function registerAutoRecovery({ test, expect, transport }) {
@@ -377,7 +377,7 @@ export function registerAutoRecovery({ test, expect, transport }) {
       expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
     }
     await verify(1);
-    await page.getByRole('button', { name: 'Restart all Runners', exact: true }).click();
+    await openAppEntry(page, 'runner', 'restart-all');
     await verify(2);
     await page.reload();
     await verify(1);

@@ -1,56 +1,117 @@
-import { useId, useState } from 'react';
+import { useState, type ReactNode } from 'react';
+import { isTauri } from '@tauri-apps/api/core';
+import { writeText } from '@tauri-apps/plugin-clipboard-manager';
+import { HubDialog } from './HubDialog';
 import { useHubTranslation } from './i18n';
 import type { RunnerRestarts } from './RunnerRestarts';
+import type { SidebarGroupRegistration } from './SidebarGroup';
+import './restartProgress.css';
 
 type RestartSnapshot = RunnerRestarts['snapshot'];
+type RestartItem = RestartSnapshot['items'][number];
+type Selection = {
+  index: number;
+  opener: HTMLButtonElement;
+  restoreFocus: (groupRemains: boolean) => void;
+};
+type Presentation = { batch: number; dismissed: ReadonlySet<number>; selection?: Selection };
 
-const statusLabels = {
-  restarted: 'restart.status.restarted',
-  'context-restored': 'restart.status.context-restored',
-  'mode-restored': 'restart.status.mode-restored',
-  pending: 'restart.status.pending',
-  running: 'restart.status.running',
-  removed: 'restart.status.removed',
+const problemLabels = {
   failed: 'restart.status.failed',
   'restoration-failed': 'restart.status.restoration-failed',
   'restoration-uncertain': 'restart.status.restoration-uncertain',
 } as const;
 
-export function RestartProgress({ snapshot, failed, onDismiss }: {
-  snapshot: RestartSnapshot; failed: number; onDismiss: () => void;
-}) {
-  const { t, tr } = useHubTranslation();
-  const [hovered, setHovered] = useState(false);
-  const [focused, setFocused] = useState(false);
-  const panelId = useId();
-  const open = hovered || focused;
+function isProblem(status: RestartItem['status']): status is keyof typeof problemLabels {
+  return status === 'failed' || status === 'restoration-failed' || status === 'restoration-uncertain';
+}
+
+export function useRestartProgress(snapshot: RestartSnapshot): {
+  group: SidebarGroupRegistration | null; dialog: ReactNode;
+} {
+  const { t } = useHubTranslation();
+  const [presentation, setPresentation] = useState<Presentation>(() => ({ batch: snapshot.batch, dismissed: new Set() }));
+  if (presentation.batch !== snapshot.batch) {
+    setPresentation({ batch: snapshot.batch, dismissed: new Set() });
+    return { group: null, dialog: null };
+  }
+
+  const { dismissed, selection } = presentation;
   const processed = snapshot.total - snapshot.pending - snapshot.running;
-  const settled = processed === snapshot.total;
-  const completed = snapshot.restarted + snapshot.contextRestored + snapshot.modeRestored;
+  const active = processed < snapshot.total;
+  const outstanding = snapshot.items.map((item, index) => ({ item, index }));
+  const problems = outstanding.filter(({ item, index }) => isProblem(item.status) && !dismissed.has(index));
+  const problemCount = problems.length;
+  if (!active && !problemCount) return { group: null, dialog: null };
   const label = t('restart.compact', { processed, total: snapshot.total });
 
-  return <div className="restart-progress" onPointerEnter={() => setHovered(true)}
-    onPointerLeave={() => setHovered(false)} onFocus={() => setFocused(true)}
-    onBlur={event => {
-      if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false);
-    }}>
-    <button type="button" className="restart-progress-trigger" aria-expanded={open} aria-controls={panelId}
-      data-failed={failed > 0}>
-      <span aria-live="polite">{label}{failed > 0 && ' · ' + t('restart.failureCount', { failed })}</span>
+  const group: SidebarGroupRegistration = {
+    id: 'restart',
+    title: t('restart.title'),
+    persistentSummary: <div className="restart-summary">
+      <div aria-live="polite">
+        <span>{label}</span>
+        {problemCount > 0 && <span className="restart-problems">{t('restart.problemCount', { count: problemCount })}</span>}
+      </div>
       <progress max={snapshot.total} value={processed} aria-label={label} />
-    </button>
-    <section id={panelId} className="restart-progress-panel" aria-label={label} tabIndex={0} hidden={!open}>
-      <p>{t('restart.progress', {
-        restarted: completed, running: snapshot.running, pending: snapshot.pending, failed, removed: snapshot.removed,
-      })}</p>
-      {snapshot.pending > 0 && <p>{t('restart.pending')}</p>}
-      <ul>
-        {snapshot.items.map((item, index) => <li key={index} data-status={item.status}>
-          <strong>{item.name}</strong> · {t(statusLabels[item.status])}
-          {item.detail !== undefined && <p>{tr(item.detail)}</p>}
-        </li>)}
-      </ul>
-      {settled && failed > 0 && <button type="button" onClick={onDismiss}>{t('restart.dismiss')}</button>}
-    </section>
-  </div>;
+    </div>,
+    content: ({ restoreFocus }) => <div className="restart-items">
+      {([
+        ['restart.restarting', outstanding.filter(({ item }) => item.status === 'running')],
+        ['restart.pending', outstanding.filter(({ item }) => item.status === 'pending')],
+        ['restart.failures', problems],
+      ] as const).map(([heading, items]) => items.length > 0 && <section key={heading}>
+        <h3>{t(heading, { count: items.length })}</h3>
+        <ul>{items.map(({ item, index }) => <li key={index} data-status={item.status}>
+          <span className="restart-runner" title={item.name}>{item.name}</span>
+          {isProblem(item.status) && <>
+            <small>{t(problemLabels[item.status])}</small>
+            <button type="button" aria-haspopup="dialog" aria-description={t(problemLabels[item.status])} onClick={event =>
+              setPresentation({ ...presentation, selection: { index, opener: event.currentTarget, restoreFocus } })
+            }>{t('restart.viewLog')}</button>
+          </>}
+        </li>)}</ul>
+      </section>)}
+    </div>,
+  };
+
+  function closeDetail(remove: boolean) {
+    if (!selection) return;
+    setPresentation({
+      batch: presentation.batch,
+      dismissed: remove ? new Set([...dismissed, selection.index]) : dismissed,
+    });
+    requestAnimationFrame(() => {
+      if (!remove && selection.opener.isConnected) selection.opener.focus({ preventScroll: true });
+      else selection.restoreFocus(!remove || active || problemCount > 1);
+    });
+  }
+
+  const dialog = selection && <RestartDetail item={snapshot.items[selection.index]}
+    onClose={() => closeDetail(false)} onRemove={() => closeDetail(true)} />;
+  return { group, dialog };
+}
+
+function RestartDetail({ item, onClose, onRemove }: {
+  item: RestartItem; onClose: () => void; onRemove: () => void;
+}) {
+  const { t, tr } = useHubTranslation();
+  const [copy, setCopy] = useState<'ok' | 'failed'>();
+  if (!isProblem(item.status)) return null;
+  const detail = item.detail === undefined ? '' : tr(item.detail);
+  return <HubDialog className="restart-detail" title={item.name}
+    description={t(problemLabels[item.status])} onClose={onClose}>
+    <pre tabIndex={0}>{detail}</pre>
+    <div className="restart-detail-actions">
+      <button type="button" onClick={async () => {
+        try {
+          if (isTauri()) await writeText(detail);
+          else await navigator.clipboard.writeText(detail);
+          setCopy('ok');
+        } catch { setCopy('failed'); }
+      }}>{t('restart.copy')}</button>
+      <button type="button" onClick={onRemove}>{t('restart.remove')}</button>
+    </div>
+    {copy && <p role="status">{t(copy === 'ok' ? 'restart.copied' : 'preview.copyFailed')}</p>}
+  </HubDialog>;
 }

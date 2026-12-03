@@ -56,9 +56,10 @@ function isMouseClick(event: MouseEvent<HTMLButtonElement>) {
   return event.detail > 0 && (!pointerType || pointerType === 'mouse');
 }
 
-export function ApplicationMenu({ workspace, projectStatus, ...props }: ApplicationPreferences & {
+export function ApplicationMenu({ workspace, projectStatus, onRestart, ...props }: ApplicationPreferences & {
   workspace: RefObject<HTMLDivElement>;
   projectStatus: { active: number; attention: ProjectAttention[]; select: (identity: string) => Promise<void> };
+  onRestart: () => void;
 }) {
   const { t, tr } = useHubTranslation();
   const [projectIssue, setProjectIssue] = useState<HubText>();
@@ -214,6 +215,8 @@ export function ApplicationMenu({ workspace, projectStatus, ...props }: Applicat
         props.onAllocationPolicy, false, t('work.allocationHelp'))}
       <MenuItem id="removal" label={t('tabs.confirmPreference')} checked={props.confirmRemoval}
         value={t(props.confirmRemoval ? 'menu.on' : 'menu.off')} onSelect={() => props.onConfirmRemoval(!props.confirmRemoval)} />
+      <MenuItem id="restart-all" label={t('restart.action')} icon="↻" disabled={!props.installation}
+        onSelect={() => { close(); onRestart(); }} />
     </>,
     project: () => <>
       {([

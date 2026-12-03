@@ -4,7 +4,7 @@ import { transientHub } from './hubStorage';
 import { RunnerSessions } from './RunnerSessions';
 import { useHubWindowLifecycle } from './useHubWindowLifecycle';
 import { Sidebar } from './Sidebar';
-import { RestartProgress } from './RestartProgress';
+import { useRestartProgress } from './RestartProgress';
 import { Workspace } from './Workspace';
 import { useHubFileDrop, runnerAttachmentsDisabled } from './hubFileDrop';
 import { HubLog } from './HubLog';
@@ -45,15 +45,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
     return owner;
   });
   const liveRunners = useSyncExternalStore(sessions.subscribe, sessions.getSnapshot);
-  const restart = sessions.restarts.snapshot;
-  const restartActive = restart.pending + restart.running > 0;
-  const restartFailed = restart.failed + restart.restorationFailed + restart.restorationUncertain;
-  const [restartDismissed, setRestartDismissed] = useState(false);
-  const restartButton = useRef<HTMLButtonElement>(null);
-  function restartAll() {
-    const retrying = sessions.restarts.pending;
-    if (sessions.restartAll() && !retrying) setRestartDismissed(false);
-  }
+  const restart = useRestartProgress(sessions.restarts.snapshot);
   const [hubLog] = useState(() => new HubLog(preferences.logRetentionDays));
   const [retentionDays, setRetentionDays] = useState(preferences.logRetentionDays);
   const [captureLog] = useState(() => createHubLogCapture(hubLog));
@@ -164,24 +156,9 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
   };
   return <div ref={dropHost} className="hub" data-theme={theme}>
     <header className="toolbar">
-      {!setupRequired && <>
-        <ApplicationMenu {...appPreferences} workspace={workspace} projectStatus={projectStatus} />
-        <button ref={restartButton} type="button" className="toolbar-restart" aria-label={t('restart.action')} title={t('restart.action')}
-          aria-busy={restartActive} onClick={restartAll}>
-          <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none"
-            stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" />
-            <path d="M21 3v5h-5" />
-            <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" />
-            <path d="M8 16H3v5" />
-          </svg>
-        </button>
-        {(restartActive || (restartFailed > 0 && !restartDismissed)) &&
-          <RestartProgress snapshot={restart} failed={restartFailed} onDismiss={() => {
-            restartButton.current?.focus();
-            setRestartDismissed(true);
-          }} />}
-      </>}
+      {!setupRequired &&
+        <ApplicationMenu {...appPreferences} workspace={workspace} projectStatus={projectStatus}
+          onRestart={() => sessions.restartAll()} />}
     </header>
     {preferences.issue && <p role="alert" className="runner-error preferences-error">{tr(preferences.issue)}</p>}
     {sessions.workspace.issue && <p role="alert" className="runner-error">{tr(sessions.workspace.issue)}</p>}
@@ -189,7 +166,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
     {exitDialog}
     <div ref={workspace} className="shell-body">
       <Sidebar domains={domains} runners={allRunners}
-        managementGroups={[usageGroup]}
+        managementGroups={[usageGroup, restart.group]}
         selectedId={selectedId} onSelect={setSelectedId} onRename={rename}
         canDropRunner={(id, source, destination) => sessions.canDropRunner(id, source, destination)}
         onDropRunner={drop => void sessions.dropRunner(fixtures, domainDisplay, drop, pickRoot)}
@@ -207,6 +184,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
         entry={sessions.entry} onSelectRunner={setSelectedId} />
     </div>
     {rootDialog}
+    {restart.dialog}
     {setupRequired && <InstallationDialog installation={installation} onVerified={appPreferences.onVerified}
       onClose={() => {}} setup={appPreferences} />}
   </div>;
