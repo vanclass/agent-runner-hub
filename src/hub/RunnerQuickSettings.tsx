@@ -32,7 +32,7 @@ export function RunnerQuickSettings({ session }: { session: RunnerSession }) {
   const { control, quick } = session, { config } = control;
   const observation = control.snapshot.state === 'ready' ? control.snapshot.observation : undefined;
   const effective = observation?.selection, location = observation?.context_location;
-  const pending = config.busy || quick.interactionBusy || session.modeAssignment?.state === 'pending';
+  const pending = config.busy || quick.changeActive || quick.interactionBusy || session.modeAssignment?.state === 'pending';
   const available = quick.available && session.modeAssignment?.state !== 'pending';
   const catalog = config.currentCatalog;
   const settings = config.settings;
@@ -56,8 +56,13 @@ export function RunnerQuickSettings({ session }: { session: RunnerSession }) {
       account: ['account.select', 'account.reserve'], select_provider: ['provider'], target: ['target'],
       run_mode: ['run_mode'], root: ['run_mode'], model: ['model'], service_tier: ['model'],
     };
+    if (quick.unavailableReason) return tr(quick.unavailableReason);
+    if (key === 'select_provider' ? !config.supports('select_provider') || !config.supports('providers')
+      : !config.supports('plan') || !config.supports('apply') || !config.supports('inspect'))
+      return t('config.unsupported');
     return flattenCommands(observation?.commands ?? [])
-      .find(command => ids[key]?.includes(command.id) && command.disabled_reason)?.disabled_reason ?? t('quick.unavailable');
+      .find(command => ids[key]?.includes(command.id) && !command.enabled && command.disabled_reason)?.disabled_reason
+      || t(config.availability ? 'quick.settingBlocked' : 'quick.settingsPending');
   };
   return <QuickSettings scope={session.view.id} providerRevision={config.providerRevision} provider={effective?.agent_id}
     current={current} shown={current && { account: current.account.profile_name, model: current.model.id,
@@ -241,6 +246,13 @@ function QuickSettings({ scope, providerRevision, provider, current, shown, mode
     const candidates = account ? optionsFor(account) : catalog;
     if (!candidates || !current) return;
     const { options } = candidates;
+    if (field === 'mode') return options.run_modes.map(choice => option(choice, runModeLabel(choice), choice === mode, () => {
+      if (direct(choice) && choice !== mode) setDirectory({ mode: choice, value: root });
+      else apply({ run_mode: choice });
+    }, supported('run_mode') ? '' : t('quick.settingBlocked')));
+    if (field === 'location') return options.targets.map(target => option(target.id, target.project || target.id,
+      target.id === current.target,
+      () => apply({ target: target.id }), supported('target') ? '' : t('quick.settingBlocked')));
     if (field === 'account' && !account) return options.accounts.map(candidate => option(candidate.profile_name,
       candidate.profile_name, candidate.profile_name === shown?.account, () => {
         const request = opening.current;
@@ -264,13 +276,6 @@ function QuickSettings({ scope, providerRevision, provider, current, shown, mode
           supported('model') ? '' : t('quick.unavailable'));
       });
     }
-    if (field === 'mode') return options.run_modes.map(choice => option(choice, runModeLabel(choice), choice === mode, () => {
-      if (direct(choice) && choice !== mode) setDirectory({ mode: choice, value: root });
-      else apply({ run_mode: choice });
-    }, supported('run_mode') ? '' : t('quick.unavailable')));
-    if (field === 'location') return options.targets.map(target => option(target.id, target.project || target.id,
-      target.id === current.target,
-      () => apply({ target: target.id }), supported('target') ? '' : t('quick.unavailable')));
   }
 
   const fastEnabled = canEdit && !pending && fastSupported && supported('service_tier')
@@ -289,7 +294,7 @@ function QuickSettings({ scope, providerRevision, provider, current, shown, mode
         {button('provider', providerLabel)}{button('account', shown?.account)}
         {button('model', shown?.model)}{button('reasoning', shown?.effort)}
         <button className="quick-fast" type="button" aria-label={fastLabel} aria-pressed={shown?.tier === 'fast'}
-          data-supported={fastSupported} aria-disabled={!fastEnabled} title={!supported('service_tier')
+          data-supported={fastSupported} aria-disabled={!fastEnabled} title={!supported('service_tier') || !canEdit
             ? unavailableReason?.('service_tier') || t('quick.unavailable') : fastLabel}
           onClick={() => { if (fastEnabled) apply({ service_tier: nextTier }); }}>⚡︎</button>
         {button('mode', mode && runModeLabel(mode))}{button('location', locationLabel)}
@@ -300,8 +305,7 @@ function QuickSettings({ scope, providerRevision, provider, current, shown, mode
       {options}
       {optionError && <p role="status">{tr(optionError)}</p>}
       {!optionError && (!options || Array.isArray(options) && options.length === 0) &&
-        <p role="status">{loading(field) ? t('config.inspecting')
-          : loaded ? t('quick.noOptions') : t('quick.unavailable')}</p>}
+        <p role="status">{loading(field) ? t('config.inspecting') : t('quick.noOptions')}</p>}
     </div>}
     {feedback}
   </section>;

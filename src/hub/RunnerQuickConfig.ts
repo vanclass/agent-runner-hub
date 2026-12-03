@@ -39,6 +39,20 @@ function appliedMode(application: ConfigApplication) {
     return result.current?.run_mode ?? step?.committed?.run_mode;
 }
 
+function modeFailure(application: ConfigApplication | undefined, mode: string): ModeAssignmentFailure | undefined {
+  if (!application) return { status: 'failed' };
+  const { result, receipt } = application;
+  if (receipt.state === 'rejected' || result?.apply_status === 'rejected')
+    return { status: 'rejected', hasApplyReceipt: true };
+  if (result?.apply_status === 'cancelled') return { status: 'cancelled', hasApplyReceipt: true };
+  if (receipt.state === 'not-sent' || result?.apply_status === 'failed')
+    return { status: 'failed', hasApplyReceipt: true };
+  const confirmed = appliedMode(application);
+  if (confirmed === undefined)
+    return { status: 'uncertain', hasApplyReceipt: result?.apply_status !== 'applied' };
+  if (confirmed !== mode) return { status: 'mismatch' };
+}
+
 export class RunnerQuickConfig {
   detail: HubText = '';
   confirmations: string[] = [];
@@ -54,10 +68,21 @@ export class RunnerQuickConfig {
     private readonly editable: () => boolean, private readonly changed: () => void,
     private readonly canRestore: () => boolean = () => false) {}
 
-  get available() {
-    return !this.interactionBusy && this.editable() && this.control.observationFresh && !this.control.busy && !this.control.config.uncertain
-      && !this.control.work.writing && !this.control.commandUnresolved
-      && !this.control.snapshot.observation?.attention.foreground_interaction_active;
+  get available() { return !this.unavailableReason; }
+  get unavailableReason() { return this.blocked(); }
+
+  private blocked(initialObservation = false): HubText {
+    const { config, snapshot } = this.control;
+    if (snapshot.state === 'connecting') return msg('quick.connecting');
+    if (snapshot.state !== 'ready') return msg('runtime.control.unavailable');
+    if (config.uncertain) return msg('config.receiptUnknown');
+    if (!this.editable() || this.interactionBusy || this.control.assignmentLocked || this.control.busy
+      || this.control.work.writing || this.control.commandUnresolved || snapshot.observation?.attention.foreground_interaction_active)
+      return msg('runtime.control.finishPending');
+    if (!this.control.observationFresh && !(initialObservation && snapshot.observationCurrent && !snapshot.deliveryIncomplete))
+      return msg('runtime.control.freshUnavailable');
+    if (!config.requestAvailable) return msg('runtime.control.finishPending');
+    return '';
   }
 
   get restorationPending() {
@@ -113,10 +138,28 @@ export class RunnerQuickConfig {
     }
   }
 
-  async change(desired: ConfigDesired, reasoningAccount?: ConfigAccount, onModeConfirmed?: () => void) {
-    if (!this.available) return;
-    this.restorationFinished = true;
+  async change(desired: ConfigDesired, reasoningAccount?: ConfigAccount, onModeConfirmed?: () => void,
+    initialObservation = false) {
     const { config } = this.control;
+    const blocked = this.blocked(initialObservation);
+    if (blocked) {
+      this.detail = blocked; this.changed();
+      return { failure: { status: 'unavailable' } } as const;
+    }
+    if (desired.run_mode && Object.keys(desired).length === 1
+      && this.control.snapshot.observation?.run_mode === desired.run_mode) {
+      this.restorationFinished = true;
+      this.detail = ''; this.confirmations = [];
+      config.beginPresentation();
+      onModeConfirmed?.();
+      this.changed();
+      return;
+    }
+    if (!config.supports('plan') || !config.supports('apply')) {
+      this.detail = msg('config.unsupported'); this.changed();
+      return { failure: { status: 'unsupported' } } as const;
+    }
+    this.restorationFinished = true;
     const owner = this.selections();
     this.control.assignmentLocked = true;
     this.changing = true;
@@ -131,8 +174,8 @@ export class RunnerQuickConfig {
       config.setDraft(desired);
       const planOutcome = await config.createPlan();
       if (planOutcome !== 'accepted' && planOutcome !== 'rejected') {
-        this.detail = config.error;
-        return { planFailure: planOutcome === 'outcome-unknown' ? 'uncertain' : 'failed' } as const;
+        this.detail = config.error || msg('config.notSent');
+        return { failure: { status: planOutcome === 'outcome-unknown' ? 'uncertain' : 'failed' } } as const;
       }
       const plan = config.plan;
       this.confirmations = plan?.plan_status === 'confirmation_required' ? plan.required_confirmations : [];
@@ -145,22 +188,24 @@ export class RunnerQuickConfig {
             config.beginPresentation();
             return { account: desired.account };
           }
-          if (inspection?.error) { this.detail = inspection.error; return; }
+          if (inspection?.error) {
+            this.detail = inspection.error;
+            return { failure: { status: 'failed' } } as const;
+          }
         }
         if (plan?.errors.length) this.detail = msg('config.requestFailed', { code: plan.errors.join(', ') });
-        else if (!this.confirmations.length) this.detail = config.error;
+        else if (!this.confirmations.length) this.detail = config.error || msg('config.stalePlan');
         // A completed plan can carry validation or confirmation details in a rejected receipt.
         const planFailure = plan?.plan_status === 'confirmation_required' ? 'confirmation_required'
           : plan?.plan_status === 'invalid' ? 'failed'
           : planOutcome === 'rejected' ? 'rejected' : 'failed';
-        return { planFailure } as const;
+        return { failure: { status: planFailure } } as const;
       }
       const change = plan.changes.model;
       if (reasoningAccount && (!same(reasoningAccount, config.settings?.account)
         || change && desired.model?.id !== (change.from as ConfigDesired['model'])?.id))
         throw new HubError(msg('config.stalePlan'));
-      const previous = config.latestApplication;
-      await config.apply(application => {
+      const application = await config.apply(application => {
         if (owner !== this.selections() || !application.result) return;
         const committed: ConfigDesired = {};
         for (const step of application.result.results) {
@@ -187,7 +232,7 @@ export class RunnerQuickConfig {
         if (Object.keys(committed).length) owner?.synchronizeConfirmed(config, committed,
           confirmedSettings(application));
       });
-      const result = config.latestApplication !== previous ? config.latestApplication?.result : undefined;
+      const result = application?.result;
       if (result) {
         if (result.apply_status === 'applied') config.resetDraft();
         this.confirmations = result.plan?.required_confirmations ?? [];
@@ -195,12 +240,22 @@ export class RunnerQuickConfig {
         if (result.apply_status !== 'applied') this.detail = msg('quick.outcome', {
           status: msg(applyOutcomes[result.apply_status]), code: result.code ?? result.results.find(r => r.code)?.code ?? '',
         });
-      }
+      } else if (!application) this.detail = config.error || msg('config.stalePlan');
       if (!this.confirmations.length) {
         if (owner === this.selections()) owner?.refreshConfirmedCatalog();
         if (config.error && !this.detail) this.detail = config.error;
       }
-    } catch (reason) { this.detail = errorText(reason); }
+      if (desired.run_mode) {
+        const failure = modeFailure(application, desired.run_mode);
+        if (failure) {
+          if (!this.detail) this.detail = msg(modeAssignmentMessages[failure.status]);
+          return { failure };
+        }
+      }
+    } catch (reason) {
+      this.detail = errorText(reason);
+      return { failure: { status: 'failed' } } as const;
+    }
     finally {
       this.changing = false;
       this.control.assignmentLocked = false;
@@ -208,28 +263,11 @@ export class RunnerQuickConfig {
     }
   }
 
-  async assignMode(mode: NonNullable<ConfigDesired['run_mode']>, root?: string): Promise<ModeAssignmentFailure | undefined> {
-    const { config } = this.control;
-    const previous = config.latestApplication;
-    const attempt = await this.change({ run_mode: mode, ...(root !== undefined && { root }) });
-    const application = config.latestApplication;
-    if (!application || application === previous) {
-      return { status: attempt?.planFailure ?? 'failed' };
-    }
-    const result = application.result;
-    if (application.receipt.state === 'rejected' || result?.apply_status === 'rejected')
-      return { status: 'rejected', hasApplyReceipt: true };
-    if (result?.apply_status === 'cancelled') return { status: 'cancelled', hasApplyReceipt: true };
-    if (application.receipt.state === 'failure' || application.receipt.state === 'not-sent'
-      || result?.apply_status === 'failed' || result?.apply_status === 'partial')
-      return { status: 'failed', hasApplyReceipt: true };
-    const confirmed = appliedMode(application);
-    if (confirmed === undefined) return { status: 'uncertain', hasApplyReceipt: result?.apply_status !== 'applied' };
-    if (confirmed !== mode) return { status: 'mismatch' };
-  }
-
   async selectProvider(agentId: string, restoration?: EntryDefaults) {
-    if (!this.available) return;
+    if (!this.available) {
+      if (!restoration) { this.detail = this.unavailableReason; this.changed(); }
+      return;
+    }
     if (!restoration) this.restorationFinished = true;
     const { config } = this.control;
     if (config.observedAgentId === agentId) {
@@ -245,7 +283,7 @@ export class RunnerQuickConfig {
     this.detail = ''; this.confirmations = []; this.changed();
     try {
       const result = await config.selectProvider(agentId);
-      if (!result) { this.detail = config.error; return; }
+      if (!result) { this.detail = config.error || msg('config.notSent'); return; }
       if (!result.confirmed) {
         this.confirmations = result.confirmations ?? [];
         this.detail = result.reason || msg('config.requestFailed', { code: result.code ?? 'CONFIG_PROVIDER_REJECTED' });
@@ -284,8 +322,12 @@ export class RunnerQuickConfig {
   }
 
   async openContinuation() {
-    if (!this.continuationEnabled || !this.continuationCommand) return;
     const command = this.continuationCommand;
+    if (!this.continuationEnabled || !command) {
+      this.detail = this.unavailableReason || msg('quick.unsupportedInteraction');
+      this.changed();
+      return;
+    }
     const provider = this.control.config.observedAgentId;
     this.interactionBusy = true; this.interactionUnknown = false; this.detail = ''; this.changed();
     try {
@@ -298,8 +340,12 @@ export class RunnerQuickConfig {
   }
 
   async respond(action: InteractionAction) {
-    if (this.interactionBusy || this.interactionUnknown || !this.interaction?.actions.includes(action.action)
-      || !this.continuation || this.continuation.attempt.state !== 'pending') return;
+    if (this.interactionBusy || this.interactionUnknown) return;
+    if (!this.interaction?.actions.includes(action.action) || this.continuation?.attempt.state !== 'pending') {
+      if (this.continuation) await this.refreshInteraction();
+      else { this.detail = msg('quick.reviewAgain'); this.changed(); }
+      return;
+    }
     const interaction_id = this.interaction.interaction_id;
     this.interaction = undefined;
     this.interactionBusy = true; this.changed();

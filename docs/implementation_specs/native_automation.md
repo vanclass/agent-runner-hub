@@ -295,6 +295,8 @@ through the unchanged suite/environment. Installation rejection lives in
 selection and authenticated read-only comparison live independently in
 [`configuration.mjs`](../../tests/native/webdriver/configuration.mjs) and
 [`runner-read-only.mjs`](../../tests/native/webdriver/runner-read-only.mjs).
+The read-only case also opens an independent fresh Runner, checks for startup
+warnings, and reselects its displayed Run Mode without a plan or apply request.
 These use background presentation; adding feature cases introduces no executor branches.
 
 [`HubActions`](../../tests/native/webdriver/hub-actions.mjs) composes the probe

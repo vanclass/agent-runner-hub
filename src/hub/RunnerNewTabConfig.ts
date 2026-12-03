@@ -2,15 +2,21 @@ import { isDirectRunMode } from './runnerConfigContract';
 import type { RunnerSession, PickRunRoot } from './RunnerSessions';
 import type { RunMode } from './RunnerNavigation';
 import type { ModeAssignmentFailure } from './RunnerQuickConfig';
+import { msg } from './i18n';
 
-export function supportsMode({ control: { config } }: RunnerSession, mode: RunMode) {
+function supportsMode({ control: { config } }: RunnerSession, mode: RunMode) {
   const modes = config.currentCatalog?.options.run_modes;
-  return config.inspectionApplicable && config.supports('plan') && config.supports('apply')
-    && config.availability?.run_mode === true && (!modes || modes.includes(mode));
+  return config.supports('plan') && config.supports('apply') && (!modes || modes.includes(mode));
 }
 
-export function canChangeMode(session: RunnerSession, mode: RunMode) {
-  return !session.quick.restorationActive && session.quick.available && supportsMode(session, mode);
+export function modeChangeBlock(session: RunnerSession, mode: RunMode) {
+  const { control, quick } = session;
+  if (quick.restorationActive) return msg('runtime.control.finishPending');
+  if (quick.unavailableReason) return quick.unavailableReason;
+  if (control.snapshot.observation?.run_mode === mode) return;
+  if (!supportsMode(session, mode)) return msg('assignment.unsupported');
+  if (control.snapshot.observation?.session_config?.availability.run_mode === false)
+    return msg('quick.settingBlocked');
 }
 
 export function prepareNewTabMode(session: RunnerSession, mode: RunMode) {
@@ -30,7 +36,10 @@ export async function configureNewTabMode(session: RunnerSession, launched: Prom
   } catch {
     failure = { status: 'failed' };
   } finally {
-    if (current()) session.modeAssignment = failure ? { mode, state: 'unresolved', failure } : undefined;
+    if (current()) session.modeAssignment = failure ? {
+      mode, state: 'unresolved', failure, observationSerial: control.snapshot.observationSerial,
+      observedMode: control.snapshot.observation?.run_mode, feedback: session.quick.confirmations,
+    } : undefined;
     if (session.view.id === tabId) control.assignmentLocked = false;
     if (current()) complete(!failure);
   }
@@ -40,24 +49,22 @@ async function applyMode(session: RunnerSession, mode: RunMode, current: () => b
   pickRoot?: PickRunRoot): Promise<ModeAssignmentFailure | undefined> {
   const { control } = session;
   if (!current() || session.view.status !== 'running') return { status: 'unavailable' };
-  const observation = await control.when(() => !current() || control.connectionFailed ? false
-    : control.observationFresh ? control.snapshot.observation : undefined);
+  const observation = await control.when(() => !current() || control.connectionFailed || control.observationFailed ? false
+    : control.snapshot.state === 'ready' && control.snapshot.observationCurrent ? control.snapshot.observation : undefined);
   if (!current() || !observation) return { status: 'unavailable' };
   if (observation.run_mode === mode) return;
   if (!supportsMode(session, mode)) return { status: 'unsupported' };
-  control.assignmentLocked = false;
-  if (!canChangeMode(session, mode)) return { status: 'unavailable' };
   let root: string | undefined;
   if (isDirectRunMode(mode)) {
     if (!pickRoot) return { status: 'unavailable' };
     const nativeId = control.sessionId;
     const location = observation.context_location;
-    control.assignmentLocked = true;
     root = await pickRoot(session.view, mode, location?.kind === 'direct_root' ? location.path : '');
-    if (!current() || nativeId !== control.sessionId) return { status: 'unavailable' };
+    if (!current() || nativeId !== control.sessionId || session.view.status !== 'running' || control.connectionFailed)
+      return { status: 'unavailable' };
     if (!root?.trim()) return { status: 'cancelled' };
-    control.assignmentLocked = false;
-    if (!canChangeMode(session, mode)) return { status: 'unavailable' };
   }
-  return session.quick.assignMode(mode, root);
+  control.assignmentLocked = false;
+  const result = await session.quick.change({ run_mode: mode, ...(root !== undefined && { root }) }, undefined, undefined, true);
+  return result?.failure;
 }

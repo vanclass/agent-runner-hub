@@ -4,6 +4,32 @@ import { imageBackdrop } from './dialog-backdrops.mjs';
 import { testBrowser } from './test-browser.mjs';
 
 export function registerGeneratedConsumer({ test, expect, transport, configure, generatedFixture }) {
+  test('generated consumer resumes a waiting tab when another Runner releases read capacity', async ({ page }) => {
+    await transport(page, undefined, { auto: true, work: true, ...generatedFixture() }); await configure(page);
+    await page.evaluate(() => {
+      const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
+      window.__heldReads = []; window.__imageReads = [];
+      bridge.invoke = async (command, args) => {
+        if (command === 'runner_image_read') {
+          window.__imageReads.push(args.id);
+          if (window.__imageReads.length <= 2) await new Promise(resolve => window.__heldReads.push(resolve));
+        }
+        return invoke(command, args);
+      };
+    });
+    for (const count of [1, 2]) {
+      await page.locator('.add-runner').click();
+      await expect.poll(() => page.evaluate(() => window.__imageReads.length)).toBe(count);
+    }
+    await page.locator('.add-runner').click();
+    await expect(page.locator('.generated-images select')).toBeVisible();
+    expect(await page.evaluate(() => window.__imageReads.length)).toBe(2);
+    await page.evaluate(() => window.__heldReads.shift()());
+    await expect(page.locator('.generated-image-preview img')).toHaveJSProperty('naturalWidth', 2);
+    expect(new Set(await page.evaluate(() => window.__imageReads)).size).toBe(3);
+    await page.evaluate(() => window.__heldReads.shift()());
+  });
+
   test('dialog backdrop generated consumer protects gestures and returns focus', async ({ page }) => {
     await transport(page, undefined, { auto: true, work: true, ...generatedFixture() }); await configure(page);
     await page.locator('.add-runner').click();

@@ -165,7 +165,8 @@ export class RunnerControl {
       run, controlTiming.completionMs, changed);
     this.recovery = new RunnerRecovery(undefined, false, {
       completionMs: controlTiming.completionMs,
-      ready: async () => !!await this.when(() => this.tabClosing || this.connectionFailed ? false
+      ready: async () => !!await this.when(() => this.tabClosing || this.connectionFailed || this.observationFailed
+        || !this.recovery.busy ? false
         : this.snapshot.state === 'ready' && this.snapshot.observationCurrent
           && !this.snapshot.deliveryIncomplete ? true : undefined),
       restoreMode: mode => this.observationFresh && this.snapshot.observation?.run_mode === mode
@@ -224,7 +225,7 @@ export class RunnerControl {
   }
   private async readObservation(reuseCurrent: boolean) {
     if (this.snapshot.state === 'connecting')
-      await this.when(() => this.tabClosing || this.snapshot.state !== 'connecting' ? true : undefined);
+      await this.when(() => this.tabClosing || this.observationFailed || this.snapshot.state !== 'connecting' ? true : undefined);
     const available = () => this.snapshot.state === 'ready' && !this.work.busy && !this.config.busy;
     if (reuseCurrent && this.observationFresh && available()) return this.snapshot;
     const after = this.snapshot.observationSerial ?? 0, failed = this.snapshot.observationFailure?.requestId;
@@ -251,6 +252,7 @@ export class RunnerControl {
     return this.snapshot.state === 'disconnected' || (this.snapshot.state === 'ready'
       && !this.snapshot.observation && !!this.snapshot.observationFailure);
   }
+  get observationFailed() { return !this.snapshot.observationCurrent && !!this.snapshot.observationFailure; }
   receive(message: unknown) {
     if (this.stopped || !this.id) return;
     const update = controlUpdate(message);

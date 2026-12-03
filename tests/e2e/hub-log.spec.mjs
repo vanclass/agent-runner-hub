@@ -77,7 +77,8 @@ test('capture retains independent task and apply outcomes while ignoring inspect
     const events = []; let refresh;
     const config = { applications: [], progress: { operation: 'session_config.inspect', state: 'failure' } };
     const work = { attempts: [] };
-    const session = { control: { config, work, typedRun: { settlement: undefined }, snapshot: { state: 'ready', results: [] } } };
+    const session = { control: { config, work, recovery: {}, typedRun: { settlement: undefined },
+      snapshot: { state: 'ready', results: [] } } };
     const view = { id: 'one', name: 'Runner 1', status: 'running' };
     const source = { subscribe: fn => { refresh = fn; return () => {}; }, subscribeLifecycle: () => () => {},
       getSnapshot: () => [view], get: () => session,

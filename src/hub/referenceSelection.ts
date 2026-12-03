@@ -146,12 +146,14 @@ export class RunnerReferenceSelection {
       this.error = msg('runtime.references.locked'); this.changed(); return;
     }
     this.candidates = this.candidates.filter(item => item.phase !== 'cancelled' || item.requestId !== undefined);
-    for (const path of paths.slice(0, Math.max(0, 128 - this.candidates.length))) {
+    const room = Math.max(0, 128 - this.candidates.length);
+    for (const path of paths.slice(0, room)) {
       const candidate: Candidate = { key: ++this.sequence, path, sessionId: this.owner?.sessionId, phase: 'staged' };
       this.candidates.push(candidate);
       if (previewFormat(path)?.category === 'image') this.previews.load(candidate.key, path);
     }
-    this.error = ''; this.changed();
+    this.error = paths.length > room ? msg('runtime.references.selectionLimit', { skipped: paths.length - room }) : '';
+    this.changed();
   }
   async choose(folder: boolean) {
     if (!this.available) throw new HubError(msg('runtime.references.finishChoosing'));
@@ -164,7 +166,11 @@ export class RunnerReferenceSelection {
     }
   }
   async captureImage(image: Blob) {
-    if (!this.available || this.candidates.filter(item => !item.submitted && !inactive(this.state(item))).length >= 16) return;
+    if (!this.available || this.candidates.filter(item => !item.submitted && !inactive(this.state(item))).length >= 16) {
+      this.error = msg(this.available ? 'runtime.references.pasteLimit' : 'runtime.references.locked');
+      this.changed();
+      return;
+    }
     const candidate: Candidate = { key: ++this.sequence, path: '', sessionId: this.owner?.sessionId,
       source: 'clipboard', phase: 'capturing' };
     this.candidates.push(candidate);

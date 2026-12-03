@@ -151,7 +151,7 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     await expect(text).toHaveValue('move this existing Runner');
     await info.attach('immediate-tab-mode-move', { body: await page.screenshot(), contentType: 'image/png' });
   });
-  for (const apply of [true, false]) {
+  for (const apply of [true, false, 'exit']) {
     test(`navigation Pure Direct plus waits for explicit Root (apply=${apply})`, async ({ page }) => {
       await transport(page, undefined, { auto: true, work: true }); await configure(page); await create(page);
       const peerPty = await selectedPty(page);
@@ -165,7 +165,10 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
       await expect(pure.locator('.runner-row')).toHaveCount(2);
       const newPty = await selectedPty(page);
       expect(newPty).not.toBe(peerPty);
-      if (apply) {
+      if (apply === 'exit') {
+        await page.evaluate(id => window.__nativeFixture.exit(id, 23), newPty);
+        await expect(page.getByRole('alert').filter({ hasText: 'RUNNER_ASSIGNMENT_UNAVAILABLE' })).toBeVisible();
+      } else if (apply) {
         await dialog.getByRole('textbox').fill('C:/created-root');
         await dialog.getByRole('button', { name: 'Apply' }).click();
         await expect(pure.locator('.runner-row.active')).toHaveCount(1);
@@ -183,7 +186,7 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
           submit: [...sessions.values()].flatMap(s => s.feature.requests).filter(r => r.operation === 'work.submit') };
       }, { peerPty, newPty });
       expect(observed.peer).toMatchObject({ run_mode: 'pure-direct-run', root: 'C:/peer-root' });
-      expect(observed.created).toMatchObject(apply
+      expect(observed.created).toMatchObject(apply === true
         ? { run_mode: 'pure-direct-run', root: 'C:/created-root' } : { run_mode: 'task-run', root: '' });
       expect(observed.submit).toEqual([]);
     });
@@ -316,8 +319,64 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
         await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
         await expect(page.getByRole('region', { name: 'Hub log' })).toContainText('RUNNER_ASSIGNMENT_MISMATCH');
       }
+      if (outcome === 'rejected' || outcome === 'failed') {
+        if (outcome === 'rejected') await page.evaluate(async id => {
+          const fixture = window.__nativeFixture;
+          fixture.sessions.get(id).feature.config.current.run_mode = 'issue-run';
+          await fixture.publish(id);
+        }, heldPty);
+        else await publish(page, heldPty, 'issue-run');
+        await expect(page.getByRole('alert').filter({ hasText: `RUNNER_ASSIGNMENT_${diagnostic.toUpperCase()}` })).toHaveCount(0);
+        await expect.poll(() => page.evaluate(id => {
+          const presentation = JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).presentation;
+          return [presentation.affinities[id], presentation.requestedPlacements?.[id] ?? null];
+        }, held)).toEqual(['issue-run', null]);
+        await expect.poll(() => page.evaluate(name => window.__nativeFixture.logRecords
+          .filter(event => event.runner === name && ['configuration-apply', 'runner-mode-assignment'].includes(event.operation))
+          .map(event => [event.operation, event.actual, event.target]), name))
+          .toEqual(expectedEvents[outcome].map(event => [...event, 'Project/Exact']));
+      }
       await page.reload();
       await expect(issue.locator(`[data-runner-id="${held}"]`)).toBeVisible();
+    });
+  }
+  for (const initial of ['matching', 'different', 'failed']) {
+    test(`navigation settles domain Add from a delayed first observation (${initial})`, async ({ page }) => {
+      await transport(page, undefined, { auto: true, work: true }); await page.goto('/');
+      await page.evaluate(async initial => {
+        const { RunnerSessions } = await import('/src/hub/RunnerSessions.ts');
+        const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
+        bridge.invoke = async (command, args) => {
+          const result = await invoke(command, args);
+          if (command === 'pty_open') {
+            const fixture = window.__nativeFixture.sessions.get(result);
+            fixture.inputReady = new Promise(resolve => { fixture.releaseFirstObservation = resolve; });
+          }
+          return result;
+        };
+        const owner = new RunnerSessions();
+        const mode = initial === 'matching' ? 'task-run' : 'issue-run';
+        window.__delayedAdd = { owner, ...owner.add('/fixture/install', mode) };
+      }, initial);
+      await expect.poll(() => page.evaluate(() => window.__delayedAdd.session.control.sessionId)).toBeTruthy();
+      const result = await page.evaluate(async initial => {
+        const { owner, session, launched } = window.__delayedAdd;
+        const id = session.control.sessionId, fixture = window.__nativeFixture.sessions.get(id);
+        const pending = session.modeAssignment?.state;
+        fixture.subscription = null;
+        if (initial === 'failed') {
+          fixture.control.unverified = true;
+          fixture.control.observationFailure = { requestId: 2, status: 'rejected', phase: 'completed', code: 'OBSERVE_FAILED' };
+        }
+        fixture.releaseFirstObservation();
+        await launched;
+        const mutations = fixture.feature.config.requests.filter(r => /\.(plan|apply)$/.test(r.operation));
+        const failure = session.modeAssignment?.failure?.status;
+        await owner.dispose();
+        return { pending, operations: mutations.map(r => r.operation), failure };
+      }, initial);
+      expect(result).toEqual({ pending: 'pending', operations: initial === 'different' ? ['session_config.plan', 'session_config.apply'] : [],
+        failure: initial === 'failed' ? 'unavailable' : undefined });
     });
   }
   for (const source of ['fresh', 'retired', 'spare']) {
@@ -657,21 +716,22 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     const select = id => row(id).locator('.nav-row').click();
     const settings = () => page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.preferences.v1')).runnerSelections);
     const presentation = () => page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).presentation);
-    const ownership = () => page.evaluate(() => ({
+    const ownership = pty => page.evaluate(pty => ({
       tabs: JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).tabs,
       native: [...window.__nativeFixture.sessions.keys()], closed: window.__nativeFixture.closed,
-      work: [...window.__nativeFixture.sessions.get('pty-1').feature.observations],
+      work: [...window.__nativeFixture.sessions.get(pty).feature.observations],
       effects: [...window.__nativeFixture.sessions.values()].flatMap(session => [
         ...session.feature.requests.filter(r => r.operation === 'work.submit'),
       ]),
-    }));
+    }), pty);
     const marker = page.locator('.runner-drop-space');
 
     await create(page);
     const moved = await activeId();
+    const movedPty = await selectedPty(page);
     await chooseQuick(page, 'Run Mode', 'Direct Run');
     await setQuickRoot(page, 'C:/drag-root');
-    await publish(page, 'pty-1', 'direct-run');
+    await publish(page, movedPty, 'direct-run');
     await expect.poll(async () => (await presentation()).executedModes).toContain('direct-run');
     await page.locator('.composer textarea').fill('cross-domain draft');
     await create(page);
@@ -691,9 +751,9 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     await page.mouse.up();
     await expect.poll(activeId).toBe(moved);
     await expect(mode).toBeEnabled();
-    const previous = await settings(), owners = await ownership();
+    const previous = await settings(), owners = await ownership(movedPty);
 
-    await setOwnedExecution(page, 'pty-1', true);
+    await setOwnedExecution(page, movedPty, true);
     const beforeBlocked = await presentation();
     await hoverDrop(page, row(moved), row(taskPeer), false);
     await expect(row(taskPeer).locator('.nav-row')).toHaveCSS('cursor', 'not-allowed');
@@ -703,7 +763,7 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     await expectDragCleared(page);
     expect(await presentation()).toEqual(beforeBlocked);
     expect(await settings()).toEqual(previous);
-    await setOwnedExecution(page, 'pty-1', false);
+    await setOwnedExecution(page, movedPty, false);
 
     await hoverDrop(page, row(moved), row(taskPeer), false);
     await expect(marker).toHaveAttribute('data-before', taskPeer);
@@ -713,9 +773,9 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     expect(await presentation()).toEqual(beforeCancel);
     expect(await settings()).toEqual(previous);
 
-    await page.evaluate(() => {
-      window.__nativeFixture.sessions.get('pty-1').feature.config.holdOperation = 'session_config.apply';
-    });
+    await page.evaluate(pty => {
+      window.__nativeFixture.sessions.get(pty).feature.config.holdOperation = 'session_config.apply';
+    }, movedPty);
     const taskBeforeDisplacement = await row(taskPeer).boundingBox();
     await hoverDrop(page, row(moved), row(purePeer), true);
     await expect(domain(page, 'pure-direct-run').locator('.runner-drop-space')).toHaveAttribute('data-before', '');
@@ -728,15 +788,15 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     await info.attach('navigation-displaced-domain', { body: await page.screenshot(), contentType: 'image/png' });
     await page.mouse.up();
     await expectDragCleared(page);
-    await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.config.features.results
-      .some(r => r.operation === 'session_config.apply' && r.phase === 'queued'))).toBe(true);
+    await expect.poll(() => page.evaluate(pty => window.__nativeFixture.sessions.get(pty).feature.config.features.results
+      .some(r => r.operation === 'session_config.apply' && r.phase === 'queued'), movedPty)).toBe(true);
     expect(await ids(domain(page, 'direct-run'))).toEqual([moved]);
     expect(await ids(domain(page, 'task-run'))).toEqual([taskPeer]);
-    await page.evaluate(() => {
-      const config = window.__nativeFixture.sessions.get('pty-1').feature.config;
+    await page.evaluate(pty => {
+      const config = window.__nativeFixture.sessions.get(pty).feature.config;
       config.holdOperation = '';
       config.complete();
-    });
+    }, movedPty);
     await expect.poll(() => ids(domain(page, 'task-run'))).toEqual([moved, taskPeer]);
     await expect(domain(page, 'direct-run')).toHaveCount(0);
     await expect(row(moved)).toHaveCount(1);
@@ -757,6 +817,24 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     await expect(dialog).toHaveCount(0);
     expect(await presentation()).toEqual(beforeRootChoice);
     expect(await settings()).toEqual(settingsBeforeRootChoice);
+
+    await hoverDrop(page, row(moved), row(purePeer), true);
+    await page.mouse.up();
+    await expect(dialog).toBeVisible();
+    const setModeAvailability = enabled => page.evaluate(async ({ pty, enabled }) => {
+      const fixture = window.__nativeFixture;
+      fixture.sessions.get(pty).feature.config.availability.run_mode = enabled;
+      await fixture.publish(pty);
+    }, { pty: movedPty, enabled });
+    await setModeAvailability(false);
+    await dialog.getByRole('textbox').fill('C:/unavailable-root');
+    await dialog.getByRole('button', { name: 'Apply' }).click();
+    await select(moved);
+    await expect(page.getByRole('status').filter({ hasText: 'Runner currently blocks this setting.' })).toBeVisible();
+    expect(await presentation()).toEqual(beforeRootChoice);
+    expect(await settings()).toEqual(settingsBeforeRootChoice);
+    await setModeAvailability(true);
+    await select(taskPeer);
 
     const pureList = domain(page, 'pure-direct-run').locator('.runner-list');
     const originalPure = await pureList.boundingBox();
@@ -786,11 +864,11 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     await expect(root).toHaveText('C:/drag-root');
     await expect(target).toHaveCount(0);
     await expect(page.locator('.composer textarea')).toHaveValue('cross-domain draft');
-    await expect(page.locator('.xterm-rows')).toContainText('pty-1: 안녕 🌍');
-    const after = await ownership();
+    await expect(page.locator('.xterm-rows')).toContainText(`${movedPty}: 안녕 🌍`);
+    const after = await ownership(movedPty);
     expect(after).toMatchObject({ native: owners.native, closed: owners.closed, work: owners.work, effects: [] });
     expect(after.tabs.map(tab => tab.id)).toEqual(owners.tabs.map(tab => tab.id));
-    expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.config.current))
+    expect(await page.evaluate(pty => window.__nativeFixture.sessions.get(pty).feature.config.current, movedPty))
       .toMatchObject({ run_mode: 'pure-direct-run', root: 'C:/drag-root' });
 
     await hoverDrop(page, row(moved), row(taskPeer), false);

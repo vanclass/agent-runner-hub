@@ -3,6 +3,7 @@ import { DirectRootForm } from './DirectoryInput';
 import { HubDialog } from './HubDialog';
 import { runModeLabel } from './runModeLabel';
 import type { PickRunRoot } from './RunnerSessions';
+import type { RunnerView } from './model';
 
 type RootRequest = {
   runner: Parameters<PickRunRoot>[0];
@@ -11,12 +12,21 @@ type RootRequest = {
   resolve: (root?: string) => void;
 };
 
-export function useRunnerRootDialog() {
+export function useRunnerRootDialog(runners: readonly RunnerView[]) {
   const queue = useRef<RootRequest[]>([]);
   const [active, setActive] = useState<RootRequest>();
   useEffect(() => () => {
     for (const request of queue.current.splice(0)) request.resolve();
   }, []);
+  useEffect(() => {
+    const live = queue.current.filter(request => runners.some(runner => runner.id === request.runner.id
+      && !runner.closing && runner.status === 'running' && runner.activity !== 'failed'));
+    if (live.length === queue.current.length) return;
+    const abandoned = queue.current.filter(request => !live.includes(request));
+    queue.current = live;
+    setActive(live[0]);
+    for (const request of abandoned) request.resolve();
+  }, [runners]);
 
   const pickRoot: PickRunRoot = (runner, mode, root) => new Promise(resolve => {
     const request = { runner, mode, root, resolve };

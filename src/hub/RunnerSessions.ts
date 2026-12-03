@@ -4,7 +4,7 @@ import { FitAddon } from '@xterm/addon-fit';
 import type { Pty, PtyExit } from '../../.project-config/managed/web-app-desktop/terminal/bridge';
 import { RunnerProcess } from './RunnerProcess';
 import { RunnerTabRestoration } from './RunnerTabRestoration';
-import { canChangeMode, configureNewTabMode, prepareNewTabMode } from './RunnerNewTabConfig';
+import { modeChangeBlock, configureNewTabMode, prepareNewTabMode } from './RunnerNewTabConfig';
 import { RunnerInput } from './runnerInput';
 import { RunnerGeometry } from './runnerGeometry';
 import { RunnerControl, commandNamed, controlTiming, isRunnerCommand, typedRunArguments, type ControlSnapshot, type RunnerObservation } from './runnerControl';
@@ -75,7 +75,20 @@ export class RunnerSession {
   readonly input: RunnerInput;
   readonly control: RunnerControl;
   readonly quick: RunnerQuickConfig;
-  modeAssignment?: { mode: RunMode; state: 'pending' } | { mode: RunMode; state: 'unresolved'; failure: ModeAssignmentFailure };
+  modeAssignment?: { mode: RunMode; state: 'pending' } | {
+    mode: RunMode; state: 'unresolved'; failure: ModeAssignmentFailure;
+    observationSerial?: number; observedMode?: string; feedback: string[];
+  };
+  retireModeAssignment() {
+    const assignment = this.modeAssignment;
+    if (assignment?.state !== 'unresolved') return;
+    this.modeAssignment = undefined;
+    if (this.quick.confirmations === assignment.feedback && !this.quick.changeActive) {
+      this.quick.confirmations = [];
+      this.quick.detail = '';
+      this.control.config.beginPresentation();
+    }
+  }
   get assignmentDiagnostic() {
     const assignment = this.modeAssignment;
     if (!assignment) return;
@@ -611,13 +624,17 @@ export class RunnerSession {
 
   async submit(briefRun = false) {
     const text = this.view.draft ?? '';
-    if (!text.trim() || !this.canCompose) return;
+    if (!text.trim()) return;
+    if (!this.canCompose) { this.error(new HubError(msg('runtime.session.inputUnavailable'))); return; }
     const command = !briefRun && isRunnerCommand(text);
     const { observation, features } = this.control.snapshot;
     const destination = this.control.observationFresh && observation
       && !this.control.assignmentLocked && !this.control.config.busy
       ? copy(submissionDestination(observation)) : undefined;
-    if (briefRun && destination && destination.run_mode !== 'issue-run') return;
+    if (briefRun && destination && destination.run_mode !== 'issue-run') {
+      this.error(new HubError(msg('brief.unavailable')));
+      return;
+    }
     const generation = features?.generation;
     const run = command && destination?.run_mode === 'issue-run' ? typedRunArguments(text) : undefined;
     let selection: RunnerReferenceSelection | undefined;
@@ -937,7 +954,7 @@ export class RunnerSessions {
     mode => {
       if (this.get(id) !== session) return;
       this.navigation.confirmMode(id, session.control.work, mode);
-      if (session.modeAssignment?.state === 'unresolved') session.modeAssignment = undefined;
+      session.retireModeAssignment();
     },
     restore && (!!saved || Object.keys(defaults).length > 0));
     this.selections.set(id, selections);
@@ -973,8 +990,21 @@ export class RunnerSessions {
       this.entry?.selections.initialize();
       this.selections.forEach(selections => selections.initialize());
     }
-    for (const [id, session] of this.sessions) this.navigation.observe(id, session.control.work,
-      this.selections.get(id)?.defaults.runMode ?? session.tab.lastVerified?.runMode);
+    for (const [id, session] of this.sessions) {
+      const started = this.navigation.observe(id, session.control.work,
+        this.selections.get(id)?.defaults.runMode ?? session.tab.lastVerified?.runMode);
+      if (started) session.retireModeAssignment();
+      const assignment = session.modeAssignment;
+      if (assignment?.state !== 'unresolved' || session.control.assignmentLocked
+        || !session.control.observationFresh) continue;
+      const { observationSerial, observation } = session.control.snapshot;
+      const mode = runModes.find(mode => mode === observation?.run_mode);
+      if (mode && observationSerial !== assignment.observationSerial
+        && (mode === assignment.mode || assignment.observedMode !== undefined && mode !== assignment.observedMode)) {
+        this.navigation.confirmMode(id, session.control.work, mode);
+        session.retireModeAssignment();
+      }
+    }
     this.pool.forEachSession(session => this.navigation.observe(undefined, session.control.work));
     this.scheduleSelectionRestoration();
     const saved = !this.restored || this.workspace.save([...this.sessions.values()].map(session => session.tab), this.navigation.snapshot);
@@ -988,7 +1018,7 @@ export class RunnerSessions {
   get(id?: string) { return id ? this.sessions.get(id) : undefined; }
   canDropRunner(id: string, source: RunnerDrop['source']['domain'], destination: RunnerDrop['destination']['domain']) {
     const session = this.get(id);
-    return source === destination || !!(session && destination !== 'runner' && canChangeMode(session, destination));
+    return source === destination || !!(session && destination !== 'runner' && !modeChangeBlock(session, destination));
   }
   async dropRunner(fixtures: readonly RunnerView[], display: DomainDisplay, drop: RunnerDrop, pickRoot?: PickRunRoot) {
     const runners = [...fixtures, ...this.snapshot];
@@ -1001,13 +1031,23 @@ export class RunnerSessions {
     if (!session || display !== 'run-mode' || destination.domain === 'runner') return;
     const prepare = () => this.navigation.prepareDropOrder([...fixtures, ...this.snapshot], display, drop);
     const commitOrder = prepare();
-    if (commitOrder) await this.changeMode(session, destination.domain, pickRoot,
-      () => commitOrder([...fixtures, ...this.snapshot]), () => !!prepare());
+    const mode = destination.domain;
+    await this.changeMode(session, mode, pickRoot, () => {
+      this.navigation.confirmMode(id, session.control.work, mode);
+      commitOrder?.([...fixtures, ...this.snapshot]);
+    }, () => !!prepare());
   }
   private async changeMode(session: RunnerSession, mode: RunMode, pickRoot?: PickRunRoot,
     confirmed?: () => void, current = () => true) {
     const id = session.view.id;
-    const eligible = () => this.get(id) === session && canChangeMode(session, mode) && current();
+    const eligible = () => {
+      if (this.get(id) !== session || session.view.closing) return false;
+      const reason = current() ? modeChangeBlock(session, mode) : msg('quick.dropChanged');
+      if (!reason) return true;
+      session.quick.detail = reason;
+      this.changed();
+      return false;
+    };
     if (!eligible()) return;
     const { control } = session;
     const observation = control.snapshot.observation;
@@ -1016,8 +1056,17 @@ export class RunnerSessions {
     if (isDirectRunMode(mode) && mode !== observation.run_mode) {
       const location = observation.context_location;
       const nativeId = control.sessionId;
-      root = await pickRoot?.(session.view, mode, location?.kind === 'direct_root' ? location.path : '');
-      if (!root?.trim() || nativeId !== control.sessionId || !eligible()) return;
+      try {
+        root = await pickRoot?.(session.view, mode, location?.kind === 'direct_root' ? location.path : '');
+      } catch (reason) {
+        if (this.get(id) === session && !session.view.closing) {
+          session.quick.detail = errorText(reason);
+          this.changed();
+        }
+        return;
+      }
+      if (!root?.trim()) return;
+      if (nativeId !== control.sessionId || !eligible()) return;
     }
     await session.quick.change({ run_mode: mode, ...(root !== undefined && { root }) }, undefined, confirmed);
   }

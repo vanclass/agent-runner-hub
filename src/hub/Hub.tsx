@@ -83,7 +83,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
     desktopToasts.dismissProject, destination => installation ?
       showProjectManagement(installation, { language, theme }, destination, true) :
       Promise.reject(new Error(t('project.connectionProblem'))));
-  const { pickRoot, dialog: rootDialog } = useRunnerRootDialog();
+  const { pickRoot, dialog: rootDialog } = useRunnerRootDialog(liveRunners);
   useEffect(() => sessions.retain(), [sessions]);
   const { issue: windowIssue, dialog: exitDialog } = useHubWindowLifecycle(sessions, projectStatus.settle);
   useHubShortcuts(shortcuts, runners.map(runner => runner.id), selectedId === null && !!installation, {

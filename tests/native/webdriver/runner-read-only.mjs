@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { defineNativeCase } from '../../../tools/native-probe/case.mjs';
 import { startupMs } from '../../../tools/native-probe/limits.mjs';
-import { readyInstalledHub, ownedConnection, inspection, receiptEvidence, stopWatching } from './runner-flow.mjs';
+import { readyInstalledHub, ownedConnection, visibleConnection, inspection, receiptEvidence, stopWatching } from './runner-flow.mjs';
 import { HubActions } from './hub-actions.mjs';
 
 export function runnerReadOnly(runnerRoot) {
@@ -43,10 +43,26 @@ export function runnerReadOnly(runnerRoot) {
         assert.equal(usage.expanded, 'true');
         await browser.execute(id => window.__TAURI_INTERNALS__.invoke('pty_close', { id }), connection.session);
         await hub.wait(() => hub.observations.exited(connection.session), 'Closed Runner PTY was not removed', startupMs);
+        const tab = await hub.addRunner();
+        const created = await visibleConnection(browser, runnerRoot);
+        assert.equal(created.tab, tab);
+        assert.notEqual(created.session, connection.session);
+        await hub.wait(async () => (await hub.field('mode'))?.disabled === false, 'New Runner mode control is unavailable');
+        const sameMode = await hub.field('mode');
+        await hub.edit('mode', sameMode.value);
+        await hub.wait(() => browser.execute(() => document.querySelector('.runner-quick-settings')
+          ?.getAttribute('aria-busy') === 'false'), 'Matching mode selection did not settle');
+        const diagnostics = await browser.execute(() => [...document.querySelectorAll('[role="alert"], .quick-feedback')]
+          .map(node => node.textContent));
+        assert.equal(diagnostics.some(detail => detail.includes('Unavailable in the current Runner state')), false);
+        const createdSnapshot = await hub.observations.snapshot(created);
+        assert.equal(createdSnapshot.observation.run_mode, sameMode.value);
+        assert.equal(createdSnapshot.features.results.some(r => ['session_config.plan', 'session_config.apply'].includes(r.operation)), false);
         return { method: 'actual Hub / authenticated native Runner; read-only',
           identity: { session: connection.session, generation: connection.generation },
           inspection: receiptEvidence(after), uiBound: { account: !!ui.account, model: !!ui.model },
           uiAgreesWithNative: true, revisionUnchanged: true, observationSerial: observed.observationSerial, accountUsage: usage,
+          freshRunner: { mode: sameMode.value, noGenericWarning: true, noModeMutation: true },
           ownedShutdown: { jobEmptied: true, ptyRemoved: true },
           workAdmission: 'not exercised', workStart: 'not exercised' };
       } finally { await stopWatching(browser); }

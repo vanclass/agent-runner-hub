@@ -324,8 +324,13 @@ export function registerBriefSubmission({ test, expect, transport, configure, cr
         await expect(input(page)).toHaveValue(['rejected', 'unsupported'].includes(brief) ? '  retained 한글\ntrailing  \n' : '');
         if (!['rejected', 'unsupported'].includes(brief)) await page.keyboard.press('Control+Enter');
         expect(await page.evaluate(() => window.__nativeFixture.commands)).toEqual([]);
-        expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').run.requests)).toEqual([]);
-        expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').briefRequests?.length ?? 0)).toBe(brief === 'unsupported' ? 0 : 1);
+        const requests = await page.evaluate(() => {
+          const sessions = [...window.__nativeFixture.sessions.values()];
+          return { runs: sessions.flatMap(session => session.run?.requests ?? []),
+            briefs: sessions.flatMap(session => session.briefRequests ?? []) };
+        });
+        expect(requests.runs).toEqual([]);
+        expect(requests.briefs).toHaveLength(brief === 'unsupported' ? 0 : 1);
         expect(await page.evaluate(() => window.__nativeFixture.writes)).toEqual([]);
       });
     }

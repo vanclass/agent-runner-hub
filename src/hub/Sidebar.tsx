@@ -274,7 +274,7 @@ export function Sidebar({ accountUsage, domains, runners, canDropRunner, onDropR
       ? drag.drop : hitDrop(event.currentTarget, current, event.clientX, event.clientY);
     if (!current.button.contains(hit)) skipClick.current = true;
     clearDrag();
-    if (event.button === 0 && intent && eligible(intent)) onDropRunner(intent);
+    if (event.button === 0 && intent) onDropRunner(intent);
   }
   function cancelPointer(event: PointerEvent<HTMLDivElement>) {
     if (dragging.current?.pointerId === event.pointerId) cancelDrag();

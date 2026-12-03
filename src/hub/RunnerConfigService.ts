@@ -137,6 +137,7 @@ export class RunnerConfigService {
   get inspectionApplicable() {
     return this.observedAgentId !== 'none' && this.supports('inspect');
   }
+  get requestAvailable() { return this.transport.available(); }
   get canApply() {
     return this.supports('apply') && !this.busy && !this.uncertain && this.plan?.plan_status === 'ready'
       && !!this.planned && this.planned.draftVersion === this.draftVersion
@@ -701,6 +702,7 @@ export class RunnerConfigService {
       }
       if (!valid) this.error = receipt.state === 'not-sent' ? msg('config.notSent') : receipt.admission === 'rejected'
         ? msg('config.requestFailed', { code: receipt.code ?? 'CONFIG_REQUEST_REJECTED' }) : msg('config.receiptUnknown');
+      return application;
     } catch (reason) {
       this.plan = undefined; this.planned = undefined; this.error = errorText(reason);
     } finally { if (!this.closed) this.activity = 'idle'; this.changed(); }

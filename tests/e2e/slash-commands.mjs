@@ -5,10 +5,13 @@ export function registerSlashCommands({ test, expect, transport, configure, crea
   test('active work forwards ordered commands while earlier command receipts are pending', async ({ page }) => {
     await transport(page, undefined, { work: true, auto: true });
     await configure(page); await create(page);
-    await page.evaluate(async () => {
-      const fixture = window.__nativeFixture, session = fixture.sessions.get('pty-1');
+    const terminal = page.locator('.xterm-rows');
+    await expect(terminal).toContainText(/pty-\d+:/);
+    const owner = (await terminal.innerText()).match(/pty-\d+/)[0];
+    await page.evaluate(async owner => {
+      const fixture = window.__nativeFixture, session = fixture.sessions.get(owner);
       session.control.observation.execution.owned_execution_alive = true;
-      fixture.emit('pty-1', '\x1b[?9001l\x1b[?2004l');
+      fixture.emit(owner, '\x1b[?9001l\x1b[?2004l');
       const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
       bridge.invoke = async (command, args) => {
         if (command !== 'runner_command') return invoke(command, args);
@@ -19,24 +22,24 @@ export function registerSlashCommands({ test, expect, transport, configure, crea
         await fixture.publish(args.id);
         return { state: 'submitted', id, generation: session.control.features.generation };
       };
-      await fixture.publish('pty-1');
-    });
+      await fixture.publish(owner);
+    }, owner);
     const input = page.locator('.runner-composer textarea');
     const commands = ['/st', ' /sta ', '/status', '/resume'];
     for (const command of commands) { await input.fill(command); await input.press('Enter'); }
     await input.fill('new draft during active work');
     await expect.poll(() => page.evaluate(() => window.__nativeFixture.commands.map(c => c.command))).toEqual(commands);
-    await page.evaluate(() => {
-      const fixture = window.__nativeFixture, results = fixture.sessions.get('pty-1').control.results;
+    await page.evaluate(owner => {
+      const fixture = window.__nativeFixture, results = fixture.sessions.get(owner).control.results;
       for (const result of results.reverse()) Object.assign(result, { phase: 'completed',
         state: result.command === '/status' ? 'accepted' : 'rejected', code: 'FIXTURE_DISPOSITION' });
-      return fixture.publish('pty-1');
-    });
+      return fixture.publish(owner);
+    }, owner);
     await expect(input).toHaveValue('new draft during active work');
     await input.fill('/status\nsecond line');
     await input.press('Enter');
     await expect.poll(() => page.evaluate(() => window.__nativeFixture.commands.at(-1)))
-      .toEqual({ id: 'pty-1', command: '/status\nsecond line' });
+      .toEqual({ id: owner, command: '/status\nsecond line' });
     await expect(input).toHaveValue('/status\nsecond line');
     expect(await page.evaluate(() => window.__nativeFixture.writes)).toEqual([]);
   });

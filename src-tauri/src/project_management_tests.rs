@@ -37,9 +37,10 @@ emit(type='event', event='completion', operation_id='operation', interaction_id=
         assert_eq!(second.join().unwrap()["result"]["value"], "second");
     });
     process.stop().unwrap();
-    let records: Vec<_> = observed.try_iter().map(|event| match event {
-        Notice::Event { record } => record,
+    let records: Vec<_> = observed.try_iter().filter_map(|event| match event {
+        Notice::Event { record } => Some(record),
         Notice::Failure { failure } => panic!("unexpected failure: {failure:?}"),
+        Notice::Drained => None,
     }).collect();
     assert_eq!(records.len(), 3);
     assert_eq!(records[0]["sequence"], 0);

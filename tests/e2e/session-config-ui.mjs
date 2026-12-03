@@ -61,13 +61,16 @@ export function registerSessionConfigUI({ test, expect, transport, configure }) 
   });
   test('Quick Settings show Runner availability and next-execution values during work', async ({ page }) => {
     await open(page, { quick: true });
-    await page.evaluate(async () => {
-      const f = window.__nativeFixture, s = f.sessions.get('pty-1');
+    const terminal = page.locator('.xterm-rows');
+    await expect(terminal).toContainText(/pty-\d+:/);
+    const owner = (await terminal.innerText()).match(/pty-\d+/)[0];
+    await page.evaluate(async owner => {
+      const f = window.__nativeFixture, s = f.sessions.get(owner);
       s.control.observation.execution.owned_execution_alive = true;
       Object.assign(s.feature.config.availability, { account: false, run_mode: false, target: false });
       s.control.observation.commands.push({ id: 'target', disabled_reason: 'Target is held by active work', children: [] });
-      await f.publish('pty-1');
-    });
+      await f.publish(owner);
+    }, owner);
     const target = quickField(page, 'Project / Target');
     await expect(target).toBeDisabled();
     await expect(target).toHaveAttribute('title', /Target is held by active work/);
@@ -81,7 +84,7 @@ export function registerSessionConfigUI({ test, expect, transport, configure }) 
     await expect(quickField(page, 'Model')).toHaveText('m2');
     await expect(quickField(page, 'Reasoning effort')).toHaveText('high');
     await expect(page.getByRole('button', { name: 'Fast on', exact: true })).toBeVisible();
-    const frozen = await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').control.observation.selection);
+    const frozen = await page.evaluate(owner => window.__nativeFixture.sessions.get(owner).control.observation.selection, owner);
     expect(frozen).toMatchObject({ model: 'm0', reasoning_effort: 'medium', service_tier: 'default' });
   });
   test('Account reservation retains the current account until Runner switches it', async ({ page }) => {

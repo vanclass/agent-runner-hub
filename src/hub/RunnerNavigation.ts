@@ -59,6 +59,7 @@ export class RunnerNavigation {
       seen.set(id, newest.work!.started_event_id);
       this.value.affinities[id] = newest.work!.run_mode as RunMode;
       delete this.value.requestedPlacements?.[id];
+      return newest.work!.run_mode as RunMode;
     } else if (!newest && !this.value.affinities[id] && runModes.includes(context as RunMode)) {
       this.value.affinities[id] = context as RunMode;
     }

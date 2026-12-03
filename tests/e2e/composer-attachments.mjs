@@ -33,6 +33,18 @@ export function registerComposerAttachments({ test, expect, transport, configure
   registerAttachmentOutcomes({ test, expect, ready, paste, requests, send, drop });
   registerLocalPreviews({ test, expect, ready, paste, requests, drop });
   registerPreviewViews({ test, expect, ready, drop });
+  test('composer attachments report excess paths and clipboard images without registering them', async ({ page }) => {
+    await ready(page);
+    for (let i = 0; i < 17; i++) await paste(page);
+    const items = page.locator('.pending-attachments > li');
+    await expect(items).toHaveCount(16);
+    await expect(page.getByRole('alert').filter({ hasText: 'Remove an attachment before pasting another image.' })).toBeVisible();
+    await drop(page, Array.from({ length: 113 }, (_, i) => `C:/fixture/path-${i}.txt`));
+    await expect(items).toHaveCount(128);
+    await expect(page.getByRole('alert').filter({ hasText: 'Skipped 1 of the selected paths.' })).toBeVisible();
+    expect(await requests(page)).toEqual([]);
+  });
+
   test('both composers preserve staged files across slash commands', async ({ page }) => {
     await ready(page);
     const hub = actions(page);

@@ -142,7 +142,8 @@ export class SingleEntry {
       if (session.view.status !== 'running') throw new HubError(session.view.detail || msg('runtime.entry.launchFailed'));
       const control = session.control;
       if (submission.command && !assigned.reused) {
-        const ready = await control.when(() => control.tabClosing || control.connectionFailed ? false
+        const ready = await control.when(() => control.tabClosing || control.connectionFailed
+          || control.snapshot.state === 'connecting' && control.observationFailed ? false
           : control.snapshot.state === 'ready' ? true : undefined);
         if (!ready) throw new HubError(msg('runtime.control.unavailable'));
       } else await control.fresh(true);

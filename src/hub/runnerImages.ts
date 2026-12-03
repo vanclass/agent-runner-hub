@@ -8,6 +8,7 @@ type Inventory = { images: GeneratedImage[]; incomplete: { detail: string } | nu
 type Preview = { url: string; bytes: number; image: GeneratedImage; changed: () => void };
 type State = 'loading' | 'available' | 'empty' | 'unsupported' | 'unavailable' | 'failed';
 const previews = new Map<symbol, Preview>();
+const waitingForRead = new Set<() => void>();
 let reads = 0;
 // Bound Blob memory and IPC reads across tabs.
 const imagePolicy = Object.freeze({ cacheBytes: 64 * 1024 * 1024, cacheEntries: 8,
@@ -48,8 +49,8 @@ export class RunnerImages {
   private inventoryRevision = 0;
   private scope = 0;
   private attributionUnavailable = false;
-  get attributionAvailable() { return !this.attributionUnavailable; }
   beginPresentation() {
+    waitingForRead.delete(this.resumeRead);
     this.scope++;
     // The connection-owned image protocol has no tab/work identity or promotion watermark.
     this.attributionUnavailable = true;
@@ -71,10 +72,20 @@ export class RunnerImages {
   get busy() { return this.working; }
   get preview() { return previews.get(this.owner); }
   get selected() { return this.items.find(image => image.imageId === this.selectedId); }
-  mount() { this.active = true; this.tick(); return () => { this.active = false; }; }
+  mount() {
+    this.active = true;
+    this.tick();
+    return () => { this.active = false; waitingForRead.delete(this.resumeRead); };
+  }
+  private readonly resumeRead = () => {
+    waitingForRead.delete(this.resumeRead);
+    if (this.active && !this.attributionUnavailable) void this.load();
+  };
+  get canRefresh() { return this.ready && this.supported && !this.attributionUnavailable && !this.working; }
   observe(supported: boolean, ready: boolean, blocked: boolean) {
     this.supported = supported; this.ready = ready; this.blocked = blocked;
     if (!ready || !supported) {
+      waitingForRead.delete(this.resumeRead);
       this.warning = undefined;
       release(this.owner); this.items = [];
       this.state = !ready ? 'unavailable' : 'unsupported';
@@ -150,7 +161,15 @@ export class RunnerImages {
   private async load() {
     const id = this.id, selected = this.selected;
     const scope = this.scope;
-    if (this.stopped || !id || !selected || !this.ready || !this.supported || this.working || reads >= imagePolicy.concurrentReads) return;
+    if (this.stopped || !id || !selected || !this.ready || !this.supported || this.working) return;
+    if (reads >= imagePolicy.concurrentReads) {
+      if (this.active && !waitingForRead.has(this.resumeRead)) {
+        waitingForRead.add(this.resumeRead);
+        this.state = 'loading'; this.detail = msg('runtime.images.waitingRead'); this.changed();
+      }
+      return;
+    }
+    waitingForRead.delete(this.resumeRead);
     this.working = true; reads++;
     this.state = 'loading'; this.detail = msg('runtime.images.retrieving'); this.changed();
     try {
@@ -167,6 +186,10 @@ export class RunnerImages {
     } finally {
       this.working = false; reads--; this.changed();
       if (scope !== this.scope || !this.selected || !same(selected, this.selected)) this.tick();
+      for (const resume of [...waitingForRead]) {
+        if (reads >= imagePolicy.concurrentReads) break;
+        resume();
+      }
     }
   }
   private failure(reason: unknown) {
@@ -178,6 +201,7 @@ export class RunnerImages {
   }
   rejectRendering() { this.failure({ state: 'failed', detail: msg('runtime.images.renderFailed') }); this.changed(); }
   stop() {
+    waitingForRead.delete(this.resumeRead);
     this.warning = undefined;
     this.stopped = true; this.ready = false; this.active = false;
     this.items = []; this.selectedId = undefined; release(this.owner);
