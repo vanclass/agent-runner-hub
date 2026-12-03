@@ -1,11 +1,17 @@
 #[cfg(all(feature = "desktop-terminal", any(target_os = "windows", target_os = "macos")))]
 mod desktop_terminal;
+#[cfg(all(feature = "desktop-terminal", any(target_os = "windows", target_os = "macos")))]
+mod desktop_folder;
 #[cfg(all(feature = "desktop-terminal", windows))]
 mod desktop_work_toasts;
 #[cfg(all(feature = "desktop-terminal", windows))]
 mod hub_window;
 #[cfg(all(feature = "desktop-terminal", windows))]
 mod project_management;
+#[cfg(all(feature = "desktop-terminal", windows))]
+mod workload_management;
+#[cfg(all(feature = "desktop-terminal", windows))]
+mod management_desktop;
 #[cfg(all(feature = "desktop-terminal", any(target_os = "windows", target_os = "macos")))]
 mod hub_log;
 #[cfg(all(feature = "desktop-terminal", any(target_os = "windows", target_os = "macos")))]
@@ -98,6 +104,7 @@ pub fn run() {
         let code = builder.build(context).expect("Web App native runtime failed").run_return(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
                 project_management::shutdown(app);
+                workload_management::shutdown(app);
             }
         });
         if code != 0 { std::process::exit(code); }

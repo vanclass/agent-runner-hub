@@ -1,0 +1,137 @@
+.workload-management {
+  --workload-danger: #ac3026;
+  --workload-danger-bg: #fff0ee;
+  --workload-good-bg: #eaf6ee;
+  --workload-warning-bg: #fff5df;
+}
+.workload-management[data-theme='black'] {
+  --workload-danger: #ffaaa2;
+  --workload-danger-bg: #3a2525;
+  --workload-good-bg: #203128;
+  --workload-warning-bg: #352d20;
+}
+.workload-management :is(button, select, input) {
+  min-height: 32px; border: 1px solid var(--border); border-radius: 6px;
+  padding: 5px 9px; background: var(--surface); color: var(--text);
+}
+.workload-management :is(button, select, input, summary):focus-visible {
+  outline: 2px solid var(--focus); outline-offset: -2px;
+}
+.workload-management button:not(:disabled):hover { background: var(--hover); }
+.workload-management button:disabled { color: var(--disabled); }
+.workload-management :is(button.workload-primary, button[aria-current='true'], button[aria-pressed='true']) {
+  background: var(--selected); color: var(--selected-text);
+}
+.workload-management .workload-danger { color: var(--workload-danger); background: var(--workload-danger-bg); }
+.workload-header {
+  padding: 15px 18px 11px; border-bottom: 1px solid var(--border); background: var(--toolbar);
+}
+.workload-header h1 { font-size: 19px; font-weight: 650; margin: 0 0 10px; }
+.workload-pages, .workload-filters, .workload-bulk, .workload-log-bar, .workload-active-controls {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+}
+.workload-pages button { background: transparent; border-color: transparent; }
+.workload-pages button[aria-pressed='true'] { border-color: var(--border); font-weight: 600; }
+.workload-layout { display: grid; grid-template-columns: clamp(124px, 20vw, 184px) minmax(0, 1fr); flex: 1; min-height: 0; }
+.workload-scopes { padding: 12px 9px; border-right: 1px solid var(--border); overflow: auto; background: var(--sidebar); }
+.workload-scopes button {
+  display: block; width: 100%; min-height: 36px; margin-bottom: 4px; text-align: start;
+  border-color: transparent; background: transparent;
+}
+.workload-scopes button[aria-current='true'] { font-weight: 650; }
+.workload-main { display: flex; flex-direction: column; min-height: 0; min-width: 0; overflow: auto; }
+.workload-toolbar {
+  display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap;
+  gap: 8px 16px; padding: 12px 14px 9px;
+}
+.workload-heading { display: flex; min-width: 0; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.workload-heading h2 { font-size: 16px; margin: 0; }
+.workload-heading small, .workload-meta { color: var(--muted); }
+.workload-filters { min-width: 0; }
+.workload-filters select { max-width: min(220px, 100%); }
+.workload-bulk { padding: 0 14px 8px; }
+.workload-list { flex: 1 1 auto; min-height: 90px; overflow: auto; padding: 2px 14px 10px; }
+.workload-management .workload-row {
+  width: 100%; display: grid; grid-template-columns: minmax(0, 1fr) auto;
+  text-align: start; align-items: center; gap: 2px 10px; min-height: 50px;
+  margin-bottom: 4px; padding: 7px 10px; background: var(--surface); border-color: transparent;
+  border-bottom-color: var(--border); border-radius: 5px;
+}
+.workload-management .workload-row[aria-pressed='true'] { border-color: var(--focus); }
+.workload-row-title, .workload-selected-title strong, .workload-identity, .workload-row-meta span, .workload-log-list button span {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;
+}
+.workload-row-title { font-weight: 650; }
+.workload-row-meta { grid-column: 1 / -1; display: flex; gap: 4px 10px; color: var(--muted); font-size: 12px; }
+.workload-row-meta:empty { display: none; }
+.workload-row-meta time { flex: 0 0 auto; }
+.workload-tag { padding-inline: 5px; border-radius: 3px; background: var(--inset); }
+.workload-identity { font-family: ui-monospace, Consolas, monospace; }
+.workload-status {
+  display: inline-block; align-self: center; border-radius: 4px; padding: 2px 6px; line-height: 1.25;
+  background: var(--toolbar); color: var(--text); font-size: 11px; font-weight: 600; white-space: nowrap;
+}
+.workload-status:is([data-status='success'], [data-status='Completed'], [data-status='eligible']) {
+  background: var(--workload-good-bg); color: var(--running);
+}
+.workload-status:is([data-status='Recoverable'], [data-status='Unknown'], [data-status='partial'], [data-status='queued'], [data-status='outcome_unknown']) {
+  background: var(--workload-warning-bg); color: var(--attention);
+}
+.workload-status:is([data-status='failed'], [data-status='failure'], [data-status='rejected']) {
+  background: var(--workload-danger-bg); color: var(--workload-danger);
+}
+.workload-status:is([data-status='In Use'], [data-status='running']) { background: var(--selected); color: var(--selected-text); }
+.workload-selection {
+  padding: 10px 14px; border-top: 1px solid var(--border); background: var(--inset);
+  max-height: 34vh; overflow: auto; flex: 0 0 auto;
+}
+.workload-selected-title { display: flex; gap: 8px; align-items: center; }
+.workload-selection-id { color: var(--muted); font-size: 12px; margin-top: 2px; }
+.workload-selection .management-buttons { margin-top: 7px; align-items: center; }
+.workload-path { color: var(--muted); overflow-wrap: anywhere; user-select: text; }
+.workload-empty { padding: 18px 12px; color: var(--muted); }
+.workload-incomplete, .workload-progress, .workload-problem {
+  padding: 6px 10px; margin: 0 14px 7px; border-radius: 5px; flex: 0 1 auto; overflow: auto;
+}
+.workload-incomplete { border: 1px solid var(--border); background: var(--workload-warning-bg); color: var(--attention); }
+.workload-progress { color: var(--accent); background: var(--inset); }
+.workload-problem { color: var(--workload-danger); max-height: 25%; background: var(--workload-danger-bg); }
+.workload-management summary { cursor: pointer; }
+.workload-management dl { margin: 5px 0; }
+.workload-management dd { margin-inline-start: 14px; }
+.workload-management dl, .workload-management li { overflow-wrap: anywhere; }
+.workload-log-bar, .workload-active-controls { padding: 4px 12px; }
+.workload-log-bar button { border-color: transparent; background: transparent; }
+.workload-latest { color: var(--muted); }
+.workload-active-count { color: var(--accent); margin-inline-start: auto; }
+.workload-log-body {
+  display: grid; grid-template-columns: minmax(130px, 29%) minmax(0, 1fr);
+  height: min(24vh, 170px); min-height: 78px; border-top: 1px solid var(--border);
+}
+.workload-log-list, .workload-log-detail { min-width: 0; overflow: auto; padding: 6px 10px; }
+.workload-log-list { border-right: 1px solid var(--border); }
+.workload-log-list button {
+  display: flex; justify-content: space-between; align-items: center; gap: 4px;
+  width: 100%; border-color: transparent; text-align: start; background: transparent;
+}
+.workload-log-detail h3 { margin: 0 0 3px; font-size: 13px; }
+.workload-log-detail { overflow-wrap: anywhere; }
+.workload-log-detail details, .workload-effect { margin-top: 6px; }
+.workload-effect { padding: 6px; border: 1px solid var(--border); border-radius: 5px; }
+.workload-dialog {
+  box-sizing: border-box; max-height: 80vh; width: min(520px, 92vw); overflow: auto;
+  padding: 18px; border: 1px solid var(--border); border-radius: 10px;
+  background: var(--surface); color: var(--text); box-shadow: 0 12px 40px #0004;
+}
+.workload-dialog::backdrop { background: #1118; }
+.workload-dialog h2 { font-size: 16px; margin: 0 0 10px; }
+.workload-decision-label { font-weight: 650; overflow-wrap: anywhere; }
+.workload-dialog-buttons { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 6px; margin-top: 14px; }
+.workload-tag-input { display: grid; gap: 4px; margin-bottom: 5px; }
+.workload-candidate-options details { padding: 6px 0; border-bottom: 1px solid var(--border); }
+@media (max-height: 475px) {
+  .workload-header { padding-block: 7px; }
+  .workload-header h1 { margin-bottom: 4px; font-size: 16px; }
+  .workload-selection { max-height: 32vh; }
+  .workload-log-body { height: 21vh; }
+}

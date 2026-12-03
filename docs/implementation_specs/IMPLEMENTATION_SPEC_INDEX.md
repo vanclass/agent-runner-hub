@@ -61,6 +61,8 @@
 
 - [Hub Project Management](project_management.md) covers the Windows management process and window, owner-qualified order and Settings, Runner registration and recovery, operation observation, the management log, and main Hub status and notifications. Source routes include `../../src-tauri/src/project_management.rs`, `../../src/hub/useProjectManagement.ts`, and `../../src/hub/useProjectRegistration.ts`. Focused coverage includes the [native probe](../../tests/native/webdriver/project-management.mjs) and [renderer regressions](../../tests/e2e/project-management.spec.mjs).
 
+- [Hub Workload Management](workload_management.md) covers installed Runner inventory, artifact decisions, action candidates, process-bound observation, and the independent Windows window. See the [Windows probe](../../tests/native/webdriver/workload-management.mjs) and [renderer checks](../../tests/e2e/workload-management.spec.mjs).
+
 ## 신규 domain 등록 조건
 
 - 반복 작업에서 책임 경계나 현재 동작을 다시 추론해야 하는 안정된 기능 영역이어야 한다.

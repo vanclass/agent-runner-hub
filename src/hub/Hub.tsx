@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { transientHub } from './hubStorage';
 import { RunnerSessions } from './RunnerSessions';
@@ -20,6 +20,7 @@ import { initializeHubLanguage, useHubTranslation } from './i18n';
 import { ApplicationMenu, type ApplicationPreferences } from './ApplicationMenu';
 import { projectManagementAvailable, showProjectManagement, syncProjectManagementAppearance } from './projectManagement';
 import { useHubProjectManagement } from './useHubProjectManagement';
+import { useHubWorkloadManagement } from './useHubWorkloadManagement';
 import { InstallationDialog } from './InstallationDialog';
 import { defaultShortcuts, useHubShortcuts } from './shortcuts';
 import { useRunnerRootDialog } from './RunnerRootDialog';
@@ -78,7 +79,11 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
       Promise.reject(new Error(t('project.connectionProblem'))));
   const { pickRoot, dialog: rootDialog } = useRunnerRootDialog(liveRunners);
   useEffect(() => sessions.retain(), [sessions]);
-  const { issue: windowIssue, dialog: exitDialog } = useHubWindowLifecycle(sessions, projectStatus.settle);
+  const settleWorkloads = useHubWorkloadManagement(hubLog, workNotifications, { language, theme });
+  const settleManagement = useCallback(async () => {
+    await Promise.all([projectStatus.settle(), settleWorkloads()]);
+  }, [projectStatus.settle, settleWorkloads]);
+  const { issue: windowIssue, dialog: exitDialog } = useHubWindowLifecycle(sessions, settleManagement);
   useHubShortcuts(shortcuts, runners.map(runner => runner.id), selectedId === null && !!installation, {
     selectedId,
     select: id => { setSelectedId(id); requestAnimationFrame(() => {

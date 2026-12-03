@@ -26,6 +26,8 @@ Malformed history is preserved byte-for-byte, with valid lines exposed and furth
 
 Project request notices record rejection, proven-unsent delivery and uncertainty under request admission. Confirmed operation outcomes have their own records. The management window retains the associated diagnostic.
 
+[Workload Management](workload_management.md) sends confirmed outcomes and unresolved effect notices to the Workloads category. The management window retains exact operation identities, paths, and detailed Runner results.
+
 Historical context uses recognized original component names and operation identifiers, including the known message-key prefix before diagnostic suffixes. Available neutral descriptions are localized; identifiers remain stable across languages. Arbitrary identifiers and diagnostic suffixes are omitted. Historical expected/actual values never determine an outcome description or color.
 
 Initial display and Single Entry re-entry show the newest 200 retained records at the bottom. The log region keeps its localized accessible name without a visible header or older-record button, allowing the records viewport to fill that space. Scrolling to the top exposes the next 200 older retained records until the oldest is reached, preserving the visible row and its vertical offset. Programmatic scroll restoration does not request another page. Appends follow only while the view is at the bottom; historical browsing preserves its anchor, and returning to the bottom resumes following. The recent-record window pins its first sequence so appends cannot evict viewed rows. These are transient view concerns; capture, retention and external loading/storage-error indications remain independent.

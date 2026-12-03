@@ -3,7 +3,6 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     path::{Path, PathBuf},
-    process::Command,
 };
 use tauri::{ipc::Response, Runtime, State, Window};
 
@@ -118,11 +117,6 @@ pub async fn open_notification_sound_folder<R: Runtime>(window: Window<R>, store
     let root = store.inner().0.clone().ok_or("Transient instances use bundled notification sounds")?;
     tauri::async_runtime::spawn_blocking(move || {
         ensure_directory(&root).map_err(|e| e.to_string())?;
-        #[cfg(target_os = "windows")]
-        let mut opener = Command::new("explorer.exe");
-        #[cfg(target_os = "macos")]
-        let mut opener = Command::new("/usr/bin/open");
-        opener.arg(root).spawn().map_err(|e| e.to_string())?;
-        Ok(())
+        crate::desktop_folder::open(&root)
     }).await.map_err(|e| e.to_string())?
 }

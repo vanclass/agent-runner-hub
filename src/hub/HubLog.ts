@@ -5,6 +5,7 @@ import { modeAssignmentCode, modeAssignmentMessages, type ModeAssignmentFailure 
 import { runModes } from './runnerWork';
 import { runModeLabel } from './runModeLabel';
 import { projectFailure, projectResultText } from './projectManagementResults';
+import { methodLabels, statusLabels } from './workloadManagement';
 
 export type HubEvent = { component: string; operation: string; runner: string; target: string;
   expected: string; actual: string; code: string; nextAction: string };
@@ -38,6 +39,13 @@ export function formatHubTimestamp(timestamp: number) {
 }
 
 export function formatHubRecord(record: HubEvent) {
+  if (record.component === 'workload') {
+    const operation = Object.hasOwn(methodLabels, record.operation) ? t(methodLabels[record.operation]) : t('workloads.title');
+    const status = Object.hasOwn(statusLabels, record.actual) ? t(statusLabels[record.actual]) : record.actual;
+    return { category: t('workloads.menu'), message: [operation, status, record.code].filter(Boolean).join(' · '),
+      tone: ['success', 'settled', 'removed', 'already_absent'].includes(record.actual) ? 'success'
+        : ['failed', 'failure', 'rejected'].includes(record.actual) ? 'failure' : 'warning' };
+  }
   if (record.component === 'system' && record.operation === 'project-management-shutdown') {
     return { category: t('hubLog.categories.system'), tone: 'warning',
       message: [t('project.title'), t('project.shutdownUnverified')].join(' · ') };

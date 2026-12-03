@@ -1,5 +1,8 @@
 
 use super::*;
+use crate::project_management::{ProjectManagementProcess, FEATURE};
+
+const PROTOCOL: &str = FEATURE.protocol;
 
 fn python(script: &str) -> Command {
     let root = std::env::var("HUB_RUNNER_ACCEPTANCE_ROOT").expect("fixture requires an installed Runner");
@@ -28,7 +31,7 @@ sys.stdin.read()
 emit(type='event', event='completion', operation_id='operation', interaction_id='interaction')
 "#);
     let (events, observed) = mpsc::channel();
-    let process = Process::start(&command, move |event| { let _ = events.send(event); }).unwrap();
+    let process = Process::start(&command, PROTOCOL, move |event| { let _ = events.send(event); }).unwrap();
     assert_eq!(process.connection.methods().unwrap(), ["echo"]);
     thread::scope(|scope| {
         let first = scope.spawn(|| process.connection.request("echo".into(), json!({"value": "first"})).unwrap());
@@ -52,7 +55,7 @@ emit(type='event', event='completion', operation_id='operation', interaction_id=
 #[ignore = "Requires managed Python at HUB_RUNNER_ACCEPTANCE_ROOT"]
 fn rejects_invalid_handshake_and_correlates_unexpected_exit() {
     let command = python("print('{\"protocol\":\"wrong\",\"type\":\"ready\",\"methods\":[]}')");
-    let process = Process::start(&command, |_| {}).unwrap();
+    let process = Process::start(&command, PROTOCOL, |_| {}).unwrap();
     let failure = process.connection.methods().unwrap_err();
     assert!(failure.detail.contains(PROTOCOL));
     process.stop().unwrap();
@@ -64,7 +67,7 @@ sys.stdin.readline()
 sys.stderr.write('fixture exit')
 sys.exit(7)
 "#);
-    let process = Process::start(&command, |_| {}).unwrap();
+    let process = Process::start(&command, PROTOCOL, |_| {}).unwrap();
     process.connection.methods().unwrap();
     let failure = process.connection.request("effect".into(), json!({})).unwrap_err();
     assert!(matches!(failure.kind, FailureKind::ProcessExit));
@@ -77,7 +80,7 @@ sys.exit(7)
 fn missing_executable_is_a_startup_failure() {
     let mut command = Command::new(r"C:\does-not-exist\hub-management-fixture.exe");
     command.current_dir(std::env::current_dir().unwrap());
-    let Err(failure) = Process::start(&command, |_| {}) else { panic!("unexpected process") };
+    let Err(failure) = Process::start(&command, PROTOCOL, |_| {}) else { panic!("unexpected process") };
     assert!(matches!(failure.kind, FailureKind::Startup));
 }
 
@@ -86,7 +89,7 @@ fn missing_executable_is_a_startup_failure() {
 fn installed_runner_reports_owner_qualified_projects() {
     let root = std::env::var("HUB_RUNNER_ACCEPTANCE_ROOT").unwrap();
     let owner = ProjectManagementProcess::default();
-    let methods = owner.connect(root, |_| {}).unwrap();
+    let (_, methods) = owner.connect(root, FEATURE, |_| {}).unwrap();
     assert!(methods.iter().any(|method| method == "projects.list"));
     let (_, process) = owner.process.lock().unwrap().take().unwrap();
     let response = process.connection.request("projects.list".into(), json!({})).unwrap();
@@ -112,7 +115,7 @@ print(json.dumps(dict(protocol='runner.project-management.v1', type='response',
     id=request['id'], outcome='success', result=dict(pid=child.pid))), flush=True)
 sys.stdin.read()
 "#);
-    let process = Process::start(&command, |_| {}).unwrap();
+    let process = Process::start(&command, PROTOCOL, |_| {}).unwrap();
     process.connection.methods().unwrap();
     let response = process.connection.request("child".into(), json!({})).unwrap();
     let pid = response["result"]["pid"].as_u64().unwrap() as u32;

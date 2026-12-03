@@ -1,0 +1,83 @@
+import { useHubTranslation } from './i18n';
+import { DiagnosticDetails, Review } from './ProjectDiagnostic';
+import { formatHubTimestamp } from './HubLog';
+import { effectDetails, type Activity } from './useWorkloadOperations';
+import { methodLabels, statusLabels, type Effect } from './workloadManagement';
+import type { Json } from './projectManagement';
+
+export function WorkloadStatus({ status }: { status: string }) {
+  const { t } = useHubTranslation();
+  return <span className="workload-status" data-status={status}>{statusLabels[status] ? t(statusLabels[status]) : status}</span>;
+}
+
+function EffectResult({ effect }: { effect: Effect }) {
+  const { t } = useHubTranslation();
+  return <div className="workload-effect">
+    <WorkloadStatus status={effect.status} />
+    {effect.archive && <div className="workload-path">{effect.archive}</div>}
+    {effect.archive && effect.included_count != null && effect.skipped_count != null &&
+      <div className="workload-meta">{t('workloads.archiveCounts', { included: effect.included_count, skipped: effect.skipped_count })}</div>}
+    {effect.failure_code && <DiagnosticDetails diagnostic={{ failure_code: effect.failure_code,
+      recommended_next_action: effect.recommended_action, details: effect.diagnostic ?? effect.details }} />}
+    <details><summary>{t('workloads.resultDetails')}</summary><Review value={effectDetails(effect)} /></details>
+  </div>;
+}
+
+const activeStates = new Set(['accepted', 'pending', 'queued', 'running']);
+export const activeActivity = (item: Activity) => activeStates.has(item.outcome);
+
+export function WorkloadManagementLog({ log, shown, selected, toggle, select, cancel, openArchiveFolder }: {
+  log: Activity[]; shown: boolean; selected?: number; toggle: () => void; select: (id: number) => void;
+  cancel: (item: Activity) => void; openArchiveFolder: (archive: string) => void;
+}) {
+  const { t } = useHubTranslation();
+  const action = (item: Activity) => methodLabels[item.method] ? t(methodLabels[item.method]) : item.method;
+  const active = log.filter(activeActivity);
+  const item = log.find(entry => entry.id === selected) ?? log[0];
+  const canCancel = (item: Activity) => activeActivity(item) && item.operation?.can_cancel;
+  return <section className="management-log workload-log" aria-label={t('workloads.log')}>
+    <div className="workload-log-bar">
+      <button type="button" onClick={toggle} aria-expanded={shown} aria-controls="workload-log-body">
+        <span aria-hidden="true">{shown ? '▾' : '▸'}</span> {t('workloads.log')}
+      </button>
+      {log[0] && <span className="workload-latest">{action(log[0])} <WorkloadStatus status={log[0].outcome} /></span>}
+      {active.length > 0 && <span className="workload-active-count">{t('workloads.activeCount', { count: active.length })}</span>}
+    </div>
+    {active.some(canCancel) && <div className="workload-active-controls">
+      {active.filter(canCancel).map(entry => <button key={entry.id} type="button" title={entry.identity} onClick={() => cancel(entry)}>
+        {t(entry.method === 'export.start' ? 'workloads.cancelExport' : 'workloads.cancelWaiting')}
+        {entry.method === 'cleanup.start' && ' · ' + entry.identity}
+      </button>)}
+    </div>}
+    {shown && <div id="workload-log-body" className="workload-log-body">
+      {!item ? <p>{t('workloads.noActivity')}</p> : <>
+        <nav aria-label={t('workloads.log')} className="workload-log-list">
+          {log.map(entry => <button key={entry.id} type="button" aria-current={item.id === entry.id}
+            onClick={() => select(entry.id)} title={entry.identity}>
+            <span>{action(entry)}</span><WorkloadStatus status={entry.outcome} />
+          </button>)}
+        </nav>
+        <div className="workload-log-detail">
+          <h3>{action(item)} <WorkloadStatus status={item.outcome} /></h3>
+          <div className="workload-meta"><time>{formatHubTimestamp(item.time)}</time> · {item.identity}</div>
+          {item.outcome === 'outcome_unknown' && <p>{t('workloads.uncertain')}</p>}
+          {item.diagnostic && <DiagnosticDetails diagnostic={item.diagnostic} />}
+          {item.operation?.position != null && <p>{t('workloads.position', { position: item.operation.position })}</p>}
+          {item.operation?.total != null && <p>{item.operation.completed == null
+            ? t('workloads.total', { total: item.operation.total })
+            : t('workloads.progress', { completed: item.operation.completed, total: item.operation.total })}</p>}
+          {item.operation?.result && <EffectResult effect={item.operation.result} />}
+          {item.operation?.result?.archive &&
+            <button onClick={() => openArchiveFolder(item.operation!.result!.archive!)}>{t('workloads.exportFolder')}</button>}
+          {item.operation?.results?.map((effect, index) => <EffectResult key={index} effect={effect} />)}
+          {item.operation && <details><summary>{t('workloads.operationDetails')}</summary>
+            <Review value={Object.fromEntries(Object.entries(item.operation).filter(([key]) => key !== 'result' && key !== 'results')) as Json} />
+          </details>}
+          {!item.operation && item.data != null && <details><summary>{t('workloads.resultDetails')}</summary>
+            <Review value={item.data} />
+          </details>}
+        </div>
+      </>}
+    </div>}
+  </section>;
+}

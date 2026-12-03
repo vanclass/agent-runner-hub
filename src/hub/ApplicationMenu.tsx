@@ -12,6 +12,7 @@ import type { HubLanguage } from './preferences';
 import type { TerminalThemePreference } from './terminalTheme';
 import type { ShortcutMap } from './shortcuts';
 import { projectManagementAvailable, showProjectManagement, type ManagementDestination } from './projectManagement';
+import { pageLabels, showWorkloadManagement } from './workloadManagement';
 import { projectResultText, type ProjectAttention } from './projectManagementResults';
 import './applicationMenu.css';
 
@@ -33,7 +34,8 @@ export type ApplicationPreferences = {
   notificationSounds: NotificationSoundSettingsProps;
 };
 
-const groupLabels = { runner: 'menu.runner', project: 'project.menu', view: 'menu.view', settings: 'menu.settings', help: 'menu.help' } as const;
+const groupLabels = { runner: 'menu.runner', project: 'project.menu', workloads: 'workloads.menu',
+  view: 'menu.view', settings: 'menu.settings', help: 'menu.help' } as const;
 type Group = keyof typeof groupLabels;
 const groups = Object.keys(groupLabels) as Group[];
 type Trigger = Group | 'compact';
@@ -63,6 +65,7 @@ export function ApplicationMenu({ workspace, projectStatus, onRestart, ...props 
 }) {
   const { t, tr } = useHubTranslation();
   const [projectIssue, setProjectIssue] = useState<HubText>();
+  const [workloadIssue, setWorkloadIssue] = useState<HubText>();
   const [path, setPath] = useState<MenuPath>();
   const [editor, setEditor] = useState<{ kind: Editor; trigger: Trigger }>();
   const root = useRef<HTMLElement>(null);
@@ -235,6 +238,20 @@ export function ApplicationMenu({ workspace, projectStatus, onRestart, ...props 
           void projectStatus.select(item.identity).catch(error => setProjectIssue(errorText(error)));
         }} />)}
       {projectIssue && <p role="alert">{tr(projectIssue)}</p>}
+    </>,
+    workloads: () => <>
+      {(['manage', 'recover', 'reissue', 'settle', 'export', 'cleanup', 'folder'] as const).map(page =>
+        <MenuItem key={page} id={'workload-' + page} label={t(pageLabels[page])}
+          disabled={!props.installation || !projectManagementAvailable()}
+          title={projectManagementAvailable() ? undefined : t('project.nativeRequired')}
+          onSelect={() => {
+            if (!props.installation) return;
+            setWorkloadIssue(undefined);
+            close();
+            void showWorkloadManagement(props.installation, { language, theme: props.theme }, { page })
+              .catch(error => setWorkloadIssue(errorText(error)));
+          }} />)}
+      {workloadIssue && <p role="alert">{tr(workloadIssue)}</p>}
     </>,
     view: () => <>
       {choiceItem('theme', 'preferences.theme', '◐', themes, props.theme, props.onTheme)}

@@ -6,7 +6,7 @@ test.setTimeout(90_000);
 
 const longName = 'A very long Runner name that must remain intact when truncated in the sidebar';
 
-async function expectApplicationToolbar(page, visibleTriggers = ['runner', 'project', 'view', 'settings', 'help'], englishLabels = true) {
+async function expectApplicationToolbar(page, visibleTriggers = ['runner', 'project', 'workloads', 'view', 'settings', 'help'], englishLabels = true) {
   const toolbar = page.locator('.toolbar');
   await expect(toolbar.locator('.brand, .toolbar-location')).toHaveCount(0);
   await expect(toolbar).toHaveCSS('height', '48px');
@@ -16,7 +16,7 @@ async function expectApplicationToolbar(page, visibleTriggers = ['runner', 'proj
   await expect(triggers).toHaveCount(visibleTriggers.length);
   expect(await triggers.evaluateAll(buttons => buttons.map(button => button.dataset.menuTrigger))).toEqual(visibleTriggers);
   if (englishLabels) {
-    await expect(triggers).toHaveText(['Runner', 'Project', 'View', 'Settings', 'Help']);
+    await expect(triggers).toHaveText(['Runner', 'Project', 'Workloads', 'View', 'Settings', 'Help']);
   }
   const boxes = await triggers.evaluateAll(buttons => buttons.map(button => button.getBoundingClientRect().toJSON()));
   for (const [index, box] of boxes.entries()) {

@@ -7,7 +7,7 @@ import type { RunnerSessions } from './RunnerSessions';
 import { useHubExitConfirmation } from './useHubExitConfirmation';
 
 export function useHubWindowLifecycle(sessions: Pick<RunnerSessions, 'intentionalShutdown' | 'getRemovalTargets'>,
-  settleProject: () => Promise<void>) {
+  settleManagement: () => Promise<void>) {
   const [issue, setIssue] = useState<HubText>();
   const { confirmExit, dialog } = useHubExitConfirmation(sessions.getRemovalTargets);
   useEffect(() => {
@@ -28,7 +28,7 @@ export function useHubWindowLifecycle(sessions: Pick<RunnerSessions, 'intentiona
       let resumePreparation: (() => void) | undefined;
       try {
         if (!await confirmExit(lifetime.signal) || removed) return;
-        await settleProject();
+        await settleManagement();
         resumePreparation = shutdown();
         await getCurrentWindow().destroy();
       } catch (error) {
@@ -68,6 +68,6 @@ export function useHubWindowLifecycle(sessions: Pick<RunnerSessions, 'intentiona
       for (const stop of stops) stop();
       window.removeEventListener('beforeunload', shutdown);
     };
-  }, [sessions, settleProject, confirmExit]);
+  }, [sessions, settleManagement, confirmExit]);
   return { issue, dialog };
 }

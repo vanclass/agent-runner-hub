@@ -1,9 +1,9 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "project-management",
-  "description": "Receive Runner Project Management events and Hub appearance",
+  "description": "Receive Runner management events and Hub appearance",
   "local": true,
-  "windows": ["project-management"],
+  "windows": ["project-management", "workload-management"],
   "platforms": ["windows"],
   "permissions": ["core:event:allow-listen", "core:event:allow-unlisten", "core:event:allow-emit-to",
     "core:window:allow-is-visible", "clipboard-manager:allow-write-text"]
