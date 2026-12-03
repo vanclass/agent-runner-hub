@@ -1,5 +1,18 @@
 {
   "workloads": {
+    "actionUnavailable": "이 워크로드 작업을 실행할 수 없습니다.",
+    "allocatingRunner": "유휴 Runner를 찾는 중…",
+    "configuringRunner": "대상 Runner를 준비하는 중…",
+    "awaitingResult": "Runner 결과를 기다리는 중…",
+    "confirmation": "Runner 확인",
+    "recovered": "복구됨",
+    "allocated": "IssueRun 할당됨",
+    "blocked": "차단됨",
+    "incompleteStatus": "불완전",
+    "unverified": "미확인",
+    "retained": "유지됨",
+    "freshIssue": "새 IssueRun {{id}}이 할당되었습니다.",
+    "executionNotStarted": "실행이 시작되지 않았습니다.",
     "menu": "작업 이력",
     "title": "작업 이력 관리",
     "inventory": "작업 목록",

@@ -252,12 +252,18 @@ fn serve(read: &OwnedHandle, write: &OwnedHandle, protocol: &mut Protocol, key: 
             }
             if incoming.len() > super::FRAME_BYTES { return Err("Runner control frame exceeded v1 limit"); }
         }
-        if protocol.snapshot.state == "ready" && !protocol.recovering_direct() {
+        if protocol.snapshot.state == "ready" && (!protocol.recovering_direct() || protocol.adopting_direct()) {
             deferred.extend(receive.try_iter());
-            while let Some((request, _)) = deferred.front() {
-                if matches!(request, Request::Feature(super::features::Request::Recovery(super::recovery::Request::Recover { .. })))
+            while !deferred.is_empty() {
+                let index = if protocol.recovering_direct() {
+                    if !protocol.adopting_direct() { break; }
+                    let Some(index) = deferred.iter().position(|(request, _)|
+                        matches!(request, Request::Feature(super::features::Request::Interaction(_)))) else { break; };
+                    index
+                } else { 0 };
+                if matches!(&deferred[index].0, Request::Feature(request) if request.recovery_mutation().is_some())
                     && protocol.has_unsettled_requests() { break; }
-                let (request, admitted) = deferred.pop_front().unwrap();
+                let (request, admitted) = deferred.remove(index).unwrap();
                 if matches!(request, Request::Observe) {
                     if let Some((&id, _)) = protocol.pending.iter()
                         .find(|(_, p)| p.kind == super::RequestKind::Observe && !p.completion_expired) {
@@ -283,7 +289,6 @@ fn serve(read: &OwnedHandle, write: &OwnedHandle, protocol: &mut Protocol, key: 
                     protocol.next
                 }).map_err(str::to_owned);
                 let _ = admitted.send(receipt);
-                if protocol.recovering_direct() { break; }
             }
         }
         if let Some(bytes) = protocol.follow_up(key)? {

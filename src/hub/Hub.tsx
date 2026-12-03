@@ -79,7 +79,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
       Promise.reject(new Error(t('project.connectionProblem'))));
   const { pickRoot, dialog: rootDialog } = useRunnerRootDialog(liveRunners);
   useEffect(() => sessions.retain(), [sessions]);
-  const settleWorkloads = useHubWorkloadManagement(hubLog, workNotifications, { language, theme });
+  const settleWorkloads = useHubWorkloadManagement(hubLog, workNotifications, { language, theme }, sessions, setSelectedId);
   const settleManagement = useCallback(async () => {
     await Promise.all([projectStatus.settle(), settleWorkloads()]);
   }, [projectStatus.settle, settleWorkloads]);

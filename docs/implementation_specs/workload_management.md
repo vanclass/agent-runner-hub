@@ -4,7 +4,7 @@
 
 The Windows Workloads menu opens one management WebView at the chosen destination. Closing the window hides it and retains its selection, decisions, management log, and active operation observers. Reopening the same destination preserves its status filter. Opening another destination reuses that window. Hub appearance and language apply live.
 
-[Workload Management's native entry points](../../src-tauri/src/workload_management.rs) use the [shared native management host](../../src-tauri/src/management_desktop.rs) with the verified installed Runner's `workloads manage` entry and `runner.workload-management.v1` handshake. Workloads has its own process, pipe requests, and window state. These requests do not allocate or route to a Runner tab or Single Entry. Each call is bound to a native process identifier for the connection. An accepted operation is observed and cancelled with the exact identity returned by that process.
+[Workload Management's native entry points](../../src-tauri/src/workload_management.rs) use the [shared native management host](../../src-tauri/src/management_desktop.rs) with the verified installed Runner's `workloads manage` entry and `runner.workload-management.v1` handshake. Inventory and artifact calls stay on that management connection. The management process owns observation and cancellation of its accepted operation IDs.
 
 ## Inventory and artifact decisions
 
@@ -12,14 +12,20 @@ The [window](../../src/hub/WorkloadManagementWindow.tsx) projects Runner's order
 
 Runner's advertised methods, row actions, and scope controls govern which artifact actions are available. The GUI shows cleanup consequences, including the scope and policy for bulk cleanup. Export preparation displays the exact ZIP path. Unknown collisions are handled through Runner's start response, and an existing ZIP requires an explicit replace or numbered-copy decision. The export preferences in effect are read by Runner. The GUI opens Runner-returned folders through the native desktop opener and displays the published ZIP path from the settled result.
 
-Recover, Reissue, and Settle views display Runner discovery results. Resolving a historical workload displays every matching candidate with its exact selection or reference, eligibility, and the supplied reason for unavailability. Candidate inspection does not issue an execution request.
+## Selected actions
+
+Recover, Reissue, and Settle show the ordered discovery results and also resolve exact candidates from historical inventory rows. Each eligible candidate with a matching delivery has its own action. Blocked, unavailable, and incomplete evidence remains visible with the supplied reasons. The selected `delivery.operation` and `delivery.fields` cross intact to the main Hub and its [Runner session owner](../../src/hub/RunnerSessions.ts).
+
+The [action flow](../../src/hub/RunnerWorkloadAction.ts) uses the existing pool and session reservation, then verifies Local Control capability and ordinary command availability on that destination. Runner's configuration owner prepares the destination when required. Settle uses Task Run mode and binds the operation to the candidate's explicit Target, independently of session Target selection. Reissue delegates historical binding and execution to Runner's fresh IssueRun owner. A returned new IssueRun ID establishes allocation, with execution status reported independently.
+
+When the submitted action reaches a foreground interaction, the management window displays Runner's structured prompt, choices and consequences. Input is scoped to the exact action, Runner connection and interaction ID. The final receipt comes from the original action request. Recovery selects the actual adopted Runner tab and leaves instruction submission and resume to the user. Direct recovery keeps the original request through the [native successor handoff](runner_terminals.md#durable-workspace-and-recovery).
 
 ## Progress, results, and connection loss
 
 The [observer](../../src/hub/useWorkloadOperations.ts) requests operation state and live cleanup reservations while accepted work is active. A cancellation acknowledgment and the final operation outcome are shown independently. The collapsible management log shows result details, available cancellation, and diagnostics. The main Hub receives result summaries through Hub Log and notification sounds using existing preferences.
 
-A lost connection leaves unresolved effects with an unknown outcome. Refresh may reestablish a connection and read inventory. Old operation IDs remain associated with their original process, and effects are never automatically replayed. Hub Exit settles both native management hosts under the existing Hub lifecycle.
+A selected action displays destination preparation, Runner progress, the authoritative outcome and retained diagnostics. Applicable results invalidate the affected inventory scope. A lost connection leaves unresolved effects with an unknown outcome. Refresh reuses ordinary inventory discovery and does not move original operation IDs to a replacement connection. Hub Exit settles both native management hosts under the existing Hub lifecycle.
 
 ## Evidence
 
-The [Windows native probe](../../tests/native/webdriver/workload-management.mjs) uses the installed Runner with disposable workload paths to exercise menu routes, window reuse, tags, ZIP export, cleanup, and both themes. [Renderer checks](../../tests/e2e/workload-management.spec.mjs) exercise incomplete inventory, multiple candidates, waiting cleanup cancellation, and unknown outcomes across reconnection.
+The [Windows native probe](../../tests/native/webdriver/workload-management.mjs) uses the installed Runner with disposable workload paths. The `workload-actions` case exercises Direct recovery, confirmation and cancellation, tab adoption, and the resized management window. [Renderer checks](../../tests/e2e/workload-management.spec.mjs) exercise exact candidate delivery, incomplete inventory, waiting cleanup cancellation, and unknown outcomes across reconnection. [Native receipt checks](../../src-tauri/src/desktop_terminal/recovery_tests.rs) exercise the authenticated action envelope and crossed selection rejection.

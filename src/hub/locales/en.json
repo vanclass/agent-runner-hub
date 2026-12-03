@@ -1,5 +1,18 @@
 {
   "workloads": {
+    "actionUnavailable": "This workload action is unavailable.",
+    "allocatingRunner": "Finding an idle Runner…",
+    "configuringRunner": "Preparing the destination Runner…",
+    "awaitingResult": "Waiting for Runner’s result…",
+    "confirmation": "Runner confirmation",
+    "recovered": "Recovered",
+    "allocated": "IssueRun allocated",
+    "blocked": "Blocked",
+    "incompleteStatus": "Incomplete",
+    "unverified": "Unverified",
+    "retained": "Retained",
+    "freshIssue": "New IssueRun {{id}} was allocated.",
+    "executionNotStarted": "Execution has not started.",
     "menu": "Workloads",
     "title": "Workload Management",
     "inventory": "Inventory",

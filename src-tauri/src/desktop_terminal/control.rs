@@ -20,6 +20,7 @@ pub mod features;
 pub mod work;
 #[path = "recovery.rs"]
 pub mod recovery;
+pub mod workload_actions;
 #[path = "brief.rs"]
 pub mod brief;
 #[path = "run.rs"]
@@ -264,14 +265,17 @@ impl Protocol {
         Ok(())
     }
     fn recovering_direct(&self) -> bool {
+        self.pending.values().any(|p| p.feature.as_ref().and_then(features::Request::recovery_mutation)
+            .and_then(recovery::Reference::successor).is_some())
+    }
+    fn adopting_direct(&self) -> bool {
         self.pending.values().any(|p| matches!(&p.feature,
-            Some(features::Request::Recovery(recovery::Request::Recover { reference, .. })) if reference.successor().is_some()))
+            Some(features::Request::Recovery(recovery::Request::Adopt { reference, .. })) if reference.successor().is_some()))
     }
     fn successor_hello(&mut self, packet: &Value) -> Result<(), &'static str> {
-        let expected = self.pending.iter().find_map(|(id, p)| match &p.feature {
-            Some(features::Request::Recovery(recovery::Request::Recover { reference, .. })) =>
-                reference.successor().map(|session| (*id, session.to_owned())),
-            _ => None,
+        let expected = self.pending.iter().find_map(|(id, p)| {
+            let reference = p.feature.as_ref()?.recovery_mutation()?;
+            reference.successor().map(|session| (*id, session.to_owned()))
         }).ok_or("Unrequested successor hello")?;
         if expected.1 == self.session || packet["session_id"] != expected.1
             || packet["process_id"].as_u64() != Some(self.pid as u64)
@@ -355,8 +359,10 @@ impl Protocol {
     }
     fn feature_request(&mut self, request: features::Request, key: &str) -> Result<Vec<u8>, &'static str> {
         request.validate()?;
-        if self.recovering_direct() { return Err("Recovery handoff pending"); }
-        if matches!(&request, features::Request::Recovery(recovery::Request::Recover { .. }))
+        if self.recovering_direct() && !(self.adopting_direct() && matches!(&request, features::Request::Interaction(_))) {
+            return Err("Recovery handoff pending");
+        }
+        if request.recovery_mutation().is_some()
             && self.has_unsettled_requests() { return Err("Control requests must settle before recovery"); }
         if self.snapshot.state != "ready" || !self.snapshot.features.supports(&request) {
             return Err("Unsupported or unavailable native feature");
@@ -483,8 +489,11 @@ impl Protocol {
             }
             self.snapshot.features.response(id, request, state, finished, &packet)?;
         }
+        let action_input_finished = finished && matches!(&pending.feature,
+            Some(features::Request::Interaction(interaction::Request::Respond { .. })))
+            && state == "accepted" && matches!(packet["interaction_status"].as_str(), Some("completed" | "cancelled"));
         self.snapshot.references.response(id, state, finished, &packet)?;
-        if finished && matches!(&pending.feature, Some(features::Request::Recovery(recovery::Request::Recover { .. }))) {
+        if finished && pending.feature.as_ref().and_then(features::Request::recovery_mutation).is_some() {
             // Successor hello is only identity evidence. Fresh observe reestablishes readiness
             // after the original request has delivered its verified final result.
             if self.snapshot.state == "connecting" { self.schedule_observation(); }
@@ -509,6 +518,15 @@ impl Protocol {
             if was_front { self.restart_completion_clock(); }
         }
         else if state == "pending-interaction" { self.pending.get_mut(&id).unwrap().awaiting_interaction = true; }
+        if action_input_finished {
+            for request in self.pending.values_mut() {
+                if request.feature.as_ref().is_some_and(|feature| matches!(feature,
+                    features::Request::Recovery(recovery::Request::Adopt { .. }) | features::Request::WorkloadActions(_))) {
+                    request.awaiting_interaction = false;
+                    request.started = Instant::now();
+                }
+            }
+        }
         if observing && finished && state == "accepted" && !(pending_expired && superseded) {
             self.discover_capabilities(&packet["capabilities"]);
             if !superseded { self.complete_observation(); }

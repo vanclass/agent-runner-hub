@@ -2,11 +2,16 @@ import type { RunnerObservation } from './runnerControl';
 import type { WorkCapability, WorkRequest } from './runnerWork';
 import type { RecoveryCapability, RecoveryRequest } from './RunnerRecovery';
 import type { RunCapability, RunRequest } from './runnerRunContract';
+import type { WorkloadOperation } from './workloadManagement';
 type InteractionCapability = { version: 1; operations: string[]; dispatch_boundary: 'foreground_input'; automatic_replay: false; lifetime: 'current_owner' };
 export type InteractionAction = { action: 'confirm' | 'select'; choice_id: string }
   | { action: 'back' | 'cancel' } | { action: 'text'; text: string };
 export type InteractionRequest = { operation: 'interaction.observe' }
   | ({ operation: 'interaction.respond'; interaction_id: string } & InteractionAction);
+export type StructuredInteraction = { interaction_id: string; state: 'active'; prompt: string; context: string;
+  kind: 'selection' | 'confirmation' | 'text'; actions: InteractionAction['action'][];
+  choices: { choice_id: string; label: string; description: string; enabled: boolean; disabled_reason: string }[];
+  consequences?: { text: string; role: string; details: string[] }[] };
 
 export type ConfigAccount = { agent_id: string; profile_name: string };
 export type ObservedConfig = {
@@ -70,12 +75,13 @@ export type ConfigRequest = { operation: 'session_config.inspect'; api_version: 
   | { operation: 'session_config.providers'; api_version: 1 }
   | { operation: 'session_config.select_provider'; api_version: 1; agent_id: string; expected_agent_id: string };
 export type ConfigAction = ConfigRequest['operation'] extends `session_config.${infer Action}` ? Action : never;
-export type FeatureResult = { id: number; feature: 'recovery' | 'session_config' | 'work' | 'brief' | 'run' | 'interaction'; operation: RecoveryRequest['operation'] | ConfigRequest['operation'] | WorkRequest['operation'] | RunRequest['operation'] | InteractionRequest['operation'] | 'brief.stage';
+export type FeatureResult = { id: number; feature: 'recovery' | 'session_config' | 'work' | 'brief' | 'run' | 'interaction' | 'workload_actions'; operation: RecoveryRequest['operation'] | ConfigRequest['operation'] | WorkRequest['operation'] | RunRequest['operation'] | InteractionRequest['operation'] | WorkloadOperation | 'brief.stage';
   state: 'sending' | 'queued' | 'pending-interaction' | 'accepted' | 'rejected' | 'failure' | 'outcome-unknown' | 'not-sent';
   admission: 'unconfirmed' | 'queued' | 'rejected' | 'not-sent'; phase?: string | null; code?: string | null;
   reply?: unknown };
 export type FeatureSnapshot = { generation: number; runnerRoot?: string | null; sessionConfig?: ConfigCapability | null; work?: WorkCapability | null;
   recovery?: RecoveryCapability | null;
+  workloadActions?: { version: 1; operations: WorkloadOperation[] } | null;
   interaction?: InteractionCapability | null;
   brief?: { version: 1; operations: string[] } | null; run?: RunCapability | null; results: FeatureResult[] };
 export type FeatureAdmission = { state: 'submitted'; id: number; generation: number }

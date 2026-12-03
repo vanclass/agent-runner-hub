@@ -3,12 +3,26 @@ import { listen, emitTo } from '@tauri-apps/api/event';
 import type { Appearance, Diagnostic, Json, ManagementResponse } from './projectManagement';
 import type { RunnerInstallation } from './runnerInstallation';
 import { errorText, type MessageKey } from './i18n';
+import { record, type InteractionAction, type StructuredInteraction } from './runnerConfigContract';
 
 export const workloadWindow = 'workload-management';
 export const workloadResultEvent = 'workload-management-result';
 export const kinds = ['direct-run', 'task-run', 'issue_runs', 'subagent-run', 'runner-session'] as const;
 export type Kind = typeof kinds[number];
 export type Action = 'recover' | 'reissue' | 'settle';
+export const actionOperations = { recover: 'recovery.adopt', reissue: 'workload.reissue', settle: 'workload.settle' } as const;
+export type WorkloadOperation = typeof actionOperations[Action];
+export type WorkloadDelivery = { operation: WorkloadOperation; fields: Record<string, Json> };
+export type WorkloadActionStart = { id: string; candidate: Candidate; action: Action };
+export type WorkloadActionInput = { id: string; interactionId: string; input: InteractionAction };
+export type WorkloadActionUpdate = { id: string; stage: 'allocating' | 'configuring' | 'running' | 'confirmation' | 'finished';
+  runner?: string; requestId?: number; interaction?: StructuredInteraction; outcome?: string;
+  diagnostic?: Diagnostic; result?: Json; refresh?: boolean };
+export const workloadActionStart = 'workload-action-start';
+export const workloadActionInput = 'workload-action-input';
+export const workloadActionUpdate = 'workload-action-update';
+export const mainWindow = { kind: 'WebviewWindow', label: 'main' } as const;
+export const workloadActionWindow = { kind: 'WebviewWindow', label: workloadWindow } as const;
 export type Page = 'manage' | 'export' | 'cleanup' | Action;
 export type Destination = { page: Page | 'folder' };
 export type Target = { owner: 'Workspace' | 'Project'; project: string | null };
@@ -21,7 +35,8 @@ export type InventoryRow = { workload: Identity; title: string; origin?: Target 
   last_used?: string | null; classification: string | null; classification_evidence?: Json;
   reservation?: string | null; actions: string[]; tag?: string | null };
 export type Candidate = { workload: Identity | null; title: string; origin?: Target | null; eligible: boolean;
-  reference?: Json; selection?: Json; display?: Json; unavailable?: { code?: string; reason?: string } };
+  reference?: Json; selection?: Json; display?: Json; delivery?: WorkloadDelivery | null;
+  unavailable?: { code?: string; reason?: string; status?: string } | null };
 export type Inventory = { rows: InventoryRow[]; complete: boolean; failures: Json; omitted_failures: number;
   bulk_cleanup: string[]; cancel_project_waiting: boolean };
 export type Candidates = { rows: Candidate[]; complete: boolean; diagnostics: Json; code?: string };
@@ -53,6 +68,8 @@ export const statusLabels: Record<string, MessageKey> = {
   accepted: 'workloads.accepted', settled: 'workloads.settled', not_sent: 'workloads.notSent',
   removed: 'workloads.removed', already_absent: 'workloads.alreadyAbsent', in_use: 'workloads.inUse',
   decision_required: 'workloads.decisionRequired',
+  recovered: 'workloads.recovered', allocated: 'workloads.allocated', blocked: 'workloads.blocked',
+  incomplete: 'workloads.incompleteStatus', unverified: 'workloads.unverified', retained: 'workloads.retained',
 };
 export const methodLabels: Record<string, MessageKey> = {
   'export.start': 'workloads.export', 'export.prepare': 'workloads.export',
@@ -60,11 +77,24 @@ export const methodLabels: Record<string, MessageKey> = {
   'cleanup.bulk': 'workloads.cleanScope', 'cleanup.cancel': 'workloads.cancelWaiting',
   'tag.read': 'workloads.editTag', 'tag.write': 'workloads.saveTag', folder: 'workloads.openFolder',
   inventory: 'workloads.inventory', 'actions.resolve': 'workloads.inspectCandidates',
+  'recovery.adopt': 'workloads.recover', 'workload.reissue': 'workloads.reissue', 'workload.settle': 'workloads.settle',
 };
 export const identityKey = (item: Identity) => JSON.stringify(Object.entries(item).sort(([a], [b]) => a.localeCompare(b)));
 export const candidateKey = (item: Candidate) => JSON.stringify([
-  item.workload && identityKey(item.workload), item.reference, item.selection, item.unavailable,
+  item.workload && identityKey(item.workload), item.delivery, item.reference, item.selection, item.unavailable,
 ]);
+export function actionDelivery(action: Action, candidate: Candidate): WorkloadDelivery | undefined {
+  const delivery = candidate.delivery;
+  if (candidate.eligible === true && delivery?.operation === actionOperations[action]
+    && record(delivery.fields) && delivery.fields.api_version === 1 && !Object.hasOwn(delivery.fields, 'operation')) return delivery;
+}
+export function candidateStatus(candidate: Candidate) {
+  if (candidate.eligible && candidate.delivery) return 'eligible';
+  const { status, code } = candidate.unavailable ?? {};
+  if (status === 'incomplete' || code === 'RECOVERY_DISCOVERY_INCOMPLETE') return 'incomplete';
+  if (status === 'unavailable' || !candidate.unavailable) return 'unavailable';
+  return 'blocked';
+}
 export function supportsScope(page: Page, kind: Kind) {
   if (page === 'reissue') return kind === 'issue_runs';
   if (page === 'settle') return kind === 'task-run';

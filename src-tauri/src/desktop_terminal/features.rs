@@ -1,31 +1,38 @@
 //! Implemented native feature contracts share the v1 transport and identity.
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use super::{session_config, work, brief, run, interaction, recovery};
+use super::{session_config, work, brief, run, interaction, recovery, workload_actions};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "feature", content = "request", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Request { Recovery(recovery::Request), SessionConfig(session_config::Request), Work(work::Request), Brief(brief::Request), Run(run::Request), Interaction(interaction::Request) }
+pub enum Request { Recovery(recovery::Request), SessionConfig(session_config::Request), Work(work::Request), Brief(brief::Request), Run(run::Request), Interaction(interaction::Request), WorkloadActions(workload_actions::Request) }
 impl Request {
-    pub fn name(&self) -> &'static str { match self { Self::Recovery(_) => "recovery", Self::Interaction(_) => "interaction", Self::SessionConfig(_) => "session_config", Self::Work(_) => "work", Self::Brief(_) => "brief", Self::Run(_) => "run" } }
+    pub fn recovery_mutation(&self) -> Option<&recovery::Reference> {
+        match self { Self::Recovery(request) => request.mutation_reference(), _ => None }
+    }
+    pub fn name(&self) -> &'static str { match self { Self::Recovery(_) => "recovery", Self::Interaction(_) => "interaction", Self::SessionConfig(_) => "session_config", Self::Work(_) => "work", Self::Brief(_) => "brief", Self::Run(_) => "run", Self::WorkloadActions(_) => "workload_actions" } }
     pub fn operation(&self) -> &'static str { match self {
         Self::Recovery(r) => r.operation(),
+        Self::WorkloadActions(r) => r.operation(),
         Self::Interaction(r) => r.operation(), Self::SessionConfig(r) => r.operation(), Self::Work(r) => r.operation(), Self::Brief(_) => "brief.stage", Self::Run(r) => r.operation() } }
     pub fn validate(&self) -> Result<(), &'static str> { match self {
         Self::Recovery(r) => r.validate(),
+        Self::WorkloadActions(r) => r.validate(),
         Self::Interaction(r) => r.validate(), Self::SessionConfig(r) => r.validate(), Self::Work(r) => r.validate(), Self::Brief(r) => r.validate(), Self::Run(r) => r.validate() } }
     pub fn fields(&self) -> Value { match self {
         Self::Recovery(r) => serde_json::to_value(r).unwrap(),
+        Self::WorkloadActions(r) => serde_json::to_value(r).unwrap(),
         Self::Interaction(r) => serde_json::to_value(r).unwrap(), Self::SessionConfig(r) => serde_json::to_value(r).unwrap(), Self::Work(r) => serde_json::to_value(r).unwrap(),
         Self::Brief(r) => serde_json::to_value(r).unwrap(), Self::Run(r) => serde_json::to_value(r).unwrap() } }
     pub fn wait_limit(&self) -> std::time::Duration { match self {
-        Self::Recovery(_) => super::COMPLETION_TIMEOUT,
+        Self::Recovery(_) | Self::WorkloadActions(_) => super::COMPLETION_TIMEOUT,
         Self::Interaction(_) => super::COMPLETION_TIMEOUT, Self::SessionConfig(r) => r.wait_limit(), Self::Work(r) => r.wait_limit(), Self::Brief(_) | Self::Run(_) => super::COMPLETION_TIMEOUT } }
     pub fn response(&self, packet: &Value, id: u64) -> Result<Response, &'static str> {
         if let Self::Recovery(r) = self { return r.response(packet).map(Response::Recovery); }
+        if let Self::WorkloadActions(r) = self { return r.response(packet).map(Response::WorkloadAction); }
         match self { Self::Interaction(r) => r.response(packet).map(Response::Interaction), Self::SessionConfig(r) => r.response(packet).map(Response::SessionConfig),
             Self::Work(r) => r.response(packet, id).map(Response::Work), Self::Brief(r) => r.response(packet).map(Response::Brief),
-            Self::Run(r) => r.response(packet, id).map(Response::Run), Self::Recovery(_) => unreachable!() }
+            Self::Run(r) => r.response(packet, id).map(Response::Run), Self::Recovery(_) | Self::WorkloadActions(_) => unreachable!() }
     }
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -59,7 +66,7 @@ impl Capability {
 }
 #[derive(Clone, Debug, Serialize)]
 #[serde(untagged)]
-pub enum Response { Recovery(recovery::Response), SessionConfig(session_config::Response), Work(work::Response), Brief(brief::Response), Run(run::Response), Interaction(interaction::Response) }
+pub enum Response { Recovery(recovery::Response), SessionConfig(session_config::Response), Work(work::Response), Brief(brief::Response), Run(run::Response), Interaction(interaction::Response), WorkloadAction(Value) }
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResultView {
@@ -71,6 +78,7 @@ pub struct ResultView {
 #[serde(rename_all = "camelCase")]
 pub struct Features {
     pub recovery: Option<recovery::Capability>,
+    pub workload_actions: Option<workload_actions::Capability>,
     pub runner_root: Option<String>,
     pub interaction: Option<interaction::Capability>,
     pub brief: Option<brief::Capability>,
@@ -80,6 +88,7 @@ pub struct Features {
 impl Features {
     pub fn discover(&mut self, packet: &Value) {
         self.recovery = recovery::Capability::read(&packet["recovery"]);
+        self.workload_actions = workload_actions::Capability::read(&packet["workload_actions"]);
         self.interaction = interaction::Capability::read(&packet["interaction"]);
         self.brief = brief::Capability::read(&packet["brief"]);
         self.run = run::Capability::read(&packet["run"]);
@@ -88,6 +97,7 @@ impl Features {
     }
     pub fn supports(&self, request: &Request) -> bool { match request {
         Request::Recovery(r) => self.recovery.as_ref().is_some_and(|cap| cap.supports(r)),
+        Request::WorkloadActions(r) => self.workload_actions.as_ref().is_some_and(|cap| cap.operations.iter().any(|op| op == r.operation())),
         Request::Interaction(r) => self.interaction.is_some() && match r {
             interaction::Request::Observe { .. } => true,
             _ => self.results.iter().rev().find(|result| result.feature == "interaction")
@@ -108,6 +118,7 @@ impl Features {
     pub fn begin(&mut self, id: u64, request: &Request) {
         // Completed reads/plans can retire; apply receipts and uncertain results survive.
         self.results.retain(|r| r.feature != request.name() || r.operation == "session_config.apply" || r.operation == "session_config.select_provider" || r.operation == "work.submit" || r.operation == "brief.stage" || r.operation == "run.invoke"
+            || r.operation == "recovery.adopt"
             || !matches!(r.state.as_str(), "accepted" | "rejected" | "failure"));
         self.results.push(ResultView { id, feature: request.name().into(), operation: request.operation().into(),
             state: "sending".into(), admission: "unconfirmed".into(), phase: None, code: None, reply: None });
@@ -124,9 +135,13 @@ impl Features {
             match request.response(packet, id) {
                 Ok(reply) => result.reply = Some(reply),
                 Err(_) if matches!(request, Request::Recovery(_)) => {
-                    result.state = if matches!(request, Request::Recovery(recovery::Request::Recover { .. }))
+                    result.state = if request.recovery_mutation().is_some() && (result.admission != "rejected" || matches!(request, Request::Recovery(recovery::Request::Recover { .. })))
                         { "outcome-unknown" } else { "failure" }.into();
                     if result.code.is_none() { result.code = Some("RECOVERY_RECEIPT_UNVERIFIED".into()); }
+                }
+                Err(_) if matches!(request, Request::WorkloadActions(_)) => {
+                    result.state = "outcome-unknown".into();
+                    if result.code.is_none() { result.code = Some("WORKLOAD_RECEIPT_UNVERIFIED".into()); }
                 }
                 Err(error) => return Err(error),
             }
@@ -135,6 +150,7 @@ impl Features {
     }
     pub fn disconnect(&mut self, pending: impl Iterator<Item = (u64, bool)>) {
         self.recovery = None;
+        self.workload_actions = None;
         self.interaction = None;
         self.brief = None;
         self.run = None;

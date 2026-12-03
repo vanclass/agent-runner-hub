@@ -2,7 +2,7 @@ import { test, expect } from '../../.project-config/managed/web-app-testing/fixt
 
 async function boot(page) {
   await page.addInitScript(() => {
-    const methods = ['scopes', 'inventory', 'export.prepare', 'export.start', 'export.cancel',
+    const methods = ['scopes', 'projects', 'inventory', 'export.prepare', 'export.start', 'export.cancel',
       'cleanup.cancel', 'cleanup.reservations', 'cleanup.start', 'operations.get', 'actions.discover', 'actions.resolve'];
     const workload = { kind: 'direct-run', identity: 'saved-direct-workload', target_folder: '', role_id: '', run_id: '' };
     const row = { workload, title: 'Saved Direct workload', classification: 'Inactive',
@@ -11,7 +11,7 @@ async function boot(page) {
     const emit = (event, payload) => {
       for (const [id, args] of listeners) if (args.event === event) callbacks.get(args.handler)({ id, payload });
     };
-    const fixture = window.fixture = { requests, connection: 1, cancel: false, rows: [row],
+    const fixture = window.fixture = { requests, connection: 1, cancel: false, rows: [row], updates: emit, actions: [],
       navigate(page) {
         fixture.destination = { page };
         emit('workload-management-destination', null);
@@ -23,6 +23,7 @@ async function boot(page) {
     let nextCallback = 0;
     const responses = {
       scopes: () => ({ kinds: [{ kind: 'direct-run', cleanup: true }], roles: [], export_folder: 'C:\\exports' }),
+      projects: () => ({ projects: [{ owner: 'Project', project: 'Original' }] }),
       inventory: () => ({ rows: fixture.rows, complete: false, failures: [['unreadable', 'permission denied']],
         omitted_failures: 1, bulk_cleanup: [], cancel_project_waiting: false }),
       'export.prepare': () => ({ base_archive: 'C:\\exports\\saved.zip', collision: false, strategies: [] }),
@@ -36,11 +37,12 @@ async function boot(page) {
         state: fixture.cancel ? 'settled' : operation_id.startsWith('cleanup') ? 'queued' : 'running',
         can_cancel: !fixture.cancel, result: fixture.cancel ? { status: operation_id.startsWith('cleanup') ? 'skipped' : 'cancelled' } : undefined,
       }),
-      'actions.discover': () => ({ rows: [], complete: true, diagnostics: [] }),
+      'actions.discover': () => ({ rows: fixture.actionRows ?? [], complete: true, diagnostics: [] }),
       'actions.resolve': () => ({ rows: [
-        { workload, title: 'Historical run', eligible: true, reference: { generation: 'one' } },
+        { workload, title: 'Historical run', eligible: true, reference: { generation: 'one' },
+          delivery: { operation: 'recovery.adopt', fields: { api_version: 1, reference: { generation: 'one' } } } },
         { workload, title: 'Historical run', eligible: false, reference: { generation: 'two' },
-          unavailable: { code: 'SOURCE_UNAVAILABLE', reason: 'Source is unavailable' } },
+          unavailable: { status: 'unavailable', code: 'SOURCE_UNAVAILABLE', reason: 'Source is unavailable' } },
       ], complete: true, diagnostics: [] }),
     };
     window.isTauri = true;
@@ -51,7 +53,9 @@ async function boot(page) {
         switch (command) {
           case 'plugin:event|listen': listeners.set(args.handler, args); return args.handler;
           case 'plugin:event|unlisten': listeners.delete(args.eventId); return;
-          case 'plugin:event|emit_to': return;
+          case 'plugin:event|emit_to':
+            if (args.event.startsWith('workload-action-')) fixture.actions.push(args);
+            return;
           case 'workload_management_appearance': return { language: 'en', theme: 'light' };
           case 'workload_management_destination': {
             const destination = fixture.destination ?? null;
@@ -98,11 +102,63 @@ test('distinguishes incomplete discovery and preserves multiple exact action can
   await expect(dialog.locator('summary').filter({ hasText: 'Historical run' })).toHaveCount(2);
   await dialog.locator('summary').filter({ hasText: 'Unavailable' }).click();
   await expect(dialog.getByText('SOURCE_UNAVAILABLE')).toBeVisible();
-  await expect(dialog.getByRole('button', { name: 'Recover' })).toHaveCount(0);
+  await expect(dialog.getByRole('button', { name: 'Recover', exact: true })).toHaveCount(1);
   await dialog.getByRole('button', { name: 'Close' }).click();
   await page.evaluate(() => { window.fixture.rows = []; });
   await page.getByRole('button', { name: 'Refresh' }).click();
   await expect(page.getByText('No rows returned. Some workload records could not be inspected.')).toBeVisible();
+});
+
+test('delivers the exact candidate and binds confirmation and result to its request', async ({ page }) => {
+  await boot(page);
+  await page.getByRole('region', { name: 'Selected workload' }).getByRole('button', { name: 'Recover' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Recover', exact: true }).click();
+  const sent = await page.evaluate(() => window.fixture.actions[0]);
+  expect(sent.payload.candidate.delivery).toEqual({ operation: 'recovery.adopt', fields: { api_version: 1, reference: { generation: 'one' } } });
+  await page.evaluate(id => window.fixture.updates('workload-action-update', {
+    id, stage: 'confirmation', runner: 'Runner 4', requestId: 21,
+    interaction: { interaction_id: 'original-prompt', state: 'active', kind: 'confirmation',
+      prompt: 'Recover workload', context: 'Saved workload', consequences: [{ role: 'destructive', text: 'Switch session', details: ['Retain history'] }],
+      actions: ['confirm', 'cancel'], choices: [{ choice_id: 'exact-choice', label: 'Recover selected workload', enabled: true }] },
+  }), sent.payload.id);
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByText('Retain history')).toBeVisible();
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  const input = await page.evaluate(() => window.fixture.actions[1].payload);
+  expect(input).toEqual({ id: sent.payload.id, interactionId: 'original-prompt', input: { action: 'cancel' } });
+  await page.evaluate(id => {
+    window.fixture.updates('workload-action-update', { id: 'other', stage: 'finished', outcome: 'recovered' });
+    window.fixture.updates('workload-action-update', { id, stage: 'finished', outcome: 'cancelled' });
+  }, sent.payload.id);
+  await expect(dialog).toHaveCount(0);
+  await expect(page.locator('.workload-action-status')).toContainText('Cancelled');
+});
+
+for (const action of ['reissue', 'settle']) test(`shows the authoritative ${action} result after exact delivery`, async ({ page }) => {
+  await boot(page);
+  const reissue = action === 'reissue';
+  const fields = reissue ? { api_version: 1, selection: { issue_run_id: 'ir-4', evidence: 'a'.repeat(64) } }
+    : { api_version: 1, selection: { candidate_id: 'task-7', evidence: 'b'.repeat(64) },
+        project: { owner: 'Project', project: 'Original' } };
+  await page.evaluate(({ reissue, action, fields }) => {
+    window.fixture.actionRows = [{
+      workload: { kind: reissue ? 'issue_runs' : 'task-run', identity: reissue ? 'ir-4' : '7' },
+      title: 'Retained workload', eligible: true, delivery: { operation: 'workload.' + action, fields },
+    }];
+    window.fixture.navigate(action);
+  }, { reissue, action, fields });
+  await page.locator('.workload-selection').getByRole('button', { name: reissue ? 'Reissue' : 'Settle', exact: true }).click();
+  const sent = await page.evaluate(() => window.fixture.actions[0].payload);
+  expect(sent.candidate.delivery).toEqual({ operation: 'workload.' + action, fields });
+  await page.evaluate(({ id, reissue }) => {
+    window.fixture.updates('workload-action-update', { id, stage: 'running', runner: 'Runner 2', requestId: 8 });
+    const result = reissue ? { new_issue_run_id: 'ir-5', execution_outcome: 'not_started' }
+      : { worktree_name: 'task-7', worktree_absent: true };
+    window.fixture.updates('workload-action-update', {
+      id, stage: 'finished', outcome: reissue ? 'allocated' : 'settled', result, refresh: true,
+    });
+  }, { id: sent.id, reissue });
+  await expect(page.locator('.workload-action-status')).toContainText(reissue ? 'Execution has not started' : 'Settled');
 });
 
 test('cancels a waiting cleanup using the original connection and exact workload', async ({ page }) => {

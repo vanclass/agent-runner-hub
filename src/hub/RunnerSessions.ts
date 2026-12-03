@@ -27,6 +27,8 @@ import { RunnerQuickConfig, modeAssignmentCode, modeAssignmentMessages, type Mod
 import { InstructionHistory } from './instructionHistory';
 import { terminalPalettes, type TerminalTheme } from './terminalTheme';
 import { runModeLabel } from './runModeLabel';
+import { actionError, RunnerWorkloadAction, waitForActionDestination } from './RunnerWorkloadAction';
+import { actionDelivery, type WorkloadActionStart, type WorkloadActionUpdate } from './workloadManagement';
 import '@xterm/xterm/css/xterm.css';
 
 export type PickRunRoot = (runner: RunnerView, mode: RunMode, root: string) => Promise<string | undefined>;
@@ -34,6 +36,7 @@ type AllocationRequest = {
   location: string;
   token?: symbol;
   provider?: string;
+  eligible?: (session: RunnerSession) => boolean;
   placement?: { kind: 'manual' | 'entry'; mode: RunMode };
 };
 function submissionDestination({ run_mode, target, context_location }: RunnerObservation) {
@@ -1327,11 +1330,31 @@ export class RunnerSessions {
     this.changed();
     return { session, launched: session.open(location) };
   }
+  async deliverWorkloadAction(start: WorkloadActionStart, flow: RunnerWorkloadAction,
+    publish: (update: Omit<WorkloadActionUpdate, 'id'>) => void) {
+    const installation = this.poolSnapshot.installation;
+    if (!installation || !actionDelivery(start.action, start.candidate))
+      return actionError(new HubError(msg('workloads.actionUnavailable')));
+    const token = Symbol(start.action);
+    const { session, launched } = this.allocate({
+      location: installation.root, token, eligible: session => flow.supportedBy(session.control),
+    });
+    try {
+      publish({ stage: 'allocating', runner: session.view.name });
+      await launched;
+      await waitForActionDestination(session.control);
+      const result = await flow.execute(session.control);
+      const tab = this.get(session.view.id) === session ? session.view.id : undefined;
+      return { ...result, tab };
+    } finally {
+      session.release(token);
+    }
+  }
   allocate(request: AllocationRequest | string, reservation?: symbol) {
-    const { location, token, provider, placement } = typeof request === 'string'
-      ? { location: request, token: reservation, provider: undefined, placement: undefined } : request;
+    const { location, token, provider, placement, eligible } = typeof request === 'string'
+      ? { location: request, token: reservation } as AllocationRequest : request;
     if (this.disposed) throw new HubError(msg('spare.closed'));
-    const pooled = this.pool.acquire(location, token, provider);
+    const pooled = this.pool.acquire(location, token, provider, eligible);
     if (!pooled) return this.createSession({ location, token, placement });
     const { session, returned } = pooled;
     if (returned) {

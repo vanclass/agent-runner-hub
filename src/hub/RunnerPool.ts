@@ -123,14 +123,14 @@ export class RunnerPool {
     this.schedule();
   }
 
-  acquire(root: string, token?: symbol, provider?: string) {
+  acquire(root: string, token?: symbol, provider?: string, eligible?: (session: RunnerSession) => boolean) {
     if (this.disposed) return;
     // Order within each origin is insertion order. A refused reservation leaves the member owned.
     for (const returned of [true, false]) {
       for (const member of this.members.values()) {
         const { session } = member;
         if (member.returned !== returned || session.installationRoot !== root || !this.assignable(member)
-          || provider && session.control.config.observedAgentId !== provider) continue;
+          || provider && session.control.config.observedAgentId !== provider || eligible && !eligible(session)) continue;
         member.state = 'acquiring';
         const reserved = !token || session.reserve(token);
         if (!this.owns(member, 'acquiring')) {

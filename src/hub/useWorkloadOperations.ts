@@ -1,13 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
+import { emitTo, listen } from '@tauri-apps/api/event';
 import type { Diagnostic, Json } from './projectManagement';
+import type { InteractionAction } from './runnerConfigContract';
 import {
-  announceWorkloadResult, identityKey, workloadDiagnostic, workloadRequest, workloadResult, WorkloadRequestError,
+  actionDelivery, announceWorkloadResult, identityKey, mainWindow, workloadActionInput, workloadActionStart,
+  workloadActionUpdate, workloadActionWindow, workloadDiagnostic, workloadRequest, workloadResult, WorkloadRequestError,
+  type Action, type Candidate, type WorkloadActionStart, type WorkloadActionUpdate,
   type Connection, type Effect, type Operation, type Reservation, type Selector,
 } from './workloadManagement';
 
 type Request = { method: string; params: object; target?: Selector; identity: string };
 export type Activity = Request & { id: number; time: number; outcome: string; diagnostic?: Diagnostic;
   data?: Json; connectionId?: number; operation?: Operation };
+type SelectedAction = { item: Activity; update: WorkloadActionUpdate; inputPending?: boolean };
 
 const observationIntervalMs = 500;
 const uncertain = (error: unknown) => !(error instanceof WorkloadRequestError) &&
@@ -33,6 +38,14 @@ export function useWorkloadOperations(connection: Connection | undefined,
   const settled = useRef(onEffects);
   settled.current = onEffects;
   const [observing, setObserving] = useState(false);
+  const [actionReady, setActionReady] = useState(false);
+  const [selectedAction, setSelectedAction] = useState<SelectedAction>();
+  const selected = useRef<SelectedAction>();
+
+  function publishAction(next: SelectedAction) {
+    selected.current = next;
+    setSelectedAction(next);
+  }
 
   function record(item: Activity, notify = false) {
     setLog(previous => previous.some(entry => entry.id === item.id)
@@ -44,6 +57,24 @@ export function useWorkloadOperations(connection: Connection | undefined,
         code: item.diagnostic?.failure_code ?? effect?.failure_code }).catch(() => {});
     }
   }
+
+  useEffect(() => {
+    let live = true;
+    const subscription = listen<WorkloadActionUpdate>(workloadActionUpdate, ({ payload }) => {
+      const current = selected.current;
+      if (!live || !current || current.update.id !== payload.id || current.update.stage === 'finished') return;
+      const next = { ...payload, runner: payload.runner ?? current.update.runner,
+        requestId: payload.requestId ?? current.update.requestId };
+      publishAction({ item: current.item, update: next });
+      const finished = next.stage === 'finished';
+      record({ ...current.item, outcome: finished ? next.outcome ?? 'outcome_unknown'
+        : next.stage === 'confirmation' ? 'decision_required' : next.stage === 'running' ? 'running' : 'pending',
+        diagnostic: next.diagnostic, data: next.result }, finished);
+      if (finished && next.refresh) settled.current(current.item, next.outcome ?? 'outcome_unknown');
+    }, { target: workloadActionWindow });
+    void subscription.then(() => { if (live) setActionReady(true); }).catch(() => {});
+    return () => { live = false; void subscription.then(stop => stop()).catch(() => {}); };
+  }, []);
 
   async function run<T extends object>(link: Connection, request: Request, mutating = false) {
     const item: Activity = { ...request, connectionId: link.id, id: ++sequence.current, time: Date.now(), outcome: 'pending' };
@@ -81,6 +112,23 @@ export function useWorkloadOperations(connection: Connection | undefined,
   function local(method: string, identity: string, error?: unknown) {
     record({ id: ++sequence.current, time: Date.now(), method, identity, params: {},
       outcome: error ? 'failure' : 'success', diagnostic: error ? workloadDiagnostic(error) : undefined }, !!error);
+  }
+
+  function startAction(link: Connection, action: Action, candidate: Candidate, target: Selector) {
+    const delivery = actionDelivery(action, candidate);
+    if (!actionReady || !delivery || !candidate.workload || (selected.current && selected.current.update.stage !== 'finished')) return;
+    const id = crypto.randomUUID();
+    const item = { id: ++sequence.current, time: Date.now(), method: delivery.operation, identity: candidate.workload.identity,
+      target, params: {}, connectionId: link.id, outcome: 'pending' };
+    const start: WorkloadActionStart = { id, action, candidate };
+    publishAction({ item, update: { id, stage: 'allocating' } });
+    record(item);
+    void emitTo(mainWindow, workloadActionStart, start).catch(error => {
+      if (selected.current?.update.id !== id || selected.current.update.stage !== 'allocating') return;
+      const diagnostic = workloadDiagnostic(error);
+      publishAction({ item, update: { id, stage: 'finished', outcome: 'not_sent', diagnostic } });
+      record({ ...item, outcome: 'not_sent', diagnostic }, true);
+    });
   }
 
   useEffect(() => {
@@ -121,7 +169,18 @@ export function useWorkloadOperations(connection: Connection | undefined,
     return () => { stopped = true; clearTimeout(timer); };
   }, [connection, observing]);
 
-  return { log, reservations, run, local };
+  function respondAction(input: InteractionAction) {
+    const item = selected.current;
+    const interaction = item?.update.interaction;
+    if (!item || !interaction || item.inputPending) return;
+    const { id } = item.update;
+    publishAction({ ...item, inputPending: true });
+    void emitTo(mainWindow, workloadActionInput, { id, interactionId: interaction.interaction_id, input }).catch(() => {
+      if (selected.current?.update === item.update) publishAction(item);
+    });
+  }
+
+  return { log, reservations, run, local, selectedAction, actionReady, startAction, respondAction };
 }
 
 export function effectDetails(effect: Effect) {

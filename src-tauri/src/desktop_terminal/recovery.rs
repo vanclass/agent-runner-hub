@@ -12,6 +12,8 @@ pub enum Reference {
     Task { version: u32, repository_namespace: String, task_number: String, task_workload_id: String },
     #[serde(rename = "issue-run")]
     Issue { version: u32, issue_run_id: String, created_by_runner_session_id: String, creation_provenance_digest: String },
+    #[serde(rename = "subagent-run")]
+    Subagent { version: u32, role_id: String, workload_name: String, subagent_run_id: String, original_session_id: String },
 }
 impl Reference {
     pub fn valid(&self) -> bool {
@@ -32,7 +34,8 @@ impl Reference {
         match self { Self::Direct { session_id, .. } => Some(session_id), _ => None }
     }
     fn family(&self) -> &'static str {
-        match self { Self::Direct { .. } => "direct-run", Self::Task { .. } => "task-run", Self::Issue { .. } => "issue-run" }
+        match self { Self::Direct { .. } => "direct-run", Self::Task { .. } => "task-run",
+            Self::Issue { .. } => "issue-run", Self::Subagent { .. } => "subagent-run" }
     }
     fn matches_mode(&self, mode: &str) -> bool {
         mode == self.family() || matches!(self, Self::Direct { .. }) && mode == "pure-direct-run"
@@ -45,18 +48,30 @@ pub enum Request {
     Reference { api_version: u32, observation_id: String },
     #[serde(rename = "recovery.recover")]
     Recover { api_version: u32, reference: Reference },
+    #[serde(rename = "recovery.adopt")]
+    Adopt { api_version: u32, reference: Reference, #[serde(skip_serializing_if = "Option::is_none")] project: Option<super::workload_actions::Target> },
     #[serde(rename = "recovery.observe")]
     Observe { api_version: u32, reference: Reference },
     #[serde(rename = "recovery.current")]
     Current { api_version: u32 },
 }
 impl Request {
+    pub fn mutation_reference(&self) -> Option<&Reference> {
+        match self { Self::Recover { reference, .. } | Self::Adopt { reference, .. } => Some(reference), _ => None }
+    }
+
     pub fn operation(&self) -> &'static str { match self {
         Self::Reference { .. } => "recovery.reference", Self::Recover { .. } => "recovery.recover",
+        Self::Adopt { .. } => "recovery.adopt",
         Self::Observe { .. } => "recovery.observe", Self::Current { .. } => "recovery.current",
     } }
     pub fn validate(&self) -> Result<(), &'static str> {
         let valid = match self {
+            Self::Adopt { api_version, reference, project } => *api_version == 1 && reference.valid()
+                && match reference {
+                    Reference::Task { .. } => project.as_ref().is_some_and(super::workload_actions::Target::valid),
+                    _ => project.is_none(),
+                },
             Self::Reference { api_version, observation_id } => *api_version == 1 && observation_id.split_once(':').is_some_and(|(origin, id)|
                 matches!(origin, "api" | "terminal") && !id.starts_with('0') && id.parse::<u64>().is_ok_and(|n| n > 0)),
             Self::Recover { api_version, reference } | Self::Observe { api_version, reference } => *api_version == 1 && reference.valid(),
@@ -84,10 +99,11 @@ impl Request {
                 && reply.observation_id.as_ref() == Some(observation_id) && reply.recovery_status.is_none() { return Ok(reply); }
         }
         let outcome = reply.recovery_status.as_deref().ok_or("Unverified recovery result")?;
-        if !matches!(outcome, "recovered" | "absent" | "blocked" | "identity_conflict" | "interaction_required" | "unverified" | "partial") {
+        if !(matches!(outcome, "recovered" | "absent" | "blocked" | "identity_conflict" | "interaction_required" | "unverified" | "partial")
+            || outcome == "cancelled" && matches!(self, Self::Adopt { .. })) {
             return Err("Unknown recovery outcome");
         }
-        if let Self::Recover { reference, .. } = self {
+        if let Some(reference) = self.mutation_reference() {
             if reply.reference.as_ref() != Some(reference) { return Err("Crossed recovery result"); }
             if reply.run_mode.as_deref().is_some_and(|mode| !reference.matches_mode(mode)) {
                 return Err("Crossed recovery run mode");
@@ -107,6 +123,10 @@ pub struct Response {
     pub authoritative: Option<bool>, pub ownership: Option<String>, pub evidence: Option<Value>,
     pub connected_version: Option<u32>, pub reference_status: Option<String>, pub lifecycle: Option<Box<Response>>,
     pub run_mode: Option<String>, pub eligibility: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub actual_result: Option<String>,
     #[serde(skip_deserializing)]
     pub historical_replay: Option<HistoricalReplay>,
 }
@@ -179,6 +199,7 @@ fn valid_evidence(value: Option<&Value>, reference: &Reference, disposition: &st
         Reference::Task { .. } => ("task_workload", &[][..], 2),
         Reference::Issue { .. } => ("issue_lifecycle", &["ownership_revision"][..], 1),
         Reference::Direct { .. } => ("direct_generation", &["session_revision", "sealed"][..], 3),
+        Reference::Subagent { .. } => return false, // Subagent adoption has no connected lifecycle projection.
     };
     let safe = |s: &str| s.len() <= 100
         && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
@@ -218,7 +239,7 @@ impl Capability {
             Request::Current { .. } => self.connected_version == Some(1) && self.eligibility_version == Some(1)
                 && self.connected_run_modes.as_ref().is_some_and(|modes| !modes.is_empty()),
             Request::Observe { .. } if self.lifecycle_version != Some(1) => false,
-            Request::Observe { reference, .. } | Request::Recover { reference, .. } =>
+            Request::Observe { reference, .. } | Request::Recover { reference, .. } | Request::Adopt { reference, .. } =>
                 self.families.iter().any(|family| family == reference.family()),
             Request::Reference { .. } => true,
         }

@@ -149,12 +149,32 @@ fn lifecycle_accepts_family_owned_terminal_and_uncertain_results() {
 }
 #[test]
 fn exact_direct_successor_requires_owned_process_reference_and_original_final_result() {
+    direct_successor(request(), false);
+}
+#[test]
+fn selected_direct_adoption_keeps_the_original_request_across_confirmation_and_successor() {
+    direct_successor(features::Request::Recovery(recovery::Request::Adopt {
+        api_version: 1, reference: reference(), project: None,
+    }), true);
+}
+fn direct_successor(request: features::Request, selected: bool) {
     let mut p = capable();
+    p.snapshot.features.recovery.as_mut().unwrap().operations.push("recovery.adopt".into());
+    p.snapshot.features.interaction = interaction::Capability::read(&json!({"version":1,
+        "operations":["interaction.observe","interaction.respond"], "dispatch_boundary":"foreground_input",
+        "automatic_replay":false, "lifetime":"current_owner"}));
     let original_generation = p.snapshot.features.generation;
     let original_presentation = p.snapshot.presentation_generation;
-    p.feature_request(request(), "private").unwrap();
+    p.feature_request(request, "private").unwrap();
     let original = p.next;
     p.response(packet(original, "accepted", "queued")).unwrap();
+    if selected {
+        let observe = features::Request::Interaction(interaction::Request::Observe { api_version: 1 });
+        p.feature_request(observe, "private").unwrap();
+        let mut observed = packet(p.next, "accepted", "completed");
+        observed["interaction"] = json!({"state":"none"});
+        p.response(observed).unwrap();
+    }
     let mut successor = hello();
     successor["session_id"] = json!("retained");
     successor["connection_id"] = json!("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
@@ -165,8 +185,8 @@ fn exact_direct_successor_requires_owned_process_reference_and_original_final_re
     p.successor_hello(&successor).unwrap();
     assert_eq!(p.snapshot.features.generation, original_generation, "Recovery owns its existing completion generation");
     assert_ne!(p.snapshot.presentation_generation, original_presentation, "Successor stream needs a fresh cursor domain");
-    assert_eq!(p.next, original);
-    assert_eq!(p.snapshot.features.results.last().unwrap().state, "queued");
+    let latest = p.next;
+    assert_eq!(p.snapshot.features.results.iter().find(|r| r.id == original).unwrap().state, "queued");
     assert_eq!(p.snapshot.state, "connecting");
     let mut final_result = packet(original, "accepted", "completed");
     final_result["session_id"] = successor["session_id"].clone();
@@ -175,11 +195,11 @@ fn exact_direct_successor_requires_owned_process_reference_and_original_final_re
     final_result["recovery_status"] = json!("recovered");
     final_result["outcome_unknown"] = json!(false);
     p.response(final_result).unwrap();
-    assert_eq!(p.snapshot.features.results.last().unwrap().state, "accepted");
+    assert_eq!(p.snapshot.features.results.iter().find(|r| r.id == original).unwrap().state, "accepted");
     let bytes = p.request(None, "private").unwrap();
     let next: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(next["session_id"], "retained");
-    assert_eq!(next["request_id"], original + 1);
+    assert_eq!(next["request_id"], latest + 1);
     assert!(p.successor_hello(&successor).is_err());
 }
 #[test]
@@ -213,4 +233,41 @@ fn recovery_validates_selectors_and_preserves_all_owner_outcomes() {
     let mut p = ready();
     assert!(p.successor_hello(&hello()).is_err());
     assert!(p.feature_request(request(), "private").is_err());
+}
+
+#[test]
+fn selected_workload_receipts_require_the_exact_selection() {
+    for (operation, key) in [("workload.reissue", "issue_run_id"), ("workload.settle", "candidate_id")] {
+        let mut body = json!({"operation": operation, "api_version":1, "selection":{"evidence":"a".repeat(64)}});
+        body["selection"][key] = json!("ir-15");
+        if operation == "workload.settle" {
+            body["project"] = json!({"owner":"Project","project":"another-project"});
+        }
+        let request: workload_actions::Request = serde_json::from_value(body.clone()).unwrap();
+        assert!(request.validate().is_ok());
+        let mut p = ready();
+        let feature = features::Request::WorkloadActions(request);
+        assert!(p.feature_request(feature.clone(), "private").is_err());
+        p.snapshot.features.discover(&json!({"workload_actions":{"version":1,"operations":[operation]}}));
+        let bytes = p.feature_request(feature, "private").unwrap();
+        let wire: Value = serde_json::from_slice(&bytes).unwrap();
+        for (key, value) in body.as_object().unwrap() { assert_eq!(wire[key], *value); }
+        let original = p.next;
+        let mut result = packet(original, "accepted", "completed");
+        result["owner_status"] = json!("SUCCESS");
+        result["outcome_unknown"] = json!(false);
+        result["selection"] = body["selection"].clone();
+        let mut wrong_connection = result.clone();
+        wrong_connection["connection_id"] = json!("other");
+        assert!(p.response(wrong_connection).is_err());
+        let mut wrong_selection = result.clone();
+        wrong_selection["selection"]["evidence"] = json!("b".repeat(64));
+        p.response(wrong_selection).unwrap();
+        assert_eq!(p.snapshot.features.results.last().unwrap().state, "outcome-unknown");
+        let second: workload_actions::Request = serde_json::from_value(body).unwrap();
+        p.feature_request(features::Request::WorkloadActions(second), "private").unwrap();
+        result["request_id"] = json!(p.next);
+        p.response(result).unwrap();
+        assert_eq!(p.snapshot.features.results.last().unwrap().state, "accepted");
+    }
 }
