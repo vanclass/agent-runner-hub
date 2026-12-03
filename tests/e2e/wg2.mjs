@@ -15,7 +15,7 @@ export function registerWG2({ test, expect, transport, configure }) {
         owner.setInstallation(await resolveRunnerInstallation('/fixture/install'));
         await new Promise(resolve => {
           const ready = () => {
-            if (owner.spareSnapshot.state === 'ready') { unsubscribe(); resolve(); }
+            if (owner.poolSnapshot.state === 'ready') { unsubscribe(); resolve(); }
           };
           const unsubscribe = owner.subscribe(ready);
           ready();

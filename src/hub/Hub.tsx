@@ -61,8 +61,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
   const allRunners = [...fixtures, ...liveRunners];
   const domains = sessions.navigation.project(allRunners, domainDisplay);
   const runners = domains.flatMap(domain => domain.runners);
-  const spare = sessions.spareSnapshot;
-  const installation = spare.installation;
+  const installation = sessions.poolSnapshot.installation;
   const [setupRequired, setSetupRequired] = useState(true);
   const [shortcuts, setShortcuts] = useState(preferences.value.shortcuts ?? defaultShortcuts);
   const [soundSelections, setSoundSelections] = useState(preferences.notificationSounds);

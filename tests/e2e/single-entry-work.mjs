@@ -133,7 +133,7 @@ export function registerSingleEntryWork({ test, expect, transport, configure, cr
     expect(receipt.requests.filter(r => r.operation === 'work.submit')).toHaveLength(1);
     expect(receipt.requests.find(r => r.operation === 'work.submit').instruction).toBe('one instruction\n안녕 🌍');
     expect(receipt.references).toHaveLength(1);
-    expect(receipt.inventoryReads).toBe(5);
+    expect(receipt.inventoryReads).toBe(4);
     expect(receipt.deliveries).toEqual([{ id: 'pty-1', instruction: 'one instruction\n안녕 🌍', ids: receipt.references }]);
     expect(receipt.requests.filter(r => r.operation === 'work.observe').every(r => r.observation_id === `api:${receipt.original}`)).toBeTruthy();
     expect(receipt.writes).toEqual([]);

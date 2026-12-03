@@ -533,11 +533,11 @@ test('hidden spare parses output and promotes the original PTY without a workspa
     window.__stopSpareCapture = createHubLogCapture(log)(window.__spares);
     window.__spares.setInstallation(await resolveRunnerInstallation('/fixture/install'));
   });
-  await expect.poll(() => page.evaluate(() => window.__spares.spareSnapshot.state)).toBe('ready');
+  await expect.poll(() => page.evaluate(() => window.__spares.poolSnapshot.state)).toBe('ready');
   await expect(page.locator('.runner-row')).toHaveCount(0);
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).tabs)).toEqual([]);
   const promoted = await page.evaluate(() => {
-    const session = window.__spares.promoteSpare();
+    const { session } = window.__spares.allocate('/fixture/install');
     window.__promoted = session;
     return { id: session.control.sessionId, name: session.tab.name, protocol: session.input.win32,
       output: session.terminal.buffer.active.getLine(0).translateToString(true) };
@@ -552,7 +552,7 @@ test('hidden spare parses output and promotes the original PTY without a workspa
   });
   await expect(page.locator('#promoted-terminal .xterm-rows')).toContainText('pty-1: 안녕 🌍');
   expect(await page.evaluate(() => window.__nativeFixture.acknowledgements.length)).toBeGreaterThan(0);
-  await expect.poll(() => page.evaluate(() => window.__spares.spareSnapshot.state)).toBe('ready');
+  await expect.poll(() => page.evaluate(() => window.__spares.poolSnapshot.state)).toBe('ready');
   expect(await page.evaluate(() => window.__nativeFixture.count())).toBe(2);
   await page.evaluate(() => { window.__detachPromoted(); return window.__spares.dispose(); });
 });
@@ -586,23 +586,21 @@ test('spare promotion assigns workspace order and replenishes once while other s
     await window.__unrelated.open('/fixture/install');
   });
   await prepareSpare(page);
-  await expect.poll(() => page.evaluate(() => window.__spares.spareSnapshot.state)).toBe('ready');
+  await expect.poll(() => page.evaluate(() => window.__spares.poolSnapshot.state)).toBe('ready');
   const first = await page.evaluate(() => {
-    const session = window.__spares.promoteSpare();
-    window.__firstSpare = session;
-    let refused = false;
-    try { window.__spares.promoteSpare(); } catch { refused = true; }
-    return { id: session.control.sessionId, order: session.tab.createdOrder, name: session.tab.name, refused,
+    const { session } = window.__spares.allocate('/fixture/install');
+    return { id: session.control.sessionId, order: session.tab.createdOrder, name: session.tab.name,
+      remaining: window.__spares.poolSnapshot.state,
       identical: window.__spares.get(session.tab.id) === session, total: window.__nativeFixture.count() };
   });
-  expect(first).toEqual({ id: 'pty-3', order: 2, name: 'Runner 2', refused: true, identical: true, total: 3 });
-  await expect.poll(() => page.evaluate(() => window.__spares.spareSnapshot.state)).toBe('ready');
+  expect(first).toEqual({ id: 'pty-3', order: 2, name: 'Runner 2', remaining: 'unavailable', identical: true, total: 3 });
+  await expect.poll(() => page.evaluate(() => window.__spares.poolSnapshot.state)).toBe('ready');
   expect(await page.evaluate(() => window.__spareEvents.filter(e => e.operation.startsWith('spare-'))
     .map(e => [e.operation, e.runner]))).toEqual([
     ['spare-prepared', ''], ['spare-promoted', 'Runner 2'], ['spare-prepared', ''],
   ]);
-  await page.evaluate(() => { window.__secondSpare = window.__spares.promoteSpare(); });
-  await expect.poll(() => page.evaluate(() => window.__spares.spareSnapshot.state)).toBe('ready');
+  await page.evaluate(() => { window.__spares.allocate('/fixture/install'); });
+  await expect.poll(() => page.evaluate(() => window.__spares.poolSnapshot.state)).toBe('ready');
   const state = await page.evaluate(async () => {
     const f = window.__nativeFixture, m = window.__spares;
     const result = { total: f.count(), ids: m.getSnapshot().map(v => m.get(v.id).control.sessionId),
@@ -618,14 +616,109 @@ test('spare promotion assigns workspace order and replenishes once while other s
   expect(state.closed).not.toContain('pty-2');
 });
 
+test('pool consumes returned Runners first and permits direct allocation during replenishment', async ({ page }) => {
+  await transport(page, undefined, { auto: true, work: true }); await spareOwner(page);
+  await prepareSpare(page);
+  await expect.poll(() => page.evaluate(() => window.__spares.poolSnapshot.state)).toBe('ready');
+  await page.evaluate(async () => {
+    const owner = window.__spares;
+    window.__returned = [];
+    for (let index = 0; index < 2; index++) {
+      const { session, launched } = owner.create('/fixture/install');
+      await launched;
+      await session.control.fresh();
+      await session.references.verifyAssignment();
+      window.__returned.push(session);
+    }
+  });
+  await expect.poll(() => page.evaluate(() => window.__returned.every(session => session.reusableIdle))).toBe(true);
+  await page.evaluate(() => window.__returned.forEach(session => window.__spares.close(session.view.id)));
+  await expect.poll(() => page.evaluate(() => window.__returned.every(session => session.reusableIdle))).toBe(true);
+  const acquired = await page.evaluate(() => {
+    const owner = window.__spares;
+    return [Symbol(), Symbol()].map(token => owner.allocate('/fixture/install', token).session.control.sessionId);
+  });
+  expect(acquired).toEqual(['pty-2', 'pty-3']);
+  expect(await page.evaluate(() => window.__nativeFixture.count())).toBe(3);
+
+  const last = await page.evaluate(() => {
+    const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
+    const gate = new Promise(resolve => { window.__releaseBackground = resolve; });
+    native.invoke = async (command, args) => {
+      const id = await invoke(command, args);
+      if (command === 'pty_open' && id === 'pty-4') await gate;
+      return id;
+    };
+    return window.__spares.allocate('/fixture/install', Symbol()).session.control.sessionId;
+  });
+  expect(last).toBe('pty-1');
+  await expect.poll(() => page.evaluate(() => window.__nativeFixture.count())).toBe(4);
+  const fallback = await page.evaluate(async () => {
+    const { session, launched } = window.__spares.allocate('/fixture/install', Symbol());
+    await launched;
+    return session.control.sessionId;
+  });
+  expect(fallback).toBe('pty-5');
+  await page.evaluate(() => window.__releaseBackground());
+  await expect.poll(() => page.evaluate(() => window.__spares.poolSnapshot.state)).toBe('ready');
+  expect(await page.evaluate(() => window.__nativeFixture.count())).toBe(5);
+  await page.evaluate(() => window.__spares.dispose());
+});
+
+test('a concurrent safe return fills the pool shortage without another launch', async ({ page }) => {
+  await transport(page, undefined, { auto: true, work: true }); await spareOwner(page); await prepareSpare(page);
+  await expect.poll(() => page.evaluate(() => window.__spares.poolSnapshot.state)).toBe('ready');
+  await page.evaluate(async () => {
+    const { session, launched } = window.__spares.create('/fixture/install');
+    window.__returning = session;
+    await launched; await session.control.fresh(); await session.references.verifyAssignment();
+  });
+  await expect.poll(() => page.evaluate(() => window.__returning.reusableIdle)).toBe(true);
+  const promoted = await page.evaluate(() => {
+    window.__spares.close(window.__returning.view.id);
+    return window.__spares.allocate('/fixture/install').session.control.sessionId;
+  });
+  expect(promoted).toBe('pty-1');
+  await expect.poll(() => page.evaluate(() => window.__spares.poolSnapshot.state)).toBe('ready');
+  expect(await page.evaluate(() => window.__nativeFixture.count())).toBe(2);
+  expect(await page.evaluate(() => window.__spares.allocate('/fixture/install').session.control.sessionId)).toBe('pty-2');
+  await expect.poll(() => page.evaluate(() => window.__spares.poolSnapshot.state)).toBe('ready');
+  expect(await page.evaluate(() => window.__nativeFixture.count())).toBe(3);
+  await page.evaluate(() => window.__spares.dispose());
+});
+
+test('pool retains a prepared process when provider matching or reservation refuses assignment', async ({ page }) => {
+  await transport(page); await spareOwner(page); await prepareSpare(page);
+  await expect.poll(() => page.evaluate(() => window.__spares.poolSnapshot.state)).toBe('ready');
+  const evidence = await page.evaluate(async () => {
+    const owner = window.__spares, location = '/fixture/install';
+    const other = owner.allocate({ location, provider: 'claude', token: Symbol() });
+    await other.launched;
+    const source = owner.pool.optionsSource, reserve = source.reserve;
+    source.reserve = () => false;
+    const refused = owner.allocate({ location, provider: 'codex', token: Symbol() });
+    await refused.launched;
+    source.reserve = reserve;
+    const count = window.__nativeFixture.count();
+    const matched = owner.allocate({ location, provider: 'codex', token: Symbol() });
+    return { count, other: other.session.control.sessionId, refused: refused.session.control.sessionId,
+      matched: matched.session.control.sessionId, reserved: matched.session.assignmentReserved };
+  });
+  expect(evidence).toEqual({ count: 3, other: 'pty-2', refused: 'pty-3', matched: 'pty-1', reserved: true });
+  await expect.poll(() => page.evaluate(() => window.__spares.poolSnapshot.state)).toBe('ready');
+  expect(await page.evaluate(() => window.__nativeFixture.count())).toBe(4);
+  await page.evaluate(() => window.__spares.dispose());
+});
+
 for (const blocked of ['setup', 'foreground', 'authority', 'release', 'suspended', 'unsettled', 'settings']) {
-  test(`hidden spare rejects canonical ${blocked} readiness without retrying`, async ({ page }) => {
+  test(`pool withholds canonical ${blocked} readiness and recovers when eligible`, async ({ page }) => {
     await transport(page); await spareOwner(page);
+    await page.clock.install();
     await page.evaluate(blocked => {
       const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
       native.invoke = async (command, args) => {
         const value = await invoke(command, args);
-        if (command === 'pty_open') {
+        if (command === 'pty_open' && value === 'pty-1') {
           const control = window.__nativeFixture.sessions.get(value).control, o = control.observation;
           if (blocked === 'setup') o.attention.account_setup_required = true;
           if (blocked === 'settings') o.selection.account = '';
@@ -639,13 +732,19 @@ for (const blocked of ['setup', 'foreground', 'authority', 'release', 'suspended
       };
     }, blocked);
     await prepareSpare(page);
-    await expect.poll(() => page.evaluate(() => window.__nativeFixture.closed)).toEqual(['pty-1']);
-    expect(await page.evaluate(() => ({ state: window.__spares.spareSnapshot.state,
-      count: window.__nativeFixture.count(), tabs: window.__spares.getSnapshot().length })))
-      .toEqual({ state: 'unavailable', count: 1, tabs: 0 });
-    expect(await page.evaluate(() => {
-      try { window.__spares.promoteSpare(); return false; } catch { return true; }
-    })).toBe(true);
+    await expect.poll(() => page.evaluate(() => window.__nativeFixture.count())).toBe(1);
+    await page.clock.fastForward(41_000);
+    await expect.poll(() => page.evaluate(() => window.__spares.poolSnapshot.state)).toBe('unavailable');
+    expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual(blocked === 'setup' ? [] : ['pty-1']);
+    if (blocked === 'setup') {
+      await page.evaluate(async () => {
+        const fixture = window.__nativeFixture;
+        fixture.sessions.get('pty-1').control.observation.attention.account_setup_required = false;
+        await fixture.publish('pty-1', true);
+      });
+    } else await page.clock.fastForward(5000);
+    await expect.poll(() => page.evaluate(() => window.__spares.poolSnapshot.state)).toBe('ready');
+    expect(await page.evaluate(() => window.__nativeFixture.count())).toBe(blocked === 'setup' ? 1 : 2);
     await page.evaluate(() => window.__spares.dispose());
   });
 }
@@ -671,13 +770,13 @@ test('spare waits for authenticated observation and terminal protocol, drains qu
   });
   await prepareSpare(page);
   await expect.poll(() => page.evaluate(() => window.__nativeFixture.acknowledgements.length)).toBeGreaterThan(0);
-  expect(await page.evaluate(() => window.__spares.spareSnapshot.state)).toBe('preparing');
+  expect(await page.evaluate(() => window.__spares.poolSnapshot.state)).toBe('preparing');
   await page.evaluate(async () => {
     const f = window.__nativeFixture;
     f.sessions.get('pty-1').control.state = 'ready';
     await f.publish('pty-1');
   });
-  await expect.poll(() => page.evaluate(() => window.__spares.spareSnapshot.state)).toBe('preparing');
+  await expect.poll(() => page.evaluate(() => window.__spares.poolSnapshot.state)).toBe('preparing');
   await page.evaluate(() => {
     const session = window.__nativeFixture.sessions.get('pty-1');
     session.channel.onmessage = window.__receiveSpare;
@@ -688,40 +787,44 @@ test('spare waits for authenticated observation and terminal protocol, drains qu
     session.channel.onmessage({ type: 'output', id: 'pty-1', sequence: ++session.sequence,
       bytes: [...new TextEncoder().encode('\x1b[?9001h\x1b[6n')] });
   });
-  await expect.poll(() => page.evaluate(() => window.__spares.spareSnapshot.state)).toBe('ready');
+  await expect.poll(() => page.evaluate(() => window.__spares.poolSnapshot.state)).toBe('ready');
   await expect.poll(() => page.evaluate(() => window.__nativeFixture.writes.length)).toBeGreaterThan(0);
   await page.evaluate(async () => {
     const f = window.__nativeFixture, control = f.sessions.get('pty-1').control;
     control.unverified = true;
     await f.publish('pty-1');
   });
-  await expect.poll(() => page.evaluate(() => window.__spares.spareSnapshot.state)).toBe('unavailable');
-  expect(await page.evaluate(() => {
-    try { window.__spares.promoteSpare(); return false; } catch { return true; }
-  })).toBe(true);
+  await expect.poll(() => page.evaluate(() => window.__spares.poolSnapshot.state)).toBe('unavailable');
+  expect(await page.evaluate(async () => {
+    const fallback = window.__spares.allocate('/fixture/install');
+    await fallback.launched;
+    return fallback.session.control.sessionId;
+  })).toBe('pty-2');
   await page.evaluate(async () => {
     const f = window.__nativeFixture;
     f.sessions.get('pty-1').control.unverified = false;
     await f.publish('pty-1');
   });
-  await expect.poll(() => page.evaluate(() => window.__spares.spareSnapshot.state)).toBe('ready');
-  expect(await page.evaluate(() => window.__spareEvents.map(e => e.operation))).toEqual(['spare-prepared']);
+  await expect.poll(() => page.evaluate(() => window.__spares.poolSnapshot.state)).toBe('ready');
+  expect(await page.evaluate(() => window.__spareEvents.filter(e => e.operation.startsWith('spare-'))
+    .map(e => e.operation))).toEqual(['spare-prepared']);
   const protocol = await page.evaluate(() => {
-    const session = window.__spares.promoteSpare();
+    const { session } = window.__spares.allocate('/fixture/install');
     return { id: session.control.sessionId, available: session.assignmentAvailable, win32: session.input.win32 };
   });
   expect(protocol).toEqual({ id: 'pty-1', available: true, win32: true });
   await page.evaluate(() => window.__spares.dispose());
 });
 
-test('spare survives slow startup and still reports launch and transport failures', async ({ page }) => {
+test('pool retries launch, disconnection, timeout and exit after owned cleanup', async ({ page }) => {
   await transport(page); await spareOwner(page);
+  await page.clock.install();
   await page.evaluate(() => window.__nativeFixture.failNext());
   await prepareSpare(page);
-  await expect.poll(() => page.evaluate(() => window.__spares.spareSnapshot.state)).toBe('unavailable');
+  await expect.poll(() => page.evaluate(() => window.__spares.poolSnapshot.state)).toBe('unavailable');
   expect(await page.evaluate(() => window.__nativeFixture.count())).toBe(1);
-  await prepareSpare(page);
-  await expect.poll(() => page.evaluate(() => window.__spares.spareSnapshot.state)).toBe('ready');
+  await page.clock.fastForward(5000);
+  await expect.poll(() => page.evaluate(() => window.__spares.poolSnapshot.state)).toBe('ready');
   await page.evaluate(async () => {
     const fixture = window.__nativeFixture;
     fixture.sessions.get('pty-2').control.state = 'disconnected';
@@ -732,24 +835,25 @@ test('spare survives slow startup and still reports launch and transport failure
     const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
     native.invoke = async (command, args) => {
       const value = await invoke(command, args);
-      if (command === 'pty_open') window.__nativeFixture.sessions.get(value).control.state = 'connecting';
+      if (command === 'pty_open' && value === 'pty-3') window.__nativeFixture.sessions.get(value).control.state = 'connecting';
       return value;
     };
   });
-  await page.clock.install();
-  await prepareSpare(page);
+  await page.clock.fastForward(5000);
   await expect.poll(() => page.evaluate(() => window.__nativeFixture.count())).toBe(3);
-  await page.clock.fastForward(41000);
+  await page.clock.fastForward(25_000);
   expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual(['pty-2']);
-  expect(await page.evaluate(() => window.__spares.spareSnapshot.state)).toBe('preparing');
-  await page.evaluate(async () => {
-    const fixture = window.__nativeFixture;
-    fixture.sessions.get('pty-3').control.state = 'ready';
-    await fixture.publish('pty-3', true);
-  });
-  await expect.poll(() => page.evaluate(() => window.__spares.spareSnapshot.state)).toBe('ready');
+  await page.clock.fastForward(16_000);
+  await expect.poll(() => page.evaluate(() => window.__nativeFixture.closed)).toEqual(['pty-2', 'pty-3']);
   expect(await page.evaluate(() => window.__nativeFixture.count())).toBe(3);
-  expect(await page.evaluate(() => window.__spareEvents.filter(e => e.operation === 'spare-failed').length)).toBe(2);
+  await page.clock.fastForward(5000);
+  await expect.poll(() => page.evaluate(() => window.__spares.poolSnapshot.state)).toBe('ready');
+  await page.evaluate(() => window.__nativeFixture.exit('pty-4', 7, undefined, { settled: true }));
+  await expect.poll(() => page.evaluate(() => window.__spares.poolSnapshot.state)).toBe('unavailable');
+  await page.clock.fastForward(5000);
+  await expect.poll(() => page.evaluate(() => window.__spares.poolSnapshot.state)).toBe('ready');
+  expect(await page.evaluate(() => window.__nativeFixture.count())).toBe(5);
+  expect(await page.evaluate(() => window.__spareEvents.filter(e => e.operation === 'spare-failed').length)).toBe(4);
   await page.evaluate(() => window.__spares.dispose());
 });
 
@@ -777,7 +881,7 @@ test('installation change and shutdown join late spare launches and discard stal
   });
   expect(await page.evaluate(() => window.__nativeFixture.count())).toBe(1);
   await page.evaluate(() => window.__releaseOpen());
-  await expect.poll(() => page.evaluate(() => window.__spares.spareSnapshot.state)).toBe('ready');
+  await expect.poll(() => page.evaluate(() => window.__spares.poolSnapshot.state)).toBe('ready');
   expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual(['pty-1']);
   await page.evaluate(() => {
     const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
@@ -793,9 +897,33 @@ test('installation change and shutdown join late spare launches and discard stal
   await expect.poll(() => page.evaluate(() => window.__nativeFixture.count())).toBe(3);
   await page.evaluate(() => { window.__disposing = window.__spares.dispose(); window.__releaseSecond(); });
   await page.evaluate(() => window.__disposing);
-  expect(await page.evaluate(() => ({ state: window.__spares.spareSnapshot.state,
+  expect(await page.evaluate(() => ({ state: window.__spares.poolSnapshot.state,
     count: window.__nativeFixture.count(), closed: window.__nativeFixture.closed, tabs: window.__spares.getSnapshot().length })))
     .toEqual({ state: 'disposed', count: 3, closed: ['pty-1', 'pty-2', 'pty-3'], tabs: 0 });
+});
+
+test('pool waits for installation re-verification after an actionable launch failure', async ({ page }) => {
+  await transport(page); await spareOwner(page); await page.clock.install();
+  await page.evaluate(() => {
+    const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
+    window.__invalidOpens = 0;
+    native.invoke = (command, args) => {
+      if (command !== 'pty_open') return invoke(command, args);
+      window.__invalidOpens++;
+      return Promise.reject({ code: 'invalid-installation', detail: 'fixture managed installation changed' });
+    };
+    window.__restoreLaunch = () => { native.invoke = invoke; };
+  });
+  await prepareSpare(page);
+  await expect.poll(() => page.evaluate(() => JSON.stringify(window.__spares.poolSnapshot.detail)))
+    .toContain('invalid-installation');
+  await page.clock.fastForward(60_000);
+  expect(await page.evaluate(() => window.__invalidOpens)).toBe(1);
+  await page.evaluate(() => window.__restoreLaunch());
+  await prepareSpare(page);
+  await expect.poll(() => page.evaluate(() => window.__spares.poolSnapshot.state)).toBe('ready');
+  expect(await page.evaluate(() => window.__nativeFixture.count())).toBe(1);
+  await page.evaluate(() => window.__spares.dispose());
 });
 
 test('invalid saved installation blocks restart prewarming until the user verifies a correction', async ({ page }) => {
@@ -814,19 +942,19 @@ test('invalid saved installation blocks restart prewarming until the user verifi
 
 test('spare cleanup failure prevents competing launches and remains observable on shutdown', async ({ page }) => {
   await transport(page); await spareOwner(page); await prepareSpare(page);
-  await expect.poll(() => page.evaluate(() => window.__spares.spareSnapshot.state)).toBe('ready');
+  await expect.poll(() => page.evaluate(() => window.__spares.poolSnapshot.state)).toBe('ready');
   await page.evaluate(() => {
     const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
     native.invoke = (command, args) => command === 'pty_close'
       ? Promise.reject(new Error('fixture teardown denied')) : invoke(command, args);
     window.__spares.setInstallation(null);
   });
-  await expect.poll(() => page.evaluate(() => JSON.stringify(window.__spares.spareSnapshot.detail))).toContain('fixture teardown denied');
-  expect(await page.evaluate(() => JSON.stringify(window.__spares.spareSnapshot.detail))).toContain('spare.cleanupFailed');
+  await expect.poll(() => page.evaluate(() => JSON.stringify(window.__spares.poolSnapshot.detail))).toContain('fixture teardown denied');
+  expect(await page.evaluate(() => JSON.stringify(window.__spares.poolSnapshot.detail))).toContain('spare.cleanupFailed');
   await prepareSpare(page);
-  await expect.poll(() => page.evaluate(() => window.__spares.spareSnapshot.state)).toBe('unavailable');
+  await expect.poll(() => page.evaluate(() => window.__spares.poolSnapshot.state)).toBe('unavailable');
   await prepareSpare(page);
-  await expect.poll(() => page.evaluate(() => window.__spares.spareSnapshot.state)).toBe('unavailable');
+  await expect.poll(() => page.evaluate(() => window.__spares.poolSnapshot.state)).toBe('unavailable');
   expect(await page.evaluate(() => window.__nativeFixture.count())).toBe(1);
   expect(await page.evaluate(async () => {
     try { await window.__spares.dispose(); return ''; } catch (reason) { return reason.message; }
@@ -854,14 +982,14 @@ test('spare startup deadline refuses late PTY completion and joins it before rep
   await prepareSpare(page);
   await expect.poll(() => page.evaluate(() => window.__nativeFixture.count())).toBe(1);
   await page.clock.fastForward(41000);
-  expect(await page.evaluate(() => window.__spares.spareSnapshot.state)).toBe('unavailable');
+  expect(await page.evaluate(() => window.__spares.poolSnapshot.state)).toBe('unavailable');
   await page.evaluate(() => window.__spares.setInstallation({ root: '/fixture/other', python: '/fixture/python' }));
   expect(await page.evaluate(() => window.__nativeFixture.count())).toBe(1);
   await page.evaluate(() => window.__releaseStartup());
   await page.clock.resume();
-  await expect.poll(() => page.evaluate(() => window.__spares.spareSnapshot.state)).toBe('ready');
+  await expect.poll(() => page.evaluate(() => window.__spares.poolSnapshot.state)).toBe('ready');
   expect(await page.evaluate(() => ({ count: window.__nativeFixture.count(), closed: window.__nativeFixture.closed,
-    tabs: window.__spares.getSnapshot().length, root: window.__spares.spareSnapshot.installation.root })))
+    tabs: window.__spares.getSnapshot().length, root: window.__spares.poolSnapshot.installation.root })))
     .toEqual({ count: 2, closed: ['pty-1'], tabs: 0, root: '/fixture/other' });
   await page.evaluate(() => window.__spares.dispose());
 });

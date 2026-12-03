@@ -42,6 +42,11 @@ export function registerRunnerTabs({ test, expect, transport, configure, create,
     window.__nativeFixture.nativeEvent('hub-exit-requested');
   });
   const tray = page => page.evaluate(() => window.__nativeFixture.tray);
+  async function activeFixturePty(page) {
+    const output = page.locator('.terminal-host .xterm-rows');
+    await expect(output).toContainText(/pty-\d+:/);
+    return (await output.textContent()).match(/pty-\d+(?=:)/)[0];
+  }
   for (const hasTab of [false, true]) {
     test(`tray exit proceeds immediately with ${hasTab ? 'settled' : 'no'} Runner tabs`, async ({ page }) => {
       await ready(page, { tray: true });
@@ -57,11 +62,11 @@ export function registerRunnerTabs({ test, expect, transport, configure, create,
   test('tray exit lists active and unknown Runners, cancels to hidden, and confirms once', async ({ page }) => {
     await ready(page, { tray: true }); await assign(page); await create(page);
     await disableConfirmation(page);
-    await page.evaluate(async () => {
-      const fixture = window.__nativeFixture, session = fixture.sessions.get('pty-2');
+    await page.evaluate(async id => {
+      const fixture = window.__nativeFixture, session = fixture.sessions.get(id);
       session.control.activity = 'unknown';
-      await fixture.publish('pty-2');
-    });
+      await fixture.publish(id);
+    }, await activeFixturePty(page));
     const draft = page.locator('.runner-composer textarea');
     await draft.fill('keep this unsent');
     const before = await closeEvidence(page);
@@ -87,12 +92,12 @@ export function registerRunnerTabs({ test, expect, transport, configure, create,
   });
   test('tray exit fails closed and reports a confirmation presentation error', async ({ page }) => {
     await ready(page, { tray: true }); await create(page);
-    await page.evaluate(async () => {
+    await page.evaluate(async id => {
       const fixture = window.__nativeFixture;
-      fixture.sessions.get('pty-1').control.unverified = true;
-      await fixture.publish('pty-1');
+      fixture.sessions.get(id).control.unverified = true;
+      await fixture.publish(id);
       fixture.tray.failure = 'set_focus';
-    });
+    }, await activeFixturePty(page));
     await requestExit(page);
     await expect(page.getByRole('alert').filter({ hasText: 'Could not present or close the Hub exit confirmation' })).toBeVisible();
     await expect(page.locator('dialog[open]')).toHaveCount(0);
@@ -105,12 +110,12 @@ export function registerRunnerTabs({ test, expect, transport, configure, create,
     await disableConfirmation(page);
     await chooseAppPreference(page, 'settings', 'language', 'ko');
     await page.keyboard.press('Escape');
-    await page.evaluate(async () => {
+    await page.evaluate(async id => {
       const fixture = window.__nativeFixture;
       fixture.tray.visible = true;
-      fixture.sessions.get('pty-1').control.activity = 'unknown';
-      await fixture.publish('pty-1');
-    });
+      fixture.sessions.get(id).control.activity = 'unknown';
+      await fixture.publish(id);
+    }, await activeFixturePty(page));
     await requestExit(page);
     const dialog = page.getByRole('dialog', { name: 'Agent Runner Hub를 종료할까요?' });
     await expect(dialog.locator('dt')).toHaveText('Runner 1');

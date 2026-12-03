@@ -74,6 +74,11 @@ node --test tests/native/wg3.test.mjs tests/native/lifecycle.test.mjs tests/nati
 
 ## Actual Hub cases and explicit selection
 
+`runner-pool` uses Single Entry to send a read-only `/help` command in a fresh
+Hub profile. It checks that assignment retains the original PTY and control
+generation, then observes a distinct background Runner and its readiness event
+without another UI action.
+
 `background-workspace` exercises Runner tab identity, rename, reorder, navigation,
 global restart, removal confirmation and settlement, and application and tab
 preference restoration. `terminal-commands` compares original xterm scrollback
@@ -102,6 +107,7 @@ Work cases submit their declared instruction directly after native/configuration
 npm run test:native:probe -- --help
 npm run test:native:probe -- --case installation-entry --case dom-interactions --case language-preference
 npm run test:native:probe -- --case background-workspace --case terminal-commands --case hub-log --runner-root "<absolute Runner Workspace root>"
+npm run test:native:probe -- --case runner-pool --runner-root "<absolute Runner Workspace root>"
 npm run test:native:probe -- --case configuration-selection --case runner-read-only --runner-root "<absolute Runner Workspace root>"
 npm run test:native:probe -- --case semantic-work --case single-entry-work --runner-root "<absolute Runner Workspace root>"
 ```

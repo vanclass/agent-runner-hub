@@ -53,10 +53,10 @@ test('capture survives presentation detach, deduplicates refresh and projects sa
       subscribeLifecycle: fn => { lifecycle = fn; return () => {}; },
       getSnapshot: () => [view], get: () => session, getFailure: () => undefined,
       failures: [], entry: { progress: { key: 'work.retained', values: { state: 'unknown', diagnostic: 'SECRET instruction' } }, phase: 'unknown' },
-      spareSnapshot: { detail: '' }, workspace: { issue: '' } };
+      poolSnapshot: { detail: '' }, workspace: { issue: '' } };
     const session = { control };
     const stop = bind(source); const detach = log.subscribe(() => {}); detach(); refresh();
-    for (let n = 0; n < 4; n++) { source.spareSnapshot.detail = { key: 'spare.preparing' }; refresh(); }
+    for (let n = 0; n < 4; n++) { source.poolSnapshot.detail = { key: 'spare.preparing' }; refresh(); }
     lifecycle({ operation: 'spare-prepared' });
     lifecycle({ operation: 'spare-promoted', runner: 'Runner 2' });
     lifecycle({ operation: 'spare-prepared' });

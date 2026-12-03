@@ -109,7 +109,7 @@ belongs to [`driver.mjs`](../../tools/native-probe/driver.mjs); native evidence 
 belong to [`observations.mjs`](../../tools/native-probe/observations.mjs).
 
 Installed presentation acceptance allocates through Add Runner before connection
-observation; optional hidden Spare readiness is not an admission prerequisite.
+observation; background pool readiness is not an admission prerequisite.
 The mounted terminal and active tab bind the existing RunnerSession PTY identity,
 then authenticated native observations and receipts verify its generation.
 `single-entry-work` and `semantic-work` use normal UI handlers while hidden

@@ -321,7 +321,7 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     });
   }
   for (const source of ['fresh', 'retired', 'spare']) {
-    test(`navigation domain allocation applies authenticated Run Mode: ${source}`, async ({ page }) => {
+    test(`navigation manual Add applies authenticated Run Mode with ${source} background state`, async ({ page }) => {
       await transport(page, undefined, { auto: true, work: true }); await page.goto('/');
       await page.evaluate(async source => {
         const { RunnerSessions } = await import('/src/hub/RunnerSessions.ts');
@@ -340,7 +340,7 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
         await expect.poll(() => page.evaluate(() => window.__retiredRunner.reusableIdle)).toBe(true);
         await page.evaluate(() => window.__domainOwner.close(window.__retiredRunner.view.id));
       }
-      if (source === 'spare') await expect.poll(() => page.evaluate(() => window.__domainOwner.spareSnapshot.state)).toBe('ready');
+      if (source === 'spare') await expect.poll(() => page.evaluate(() => window.__domainOwner.poolSnapshot.state)).toBe('ready');
       const result = await page.evaluate(async () => {
         const owner = window.__domainOwner, installation = window.__domainInstallation;
         const { session, launched, promoted } = owner.add(installation.root, 'issue-run');
@@ -354,12 +354,12 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
         await owner.dispose();
         return result;
       });
-      expect(result).toEqual({ reused: source === 'retired', promoted: source === 'spare', visible: ['issue-run'],
+      expect(result).toEqual({ reused: false, promoted: false, visible: ['issue-run'],
         mode: 'issue-run', applies: 1, submits: 0 });
     });
   }
 
-  for (const source of ['fresh', 'retired']) {
+  for (const source of ['fresh', 'retired', 'prepared']) {
     test(`navigation Single Entry publishes the requested domain for a ${source} Runner`, async ({ page }) => {
       await transport(page, undefined, { auto: true, work: true }); await page.goto('/');
       await page.evaluate(async source => {
@@ -368,6 +368,7 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
         const owner = window.__entryOwner = new RunnerSessions({
           runMode: 'issue-run', accountIdentity: { agent_id: 'codex', profile_name: 'first' },
         });
+        if (source === 'prepared') owner.setInstallation({ root: location, python: '/fixture/python' });
         if (source === 'retired') {
           const { session, launched } = owner.create(location); await launched;
           await session.control.fresh();
@@ -379,6 +380,8 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
         await page.evaluate(() => window.__entryOwner.close(window.__entryRetired.view.id));
         await expect.poll(() => page.evaluate(() => window.__entryRetired.view.closing)).toBe(false);
       }
+      if (source === 'prepared')
+        await expect.poll(() => page.evaluate(() => window.__entryOwner.poolSnapshot.state)).toBe('ready');
       const result = await page.evaluate(async () => {
         const owner = window.__entryOwner;
         const seen = new Set();

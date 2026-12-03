@@ -4,7 +4,7 @@
 
 The Windows native Local Control client includes `account.usage.changed` from source `runner/account` in its authenticated subscription when the Runner advertises that topic. The native account usage projection forwards only the documented identity, label, timestamp and observation fields through the existing PTY control channel. Delivery starts with new observations. Reconnection and subscription repair resume future observations while preserving retained samples.
 
-`Hub.tsx` creates one `HubAccountUsage` store and supplies its receiver to all Runner sessions, including inactive tabs, the hidden spare, restored sessions and restart replacements. The event's account identifies the observation even if the Runner's current selection has changed.
+`Hub.tsx` creates one `HubAccountUsage` store and supplies its receiver to all Runner sessions, including inactive tabs, pooled Runners, restored sessions and restart replacements. The event's account identifies the observation even if the Runner's current selection has changed.
 
 ## Merge, restoration and removal
 

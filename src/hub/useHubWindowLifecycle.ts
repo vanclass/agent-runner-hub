@@ -19,18 +19,20 @@ export function useHubWindowLifecycle(sessions: Pick<RunnerSessions, 'intentiona
     const report = (error: unknown) => { if (!removed) setIssue(errorText(error)); };
     const shutdown = () => {
       if (shuttingDown) return;
-      sessions.intentionalShutdown();
       shuttingDown = true;
+      return sessions.intentionalShutdown();
     };
     const exit = async () => {
       if (removed || shuttingDown || exiting) return;
       exiting = true;
+      let resumePreparation: (() => void) | undefined;
       try {
         if (!await confirmExit(lifetime.signal) || removed) return;
         await settleProject();
-        shutdown();
+        resumePreparation = shutdown();
         await getCurrentWindow().destroy();
       } catch (error) {
+        resumePreparation?.();
         shuttingDown = false;
         report(error);
       } finally {
@@ -49,7 +51,7 @@ export function useHubWindowLifecycle(sessions: Pick<RunnerSessions, 'intentiona
     async function bind() {
       if (!isTauri()) return;
       if (!navigator.userAgent.includes('Windows')) {
-        keep(await getCurrentWindow().onCloseRequested(shutdown));
+        keep(await getCurrentWindow().onCloseRequested(() => { shutdown(); }));
         return;
       }
       if (!keep(await listen<string>('hub-tray-error', event => report(event.payload)))) return;

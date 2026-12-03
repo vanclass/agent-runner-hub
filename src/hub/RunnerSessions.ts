@@ -15,7 +15,7 @@ import { FailedSubmissionDrafts, prepareTaskRunInstruction, SubmissionQueue, sub
 import { RunnerWorkspace, type RunnerTabRecord } from './RunnerWorkspace';
 import type { RecoveryOutcome } from './RunnerRecovery';
 import { RunnerNavigation, type DomainDisplay, type RunnerDrop, type RunMode } from './RunnerNavigation';
-import { RunnerSpare, type SpareEvent } from './RunnerSpare';
+import { RunnerPool, type PoolEvent } from './RunnerPool';
 import { RunnerRestarts, type RestartTarget, type RestartOutcome } from './RunnerRestarts';
 import type { RunnerInstallation } from './runnerInstallation';
 import { copy, isDirectRunMode, same } from './runnerConfigContract';
@@ -104,7 +104,7 @@ export class RunnerSession {
   private reservation?: symbol;
   private get terminationIssue() { return this.process.terminationIssue; }
   private connected = false;
-  private readonly installationRoot: string;
+  readonly installationRoot: string;
   get terminationSettled() { return this.process.settled; }
   get canRetryTermination() { return !!this.pty && !this.terminationSettled; }
   get canRecover() {
@@ -210,7 +210,8 @@ export class RunnerSession {
       snapshot.observation, this.control.work.activity, this.restartInventoryUnresolved,
       this.control.recovery.connectedReference, this.references.prepared]);
   }
-  retireTab() {
+  retireTab(changed: () => void) {
+    this.changed = changed;
     this.control.tabClosing = true;
     this.control.recovery.discard();
     this.control.work.suspendDiscovery();
@@ -244,7 +245,7 @@ export class RunnerSession {
 
   constructor(tab: RunnerTabRecord | Pick<RunnerTabRecord, 'installationRoot'>,
     private changed: () => boolean | void, restored = false, catalogs?: RunnerOptionCatalogs,
-    observeAccountUsage?: (payload: unknown) => void) {
+    observeAccountUsage?: (payload: unknown) => void, readonly verifiedInstallation?: Readonly<RunnerInstallation>) {
     this.tabRecord = 'id' in tab ? tab : undefined;
     this.restoration = new RunnerTabRestoration(restored);
     this.installationRoot = tab.installationRoot;
@@ -805,9 +806,9 @@ export class RunnerSession {
   private syncTerminalBackground() {
     this.terminal.element?.style.setProperty('background-color', this.terminal.options.theme!.background!);
   }
-  dispose(leaveNativeCleanup = false) {
+  dispose() {
     if (this.disposed) return this.cleanup ?? Promise.resolve();
-    const closing = leaveNativeCleanup ? undefined : this.closeTab();
+    const closing = this.closeTab();
     this.disposed = true;
     this.control.recovery.discard();
     this.control.stop(msg('runtime.control.workspaceClosed'));
@@ -818,7 +819,7 @@ export class RunnerSession {
     this.terminalHost = undefined;
     this.input.dispose();
     this.terminal.dispose();
-    this.cleanup = Promise.resolve(closing).then(settled => {
+    this.cleanup = closing.then(settled => {
       if (settled === false && !this.terminationSettled)
         throw new HubError(this.terminationIssue || msg('lifecycle.terminationUnknown'));
     });
@@ -827,8 +828,7 @@ export class RunnerSession {
 }
 
 export type RunnerLifecycleEvent = {
-  operation: SpareEvent['operation'] | 'spare-promoted' | 'runner-restarted' | 'runner-shutdown'
-    | 'runner-restart-failed' | 'runner-recovered' | 'runner-recovery-failed';
+  operation: PoolEvent['operation'] | 'spare-promoted' | 'runner-recovered' | 'runner-recovery-failed';
   runner?: string;
   detail?: import('./i18n').HubText;
 };
@@ -841,8 +841,6 @@ export class RunnerSessions {
   private lifecycle(event: RunnerLifecycleEvent) { this.lifecycleListeners.forEach(listener => listener(event)); }
   readonly navigation = new RunnerNavigation(() => this.changed());
   private readonly sessions = new Map<string, RunnerSession>();
-  private readonly retired = new Map<string, { session: RunnerSession; root: string;
-    state: 'checking' | 'idle' | 'restart-pending' | 'restarting' | 'restart-failed' | 'terminating' | 'retrying' | 'failed' }>();
   private readonly listeners = new Set<() => void>();
   private snapshot: readonly RunnerView[] = [];
   private order = 0;
@@ -855,34 +853,28 @@ export class RunnerSessions {
   private terminalTheme: TerminalTheme = 'light';
   private readonly optionCatalogs = new RunnerOptionCatalogs(() => this.changed());
   private newSession(tab: RunnerTabRecord | Pick<RunnerTabRecord, 'installationRoot'>,
-    restored = false, changed: () => boolean | void = this.changed) {
-    const session = new RunnerSession(tab, changed, restored, this.optionCatalogs, this.observeAccountUsage);
+    restored = false, changed: () => boolean | void = this.changed,
+    installation: Readonly<RunnerInstallation> | undefined = this.pool.installationFor(tab.installationRoot)): RunnerSession {
+    const session = new RunnerSession(tab, changed, restored, this.optionCatalogs, this.observeAccountUsage, installation);
     session.setTheme(this.terminalTheme);
     return session;
   }
-  private readonly spare = new RunnerSpare(
-    (installationRoot, changed) => {
-      const session = this.newSession({ installationRoot }, false, () => {
-        this.navigation.observe(undefined, session.control.work);
-        changed();
-      });
-      return session;
-    }, () => this.changed(),
-    (session, root) => this.retainRestartFailure(session, root), event => this.lifecycle(event));
-  get spareSnapshot() { return this.spare.snapshot; }
+  private readonly pool = new RunnerPool(
+    (installationRoot, changed, installation) => this.newSession({ installationRoot }, false, changed, installation),
+    () => this.changed(), event => this.lifecycle(event));
+  get poolSnapshot() { return this.pool.snapshot; }
   setTerminalTheme(theme: TerminalTheme) {
     if (this.terminalTheme === theme) return;
     this.terminalTheme = theme;
     for (const session of this.sessions.values()) session.setTheme(theme);
-    for (const { session } of this.retired.values()) session.setTheme(theme);
+    this.pool.forEachSession(session => session.setTheme(theme));
   }
   setInstallation(installation: RunnerInstallation | null) {
     if (this.disposed) return;
-    if (installation) {
-      this.prepareSavedOptions(installation.root, this.entry.defaults);
-      this.restore();
-    }
-    this.spare.setInstallation(installation);
+    if (installation) this.prepareSavedOptions(installation.root, this.entry.defaults);
+    this.pool.setInstallation(installation);
+    if (installation) this.restore();
+    this.changed();
   }
   readonly entry: SingleEntry;
   private readonly selections = new Map<string, HubSelections>();
@@ -905,20 +897,20 @@ export class RunnerSessions {
               (current === session ? verifiedMode : undefined) ?? current.requestedRunMode ?? current.tab.lastVerified?.runMode);
         } };
       }, () => this.changed(), defaults, saveDefaults,
-      () => this.spare.optionsSource ?? [...this.sessions.values()].find(s => this.entryCatalogSession(s)),
+      () => this.pool.optionsSource ?? [...this.sessions.values()].find(s => this.entryCatalogSession(s)),
       id => this.navigation.snapshot.affinities[id], {
         matching: (provider, source) => {
-          const spare = this.spare.optionsSource;
-          if (spare?.control.config.observedAgentId === provider && spare.control.observationFresh)
-            return spare.control.config;
+          const pooled = this.pool.optionsSource;
+          if (pooled?.control.config.observedAgentId === provider && pooled.control.observationFresh)
+            return pooled.control.config;
           return [...this.sessions.values()].find(s => this.entryCatalogSession(s) && !s.control.busy
             && s.control.config.sharesOptionsWith(source) && s.control.config.observedAgentId === provider)?.control.config;
         },
-        loadSpare: (provider, account) => this.spare.loadCatalog(provider, account),
+        loadBackground: (provider, account) => this.pool.loadCatalog(provider, account),
       });
   }
   private entryCatalogSession(session: RunnerSession) {
-    const root = this.spare.snapshot.installation?.root;
+    const root = this.pool.installation?.root;
     return !!root && RunnerOptionCatalogs.rootKey(session.tab.installationRoot) === RunnerOptionCatalogs.rootKey(root)
       && session.control.observationFresh && session.control.config.inspectionApplicable && !session.view.closing;
   }
@@ -975,22 +967,15 @@ export class RunnerSessions {
   }
   private readonly changed = () => {
     if (this.disposed) return;
-    for (const [id, item] of this.retired) {
-      if (item.state === 'idle' && !item.session.reusableIdle) void this.terminateRemoved(id);
-      if (item.state === 'failed' && item.session.terminationSettled) {
-        this.retired.delete(id);
-        void item.session.dispose();
-      }
-    }
     this.entry?.observe();
     this.restarts.observe();
-    if (this.spare.snapshot.installation) {
+    if (this.pool.installation) {
       this.entry?.selections.initialize();
       this.selections.forEach(selections => selections.initialize());
     }
     for (const [id, session] of this.sessions) this.navigation.observe(id, session.control.work,
       this.selections.get(id)?.defaults.runMode ?? session.tab.lastVerified?.runMode);
-    for (const item of this.retired.values()) this.navigation.observe(undefined, item.session.control.work);
+    this.pool.forEachSession(session => this.navigation.observe(undefined, session.control.work));
     this.scheduleSelectionRestoration();
     const saved = !this.restored || this.workspace.save([...this.sessions.values()].map(session => session.tab), this.navigation.snapshot);
     this.publish();
@@ -1040,24 +1025,11 @@ export class RunnerSessions {
     if (this.disposed) return false;
     if (this.restarts.pending) return this.restarts.retryPending();
     const targets = [...this.sessions].map(([id, session]) => this.restartTarget(id, session));
-    for (const [id, item] of this.retired) {
-      if (item.state === 'idle' || item.state === 'restarting') {
-        targets.push(this.restartTarget(id, item.session, true));
-        item.state = 'restart-pending';
-      }
-    }
-    const spare = this.spare.restartTarget();
-    if (spare) targets.push(spare);
+    targets.push(...this.pool.restartTargets());
     return this.restarts.request(targets);
   }
-  private retainRestartFailure(session: RunnerSession, root: string) {
-    if (this.disposed) { void session.dispose(true); return; }
-    session.setTheme(this.terminalTheme);
-    this.retired.set(crypto.randomUUID(), { session, root, state: 'restart-failed' });
-    this.changed();
-  }
-  private restartTarget(id: string, session: RunnerSession, hidden = false): RestartTarget {
-    const owns = () => !this.disposed && (hidden ? this.retired.get(id)?.session : this.sessions.get(id)) === session;
+  private restartTarget(id: string, session: RunnerSession): RestartTarget {
+    const owns = () => !this.disposed && this.sessions.get(id) === session;
     const unavailable = () => ['failed', 'exited'].includes(session.view.status)
       || session.control.snapshot.state === 'disconnected';
     return { name: session.view.name || 'Runner',
@@ -1068,26 +1040,16 @@ export class RunnerSessions {
         if (unavailable()) throw new HubError(msg('restart.unavailable'));
         try { if (!await session.verifyRestart() || !session.restartReady) return 'pending'; }
         catch { return 'pending'; }
-        if (!hidden) await session.control.recovery.refreshConnected();
+        await session.control.recovery.refreshConnected();
         if (!owns()) return 'removed';
         if (!session.restartReady || session.control.recovery.code === 'RECOVERY_SAVE_FAILED') return 'pending';
-        return this.replaceForRestart(id, session, hidden);
+        return this.replaceForRestart(id, session);
       } };
   }
-  getFailure(id?: string) { return id && ['failed', 'restart-failed', 'retrying'].includes(this.retired.get(id)?.state ?? '') ? this.retired.get(id)?.session : undefined; }
-  get failures() { return [...this.retired.entries()].filter(([id]) => this.getFailure(id))
-    .map(([id, item]) => ({ ...item.session.view, id, name: item.session.view.name || 'Runner' })); }
-  retryFailure(id: string) {
-    if (!this.disposed && this.getFailure(id)?.canRetryTermination) void this.terminateRemoved(id, true);
-  }
-  dismissFailure(id: string) {
-    const session = this.getFailure(id);
-    if (this.disposed || !session) return;
-    this.retired.delete(id);
-    // A retained native session is still owned by the window registry.
-    void session.dispose(true);
-    this.changed();
-  }
+  getFailure(id?: string) { return id ? this.pool.getFailure(id) : undefined; }
+  get failures() { return this.pool.failures; }
+  retryFailure(id: string) { this.pool.retryFailure(id); }
+  dismissFailure(id: string) { this.pool.dismissFailure(id); }
   view(id: string | null) {
     for (const session of this.sessions.values()) session.control.work.setViewed(session.view.id === id);
   }
@@ -1095,7 +1057,7 @@ export class RunnerSessions {
     const session = this.sessions.get(id);
     if (this.disposed || !session?.canRecover) return;
     if (!session.beginCrashRecovery()) return;
-    void this.replaceForRestart(id, session, false, true).catch(reason => {
+    void this.replaceForRestart(id, session, true).catch(reason => {
       if (this.sessions.get(id) !== session) return;
       session.recoveringCrash = false;
       session.showCrashRecoveryFailure(errorText(reason));
@@ -1140,31 +1102,25 @@ export class RunnerSessions {
       check();
     });
   }
-  private async replaceForRestart(id: string, session: RunnerSession, hidden: boolean, manual = false): Promise<RestartOutcome> {
-    const root = hidden ? this.retired.get(id)!.root : session.tab.installationRoot;
-    const owns = () => !this.disposed && (hidden ? this.retired.get(id)?.session : this.sessions.get(id)) === session;
-    const tab = hidden ? { installationRoot: root } : { ...session.tab, launchOnOpen: true };
-    const defaults = hidden ? undefined : copy(this.selections.get(id)?.defaults ?? {});
-    if (hidden) this.retired.get(id)!.state = 'checking';
+  private async replaceForRestart(id: string, session: RunnerSession, manual = false): Promise<RestartOutcome> {
+    const tab = { ...session.tab, launchOnOpen: true };
+    const root = tab.installationRoot;
+    const owns = () => !this.disposed && this.sessions.get(id) === session;
+    const defaults = copy(this.selections.get(id)?.defaults ?? {});
     if (!await session.closeTab()) {
       if (!owns()) return 'removed';
-      if (hidden) { this.retired.get(id)!.state = 'failed'; this.changed(); }
       this.lifecycle({ operation: 'runner-restart-failed', runner: session.view.name, detail: msg('restart.cleanupFailed') });
       throw new HubError(msg('restart.cleanupFailed'));
     }
     if (!owns()) return 'removed';
-    const replacement = this.newSession(tab, !hidden);
+    const replacement = this.newSession(tab, true);
     replacement.setDraft(session.view.draft ?? '');
     session.failedDrafts.transferTo(replacement.failedDrafts);
     if (manual) replacement.recoveringCrash = true;
-    if (hidden) {
-      this.retired.set(id, { session: replacement, root, state: 'restarting' });
-      replacement.retireTab(); replacement.hide();
-    }
-    else { this.sessions.set(id, replacement); this.bindSelections(replacement, defaults, true); }
+    this.sessions.set(id, replacement);
+    this.bindSelections(replacement, defaults, true);
     this.changed();
-    const replacementOwned = () => !this.disposed
-      && (hidden ? this.retired.get(id)?.session : this.sessions.get(id)) === replacement;
+    const replacementOwned = () => !this.disposed && this.sessions.get(id) === replacement;
     let outcome: RestartOutcome = 'restarted';
     try {
       await replacement.open(root);
@@ -1183,10 +1139,9 @@ export class RunnerSessions {
         else this.changed();
         return { state: 'restoration-failed', detail: errorText(reason) };
       }
-      this.retainRestartFailure(session, root);
+      this.pool.retainRestartFailure(crypto.randomUUID(), session);
       this.lifecycle({ operation: 'runner-restart-failed', runner: session.view.name, detail: errorText(reason) });
       replacement.closeFailure(reason);
-      if (hidden && replacementOwned()) this.retired.get(id)!.state = 'restart-failed';
       throw reason;
     }
     if (!replacementOwned()) {
@@ -1209,8 +1164,7 @@ export class RunnerSessions {
       this.changed();
       return outcome;
     }
-    if (hidden) this.retired.get(id)!.state = 'idle';
-    else if (typeof outcome !== 'object' && replacement.tab.manualRecoveryRequired) {
+    if (typeof outcome !== 'object' && replacement.tab.manualRecoveryRequired) {
       replacement.confirmCrashRecovery();
       this.changed();
     }
@@ -1230,42 +1184,14 @@ export class RunnerSessions {
       return false;
     }
     const terminate = session.control.recovery.busy || !!session.control.recovery.saved?.reference;
-    this.retired.set(id, { session, root: session.tab.installationRoot, state: 'checking' });
     this.sessions.delete(id);
     this.selections.delete(id);
     delete this.savedSelections[id];
     this.forgetSelection(id);
     this.navigation.forget(id, session.control.work);
-    session.retireTab();
+    this.pool.returnSession(id, session, terminate);
     this.changed();
-    if (terminate) void this.terminateRemoved(id);
-    else void this.settleRemoved(id);
     return true;
-  }
-  private async settleRemoved(id: string) {
-    const item = this.retired.get(id);
-    if (!item) return;
-    let reusable = false;
-    try { reusable = await item.session.verifyReusable(); } catch { /* Terminate uncertain sessions. */ }
-    if (this.disposed || this.retired.get(id) !== item) return;
-    if (reusable) {
-      item.state = 'idle';
-      item.session.hide();
-    } else await this.terminateRemoved(id);
-  }
-  private async terminateRemoved(id: string, retry = false) {
-    const item = this.retired.get(id);
-    if (!item || item.state === 'terminating' || item.state === 'retrying') return;
-    item.state = retry ? 'retrying' : 'terminating';
-    item.session.retireTab();
-    const settled = await item.session.closeTab();
-    if (this.disposed || this.retired.get(id) !== item) return;
-    if (settled) {
-      this.lifecycle({ operation: 'runner-shutdown', runner: item.session.view.name });
-      await item.session.dispose();
-      if (this.retired.get(id) === item) this.retired.delete(id);
-    } else item.state = 'failed';
-    this.changed();
   }
   retain() {
     this.consumers++;
@@ -1335,45 +1261,26 @@ export class RunnerSessions {
     const { location, token, provider, placement } = typeof request === 'string'
       ? { location: request, token: reservation, provider: undefined, placement: undefined } : request;
     if (this.disposed) throw new HubError(msg('spare.closed'));
-    for (const [id, item] of this.retired) {
-      if (item.state !== 'idle' || item.root !== location || !item.session.reusableIdle) continue;
-      const session = item.session;
-      if (provider && session.control.config.observedAgentId !== provider) continue;
-      item.state = 'checking';
-      if (token && !session.reserve(token)) { item.state = 'idle'; continue; }
-      this.retired.delete(id);
+    const pooled = this.pool.acquire(location, token, provider);
+    if (!pooled) return this.createSession({ location, token, placement });
+    const { session, returned } = pooled;
+    if (returned) {
       session.terminal.clear();
       session.terminal.write('\x1b[2J\x1b[3J\x1b[H');
-      const order = ++this.order;
-      session.promote({ id: crypto.randomUUID(), createdOrder: order, name: `Runner ${order}`,
-        installationRoot: location, launchOnOpen: true }, this.changed);
-      this.addSession(session, placement);
-      this.changed();
-      return { session, launched: Promise.resolve() };
     }
-    if (this.spare.snapshot.state === 'ready' && this.spare.snapshot.installation?.root === location
-      && (!provider || this.spare.optionsSource?.control.config.observedAgentId === provider)) {
-      const session = this.promoteSpare(token, placement);
-      return { session, launched: Promise.resolve(), promoted: true };
-    }
-    return this.createSession({ location, token, placement });
-  }
-  promoteSpare(token?: symbol, placement?: AllocationRequest['placement']) {
-    if (this.disposed) throw new HubError(msg('spare.closed'));
-    const installationRoot = this.spare.snapshot.installation?.root;
-    if (!installationRoot) throw new HubError(msg('spare.verify'));
-    const session = this.spare.take();
-    session.setTheme(this.terminalTheme);
-    if (token && !session.reserve(token)) throw new HubError(msg('runtime.session.reservationFailed'));
     const order = ++this.order;
     const tab = { id: crypto.randomUUID(), createdOrder: order, name: `Runner ${order}`,
-      installationRoot, launchOnOpen: true };
-    session.promote(tab, this.changed);
+      installationRoot: location, launchOnOpen: true };
+    try {
+      session.promote(tab, this.changed);
+    } catch (reason) {
+      this.pool.returnSession(tab.id, session, true);
+      throw reason;
+    }
     this.addSession(session, placement);
-    this.lifecycle({ operation: 'spare-promoted', runner: tab.name });
+    if (!returned) this.lifecycle({ operation: 'spare-promoted', runner: tab.name });
     this.changed();
-    this.spare.replenish();
-    return session;
+    return { session, launched: Promise.resolve(), promoted: !returned };
   }
   private configureNewMode(session: RunnerSession, launched: Promise<void>, mode: RunMode, pickRoot?: PickRunRoot) {
     const id = session.view.id;
@@ -1389,6 +1296,7 @@ export class RunnerSessions {
       session.control.recovery.close();
     }
     if (this.restored) this.workspace.save([...this.sessions.values()].map(session => session.tab), this.navigation.snapshot);
+    return this.pool.suspendPreparation();
   }
   dispose() {
     if (this.disposal) return this.disposal;
@@ -1397,10 +1305,8 @@ export class RunnerSessions {
     this.listeners.forEach(listener => listener());
     this.restarts.dispose();
     this.entry.attachments.dispose();
-    this.disposal = Promise.all([this.spare.dispose(), ...[...this.sessions.values(),
-      ...[...this.retired.values()].map(item => item.session)].map(session => session.dispose())]);
+    this.disposal = Promise.all([this.pool.dispose(), ...[...this.sessions.values()].map(session => session.dispose())]);
     this.sessions.clear();
-    this.retired.clear();
     this.selections.clear();
     this.listeners.clear();
     this.lifecycleListeners.clear();

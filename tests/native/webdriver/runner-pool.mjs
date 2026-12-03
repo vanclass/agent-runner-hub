@@ -1,0 +1,53 @@
+
+import assert from 'node:assert/strict';
+import { defineNativeCase } from '../../../tools/native-probe/case.mjs';
+import { HubActions } from './hub-actions.mjs';
+import { ownedConnection, readyInstalledHub, stopWatching, visibleConnection } from './runner-flow.mjs';
+
+export function runnerPoolCase(runnerRoot) {
+  return defineNativeCase({
+    id: 'runner-pool', presentation: 'background', configuredRunnerProfile: true,
+    ready: browser => readyInstalledHub(browser, runnerRoot),
+    async run(browser) {
+      const hub = new HubActions(browser);
+      const ownedIds = () => browser.execute(() => Object.keys(window.__wg3Observation.snapshots));
+      const poolEvents = async () => (await hub.logs.history()).records
+        .filter(record => ['spare-prepared', 'spare-promoted'].includes(record.operation));
+      try {
+        let initialId;
+        await hub.wait(async () => {
+          const ids = await ownedIds();
+          if (ids.length !== 1 || !(await poolEvents()).some(event => event.operation === 'spare-prepared')) return false;
+          [initialId] = ids;
+          return true;
+        }, 'Initial assignable background Runner unavailable');
+        const initial = await ownedConnection(browser, runnerRoot, initialId);
+        await hub.draft('single-entry', '/help');
+        await hub.submit('single-entry');
+        const promoted = await visibleConnection(browser, runnerRoot);
+        assert.equal(promoted.session, initial.session, 'Single Entry must promote the prepared process');
+        assert.equal(promoted.generation, initial.generation);
+
+        let receipt, replacementId, prepared;
+        await hub.wait(async () => {
+          const events = await poolEvents();
+          const assignment = events.find(event => event.operation === 'spare-promoted');
+          const ids = (await ownedIds()).filter(id => id !== initialId);
+          if (ids.length !== 1 || !assignment) return false;
+          prepared = events.find(event => event.operation === 'spare-prepared' && event.sequence > assignment.sequence);
+          const snapshot = await hub.observations.snapshot(promoted);
+          receipt = snapshot.results.find(result => result.command === '/help' && result.phase === 'completed');
+          [replacementId] = ids;
+          return !!prepared && !!receipt;
+        }, 'Replacement did not become assignable automatically after tab assignment');
+
+        const replacement = await ownedConnection(browser, runnerRoot, replacementId);
+        assert.equal(receipt.state, 'accepted');
+        assert.equal((await visibleConnection(browser, runnerRoot)).tab, promoted.tab);
+        return { tab: promoted.tab, promotedSession: initial.session, promotedGeneration: initial.generation,
+          replacementSession: replacement.session, replacementGeneration: replacement.generation,
+          replacementReadyLogSequence: prepared.sequence, commandRequest: receipt.id };
+      } finally { await stopWatching(browser); }
+    },
+  });
+}

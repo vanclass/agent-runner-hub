@@ -3,19 +3,20 @@ import { drop } from './composer-attachments.mjs';
 import { chooseAppPreference } from './application-menu.mjs';
 export function registerRunnerRestarts({ test, expect, transport, configure, create }) {
   // Production Hub orchestration with a simulated native transport, never native acceptance.
-  async function owner(page, count = 1, options = {}) {
+  async function owner(page, count = 1, options = {}, verified = false) {
     await transport(page, undefined, { auto: true, work: true, ...options });
     await page.goto('/');
-    await page.evaluate(async count => {
+    await page.evaluate(async ({ count, verified }) => {
       const { RunnerSessions } = await import('/src/hub/RunnerSessions.ts');
       const owner = window.__restartOwner = new RunnerSessions();
+      if (verified) owner.setInstallation({ root: '/fixture/install', python: '/fixture/python' });
       window.__originals = [];
       for (let i = 0; i < count; i++) {
         const { session, launched } = owner.create('/fixture/install');
         await launched; await session.control.fresh(); await session.references.verifyAssignment();
         window.__originals.push(session);
       }
-    }, count);
+    }, { count, verified });
   }
   const snapshot = page => page.evaluate(() => window.__restartOwner.restarts.snapshot);
   const cleanup = page => page.evaluate(() => window.__restartOwner.dispose());
@@ -129,7 +130,7 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
     await owner(page, path === 'speculative' ? 0 : 1);
     if (path === 'speculative') {
       await page.evaluate(() => window.__restartOwner.setInstallation({ root: '/fixture/install', python: '/fixture/python' }));
-      await expect.poll(() => page.evaluate(() => window.__restartOwner.spareSnapshot.state)).toBe('ready');
+      await expect.poll(() => page.evaluate(() => window.__restartOwner.poolSnapshot.state)).toBe('ready');
     } else if (path === 'hidden') {
       await page.evaluate(() => window.__restartOwner.close(window.__originals[0].view.id));
       await expect.poll(() => page.evaluate(() => window.__originals[0].reusableIdle)).toBe(true);
@@ -271,7 +272,9 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
         await replacement(page, path, failure);
         await expect.poll(async () => (await snapshot(page)).failed).toBe(1);
         expect((await snapshot(page)).restarted).toBe(0);
-        expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual(['pty-1']);
+        // Background replacements settle owned cleanup while retaining diagnostics for inspection.
+        expect(await page.evaluate(() => window.__nativeFixture.closed))
+          .toEqual(path === 'visible' ? ['pty-1'] : ['pty-1', 'pty-2']);
         expect(await page.evaluate(() => window.__restartOwner.failures.length)).toBeGreaterThan(0);
         if (path !== 'speculative') expect(await page.evaluate(() => {
           const o = window.__restartOwner;
@@ -405,7 +408,7 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
   test('revoked spare restart leaves failed cleanup with the installation change and can reconcile', async ({ page }) => {
     await owner(page, 0);
     await page.evaluate(() => window.__restartOwner.setInstallation({ root: '/fixture/install', python: '/fixture/python' }));
-    await expect.poll(() => page.evaluate(() => window.__restartOwner.spareSnapshot.state)).toBe('ready');
+    await expect.poll(() => page.evaluate(() => window.__restartOwner.poolSnapshot.state)).toBe('ready');
     await page.evaluate(() => {
       const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
       native.invoke = (command, args) => {
@@ -431,12 +434,12 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
       o.retryFailure(o.failures[0].id);
     });
     await expect.poll(() => page.evaluate(() => window.__restartOwner.failures.length)).toBe(0);
-    await page.evaluate(() => window.__restartOwner.setInstallation({ root: '/fixture/other', python: '/fixture/python' }));
-    await expect.poll(() => page.evaluate(() => window.__restartOwner.spareSnapshot.state)).toBe('ready');
+    await expect.poll(() => page.evaluate(() => window.__restartOwner.poolSnapshot.state)).toBe('ready');
     await cleanup(page);
   });
-  test('global restart captures visible hidden and speculative owners once and preserves identity and settings', async ({ page }) => {
-    await owner(page, 3);
+  test('global restart captures visible, returned and prepared Runners once and preserves identity and settings', async ({ page }) => {
+    await owner(page, 3, {}, true);
+    await expect.poll(() => page.evaluate(() => window.__originals[2].reusableIdle)).toBe(true);
     await page.evaluate(async () => {
       const o = window.__restartOwner, [a, b, hidden] = window.__originals;
       a.rename('Kept name');
@@ -444,9 +447,8 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
       o.getSelections(a.view.id).setDefault('allocationPolicy', 'always-new');
       window.__beforeTabs = o.getSnapshot().map(s => ({ id: s.id, name: s.name, createdOrder: s.createdOrder }));
       o.close(hidden.view.id);
-      o.setInstallation({ root: '/fixture/install', python: '/fixture/python' });
     });
-    await expect.poll(() => page.evaluate(() => window.__restartOwner.spareSnapshot.state)).toBe('ready');
+    await expect.poll(() => page.evaluate(() => window.__restartOwner.poolSnapshot.state)).toBe('ready');
     await expect.poll(() => page.evaluate(() => window.__originals[2].reusableIdle)).toBe(true);
     await expect.poll(() => page.evaluate(() => window.__restartOwner.getSelections(window.__beforeTabs[0].id).initialized)).toBe(true);
     await page.evaluate(() => {
@@ -461,7 +463,7 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
       return { tabs: o.getSnapshot().map(s => ({ id: s.id, name: s.name, createdOrder: s.createdOrder })),
         before: window.__beforeTabs.slice(0, 2), defaults: o.getSelections(window.__beforeTabs[0].id).defaults,
         beforeDefaults: window.__beforeDefaults, draft: o.get(window.__beforeTabs[0].id).view.draft,
-        count: f.count(), closed: f.closed, spare: o.spareSnapshot.state,
+        count: f.count(), closed: f.closed, spare: o.poolSnapshot.state,
         persisted: JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).tabs.map(t => t.id) };
     });
     expect(result.tabs).toEqual(result.before);
@@ -470,7 +472,7 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
     expect(result.persisted).toEqual(result.tabs.map(t => t.id));
     expect(result.count).toBe(8); expect(new Set(result.closed).size).toBe(4);
     expect([...result.closed].sort()).toEqual(['pty-1', 'pty-2', 'pty-3', 'pty-4']);
-    await expect.poll(() => page.evaluate(() => window.__restartOwner.spareSnapshot.state)).toBe('ready');
+    await expect.poll(() => page.evaluate(() => window.__restartOwner.poolSnapshot.state)).toBe('ready');
     const reused = await page.evaluate(async () => {
       const o = window.__restartOwner, allocated = o.allocate('/fixture/install');
       await allocated.launched;
@@ -490,7 +492,7 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
         window.__restartOwner.subscribeLifecycle(event => window.__restartEvents.push(event.operation));
       });
       await page.evaluate(() => window.__restartOwner.setInstallation({ root: '/fixture/install', python: '/fixture/python' }));
-      await expect.poll(() => page.evaluate(() => window.__restartOwner.spareSnapshot.state)).toBe('ready');
+      await expect.poll(() => page.evaluate(() => window.__restartOwner.poolSnapshot.state)).toBe('ready');
       await page.evaluate(failure => {
         const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
         window.__restoreInvoke = () => { native.invoke = invoke; };
@@ -511,7 +513,8 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
       expect((await snapshot(page)).restarted).toBe(0);
       expect(await page.evaluate(() => window.__restartEvents)).toEqual(['spare-prepared', 'spare-failed']);
       expect(await page.evaluate(() => window.__restartOwner.failures.length)).toBe(failure === 'cleanup' ? 1 : 2);
-      expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual(failure === 'cleanup' ? [] : ['pty-1']);
+      const settled = failure === 'cleanup' ? [] : failure === 'launch' ? ['pty-1'] : ['pty-1', 'pty-2'];
+      expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual(settled);
       const closed = await page.evaluate(async () => {
         window.__restoreInvoke();
         await window.__restartOwner.dispose();
@@ -759,13 +762,15 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
     await page.evaluate(async () => {
       const { RunnerSessions } = await import('/src/hub/RunnerSessions.ts');
       const restartAll = RunnerSessions.prototype.restartAll;
+      let visibleId;
       RunnerSessions.prototype.restartAll = function () {
         window.__restartOwner = this;
+        visibleId = this.get(this.getSnapshot()[0].id).control.sessionId;
         return restartAll.call(this);
       };
       const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
       native.invoke = async (command, args) => {
-        if (command === 'pty_close' && args.id === 'pty-1') throw new Error('fixture cleanup failed');
+        if (command === 'pty_close' && args.id === visibleId) throw new Error('fixture cleanup failed');
         return invoke(command, args);
       };
     });

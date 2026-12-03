@@ -19,6 +19,7 @@ import { issueSidebarLifecycle } from '../../tests/native/webdriver/issue-sideba
 import { domInteractions } from '../../tests/native/webdriver/dom-interactions.mjs';
 import { attachmentWorkCase } from '../../tests/native/webdriver/attachment-work.mjs';
 import { backgroundWorkspace } from '../../tests/native/webdriver/background-workspace.mjs';
+import { runnerPoolCase } from '../../tests/native/webdriver/runner-pool.mjs';
 import { providerSwitchCase, providerWorkCase } from '../../tests/native/webdriver/provider-switch.mjs';
 import { menuPresentation } from '../../tests/native/webdriver/menu-presentation.mjs';
 import { quickSettings } from '../../tests/native/webdriver/quick-settings.mjs';
@@ -65,7 +66,7 @@ export async function runProbe(args, { smoke = false } = {}) {
   cases.push(issueSidebarLifecycle(values.get('--producer-source')));
   cases.push(issueSidebarLifecycle(values.get('--producer-source'), true));
   cases.push(attachmentWorkCase(runnerRoot, root));
-  cases.push(backgroundWorkspace(runnerRoot));
+  cases.push(backgroundWorkspace(runnerRoot), runnerPoolCase(runnerRoot));
   cases.push(parallelRecoveryCase(runnerRoot, root));
   cases.push(menuPresentation(runnerRoot));
   cases.push(quickSettings(runnerRoot));

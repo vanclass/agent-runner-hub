@@ -12,7 +12,7 @@ import type { RunMode } from './RunnerNavigation';
 
 export type EntryCatalogAccess = {
   matching: (provider: SessionProvider, source: RunnerConfigService) => RunnerConfigService | undefined;
-  loadSpare: (provider: SessionProvider, account?: ConfigAccount) => Promise<void> | undefined;
+  loadBackground: (provider: SessionProvider, account?: ConfigAccount) => Promise<void> | undefined;
 };
 
 export function restoredTabDefaults(saved: EntryDefaults, target: EntryDefaults['target']): EntryDefaults {
@@ -159,7 +159,7 @@ export class HubSelections {
     const matching = access.matching(provider, source);
     const exact = catalog?.accountsAvailable ? account : undefined;
     this.loadingOptions = true;
-    const pending = matching ? matching.lookupOptions(exact) : access.loadSpare(provider, exact);
+    const pending = matching ? matching.lookupOptions(exact) : access.loadBackground(provider, exact);
     if (!pending) {
       this.loadingOptions = false;
       this.detail = matching?.sharedOptionsError(exact) || this.detail;
