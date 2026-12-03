@@ -1,6 +1,6 @@
 import { t, tr, useHubTranslation, type HubText, type MessageKey } from './i18n';
 import type { HubSelections } from './HubSelections';
-import type { RunnerConfigService } from './RunnerConfigService';
+import { appliedRunMode, type RunnerConfigService } from './RunnerConfigService';
 import { isPlan } from './runnerConfigContract';
 import './hubActivity.css';
 
@@ -29,7 +29,13 @@ export function hubActivityKey(selections?: SelectionActivity, config?: ConfigAc
     if (result?.apply_status === 'partial') return 'activity.partial';
     if (result?.apply_status === 'rejected') return 'activity.rejected';
     if (result?.apply_status === 'failed' || result?.apply_status === 'cancelled') return 'activity.failure';
-    if (result?.apply_status === 'applied' && verification === 'verified') return 'activity.success';
+    if (result?.apply_status === 'applied' && verification === 'verified') {
+      const requestedMode = application.plan.desired.run_mode;
+      if (!requestedMode) return 'activity.success';
+      const mode = appliedRunMode(application);
+      if (mode === undefined) return 'activity.finalUnavailable';
+      return mode === requestedMode ? 'activity.success' : 'assignment.mismatch';
+    }
     return 'activity.finalUnavailable';
   }
   if (selections?.detail) {

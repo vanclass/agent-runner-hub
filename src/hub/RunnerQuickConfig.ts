@@ -4,7 +4,7 @@ import { isSessionProvider, record, same, type ConfigAccount, type ConfigDesired
   type InteractionAction } from './runnerConfigContract';
 import type { HubSelections } from './HubSelections';
 import type { EntryDefaults } from './singleEntry';
-import { confirmedSettings, type ConfigApplication } from './RunnerConfigService';
+import { appliedRunMode, confirmedSettings, type ConfigApplication } from './RunnerConfigService';
 import { entryDefaultsToDesired, observedSettings, savedProvider, settingChanges } from './runnerConfigDefaults';
 
 type Choice = { choice_id: string; label: string; description: string; enabled: boolean; disabled_reason: string };
@@ -31,14 +31,6 @@ export type ModeAssignmentFailure = {
 };
 export const modeAssignmentCode = (status: ModeAssignmentFailure['status']) => `RUNNER_ASSIGNMENT_${status.toUpperCase()}`;
 
-function appliedMode(application: ConfigApplication) {
-  if (application.verification !== 'verified') return;
-  const result = application.result;
-  const step = result?.results.find(step => step.setting === 'run_mode' && step.outcome === 'success');
-  if (result?.apply_status === 'applied' || result?.apply_status === 'partial' && step)
-    return result.current?.run_mode ?? step?.committed?.run_mode;
-}
-
 function modeFailure(application: ConfigApplication | undefined, mode: string): ModeAssignmentFailure | undefined {
   if (!application) return { status: 'failed' };
   const { result, receipt } = application;
@@ -47,7 +39,7 @@ function modeFailure(application: ConfigApplication | undefined, mode: string): 
   if (result?.apply_status === 'cancelled') return { status: 'cancelled', hasApplyReceipt: true };
   if (receipt.state === 'not-sent' || result?.apply_status === 'failed')
     return { status: 'failed', hasApplyReceipt: true };
-  const confirmed = appliedMode(application);
+  const confirmed = appliedRunMode(application);
   if (confirmed === undefined)
     return { status: 'uncertain', hasApplyReceipt: result?.apply_status !== 'applied' };
   if (confirmed !== mode) return { status: 'mismatch' };
@@ -138,12 +130,19 @@ export class RunnerQuickConfig {
     }
   }
 
+  rejectBeforeDispatch(detail: HubText) {
+    this.control.config.beginPresentation();
+    this.detail = detail;
+    this.confirmations = [];
+    this.changed();
+  }
+
   async change(desired: ConfigDesired, reasoningAccount?: ConfigAccount, onModeConfirmed?: () => void,
     initialObservation = false) {
     const { config } = this.control;
     const blocked = this.blocked(initialObservation);
     if (blocked) {
-      this.detail = blocked; this.changed();
+      this.rejectBeforeDispatch(blocked);
       return { failure: { status: 'unavailable' } } as const;
     }
     if (desired.run_mode && Object.keys(desired).length === 1
@@ -156,7 +155,7 @@ export class RunnerQuickConfig {
       return;
     }
     if (!config.supports('plan') || !config.supports('apply')) {
-      this.detail = msg('config.unsupported'); this.changed();
+      this.rejectBeforeDispatch(msg('config.unsupported'));
       return { failure: { status: 'unsupported' } } as const;
     }
     this.restorationFinished = true;
@@ -220,7 +219,7 @@ export class RunnerQuickConfig {
             application.plan.impact.account_selection !== 'reservation' && account ? { account } : {});
         }
         if (desired.run_mode) {
-          if (appliedMode(application) === desired.run_mode) {
+          if (appliedRunMode(application) === desired.run_mode) {
             committed.run_mode = desired.run_mode;
             if (application.result.current?.root !== undefined) committed.root = application.result.current.root;
             onModeConfirmed?.();
@@ -265,12 +264,13 @@ export class RunnerQuickConfig {
 
   async selectProvider(agentId: string, restoration?: EntryDefaults) {
     if (!this.available) {
-      if (!restoration) { this.detail = this.unavailableReason; this.changed(); }
+      if (!restoration) this.rejectBeforeDispatch(this.unavailableReason);
       return;
     }
     if (!restoration) this.restorationFinished = true;
     const { config } = this.control;
     if (config.observedAgentId === agentId) {
+      if (!restoration) config.beginPresentation();
       this.detail = ''; this.confirmations = []; this.changed();
       return true;
     }
@@ -283,7 +283,7 @@ export class RunnerQuickConfig {
     this.detail = ''; this.confirmations = []; this.changed();
     try {
       const result = await config.selectProvider(agentId);
-      if (!result) { this.detail = config.error || msg('config.notSent'); return; }
+      if (!result) { this.detail = config.presentedError || msg('config.notSent'); return; }
       if (!result.confirmed) {
         this.confirmations = result.confirmations ?? [];
         this.detail = result.reason || msg('config.requestFailed', { code: result.code ?? 'CONFIG_PROVIDER_REJECTED' });

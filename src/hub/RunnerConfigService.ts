@@ -24,6 +24,13 @@ export function confirmedSettings(application: ConfigApplication): ConfigDesired
   return result?.current ?? Object.assign({}, application.before,
     ...result?.results.filter(step => step.outcome === 'success').map(step => step.committed) ?? []);
 }
+export function appliedRunMode(application: ConfigApplication) {
+  if (application.verification !== 'verified') return;
+  const result = application.result;
+  const step = result?.results.find(step => step.setting === 'run_mode' && step.outcome === 'success');
+  if (result?.apply_status === 'applied' || result?.apply_status === 'partial' && step)
+    return result.current?.run_mode ?? step?.committed?.run_mode;
+}
 const terminal = (result: FeatureResult) => ['accepted', 'rejected', 'failure', 'outcome-unknown', 'not-sent'].includes(result.state);
 type ConfigWait = { id?: number; identity: ConfigIdentity; request: ConfigRequest;
   finish: (result: FeatureResult) => void; timer: ReturnType<typeof setTimeout> };
@@ -302,6 +309,8 @@ export class RunnerConfigService {
     const current = this.observedAgentId;
     if (this.busy || this.uncertain || !current || !this.supports('select_provider') || !this.transport.available()) return;
     if (agentId === current) return { confirmed: true, changed: false };
+    this.previousProgress = null;
+    this.progress = undefined;
     this.error = '';
     this.activity = 'applying'; this.changed();
     try {
@@ -634,8 +643,9 @@ export class RunnerConfigService {
     }
   }
   async createPlan() {
-    this.previousProgress = null;
     if (this.busy || this.closed) return;
+    this.previousProgress = null;
+    this.progress = undefined;
     this.error = '';
     this.plan = undefined;
     this.planned = undefined;

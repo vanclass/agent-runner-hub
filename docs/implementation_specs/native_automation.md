@@ -297,6 +297,10 @@ selection and authenticated read-only comparison live independently in
 [`runner-read-only.mjs`](../../tests/native/webdriver/runner-read-only.mjs).
 The read-only case also opens an independent fresh Runner, checks for startup
 warnings, and reselects its displayed Run Mode without a plan or apply request.
+The `domain-local-add` case uses the normally configured Windows installation
+and a dedicated Hub profile. It clicks Add in a Run Mode domain, checks the
+new tab's placement, and correlates settlement and the assigned mode with the
+new Runner's authenticated observation and completed apply receipt.
 These use background presentation; adding feature cases introduces no executor branches.
 
 [`HubActions`](../../tests/native/webdriver/hub-actions.mjs) composes the probe

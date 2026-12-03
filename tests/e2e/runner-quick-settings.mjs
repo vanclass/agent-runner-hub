@@ -25,8 +25,8 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
     await page.goto('/');
     await expect(page.locator('.runner-row')).toHaveCount(choices.length);
   }
-  const evidence = page => page.evaluate(() => [...window.__nativeFixture.sessions.values()].filter(s => s.feature).map(s => ({
-    settings: s.feature.config.current, config: s.feature.config.requests, work: s.feature.requests,
+  const evidence = page => page.evaluate(() => [...window.__nativeFixture.sessions].filter(([, s]) => s.feature).map(([id, s]) => ({
+    id, settings: s.feature.config.current, config: s.feature.config.requests, work: s.feature.requests,
     recovery: s.recoveries ?? [],
   })));
   const effects = entry => entry.config.filter(r =>
@@ -428,9 +428,14 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
     await quickMenu(page).getByRole('button', { name: 'Apply', exact: true }).click();
     await chooseQuick(page, 'Run Mode', 'Issue Run');
     const before = await evidence(page);
-    expect(before.map(s => s.settings.account.agent_id)).toEqual(['codex', 'claude']);
-    expect(effects(before[0])).toEqual([]);
-    expect(effects(before[1]).map(request => request.operation)).toEqual(['session_config.select_provider']);
+    const visibleId = await page.evaluate(() => window.__quickSession);
+    const visible = before.find(session => session.id === visibleId);
+    const spare = before.find(session => session.id !== visibleId && session.settings.account.agent_id === 'claude');
+    expect(visible.settings.account.agent_id).toBe('codex');
+    expect(effects(visible)).toEqual([]);
+    expect(effects(spare).map(request => request.operation)).toEqual(['session_config.select_provider']);
+    expect(spare.config).toContainEqual(expect.objectContaining({ operation: 'session_config.inspect',
+      account: { agent_id: 'claude', profile_name: 'second' } }));
     await chooseQuick(page, 'Provider', 'Codex');
     await expect(quickField(page, 'Model')).toHaveText('m0');
     await chooseQuick(page, 'Provider', 'Claude');
@@ -438,18 +443,21 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
     await expectQuickChoice(page, 'Model', 's4');
     expect((await evidence(page)).map(s => s.config)).toEqual(before.map(s => s.config));
 
-    await page.evaluate(async () => {
+    await page.evaluate(async id => {
       const fixture = window.__nativeFixture;
-      const config = fixture.sessions.get('pty-2').feature.config;
+      const config = fixture.sessions.get(id).feature.config;
       config.current.account = config.accounts.find(choice => choice.agent_id === 'codex');
-      await fixture.publish('pty-2', true);
-    });
+      await fixture.publish(id, true);
+    }, spare.id);
     await page.locator('textarea[data-instruction]').fill('Use the requested Claude settings.');
     await page.locator('textarea[data-instruction]').press('Enter');
-    await expect.poll(async () => (await evidence(page))[2]?.work.filter(request => request.operation === 'work.submit')).toHaveLength(1);
-    const [visible, spare, destination] = await evidence(page);
-    expect(effects(visible)).toEqual([]);
-    expect(effects(spare)).toEqual(effects(before[1]));
+    const submitted = async () => (await evidence(page)).filter(s => s.work.some(r => r.operation === 'work.submit'));
+    await expect.poll(submitted).toHaveLength(1);
+    const [destination] = await submitted();
+    expect([visibleId, spare.id]).not.toContain(destination.id);
+    const after = await evidence(page);
+    expect(effects(after.find(s => s.id === visibleId))).toEqual([]);
+    expect(effects(after.find(s => s.id === spare.id))).toEqual(effects(spare));
     expect(effects(destination).map(request => request.operation))
       .toEqual(['session_config.select_provider', 'session_config.plan', 'session_config.apply']);
     expect(destination.settings).toMatchObject({ account: { agent_id: 'claude', profile_name: 'second' },
@@ -483,12 +491,14 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
   test('Runner quick settings discover Providers and resume Work and options after None', async ({ page }) => {
     const bar = await setup(page);
     const counts = () => page.evaluate(() => {
-      const { config, requests } = window.__nativeFixture.sessions.get(window.__quickSession).feature;
+      const { sessions } = window.__nativeFixture;
+      const { config, requests } = sessions.get(window.__quickSession).feature;
       return { inspect: config.requests.filter(r => r.operation === 'session_config.inspect').length,
-        providers: config.requests.filter(r => r.operation === 'session_config.providers').length,
+        providers: [...sessions.values()].flatMap(s => s.feature.config.requests)
+          .filter(r => r.operation === 'session_config.providers').length,
         work: requests.filter(r => r.operation === 'work.list').length };
     });
-    await expect.poll(async () => (await counts()).inspect).toBe(3);
+    await expect.poll(counts).toMatchObject({ inspect: 1, providers: 1 });
     await page.clock.install();
     await page.evaluate(async () => {
       const session = window.__nativeFixture.sessions.get(window.__quickSession);
@@ -505,8 +515,9 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
     await bar.getByRole('button', { name: 'Codex', exact: true }).click();
     await expect(bar.getByRole('button', { name: 'Provider · Codex' })).toBeVisible();
     await expect.poll(async () => Object.values((await preferences(page)).runnerSelections ?? {})[0]?.provider).toBe('codex');
-    await expect.poll(async () => (await counts()).inspect).toBe(inactive.inspect + 1);
+    await expectQuickChoice(page, 'Model', 'm1');
     await expect.poll(async () => (await counts()).work).toBeGreaterThan(inactive.work);
+    expect((await counts()).inspect).toBe(inactive.inspect);
     expect((await counts()).providers).toBe(1);
   });
 
@@ -589,7 +600,8 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
     const trigger = bar.getByRole('button', { name: 'Model · m0' });
     const popup = bar.getByRole('dialog', { name: 'Model' });
     const requests = () => page.evaluate(() => window.__nativeFixture.sessions.get(window.__quickSession).feature.config.requests);
-    await expect.poll(async () => (await requests()).length).toBe(4);
+    await expect.poll(async () => (await requests()).map(r => [r.operation, r.offset]))
+      .toEqual([['session_config.inspect', 0]]);
     const initial = await requests();
     await trigger.click();
     await expect(popup.getByRole('button', { name: 'm1', exact: true })).toBeVisible();
@@ -610,8 +622,10 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
     const trigger = bar.getByRole('button', { name: 'Reasoning effort · medium' });
     await expectQuickChoice(page, 'Model', 'm1');
     await expect(bar).toHaveAttribute('aria-busy', 'false');
-    await expect.poll(requests).toHaveLength(4);
+    await expect.poll(requests).toEqual(['inspect']);
     const startup = await requests();
+    const sharedStartup = (await evidence(page)).flatMap(s => s.config)
+      .map(request => [request.operation, request.offset ?? null]);
     for (let i = 0; i < 2; i++) {
       await trigger.click();
       await expect(bar.getByRole('dialog').getByRole('button', { name: 'high' })).toBeVisible();
@@ -626,10 +640,11 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
     await expect(bar.getByRole('button', { name: 'Reasoning effort · high' })).toBeVisible();
     await expect(bar).toHaveAttribute('aria-busy', 'false');
     const change = (await requests()).slice(before);
-    const counts = { startup, menus, change };
+    const counts = { startup, sharedStartup, menus, change };
     await info.attach('configuration-requests', { body: JSON.stringify(counts), contentType: 'application/json' });
-    expect(startup.filter(op => op === 'inspect')).toHaveLength(3);
-    expect(startup.filter(op => op === 'providers')).toHaveLength(1);
+    expect(sharedStartup.filter(([op]) => op === 'session_config.inspect').map(([, offset]) => offset).sort())
+      .toEqual([0, 0, 2, 4]);
+    expect(sharedStartup.filter(([op]) => op === 'session_config.providers')).toHaveLength(1);
     expect(menus).toEqual([]);
     expect(change).toEqual(['plan', 'apply']);
   });
@@ -675,6 +690,11 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
     expect(await latestReceipt()).toMatchObject({ operation: 'session_config.apply', phase: 'completed',
       reply: { apply_status: 'applied' } });
     expect(await page.evaluate(() => window.__activityMessages)).toEqual([progress, success]);
+    await quickField(page, 'Provider').click();
+    await quickMenu(page).getByRole('button', { name: 'Codex', exact: true }).click();
+    await expect(activity).toBeEmpty();
+    expect(await latestReceipt()).toMatchObject({ operation: 'session_config.apply', phase: 'completed',
+      reply: { apply_status: 'applied' } });
   });
 
   test('Runner Quick Settings Activity reports a failed destination catalog inspection', async ({ page }) => {

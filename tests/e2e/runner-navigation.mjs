@@ -316,10 +316,14 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
         })).toHaveCount(0);
       }
       if (outcome === 'mismatch') {
+        await expect(page.locator('.quick-feedback')).toHaveText('The Runner confirmed a different mode.');
+        await expect(page.locator('.hub-activity')).toHaveText('Hub The Runner confirmed a different mode.');
         await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
         await expect(page.getByRole('region', { name: 'Hub log' })).toContainText('RUNNER_ASSIGNMENT_MISMATCH');
       }
       if (outcome === 'rejected' || outcome === 'failed') {
+        if (outcome === 'rejected')
+          await expect(page.locator('.hub-activity')).toHaveText('Hub The settings request was rejected.');
         if (outcome === 'rejected') await page.evaluate(async id => {
           const fixture = window.__nativeFixture;
           fixture.sessions.get(id).feature.config.current.run_mode = 'issue-run';
@@ -327,6 +331,7 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
         }, heldPty);
         else await publish(page, heldPty, 'issue-run');
         await expect(page.getByRole('alert').filter({ hasText: `RUNNER_ASSIGNMENT_${diagnostic.toUpperCase()}` })).toHaveCount(0);
+        await expect(page.locator('.hub-activity')).toBeEmpty();
         await expect.poll(() => page.evaluate(id => {
           const presentation = JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).presentation;
           return [presentation.affinities[id], presentation.requestedPlacements?.[id] ?? null];
@@ -802,6 +807,7 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     await expect(row(moved)).toHaveCount(1);
     expect(await activeId()).toBe(moved);
     await expect(mode).toHaveText('Task Run');
+    await expect(page.locator('.hub-activity')).toHaveText('Hub Settings application verified.');
     await expect(target).toBeVisible();
     await expect(root).toHaveCount(0);
     expect((await settings())[moved]).toMatchObject({ runMode: 'task-run' });
@@ -831,6 +837,7 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     await dialog.getByRole('button', { name: 'Apply' }).click();
     await select(moved);
     await expect(page.getByRole('status').filter({ hasText: 'Runner currently blocks this setting.' })).toBeVisible();
+    await expect(page.locator('.hub-activity')).toBeEmpty();
     expect(await presentation()).toEqual(beforeRootChoice);
     expect(await settings()).toEqual(settingsBeforeRootChoice);
     await setModeAvailability(true);
@@ -957,6 +964,7 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     await expect.poll(() => page.evaluate(id => window.__dropOwner.canDropRunner(id, 'task-run', 'issue-run'), rejected.id))
       .toBe(true);
     const result = await page.evaluate(async () => {
+      const { hubActivityKey } = await import('/src/hub/HubActivity.tsx');
       const owner = window.__dropOwner;
       const read = window.__readDrop;
       const ready = read();
@@ -972,6 +980,18 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
       await window.__tryDrop();
       const refused = read();
       const refusedMode = config.current.run_mode;
+      const refusedActivity = hubActivityKey(undefined, session.control.config);
+      const rejectedReceipt = session.control.config.latestApplication.receipt;
+      const lock = Symbol();
+      if (!session.reserve(lock)) throw new Error('Fixture could not reserve the rejected Runner');
+      const blocked = await session.quick.change({ run_mode: 'issue-run' });
+      const blockedActivity = hubActivityKey(undefined, session.control.config);
+      const historyRetained = session.control.config.latestApplication.receipt === rejectedReceipt;
+      session.release(lock);
+      session.control.config.error = 'Previous settings failure';
+      await session.quick.selectProvider('claude');
+      const providerDetail = session.quick.detail;
+      const providerRequests = config.requests.filter(r => r.operation === 'session_config.select_provider');
       config.applyOutcome = '';
       const observed = [];
       const unsubscribe = owner.subscribe(() => observed.push(read()));
@@ -979,11 +999,18 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
       const accepted = read();
       unsubscribe();
       owner.dispose();
-      return { ready, confirmation, refused, refusedMode, observed, accepted };
+      return { ready, confirmation, refused, refusedMode, refusedActivity, blocked, blockedActivity, historyRetained,
+        providerDetail, providerRequests, observed, accepted };
     });
     expect(result.confirmation).toEqual({ command: '/clear', applies: 0, state: result.ready });
     expect(result.refused).toEqual(result.ready);
     expect(result.refusedMode).toBe('task-run');
+    expect(result.refusedActivity).toBe('activity.rejected');
+    expect(result.blocked).toEqual({ failure: { status: 'unavailable' } });
+    expect(result.blockedActivity).toBeUndefined();
+    expect(result.historyRetained).toBe(true);
+    expect(result.providerDetail).toMatchObject({ key: 'config.notSent' });
+    expect(result.providerRequests).toEqual([]);
     expect(result.accepted.settings).toEqual({ ...result.ready.settings, runMode: 'issue-run' });
     expect(result.accepted.writes).toBe(result.ready.writes + 1);
     expect(result.accepted.navigation.order).toEqual([rejected.id, rejected.peerId]);

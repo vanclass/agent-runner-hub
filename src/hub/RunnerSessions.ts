@@ -1044,8 +1044,7 @@ export class RunnerSessions {
       if (this.get(id) !== session || session.view.closing) return false;
       const reason = current() ? modeChangeBlock(session, mode) : msg('quick.dropChanged');
       if (!reason) return true;
-      session.quick.detail = reason;
-      this.changed();
+      session.quick.rejectBeforeDispatch(reason);
       return false;
     };
     if (!eligible()) return;
@@ -1060,8 +1059,7 @@ export class RunnerSessions {
         root = await pickRoot?.(session.view, mode, location?.kind === 'direct_root' ? location.path : '');
       } catch (reason) {
         if (this.get(id) === session && !session.view.closing) {
-          session.quick.detail = errorText(reason);
-          this.changed();
+          session.quick.rejectBeforeDispatch(errorText(reason));
         }
         return;
       }

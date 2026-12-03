@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { nativeSuite } from './suite.mjs';
 import { installationEntry } from '../../tests/native/webdriver/installation.mjs';
 import { configurationSelection, configurationPresentation } from '../../tests/native/webdriver/configuration.mjs';
-import { runnerReadOnly } from '../../tests/native/webdriver/runner-read-only.mjs';
+import { domainLocalAdd, runnerReadOnly } from '../../tests/native/webdriver/runner-read-only.mjs';
 import { rendererProbe } from '../../tests/native/webdriver/probe.mjs';
 import { languageCase } from '../../tests/native/webdriver/language.mjs';
 import { notificationSoundsCase, notificationSoundEventsCase } from '../../tests/native/webdriver/notification-sounds.mjs';
@@ -66,7 +66,7 @@ export async function runProbe(args, { smoke = false } = {}) {
   cases.push(issueSidebarLifecycle(values.get('--producer-source')));
   cases.push(issueSidebarLifecycle(values.get('--producer-source'), true));
   cases.push(attachmentWorkCase(runnerRoot, root));
-  cases.push(backgroundWorkspace(runnerRoot), runnerPoolCase(runnerRoot));
+  cases.push(backgroundWorkspace(runnerRoot), runnerPoolCase(runnerRoot), domainLocalAdd(runnerRoot));
   cases.push(parallelRecoveryCase(runnerRoot, root));
   cases.push(menuPresentation(runnerRoot));
   cases.push(quickSettings(runnerRoot));
