@@ -37,6 +37,91 @@ export function registerRunnerTabs({ test, expect, transport, configure, create,
       await fixture.publish('pty-1');
     });
   }
+  const requestExit = page => page.evaluate(() => {
+    window.__nativeFixture.nativeEvent('hub-exit-requested');
+    window.__nativeFixture.nativeEvent('hub-exit-requested');
+  });
+  const tray = page => page.evaluate(() => window.__nativeFixture.tray);
+  for (const hasTab of [false, true]) {
+    test(`tray exit proceeds immediately with ${hasTab ? 'settled' : 'no'} Runner tabs`, async ({ page }) => {
+      await ready(page, { tray: true });
+      if (hasTab) {
+        await create(page);
+        await expect(row(page, 'Runner 1').locator('.status-dot.idle')).toBeVisible();
+      }
+      await requestExit(page);
+      await expect.poll(async () => (await tray(page)).commands).toEqual(['project_management_settle', 'destroy']);
+      await expect(page.locator('dialog[open]')).toHaveCount(0);
+    });
+  }
+  test('tray exit lists active and unknown Runners, cancels to hidden, and confirms once', async ({ page }) => {
+    await ready(page, { tray: true }); await assign(page); await create(page);
+    await disableConfirmation(page);
+    await page.evaluate(async () => {
+      const fixture = window.__nativeFixture, session = fixture.sessions.get('pty-2');
+      session.control.activity = 'unknown';
+      await fixture.publish('pty-2');
+    });
+    const draft = page.locator('.runner-composer textarea');
+    await draft.fill('keep this unsent');
+    const before = await closeEvidence(page);
+    await requestExit(page);
+    const dialog = page.getByRole('dialog', { name: 'Exit Agent Runner Hub?' });
+    await expect(dialog).toBeVisible();
+    await expect(dialog.locator('dt')).toHaveText(['Runner 1', 'Runner 2']);
+    await expect(dialog.locator('dd')).toHaveText(['Active or unresolved work', 'Work status unknown']);
+    await expect(dialog).toHaveAccessibleDescription(/interrupt unfinished Runner work and discard unsaved input/);
+    await expect(dialog.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await expect(draft).toHaveValue('keep this unsent');
+    expect(await closeEvidence(page)).toEqual(before);
+    expect(await tray(page)).toMatchObject({ visible: false,
+      commands: ['is_visible', 'is_minimized', 'show', 'set_focus', 'is_visible', 'hide'] });
+    await requestExit(page);
+    await dialog.getByRole('button', { name: 'Exit Hub', exact: true }).click();
+    await expect.poll(async () => (await tray(page)).commands).toEqual([
+      'is_visible', 'is_minimized', 'show', 'set_focus', 'is_visible', 'hide',
+      'is_visible', 'is_minimized', 'show', 'set_focus', 'is_visible', 'project_management_settle', 'destroy',
+    ]);
+  });
+  test('tray exit fails closed and reports a confirmation presentation error', async ({ page }) => {
+    await ready(page, { tray: true }); await create(page);
+    await page.evaluate(async () => {
+      const fixture = window.__nativeFixture;
+      fixture.sessions.get('pty-1').control.unverified = true;
+      await fixture.publish('pty-1');
+      fixture.tray.failure = 'set_focus';
+    });
+    await requestExit(page);
+    await expect(page.getByRole('alert').filter({ hasText: 'Could not present or close the Hub exit confirmation' })).toBeVisible();
+    await expect(page.locator('dialog[open]')).toHaveCount(0);
+    expect(await tray(page)).toMatchObject({ visible: true,
+      commands: ['is_visible', 'is_minimized', 'show', 'set_focus', 'show'] });
+    await expect(row(page, 'Runner 1')).toBeVisible();
+  });
+  test('tray exit requires confirmation for unknown work alone in Korean', async ({ page }) => {
+    await ready(page, { tray: true }); await create(page);
+    await disableConfirmation(page);
+    await chooseAppPreference(page, 'settings', 'language', 'ko');
+    await page.keyboard.press('Escape');
+    await page.evaluate(async () => {
+      const fixture = window.__nativeFixture;
+      fixture.tray.visible = true;
+      fixture.sessions.get('pty-1').control.activity = 'unknown';
+      await fixture.publish('pty-1');
+    });
+    await requestExit(page);
+    const dialog = page.getByRole('dialog', { name: 'Agent Runner Hub를 종료할까요?' });
+    await expect(dialog.locator('dt')).toHaveText('Runner 1');
+    await expect(dialog.locator('dd')).toHaveText('작업 상태를 확인할 수 없음');
+    await expect(dialog.getByRole('button', { name: '허브 종료', exact: true })).toBeVisible();
+    await expect(dialog.getByRole('button', { name: '취소', exact: true })).toBeFocused();
+    await dialog.getByRole('button', { name: '취소', exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+    expect(await tray(page)).toMatchObject({ visible: true,
+      commands: ['is_visible', 'is_minimized', 'set_focus', 'is_visible'] });
+  });
   for (const language of ['en', 'ko']) for (const [outcome, state, label] of [
     ['succeeded', 'idle', ['Verified idle', '검증된 유휴 상태']], ['failed', 'idle', ['Verified idle', '검증된 유휴 상태']],
     ['interrupted', 'idle', ['Verified idle', '검증된 유휴 상태']],

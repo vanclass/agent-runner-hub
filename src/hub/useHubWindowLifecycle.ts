@@ -4,14 +4,17 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { errorText, i18n, type HubText } from './i18n';
 import type { RunnerSessions } from './RunnerSessions';
+import { useHubExitConfirmation } from './useHubExitConfirmation';
 
-export function useHubWindowLifecycle(sessions: Pick<RunnerSessions, 'intentionalShutdown'>,
+export function useHubWindowLifecycle(sessions: Pick<RunnerSessions, 'intentionalShutdown' | 'getRemovalTargets'>,
   settleProject: () => Promise<void>) {
   const [issue, setIssue] = useState<HubText>();
+  const { confirmExit, dialog } = useHubExitConfirmation(sessions.getRemovalTargets);
   useEffect(() => {
+    const lifetime = new AbortController();
     let removed = false;
     let shuttingDown = false;
-    let settling = false;
+    let exiting = false;
     const stops: UnlistenFn[] = [];
     const report = (error: unknown) => { if (!removed) setIssue(errorText(error)); };
     const shutdown = () => {
@@ -20,9 +23,10 @@ export function useHubWindowLifecycle(sessions: Pick<RunnerSessions, 'intentiona
       shuttingDown = true;
     };
     const exit = async () => {
-      if (shuttingDown || settling) return;
-      settling = true;
+      if (removed || shuttingDown || exiting) return;
+      exiting = true;
       try {
+        if (!await confirmExit(lifetime.signal) || removed) return;
         await settleProject();
         shutdown();
         await getCurrentWindow().destroy();
@@ -30,7 +34,7 @@ export function useHubWindowLifecycle(sessions: Pick<RunnerSessions, 'intentiona
         shuttingDown = false;
         report(error);
       } finally {
-        settling = false;
+        exiting = false;
       }
     };
     const keep = (stop: UnlistenFn) => {
@@ -58,9 +62,10 @@ export function useHubWindowLifecycle(sessions: Pick<RunnerSessions, 'intentiona
     void bind().catch(report);
     return () => {
       removed = true;
+      lifetime.abort();
       for (const stop of stops) stop();
       window.removeEventListener('beforeunload', shutdown);
     };
-  }, [sessions, settleProject]);
-  return issue;
+  }, [sessions, settleProject, confirmExit]);
+  return { issue, dialog };
 }

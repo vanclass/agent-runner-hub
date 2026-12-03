@@ -172,6 +172,8 @@
 .tab-close-target { margin: 0 0 16px; line-height: 20px; }
 .tab-close-target dt, #tab-close-other-tabs { color: var(--muted); }
 .tab-close-target dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+#hub-exit-targets dt { color: var(--text); font-weight: 600; overflow-wrap: anywhere; }
+#hub-exit-targets dd { color: var(--muted); font-weight: normal; }
 .tab-close-dialog p { margin: 0 0 12px; line-height: 21px; }
 #tab-close-other-tabs { margin-bottom: 16px; }
 .tab-close-actions { display: flex; justify-content: flex-end; gap: 12px; }

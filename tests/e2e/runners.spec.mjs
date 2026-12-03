@@ -57,6 +57,10 @@ registerSlashCommands({ test, expect, transport, configure, create, entry });
 
 async function transport(page, freshTarget, referenceOptions) {
   await page.addInitScript(({ freshTarget, referenceOptions }) => {
+    const tray = { visible: false, commands: [], failure: '' };
+    if (referenceOptions?.tray) {
+      Object.defineProperty(navigator, 'userAgent', { value: navigator.userAgent + ' Windows' });
+    }
     const sessions = new Map();
     const observed = new Map();
     const observationReads = [], snapshotReads = [];
@@ -143,7 +147,8 @@ async function transport(page, freshTarget, referenceOptions) {
     const nativeEvent = (event, payload, label = 'main') => {
       for (const [id, subscription] of listeners) {
         const receiver = subscription.target;
-        const matches = receiver.label === label && ['Window', 'Webview', 'WebviewWindow'].includes(receiver.kind);
+        const matches = receiver.kind === 'Any'
+          || receiver.label === label && ['Window', 'Webview', 'WebviewWindow'].includes(receiver.kind);
         if (subscription.event === event && matches) callbacks.get(id)({ event, id, payload });
       }
     };
@@ -154,6 +159,19 @@ async function transport(page, freshTarget, referenceOptions) {
       transformCallback: handler => { callbacks.set(++callback, handler); return callback; },
       unregisterCallback: () => {},
       invoke: async (command, args) => {
+        if (referenceOptions?.tray) {
+          if (command === 'configure_hub_tray' || command === 'desktop_work_toasts_settings'
+            || command === 'project_management_appearance') return;
+          if (command === 'project_management_settle' || command.startsWith('plugin:window|')) {
+            const action = command.replace('plugin:window|', '');
+            tray.commands.push(action);
+            if (action === tray.failure) throw new Error('Fixture could not present the window');
+            if (action === 'is_visible') return tray.visible;
+            if (action === 'is_minimized') return false;
+            if (action === 'show' || action === 'hide') tray.visible = action === 'show';
+            return null;
+          }
+        }
         if (command === 'hub_log' && referenceOptions?.captureHubLog) {
           const event = args.request.event;
           if (event) logRecords.push({ ...event, sequence: logRecords.length + 1, timestamp: Date.now() });
@@ -468,7 +486,7 @@ async function transport(page, freshTarget, referenceOptions) {
       pauseStage: () => { stageGate = new Promise(resolve => { releaseStage = resolve; }); },
       resumeStage: () => { stageGate = undefined; releaseStage(); },
       // Browser simulation only. The configured native content window emits by label.
-      nativeEvent,
+      nativeEvent, tray,
       dragListeners: () => [...listeners].filter(([, item]) => item.event.startsWith('tauri://drag-')).map(([id]) => id),
       drop: paths => nativeEvent('tauri://drag-drop', { paths, position: { x: -1, y: -1 } }),
       pauseWrites: () => { writeGate = new Promise(resolve => { releaseWrite = resolve; }); },

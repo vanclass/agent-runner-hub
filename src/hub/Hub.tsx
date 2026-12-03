@@ -81,7 +81,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
       Promise.reject(new Error(t('project.connectionProblem'))));
   const { pickRoot, dialog: rootDialog } = useRunnerRootDialog();
   useEffect(() => sessions.retain(), [sessions]);
-  const windowIssue = useHubWindowLifecycle(sessions, projectStatus.settle);
+  const { issue: windowIssue, dialog: exitDialog } = useHubWindowLifecycle(sessions, projectStatus.settle);
   useHubShortcuts(shortcuts, runners.map(runner => runner.id), selectedId === null && !!installation, {
     selectedId,
     select: id => { setSelectedId(id); requestAnimationFrame(() => {
@@ -181,6 +181,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
     {preferences.issue && <p role="alert" className="runner-error preferences-error">{tr(preferences.issue)}</p>}
     {sessions.workspace.issue && <p role="alert" className="runner-error">{tr(sessions.workspace.issue)}</p>}
     {windowIssue && <p role="alert" className="runner-error">{tr(windowIssue)}</p>}
+    {exitDialog}
     <div ref={workspace} className="shell-body">
       <Sidebar domains={domains} runners={allRunners}
         accountUsage={<AccountUsage store={accountUsage} />}

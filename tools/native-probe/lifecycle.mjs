@@ -8,6 +8,35 @@ async function endSession(browser, platform) {
   // Use the tray's persistence handoff. The in-process WebDriver listener
   // and its session retire with the Hub, which the native owner observes.
   await browser.execute(() => {
+    // Only fixture teardown is synthetic. Keep background windows hidden and
+    // let the real confirmation and shutdown owners settle the process.
+    const presentation = new Map([['is_visible', true], ['is_minimized', false], ['set_focus', null]]);
+    const response = command => presentation.get(command?.split('plugin:window|')[1]);
+    const fetch = window.fetch;
+    const bridge = window.chrome.webview, send = bridge.postMessage;
+    window.fetch = (input, init) => {
+      const url = new URL(input, location.href);
+      const value = url.hostname === 'ipc.localhost' ? response(decodeURIComponent(url.pathname.slice(1))) : undefined;
+      if (value === undefined) return fetch.call(window, input, init);
+      return Promise.resolve(new Response(JSON.stringify(value), {
+        headers: { 'Content-Type': 'application/json', 'Tauri-Response': 'ok' },
+      }));
+    };
+    bridge.postMessage = raw => {
+      const message = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      const value = response(message?.cmd);
+      if (value === undefined) return send.call(bridge, raw);
+      queueMicrotask(() => window.__TAURI_INTERNALS__.runCallback(message.callback, value));
+    };
+    const confirm = new MutationObserver(() => {
+      const action = document.querySelector('dialog[open]:has(#hub-exit-targets) .tab-close-confirm');
+      if (!action) return;
+      confirm.disconnect();
+      window.fetch = fetch;
+      bridge.postMessage = send;
+      action.click();
+    });
+    confirm.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['open'] });
     window.setTimeout(() => {
       void window.__TAURI_INTERNALS__.invoke('plugin:event|emit_to', {
         target: { kind: 'WebviewWindow', label: 'main' },

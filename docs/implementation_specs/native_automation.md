@@ -181,11 +181,14 @@ fails ownership verification instead of adopting another listener. Startup, driv
 connection and actual renderer readiness are separate checks.
 
 Windows restart and teardown deliver the Hub's explicit Exit event through the
-existing main WebView. The workspace save runs before native window destruction,
-and the process handle verifies normal exit and release of the in-process WebDriver
-listener. A close-window message would only hide the window. Background teardown
-requires no presentation or foreground activation. If graceful exit fails, the
-owner reports forced cleanup of its exact process handle as a failed teardown.
+existing main WebView. Teardown simulates the confirmation's window presentation
+and selects Exit in the DOM if the Hub asks for confirmation. The actual workspace
+save and native destruction still run, and the process handle verifies normal
+exit and WebDriver listener release. A close-window message would only hide the
+window. This teardown path stays nonactivating and exercises WebView admission.
+Actual Windows tray interaction needs trusted input on the fixture's tray icon.
+If graceful exit fails, the owner reports forced cleanup of its exact process
+handle as a failed teardown.
 
 The ordinary main window starts hidden and unfocusable. After a hidden DOM observation/action,
 Windows `SetWindowPos` places only that HWND on the primary monitor at `HWND_BOTTOM`

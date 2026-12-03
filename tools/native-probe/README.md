@@ -35,9 +35,9 @@ and profiles are removed automatically after process settlement. Cargo caches ar
 reusable local build outputs. Unsettled cleanup is a failure and leaves resources
 for the existing owner rather than attempting global process cleanup.
 
-Windows probes request Hub Exit through the existing main WebView for restart and
-teardown. This saves the workspace and exits without showing or focusing a
-background Hub. The process owner verifies exit and listener release.
+Windows probes [request Hub Exit through the main WebView](../../docs/implementation_specs/native_automation.md#windows-process-window-and-observation)
+for nonactivating restart and teardown. The process owner verifies exit and
+listener release.
 
 ## Scope
 

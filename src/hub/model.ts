@@ -3,6 +3,7 @@ import type { RunnerActivity } from './runnerControl';
 
 export type SidebarActivity = RunnerActivity | 'starting' | 'failed';
 export type RunnerRemovalRisk = 'settled' | 'active' | 'unknown';
+export type RunnerRemovalTarget = { id: string; name: string; risk: Exclude<RunnerRemovalRisk, 'settled'> };
 
 export type RunnerView = {
   readonly id: string;

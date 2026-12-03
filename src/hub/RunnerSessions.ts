@@ -6,7 +6,7 @@ import { RunnerInput } from './runnerInput';
 import { RunnerGeometry } from './runnerGeometry';
 import { RunnerControl, commandNamed, controlTiming, isRunnerCommand, typedRunArguments, type ControlSnapshot, type RunnerObservation } from './runnerControl';
 import { RunnerReferenceSelection } from './referenceSelection';
-import type { RunnerRemovalRisk, RunnerView } from './model';
+import type { RunnerRemovalRisk, RunnerRemovalTarget, RunnerView } from './model';
 import { SingleEntry, idleReason, type EntryDefaults } from './singleEntry';
 import { FailedSubmissionDrafts, prepareTaskRunInstruction, SubmissionQueue, submissionOutcome, type SubmissionReceipt } from './runnerSubmission';
 import { RunnerWorkspace, type RunnerTabRecord } from './RunnerWorkspace';
@@ -395,7 +395,7 @@ export class RunnerSession {
     return !execution.owned_execution_alive && !attention.foreground_interaction_active
       && !attention.restart_confirmation_required && !attention.termination_confirmation_active && !attention.account_setup_required;
   }
-  private get removalRisk(): RunnerRemovalRisk {
+  get removalRisk(): RunnerRemovalRisk {
     const { control } = this;
     const { activity, observation, deliveryIncomplete, results } = control.snapshot;
     const work = control.work.activity;
@@ -976,6 +976,14 @@ export class RunnerSessions {
     session.hubSelections = selections;
   }
   readonly getSnapshot = () => this.snapshot;
+  readonly getRemovalTargets = (): RunnerRemovalTarget[] => {
+    const targets: RunnerRemovalTarget[] = [];
+    for (const [id, session] of this.sessions) {
+      const risk = session.removalRisk;
+      if (risk !== 'settled') targets.push({ id, name: session.view.name, risk });
+    }
+    return targets;
+  };
   readonly subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   private restorationScheduled = false;
   private scheduleSelectionRestoration() {

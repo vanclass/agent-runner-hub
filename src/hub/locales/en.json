@@ -317,6 +317,16 @@
     "navigationInvalid": "{{previous}} Saved Runner navigation was invalid. Valid tabs were restored.",
     "navigationSaveFailed": "Could not save Runner navigation. The saved layout was kept."
   },
+  "hubExit": {
+    "title": "Exit Agent Runner Hub?",
+    "consequence": "Exiting Hub may interrupt unfinished Runner work and discard unsaved input.",
+    "active": "Active or unresolved work",
+    "unknown": "Work status unknown",
+    "cancel": "Cancel",
+    "confirm": "Exit Hub",
+    "windowHidden": "Hub window is still hidden.",
+    "presentationFailed": "Could not present or close the Hub exit confirmation. {{detail}}"
+  },
   "tabs": {
     "close": "Remove Runner tab",
     "removeNamed": "Remove {{name}} tab",
