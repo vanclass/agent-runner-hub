@@ -3,6 +3,7 @@ import { hubStorage } from './hubStorage';
 import { emptyPresentation, type NavigationPresentation, type RunMode } from './RunnerNavigation';
 import { runModes } from './runnerWork';
 import { recoveryRecord, type RecoveryRecord } from './RunnerRecovery';
+import { failureRecord, type RunnerFailure } from './RunnerTabRestoration';
 export type VerifiedContext = {
   target: { binding_state: string; owner: string; project: string };
   runMode: string;
@@ -18,6 +19,7 @@ export type RunnerTabRecord = {
   lastVerified?: VerifiedContext;
   recoveryHint?: VerifiedContext;
   recovery?: RecoveryRecord;
+  failure?: RunnerFailure;
 };
 export const runnerWorkspaceKey = 'agent-runner-hub.workspace.v1';
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -41,8 +43,10 @@ function record(value: unknown): RunnerTabRecord | undefined {
   if (value.recoveryHint !== undefined && !recoveryHint) return;
   // Explicit projection: process/control identities, drafts and instructions never cross this boundary.
   // Recovery validates the committed mode and reference as one record, independently of presentation metadata.
+  const failure = failureRecord(value.failure);
   return { id: value.id, name: value.name, createdOrder: value.createdOrder as number,
-    installationRoot: value.installationRoot, launchOnOpen: value.manualRecoveryRequired !== true && value.launchOnOpen,
+    installationRoot: value.installationRoot, launchOnOpen: value.launchOnOpen,
+    ...(failure ? { failure } : {}),
     ...(value.manualRecoveryRequired === true ? { manualRecoveryRequired: true as const } : {}),
     ...(lastVerified ? { lastVerified } : {}), ...(recoveryHint ? { recoveryHint } : {}),
     ...(value.recovery !== undefined ? { recovery: recoveryRecord(value.recovery) ?? { state: 'unverified' as const } } : {}) };

@@ -35,7 +35,88 @@ export function registerAutoRecovery({ test, expect, transport }) {
   const mounted = (page, operation, argument) => mountedRunner({ execute: (fn, ...args) =>
     page.evaluate(({ source, args }) => Function('return (' + source + ')')()(...args), { source: String(fn), args }) }, operation, argument);
   const terminal = (page, text) => mounted(page, 'buffer', text);
+  const retainedOutput = page => page.locator('.runner-failure-output pre');
   const restoreRecords = contexts.map(({ runMode, reference }) => ({ runMode, reference, state: 'eligible' }));
+  test('restored tabs and rapid sidebar additions connect independently after a slow startup', async ({ page }) => {
+    await page.clock.install();
+    await seed(page, restoreRecords.slice(0, 2), { recoveryContexts: contexts, pendingStartups: ['pty-1'] });
+    await expect.poll(async () => (await calls(page)).map(call => call.reference)).toEqual([contexts[1].reference]);
+    await page.locator('.add-runner').first().evaluate(button => { button.click(); button.click(); });
+    await expect(page.locator('.runner-row')).toHaveCount(4);
+    await expect.poll(() => page.evaluate(() => [...window.__nativeFixture.sessions.keys()])).toHaveLength(5);
+    await page.locator('.runner-row .nav-row').first().click();
+    await page.clock.fastForward(45000);
+    await expect(page.getByText('Waiting for Runner to connect…')).toBeVisible();
+    await expect(page.locator('.runner-composer textarea')).toBeDisabled();
+    await page.evaluate(async () => {
+      const fixture = window.__nativeFixture;
+      fixture.sessions.get('pty-1').control.state = 'ready';
+      await fixture.publish('pty-1', true);
+    });
+    await expect.poll(async () => (await calls(page)).map(call => call.reference))
+      .toEqual([contexts[0].reference, contexts[1].reference]);
+    await expect(page.locator('.runner-composer textarea')).toBeEnabled();
+    expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
+  });
+  test('failed tab retains its exit and output after Hub reload before Recover', async ({ page }) => {
+    await seed(page, [undefined]);
+    const row = page.locator('.runner-row .nav-row');
+    await row.click();
+    await expect(page.locator('.runner-composer textarea')).toBeEnabled();
+    await page.evaluate(() => {
+      const fixture = window.__nativeFixture;
+      fixture.emit('pty-1', 'Workload stopped at its own failure boundary\r\n');
+      fixture.exit('pty-1', 31, undefined, { error: 'Fixture process failure' });
+    });
+    await expect(retainedOutput(page)).toContainText('Workload stopped at its own failure boundary');
+    const before = (await saved(page)).tabs[0];
+    expect(before.failure.exitCode).toBe(31);
+    await page.reload();
+    await row.click();
+    expect((await saved(page)).tabs[0]).toMatchObject({ id: before.id, launchOnOpen: false, failure: before.failure });
+    await expect(retainedOutput(page)).toContainText('Workload stopped at its own failure boundary');
+    await expect(page.locator('.runner-output-diagnostic')).toContainText(/31.*Fixture process failure/s);
+    await expect(page.getByRole('button', { name: 'Recover', exact: true })).toBeEnabled();
+  });
+
+  test('a disconnected live tab can recover through a fresh Runner', async ({ page }) => {
+    await seed(page, [undefined]);
+    await page.locator('.runner-row .nav-row').click();
+    await expect(page.locator('.runner-composer textarea')).toBeEnabled();
+    await page.evaluate(async () => {
+      const fixture = window.__nativeFixture;
+      fixture.sessions.get('pty-1').control.state = 'disconnected';
+      await fixture.publish('pty-1');
+    });
+    await expect(page.locator('.runner-composer textarea')).toBeDisabled();
+    await page.getByRole('button', { name: 'Recover', exact: true }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Recover', exact: true }).click();
+    await expect(page.locator('.runner-composer textarea')).toBeEnabled();
+    await expect.poll(async () => (await terminal(page))?.identity.session).not.toBe('pty-1');
+    expect(await page.evaluate(() => window.__nativeFixture.closed)).toContain('pty-1');
+  });
+
+  test('transient Hub displays failed output without writing the persistent workspace', async ({ page }) => {
+    await transport(page);
+    await page.addInitScript(() => { window.__HUB_TRANSIENT__ = true; });
+    await page.goto('/');
+    await page.getByLabel('AgentRunner location', { exact: true }).fill('/fixture/install');
+    await page.getByRole('button', { name: 'Verify and Start', exact: true }).click();
+    await page.locator('.add-runner').first().click();
+    await expect(page.locator('.runner-composer textarea')).toBeEnabled();
+    const { session } = (await terminal(page)).identity;
+    await page.evaluate(id => {
+      const fixture = window.__nativeFixture;
+      fixture.emit(id, 'Transient failure output\r\n');
+      fixture.exit(id, 29, undefined, { error: 'Transient process failure' });
+    }, session);
+    await expect(retainedOutput(page)).toContainText('Transient failure output');
+    expect(await saved(page)).toBeNull();
+    await page.reload();
+    await expect(page.locator('.runner-row')).toHaveCount(0);
+    await expect(retainedOutput(page)).toHaveCount(0);
+  });
+
   for (const scenario of ['adopts the exact context', 'retains failed evidence',
     'keeps crash output after launch failure', 'keeps the latest of consecutive crashes']) {
     test(`manual crash recovery ${scenario}`, async ({ page }) => {
@@ -70,10 +151,10 @@ export function registerAutoRecovery({ test, expect, transport }) {
       await expect(page.locator('.runner-output-diagnostic').first()).toContainText('Fixture crash');
       await expect(page.locator('.runner-composer textarea')).toBeDisabled();
       await expect(page.locator('.runner-quick-settings .quick-grid > button').first()).toBeDisabled();
-      expect((await mounted(page, 'state')).assignmentAvailable).toBe(false);
+      await expect(page.locator('.runner-terminal .xterm')).toHaveCount(0);
       await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
       await row.locator('.nav-row').click();
-      await expect.poll(async () => (await terminal(page))?.full).toContain('Retained crash line 0');
+      await expect(retainedOutput(page)).toContainText('Retained crash line 0');
       expect(await page.evaluate(() => window.__nativeFixture.count())).toBe(launches);
       expect(await calls(page)).toEqual([]);
       expect((await saved(page)).tabs[0]).toMatchObject({ id, launchOnOpen: false, manualRecoveryRequired: true, recovery: record });
@@ -82,8 +163,7 @@ export function registerAutoRecovery({ test, expect, transport }) {
       if (failLaunch) {
         await expect(page.locator('.runner-output-diagnostic').first()).toContainText('fixture process launch failed');
         await expect(page.getByRole('button', { name: 'Recover', exact: true })).toBeEnabled();
-        await page.getByRole('button', { name: 'Crash output' }).click();
-        await expect.poll(async () => (await terminal(page))?.full).toContain('Retained crash line 0');
+        await expect(retainedOutput(page)).toContainText('Retained crash line 0');
         expect(await calls(page)).toEqual([]);
         expect((await saved(page)).tabs[0].recovery).toEqual(record);
         return;
@@ -92,12 +172,13 @@ export function registerAutoRecovery({ test, expect, transport }) {
       if (!fail) {
         await expect.poll(async () => (await saved(page)).tabs[0].launchOnOpen).toBe(true);
         await expect.poll(async () => (await terminal(page))?.full).toContain('pure-direct-run second');
+        expect((await saved(page)).tabs[0]).not.toHaveProperty('failure');
         expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
         return;
       }
       await expect(page.locator('.runner-output-diagnostic')).toContainText('RECOVERY_RECEIPT_UNVERIFIED');
       await page.getByRole('button', { name: 'Crash output' }).click();
-      await expect.poll(async () => (await terminal(page))?.full).toContain('Retained crash line 0');
+      await expect(retainedOutput(page)).toContainText('Retained crash line 0');
       await expect(page.locator('.runner-output-diagnostic').first()).toContainText('Fixture crash');
       await page.getByRole('button', { name: 'Crash output' }).click();
       const replacement = (await terminal(page)).identity.session;
@@ -118,20 +199,14 @@ export function registerAutoRecovery({ test, expect, transport }) {
         });
         await page.getByRole('button', { name: 'Recover', exact: true }).click();
         await expect(page.locator('.runner-output-diagnostics').getByRole('status')).toBeVisible();
-        await expect.poll(async () => (await terminal(page))?.full).toContain('Latest crash output');
+        await expect(retainedOutput(page)).toContainText('Latest crash output');
         await expect(page.locator('.runner-output-diagnostic').first()).toContainText('Latest fixture crash');
         await page.evaluate(() => window.__releaseCrashLaunch());
         await expect(page.getByRole('button', { name: 'Recover', exact: true })).toBeEnabled();
-        await page.getByRole('button', { name: 'Crash output' }).click();
-        await expect.poll(async () => (await terminal(page))?.full).toContain('Latest crash output');
-        expect((await terminal(page)).full).not.toContain('Retained crash line 0');
+        await expect(retainedOutput(page)).toContainText('Latest crash output');
+        await expect(retainedOutput(page)).not.toContainText('Retained crash line 0');
         await expect(page.locator('.runner-output-diagnostics')).toContainText('fixture process launch failed');
-        expect((await saved(page)).tabs[0]).toMatchObject({ manualRecoveryRequired: true, launchOnOpen: false });
-        await page.reload();
-        await row.locator('.nav-row').click();
-        await expect(row.locator('.status-dot')).toHaveClass('status-dot failed');
-        await expect(page.getByRole('button', { name: 'Recover', exact: true })).toBeEnabled();
-        expect(await calls(page)).toEqual([]);
+        expect((await saved(page)).tabs[0]).toMatchObject({ manualRecoveryRequired: true, launchOnOpen: true });
         return;
       }
       await page.locator('.runner-composer textarea').fill('Subsequent work');
@@ -141,7 +216,7 @@ export function registerAutoRecovery({ test, expect, transport }) {
       await page.evaluate(id => { window.__nativeFixture.sessions.get(id).feature.mode = 'admitted'; }, replacement);
       await expect(page.locator('.runner-output-diagnostic')).toHaveCount(0);
       expect((await saved(page)).tabs[0]).toMatchObject({
-        launchOnOpen: false, manualRecoveryRequired: true, recovery: { ...record, state: 'attempting' },
+        launchOnOpen: true, manualRecoveryRequired: true, recovery: { ...record, state: 'attempting' },
       });
       await page.evaluate(id => {
         const f = window.__nativeFixture;
@@ -155,7 +230,7 @@ export function registerAutoRecovery({ test, expect, transport }) {
         f.notify(replacement, 'recovery.changed', f.connectedRecovery(session));
       }, { replacement, context });
       expect((await saved(page)).tabs[0]).toMatchObject({
-        launchOnOpen: false, manualRecoveryRequired: true, recovery: record,
+        launchOnOpen: true, manualRecoveryRequired: true, recovery: record,
       });
       await page.evaluate(id => { window.__nativeFixture.sessions.get(id).feature.mode = 'succeeded'; }, replacement);
       await expect(page.locator('.runner-composer textarea')).toHaveValue('');
@@ -287,12 +362,14 @@ export function registerAutoRecovery({ test, expect, transport }) {
     expect(await calls(page)).toEqual([]);
   });
   test('connected recovery keeps work after uncertain receipt and drops explicitly removed tabs', async ({ page }) => {
-    await seed(page, [restoreRecords[2]], { recoveryContexts: contexts, recoveryResults: { 'pty-1': 'partial' } });
+    await seed(page, [restoreRecords[2]], { recoveryContexts: contexts, recoveryResults: { 'pty-1': 'queued' } });
     await expect.poll(() => calls(page)).toHaveLength(1);
     await expect.poll(async () => (await saved(page)).tabs[0].recovery.state).toBe('attempting');
     await page.reload();
     await page.locator('.runner-row .nav-row').click();
     await expect(page.locator('.runner-output-diagnostic')).toContainText('RECOVERY_PRIOR_ATTEMPT_UNCERTAIN');
+    await expect(page.locator('.runner-composer textarea')).toBeEnabled();
+    expect((await saved(page)).tabs[0].recovery).toEqual({ ...restoreRecords[2], state: 'attempting' });
     expect(await calls(page)).toEqual([]);
     await page.locator('.runner-row .nav-row').click({ button: 'middle' });
     await page.getByRole('dialog').locator('.tab-close-confirm').click();

@@ -13,7 +13,7 @@ import { hubLogCase } from '../../tests/native/webdriver/hub-log.mjs';
 import { subagentRun } from '../../tests/native/webdriver/subagent.mjs';
 import { terminalCommands } from '../../tests/native/webdriver/terminal-presentation.mjs';
 import { terminalGeometryCase } from '../../tests/native/webdriver/terminal-geometry.mjs';
-import { runnerToastCase, semanticWorkCase } from '../../tests/native/webdriver/semantic-work.mjs';
+import { parallelRecoveryCase, runnerToastCase, semanticWorkCase } from '../../tests/native/webdriver/semantic-work.mjs';
 import { singleEntryIssueCase } from '../../tests/native/webdriver/single-entry-issue.mjs';
 import { issueSidebarLifecycle } from '../../tests/native/webdriver/issue-sidebar-lifecycle.mjs';
 import { domInteractions } from '../../tests/native/webdriver/dom-interactions.mjs';
@@ -66,6 +66,7 @@ export async function runProbe(args, { smoke = false } = {}) {
   cases.push(issueSidebarLifecycle(values.get('--producer-source'), true));
   cases.push(attachmentWorkCase(runnerRoot, root));
   cases.push(backgroundWorkspace(runnerRoot));
+  cases.push(parallelRecoveryCase(runnerRoot, root));
   cases.push(menuPresentation(runnerRoot));
   cases.push(quickSettings(runnerRoot));
   cases.push(taskInterruptCase(runnerRoot, values.get('--task-target')));

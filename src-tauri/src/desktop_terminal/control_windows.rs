@@ -213,7 +213,6 @@ fn serve(read: &OwnedHandle, write: &OwnedHandle, protocol: &mut Protocol, key: 
     let mut incoming = Vec::<u8>::new();
     let mut outgoing = Vec::<u8>::new();
     let mut deferred = std::collections::VecDeque::new();
-    let started = Instant::now();
     while !stopped.load(Ordering::Acquire) {
         let mut available = 0;
         if unsafe { PeekNamedPipe(read.as_raw_handle(), std::ptr::null_mut(), 0,
@@ -301,9 +300,6 @@ fn serve(read: &OwnedHandle, write: &OwnedHandle, protocol: &mut Protocol, key: 
         }
         protocol.expire_presentations();
         if protocol.expire_completion() { snapshot(protocol); }
-        if protocol.connection.is_none() && started.elapsed() > Duration::from_secs(30) {
-            return Err("Runner did not provide a v1 control hello");
-        }
         thread::sleep(Duration::from_millis(10));
     }
     Ok(())

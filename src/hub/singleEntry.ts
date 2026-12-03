@@ -1,7 +1,7 @@
 import { msg, errorText, HubError, type HubText } from './i18n';
 import { HubSelections, type EntryCatalogAccess } from './HubSelections';
 import type { RunnerSession } from './RunnerSessions';
-import { commandNamed, controlTiming, isRunnerCommand, type RunnerObservation } from './runnerControl';
+import { commandNamed, isRunnerCommand, type RunnerObservation } from './runnerControl';
 import { FailedSubmissionDrafts, SubmissionQueue, submissionOutcome, submitConfiguredWork, type SubmissionReceipt } from './runnerSubmission';
 import { copy, type ConfigAccount, type SessionProvider } from './runnerConfigContract';
 import { RunnerReferenceSelection } from './referenceSelection';
@@ -142,7 +142,8 @@ export class SingleEntry {
       if (session.view.status !== 'running') throw new HubError(session.view.detail || msg('runtime.entry.launchFailed'));
       const control = session.control;
       if (submission.command && !assigned.reused) {
-        const ready = await control.when(() => control.snapshot.state === 'ready' ? true : undefined, controlTiming.connectMs);
+        const ready = await control.when(() => control.tabClosing || control.connectionFailed ? false
+          : control.snapshot.state === 'ready' ? true : undefined);
         if (!ready) throw new HubError(msg('runtime.control.unavailable'));
       } else await control.fresh(true);
       const reason = assigned.reused ? idleReason(session) : '';

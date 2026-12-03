@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { defineNativeCase, BlockedPrerequisite, UnverifiedObservation } from '../../../tools/native-probe/case.mjs';
 import { startupMs, subagentCompletionMs } from '../../../tools/native-probe/limits.mjs';
-import { inspection, planRequest, readyInstalledHub, stopWatching, visibleConnection, visibleConfiguration } from './runner-flow.mjs';
+import { inspection, planRequest, readyInstalledHub, stopWatching, visibleConnection, visibleConfiguration, watchObservations } from './runner-flow.mjs';
 import { executionReleased, observeSession, workSubmissions, workObservations } from './runner-observations.mjs';
 import { HubActions } from './hub-actions.mjs';
 import { mountedRunner } from './mounted-runner.mjs';
@@ -294,6 +294,66 @@ export function semanticWorkCase(runnerRoot, workRoot, route = 'runner', present
       }));
       assert.deepEqual(rendered, { visibility: 'visible', semanticRenderers: 0 });
       return { terminal: terminal.rect, composer: composer.rect };
+    }
+  });
+}
+
+export function parallelRecoveryCase(runnerRoot, workRoot) {
+  const workspaceTabs = browser => browser.execute(() =>
+    JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).tabs);
+  return defineNativeCase({
+    id: 'parallel-workspace-recovery', presentation: 'background',
+    async ready(browser) {
+      await browser.waitUntil(() => browser.execute(() => document.readyState === 'complete'
+        && !!document.querySelector('.installation-setup[open], .shell-body')));
+    },
+    async run(browser) {
+      await readyInstalledHub(browser, runnerRoot);
+      const hub = new HubActions(browser), retained = [];
+      try {
+        for (let index = 0; index < 2; index++) {
+          await hub.addRunner();
+          const connection = await visibleConnection(browser, runnerRoot);
+          await semanticWork(browser, hub, connection, workRoot, 'runner', false);
+          let tab;
+          await hub.wait(async () => {
+            tab = (await workspaceTabs(browser)).find(tab => tab.id === connection.tab);
+            return tab?.recovery?.reference?.family === 'direct-run';
+          }, 'Completed work did not publish an exact Direct recovery reference');
+          retained.push({ id: tab.id, reference: tab.recovery.reference });
+        }
+        assert.notDeepEqual(retained[0].reference, retained[1].reference);
+        return { retained };
+      } finally { await stopWatching(browser); }
+    },
+    async afterRestart(browser, { retained }) {
+      const hub = new HubActions(browser);
+      await watchObservations(browser);
+      try {
+        await hub.wait(() => browser.execute(() => document.querySelectorAll('.runner-row').length === 2),
+          'Hub did not restore both tabs');
+        await browser.execute(() => { const add = document.querySelector('.add-runner'); add.click(); add.click(); });
+        const nativeSessions = [];
+        await hub.wait(async () => (await workspaceTabs(browser)).length === 4, 'Rapid Add did not persist both tabs');
+        for (const tab of await workspaceTabs(browser)) {
+          await hub.tabs.select(tab.id);
+          const connection = await visibleConnection(browser, runnerRoot);
+          nativeSessions.push(connection.session);
+          const saved = retained.find(item => item.id === tab.id);
+          if (!saved) continue;
+          await hub.wait(async () => await hub.terminal.find('HUB_LONG_COMPOSER_ACCEPTANCE') >= 0,
+            'Runner-owned replay did not reach the restored terminal');
+          await hub.wait(async () => (await mountedRunner(browser, 'quick-state'))?.quick,
+            'Recovered Runner Quick Settings are unavailable');
+          assert.deepEqual((await workspaceTabs(browser)).find(item => item.id === tab.id).recovery.reference, saved.reference);
+          const snapshot = await hub.observations.snapshot(connection);
+          assert.equal(workSubmissions(snapshot).length, 0);
+          assert.ok(executionReleased(snapshot));
+          assert.equal((await hub.instructionState('runner')).disabled, false);
+        }
+        assert.equal(new Set(nativeSessions).size, 4);
+        return { restoredTabs: retained.map(tab => tab.id), distinctPtySessions: nativeSessions.length, autoResume: false };
+      } finally { await stopWatching(browser); }
     }
   });
 }

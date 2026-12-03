@@ -574,6 +574,21 @@ fn completion_timeout_preserves_fifo_correlation_and_does_not_replay() {
 }
 
 #[test]
+fn initial_observation_accepts_authenticated_readiness_after_a_long_startup() {
+    let mut protocol = Protocol::new(42, "expected".into());
+    protocol.hello(&hello()).unwrap();
+    protocol.request(None, "private").unwrap();
+    protocol.pending.get_mut(&1).unwrap().started = Instant::now() - Duration::from_secs(120);
+    assert!(!protocol.expire_completion());
+    assert_eq!(protocol.snapshot.state, "connecting");
+    let mut reply = packet(1, "accepted", "completed");
+    reply["observation"] = observation();
+    protocol.response(reply).unwrap();
+    assert_eq!(protocol.snapshot.state, "ready");
+    assert!(protocol.snapshot.observation.is_some());
+}
+
+#[test]
 fn expired_observation_cannot_replace_a_newer_authoritative_view() {
     let mut p = ready();
     p.request(None, "private").unwrap();

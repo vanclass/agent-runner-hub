@@ -235,10 +235,9 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
       const oldIssue = await ids(issue), oldTask = await ids(task);
       await page.evaluate(outcome => {
         const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
-        let first = true;
+        let launches = 0;
         native.invoke = async (command, args) => {
-          if (command !== 'pty_open' || !first) return invoke(command, args);
-          first = false;
+          if (command !== 'pty_open' || ++launches !== 2) return invoke(command, args);
           const id = await invoke(command, args);
           const config = window.__nativeFixture.sessions.get(id).feature.config;
           config.current.target = 'project:Exact';
@@ -255,7 +254,7 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
           return id;
         };
       }, outcome);
-      // Consume the ready Spare before holding the next fresh open.
+      // Hold the second independent Issue launch while allowing the first to proceed.
       await issue.locator('.add-runner').evaluate(button => { button.click(); button.click(); });
       await expect(issue.locator('.runner-row')).toHaveCount(oldIssue.length + 2);
       const held = await issue.locator('.runner-row.active').getAttribute('data-runner-id');

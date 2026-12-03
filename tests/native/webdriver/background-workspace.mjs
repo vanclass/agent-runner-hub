@@ -144,6 +144,8 @@ export function backgroundWorkspace(runnerRoot) {
       const hub = new HubActions(browser);
       const { tabs, settings, observations } = hub;
       const { first, second, savedMode } = before;
+      await hub.wait(async () => ordered(await tabs.inventory()).length === 2,
+        'Hub did not publish the two restored Runner tabs');
       const restored = await tabs.inventory();
       assert.deepEqual(ordered(restored), [second, first]);
       assert.equal(restored.domains[0].tabs[1].name, 'Background acceptance');

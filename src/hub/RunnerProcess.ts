@@ -1,0 +1,95 @@
+import { openPty, type Pty, type PtyExit, type PtyRequest } from '../../.project-config/managed/web-app-desktop/terminal/bridge';
+import { errorText, msg, type HubText } from './i18n';
+import { launchFailure } from './runnerInstallation';
+
+type ProcessEvent = { kind: 'started' } | { kind: 'exit'; exit: PtyExit }
+  | { kind: 'launch-failed'; detail: HubText };
+
+export class RunnerProcess {
+  private handle?: Pty;
+  private opening?: Promise<void>;
+  private closing?: Promise<boolean>;
+  private state: 'not-created' | 'opening' | 'unknown' | 'open' | 'closing' | 'settled' | 'failed' = 'not-created';
+  private nativeFailure?: string;
+  private pendingInput: Uint8Array[] = [];
+  get pty() { return this.handle; }
+  get running() { return this.state === 'open'; }
+  get settled() { return this.state === 'settled' || this.state === 'not-created'; }
+  get exited() { return this.state === 'settled' || this.state === 'failed'; }
+  terminationIssue?: HubText;
+
+  constructor(private control: { start(id: string): void; receive(update: unknown): void },
+    private event: (event: ProcessEvent) => void,
+    private output: (bytes: Uint8Array, consumed: () => void) => void,
+    private error: (reason: unknown) => void) {}
+
+  write(bytes: Uint8Array) {
+    if (this.closing || this.exited) return;
+    if (!this.handle) this.pendingInput.push(bytes);
+    else void this.handle.write(bytes).catch(this.error);
+  }
+
+  open(request: PtyRequest & { runnerLocation: string }) {
+    if (this.closing) return Promise.resolve();
+    return this.opening ??= this.launch(request);
+  }
+
+  private async launch(request: PtyRequest & { runnerLocation: string }) {
+    this.state = 'opening';
+    const early: { id: string; update: unknown }[] = [];
+    try {
+      this.handle = await openPty(request, this.output, exit => {
+        if (this.handle && exit.id !== this.handle.id) return;
+        this.state = exit.settled ? 'settled' : 'failed';
+        this.nativeFailure = exit.terminationError;
+        this.pendingInput = [];
+        this.terminationIssue = exit.settled ? undefined : this.terminationDiagnostic();
+        this.event({ kind: 'exit', exit });
+      }, this.error, (id, update) => {
+        if (!this.handle) early.push({ id, update });
+        else if (this.handle.id === id) this.control.receive(update);
+      });
+    } catch (reason) {
+      const failure = launchFailure(request.runnerLocation, reason);
+      this.state = failure.notCreated ? 'not-created' : 'unknown';
+      this.pendingInput = [];
+      this.event({ kind: 'launch-failed', detail: failure.detail });
+      return;
+    }
+    if (this.exited || this.closing) { this.pendingInput = []; return; }
+    this.state = 'open';
+    this.control.start(this.handle.id);
+    for (const bytes of this.pendingInput.splice(0)) this.write(bytes);
+    this.event({ kind: 'started' });
+    for (const { id, update } of early) if (id === this.handle.id) this.control.receive(update);
+  }
+
+  close() {
+    return this.closing ??= this.settleClose().finally(() => { this.closing = undefined; });
+  }
+
+  private terminationDiagnostic(reason?: unknown) {
+    const diagnostic = reason ? errorText(reason) : this.nativeFailure;
+    const code = reason && typeof reason === 'object' && 'code' in reason && typeof reason.code === 'string' ? reason.code : '';
+    if (this.nativeFailure || code === 'termination-failed')
+      return msg('lifecycle.terminationFailed', { code: code || 'termination-failed', diagnostic });
+    return diagnostic ? msg('lifecycle.terminationUnknownDetail', { code, diagnostic }) : msg('lifecycle.terminationUnknown');
+  }
+
+  private async settleClose() {
+    try {
+      await this.opening;
+      if (!this.settled && this.handle) {
+        if (!this.exited) this.state = 'closing';
+        if (await this.handle.close()) this.state = 'settled';
+        const deadline = performance.now() + 10000;
+        while (!this.exited && performance.now() < deadline)
+          await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      this.terminationIssue = this.settled ? undefined : this.terminationDiagnostic();
+    } catch (reason) {
+      if (!this.settled) this.terminationIssue = this.terminationDiagnostic(reason);
+    }
+    return this.settled;
+  }
+}

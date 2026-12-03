@@ -28,7 +28,7 @@ export function typedRunArguments(text: string) {
   if (candidate.length > 4 && candidate.startsWith('/run') && runnerWhitespace.test(candidate[4])) return candidate.slice(5);
 }
 
-export const controlTiming = Object.freeze({ connectMs: 35000, refreshMs: 5000, completionMs: 65000 });
+export const controlTiming = Object.freeze({ refreshMs: 5000, completionMs: 65000 });
 // Matches the native clipboard staging security ceiling, not image discovery capacity.
 export const clipboardMaxBytes = 64 * 1024 * 1024;
 
@@ -135,7 +135,6 @@ export class RunnerControl {
   hidden = new Set<string>();
   order: string[] = [];
   private id?: string;
-  private startup?: ReturnType<typeof setTimeout>;
   private reading?: Promise<ControlSnapshot>;
   private syncing = false;
   private readonly listeners = new Set<() => void>();
@@ -166,8 +165,9 @@ export class RunnerControl {
       run, controlTiming.completionMs, changed);
     this.recovery = new RunnerRecovery(undefined, false, {
       completionMs: controlTiming.completionMs,
-      ready: async () => !!await this.when(() => this.snapshot.state === 'ready' && this.snapshot.observationCurrent
-        && !this.snapshot.deliveryIncomplete ? true : undefined, controlTiming.connectMs),
+      ready: async () => !!await this.when(() => this.tabClosing || this.connectionFailed ? false
+        : this.snapshot.state === 'ready' && this.snapshot.observationCurrent
+          && !this.snapshot.deliveryIncomplete ? true : undefined),
       restoreMode: mode => this.observationFresh && this.snapshot.observation?.run_mode === mode
         ? Promise.resolve(true) : this.config.restoreMode(mode),
       submit: request => invoke<FeatureAdmission>('runner_feature', { id: this.id, request: { feature: 'recovery', request } }),
@@ -215,7 +215,6 @@ export class RunnerControl {
   start(id: string) {
     this.id = id;
     this.images.start(id);
-    this.startup = setTimeout(() => this.stop(msg('runtime.control.freshUnavailable')), controlTiming.connectMs);
   }
   covers(topic: string) { return !!this.snapshot.coverage?.includes(topic); }
   fresh(reuseCurrent = false): Promise<ControlSnapshot> {
@@ -224,7 +223,7 @@ export class RunnerControl {
   }
   private async readObservation(reuseCurrent: boolean) {
     if (this.snapshot.state === 'connecting')
-      await this.when(() => this.snapshot.state !== 'connecting' ? true : undefined, controlTiming.connectMs);
+      await this.when(() => this.tabClosing || this.snapshot.state !== 'connecting' ? true : undefined);
     const available = () => this.snapshot.state === 'ready' && !this.work.busy && !this.config.busy;
     if (reuseCurrent && this.observationFresh && available()) return this.snapshot;
     const after = this.snapshot.observationSerial ?? 0, failed = this.snapshot.observationFailure?.requestId;
@@ -246,6 +245,10 @@ export class RunnerControl {
   get observationFresh() {
     return this.snapshot.state === 'ready' && this.snapshot.observationCurrent === true
       && this.covers('runner.observation.changed');
+  }
+  get connectionFailed() {
+    return this.snapshot.state === 'disconnected' || (this.snapshot.state === 'ready'
+      && !this.snapshot.observation && !!this.snapshot.observationFailure);
   }
   receive(message: unknown) {
     if (this.stopped || !this.id) return;
@@ -271,7 +274,6 @@ export class RunnerControl {
       this.recovery.invalidate();
       this.images.invalidate();
     }
-    if (snapshot.state === 'ready') clearTimeout(this.startup);
     this.observeCommand();
     this.typedRun.observe();
     this.brief.observe(snapshot);
@@ -490,7 +492,6 @@ export class RunnerControl {
     this.stopped = true;
     this.images.stop();
     this.sending = false;
-    clearTimeout(this.startup);
     const final = finalSnapshot ?? this.snapshot;
     const message = final.detail ?? (final.observation ? detail
       : msg('runtime.control.compatibility', { detail }));

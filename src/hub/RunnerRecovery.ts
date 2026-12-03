@@ -339,7 +339,7 @@ export class RunnerRecovery {
     const { context } = await this.readConnected(generation);
     if (!this.valid(epoch, generation)) return;
     const connected = revision === this.revision ? context : this.connectedResult(this.deferred).context;
-    if (connected?.runMode !== runMode || !('reference' in connected)) {
+    if (connected?.runMode !== runMode || !same(connected.reference, reference)) {
       this.fail('partial', 'RECOVERY_CONNECTED_CONTEXT_UNVERIFIED');
       return;
     }

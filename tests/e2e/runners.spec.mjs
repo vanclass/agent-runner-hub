@@ -159,6 +159,7 @@ async function transport(page, freshTarget, referenceOptions) {
       transformCallback: handler => { callbacks.set(++callback, handler); return callback; },
       unregisterCallback: () => {},
       invoke: async (command, args) => {
+        if (command === 'hub_instance_language') return;
         if (referenceOptions?.tray) {
           if (command === 'configure_hub_tray' || command === 'desktop_work_toasts_settings'
             || command === 'project_management_appearance') return;
@@ -188,7 +189,9 @@ async function transport(page, freshTarget, referenceOptions) {
           if (failNext) { failNext = false; throw { code: 'process-launch', detail: 'fixture process launch failed' }; }
           if (!['/fixture/install', '/fixture/other'].includes(args.request.runnerLocation)) throw new Error('Wrong configured installation');
           const id = `pty-${opening}`;
-          sessions.set(id, { channel: args.onEvent, sequence: 0, control: { state: 'ready', activity: 'idle', observation: canonical(id), results: [],
+          sessions.set(id, { channel: args.onEvent, sequence: 0, control: {
+            state: referenceOptions?.pendingStartups?.includes(id) ? 'connecting' : 'ready',
+            activity: 'idle', observation: canonical(id), results: [],
             features: { generation: opening, results: [] },
             clipboardStaging: !!referenceOptions?.clipboard } });
           if (referenceOptions?.inputBeforeReady) {
@@ -377,6 +380,11 @@ async function transport(page, freshTarget, referenceOptions) {
                 reply = connectedRecovery(session);
               } else if (exact && request.operation === 'recovery.observe') {
                 reply = { ...recoveryLifecycle(exact), ...exact.observation };
+              }
+              else if (exact && outcome === 'queued') {
+                fixture.features.results.push({ id, feature: 'recovery', operation: request.operation,
+                  admission: 'queued', state: 'queued', phase: 'queued' });
+                return { state: 'submitted', id, generation: fixture.features.generation };
               }
               else if (exact && outcome === 'recovered') {
                 fixture.config.current.run_mode = exact.runMode;
@@ -706,7 +714,7 @@ test('spare waits for authenticated observation and terminal protocol, drains qu
   await page.evaluate(() => window.__spares.dispose());
 });
 
-test('spare timeout, launch failure and disconnection remain bounded and actionable', async ({ page }) => {
+test('spare survives slow startup and still reports launch and transport failures', async ({ page }) => {
   await transport(page); await spareOwner(page);
   await page.evaluate(() => window.__nativeFixture.failNext());
   await prepareSpare(page);
@@ -714,7 +722,11 @@ test('spare timeout, launch failure and disconnection remain bounded and actiona
   expect(await page.evaluate(() => window.__nativeFixture.count())).toBe(1);
   await prepareSpare(page);
   await expect.poll(() => page.evaluate(() => window.__spares.spareSnapshot.state)).toBe('ready');
-  await page.evaluate(() => { window.__nativeFixture.sessions.get('pty-2').control.state = 'disconnected'; });
+  await page.evaluate(async () => {
+    const fixture = window.__nativeFixture;
+    fixture.sessions.get('pty-2').control.state = 'disconnected';
+    await fixture.publish('pty-2');
+  });
   await expect.poll(() => page.evaluate(() => window.__nativeFixture.closed)).toEqual(['pty-2']);
   await page.evaluate(() => {
     const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
@@ -728,11 +740,16 @@ test('spare timeout, launch failure and disconnection remain bounded and actiona
   await prepareSpare(page);
   await expect.poll(() => page.evaluate(() => window.__nativeFixture.count())).toBe(3);
   await page.clock.fastForward(41000);
-  await expect.poll(() => page.evaluate(() => window.__nativeFixture.closed)).toEqual(['pty-2', 'pty-3']);
-  expect(await page.evaluate(() => window.__spares.spareSnapshot.state)).toBe('unavailable');
-  await page.clock.fastForward(60000);
+  expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual(['pty-2']);
+  expect(await page.evaluate(() => window.__spares.spareSnapshot.state)).toBe('preparing');
+  await page.evaluate(async () => {
+    const fixture = window.__nativeFixture;
+    fixture.sessions.get('pty-3').control.state = 'ready';
+    await fixture.publish('pty-3', true);
+  });
+  await expect.poll(() => page.evaluate(() => window.__spares.spareSnapshot.state)).toBe('ready');
   expect(await page.evaluate(() => window.__nativeFixture.count())).toBe(3);
-  expect(await page.evaluate(() => window.__spareEvents.filter(e => e.operation === 'spare-failed').length)).toBe(3);
+  expect(await page.evaluate(() => window.__spareEvents.filter(e => e.operation === 'spare-failed').length)).toBe(2);
   await page.evaluate(() => window.__spares.dispose());
 });
 

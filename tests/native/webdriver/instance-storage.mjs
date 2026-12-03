@@ -56,12 +56,14 @@ export function instanceStorage(runnerRoot) {
       if (!runnerRoot) throw new BlockedPrerequisite('Select --runner-root with the existing installed Runner.');
       const primary = new HubActions(browser);
       assert.equal((await snapshot()).title, persistentTitle);
-      // Use a previously ended tab so independent Runner observations cannot
-      // legitimately rewrite the persistent workspace during the comparison.
+      // Seed a failed, unlaunched tab to exercise durable evidence in a real
+      // WebView profile without causing a failure in the installed Runner.
       const tab = await browser.execute(installationRoot => {
         const id = crypto.randomUUID();
         localStorage.setItem('agent-runner-hub.workspace.v1', JSON.stringify({
-          version: 1, tabs: [{ id, name: 'Persistent fixture', createdOrder: 1, installationRoot, launchOnOpen: false }],
+          version: 1, tabs: [{ id, name: 'Persistent fixture', createdOrder: 1, installationRoot, launchOnOpen: false,
+            manualRecoveryRequired: true, failure: { exitCode: 31, diagnostic: 'Runner exited with code 31. Fixture process failure.',
+              output: 'Persistent failed terminal fixture', truncated: false } }],
         }));
         return id;
       }, runnerRoot);
@@ -128,13 +130,17 @@ export function instanceStorage(runnerRoot) {
       await hub.wait(async () => !(await hub.installationState()).open
         && (await tabList(hub)).some(tab => tab.id === before.tab && tab.name === 'Persistent fixture'),
       'New owner did not restore the saved installation and tab');
+      await hub.tabs.select(before.tab);
+      assert.equal((await hub.dom.state('.runner-failure-output pre')).text, 'Persistent failed terminal fixture');
+      assert.match((await hub.dom.state('.runner-output-diagnostic')).text, /31.*Fixture process failure/);
       assert.equal((await hub.settings.appearance()).theme, before.savedPreference);
       assert.ok(await browser.execute(() =>
         [...document.querySelectorAll('.account-usage-account-heading span')]
           .some(label => label.textContent === 'Persisted account fixture')));
       assert.deepEqual((await hub.logs.history()).records.find(row => row.sequence === before.originalLog.sequence),
         before.originalLog);
-      return { originalSettingsTabAndLogRestored: true, existingTransientRemainedTransient: true };
+      return { originalSettingsTabAndLogRestored: true, existingTransientRemainedTransient: true,
+        seededFailureEvidenceRestored: true };
     }
   });
 }

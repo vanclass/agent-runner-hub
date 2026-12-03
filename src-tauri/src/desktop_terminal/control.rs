@@ -558,6 +558,7 @@ impl Protocol {
     fn expired(&self) -> bool {
         // The queued acknowledgement does not indicate when Runner starts processing.
         self.completion_head().is_some_and(|(_, pending)| !pending.awaiting_interaction
+            && !(pending.kind == RequestKind::Observe && self.snapshot.state == "connecting")
             && pending.started.elapsed() > pending.feature.as_ref().map_or(COMPLETION_TIMEOUT, |r| r.wait_limit()))
     }
     fn expire_completion(&mut self) -> bool {

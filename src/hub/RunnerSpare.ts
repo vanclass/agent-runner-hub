@@ -12,8 +12,7 @@ type SpareSnapshot = Readonly<{
 }>;
 export type SpareEvent = { operation: 'spare-prepared' | 'spare-failed'; detail?: HubText };
 type Slot = { session: RunnerSession; generation: number; launched: boolean; prepared?: boolean; restarting?: boolean;
-  settleRestart?: () => void; catalogProviderChanged?: boolean;
-  timer?: ReturnType<typeof setTimeout> };
+  settleRestart?: () => void; catalogProviderChanged?: boolean };
 
 // Owns only speculative session lifetime. RunnerSession and the native registry still own all PTY resources.
 export class RunnerSpare {
@@ -109,9 +108,6 @@ export class RunnerSpare {
     const session = this.create(root, () => { if (this.slot?.session === session) this.observe(this.slot); });
     const slot: Slot = { session, generation, launched: false, restarting };
     this.slot = slot;
-    slot.timer = setTimeout(() => {
-      if (this.owns(slot) && !slot.restarting) this.fail(msg('spare.timeout'));
-    }, 40000);
     await session.open(root);
     if (!this.owns(slot)) return;
     slot.launched = true;
@@ -137,15 +133,14 @@ export class RunnerSpare {
       this.fail(session.view.detail || msg('spare.exited'));
       return;
     }
-    if (session.control.snapshot.state === 'disconnected') {
-      this.fail(session.control.snapshot.detail || msg('spare.controlUnavailable'));
+    if (session.control.connectionFailed) {
+      this.fail(session.control.communicationDiagnostic || msg('spare.controlUnavailable'));
       return;
     }
     if (slot.launched && session.control.observationFresh && session.control.snapshot.observation) {
       const reason = this.canonicalReason(session);
       if (reason) {
         if (this.catalogOnly(slot)) {
-          clearTimeout(slot.timer);
           this.current = { ...this.current, state: 'unavailable', detail: msg('spare.unavailable', { reason }) };
           this.changed();
           return;
@@ -153,7 +148,6 @@ export class RunnerSpare {
         this.fail(reason); return;
       }
       if (!this.readinessReason(session)) {
-        clearTimeout(slot.timer);
         this.current = { ...this.current, state: 'ready', detail: msg('spare.ready') };
         if (!slot.prepared) {
           slot.prepared = true;
@@ -169,7 +163,6 @@ export class RunnerSpare {
     const slot = this.slot;
     this.slot = undefined;
     slot?.settleRestart?.();
-    clearTimeout(slot?.timer);
     if (!slot) return Promise.resolve();
     const { session } = slot;
     const root = this.current.installation?.root ?? '';
@@ -204,7 +197,6 @@ export class RunnerSpare {
     if (!slot || snapshot.state !== 'ready' || this.readinessReason(slot.session))
       throw new HubError(snapshot.detail);
     this.slot = undefined;
-    clearTimeout(slot.timer);
     this.current = { ...this.current, state: 'unavailable', detail: msg('spare.preparing') };
     return slot.session;
   }
@@ -219,7 +211,6 @@ export class RunnerSpare {
         catch { return 'pending'; }
         if (!this.owns(slot)) return 'removed';
         slot.restarting = true;
-        clearTimeout(slot.timer);
         this.current = { ...this.current, state: 'preparing', detail: msg('spare.preparing') };
         this.changed();
         return this.replaceForRestart(slot, root);
@@ -252,7 +243,6 @@ export class RunnerSpare {
       this.event({ operation: 'spare-failed', detail: errorText(reason) });
       const failed = this.slot;
       if (failed && this.owns(failed)) {
-        clearTimeout(failed.timer);
         this.slot = undefined;
         this.current = { ...this.current, state: 'unavailable', detail: errorText(reason) };
         if (!failed.session.terminationSettled) this.cleanupFailure = { session: failed.session, detail: errorText(reason) };
@@ -272,8 +262,8 @@ export class RunnerSpare {
         if (!this.owns(slot)) { finish(); return; }
         const session = slot.session;
         if (session.view.detail || ['failed', 'exited'].includes(session.view.status)
-          || session.control.snapshot.state === 'disconnected')
-          finish(session.view.detail || session.control.snapshot.detail || msg('restart.launchFailed'));
+          || session.control.connectionFailed)
+          finish(session.view.detail || session.control.communicationDiagnostic || msg('restart.launchFailed'));
         else if (slot.launched && session.restartReady && !this.readinessReason(session)) finish();
       };
       slot.settleRestart();
@@ -286,7 +276,6 @@ export class RunnerSpare {
     const slot = this.slot;
     this.slot = undefined;
     slot?.settleRestart?.();
-    clearTimeout(slot?.timer);
     this.work = Promise.all([this.work, slot?.session.dispose()]).then(() => {});
     return this.work;
   }

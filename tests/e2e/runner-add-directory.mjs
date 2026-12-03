@@ -30,20 +30,20 @@ export function registerRunnerAddDirectory({ test, expect, transport, configure,
     await field.locator('button').click();
     await expect(field.locator('button')).toHaveAttribute('aria-busy', 'true');
   }
-  test('add directory: manual promotion retains native output, appends once and shares Single Entry order', async ({ page }, info) => {
+  test('add directory: manual Add starts a fresh terminal and shares Single Entry order', async ({ page }, info) => {
     await ready(page);
     await expect(page.locator('.toolbar .new-runner')).toHaveCount(0);
     await expect(page.locator('.runner-row')).toHaveCount(0);
     await add(page).click();
     await expect(page.locator('.runner-row')).toHaveCount(1);
     await expect(page.locator('.runner-row .nav-row')).toHaveAttribute('aria-current', 'page');
-    await expect(page.locator('.xterm-rows')).toContainText('pty-1: 안녕 🌍');
+    await expect(page.locator('.xterm-rows')).toContainText('pty-2: 안녕 🌍');
     await expect.poll(() => page.evaluate(() => window.__nativeFixture.count())).toBe(2);
     expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual([]);
     await home(page);
     await expect(page.locator('.spare-status')).toHaveCount(0);
     await create(page);
-    await expect(page.locator('.xterm-rows')).toContainText('pty-2: 안녕 🌍');
+    await expect(page.locator('.xterm-rows')).toContainText('pty-3: 안녕 🌍');
     await home(page);
     await expect(page.locator('.spare-status')).toHaveCount(0);
     const instructions = page.getByLabel('Single Entry instructions', { exact: true });
