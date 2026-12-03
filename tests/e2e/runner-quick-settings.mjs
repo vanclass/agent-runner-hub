@@ -42,6 +42,10 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
     await expectQuickChoice(page, 'Account', 'first');
     await expect(quickField(page, 'Project / Target')).toHaveText('Exact');
     await expect(quickBar(page).getByRole('status')).toHaveCount(0);
+    await quickField(page, 'Project / Target').click();
+    await expect(quickMenu(page).getByRole('button').first()).toHaveText('—');
+    await expect(quickMenu(page).getByRole('button', { name: '—', exact: true })).toHaveAttribute('aria-current', 'false');
+    await page.keyboard.press('Escape');
     const input = page.locator('textarea[data-instruction]');
     await input.fill('Goal\nConfirm saved Target');
     await input.press('Enter');
@@ -388,7 +392,7 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
     return page.getByRole('region', { name: 'Runner quick settings' });
   }
 
-  test('Quick Settings offer catalog choices without clear or fallback actions in both tabs', async ({ page }) => {
+  test('Quick Settings retain catalog choices without account clear or fallback actions in both tabs', async ({ page }) => {
     await setup(page);
     for (const tab of ['Runner', 'Single Entry']) {
       if (tab === 'Single Entry') await page.getByRole('button', { name: tab, exact: true }).click();
@@ -403,6 +407,58 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
         await page.keyboard.press('Escape');
       }
     }
+  });
+
+  for (const confirm of [false, true]) test(`Runner Quick Settings ${confirm ? 'confirm' : 'cancel'} Target release`, async ({ page }) => {
+    await setup(page, true, { quickAccept: true });
+    await chooseQuick(page, 'Project / Target', 'Exact');
+    const id = await page.evaluate(() => window.__quickSession);
+    const before = effects((await evidence(page)).find(entry => entry.id === id));
+    const field = quickField(page, 'Project / Target');
+    const input = page.locator('textarea[data-instruction]');
+    await input.fill('Retain this draft');
+    await field.click();
+    const unset = quickMenu(page).getByRole('button', { name: '—', exact: true });
+    await expect(unset).toHaveAttribute('aria-current', 'false');
+    await expect(unset).toHaveAccessibleDescription('Release the current context and Target with /clear');
+    await unset.click();
+    const keep = page.getByRole('button', { name: 'Keep context' });
+    await expect(keep).toBeVisible();
+    expect(Object.values((await preferences(page)).runnerSelections)[0].target).toEqual(project);
+    await (confirm ? page.getByRole('button', { name: 'Release context', exact: true }) : keep).click();
+    await expect(field).toHaveAttribute('aria-disabled', 'false');
+    await expect(field).toHaveText(confirm ? '—' : /Exact/);
+    await field.click();
+    await expect(unset).toHaveAttribute('aria-current', String(confirm));
+    if (confirm) await unset.click();
+    await expect(input).toHaveValue('Retain this draft');
+    expect(Object.values((await preferences(page)).runnerSelections)[0].target).toEqual(confirm ? undefined : project);
+    expect(await page.evaluate(() => window.__nativeFixture.commands)).toEqual([{ id, command: '/clear' }]);
+    expect(effects((await evidence(page)).find(entry => entry.id === id))).toEqual(before);
+  });
+
+  test('Single Entry Quick Settings persist a cleared Target across reload without releasing Runner context', async ({ page }) => {
+    const singleEntry = saved('codex', 'first', 'm0', { target: project, runMode: 'task-run' });
+    await restore(page, [null], { singleEntry });
+    const home = () => page.getByRole('button', { name: 'Single Entry', exact: true }).click();
+    await home();
+    await expectQuickChoice(page, 'Account', 'first');
+    const before = (await evidence(page)).map(entry => entry.settings.target);
+    await chooseQuick(page, 'Project / Target', '—');
+    await expect(quickField(page, 'Project / Target')).toHaveText('—');
+    const { target, ...remaining } = singleEntry;
+    expect((await preferences(page)).singleEntry).toEqual({ ...remaining, initialized: true });
+    expect(await page.evaluate(() => window.__nativeFixture.commands)).toEqual([]);
+    expect((await evidence(page)).map(entry => entry.settings.target)).toEqual(before);
+
+    await page.reload();
+    await home();
+    await expectQuickChoice(page, 'Account', 'first');
+    await quickField(page, 'Project / Target').click();
+    await expect(quickMenu(page).getByRole('button').first()).toHaveAttribute('aria-current', 'true');
+    expect((await preferences(page)).singleEntry).toEqual({ ...remaining, initialized: true });
+    expect((await evidence(page)).flatMap(effects)).toEqual([]);
+    expect(await page.evaluate(() => window.__nativeFixture.commands)).toEqual([]);
   });
 
   test('Single Entry Quick Settings load a cold Provider and reuse its exact account catalog', async ({ page }) => {

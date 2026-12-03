@@ -23,6 +23,7 @@ type QuickSettingsProps = {
   providers?: ProviderOption[]; pending: boolean; canEdit: boolean; available: boolean;
   canOpen: (field: Field) => boolean; supported: (key: string) => boolean;
   selectProvider: (provider: string) => void;
+  targetRelease: { unset: boolean; blocked?: string; description?: string; run: () => void };
   change: (desired: ConfigDesired, reasoningAccount?: ConfigAccount) => Promise<{ account: ConfigAccount } | void>;
   loading: (field: Field) => boolean; error: (field: Field) => HubText;
   feedback?: ReactNode;
@@ -44,8 +45,8 @@ export function RunnerQuickSettings({ session }: { session: RunnerSession }) {
     && available && config.supports('plan') && config.supports('apply');
   const providers = config.providerOutcomeUnknown ? undefined : config.providers?.providers;
   const root = location?.kind === 'direct_root' ? location.path : '';
-  const locationLabel = location?.kind === 'target' ? location.label
-    : location?.kind === 'direct_root' ? root : observation?.target.project || observation?.target.owner;
+  const locationLabel = location?.kind === 'direct_root' ? root : quick.targetUnset ? undefined
+    : location?.kind === 'target' ? location.label : observation?.target.project || observation?.target.owner;
   const supported = (key: string) => key === 'account'
     ? config.availability?.account === true || config.accountReservationAvailable === true
     : key === 'select_provider'
@@ -73,6 +74,8 @@ export function RunnerQuickSettings({ session }: { session: RunnerSession }) {
     canEdit={canEdit} available={available} supported={supported}
     canOpen={field => available && !!effective?.agent_id && (field === 'provider'
       ? config.supports('providers') : canEdit && config.supports('inspect'))}
+    targetRelease={{ unset: quick.targetUnset, blocked: tr(quick.releaseTargetBlocked),
+      description: t('quick.releaseContext'), run: () => void quick.releaseTarget() }}
     selectProvider={provider => void quick.selectProvider(provider)}
     change={async (desired, account) => {
       const result = await quick.change(desired, account);
@@ -102,13 +105,14 @@ export function SingleEntryQuickSettings({ selections }: { selections: HubSelect
     canEdit={editable} available={editable}
     canOpen={field => editable && (field === 'provider' || !!provider)}
     supported={() => true}
+    targetRelease={{ unset: selections.initialized && target === undefined, run: () => selections.clearRequestedTarget() }}
     selectProvider={id => selections.selectProvider(id)}
     change={async desired => { selections.changeRequested(desired); }}
     loading={field => field === 'provider' ? selections.providersLoading : loadingOptions}
     error={field => field === 'provider' ? selections.providersError : detail} />;
 }
 
-function QuickSettings({ scope, providerRevision, provider, current, shown, mode, root, locationLabel,
+function QuickSettings({ scope, providerRevision, provider, current, shown, mode, root, locationLabel, targetRelease,
   catalog, optionsFor, providers, pending, canEdit, available, canOpen, supported, reservedAccount, unavailableReason,
   selectProvider, change, loading, error, feedback }: QuickSettingsProps) {
   useHubTranslation();
@@ -131,7 +135,10 @@ function QuickSettings({ scope, providerRevision, provider, current, shown, mode
     provider: 'select_provider', account: 'account', model: 'model', reasoning: 'model',
     mode: 'run_mode', location: activeContext ? 'root' : 'target',
   };
-  const fieldLocked = !!field && !supported(setting[field]);
+  const canReleaseTarget = available && !targetRelease.blocked;
+  const isTargetField = (key?: Field) => key === 'location' && !activeContext;
+  const fieldSupported = (key: Field) => supported(setting[key]) || (isTargetField(key) && canReleaseTarget);
+  const fieldLocked = !!field && !fieldSupported(field);
 
   function close(restoreFocus = false) {
     opening.current++;
@@ -188,7 +195,8 @@ function QuickSettings({ scope, providerRevision, provider, current, shown, mode
   function button(key: Field, effectiveValue?: string) {
     const value = effectiveValue || t('quick.unset');
     const name = t('quick.value', { field: label(key), value });
-    const disabled = !supported(setting[key]) || field !== key && (pending || !canOpen(key));
+    const canOpenField = canOpen(key) || (isTargetField(key) && canReleaseTarget);
+    const disabled = !fieldSupported(key) || field !== key && (pending || !canOpenField);
     return <button type="button" aria-haspopup="dialog" aria-expanded={field === key} aria-label={name}
       aria-disabled={disabled} title={disabled ? name + ' · ' + (pending ? t('config.inspecting')
         : unavailableReason?.(setting[key]) || t('quick.unavailable')) : name}
@@ -200,12 +208,14 @@ function QuickSettings({ scope, providerRevision, provider, current, shown, mode
     void change(desired, reasoningAccount);
   }
 
-  function option(key: string, text: string, selected: boolean, accept: () => void, reason = '', reserved = false) {
-    const disabled = !!reason || !available || pending || (field !== 'provider' && !canEdit);
+  function option(key: string, text: string, selected: boolean, accept: () => void, reason = '', reserved = false,
+    action?: { description?: string }) {
+    const disabled = !!reason || !available || pending || (!action && field !== 'provider' && !canEdit);
     return <button key={key} type="button" className="quick-option" aria-current={selected}
-      aria-disabled={disabled} title={reason || text} onClick={() => { if (!disabled) accept(); }}>
+      aria-disabled={disabled} aria-label={action && text} aria-description={action?.description}
+      title={reason || action?.description || text} onClick={() => { if (!disabled) accept(); }}>
       <span aria-hidden="true">{selected ? '✓' : reserved ? <span className="quick-reserved">◷</span> : ''}</span>
-      <span>{text}{reason && <small>{reason}</small>}</span>
+      <span>{text}{(reason || action?.description) && <small>{reason || action?.description}</small>}</span>
       {reserved && <span className="quick-reserved">{t('quick.reserved')}</span>}
     </button>;
   }
@@ -243,6 +253,15 @@ function QuickSettings({ scope, providerRevision, provider, current, shown, mode
       </select></label>
       <button type="submit" disabled={!canEdit || !modelDraft.effort || !modelDraft.tier}>{t('quick.apply')}</button>
     </form>;
+    if (isTargetField(field)) return [
+      option('unset-target-action', t('quick.unset'), targetRelease.unset, () => {
+        close(true);
+        if (!targetRelease.unset) targetRelease.run();
+      }, targetRelease.blocked, false, { description: targetRelease.unset ? undefined : targetRelease.description }),
+      ...(catalog?.options.targets.map(target => option(target.id, target.project || target.id,
+        target.id === current?.target, () => apply({ target: target.id }),
+        supported('target') && canOpen('location') ? '' : t('quick.settingBlocked'))) ?? []),
+    ];
     const candidates = account ? optionsFor(account) : catalog;
     if (!candidates || !current) return;
     const { options } = candidates;
@@ -250,9 +269,6 @@ function QuickSettings({ scope, providerRevision, provider, current, shown, mode
       if (direct(choice) && choice !== mode) setDirectory({ mode: choice, value: root });
       else apply({ run_mode: choice });
     }, supported('run_mode') ? '' : t('quick.settingBlocked')));
-    if (field === 'location') return options.targets.map(target => option(target.id, target.project || target.id,
-      target.id === current.target,
-      () => apply({ target: target.id }), supported('target') ? '' : t('quick.settingBlocked')));
     if (field === 'account' && !account) return options.accounts.map(candidate => option(candidate.profile_name,
       candidate.profile_name, candidate.profile_name === shown?.account, () => {
         const request = opening.current;
@@ -304,7 +320,7 @@ function QuickSettings({ scope, providerRevision, provider, current, shown, mode
       <div className="quick-heading">{label(field)}{account && field === 'account' ? ' · ' + account.profile_name : ''}</div>
       {options}
       {optionError && <p role="status">{tr(optionError)}</p>}
-      {!optionError && (!options || Array.isArray(options) && options.length === 0) &&
+      {!optionError && (!options || Array.isArray(options) && options.length === 0 || isTargetField(field) && !loaded) &&
         <p role="status">{loading(field) ? t('config.inspecting') : t('quick.noOptions')}</p>}
     </div>}
     {feedback}

@@ -1,11 +1,11 @@
-import { controlTiming, type CommandAttempt, type RunnerControl } from './runnerControl';
+import { commandNamed, controlTiming, type CommandAttempt, type RunnerControl } from './runnerControl';
 import { errorText, HubError, msg, type HubText } from './i18n';
 import { isSessionProvider, record, same, type ConfigAccount, type ConfigDesired,
   type InteractionAction } from './runnerConfigContract';
 import type { HubSelections } from './HubSelections';
 import type { EntryDefaults } from './singleEntry';
 import { appliedRunMode, confirmedSettings, type ConfigApplication } from './RunnerConfigService';
-import { entryDefaultsToDesired, observedSettings, savedProvider, settingChanges } from './runnerConfigDefaults';
+import { entryDefaultsToDesired, isUnboundTarget, observedSettings, savedProvider, settingChanges } from './runnerConfigDefaults';
 
 type Choice = { choice_id: string; label: string; description: string; enabled: boolean; disabled_reason: string };
 type Interaction = { interaction_id: string; state: 'active'; prompt: string; context: string;
@@ -321,6 +321,26 @@ export class RunnerQuickConfig {
     return this.available && !!this.continuationCommand && !!this.control.snapshot.features?.interaction;
   }
 
+  get targetUnset() {
+    return this.control.observationFresh && isUnboundTarget(this.control.snapshot.observation?.target);
+  }
+
+  get releaseTargetBlocked(): HubText {
+    const { snapshot, config } = this.control;
+    if (this.targetUnset) return '';
+    if (this.unavailableReason) return this.unavailableReason;
+    if (this.changing || config.busy || this.continuation) return msg('runtime.control.finishPending');
+    const command = commandNamed(snapshot, '/clear');
+    if (!snapshot.features?.interaction || !command) return msg('quick.unsupportedInteraction');
+    return command.enabled ? '' : command.disabled_reason || msg('quick.settingBlocked');
+  }
+
+  async releaseTarget() {
+    if (this.targetUnset || this.releaseTargetBlocked) return;
+    this.confirmations = [];
+    await this.openCommand('/clear');
+  }
+
   async openContinuation() {
     const command = this.continuationCommand;
     if (!this.continuationEnabled || !command) {
@@ -328,6 +348,10 @@ export class RunnerQuickConfig {
       this.changed();
       return;
     }
+    await this.openCommand(command);
+  }
+
+  private async openCommand(command: string) {
     const provider = this.control.config.observedAgentId;
     this.interactionBusy = true; this.interactionUnknown = false; this.detail = ''; this.changed();
     try {
@@ -388,13 +412,11 @@ export class RunnerQuickConfig {
       this.detail = msg('config.requestFailed', { code: result?.code ?? result?.ownerStatus ?? 'INTERACTION_CANCELLED' });
       return;
     }
-    if (!this.control.snapshot.observation) await this.control.fresh(true);
+    if (!this.control.snapshot.observation || continuation.command === '/clear' && !this.control.observationFresh)
+      await this.control.fresh(true);
     if (continuation.provider !== this.control.config.observedAgentId) this.adoptProvider(this.selections());
-    else if (this.control.config.observedAgentId !== 'none') {
-      const { config } = this.control;
-      if (continuation.command === '/clear' && config.settings?.target === '')
-        this.selections()?.synchronizeConfirmed(config, { target: '' });
-    }
+    else if (continuation.command === '/clear' && this.targetUnset)
+      this.selections()?.synchronizeConfirmed(this.control.config, { target: '' });
     this.confirmations = [];
     this.detail = continuation.command === '/queue' ? '' : msg('quick.reviewAgain');
   }

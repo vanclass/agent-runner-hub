@@ -91,12 +91,20 @@ export function registerComposerSubmission({ test, expect, transport, configure,
       .toEqual(['first IssueRun draft', 'next IssueRun draft']);
   });
 
-  for (const single of [false, true]) for (const variant of ['complete', 'owner', 'project', 'missing', 'fields', 'unavailable', 'mismatch'])
+  for (const single of [false, true]) for (const variant of ['complete', 'complete-unset', 'owner', 'project', 'missing', 'fields', 'unavailable', 'mismatch'])
     test(`TaskRun prepared instruction ${single ? 'Single Entry' : 'Runner'} ${variant}`, async ({ page }) => {
-      await transport(page, undefined, { work: true, auto: true, workMode: variant === 'mismatch' ? 'rejected' : 'started' }); await configure(page); await create(page);
+      const unset = variant === 'complete-unset';
+      await transport(page, undefined, { work: true, auto: true, quick: unset, quickConfirm: unset, quickAccept: unset,
+        captureHubLog: variant === 'mismatch', workMode: variant === 'mismatch' ? 'rejected' : 'started' });
+      await configure(page); await create(page);
       if (single) await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
       await chooseQuick(page, 'Run Mode', 'Task Run');
       await chooseQuick(page, 'Project / Target', 'Exact');
+      if (unset) {
+        await chooseQuick(page, 'Project / Target', '—');
+        if (!single) await page.getByRole('button', { name: 'Release context', exact: true }).click();
+        await expect(page.getByRole('button', { name: 'Project / Target · —', exact: true })).toHaveAttribute('aria-disabled', 'false');
+      }
       const planCount = () => page.evaluate(() => [...window.__nativeFixture.sessions.values()].flatMap(s => s.feature.config.requests)
         .filter(r => r.operation === 'session_config.plan'));
       const priorPlans = (await planCount()).length;
@@ -117,10 +125,10 @@ export function registerComposerSubmission({ test, expect, transport, configure,
       const body = variant === 'fields' ? 'Task: Fix the login error\nPriority: High\nOwner: body\nProject: body\nReasoning: HIGH\n안녕 🌍\n'
         : 'Goal\n  안녕 🌍  \nTarget\nProject: body  \n';
       const draft = variant === 'mismatch' ? 'Target\nOwner: Workspace\nProject: agent-workspace\nReasoning: high\n' + body
-        : variant === 'complete' ? 'Target\nOwner: Project\nProject: Explicit\nReasoning: high\n' + body
+        : variant.startsWith('complete') ? 'Target\nOwner: Project\nProject: Explicit\nReasoning: high\n' + body
         : variant === 'owner' ? 'Target\nOwner: Project\n' + body
         : variant === 'project' ? 'Target\nProject: Explicit\n' + body : body;
-      const expected = ['complete', 'mismatch'].includes(variant) ? draft : variant === 'owner' ? draft.replace('Target\n', 'Target\nProject: Exact\n')
+      const expected = variant.startsWith('complete') || variant === 'mismatch' ? draft : variant === 'owner' ? draft.replace('Target\n', 'Target\nProject: Exact\n')
         : variant === 'project' ? draft.replace('Target\n', 'Target\nOwner: Project\n')
         : 'Target\nOwner: Project\nProject: Exact\n\n' + (variant === 'fields' ? 'Goal\n' : '') + body;
       const input = page.locator('textarea[data-instruction]'); await input.fill(draft); await input.press('Enter');
@@ -130,16 +138,33 @@ export function registerComposerSubmission({ test, expect, transport, configure,
       await expect.poll(evidence).toEqual([expected]);
       if (variant === 'mismatch') await expect(page.getByText(/admission rejected: FIXTURE_REJECTED/).first()).toBeVisible();
       await expect(input).toHaveValue('');
+      expect((await planCount()).slice(priorPlans).every(r => !('target' in r.desired) && !('model' in r.desired))).toBe(true);
       if (variant === 'mismatch') {
+        if (!single) await chooseQuick(page, 'Project / Target', 'workspace');
+        await expect(input).toHaveValue('');
         await input.press('Control+z');
         await expect(input).toHaveValue(draft);
         await input.press('Control+y');
         await expect(input).toHaveValue('');
         expect(await evidence()).toEqual([expected]);
         expect(await page.evaluate(() => window.__nativeFixture.commands)).toEqual([]);
+        if (!single) {
+          await expect(page.getByRole('button', { name: 'Project / Target · Workspace', exact: true })).toBeEnabled();
+          const { session: id } = await mountedRunner(testBrowser(page, expect), 'identity');
+          await page.evaluate(id => { window.__nativeFixture.sessions.get(id).feature.mode = 'started'; }, id);
+          await input.press('Control+z');
+          await expect(input).toHaveValue(draft);
+          await input.press('Enter');
+          await expect.poll(evidence).toEqual([expected, expected]);
+          await page.waitForFunction(id => window.__nativeFixture.sessions.get(id).feature.work?.state === 'active', id);
+          await page.evaluate(id => { window.__nativeFixture.sessions.get(id).feature.mode = 'succeeded'; }, id);
+          await page.waitForFunction(() => window.__nativeFixture.logRecords.some(record =>
+            record.operation === 'work-outcome' && record.actual === 'succeeded'));
+          await expect(input).toHaveValue('');
+          expect(await evidence()).toEqual([expected, expected]);
+        }
       }
       expect(await page.evaluate(() => window.__nativeFixture.writes)).toEqual([]);
-      expect((await planCount()).slice(priorPlans).every(r => !('target' in r.desired) && !('model' in r.desired))).toBe(true);
     });
   for (const single of [false, true]) for (const outcome of ['started', 'rejected', 'unknown', 'not-sent']) test(`compact retained composer ${single ? 'Single Entry' : 'Runner'} ${outcome}`, async ({ page }, info) => {
     await transport(page, undefined, { work: true, auto: true, workMode: outcome === 'not-sent' ? 'started' : outcome });

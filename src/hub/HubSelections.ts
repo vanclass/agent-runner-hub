@@ -208,6 +208,10 @@ export class HubSelections {
   setDefault<K extends keyof EntryDefaults>(key: K, value: EntryDefaults[K]) {
     this.updateDefault(key, value);
   }
+  clearRequestedTarget() {
+    if (this.entryCatalogs && (!this.initialized || this.defaults.target !== undefined))
+      this.updateDefault('target', undefined);
+  }
   changeRequested(desired: ConfigDesired) {
     if (desired.account) this.setDefault('accountIdentity', desired.account);
     else if (desired.run_mode) this.updateDefault('runMode', desired.run_mode, desired.root);
