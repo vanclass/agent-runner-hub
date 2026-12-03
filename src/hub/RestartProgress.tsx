@@ -57,21 +57,24 @@ export function useRestartProgress(snapshot: RestartSnapshot): {
     </div>,
     content: ({ restoreFocus }) => <div className="restart-items">
       {([
-        ['restart.restarting', outstanding.filter(({ item }) => item.status === 'running')],
-        ['restart.pending', outstanding.filter(({ item }) => item.status === 'pending')],
-        ['restart.failures', problems],
-      ] as const).map(([heading, items]) => items.length > 0 && <section key={heading}>
-        <h3>{t(heading, { count: items.length })}</h3>
-        <ul>{items.map(({ item, index }) => <li key={index} data-status={item.status}>
-          <span className="restart-runner" title={item.name}>{item.name}</span>
-          {isProblem(item.status) && <>
-            <small>{t(problemLabels[item.status])}</small>
-            <button type="button" aria-haspopup="dialog" aria-description={t(problemLabels[item.status])} onClick={event =>
+        ['running', 'restart.restarting'],
+        ['pending', 'restart.pending'],
+        ['failed', problemLabels.failed],
+        ['restoration-failed', problemLabels['restoration-failed']],
+        ['restoration-uncertain', problemLabels['restoration-uncertain']],
+      ] as const).map(([status, heading]) => {
+        const problem = isProblem(status);
+        const items = (problem ? problems : outstanding).filter(({ item }) => item.status === status);
+        return items.length > 0 && <section key={status}>
+          <h3>{problem ? `${t(heading)} (${items.length})` : t(heading, { count: items.length })}</h3>
+          <ul>{items.map(({ item, index }) => <li key={index} data-status={item.status}>
+            <span className="restart-runner" title={item.name}>{item.name}</span>
+            {problem && <button type="button" aria-haspopup="dialog" aria-description={t(heading)} onClick={event =>
               setPresentation({ ...presentation, selection: { index, opener: event.currentTarget, restoreFocus } })
-            }>{t('restart.viewLog')}</button>
-          </>}
-        </li>)}</ul>
-      </section>)}
+            }>{t('restart.viewLog')}</button>}
+          </li>)}</ul>
+        </section>;
+      })}
     </div>,
   };
 

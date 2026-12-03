@@ -109,9 +109,13 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
         let attempts = 0;
         const settled = ['restarted', 'context-restored', 'mode-restored', 'removed',
           { state: 'restoration-failed', detail: 'Fixture restoration failed\nFull recovery diagnostic' },
-          { state: 'restoration-uncertain', detail: 'Fixture restoration unconfirmed' }];
+          { state: 'restoration-uncertain', detail: 'Fixture restoration unconfirmed' },
+          { state: 'restoration-failed', detail: 'Second restoration failure' }];
         return request.call(this, [
-          ...settled.map((outcome, index) => ({ name: index < 4 ? 'Settled ' + index : 'Same Runner name',
+          ...settled.map((outcome, index) => ({ name: [
+            'Settled 0', 'Settled 1', 'Settled 2', 'Settled 3', 'Same Runner name', 'Same Runner name',
+            'Restoration failure with a name wider than the sidebar',
+          ][index],
             ready: () => true, restart: async () => outcome })),
           { name: 'Runner 7 with a name wider than the sidebar',
             ready: () => true, restart: () => new Promise(resolve => { window.__settleRestart = resolve; }) },
@@ -124,31 +128,48 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
     const headings = group.locator('h3');
     await expect(page.locator('.runner-row')).toHaveCount(0);
     await restartAll(page);
-    await expect(summary).toContainText('6/8 processed');
-    await expect(summary.locator('progress')).toHaveAttribute('value', '6');
-    await expect(headings).toHaveText(['Restarting (1)', 'Pending (1)', 'Failures (2)']);
+    await expect(summary).toContainText('7/9 processed');
+    await expect(summary.locator('progress')).toHaveAttribute('value', '7');
+    await expect(headings).toHaveText(['Restarting (1)', 'Pending (1)', 'Restoration failed (2)', 'Restoration unconfirmed (1)']);
     await expect(group.locator('li')).toHaveText([
       'Runner 7 with a name wider than the sidebar', 'Runner 8',
-      'Same Runner nameRestoration failedView Log', 'Same Runner nameRestoration unconfirmedView Log',
+      'Same Runner nameView Log', 'Restoration failure with a name wider than the sidebarView Log',
+      'Same Runner nameView Log',
     ]);
     expect(await group.locator('[data-status="running"] .restart-runner')
       .evaluate(name => name.scrollWidth > name.clientWidth)).toBe(true);
+    const longProblem = group.locator('[data-status="restoration-failed"]').filter({ hasText: 'wider than the sidebar' });
+    expect(await longProblem.evaluate(row => {
+      const [name, button] = row.children;
+      const action = button.getBoundingClientRect();
+      const bounds = row.getBoundingClientRect();
+      return name.scrollWidth > name.clientWidth && action.bottom <= bounds.bottom
+        && action.right <= bounds.right && name.getBoundingClientRect().right <= action.left
+        && getComputedStyle(row).gridTemplateRows === `${action.height}px`;
+    })).toBe(true);
     const mixedImage = info.outputPath('mixed-results.png');
     await group.screenshot({ path: mixedImage });
     await info.attach('mixed-results', { path: mixedImage, contentType: 'image/png' });
     const before = await snapshot(page);
-    const firstLog = group.locator('[data-status="restoration-failed"]').getByRole('button', { name: 'View Log' });
+    const firstLog = group.locator('[data-status="restoration-failed"]').filter({ hasText: 'Same Runner name' })
+      .getByRole('button', { name: 'View Log' });
     const dialog = page.getByRole('dialog', { name: 'Same Runner name' });
     await firstLog.click();
     await expect(dialog.locator('pre')).toHaveJSProperty('textContent', 'Fixture restoration failed\nFull recovery diagnostic');
     await dialog.getByRole('button', { name: 'Close', exact: true }).click();
     await expect(firstLog).toBeFocused();
-    await expect(summary).toContainText('Problems (2)');
+    await expect(summary).toContainText('Problems (3)');
     await firstLog.click();
     await dialog.getByRole('button', { name: 'Remove from list' }).click();
     await expect(firstLog).toHaveCount(0);
+    await expect(headings).toContainText(['Restoration failed (1)']);
+    await longProblem.getByRole('button', { name: 'View Log' }).click();
+    const longDialog = page.getByRole('dialog', { name: 'Restoration failure with a name wider than the sidebar' });
+    await expect(longDialog.locator('pre')).toHaveText('Second restoration failure');
+    await longDialog.getByRole('button', { name: 'Remove from list' }).click();
+    await expect(headings).toHaveText(['Restarting (1)', 'Pending (1)', 'Restoration unconfirmed (1)']);
     await expect(summary).toContainText('Problems (1)');
-    await expect(summary).toContainText('6/8 processed');
+    await expect(summary).toContainText('7/9 processed');
     expect(await snapshot(page)).toEqual(before);
     const disclosure = restartHeading(page);
     await disclosure.press('Space');
@@ -161,12 +182,12 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
     await expect(headings.first()).toBeHidden();
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await restartAll(page);
-    await expect(summary).toContainText('7/8 processed');
+    await expect(summary).toContainText('8/9 processed');
     await expect(summary).toContainText('Problems (1)');
     expect((await snapshot(page)).batch).toBe(before.batch);
     await expect(disclosure).toHaveAttribute('aria-expanded', 'false');
     await disclosure.click();
-    await expect(headings).toHaveText(['Restarting (1)', 'Failures (1)']);
+    await expect(headings).toHaveText(['Restarting (1)', 'Restoration unconfirmed (1)']);
     await group.getByRole('button', { name: 'View Log' }).click();
     await expect(dialog).toContainText('Fixture restoration unconfirmed');
     await dialog.getByRole('button', { name: 'Remove from list' }).click();
@@ -175,7 +196,7 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
     await page.evaluate(() => window.__settleRestart('restarted'));
     await expect(group).toHaveCount(0);
     await restartAll(page);
-    await expect(group.getByRole('button', { name: 'View Log' })).toHaveCount(2);
+    await expect(group.getByRole('button', { name: 'View Log' })).toHaveCount(3);
     expect((await snapshot(page)).batch).toBe(before.batch + 1);
     await page.evaluate(() => window.__settleRestart('restarted'));
   });
@@ -840,6 +861,7 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
     const before = await snapshot(page);
     await expect(summary).toContainText(`${before.total}/${before.total} processed`);
     await expect(summary).toContainText('Problems (1)');
+    await expect(group.locator('h3')).toHaveText(['Restart failed (1)']);
     await group.getByRole('button', { name: 'View Log' }).click();
     const dialog = page.getByRole('dialog');
     const diagnostic = dialog.locator('pre');

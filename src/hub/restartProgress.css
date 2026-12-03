@@ -3,16 +3,14 @@
 .restart-summary progress { display: block; width: 100%; height: 5px; margin-top: 4px; accent-color: var(--accent); }
 .restart-problems { color: var(--attention); }
 .restart-items { padding: 0 2px; font-size: 12px; }
-.restart-items section + section { margin-top: 6px; }
+.restart-items section + section { margin-top: 4px; border-top: 1px solid var(--border); }
 .restart-items h3 { margin: 0; padding: 4px 0; color: var(--muted); font-size: 11px; }
 .restart-items ul { list-style: none; margin: 0; padding: 0; }
 .restart-items li {
   display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 6px;
-  padding: 3px 0; border-top: 1px solid var(--border);
+  padding: 2px 0;
 }
 .restart-runner { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.restart-items li > small { grid-area: 2 / 1 / auto / -1; color: var(--attention); overflow-wrap: anywhere; }
-.restart-items li > button { grid-area: 1 / 2; }
 .restart-items button, .restart-detail-actions button {
   flex: none; padding: 3px 6px; border: 1px solid var(--border); border-radius: 5px; background: var(--inset);
 }
