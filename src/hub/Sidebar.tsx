@@ -247,6 +247,15 @@ export function Sidebar({ managementGroups, domains, runners, canDropRunner, onD
     const bounds = list.element.getBoundingClientRect();
     if (x < bounds.left || x >= bounds.right || y < bounds.top || y >= bounds.bottom) return null;
     const baselineY = y - bounds.top + list.bounds.top;
+    if (list.capture === current.source) {
+      const { sourceIndex, pitch, grabY } = geometry;
+      const center = baselineY - grabY + geometry.bounds.height / 2;
+      // Compact the captured rows around the removed source. The boundary between
+      // adjacent slots is half a pitch below each compacted row's center.
+      const anchor = list.rows.find(({ bounds }, index) => index !== sourceIndex
+        && center < bounds.top + bounds.height / 2 + (index < sourceIndex ? pitch / 2 : -pitch / 2));
+      return { id: current.id, source: current.source, destination: list.capture, before: anchor?.id ?? null };
+    }
     // Use settled cross-domain offsets so the open space keeps its anchor during row transitions.
     const slot = listDisplacement(geometry, placement, list);
     const anchor = list.rows.find(({ bounds }, index) => baselineY < bounds.top + bounds.height / 2

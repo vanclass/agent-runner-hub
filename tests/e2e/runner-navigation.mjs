@@ -496,6 +496,33 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     await expect(page.locator('.runner-row[style*="translateY"]')).toHaveCount(0);
     await expect(page.locator('.sidebar')).not.toHaveAttribute('data-tab-drag', /./);
   }
+  async function sweepDown(page, rows, order, info) {
+    const boxes = await rows.evaluateAll(items => items.map(row => row.getBoundingClientRect().toJSON()));
+    const [first, second, last] = boxes;
+    const grab = 5;
+    const x = first.x + 45;
+    const slot = page.locator('.runner-drop-space');
+    await page.mouse.move(x, first.y + grab);
+    await page.mouse.down();
+    await page.mouse.move(x + 8, first.y + grab);
+    const observed = [];
+    for (const [position, before] of [[1, order[2]], [2, ''], [1, order[2]], [0, order[1]], [1, order[2]], [2, '']]) {
+      const target = boxes[position];
+      await page.mouse.move(x, target.y + grab - (position === 0 ? 0 : first.height / 4));
+      observed.push(await slot.evaluate(element => ({
+        before: element.dataset.before, y: element.getBoundingClientRect().y,
+      })));
+    }
+    await info.attach('navigation-insertion-sweep', { body: JSON.stringify(observed), contentType: 'application/json' });
+    expect(observed).toEqual([
+      { before: order[2], y: second.y }, { before: '', y: last.y },
+      { before: order[2], y: second.y }, { before: order[1], y: first.y },
+      { before: order[2], y: second.y }, { before: '', y: last.y },
+    ]);
+    await page.mouse.up();
+    expect((await rows.nth(2).boundingBox()).y).toBe(last.y);
+    await expectDragCleared(page);
+  }
   async function mouseMove(page, from, to, after, info) {
     const name = await from.locator('.runner-name').innerText();
     const id = await from.getAttribute('data-runner-id');
@@ -619,7 +646,7 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     await mouseMove(page, rows.nth(2), rows.nth(0), false, info);
     await expect.poll(() => ids(task)).toEqual([original[2], original[0], original[1]]);
     await setOwnedExecution(page, activePty, false);
-    await mouseMove(page, rows.nth(0), rows.nth(2), true, info);
+    await sweepDown(page, rows, [original[2], original[0], original[1]], info);
     await expect.poll(() => ids(task)).toEqual(original);
     await mouseMove(page, rows.nth(0), rows.nth(1), true, info);
     await expect.poll(() => ids(task)).toEqual([original[1], original[0], original[2]]);
