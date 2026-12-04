@@ -147,7 +147,7 @@ export async function verifyRunnerToast(browser, { monitor, display, mode, compl
     assert.equal(cards.length, 1, 'Exactly one card for the confirmed Work');
     assert.equal(cards[0].name, completion.tabName);
     assert.ok(cards[0].height > 0);
-    return { main, display, position, cardCount: cards.length, ...(completionOnly && { visible: true }) };
+    return { main, display, position, cardCount: cards.length, cardName: cards[0].name, visible: true };
   } finally {
     await browser.switchToWindow('main');
   }

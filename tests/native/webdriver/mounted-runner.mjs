@@ -1,6 +1,12 @@
 // Inspect the exact mounted Runner. This is a probe-only renderer dependency.
 export function mountedRunner(browser, operation, argument) {
   return browser.execute((operation, argument) => {
+    if (operation === 'retained-work') {
+      const session = window.__wg3Observation.workSession;
+      if (session?.view.id !== argument.tab || session.control.sessionId !== argument.session
+        || session.control.snapshot.features?.generation !== argument.generation) return null;
+      return session.control.work.attempts.find(attempt => attempt.submissionId === argument.requestId)?.work ?? null;
+    }
     const host = document.querySelector('.terminal-host');
     const tab = document.querySelector('.runner-row.active')?.dataset.runnerId;
     let fiber = host?.[Object.keys(host).find(key => key.startsWith('__reactFiber$'))];
@@ -11,6 +17,12 @@ export function mountedRunner(browser, operation, argument) {
       const identity = { tab, session: session.control.sessionId };
       switch (operation) {
         case 'identity': return identity;
+        case 'retain-work-session': {
+          if (identity.tab !== argument.tab || identity.session !== argument.session
+            || session.control.snapshot.features?.generation !== argument.generation) return false;
+          window.__wg3Observation.workSession = session;
+          return true;
+        }
         case 'observe-pool-return':
           window.__returnedRunnerReady = () => session.presentationRetired && session.reusableIdle;
           return true;

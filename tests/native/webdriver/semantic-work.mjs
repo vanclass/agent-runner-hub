@@ -73,6 +73,7 @@ async function geometry(browser) {
 async function semanticWork(browser, hub, connection, workRoot, route, presentation, popupMode, completionOnly = false) {
   const { terminal } = hub;
   const single = route === 'single-entry';
+  const backgroundToast = popupMode === 'background' && !completionOnly;
   const quick = route === 'runner-quick';
   const surface = single ? 'single-entry' : 'runner';
   const { result: { reply: canonicalConfig } } = await inspection(browser, connection);
@@ -114,7 +115,7 @@ async function semanticWork(browser, hub, connection, workRoot, route, presentat
   const priorSnapshots = await Promise.all(observedSessions.map(id => observeSession(browser, id)));
   const priorBySession = new Map(observedSessions.map((id, index) =>
     [id, new Set(workSubmissions(priorSnapshots[index]).map(result => result.id))]));
-  const checkSidebar = !single && !quick && !presentation && !completionOnly;
+  const checkSidebar = !single && !quick && !presentation && !completionOnly && !backgroundToast;
   if (checkSidebar) await browser.execute(tab => {
     const row = [...document.querySelectorAll('.runner-row')].find(row => row.dataset.runnerId === tab);
     const states = [];
@@ -130,9 +131,17 @@ async function semanticWork(browser, hub, connection, workRoot, route, presentat
   const popup = popupMode ? await prepareRunnerToast(browser, hub, popupMode, completionOnly) : undefined;
   const tabName = popup ? await browser.execute(id => [...document.querySelectorAll('.runner-row')]
     .find(row => row.dataset.runnerId === id)?.querySelector('.runner-name').textContent, connection.tab) : undefined;
+  const originatingTab = connection.tab;
   await hub.submit(surface);
   const entered = presentation ? await geometry(browser) : undefined;
   connection = await visibleConnection(browser);
+  const identity = { tab: connection.tab, session: connection.session, generation: connection.generation };
+  if (backgroundToast) {
+    assert.equal(identity.tab, originatingTab, 'Submission must retain the originating Runner tab');
+    // Single Entry unmounts the Runner pane but completion still belongs to this session.
+    assert.ok(await mountedRunner(browser, 'retain-work-session', identity), 'Must bind the submitted Work session');
+    await hub.selectSingleEntry();
+  }
   let submitted, completed, instructionPublication;
   const admissionDeadline = performance.now() + startupMs;
   await browser.waitUntil(async () => {
@@ -144,9 +153,14 @@ async function semanticWork(browser, hub, connection, workRoot, route, presentat
     if (submitted?.state === 'outcome-unknown') throw new UnverifiedObservation('Work effect unknown; do not replay');
     completed = submitted && workObservations(snapshot).find(work => work.submission_request_id === submitted.id && work.terminal);
     if (submitted && !completed) {
-      const mounted = await mountedRunner(browser, 'state');
-      if (mounted?.identity.session === connection.session && mounted.work?.submission_request_id === submitted.id
-        && mounted.work.terminal) completed = mounted.work;
+      let work;
+      if (backgroundToast) {
+        work = await mountedRunner(browser, 'retained-work', { ...identity, requestId: submitted.id });
+      } else {
+        const mounted = await mountedRunner(browser, 'state');
+        if (mounted?.identity.session === connection.session) work = mounted.work;
+      }
+      if (work?.submission_request_id === submitted.id && work.terminal) completed = work;
     }
     if (presentation && !instructionPublication) {
       const buffer = await terminal.buffer();
@@ -163,12 +177,27 @@ async function semanticWork(browser, hub, connection, workRoot, route, presentat
   });
   if (!submitted) throw new UnverifiedObservation('Original work admission was not observed; do not resubmit');
   assert.equal(completed.outcome, 'succeeded', 'Actual read-only Provider work must succeed');
-  const identity = { tab: connection.tab, session: connection.session, generation: connection.generation };
   const settlement = { originalRequestId: submitted.id, started: completed.started_event_id,
     outcome: completed.outcome, identity };
   if (popup) {
     try {
-      return { ...settlement, popup: await verifyRunnerToast(browser, popup, { tabName }) };
+      let unreadCompletion;
+      if (backgroundToast) {
+        assert.ok(completed.started_event_id > 0, 'Canonical work start must be observed');
+        await hub.wait(async () => {
+          const sidebar = await hub.tabs.inventory();
+          const rows = sidebar.domains.flatMap(domain => domain.tabs);
+          const origin = rows.find(row => row.id === identity.tab);
+          if (!sidebar.singleEntry || sidebar.active !== null || !origin?.unreadCompletion) return false;
+          assert.ok(tabName, 'Originating Runner must have a rendered name');
+          assert.deepEqual(rows.filter(row => row.name === tabName).map(row => row.id), [identity.tab],
+            'Popup title must uniquely identify the originating Runner tab');
+          unreadCompletion = { tab: origin.id, selectedView: 'single-entry', selector: '.unread-completion' };
+          return true;
+        }, 'Inactive originating Runner did not display its unread completion marker');
+      }
+      const observedPopup = await verifyRunnerToast(browser, popup, { tabName });
+      return { ...settlement, ...(unreadCompletion && { unreadCompletion, workId: completed.work_id }), popup: observedPopup };
     } catch (error) {
       if (!completionOnly) throw error;
       throw new UnverifiedObservation('Work succeeded but popup observation failed: '
