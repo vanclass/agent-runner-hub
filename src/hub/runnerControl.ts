@@ -4,7 +4,7 @@ import type { ReferenceAdmission, ReferenceRequest, ReferenceSnapshot } from './
 import { RunnerImages } from './runnerImages';
 import { RunnerConfigService } from './RunnerConfigService';
 import type { RunnerOptionCatalogs } from './RunnerOptionCatalogs';
-import { RunnerWork, type WorkAttempt, type WorkObservation } from './runnerWork';
+import { RunnerWork, type WorkObservationListener } from './runnerWork';
 import { RunnerBrief } from './RunnerBrief';
 import { RunnerTypedRun } from './RunnerTypedRun';
 import { supportsRun, type RunRequest } from './runnerRunContract';
@@ -160,7 +160,7 @@ export class RunnerControl {
   }
   constructor(private readonly emit: () => boolean | void, catalogs?: RunnerOptionCatalogs,
     private readonly observeAccountUsage?: (payload: unknown) => void,
-    observationApplied?: (attempt: WorkAttempt, previous?: WorkObservation) => void) {
+    observationApplied?: WorkObservationListener) {
     const changed = this.changed;
     const run = (id: string, request: RunRequest) =>
       invoke<FeatureAdmission>('runner_feature', { id, request: { feature: 'run', request } });

@@ -27,6 +27,24 @@ export type WorkAttempt = { identity: ConfigIdentity; readonly instruction?: str
   submissionId?: number; submission?: FeatureResult; observationId?: string;
   status?: FeatureResult; work?: WorkObservation; uncertain: boolean; notSent: boolean; notified?: boolean };
 export type WorkActivity = 'idle' | 'running' | 'attention' | 'completed' | 'failed' | 'interrupted' | 'unknown';
+export type WorkSuccess = { workId: string; revision?: string };
+export type WorkObservationListener = (attempt: WorkAttempt, settledSuccess: boolean, success?: WorkSuccess) => void;
+
+export function workKey(attempt: WorkAttempt, work: WorkObservation) {
+  const id = work.work_id;
+  return JSON.stringify(id
+    ? [id.kind, id.id, id.kind === 'subagent_turn' ? work.execution_id : '']
+    : [attempt.identity, work.observation_id]);
+}
+
+function successfulWork(work?: WorkObservation) {
+  return work?.terminal === true && work.state === 'succeeded' && work.outcome === 'succeeded';
+}
+
+function publishedRevision(work?: WorkObservation) {
+  const revision = work?.run_mode === 'task-run' && record(work.result) ? work.result.published_revision : undefined;
+  return typeof revision === 'string' && revision.trim() ? revision : undefined;
+}
 export function isInputDelivery(work?: WorkObservation) {
   const kind = work?.work_id?.kind;
   return kind === 'direct_input' || kind === 'task_input' || kind === 'issue_input';
@@ -152,6 +170,7 @@ export class RunnerWork {
   private discoveryPaused = false;
   private viewed = false;
   unread = false;
+  private readonly notifiedSuccesses = new Set<string>();
   private afterEventId = 0;
   private initialInventoryEnd?: number;
   private readonly liveObservations = new WeakSet<WorkAttempt>();
@@ -166,7 +185,7 @@ export class RunnerWork {
   private readonly seen = new Map<number, FeatureResult>();
   private readonly confirmedStarts = new WeakSet<WorkAttempt>();
   constructor(private readonly transport: WorkTransport, private readonly changed: () => void,
-    private readonly observationApplied?: (attempt: WorkAttempt, previous?: WorkObservation) => void) {}
+    private readonly observationApplied?: WorkObservationListener) {}
   private latest(attempts: readonly WorkAttempt[]) {
     let latest: WorkAttempt | undefined;
     for (const attempt of attempts) {
@@ -236,6 +255,7 @@ export class RunnerWork {
     this.previousAttempts = new Set(this.attempts);
     this.presentationAfter = this.attempts.reduce((latest, attempt) => Math.max(latest, attempt.work?.event_id ?? 0), this.afterEventId);
     this.unread = false;
+    this.notifiedSuccesses.clear();
     this.discoveryPaused = false;
     this.syncInventory();
   }
@@ -438,14 +458,30 @@ export class RunnerWork {
     else this.confirmedStarts.delete(attempt);
     attempt.uncertain = work.outcome === 'unknown' || work.admission === 'unknown';
     if (!isInputAttempt(attempt) && work.terminal && !attempt.notified
-      && ['succeeded', 'failed', 'interrupted', 'incomplete', 'rejected'].includes(work.outcome)) {
+      && ['failed', 'interrupted', 'incomplete', 'rejected'].includes(work.outcome)) {
       attempt.notified = true;
       this.unread ||= !this.viewed && this.isPresented(attempt);
     }
-    if (live && work.event_id !== previous?.event_id && this.isPresented(attempt))
-      this.observationApplied?.(attempt, previous);
+    if (live && work.event_id !== previous?.event_id && this.isPresented(attempt)) {
+      const settledSuccess = !attempt.uncertain && successfulWork(work) && !successfulWork(previous);
+      const success = this.observeSuccess(attempt, work, previous, settledSuccess);
+      this.observationApplied?.(attempt, settledSuccess, success);
+    }
     this.changed();
   }
+  private observeSuccess(attempt: WorkAttempt, work: WorkObservation, previous: WorkObservation | undefined,
+    settledSuccess: boolean): WorkSuccess | undefined {
+    const revision = publishedRevision(work);
+    if (work.run_mode === 'task-run' ? !revision || publishedRevision(previous)
+      : !settledSuccess) return;
+
+    const workId = workKey(attempt, work);
+    if (this.notifiedSuccesses.has(workId)) return;
+    this.notifiedSuccesses.add(workId);
+    this.unread ||= !this.viewed;
+    return revision === undefined ? { workId } : { workId, revision };
+  }
+
   private request(request: WorkRequest, attempt?: WorkAttempt, attachmentLease?: symbol): Promise<FeatureResult> {
     const identity = this.transport.identity();
     const mode = request.operation === 'work.submit' ? null : this.runMode;

@@ -60,9 +60,12 @@ export class WorkFixture {
         const started = ['active', 'suspended', 'succeeded', 'failed', 'interrupted', 'incomplete', 'unknown'].includes(state);
         const kind = this.work.run_mode === 'subagent-run' ? 'subagent_turn'
           : this.work.run_mode === 'task-run' ? 'task' : this.work.run_mode === 'issue-run' ? 'issue' : 'direct_turn';
+        const priorWork = [...this.observations.values()].some(work => work.work_id?.kind === kind
+          && work.observation_id !== this.work?.observation_id);
+        const workId = previous.work_id?.id ?? (priorWork ? `fixture-work-${this.work.submission_request_id}` : 'fixture-work');
         Object.assign(this.work, { state, admission: state === 'rejected' ? 'rejected' : started || state === 'instruction_admitted' ? 'admitted' : 'unknown',
           event_id: 4, started_event_id: started && state !== 'unknown' ? 3 : 0,
-          work_id: started ? { kind, id: 'fixture-work', ...(kind === 'subagent_turn' ? { role_id: 'interpreter' } : {}) } : null,
+          work_id: started ? { kind, id: workId, ...(kind === 'subagent_turn' ? { role_id: 'interpreter' } : {}) } : null,
           terminal: ['rejected', 'succeeded', 'failed', 'interrupted'].includes(state),
           outcome: ['rejected', 'succeeded', 'failed', 'interrupted', 'incomplete', 'unknown'].includes(state) ? state : 'pending',
           code: state === 'rejected' ? 'FIXTURE_REJECTED' : '' });

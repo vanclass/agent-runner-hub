@@ -36,7 +36,7 @@ for (const runMode of ['task-run', 'issue-run']) {
     await page.evaluate(() => { window.__workOwners[0].fixture.mode = 'succeeded'; });
     await page.clock.runFor(1600);
     expect(await page.evaluate(() => window.__workOwners[0].work.activity)).toBe('completed');
-    expect(await page.evaluate(() => window.__workOwners[0].work.unread)).toBe(true);
+    expect(await page.evaluate(() => window.__workOwners[0].work.unread)).toBe(runMode === 'issue-run');
   });
 }
 for (const outcome of ['succeeded', 'failed', 'interrupted']) {
@@ -47,7 +47,11 @@ for (const outcome of ['succeeded', 'failed', 'interrupted']) {
       count: fixture.requests.length, event: work.current.work.event_id, activity: work.activity, unread: work.unread })));
     expect(unchanged).toEqual([{ count: 4, event: 4, activity: 'running', unread: false },
       { count: 4, event: 4, activity: 'running', unread: false }]);
-    await page.evaluate(outcome => { window.__workOwners[0].fixture.mode = outcome; }, outcome);
+    await page.evaluate(outcome => {
+      const { fixture } = window.__workOwners[0];
+      if (outcome === 'succeeded') fixture.work.result = { published_revision: 'background-task-revision' };
+      fixture.mode = outcome;
+    }, outcome);
     await page.clock.runFor(1600);
     const terminal = await page.evaluate(() => {
       const [first, second] = window.__workOwners;

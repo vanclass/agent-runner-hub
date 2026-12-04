@@ -21,7 +21,8 @@ import { RunnerRestarts, type RestartTarget, type RestartOutcome } from './Runne
 import type { RunnerInstallation } from './runnerInstallation';
 import { copy, isDirectRunMode, same } from './runnerConfigContract';
 import { RunnerOptionCatalogs } from './RunnerOptionCatalogs';
-import { isIssueInputAttempt, issueUserAction, runModes, type WorkAttempt, type WorkObservation } from './runnerWork';
+import { isIssueInputAttempt, issueUserAction, runModes, type WorkAttempt, type WorkSuccess,
+  type WorkObservationListener } from './runnerWork';
 import { HubSelections, restoredTabDefaults } from './HubSelections';
 import { projectEntryDefaults } from './preferences';
 import { RunnerQuickConfig, modeAssignmentCode, modeAssignmentMessages, type ModeAssignmentFailure } from './RunnerQuickConfig';
@@ -266,7 +267,7 @@ export class RunnerSession {
   constructor(tab: RunnerTabRecord | Pick<RunnerTabRecord, 'installationRoot'>,
     private changed: () => boolean | void, restored = false, catalogs?: RunnerOptionCatalogs,
     observeAccountUsage?: (payload: unknown) => void, readonly verifiedInstallation?: Readonly<RunnerInstallation>,
-    observationApplied?: (attempt: WorkAttempt, previous?: WorkObservation) => void) {
+    observationApplied?: WorkObservationListener) {
     this.tabRecord = 'id' in tab ? tab : undefined;
     this.restoration = new RunnerTabRestoration(restored);
     this.installationRoot = tab.installationRoot;
@@ -884,8 +885,8 @@ export class RunnerSessions {
   readonly navigation = new RunnerNavigation(() => this.changed());
   private readonly sessions = new Map<string, RunnerSession>();
   private readonly listeners = new Set<() => void>();
-  private readonly workListeners = new Set<(session: RunnerSession, attempt: WorkAttempt, previous?: WorkObservation) => void>();
-  readonly subscribeWork = (listener: (session: RunnerSession, attempt: WorkAttempt, previous?: WorkObservation) => void) => {
+  private readonly workListeners = new Set<(session: RunnerSession, attempt: WorkAttempt, settledSuccess: boolean, success?: WorkSuccess) => void>();
+  readonly subscribeWork = (listener: (session: RunnerSession, attempt: WorkAttempt, settledSuccess: boolean, success?: WorkSuccess) => void) => {
     this.workListeners.add(listener);
     return () => { this.workListeners.delete(listener); };
   };
@@ -903,9 +904,9 @@ export class RunnerSessions {
     restored = false, changed: () => boolean | void = this.changed,
     installation: Readonly<RunnerInstallation> | undefined = this.pool.installationFor(tab.installationRoot)): RunnerSession {
     const session = new RunnerSession(tab, changed, restored, this.optionCatalogs, this.observeAccountUsage, installation,
-      (attempt, previous) => {
+      (attempt, settledSuccess, success) => {
         if (!this.disposed && this.sessions.get(session.view.id) === session)
-          this.workListeners.forEach(listener => listener(session, attempt, previous));
+          this.workListeners.forEach(listener => listener(session, attempt, settledSuccess, success));
       });
     session.setTheme(this.terminalTheme);
     return session;

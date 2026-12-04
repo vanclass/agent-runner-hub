@@ -1,10 +1,9 @@
 import type { RunnerObservation } from './runnerControl';
 import type { RunnerSession, RunnerSessions } from './RunnerSessions';
-import { record } from './runnerConfigContract';
-import { issueUserAction, type WorkAttempt, type WorkObservation } from './runnerWork';
+import { issueUserAction, workKey, type WorkAttempt, type WorkObservation, type WorkSuccess } from './runnerWork';
 import { selectedNotificationSound, type NotificationCategory, type NotificationSound, type NotificationSoundSelections } from './notificationSounds';
 
-type Outcome = 'workCompleted' | 'workInterrupted' | 'taskPublished';
+type Outcome = 'workCompleted' | 'workInterrupted';
 type Request = { scope: string; keys: string[]; revision?: number };
 type TabState = { outcomes: Set<string>; request?: Request };
 
@@ -17,13 +16,6 @@ export type WorkCompletion = {
   revision?: string;
   completedAt: number;
 };
-
-function workKey(attempt: WorkAttempt, work: WorkObservation) {
-  const id = work.work_id;
-  return JSON.stringify(id
-    ? [id.kind, id.id, id.kind === 'subagent_turn' ? work.execution_id : '']
-    : [attempt.identity, work.observation_id]);
-}
 
 function userRequest(attempt: WorkAttempt | undefined, observation: RunnerObservation): Request | undefined {
   const work = attempt?.work;
@@ -53,15 +45,6 @@ function userRequest(attempt: WorkAttempt | undefined, observation: RunnerObserv
   if (!reason && !attention.foreground_interaction_active && attention.suspension_status === 'inactive') return { scope, keys: [] };
 }
 
-function successful(work?: WorkObservation) {
-  return work?.terminal && work.state === 'succeeded' && work.outcome === 'succeeded';
-}
-
-function publishedRevision(work?: WorkObservation) {
-  const revision = work?.run_mode === 'task-run' && record(work.result) ? work.result.published_revision : undefined;
-  return typeof revision === 'string' && revision.trim() ? revision : undefined;
-}
-
 export class HubWorkNotifications {
   private readonly tabs = new Map<string, TabState>();
 
@@ -75,8 +58,8 @@ export class HubWorkNotifications {
   }
 
   subscribe(sessions: Pick<RunnerSessions, 'subscribe' | 'subscribeWork' | 'getSnapshot' | 'get'>) {
-    const unsubscribeWork = sessions.subscribeWork((session, attempt, previous) =>
-      this.observeWork(session, attempt, previous));
+    const unsubscribeWork = sessions.subscribeWork((session, attempt, settledSuccess, success) =>
+      this.observeWork(session, attempt, settledSuccess, success));
     const observe = () => {
       const visible = new Set<string>();
       for (const view of sessions.getSnapshot()) {
@@ -101,7 +84,7 @@ export class HubWorkNotifications {
           && observation.attention.awaiting_user_command_reason === 'interrupt_exec_run_exited';
         // A process exit can settle a previously started Work without another Work observation.
         if (interrupted || abnormalExit && ['execution_started', 'active'].includes(evidence.state) && evidence.outcome === 'pending')
-          this.dispatch(session, 'workInterrupted', evidence, workKey(current, evidence));
+          this.notifyOutcome(view.id, 'workInterrupted', workKey(current, evidence));
       }
       for (const id of this.tabs.keys()) if (!visible.has(id)) this.tabs.delete(id);
     };
@@ -110,19 +93,17 @@ export class HubWorkNotifications {
     return () => { unsubscribeWork(); unsubscribe(); };
   }
 
-  private observeWork(session: RunnerSession, attempt: WorkAttempt, previous?: WorkObservation) {
+  private observeWork(session: RunnerSession, attempt: WorkAttempt, settledSuccess: boolean, success?: WorkSuccess) {
     const { view, control } = session;
     const work = attempt.work;
     if (!work || view.closing || control.tabClosing) return;
-    const id = workKey(attempt, work);
-    const revision = publishedRevision(work);
-    if (revision && !publishedRevision(previous)) this.dispatch(session, 'taskPublished', work, id, revision);
+    if (settledSuccess) this.notifyOutcome(view.id, 'workCompleted', workKey(attempt, work));
+    if (success) this.showCompletion(session, work, success);
     if (attempt.uncertain) return;
-    if (successful(work) && !successful(previous)) this.dispatch(session, 'workCompleted', work, id);
     if ((work.state === 'failed' && work.outcome === 'failed' && (work.terminal || work.owner === 'task_lifecycle')
       || work.terminal && work.state === 'interrupted' && work.outcome === 'interrupted')
       && control.work.hasConfirmedStart(attempt))
-      this.dispatch(session, 'workInterrupted', work, id);
+      this.notifyOutcome(view.id, 'workInterrupted', workKey(attempt, work));
   }
 
   private tabState(id: string) {
@@ -131,13 +112,15 @@ export class HubWorkNotifications {
     return state;
   }
 
-  private dispatch({ view, control }: RunnerSession, category: Outcome, work: WorkObservation, workId: string, revision?: string) {
-    const { outcomes } = this.tabState(view.id);
+  private notifyOutcome(tabId: string, category: Outcome, workId: string) {
+    const { outcomes } = this.tabState(tabId);
     const key = category + ':' + workId;
     if (outcomes.has(key)) return;
     outcomes.add(key);
-    if (category !== 'taskPublished') this.notify(category);
-    if (category === 'workInterrupted' || category === 'workCompleted' && work.run_mode === 'task-run') return;
+    this.notify(category);
+  }
+
+  private showCompletion({ view, control }: RunnerSession, work: WorkObservation, { workId, revision }: WorkSuccess) {
     const observation = control.observationFresh ? control.snapshot.observation : undefined;
     const target = observation?.run_mode === work.run_mode ? observation.target : undefined;
     this.completed({ tabId: view.id, workId, tabName: view.name, runMode: work.run_mode,

@@ -135,6 +135,7 @@ export function registerRunnerTabs({ test, expect, transport, configure, create,
       await page.evaluate(async outcome => {
         const fixture = window.__nativeFixture, s = fixture.sessions.get('pty-1');
         s.control.activity = 'idle';
+        if (outcome === 'succeeded') s.feature.work.result = { published_revision: 'background-tab-revision' };
         s.feature.mode = outcome;
         await fixture.publish('pty-1');
       }, outcome);

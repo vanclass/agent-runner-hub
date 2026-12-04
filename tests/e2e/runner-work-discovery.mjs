@@ -243,11 +243,13 @@ export function registerRunnerDiscovery({ test, expect, transport, configure, cr
         if (route === 'composer') await page.evaluate(() => {
           const f = window.__nativeFixture.sessions.get('pty-1').feature;
           f.mode = 'dispatch';
-          Object.assign(f.work, { state: 'succeeded', terminal: true, outcome: 'succeeded', event_id: f.work.event_id + 1 });
+          Object.assign(f.work, { state: 'succeeded', terminal: true, outcome: 'succeeded', event_id: f.work.event_id + 1,
+            result: { published_revision: 'composer-revision-' + f.work.observation_id } });
           f.observations.set(f.work.observation_id, structuredClone(f.work));
           window.__nativeFixture.notify('pty-1', 'work.changed', { work: f.work, change: 'updated' });
         });
-        else await publish(page, n, { state: 'succeeded', terminal: true, outcome: 'succeeded' });
+        else await publish(page, n, { state: 'succeeded', terminal: true, outcome: 'succeeded',
+          result: { published_revision: 'terminal-revision-' + n } });
         await expect(own.locator('.status-dot.idle')).toBeVisible();
         await expect(own.locator('.unread-completion')).toBeVisible();
         if (n === 1) await create(page);
@@ -288,7 +290,8 @@ export function registerRunnerDiscovery({ test, expect, transport, configure, cr
     await page.evaluate(() => {
       const fixture = window.__nativeFixture.sessions.get('pty-1').feature;
       fixture.mode = 'dispatch';
-      Object.assign(fixture.work, { state: 'succeeded', terminal: true, outcome: 'succeeded', event_id: fixture.work.event_id + 1 });
+      Object.assign(fixture.work, { state: 'succeeded', terminal: true, outcome: 'succeeded', event_id: fixture.work.event_id + 1,
+        result: { published_revision: 'single-entry-task-revision' } });
       fixture.observations.set(fixture.work.observation_id, structuredClone(fixture.work));
       window.__nativeFixture.notify('pty-1', 'work.changed', { work: fixture.work, change: 'updated' });
     });

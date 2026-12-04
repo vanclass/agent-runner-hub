@@ -68,53 +68,50 @@ test('work discovery waits for authenticated readiness and pages sequential shor
   await setup(page);
   await page.clock.runFor(5000);
   expect(await page.evaluate(() => window.__discovery.fixture.requests)).toEqual([]);
-  await page.evaluate(() => {
-    const { fixture, terminalWork } = window.__discovery;
+  await page.evaluate(async () => {
+    const { work, fixture, terminalWork } = window.__discovery;
     for (let n = 1; n <= 3; n++) fixture.observations.set(`terminal:${n}`, terminalWork(n, n * 2,
       { started_event_id: n * 2 - 1, state: 'succeeded', terminal: true, outcome: 'succeeded' }));
     fixture.changed();
+    await work.refreshInventory();
   });
-  await page.clock.runFor(3200);
   expect(await page.evaluate(() => {
     const { work, fixture } = window.__discovery;
     return { count: work.attempts.length, activity: work.activity, unread: work.unread,
       cursors: fixture.requests.map(r => r.after_event_id), submissions: work.attempts.map(a => a.work.submission_request_id) };
-  })).toEqual({ count: 3, activity: 'completed', unread: true, cursors: [0, 4, 6], submissions: [null, null, null] });
-  await page.evaluate(() => {
+  })).toEqual({ count: 3, activity: 'completed', unread: false, cursors: [0, 4], submissions: [null, null, null] });
+  await page.evaluate(async () => {
     const { work, fixture } = window.__discovery;
     work.setViewed(true); work.setViewed(false);
     const previous = fixture.observations.get('terminal:1');
     fixture.observations.set('terminal:1', { ...previous, event_id: 7, owner_revision: 1 });
+    await work.refreshInventory();
   });
-  await page.clock.runFor(1600);
   expect(await page.evaluate(() => ({ count: window.__discovery.work.attempts.length, unread: window.__discovery.work.unread })))
     .toEqual({ count: 3, unread: false });
-  await page.evaluate(() => {
-    const { fixture, terminalWork } = window.__discovery;
+  await page.evaluate(async () => {
+    const { work, fixture, terminalWork } = window.__discovery;
     fixture.observations.set('terminal:4', terminalWork(4, 8, { state: 'succeeded', terminal: true, outcome: 'succeeded' }));
+    await work.refreshInventory();
   });
-  await page.clock.runFor(1600);
   expect(await page.evaluate(() => ({ count: window.__discovery.work.attempts.length, unread: window.__discovery.work.unread })))
     .toEqual({ count: 4, unread: true });
-  expect(await page.evaluate(() => window.__discovery.fixture.requests.at(-1).after_event_id)).toBe(7);
+  expect(await page.evaluate(() => window.__discovery.fixture.requests.at(-1).after_event_id)).toBe(6);
 });
 
 test('work discovery retains unread across new work and rejects repeated page evidence', async ({ page }) => {
   await setup(page);
-  await page.evaluate(() => {
-    const { fixture, terminalWork } = window.__discovery;
-    fixture.observations.set('terminal:1', terminalWork(1, 1, { state: 'succeeded', terminal: true, outcome: 'succeeded' }));
+  await page.evaluate(async () => {
+    const { fixture, terminalWork, work } = window.__discovery;
     fixture.changed();
-  });
-  await page.clock.runFor(1600);
-  await page.evaluate(() => {
-    const { fixture, terminalWork } = window.__discovery;
+    await work.refreshInventory();
+    fixture.observations.set('terminal:1', terminalWork(1, 1, { state: 'succeeded', terminal: true, outcome: 'succeeded' }));
     fixture.observations.set('terminal:2', terminalWork(2, 2));
+    await work.refreshInventory();
   });
-  await page.clock.runFor(1600);
   expect(await page.evaluate(() => ({ activity: window.__discovery.work.activity, unread: window.__discovery.work.unread })))
     .toEqual({ activity: 'running', unread: true });
-  await page.evaluate(() => {
+  await page.evaluate(async () => {
     const { fixture, work } = window.__discovery, send = fixture.submit.bind(fixture);
     work.setViewed(true); work.setViewed(false);
     fixture.submit = async request => {
@@ -122,8 +119,8 @@ test('work discovery retains unread across new work and rejects repeated page ev
       fixture.features.results.at(-1).reply = { works: [...fixture.observations.values()], has_more: false, latest_event_id: 2, next_after_event_id: 2 };
       fixture.changed(); return admission;
     };
+    await work.refreshInventory();
   });
-  await page.clock.runFor(1600);
   expect(await page.evaluate(() => ({ count: window.__discovery.work.attempts.length, unread: window.__discovery.work.unread })))
     .toEqual({ count: 2, unread: false });
 });
