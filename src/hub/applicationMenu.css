@@ -32,7 +32,9 @@
 }
 .application-menu-panels > .application-menu-panel { position: static; flex: none; width: var(--parent-width); }
 .application-menu-panels > #application-menu-flyout { width: var(--flyout-width); }
-.application-menu-panels .application-menu-item > span:nth-child(2) { overflow-wrap: anywhere; }
+.application-menu-item > span:nth-child(2) {
+  flex: 1 1 0; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
 .application-menu-item[aria-expanded='true'] { background: var(--hover); }
 .application-menu-item {
   width: 100%; min-height: 34px; padding: 5px 8px; display: flex; align-items: center;
@@ -46,7 +48,7 @@
 .menu-mark, .menu-arrow { flex: 0 0 16px; color: var(--muted); text-align: center; }
 .menu-mark { color: var(--accent); }
 .menu-value {
-  min-width: 0; margin-inline-start: auto; color: var(--muted); font-size: 12px;
+  flex: 0 1 auto; min-width: 0; max-width: 45%; margin-inline-start: auto; color: var(--muted); font-size: 12px;
   white-space: nowrap; text-overflow: ellipsis; overflow: hidden; text-align: end;
 }
 .menu-arrow { margin-inline-start: auto; font-size: 16px; }

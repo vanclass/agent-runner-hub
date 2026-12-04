@@ -204,6 +204,41 @@ test('notification sound discovery, fixed geometry and category persistence thro
   await expect(appItem(page, 'workInterrupted')).toContainText('Silent');
 });
 
+test('Korean notification rows keep labels and sound filenames on one line', async ({ page }) => {
+  const filename = 'An unusually long notification sound filename that needs truncation.wav';
+  await page.setViewportSize({ width: 420, height: 600 });
+  await page.evaluate(({ key, filename }) => {
+    const preferences = JSON.parse(localStorage.getItem(key));
+    localStorage.setItem(key, JSON.stringify({ ...preferences, language: 'ko', notificationSounds: { userRequest: filename } }));
+  }, { key: preferenceKey, filename });
+  await page.reload();
+  await openSettings(page);
+
+  for (const [index, label] of ['사용자 요청', '작업 완료', '작업 중단'].entries()) {
+    const row = appItem(page, categories[index]);
+    const value = row.locator('.menu-value');
+    await expect(row).toHaveAccessibleName(label);
+    await expect(value).toHaveText(index === 0 ? filename : '무음');
+    if (index === 0) await expect(row).toHaveAttribute('title', filename);
+    const layout = await row.evaluate(element => {
+      const [, label, value] = element.children;
+      const rowStyle = getComputedStyle(element);
+      const range = document.createRange();
+      range.selectNodeContents(value);
+      const available = element.clientWidth - parseFloat(rowStyle.paddingLeft) - parseFloat(rowStyle.paddingRight);
+      return { height: element.offsetHeight, overflow: element.scrollWidth > element.clientWidth,
+        labelWrap: getComputedStyle(label).whiteSpace, valueWrap: getComputedStyle(value).whiteSpace,
+        width: value.getBoundingClientRect().width,
+        naturalWidth: range.getBoundingClientRect().width, cap: available * 0.45,
+        ellipsis: getComputedStyle(value).textOverflow, clipped: value.scrollWidth > value.clientWidth };
+    });
+    expect(layout).toMatchObject({ height: 34, overflow: false, labelWrap: 'nowrap', valueWrap: 'nowrap',
+      ellipsis: 'ellipsis', clipped: index === 0 });
+    expect(layout.width).toBeLessThanOrEqual(layout.cap + 0.1);
+    if (index > 0) expect(layout.width).toBeCloseTo(layout.naturalWidth);
+  }
+});
+
 test('notification sound preferences restore independently when fields are missing or invalid', async ({ page }) => {
   const saved = { userRequest: '../invalid.wav', workCompleted: 'Saved chime.MP3' };
   await page.evaluate(({ key, preferences, saved }) => {
