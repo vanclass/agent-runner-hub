@@ -103,6 +103,31 @@ export function mountedRunner(browser, operation, argument) {
           else terminal.scrollLines(argument);
           return { viewportY: terminal.buffer.active.viewportY, baseY: terminal.buffer.active.baseY };
         }
+        case 'cell-style':
+        case 'displayed-rows': {
+          const generation = session.control.snapshot.features?.generation;
+          if (identity.tab !== argument.tab || identity.session !== argument.session
+            || generation !== argument.generation) return null;
+          if (operation === 'cell-style') {
+            const line = terminal.buffer.active.getLine(argument.line);
+            for (let column = 0; line && column < terminal.cols; column++) {
+              const cell = line.getCell(column);
+              if (cell?.getWidth() && line.translateToString(false, 0, column).length === argument.offset)
+                return { rgb: cell.isFgRGB() ? cell.getFgColor() : null, bold: Boolean(cell.isBold()) };
+            }
+            return null;
+          }
+          const screen = terminal.element.querySelector('.xterm-screen');
+          const viewport = host.getBoundingClientRect();
+          if (!screen?.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return null;
+          return Array.from(screen.querySelectorAll('.xterm-rows > div'), (row, i) => {
+            const bounds = row.getBoundingClientRect();
+            if (bounds.height <= 0 || bounds.width <= 0 || bounds.top < viewport.top - 1
+              || bounds.bottom > viewport.bottom + 1) return null;
+            return { index: terminal.buffer.active.viewportY + i,
+              text: row.textContent.replaceAll('\u00a0', ' ').trimEnd() };
+          }).filter(Boolean);
+        }
         case 'buffer': {
           const buffer = terminal.buffer.active;
           const lines = Array.from({ length: buffer.length }, (_, i) => buffer.getLine(i)?.translateToString(true) ?? '');
@@ -111,7 +136,8 @@ export function mountedRunner(browser, operation, argument) {
           const background = match < 0 ? undefined : buffer.getLine(match)?.getCell(lines[match].indexOf(argument))?.getBgColor();
           return { full: lines.join('\n'), visible: lines.slice(buffer.viewportY, buffer.viewportY + terminal.rows).join('\n'),
             rows: terminal.rows, cols: terminal.cols, length: buffer.length, baseY: buffer.baseY, viewportY: buffer.viewportY,
-            identity, ...(foreground === undefined ? {} : { foreground, background }) };
+            identity, generation: session.control.snapshot.features?.generation,
+            ...(foreground === undefined ? {} : { foreground, background }) };
         }
       }
     }

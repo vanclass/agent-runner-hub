@@ -1,8 +1,172 @@
 import assert from 'node:assert/strict';
 import { BlockedPrerequisite, defineNativeCase, UnverifiedObservation } from '../../../tools/native-probe/case.mjs';
 import { startupMs } from '../../../tools/native-probe/limits.mjs';
-import { readyInstalledHub, stopWatching, visibleConnection } from './runner-flow.mjs';
+import { inspectRequest, readyInstalledHub, stopWatching, visibleConfiguration, visibleConnection } from './runner-flow.mjs';
 import { HubActions } from './hub-actions.mjs';
+import { mountedRunner } from './mounted-runner.mjs';
+
+async function compatibleAccount(hub, connection, current) {
+  const field = await hub.field('account');
+  const { account, model, service_tier } = current;
+  for (const { value, selected, disabled } of field?.options ?? []) {
+    if (disabled || selected || value?.agent_id !== account.agent_id || value.profile_name === account.profile_name)
+      continue;
+    let offset = 0, options_revision;
+    do {
+      const { result } = await inspectRequest(hub.browser, connection, {
+        operation: 'session_config.inspect', api_version: 1, account: value, offset, options_revision,
+      });
+      const catalog = result.reply;
+      if (result.state !== 'accepted' || catalog?.model_catalog_status !== 'available'
+        || catalog.model_options_account?.agent_id !== value.agent_id
+        || catalog.model_options_account?.profile_name !== value.profile_name) break;
+      if (catalog.options.models.some(candidate => candidate.id === model.id
+        && candidate.reasoning_efforts.includes(model.reasoning_effort) && candidate.service_tiers.includes(service_tier)))
+        return value;
+      options_revision = catalog.options_revision;
+      offset = catalog.options_page.next_offset;
+    } while (offset !== null);
+  }
+  throw new BlockedPrerequisite('Account change requires an enabled alternate account with verified support for the current model, reasoning effort and service tier');
+}
+
+async function applyAccount(hub, connection, current, account) {
+  const before = await hub.observations.snapshot(connection);
+  const previousIds = new Set(before.features.results.map(result => result.id));
+  await hub.edit('account', account);
+  let receipt;
+  await hub.wait(async () => {
+    const { features, observation } = await hub.observations.snapshot(connection);
+    const applies = features.results.filter(result => !previousIds.has(result.id)
+      && result.feature === 'session_config' && result.operation === 'session_config.apply');
+    assert.ok(applies.length <= 1, 'One Quick Settings selection must issue at most one Apply');
+    receipt = applies[0];
+    assert.notEqual(receipt?.state, 'outcome-unknown', 'Account Apply outcome unknown; do not replay');
+    if (receipt?.phase !== 'completed') return false;
+    assert.equal(receipt.state, 'accepted', receipt.code);
+    const reply = receipt.reply;
+    assert.equal(reply.apply_status, 'applied');
+    assert.ok(reply.results.some(step => step.setting === 'account' && step.outcome === 'success'
+      && step.committed?.account?.profile_name === account.profile_name && !step.reserved_account),
+    'Account Apply must commit the account immediately');
+    assert.ok(reply.current?.account?.profile_name === account.profile_name, 'Applied account must be the destination');
+    const selection = observation?.selection;
+    return selection?.account === account.profile_name && selection.agent_id === account.agent_id
+      && selection.model === current.model.id && selection.reasoning_effort === current.model.reasoning_effort
+      && selection.service_tier === current.service_tier;
+  }, 'Immediate Account Apply and unchanged effective model settings did not settle; do not replay');
+  return receipt.id;
+}
+
+const accountHeading = /^• (?:Account management|계정 관리)$/m;
+const panelBorder = /^(?:╭─+╮|\+-+\+)$/m;
+const accountRows = {
+  email: /account_email|계정 이메일/,
+  status: /account_status|계정 상태/,
+  plan: /account_plan|계정 요금제/,
+  fiveHour: /account_five_hour_limit|계정 5시간 한도/,
+  weekly: /account_weekly_limit|계정 주간 한도/,
+  resets: /account_usage_limit_resets|계정 사용량 한도 초기화/,
+  credits: /account_credits|계정 크레딧/,
+};
+
+function accountPublication({ records }) {
+  const transitions = records.filter(record => accountHeading.test(record.text));
+  const panels = records.filter(record => panelBorder.test(record.text) && accountRows.plan.test(record.text));
+  assert.ok(transitions.length <= 1 && panels.length <= 1, 'Runner published duplicate Account records');
+  if (!transitions.length || !panels.length) return null;
+  const [transition] = transitions, [panel] = panels;
+  assert.ok(records.indexOf(transition) < records.indexOf(panel), 'Runner must publish the Account result before the panel');
+  return { transition, panel };
+}
+
+async function accountBuffer(hub, { tab, session, generation }) {
+  const buffer = await hub.terminal.buffer();
+  assert.deepEqual(buffer.identity, { tab, session });
+  assert.equal(buffer.generation, generation);
+  return buffer;
+}
+
+async function displayedAccountRows(hub, connection, output, firstLine) {
+  const lines = output.split('\n');
+  for (let checked = 0; checked < lines.length;) {
+    const buffer = await accountBuffer(hub, connection);
+    const start = firstLine + checked;
+    await hub.terminal.scroll(start - buffer.viewportY);
+    let next = checked;
+    await hub.wait(async () => {
+      const rows = await mountedRunner(hub.browser, 'displayed-rows', connection);
+      if (!rows) return false;
+      next = checked;
+      for (const { index, text } of rows) {
+        if (index === firstLine + next && text === lines[next]) next++;
+      }
+      return next > checked;
+    }, 'Account output exists in xterm scrollback but the expected row is missing from the displayed xterm DOM');
+    checked = next;
+  }
+  return lines.length;
+}
+
+async function verifyAccountOutput(hub, connection) {
+  await hub.wait(async () => {
+    const active = await hub.observations.active();
+    return active?.identity.session === connection.session && active.activity === 'idle' && active.fresh && !active.controlBusy;
+  }, 'Owned Runner is not ready for an immediate Account change');
+  const { current } = await visibleConfiguration(hub.browser, connection);
+  const account = await compatibleAccount(hub, connection, current);
+  const baseline = await hub.terminal.canonicalRecords(connection);
+  const before = await accountBuffer(hub, connection);
+  const receipt = await applyAccount(hub, connection, current, account);
+  let publication;
+  await hub.wait(async () => {
+    publication = accountPublication(await hub.terminal.canonicalRecords(connection, baseline.sequence));
+    return !!publication;
+  }, 'Successful Account Apply is missing the transition or selected-account panel in canonical Runner output');
+  const { transition, panel } = publication;
+  assert.ok(transition.text.includes(current.account.profile_name + ' → ' + account.profile_name),
+    'Canonical transition must identify the previous and selected accounts');
+  assert.ok(transition.spans.some(span => span.style === 'class:presentation-success' && span.text === account.profile_name),
+    'Canonical transition must mark the selected account with the success style');
+  assert.equal(panel.spans[0]?.style, 'class:runner-muted', 'Canonical panel border must use the muted style');
+  for (const row of ['email', 'plan', 'weekly'])
+    assert.ok(accountRows[row].test(panel.text), 'Canonical panel is missing required account row ' + row);
+  return verifyDisplayedPublication(hub, connection, before, receipt, transition.text, panel.text, account.profile_name);
+}
+
+async function verifyDisplayedPublication(hub, connection, before, receipt, transition, panel, selectedAccount) {
+  transition = transition.trim();
+  panel = panel.trim();
+  const prefix = before.full.trimEnd();
+  let after, start, end;
+  await hub.wait(async () => {
+    after = await accountBuffer(hub, connection);
+    assert.ok(after.full.startsWith(prefix), 'Earlier terminal output must survive the Account change');
+    const added = after.full.slice(prefix.length);
+    assert.ok(added.split(transition).length <= 2 && added.split(panel).length <= 2,
+      'xterm contains duplicate Account output');
+    start = after.full.indexOf(transition, prefix.length);
+    end = after.full.indexOf(panel, prefix.length);
+    if (start < 0 || end < 0) return false;
+    assert.ok(start < end, 'xterm must show the Account result before the panel');
+    return true;
+  }, 'Canonical Account result or selected-account panel differs from the production xterm buffer');
+  const output = after.full.slice(start, end + panel.length);
+  const firstLine = after.full.slice(0, start).split('\n').length - 1;
+  const selectedPrefix = transition.slice(0, transition.indexOf(' → ' + selectedAccount) + ' → '.length).split('\n');
+  const style = (line, offset) => mountedRunner(hub.browser, 'cell-style', {
+    tab: connection.tab, session: connection.session, generation: connection.generation, line, offset,
+  });
+  assert.deepEqual(await style(firstLine + selectedPrefix.length - 1, selectedPrefix.at(-1).length),
+    { rgb: 0xa6e3a1, bold: true }, 'xterm must parse the Runner success style on the selected account');
+  const panelLine = after.full.slice(0, end).split('\n').length - 1;
+  assert.deepEqual(await style(panelLine, 0), { rgb: 0x9399b2, bold: false },
+    'xterm must parse the Runner muted style on the panel border');
+  const displayedRows = await displayedAccountRows(hub, connection, output, firstLine);
+  return { tab: connection.tab, session: connection.session, generation: connection.generation, receipt,
+    beforeLines: before.length, afterLines: after.length, displayedRows, transitions: 1, panels: 1, ansiStyles: true,
+    panelRows: Object.keys(accountRows).filter(key => accountRows[key].test(panel)) };
+}
 
 export function terminalNativeText(runnerRoot, computerUse) {
   let inputTarget, inputAttempted;
@@ -81,6 +245,7 @@ export function terminalNativeText(runnerRoot, computerUse) {
 }
 
 export function terminalCommands(runnerRoot, displayed = false) {
+  let displayedConnection;
   return defineNativeCase({
     id: displayed ? 'semantic-presentation' : 'terminal-commands',
     presentation: displayed ? 'nonactivating' : 'background', ready: browser => readyInstalledHub(browser, runnerRoot),
@@ -94,6 +259,7 @@ export function terminalCommands(runnerRoot, displayed = false) {
         await hub.submit('runner');
       }
       const connection = await visibleConnection(browser, runnerRoot);
+      if (displayed) displayedConnection = connection;
       const startup = await terminal.buffer();
       assert.ok(startup.visible.split('\n').some(line => line.trim()), 'Runner startup output missing');
       assert.ok(startup.visible.split('\n').slice(-4).every(line => !line.trim()),
@@ -167,11 +333,14 @@ export function terminalCommands(runnerRoot, displayed = false) {
         await hub.draft(surface, '');
       }
       await hub.selectRunner(tab);
+      if (displayed) return { tab, session: connection.session, generation: connection.generation,
+        help: helpReceipt.state, rejection: errorReceipt.code, scroll, editors };
       return { connection, startup, idleChromeRows: 0, beforeHelp, helpReceipt, partialReceipt, disabledReceipt,
         publication, canonical, errorReceipt, after, scroll, editors };
     },
     async observe(browser) {
-      const { settings, terminal } = new HubActions(browser);
+      const hub = new HubActions(browser);
+      const { settings } = hub;
       const colors = () => browser.execute(() => {
         const host = document.querySelector('.terminal-host');
         const background = selector => getComputedStyle(host.querySelector(selector)).backgroundColor;
@@ -180,7 +349,7 @@ export function terminalCommands(runnerRoot, displayed = false) {
       });
       const light = await colors();
       assert.deepEqual(light, { app: 'light', viewport: 'rgb(255, 255, 255)', rows: 'rgb(255, 255, 255)' });
-      const before = await terminal.buffer();
+      const before = await accountBuffer(hub, displayedConnection);
       const rejection = /RUNNER_COMMAND_USAGE_INVALID|UNKNOWN_SLASH_BLOCKED_BY_STATE/.exec(before.full);
       assert.ok(rejection, 'The earlier command rejection is present before the theme change');
       const durableEnd = before.full.indexOf('\n', rejection.index);
@@ -188,7 +357,7 @@ export function terminalCommands(runnerRoot, displayed = false) {
       await settings.edit('terminalTheme', 'dark');
       const dark = await colors();
       assert.deepEqual(dark, { app: 'light', viewport: 'rgb(17, 18, 20)', rows: 'rgb(17, 18, 20)' });
-      assert.ok((await terminal.buffer()).full.startsWith(before.full.slice(0, durableEnd)),
+      assert.ok((await accountBuffer(hub, displayedConnection)).full.startsWith(before.full.slice(0, durableEnd)),
         'Earlier command output remains intact across a theme change');
       await settings.edit('terminalTheme', 'follow');
       assert.deepEqual(await colors(), light);
@@ -202,7 +371,8 @@ export function terminalCommands(runnerRoot, displayed = false) {
       assert.ok(observation.width > 0 && observation.height > 100);
       assert.equal(observation.visibility, 'visible'); assert.ok(observation.composerBelowTerminal);
       assert.equal(observation.semanticRenderers, 0);
-      return { ...observation, light, dark };
+      const account = await verifyAccountOutput(hub, displayedConnection);
+      return { ...observation, light, dark, account };
     }
   });
 }
