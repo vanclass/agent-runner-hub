@@ -10,6 +10,36 @@ const pastCompletionDeadlineMs = 65_000;
 export const reportOnly = 'Complete the required Runner task report and leave every other file and setting unchanged. '
   + 'This disposable TaskRun fixture needs no implementation or external effects.';
 
+async function interruptResumedTask(hub, { tab, session, generation }, observe, waitFor) {
+  const { tabs, dom } = hub;
+  const menu = '.hub-context-menu';
+  const draft = 'Unsent draft during resumed TaskRun';
+  await hub.draft('runner', draft);
+  await tabs.openMenu(tab);
+  await dom.click(menu + ' [data-context-item="resume"]');
+  let resume;
+  await waitFor(snapshot => {
+    resume = snapshot.results.find(result => result.command === '/resume');
+    return resume?.state === 'queued' && snapshot.observationCurrent && snapshot.activity === 'running'
+      && snapshot.observation?.commands.some(command => command.text === '/interrupt' && command.visible && command.enabled);
+  }, 'No active TaskRun with queued Resume and enabled Interrupt');
+  await tabs.openMenu(tab);
+  await dom.click(menu + ' [data-context-item="interrupt"]');
+  const confirm = '.tab-close-dialog[open] .tab-close-confirm';
+  assert.equal((await dom.state(confirm)).text, 'Yes');
+  assert.equal((await observe()).results.find(result => result.id === resume.id)?.state, 'queued');
+  await dom.click(confirm);
+  let interrupt;
+  await waitFor(snapshot => {
+    interrupt = snapshot.results.find(result => result.id > resume.id && result.command === '/interrupt');
+    return interrupt?.phase === 'completed' && snapshot.results.some(result => result.id === resume.id && result.phase === 'completed')
+      && snapshot.observationCurrent && snapshot.observation?.execution.lifecycle_state === 'TASK_SUSPENDED';
+  }, 'No independent completed Resume and Interrupt receipts with suspended work', subagentCompletionMs);
+  assert.equal(interrupt.state, 'accepted');
+  assert.equal((await dom.state('textarea[data-instruction]')).value, draft);
+  return { tab, session, generation, resume: resume.id, interrupt: interrupt.id, draftPreserved: true };
+}
+
 export async function bindFixture(browser, connection, project) {
   const { run_mode, target } = connection.snapshot.observation;
   if (run_mode === 'task-run' && target.binding_state === 'bound'
@@ -44,9 +74,9 @@ export async function interruptTask(hub, observe) {
   return interrupt;
 }
 
-export function taskInterruptCase(runnerRoot, project) {
+export function taskInterruptCase(runnerRoot, project, tabMenu = false) {
   return defineNativeCase({
-    id: 'task-interrupt-resume', presentation: 'background',
+    id: tabMenu ? 'task-tab-interrupt-resume' : 'task-interrupt-resume', presentation: 'background',
     ready(browser) {
       if (!project) throw new BlockedPrerequisite('Select an exact registered disposable TaskRun target using --task-target.');
       return readyInstalledHub(browser, runnerRoot);
@@ -116,6 +146,7 @@ export function taskInterruptCase(runnerRoot, project) {
         const interrupt = await interruptTask(hub, observe);
         await record('suspended', 'suspended', s => s.observation.execution.lifecycle_state === 'TASK_SUSPENDED');
         console.log('TaskRun request IDs:', JSON.stringify({ work: first.id, interrupt: interrupt.id }));
+        if (tabMenu) return await interruptResumedTask(hub, connection, observe, waitFor);
         const suspensionStart = performance.now();
         await waitFor(s => {
           assert.equal(s.observation?.execution.lifecycle_state, 'TASK_SUSPENDED');

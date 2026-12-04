@@ -1,5 +1,5 @@
 import { errorText, msg } from './i18n';
-import { autoResumeOff, commandNamed, controlTiming, flattenCommands } from './runnerControl';
+import { autoResumeOff, controlTiming } from './runnerControl';
 import type { RunnerSession } from './RunnerSessions';
 import { submissionOutcome } from './runnerSubmission';
 
@@ -12,18 +12,15 @@ const commands = {
 export type TabWorkAction = keyof typeof commands;
 
 export function tabWorkActions(session?: RunnerSession) {
-  const control = session?.control;
-  if (!session || !control?.tabCommandsAvailable || session.view.status !== 'running' || session.view.closing) return;
-  const { snapshot } = control;
-  const observation = snapshot.observation;
-  const autoResume = flattenCommands(observation?.commands ?? [])
-    .some(command => command.id === 'auto_resume' && command.visible && command.enabled);
+  if (!session || session.view.status !== 'running' || session.view.closing) return;
+  const { control } = session;
+  const { observation } = control.snapshot;
   return {
-    interrupt: commandNamed(snapshot, commands.interrupt)?.enabled === true,
-    resume: commandNamed(snapshot, commands.resume)?.enabled === true,
-    configure: autoResume && observation?.account_exhaustion === true && autoResumeOff(observation)
+    interrupt: control.canRunTabCommand(commands.interrupt),
+    resume: control.canRunTabCommand(commands.resume),
+    configure: control.canRunTabCommand(commands.configure) && observation?.account_exhaustion === true && autoResumeOff(observation)
       && session.quick.autoResumeInteractionAvailable,
-    cancel: autoResume && observation?.auto_resume?.enabled === true,
+    cancel: control.canRunTabCommand(commands.cancel) && observation?.auto_resume?.enabled === true,
   };
 }
 
@@ -44,7 +41,7 @@ export async function runTabWork(session: RunnerSession, action: TabWorkAction) 
   const { control, quick } = session;
   const generation = control.snapshot.features?.generation;
   try {
-    const attempt = await control.command(commands[action]);
+    const attempt = await control.tabCommand(commands[action]);
     if (attempt.state === 'pending') {
       await control.when(() => attempt.state !== 'pending' || undefined, controlTiming.completionMs);
     }

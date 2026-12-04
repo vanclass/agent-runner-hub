@@ -226,7 +226,11 @@ Retirement pauses scheduled work discovery and takes a final authenticated inven
 
 Work actions use the current authenticated command catalog and the existing command delivery owner. Interrupt opens a Yes/No confirmation naming the invoked Runner, with No focused. Yes rechecks the session, applicable work context and command availability before sending `/interrupt`. Resume Work sends `/resume` when Runner enables it. The composer keeps its draft through these actions.
 
+An acknowledged queued command can await completion while Runner permits a different tab work action. For example, an active resumed TaskRun can expose Interrupt while the `/resume` receipt is pending. The control owner applies the catalog to each action and correlates each receipt independently. Commands still entering admission, pending duplicates, active foreground interactions, uncertain outcomes, and tab closing, recovery or other conflicting Hub operations continue to block tab work delivery.
+
 The native observation owner projects optional `account_exhaustion` and `auto_resume.enabled`, `phase` and `mode` from authenticated observations, including `runner.observation.changed`. Missing and null values are unavailable. When exhaustion is confirmed, Auto Resume is off and the applicable catalog entry and interaction are available, Auto Resume opens `/auto-resume` in the existing [structured foreground interaction](#structured-foreground-interactions). The invoked Runner becomes selected so its choices are visible. When Auto Resume is enabled and the catalog entry with ID `auto_resume` is available, Cancel Auto Resume sends `/auto-resume off` without confirmation. Success requires a completed accepted receipt with `owner_status` of `SUCCESS` and a current observation confirming Off.
+
+The [renderer regression](../../tests/e2e/runner-tab-menu.mjs) exercises overlapping receipts and tab action guards. The [Windows TaskRun probe](../../tests/native/webdriver/task-interrupt-resume.mjs) selects the tab flow with `--case task-tab-interrupt-resume` and requires an exact registered disposable TaskRun target.
 
 ## Global Runner restart
 

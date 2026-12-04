@@ -33,7 +33,13 @@ export function registerRunnerTabMenu({ test, expect, transport, configure, crea
       if ('autoCommand' in values) o.commands.find(x => x.id === 'auto_resume').enabled = values.autoCommand;
       if ('exhausted' in values) o.account_exhaustion = values.exhausted;
       if ('auto' in values) o.auto_resume = values.auto;
-      if ('receipt' in values) Object.assign(c.results[0], { state: 'accepted', phase: 'completed', ownerStatus: values.receipt });
+      if ('active' in values) {
+        o.execution.owned_execution_alive = values.active;
+        c.activity = values.active ? 'running' : 'idle';
+      }
+      if ('foreground' in values) o.attention.foreground_interaction_active = values.foreground;
+      if ('receipt' in values) Object.assign(c.results.find(r => !values.command || r.command === values.command),
+        { state: 'accepted', phase: 'completed', ownerStatus: values.receipt }, values.result);
       await f.publish(id);
     }, values);
   }
@@ -85,6 +91,59 @@ export function registerRunnerTabMenu({ test, expect, transport, configure, crea
     ]);
     await expect(draft(page)).toHaveValue('Unsent neighbor draft');
     await target.locator('.nav-row').click();
+    await expect(draft(page)).toHaveValue('Unsent target draft');
+  });
+
+  test('Runner tab menu interrupts active work before the Resume receipt completes', async ({ page }) => {
+    const id = await setup(page, 2), target = row(page);
+    await draft(page).fill('Unsent target draft');
+    await row(page, 1).locator('.nav-row').click();
+    await page.evaluate(() => {
+      const f = window.__nativeFixture, c = f.sessions.get(window.__tabMenuTarget).control;
+      const invoke = window.__TAURI_INTERNALS__.invoke;
+      window.__TAURI_INTERNALS__.invoke = async (operation, args) => {
+        if (operation !== 'runner_command' || args.id !== window.__tabMenuTarget) return invoke(operation, args);
+        const previous = c.results;
+        const admission = await invoke(operation, args);
+        c.results.push(...previous);
+        await f.publish(args.id);
+        return admission;
+      };
+      f.pauseWrites();
+    });
+    await state(page, { interrupt: false, resume: true });
+    await tabAction(target, 'resume');
+    await expect.poll(() => commandLog(page)).toEqual([{ id, command: '/resume' }]);
+    await state(page, { active: true, interrupt: true });
+    const menu = await openTabMenu(target);
+    const interrupt = menu.locator('[data-context-item="interrupt"]');
+    await expect(interrupt).toHaveCount(0);
+    await state(page, { foreground: true });
+    await page.evaluate(() => window.__nativeFixture.resumeWrites());
+    await expect(interrupt).toHaveCount(0);
+    await state(page, { foreground: false, interrupt: false });
+    await expect(interrupt).toHaveCount(0);
+    await state(page, { interrupt: true });
+    await expect(interrupt).toBeVisible();
+    await expect(menu.locator('[data-context-item="resume"]')).toHaveCount(0);
+    await interrupt.click();
+    const dialog = page.getByRole('dialog', { name: 'Interrupt active work?' });
+    await expect(dialog).toContainText('Runner 1');
+    await dialog.getByRole('button', { name: 'Yes', exact: true }).click();
+    await expect.poll(() => commandLog(page)).toEqual([{ id, command: '/resume' }, { id, command: '/interrupt' }]);
+    await expect(row(page, 1).locator('.nav-row')).toHaveAttribute('aria-current', 'page');
+    await target.locator('.nav-row').click();
+    await state(page, { command: '/interrupt', receipt: 'REJECTED', result: { state: 'rejected', code: 'INTERRUPT_FIXTURE' } });
+    await expect(page.locator('.quick-feedback')).toContainText('INTERRUPT_FIXTURE');
+    await state(page, { interrupt: false, auto: { enabled: true, phase: 'waiting', mode: 'custom_interval' } });
+    await tabAction(target, 'cancel');
+    await expect.poll(() => commandLog(page)).toEqual([
+      { id, command: '/resume' }, { id, command: '/interrupt' }, { id, command: '/auto-resume off' },
+    ]);
+    await state(page, { command: '/auto-resume off', receipt: 'SUCCESS', auto: { enabled: false, phase: 'off', mode: null } });
+    await expect(page.locator('.quick-feedback')).toContainText('Auto Resume cancelled.');
+    await state(page, { command: '/resume', receipt: 'REJECTED', result: { state: 'rejected', code: 'RESUME_FIXTURE' } });
+    await expect(page.locator('.quick-feedback')).toContainText('RESUME_FIXTURE');
     await expect(draft(page)).toHaveValue('Unsent target draft');
   });
 

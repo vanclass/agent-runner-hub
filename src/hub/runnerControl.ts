@@ -197,7 +197,7 @@ export class RunnerControl {
       identity: () => this.id && this.snapshot.features
         ? { session: this.id, generation: this.snapshot.features.generation } : undefined,
       available: () => !this.stopped && !this.tabClosing && !this.brief.busy && !this.brief.blocked
-        && this.snapshot.state === 'ready' && !this.attachmentLocked && !this.otherControlBusyWithoutRecovery
+        && this.snapshot.state === 'ready' && !this.attachmentLocked && !this.otherControlBusyWithoutRecovery()
         && (!this.recovery.busy || this.config.modeRestorationActive),
       backgroundAvailable: () => this.observationFresh && !this.busy && !this.work.busy
         && !this.brief.blocked && !this.images.busy
@@ -295,7 +295,7 @@ export class RunnerControl {
   private syncViews() {
     const snapshot = this.snapshot, observation = snapshot.observation;
     this.recovery.observe(snapshot.features, this.observationFresh && !this.tabClosing,
-      !this.assignmentLocked && !this.attachmentLocked && !this.otherControlBusyWithoutRecovery
+      !this.assignmentLocked && !this.attachmentLocked && !this.otherControlBusyWithoutRecovery()
         && !observation?.attention.foreground_interaction_active && !this.config.busy && !this.work.busy && !this.brief.busy,
       observation?.run_mode,
       observation?.attention.foreground_interaction_active || observation?.attention.account_setup_required);
@@ -348,8 +348,15 @@ export class RunnerControl {
   }
   get pending() { return this.recovery.busy || this.controlBusy || this.config.busy || this.work.writing || this.brief.busy; }
   get busy() { return this.tabClosing || this.pending; }
-  get tabCommandsAvailable() {
-    return this.observationFresh && !this.busy && !this.stopped && !!this.id;
+  canRunTabCommand(text: string) {
+    if (!this.observationFresh || this.stopped || !this.id || this.tabClosing
+      || this.assignmentLocked || this.attachmentLocked || this.recovery.busy || this.config.busy
+      || this.work.writing || this.brief.busy || this.otherControlBusyWithoutRecovery(text)) return false;
+    if (text === '/auto-resume' || text === '/auto-resume off') {
+      return flattenCommands(this.snapshot.observation?.commands ?? [])
+        .some(command => command.id === 'auto_resume' && command.visible && command.enabled);
+    }
+    return commandNamed(this.snapshot, text)?.enabled === true;
   }
   private get controlBusy() {
     return this.assignmentLocked || this.otherControlBusy;
@@ -358,12 +365,17 @@ export class RunnerControl {
     return this.attachmentLocked || this.otherControlBusyExceptAttachments;
   }
   private get otherControlBusyExceptAttachments() {
-    return this.recovery.busy || this.otherControlBusyWithoutRecovery;
+    return this.recovery.busy || this.otherControlBusyWithoutRecovery();
   }
-  private get otherControlBusyWithoutRecovery() {
+  private otherControlBusyWithoutRecovery(tabCommand?: string) {
+    // Queued receipts have cleared admission. Keep uncertain attempts and duplicate commands blocked.
+    const commandBlocked = tabCommand === undefined ? this.commandUnresolved
+      : this.unidentifiedCommand || [...this.commandAttempts.values()].some(attempt =>
+        attempt.state !== 'pending' || attempt.result?.state !== 'queued' || attempt.result.command === tabCommand);
     return this.observationFresh && !!this.snapshot.observation?.attention.foreground_interaction_active
-      || this.sending || this.commandUnresolved || this.typedRun.pending || this.typedRun.uncertain || this.referenceAdmissions > 0
-      || this.snapshot.results.some(result => ['sending', 'queued', 'pending-interaction'].includes(result.state))
+      || this.sending || commandBlocked || this.typedRun.pending || this.typedRun.uncertain || this.referenceAdmissions > 0
+      || this.snapshot.results.some(result => result.state === 'sending' || result.state === 'pending-interaction'
+        || (result.state === 'queued' && (tabCommand === undefined || result.command === tabCommand)))
       || (this.snapshot.references?.results.some(result => ['sending', 'queued', 'pending-interaction'].includes(result.state)) ?? false);
   }
   shortcuts() {
@@ -399,7 +411,13 @@ export class RunnerControl {
     return this.typedRun.submit({ session, generation: features.generation }, draft, text);
   }
   async command(text: string, composer = false) {
-    const id = this.commandSession(composer);
+    return this.sendCommand(this.commandSession(composer), text);
+  }
+  async tabCommand(text: string) {
+    if (!this.canRunTabCommand(text) || !this.id) throw new HubError(msg('runtime.control.finishPending'));
+    return this.sendCommand(this.id, text);
+  }
+  private async sendCommand(id: string, text: string) {
     const generation = this.snapshot.features?.generation;
     this.sending = true; this.changed();
     try {
