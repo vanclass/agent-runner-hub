@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
+import { setTimeout as delay } from 'node:timers/promises';
 import { defineNativeCase, BlockedPrerequisite } from '../../../tools/native-probe/case.mjs';
 import { HubActions } from './hub-actions.mjs';
 import { mountedRunner } from './mounted-runner.mjs';
 import { readyInstalledHub, stopWatching, visibleConnection } from './runner-flow.mjs';
-import { executionReleased, observeSession, workObservations, workSubmissions } from './runner-observations.mjs';
-import { bindFixture } from './task-interrupt-resume.mjs';
-import { subagentCompletionMs } from '../../../tools/native-probe/limits.mjs';
+import { executionReleased, observeConnection, observeSession, workObservations, workSubmissions } from './runner-observations.mjs';
+import { bindFixture, interruptTask, reportOnly } from './task-interrupt-resume.mjs';
+import { commandMs, subagentCompletionMs } from '../../../tools/native-probe/limits.mjs';
 
 async function taskRuns(browser, hub, connection, project, fit) {
   await bindFixture(browser, connection, project);
@@ -60,21 +61,27 @@ async function taskRuns(browser, hub, connection, project, fit) {
   return results;
 }
 
-export function terminalGeometryCase(runnerRoot, project) {
-  return defineNativeCase({
-    id: 'terminal-geometry', presentation: 'nonactivating', configuredRunnerProfile: true,
-    ready: browser => readyInstalledHub(browser, runnerRoot),
+export function terminalGeometryCase(runnerRoot, project, paused = false) {
+  const spec = {
+    id: paused ? 'terminal-geometry-paused' : 'terminal-geometry',
+    presentation: 'nonactivating', configuredRunnerProfile: true,
+    ready(browser) {
+      if (paused && !project) throw new BlockedPrerequisite('Select an exact registered disposable Project with --task-target');
+      return readyInstalledHub(browser, runnerRoot);
+    },
     observe: browser => mountedRunner(browser, 'geometry-state'),
-    async run(browser) {
+    async run(browser, suspended) {
       const hub = new HubActions(browser);
       try {
-        const tab = await hub.addRunner();
-        const connection = await visibleConnection(browser, runnerRoot);
+        const tab = suspended?.connection.tab ?? await hub.addRunner();
+        const connection = suspended?.connection ?? await visibleConnection(browser, runnerRoot);
         if (!connection.snapshot.terminalGeometrySupported)
           throw new BlockedPrerequisite('Installed Runner does not advertise terminal_geometry v1');
+        if (paused && !suspended) return await startPausedTask(browser, hub, connection, project);
         assert.ok(await mountedRunner(browser, 'trace-geometry-marker'));
         const trace = () => browser.execute(() => window.__geometryTrace);
         const initial = await hub.terminal.buffer();
+        assert.deepEqual(initial.identity, { tab, session: connection.session });
         const fit = async (style, axis) => {
           await hub.wait(async () => (await mountedRunner(browser, 'geometry-state'))?.fitting === false,
             'Previous terminal fit did not settle');
@@ -86,8 +93,9 @@ export function terminalGeometryCase(runnerRoot, project) {
             if (entries.some(entry => entry.code === 'TERMINAL_GEOMETRY_UNCONFIRMED'))
               throw new Error('Installed Runner suspended terminal geometry');
             const state = await mountedRunner(browser, 'geometry-state');
+            if (state.suspended) throw new Error('Hub suspended terminal geometry at ' + state.suspended);
             return !state.fitting && entries.some(entry => entry.transition_phase === 'finished') &&
-              state[axis] !== from[axis] && state[axis] === state.fit?.[axis];
+              state[axis] !== from[axis] && state.cols === state.fit?.cols && state.rows === state.fit?.rows;
           }, 'Native Hub did not settle fit: ' + JSON.stringify(style)).catch(async error => {
             error.message += ' ' + JSON.stringify({ before: [from.cols, from.rows],
               state: await mountedRunner(browser, 'geometry-state'), exchanges: (await trace()).slice(cursor) });
@@ -98,7 +106,8 @@ export function terminalGeometryCase(runnerRoot, project) {
           const prepare = entries.findIndex(entry => entry.transition_phase === 'preparing');
           const finished = entries.findIndex(entry => entry.transition_phase === 'finished');
           const target = entries[finished];
-          const readback = entries.findIndex(entry => entry.native_rows === target?.rows && entry.native_columns === target?.cols);
+          const readback = entries.findIndex((entry, index) => index > applied && entry.transition_phase === 'applying'
+            && entry.native_rows === target?.rows && entry.native_columns === target?.cols);
           const parsed = entries.findIndex(entry => entry.parsed && entry.cols === from.cols && entry.rows === from.rows);
           assert.ok(prepare >= 0 && applied > prepare && readback > applied && finished > readback,
             'Geometry receipt order: ' + JSON.stringify(entries));
@@ -110,6 +119,7 @@ export function terminalGeometryCase(runnerRoot, project) {
           console.log('Terminal geometry trace', JSON.stringify({ from: [from.cols, from.rows], entries }));
           return entries;
         };
+        if (suspended) return await checkPausedFits(browser, hub, () => observeConnection(browser, connection), fit, suspended);
         const stages = [];
         stages.push(await fit({ width: '500px' }, 'cols'));
         stages.push(await fit({ flex: 'none', height: '200px' }, 'rows'));
@@ -138,7 +148,97 @@ export function terminalGeometryCase(runnerRoot, project) {
         await stopWatching(browser);
       }
     },
+  };
+  if (!paused) return defineNativeCase(spec);
+  let suspended;
+  return defineNativeCase({ ...spec,
+    async run(browser) {
+      suspended = await spec.run(browser);
+      return { submission: suspended.submission, interrupt: suspended.interrupt };
+    },
+    observe: browser => spec.run(browser, suspended),
   });
+}
+
+async function startPausedTask(browser, hub, connection, project) {
+  await bindFixture(browser, connection, project);
+  const observe = () => observeConnection(browser, connection);
+  const previous = workSubmissions(await observe()).at(-1)?.id ?? 0;
+  const lines = Array.from({ length: 24 }, (_, i) => `Paused geometry history line ${i + 1}.`);
+  await hub.draft('runner', ['Target', 'Owner: Project', 'Project: ' + project, '', 'Goal',
+    'Observe a suspended TaskRun while the Hub resizes.', ...lines, '', reportOnly,
+    'After authoring Task Info and Work Plan, use a harmless PowerShell Start-Sleep -Seconds 100. The tester will interrupt this Turn.',
+  ].join('\n'));
+  await hub.submit('runner');
+  let submission;
+  await hub.wait(async () => {
+    submission = workSubmissions(await observe()).find(result => result.id > previous);
+    if (['rejected', 'failure', 'outcome-unknown'].includes(submission?.state))
+      throw new Error('TaskRun submission did not settle: ' + submission.code);
+    return !!submission;
+  }, 'TaskRun submission receipt missing');
+  await waitForTask(browser, hub, connection, false, submission.id);
+  const interrupt = await interruptTask(hub, observe);
+  console.log('Suspended TaskRun', JSON.stringify({ session: connection.session, work: submission.id, interrupt: interrupt.id }));
+  return { connection, lines, submission: submission.id, interrupt: interrupt.id };
+}
+
+async function pausedCheckpoint(browser, hub, observe) {
+  const read = async () => {
+    const snapshot = await observe();
+    assert.ok(snapshot.observationCurrent, 'Paused TaskRun observation is stale');
+    assert.equal(snapshot.observation.execution.lifecycle_state, 'TASK_SUSPENDED');
+    const buffer = await hub.terminal.buffer();
+    const pausedLine = /(?:Task|작업)\s+(\d+)\s*·\s*(?:Paused|일시정지됨)\s*\(([^)]+)\)/;
+    const activity = buffer.visible.match(pausedLine);
+    return { buffer, activity: activity && { task: activity[1], elapsed: activity[2].trim() },
+      activityOutsideViewport: !activity && pausedLine.test(buffer.full),
+      geometry: await mountedRunner(browser, 'geometry-state'), observationSerial: snapshot.observationSerial };
+  };
+  let checkpoint;
+  await hub.wait(async () => {
+    checkpoint = await read();
+    return !!checkpoint.activity;
+  }, 'Paused Activity is absent from the mounted xterm', commandMs).catch(async () => {
+    checkpoint = await read();
+  });
+  return checkpoint;
+}
+
+async function checkPausedFits(browser, hub, observe, fit, { lines, submission, interrupt }) {
+  const markers = lines.map(line => line.replace(/\s+/g, ''));
+  let historyPrefix;
+  const record = async stage => {
+    const { buffer, ...status } = await pausedCheckpoint(browser, hub, observe);
+    const text = buffer.full.replace(/\s+/g, '');
+    const firstMarker = text.indexOf(markers[0]);
+    historyPrefix ??= firstMarker < 0 ? '' : text.slice(0, firstMarker);
+    const historyPreserved = text.startsWith(historyPrefix) && markers.every(line => text.split(line).length === 2);
+    const entry = { stage, ...status, historyPreserved, scrollback: buffer.baseY };
+    console.log('Paused geometry checkpoint', JSON.stringify(entry));
+    return entry;
+  };
+  const before = await record('before-resize');
+  const checkpoints = [before];
+  const fits = [];
+  for (const [style, axis] of [[{ width: '525px' }, 'cols'], [{ flex: 'none', height: '200px' }, 'rows']]) {
+    try {
+      fits.push(await fit(style, axis));
+    } catch (error) {
+      checkpoints.push(await record('after-' + axis));
+      throw new Error(error.message + ' Paused observations: ' + JSON.stringify(checkpoints), { cause: error });
+    }
+    // Let at least one whole displayed elapsed second pass before the final comparison.
+    if (axis === 'rows') await delay(1_000);
+    checkpoints.push(await record('after-' + axis));
+  }
+  assert.ok(before.activity, 'Paused Activity was absent before resizing: ' + JSON.stringify(checkpoints));
+  for (const entry of checkpoints) {
+    assert.deepEqual(entry.activity, before.activity, 'Displayed Paused Activity changed at ' + entry.stage);
+    assert.equal(entry.geometry.suspended, false, 'Terminal fitting suspended at ' + entry.stage);
+    assert.ok(entry.historyPreserved && entry.scrollback > 0, 'Committed output or scrollback missing at ' + entry.stage);
+  }
+  return { submission, interrupt, checkpoints, fits };
 }
 
 async function waitForTask(browser, hub, connection, terminal, request) {

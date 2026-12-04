@@ -7,7 +7,7 @@ import { planRequest, readConfigRequest, readyInstalledHub, stopWatching, visibl
 import { executionReleased, observeSession, workSubmissions } from './runner-observations.mjs';
 
 const pastCompletionDeadlineMs = 65_000;
-const reportOnly = 'Complete the required Runner task report and leave every other file and setting unchanged. '
+export const reportOnly = 'Complete the required Runner task report and leave every other file and setting unchanged. '
   + 'This disposable TaskRun fixture needs no implementation or external effects.';
 
 export async function bindFixture(browser, connection, project) {
@@ -26,6 +26,22 @@ export async function bindFixture(browser, connection, project) {
     revision: plan.revision, plan_id: plan.plan_id,
   });
   assert.equal(applied.state, 'accepted', 'Fixture configuration failed: ' + (applied.code ?? applied.reply?.code));
+}
+
+export async function interruptTask(hub, observe) {
+  const previous = (await observe()).results.at(-1)?.id ?? 0;
+  await hub.draft('runner', '/interrupt');
+  await hub.submit('runner');
+  let interrupt;
+  await hub.wait(async () => {
+    const snapshot = await observe();
+    interrupt = snapshot.results.find(result => result.command === '/interrupt' && result.id > previous);
+    if (interrupt?.state === 'failure' || interrupt?.state === 'rejected')
+      throw new Error('Runner did not suspend: ' + interrupt.code);
+    return interrupt && snapshot.observationCurrent
+      && snapshot.observation?.execution.lifecycle_state === 'TASK_SUSPENDED';
+  }, 'No correlated /interrupt and authoritative TASK_SUSPENDED observation', subagentCompletionMs);
+  return interrupt;
 }
 
 export function taskInterruptCase(runnerRoot, project) {
@@ -97,15 +113,8 @@ export function taskInterruptCase(runnerRoot, project) {
         const first = workSubmissions(await observe()).at(-1);
         assert.ok(first?.id > 0, 'Original work request must be observable');
 
-        await submit('/interrupt');
-        await record('suspended', 'suspended', s => {
-          const result = s.results.find(item => item.command === '/interrupt');
-          if (result?.state === 'failure' || result?.state === 'rejected')
-            throw new Error('Runner did not suspend: ' + result.code);
-          return s.observation.execution.lifecycle_state === 'TASK_SUSPENDED';
-        });
-        const interrupt = (await observe()).results.find(result => result.command === '/interrupt');
-        assert.ok(interrupt?.id > 0, 'Interrupt request must be observable');
+        const interrupt = await interruptTask(hub, observe);
+        await record('suspended', 'suspended', s => s.observation.execution.lifecycle_state === 'TASK_SUSPENDED');
         console.log('TaskRun request IDs:', JSON.stringify({ work: first.id, interrupt: interrupt.id }));
         const suspensionStart = performance.now();
         await waitFor(s => {
