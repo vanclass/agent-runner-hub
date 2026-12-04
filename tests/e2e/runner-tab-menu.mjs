@@ -38,6 +38,7 @@ export function registerRunnerTabMenu({ test, expect, transport, configure, crea
         c.activity = values.active ? 'running' : 'idle';
       }
       if ('foreground' in values) o.attention.foreground_interaction_active = values.foreground;
+      if ('connection' in values) c.state = values.connection;
       if ('receipt' in values) Object.assign(c.results.find(r => !values.command || r.command === values.command),
         { state: 'accepted', phase: 'completed', ownerStatus: values.receipt }, values.result);
       await f.publish(id);
@@ -94,7 +95,8 @@ export function registerRunnerTabMenu({ test, expect, transport, configure, crea
     await expect(draft(page)).toHaveValue('Unsent target draft');
   });
 
-  test('Runner tab menu interrupts active work before the Resume receipt completes', async ({ page }) => {
+  for (const expired of [false, true]) test(
+    `Runner tab menu interrupts active work ${expired ? 'after the Resume completion timeout' : 'while Resume is queued'}`, async ({ page }) => {
     const id = await setup(page, 2), target = row(page);
     await draft(page).fill('Unsent target draft');
     await row(page, 1).locator('.nav-row').click();
@@ -125,6 +127,16 @@ export function registerRunnerTabMenu({ test, expect, transport, configure, crea
     await expect(interrupt).toHaveCount(0);
     await state(page, { interrupt: true });
     await expect(interrupt).toBeVisible();
+    if (expired) {
+      await state(page, { command: '/resume', receipt: null,
+        result: { state: 'outcome-unknown', phase: 'queued', code: 'CONTROL_COMPLETION_TIMEOUT' } });
+      await expect(interrupt).toBeVisible();
+      await state(page, { foreground: true });
+      await expect(interrupt).toHaveCount(0);
+      await state(page, { foreground: false, interrupt: false });
+      await expect(interrupt).toHaveCount(0);
+      await state(page, { interrupt: true });
+    }
     await expect(menu.locator('[data-context-item="resume"]')).toHaveCount(0);
     await interrupt.click();
     const dialog = page.getByRole('dialog', { name: 'Interrupt active work?' });
@@ -133,8 +145,9 @@ export function registerRunnerTabMenu({ test, expect, transport, configure, crea
     await expect.poll(() => commandLog(page)).toEqual([{ id, command: '/resume' }, { id, command: '/interrupt' }]);
     await expect(row(page, 1).locator('.nav-row')).toHaveAttribute('aria-current', 'page');
     await target.locator('.nav-row').click();
-    await state(page, { command: '/interrupt', receipt: 'REJECTED', result: { state: 'rejected', code: 'INTERRUPT_FIXTURE' } });
-    await expect(page.locator('.quick-feedback')).toContainText('INTERRUPT_FIXTURE');
+    if (expired) await expect(page.locator('.quick-feedback')).toContainText('CONTROL_COMPLETION_TIMEOUT');
+    await state(page, { command: '/interrupt', receipt: 'SUCCESS' });
+    await expect(page.locator('.quick-feedback')).toContainText('Command submitted through authenticated control.');
     await state(page, { interrupt: false, auto: { enabled: true, phase: 'waiting', mode: 'custom_interval' } });
     await tabAction(target, 'cancel');
     await expect.poll(() => commandLog(page)).toEqual([
@@ -142,9 +155,39 @@ export function registerRunnerTabMenu({ test, expect, transport, configure, crea
     ]);
     await state(page, { command: '/auto-resume off', receipt: 'SUCCESS', auto: { enabled: false, phase: 'off', mode: null } });
     await expect(page.locator('.quick-feedback')).toContainText('Auto Resume cancelled.');
+    const reopened = await openTabMenu(target);
+    const resume = reopened.locator('[data-context-item="resume"]');
+    await expect(resume).toHaveCount(0);
     await state(page, { command: '/resume', receipt: 'REJECTED', result: { state: 'rejected', code: 'RESUME_FIXTURE' } });
-    await expect(page.locator('.quick-feedback')).toContainText('RESUME_FIXTURE');
+    if (!expired) await expect(page.locator('.quick-feedback')).toContainText('RESUME_FIXTURE');
+    await expect(resume).toBeVisible();
+    await state(page, { interrupt: true });
+    await expect(reopened.locator('[data-context-item="interrupt"]')).toBeVisible();
+    await state(page, { connection: 'disconnected' });
+    await expect(reopened.locator('[data-context-item="interrupt"]')).toHaveCount(0);
+    await expect(resume).toHaveCount(0);
     await expect(draft(page)).toHaveValue('Unsent target draft');
+  });
+
+  for (const lostAdmission of [false, true]) test(
+    `Runner tab menu blocks work when ${lostAdmission ? 'command admission is uncertain' : 'an unacknowledged command times out'}`, async ({ page }) => {
+    const id = await setup(page), target = row(page);
+    await state(page, { interrupt: false, resume: true });
+    await page.evaluate(lost => {
+      window.__nativeFixture.pauseWrites();
+      if (lost) window.__nativeFixture.failWrite();
+    }, lostAdmission);
+    await tabAction(target, 'resume');
+    await expect.poll(() => commandLog(page)).toEqual([{ id, command: '/resume' }]);
+    await state(page, { receipt: null, result: { state: 'sending', phase: null } });
+    await page.evaluate(() => window.__nativeFixture.resumeWrites());
+    if (!lostAdmission) await state(page, { receipt: null,
+      result: { state: 'outcome-unknown', phase: null, code: 'CONTROL_COMPLETION_TIMEOUT' } });
+    await expect(page.locator('.quick-feedback')).toContainText(
+      lostAdmission ? 'Fixture command admission receipt lost' : 'CONTROL_COMPLETION_TIMEOUT');
+    await state(page, { active: true, interrupt: true });
+    const menu = await openTabMenu(target);
+    await expect(menu.locator('[data-context-item="interrupt"], [data-context-item="resume"]')).toHaveCount(0);
   });
 
   test('Runner tab menu requires observed Auto Resume state and the completed Off receipt', async ({ page }) => {

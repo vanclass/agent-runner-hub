@@ -368,10 +368,15 @@ export class RunnerControl {
     return this.recovery.busy || this.otherControlBusyWithoutRecovery();
   }
   private otherControlBusyWithoutRecovery(tabCommand?: string) {
-    // Queued receipts have cleared admission. Keep uncertain attempts and duplicate commands blocked.
     const commandBlocked = tabCommand === undefined ? this.commandUnresolved
-      : this.unidentifiedCommand || [...this.commandAttempts.values()].some(attempt =>
-        attempt.state !== 'pending' || attempt.result?.state !== 'queued' || attempt.result.command === tabCommand);
+      : this.unidentifiedCommand || [...this.commandAttempts.values()].some(({ state, result }) => {
+        if (!result || result.command === tabCommand) return true;
+        // The native deadline retains the acknowledgement phase while final completion is unknown.
+        const acknowledged = state === 'pending' && result.state === 'queued'
+          || state === 'unknown' && result.state === 'outcome-unknown'
+            && result.phase === 'queued' && result.code === 'CONTROL_COMPLETION_TIMEOUT';
+        return !acknowledged;
+      });
     return this.observationFresh && !!this.snapshot.observation?.attention.foreground_interaction_active
       || this.sending || commandBlocked || this.typedRun.pending || this.typedRun.uncertain || this.referenceAdmissions > 0
       || this.snapshot.results.some(result => result.state === 'sending' || result.state === 'pending-interaction'

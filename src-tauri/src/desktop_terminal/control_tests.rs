@@ -577,6 +577,7 @@ fn completion_timeout_preserves_fifo_correlation_and_does_not_replay() {
     assert!(!p.expire_completion(), "queued follower gets its own wait");
     assert_eq!(p.snapshot.state, "ready");
     assert_eq!(p.snapshot.results[0].state, "outcome-unknown");
+    assert_eq!(p.snapshot.results[0].phase.as_deref(), Some("queued"));
     assert_eq!(p.snapshot.results[0].code.as_deref(), Some("CONTROL_COMPLETION_TIMEOUT"));
     p.response(packet(2, "pending-interaction", "awaiting_interaction")).unwrap();
     assert_eq!(p.snapshot.results[0].state, "outcome-unknown");
@@ -584,10 +585,21 @@ fn completion_timeout_preserves_fifo_correlation_and_does_not_replay() {
     read["observation"] = observation();
     p.response(read).unwrap();
     assert_eq!(p.snapshot.observation_serial, 2);
+    p.request(Some("/interrupt".into()), "private").unwrap();
+    p.response(packet(4, "accepted", "queued")).unwrap();
+    p.response(packet(4, "accepted", "completed")).unwrap();
+    assert_eq!(p.snapshot.results[1].command, "/interrupt");
+    assert_eq!(p.snapshot.results[1].state, "accepted");
+    assert_eq!(p.snapshot.results[1].phase.as_deref(), Some("completed"));
+    assert_eq!(p.snapshot.results[0].state, "outcome-unknown");
+    assert!(p.pending.contains_key(&2));
     p.response(packet(2, "accepted", "completed")).unwrap();
     assert_eq!(p.snapshot.results[0].state, "accepted");
+    assert_eq!(p.snapshot.results[0].phase.as_deref(), Some("completed"));
+    assert_eq!(p.snapshot.results[0].code, None);
+    assert_eq!(p.snapshot.results[1].state, "accepted");
     assert!(p.pending.is_empty());
-    assert_eq!(p.next, 3);
+    assert_eq!(p.next, 4);
     assert!(p.response(packet(2, "accepted", "completed")).is_err());
 }
 
