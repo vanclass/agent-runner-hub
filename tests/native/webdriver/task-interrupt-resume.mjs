@@ -86,12 +86,17 @@ async function restartSuspendedForExport(browser, hub, original, project, runner
     return visible;
   };
   let reference;
+  let originalSuspension;
   await hub.wait(async () => {
     const state = await selected();
     const lifecycle = state?.connectedLifecycle;
-    if (lifecycle?.reference.family !== 'task-run'
+    const execution = state?.observation?.execution;
+    if (state?.identity.session !== original.session || !state.fresh
+      || execution?.lifecycle_state !== 'TASK_SUSPENDED' || execution.owned_execution_alive !== false
+      || lifecycle?.reference.family !== 'task-run'
       || lifecycle.reference.task_workload_id !== state.work?.work_id?.id) return false;
     reference = lifecycle.reference;
+    originalSuspension = { target: state.observation.target, disposition: lifecycle.disposition, execution };
     return exportVisible();
   }, 'Original suspended Task Run did not expose Recent Workload export with its exact reference');
   await hub.wait(async () => {
@@ -102,7 +107,7 @@ async function restartSuspendedForExport(browser, hub, original, project, runner
   }, 'The installed Runner did not allow individual restart of the suspended Task Run');
   await dom.click(item('ready'));
   await hub.wait(() => observations.exited(original.session), 'Original Runner did not exit');
-  return verifyReplacementExport(browser, hub, original, runnerRoot, project, reference, exportVisible);
+  return verifyReplacementExport(browser, hub, { ...original, suspension: originalSuspension }, runnerRoot, project, reference, exportVisible);
 }
 
 async function verifyReplacementExport(browser, hub, original, runnerRoot, project, reference, exportVisible) {
@@ -110,6 +115,7 @@ async function verifyReplacementExport(browser, hub, original, runnerRoot, proje
   const replacement = await visibleConnection(browser, runnerRoot);
   assert.notEqual(replacement.session, original.session);
   assert.equal(replacement.tab, original.tab);
+  const stages = {};
   const exact = async () => {
     const state = await mountedRunner(browser, 'state');
     const target = state?.observation?.target;
@@ -118,22 +124,38 @@ async function verifyReplacementExport(browser, hub, original, runnerRoot, proje
     const lifecycle = state.connectedLifecycle;
     if (!lifecycle) return null;
     assert.deepEqual(lifecycle.reference, reference);
-    return lifecycle;
+    return { target, disposition: lifecycle.disposition, execution: state.observation.execution };
   };
-  await hub.wait(async () => (await exact())?.disposition === 'suspended' && await exportVisible(),
-    'Replacement Runner did not provide exact suspended lifecycle evidence and Recent Workload export');
+  const record = (stage, state) => {
+    // RunnerRecovery checks the ownership/disposition pair before exposing the lifecycle.
+    stages[stage] = { ...state, ownership: state.disposition === 'in_use' ? 'in_use' : 'available' };
+    console.log('Recent export Task Run:', JSON.stringify({ stage, ...stages[stage], reference }));
+  };
+  record('original', { ...original.suspension, exportVisible: true });
+  const suspended = async stage => {
+    await hub.wait(async () => {
+      const state = await exact();
+      if (state?.execution.lifecycle_state !== 'TASK_SUSPENDED' || state.execution.owned_execution_alive !== false) return false;
+      record(stage, state);
+      return true;
+    }, 'Replacement Runner did not confirm suspended execution for the exact Task Run', subagentCompletionMs);
+    await hub.wait(exportVisible, 'Replacement Runner did not expose export for the suspended Task Run');
+    stages[stage].exportVisible = true;
+  };
+  await suspended('recovered');
   await hub.draft('runner', '/resume');
   await hub.submit('runner');
   const observe = () => observeSession(browser, replacement.session);
   await hub.wait(async () => {
-    const snapshot = await observe();
-    return snapshot.activity === 'running' && snapshot.observation?.execution.owned_execution_alive
-      && !await exportVisible();
+    const state = await exact();
+    if (state?.execution.lifecycle_state !== 'TASK_RUNNING' || !state.execution.owned_execution_alive
+      || await exportVisible()) return false;
+    record('resumed', { ...state, exportVisible: false });
+    return true;
   }, 'Resumed replacement Task Run did not hide Recent Workload export', subagentCompletionMs);
   await interruptTask(hub, observe);
-  await hub.wait(async () => (await exact())?.disposition === 'suspended' && await exportVisible(),
-    'Replacement Runner did not restore export for the same suspended Task Run', subagentCompletionMs);
-  return { original: original.session, replacement: replacement.session, tab: original.tab, target: project, reference };
+  await suspended('resuspended');
+  return { original: original.session, replacement: replacement.session, tab: original.tab, target: project, reference, stages };
 }
 
 export function taskInterruptCase(runnerRoot, project, tabMenu = false) {

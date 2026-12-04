@@ -22,14 +22,14 @@ for (const { mode, workId, reference, mismatches } of [
       owner.observe('tab', { identity: { session: 'old', generation: 1 },
         work: terminalWork(1, 1, { run_mode: mode, work_id: workId, state: 'suspended' }) }, control);
       control.sessionId = 'new';
-      const reconcile = changes => {
-        control.recovery.connectedLifecycle = { reference: { ...reference, ...changes }, disposition: 'suspended' };
+      const reconcile = (changes, disposition = 'suspended') => {
+        control.recovery.connectedLifecycle = { reference: { ...reference, ...changes }, disposition };
         owner.reconcile('tab', control);
         return owner.eligible('tab')?.selection.selector.workload.identity ?? null;
       };
-      return { rejected: mismatches.map(reconcile), exact: reconcile({}) };
+      return { rejected: mismatches.map(changes => reconcile(changes)), exact: reconcile({}), owned: reconcile({}, 'in_use') };
     }, { mode, workId, reference, mismatches });
-    expect(result).toEqual({ rejected: mismatches.map(() => null), exact: workId.original_session_id ?? workId.id });
+    expect(result).toEqual({ rejected: mismatches.map(() => null), exact: workId.original_session_id ?? workId.id, owned: null });
   });
 }
 
@@ -44,7 +44,8 @@ test('replacement lifecycle reconciles the exact Task and its frozen Target', as
       task_workload_id: 'workload', task_number: '17' };
     const control = { sessionId: 'runner', observationFresh: true,
       snapshot: { state: 'ready', features: { generation: 1 },
-        observation: { run_mode: 'task-run', target: { binding_state: 'bound', owner: 'Project', project: 'Original' } } },
+        observation: { run_mode: 'task-run', target: { binding_state: 'bound', owner: 'Project', project: 'Original' },
+          execution: { lifecycle_state: 'TASK_SUSPENDED', owned_execution_alive: false } } },
       work: { attempts: [], hasConfirmedStart: () => true },
       recovery: new RunnerRecovery(undefined, false, {}, () => {}) };
     const eligible = () => {
@@ -55,7 +56,8 @@ test('replacement lifecycle reconciles the exact Task and its frozen Target', as
       control.recovery.receive({ connected_version: 1, run_mode: 'task-run',
         reference_status: disposition ? 'present' : 'absent', reference: disposition ? exact : null,
         lifecycle: disposition ? { lifecycle_version: 1, run_mode: 'task-run', reference: exact,
-          disposition, terminal: disposition === 'completed', authoritative: true, eligibility: 'ineligible',
+          disposition, terminal: disposition === 'completed', authoritative: true,
+          eligibility: disposition === 'completed' ? 'ineligible' : 'eligible',
           ownership: disposition === 'in_use' ? 'in_use' : 'available' } : null });
       return eligible();
     };
@@ -70,15 +72,30 @@ test('replacement lifecycle reconciles the exact Task and its frozen Target', as
     control.recovery.restore(undefined, false);
     const pending = eligible();
     const incomplete = receive('incomplete');
-    const restored = receive('suspended');
-    const resumed = receive('in_use');
-    const suspendedAgain = receive('suspended');
+    const availableSuspension = receive('suspended');
+    const restored = receive('in_use');
+    const execution = control.snapshot.observation.execution;
+    execution.lifecycle_state = 'TASK_RUNNING';
+    execution.owned_execution_alive = true;
+    const resumed = eligible();
+    const conflictingDisposition = receive('suspended');
+    receive('in_use');
+    execution.lifecycle_state = 'TASK_SUSPENDED';
+    const conflictingExecution = eligible();
+    execution.owned_execution_alive = false;
+    const suspendedAgain = eligible();
+    control.observationFresh = false;
+    const stale = eligible();
+    control.observationFresh = true;
+    delete control.snapshot.observation.execution;
+    const unresolved = eligible();
+    control.snapshot.observation.execution = execution;
     const absent = receive(null);
-    const wrongNamespace = receive('suspended', { ...reference, repository_namespace: 'project-other' });
-    const wrongNumber = receive('suspended', { ...reference, task_number: '18' });
-    const wrongWorkload = receive('suspended', { ...reference, task_workload_id: 'other' });
+    const wrongNamespace = receive('in_use', { ...reference, repository_namespace: 'project-other' });
+    const wrongNumber = receive('in_use', { ...reference, task_number: '18' });
+    const wrongWorkload = receive('in_use', { ...reference, task_workload_id: 'other' });
     control.snapshot.observation.target.project = 'Other';
-    const wrongTarget = receive('suspended');
+    const wrongTarget = receive('in_use');
     control.snapshot.observation.target.project = 'Original';
     const terminal = receive('completed');
     control.recovery.invalidate();
@@ -87,11 +104,14 @@ test('replacement lifecycle reconciles the exact Task and its frozen Target', as
     receive('suspended');
     send(1, 6, { ...suspended, started_event_id: 3 });
     send(1, 7, suspended, 1);
-    return { original, pending, resumed, incomplete, restored, suspendedAgain, absent, wrongNamespace, wrongNumber,
+    return { original, pending, resumed, incomplete, availableSuspension, restored, conflictingDisposition,
+      conflictingExecution, suspendedAgain, stale, unresolved, absent, wrongNamespace, wrongNumber,
       wrongWorkload, wrongTarget, terminal, dirty, newWork: eligible() };
   });
   const selector = { taskNumber: '17', scope: { kind: 'task-run', project: { owner: 'Project', project: 'Original' } } };
-  expect(result).toEqual({ original: selector, pending: null, resumed: null, incomplete: null, restored: selector, suspendedAgain: selector,
+  expect(result).toEqual({ original: selector, pending: null, resumed: null, incomplete: null,
+    availableSuspension: selector, restored: selector, conflictingDisposition: null, conflictingExecution: null,
+    suspendedAgain: selector, stale: null, unresolved: null,
     absent: null, wrongNamespace: null, wrongNumber: null, wrongWorkload: null, wrongTarget: null,
     terminal: selector, dirty: null, newWork: null });
 });

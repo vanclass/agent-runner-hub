@@ -149,8 +149,15 @@ export class RecentRunnerWork {
         return;
       }
       const lifecycle = control.recovery.connectedLifecycle;
+      const execution = observation?.execution;
+      // A retained Task claim can outlive active execution.
+      const suspended = lifecycle?.reference.family === 'task-run'
+        ? lifecycle.eligibility === 'eligible'
+          && (lifecycle.disposition === 'suspended' || lifecycle.disposition === 'in_use')
+          && execution?.lifecycle_state === 'TASK_SUSPENDED' && execution.owned_execution_alive === false
+        : lifecycle?.disposition === 'suspended';
       recent.replacementEligible = sameConnection ? undefined : !!lifecycle
-        && (lifecycle.terminal || lifecycle.disposition === 'suspended')
+        && (lifecycle.terminal || suspended)
         && !!matchesReference(recent, lifecycle.reference, observation);
       const attempt = control.work.attempts.find(item => item.work && (sameConnection
         ? item.work.observation_id === recent.observation
