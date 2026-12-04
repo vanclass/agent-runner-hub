@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { defaultTarget } from './target.mjs';
 import { currentBuild } from './build.mjs';
+import { commonPreview } from './common-preview.mjs';
 import { preview, openBrowser } from './preview.mjs';
 
 const root = await fs.realpath(fileURLToPath(new URL('../../../', import.meta.url)));
@@ -34,12 +35,13 @@ try {
   console.log('[Web App] Project: ' + root);
   const target = await defaultTarget(root);
   const nativeAssets = target === 'tauri' && process.platform === 'win32';
-  const build = await currentBuild(root, cache, controller.signal, stage);
+  const build = await commonPreview(root, controller.signal, stage)
+    ?? await currentBuild(root, cache, controller.signal, stage);
   snapshot = build.snapshot;
   controller.signal.throwIfAborted();
   if (!nativeAssets) {
     stage(target === 'browser' ? 'Starting browser preview' : 'Starting desktop preview', 'Check loopback access and your selected runtime, then retry.');
-    server = await preview(snapshot, build.base, { spa: build.foundation !== 'AstroTS' });
+    server = await preview(build.productRoot, build.base, { spa: build.foundation !== 'AstroTS' });
   }
   controller.signal.throwIfAborted();
   stage(target === 'browser' ? 'Opening browser' : 'Opening desktop runtime', 'Check your selected runtime prerequisites or choose Browser with target.mjs.');
@@ -50,7 +52,7 @@ try {
   process.stdin.resume();
   if (target !== 'browser') {
     const native = await import(pathToFileURL(root + '/.project-config/managed/web-app-' + target + '/launch.mjs'));
-    await native.launch(root, nativeAssets ? { frontend: snapshot + '/app', base: build.base } : server.url,
+    await native.launch(root, nativeAssets ? { frontend: build.productRoot, base: build.base } : server.url,
       controller.signal, stage);
     cancel('Quit');
   }

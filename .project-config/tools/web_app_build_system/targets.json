@@ -7,7 +7,7 @@
     "adapter": "windows-tauri",
     "outputFormat": "Windows installer / executable",
     "requirements": [
-      "Select and Apply Web App Runtimes / Tauri 2 and Tools / Web App Build System",
+      "Select and Apply Web App Runtimes / Tauri 2",
       "Windows x64, Rust >= 1.90 MSVC, C++ Build Tools, Windows SDK, WebView2 and Tauri CLI/NSIS preparation"
     ]
   }

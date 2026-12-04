@@ -6,22 +6,19 @@
 
 ## Select and run
 
-Select Tauri 2, Web App Build System and Tools → Desktop CI, then Review/Apply. The managed `.github/workflows/desktop.yml` builds only the project's published source/resources and lockfiles. It requires no private Runner checkout, release publishing, signing credentials or notarization credentials. Existing workflows are preserved; a conflicting path requires explicit resolution.
+Apply Tauri 2, select **Desktop CI** under **Add-ons → BuildWeave settings**, then Review/Apply. Runner installs and updates `.github/workflows/desktop.yml` and its CI consumer through ordinary managed reconciliation. A conflicting workflow path requires explicit resolution. The local BuildWeave executable and its module selection are independent of the portable CI package.
 
 The native matrix pairs Windows x64 with `windows-2022`, Apple Silicon with `macos-15`, and Intel with `macos-15-intel`. Explicit target triples avoid treating `macos-latest` as an Intel selector. Hosted-runner availability and images can change independently of this template.
 
-Jobs run the existing commands:
+Compose both ZIPs from the exact BuildWeave revision named in the reviewed workflow. Use the consuming Runner Project ID in place of PROJECT and set `PYTHONPATH` to that producer checkout's `src`.
 
 ```text
-npm ci --no-audit --no-fund
-npm run build
-node .project-config/managed/web-app-tauri/check.mjs
-node .project-config/tools/web_app_build_system/src/entry.mjs --build windows-tauri --prepare
-node .project-config/tools/web_app_build_system/src/entry.mjs --build macos-tauri --prepare
+python -B -m buildweave.cli package --project-id PROJECT --module web-app --build-target web-app:windows-tauri --language-mode en --output windows/package.zip
+python -B -m buildweave.cli package --project-id PROJECT --module web-app --build-target web-app:macos-tauri --language-mode en --output macos/package.zip
 ```
 
-Each job selects its own native build command. The Rust check entry reuses native prerequisite inspection, checkout ownership, backend/feature staging, Cargo lock resolution and owned cancellation. The native build is the existing Build System adapter and immutable publication path. Missing host prerequisites fail explicitly; CI does not invoke privileged installers or accept licenses.
+The consumer expects two existing artifacts in a run of the same private GitHub repository. Name them `buildweave-REVISION-windows-tauri` and `buildweave-REVISION-macos-tauri`, each containing its respective `package.zip`. Set `BUILDWEAVE_PORTABLE_RUN_ID`, `BUILDWEAVE_PORTABLE_WINDOWS_SHA256` and `BUILDWEAVE_PORTABLE_MACOS_SHA256` from the authorized delivery. Artifact names and the SHA-256 values bind that delivery to the selected revision. Replenish expired artifacts through the repository's authorized package delivery. Keep portable source packages private.
 
-Verified results remain in Tool-root `output/<id>/`. CI archives `output/` into Tool-root `temp/desktop-artifacts.tar.gz` before artifact upload; `local/settings.json` and reusable `local/electron-tools/` state stay separate from the archive. Tar preserves `.app` executable permissions; artifacts have separate architecture names and missing output fails the upload. Compilation, Rust PTY tests and byte-verified native packages are separate from installer execution, GUI interaction, Gatekeeper, signing and notarization.
+The job installs locked npm dependencies and runs the existing Tauri Rust checks and tests. BuildWeave builds and validates the frontend during native packaging. The CI consumer verifies package identity and invokes the installed `run.pyz --build web-app --target TARGET --prepare --json`. It keeps stdin open until settlement and streams stderr independently. The uploaded tar contains the exact successful result and its returned products. It preserves executable modes and links in macOS application bundles.
 
-Run the workflow through push, pull request or workflow_dispatch in the consuming GitHub repository. Local checks do not establish that all hosted jobs have executed successfully. Keep native-host and GitHub execution evidence separate.
+Run the workflow through push, pull request or workflow_dispatch. Public repositories, fork pull requests and runs without configured private delivery execute the frontend and Rust checks and report packaging as unavailable. Only eligible private runs download the ZIPs and package products. A missing or expired artifact fails retrieval. A local packaging check or controlled workflow test does not establish actual Windows or macOS hosted execution, installer behavior, signing or notarization.

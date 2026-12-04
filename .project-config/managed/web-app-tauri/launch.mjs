@@ -68,7 +68,7 @@ export async function launch(root, origin, signal, stage) {
           return { file: path.join(target, targetTriple, 'debug', binary + '.exe'), backend, env };
         }
       } else {
-        stage('Opening Tauri 2 window', 'Using the verified production frontend. Close the window or press Ctrl+C to stop.');
+        stage('Opening Tauri 2 window', 'Using the verified production frontend. Use the application exit command or press Ctrl+C in this terminal to stop.');
         result = await command(process.execPath, [environment.cli, 'dev', '--target', targetTriple,
           '--config', JSON.stringify(override), '--no-watch', '--', '--locked'], backend, signal, { env, quiet: false });
       }
@@ -76,7 +76,7 @@ export async function launch(root, origin, signal, stage) {
     }, true);
     if (application) {
       signal.throwIfAborted();
-      stage('Opening Tauri 2 window', 'Build complete. Close the window or press Ctrl+C to stop.');
+      stage('Opening Tauri 2 window', 'Build complete. Use the application exit command or press Ctrl+C in this terminal to stop.');
       const result = await command(application.file, [], application.backend, signal, { env: application.env, quiet: false });
       if (result.code !== 0) throw new Error('Tauri launch failed. Resolve native runtime output and retry; source and locks are preserved.');
     }

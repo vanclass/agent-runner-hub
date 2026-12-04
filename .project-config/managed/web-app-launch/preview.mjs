@@ -12,16 +12,16 @@ const types = {
   '.wasm': 'application/wasm', '.mp3': 'audio/mpeg', '.mp4': 'video/mp4',
 };
 
-export async function preview(snapshot, base, { spa = true } = {}) {
-  const root = path.join(snapshot, 'app');
+export async function preview(root, base, { spa = true } = {}) {
+  const prefix = base.endsWith('/') ? base : base + '/';
   const server = http.createServer(async (request, response) => {
     try {
       if (!['GET', 'HEAD'].includes(request.method)) {
         response.writeHead(405); response.end(); return;
       }
       const pathname = decodeURIComponent(new URL(request.url, 'http://127.0.0.1').pathname);
-      if (!pathname.startsWith(base)) { response.writeHead(404); response.end(); return; }
-      const relative = pathname.slice(base.length);
+      if (pathname !== base && !pathname.startsWith(prefix)) { response.writeHead(404); response.end(); return; }
+      const relative = pathname.slice(prefix.length);
       let file = path.resolve(root, relative || 'index.html');
       if (file !== root && !file.startsWith(root + path.sep)) {
         response.writeHead(403); response.end(); return;
@@ -34,7 +34,9 @@ export async function preview(snapshot, base, { spa = true } = {}) {
           file = path.join(root, 'index.html');
         }
       }
-      const body = await fs.readFile(file);
+      const real = await fs.realpath(file);
+      if (!real.startsWith(root + path.sep)) { response.writeHead(403); response.end(); return; }
+      const body = await fs.readFile(real);
       response.writeHead(200, { 'Content-Type': types[path.extname(file)] || 'application/octet-stream',
                                 'Cache-Control': 'no-store', 'Content-Length': body.length });
       response.end(request.method === 'HEAD' ? undefined : body);

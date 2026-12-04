@@ -1,33 +1,30 @@
-import e from"node:fs/promises";import{runtimeEnabled as t}from"./runtime-selection.mjs";const i=new Map;function n(e){
-let i;return"Windows x64"===e&&(i=async()=>(await(import("./native/windows-tauri.mjs"))).tauriAdapter),{
-inspect:async(n,a)=>i?(await i()).inspect(n,a):await t(n,"Tauri2",!0)?{enabled:!0,ready:!1,preparable:!1,
-verificationStatus:"unavailable",requirements:[{id:"build-host",action:"unavailable",values:{host:e}}],
-hints:[e+" host required for this target."]}:{enabled:!1,ready:!1,preparable:!1,requirements:[{id:"runner-runtime-tool",
-action:"selection",values:{runtime:"Tauri 2"}}],
-hints:["Select Web App > Runtimes > Tauri 2 and Tools > Web App Build System, then Review/Apply in Project Settings."]},
+import e from"node:fs/promises";import{runtimeSelection as t}from"./runtime-selection.mjs";const i=new Map
+;function a(e){let i;return"Windows x64"===e&&(i=async()=>(await(import("./native/windows-tauri.mjs"))).tauriAdapter),{
+async inspect(a,n){if(i)return(await i()).inspect(a,n);const r=await t(a,"Tauri2","Tauri 2");return r.enabled?{
+enabled:!0,ready:!1,preparable:!1,verificationStatus:"unavailable",requirements:[{id:"build-host",action:"unavailable",
+values:{host:e}}],hints:[e+" host required for this target."]}:{...r,ready:!1,preparable:!1}},
 prepare:async(...e)=>(await i()).prepare(...e),build:async e=>(await i()).build(e)}}
-i.set("windows-tauri",n("Windows x64"));export async function targetDefinitions(t){
+i.set("windows-tauri",a("Windows x64"));export async function targetDefinitions(t){
 return JSON.parse(await e.readFile(new URL("../targets.json",import.meta.url),"utf8"))}
-export async function targetCatalog(e,t,{selected:n,allowInstall:r}={}){const o=await targetDefinitions(e)
-;if(n&&!o.some(e=>e.id===n))throw new Error("Unknown build target: "+n);const s=[];let l=0;for(const u of o){
-const o=i.get(u.adapter),p="implemented"===u.implementationStatus&&Boolean(o);if(n&&u.id!==n&&p){s.push({...u,
-hostReadiness:"check-required",hints:[],preparable:!1});continue}const c=p?await o.inspect(e,t):{ready:!1,preparable:!1,
-hints:u.requirements},d=p&&!1!==c.enabled;s.push({...u,
-implementationStatus:p?d?"implemented":"selection-required":"not-implemented",
-hostReadiness:p?d?"unavailable"===c.verificationStatus?"verification-unavailable":c.ready?"ready":"preparation-required":"selection-required":"unavailable",
-selectionShortcut:d?String(++l):null,verificationStatus:c.verificationStatus||(p?"not-yet-verified":"unavailable"),
-hints:c.hints,preparable:c.preparable,...n&&p&&!c.ready?{unresolvedRequirements:a(c,r)}:{},
-...n&&d&&!c.ready&&"unavailable"!==c.verificationStatus?{preparationBlock:preparationBlock(u,c,r)}:{}})}return s}
-function a(e,t){
-const i=[...e.web?.requirements||[],...(e.requirements||[]).filter(t=>"frontend"!==t.id||!e.web?.requirements)],n=i.map(({id:e,guidanceId:i,action:n,message:a,values:r,diagnostic:o})=>({
-id:e,guidanceId:i,message:a,values:r,diagnostic:o,
-action:"sdk-license-pending"===n||"sdk-tools-pending"===i?"pending":["external","selection","unavailable"].includes(n)?n:t&&"electron-prepare"===n?"prepare":"automatic"
-}));if(!1===t){
-for(const[e,t]of i.entries())"automatic"===n[e].action&&(t.manual||t.values?.command||"sdk-tools"===t.action&&t.values?.url||["rustup-toolchain","rustup-target"].includes(t.action)?n[e].action="manual":"sdk-package"===t.action?n[e].action="pending":n[e].action="policy")
-;n.some(e=>"policy"===e.action)&&n.unshift({id:"dependency-install-disabled",action:"policy",instruction:!0})}const a={
-selection:0,unavailable:0,external:0,policy:1};return n.sort((e,t)=>(a[e.action]??2)-(a[t.action]??2)),n}
-export function preparationBlock(e,t,i){const n=t.requirements?.filter(e=>"external"===e.action)||[];return n.length?{
-reason:n.map(e=>e.message||e.diagnostic).join("\n"),policySensitive:t.preparable
+export async function targetCatalog(e,t,{selected:a,allowInstall:r}={}){const o=await targetDefinitions(e)
+;if(a&&!o.some(e=>e.id===a))throw new Error("Unknown build target: "+a);const s=[];let l=0;for(const u of o){
+const o=i.get(u.adapter),c="implemented"===u.implementationStatus&&Boolean(o);if(a&&u.id!==a&&c){s.push({...u,
+hostReadiness:"check-required",hints:[],preparable:!1});continue}const p=c?await o.inspect(e,t):{ready:!1,preparable:!1,
+hints:u.requirements},d=c&&!1!==p.enabled;s.push({...u,
+implementationStatus:c?d?"implemented":"selection-required":"not-implemented",
+hostReadiness:c?d?"unavailable"===p.verificationStatus?"verification-unavailable":p.ready?"ready":"preparation-required":"selection-required":"unavailable",
+selectionShortcut:d?String(++l):null,verificationStatus:p.verificationStatus||(c?"not-yet-verified":"unavailable"),
+hints:p.hints,preparable:p.preparable,...a&&c&&!p.ready?{unresolvedRequirements:n(p,r)}:{},
+...a&&d&&!p.ready&&"unavailable"!==p.verificationStatus?{preparationBlock:preparationBlock(u,p,r)}:{}})}return s}
+function n(e,t){
+const i=[...e.web?.requirements||[],...(e.requirements||[]).filter(t=>"frontend"!==t.id||!e.web?.requirements)],a=i.map(({id:e,guidanceId:t,action:i,message:a,values:n,diagnostic:r})=>({
+id:e,guidanceId:t,message:a,values:n,diagnostic:r,
+action:["external","selection","unavailable"].includes(i)?i:"automatic"}));if(!1===t){
+for(const[e,t]of i.entries())"automatic"===a[e].action&&(t.manual||t.values?.command||["rustup-toolchain","rustup-target"].includes(t.action)?a[e].action="manual":a[e].action="policy")
+;a.some(e=>"policy"===e.action)&&a.unshift({id:"dependency-install-disabled",action:"policy",instruction:!0})}const n={
+selection:0,unavailable:0,external:0,policy:1};return a.sort((e,t)=>(n[e.action]??2)-(n[t.action]??2)),a}
+export function preparationBlock(e,t,i){const a=t.requirements?.filter(e=>"external"===e.action)||[];return a.length?{
+reason:a.map(e=>e.message||e.diagnostic).join("\n"),policySensitive:t.preparable
 }:!t.web||t.web.ready||t.web.preparable?t.preparable?i?null:{
 reason:"Enable dependency installation in Settings, or prepare the dependencies yourself.",policySensitive:!0}:{
 reason:t.hints.join("\n")}:{reason:t.web.hints.join("\n")}}export function adapterFor(e){

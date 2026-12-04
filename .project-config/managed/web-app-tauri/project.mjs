@@ -307,7 +307,7 @@ export async function currentBuild(root, cache, signal, stage) {
       } finally { await fs.rm(staging, { force: true }); }
     }
     console.log('[Web App] ' + (reuse ? 'Reusing verified current build.' : 'Current build verified.'));
-    return { snapshot, base, foundation: choice };
+    return { snapshot, productRoot: path.join(snapshot, 'app'), base, foundation: choice };
   } catch (error) {
     if (snapshot) await fs.rm(snapshot, { recursive: true, force: true });
     throw error;

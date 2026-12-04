@@ -5,8 +5,13 @@ on:
   pull_request:
 permissions:
   contents: read
+  actions: read
 jobs:
   desktop:
+    env:
+      BUILDWEAVE_REVISION: d22e20872ab34e041c0f58baaaad2913a259f141
+      BUILDWEAVE_PACKAGE_RUN: ${{ vars.BUILDWEAVE_PORTABLE_RUN_ID }}
+      BUILDWEAVE_PACKAGE_SHA256: ${{ vars[matrix.package_sha] }}
     strategy:
       fail-fast: false
       matrix:
@@ -14,12 +19,15 @@ jobs:
           - runner: windows-2022
             target: x86_64-pc-windows-msvc
             build: windows-tauri
+            package_sha: BUILDWEAVE_PORTABLE_WINDOWS_SHA256
           - runner: macos-15
             target: aarch64-apple-darwin
             build: macos-tauri
+            package_sha: BUILDWEAVE_PORTABLE_MACOS_SHA256
           - runner: macos-15-intel
             target: x86_64-apple-darwin
             build: macos-tauri
+            package_sha: BUILDWEAVE_PORTABLE_MACOS_SHA256
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -27,16 +35,23 @@ jobs:
         with:
           node-version: 24
           cache: npm
-      - name: Check for the BuildWeave Web App module
+      - name: Check portable BuildWeave delivery
+        id: delivery
+        env:
+          PRIVATE_DELIVERY_ALLOWED: ${{ github.event.repository.private && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
         shell: bash
         run: |
-          if [ ! -f .project-config/tools/web_app_build_system/src/entry.mjs ]; then
-            echo "::error::Enable BuildWeave and select the Web App module in Project Settings > Add-ons > BuildWeave settings > Build, then Review, Apply and publish the managed files."
-            exit 1
+          if [[ "$PRIVATE_DELIVERY_ALLOWED" != true ]]; then
+            echo "::warning::Desktop packaging unavailable. This run has no authorized private BuildWeave package delivery."
+          elif [[ ! "$BUILDWEAVE_PACKAGE_RUN" =~ ^[0-9]+$ || ! "$BUILDWEAVE_PACKAGE_SHA256" =~ ^[a-f0-9]{64}$ ]]; then
+            echo "::warning::Desktop packaging unavailable. Configure the private BuildWeave artifact run ID and payload SHA-256."
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
           fi
       - name: Install locked frontend dependencies
         run: npm ci --no-audit --no-fund
-      - name: Check TypeScript and build frontend
+      - name: Validate frontend when packaging is unavailable
+        if: steps.delivery.outputs.ready != 'true'
         run: npm run build
       - name: Prepare native Rust target
         shell: bash
@@ -45,13 +60,27 @@ jobs:
           rustup target add '${{ matrix.target }}' --toolchain stable
       - name: Check and test selected Rust features
         run: node .project-config/managed/web-app-tauri/check.mjs
-      - name: Build native local artifacts
-        run: node .project-config/tools/web_app_build_system/src/entry.mjs --build ${{ matrix.build }} --prepare
-      - name: Archive results preserving app executable permissions
-        shell: bash
-        run: tar -czf .project-config/tools/web_app_build_system/temp/desktop-artifacts.tar.gz -C .project-config/tools/web_app_build_system output
+      - uses: actions/setup-python@v5
+        if: steps.delivery.outputs.ready == 'true'
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.delivery.outputs.ready == 'true'
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ env.BUILDWEAVE_PACKAGE_RUN }}
+          name: buildweave-${{ env.BUILDWEAVE_REVISION }}-${{ matrix.build }}
+          path: ${{ runner.temp }}/buildweave-portable
+      - name: Build and archive the verified publication
+        if: steps.delivery.outputs.ready == 'true'
+        run: >-
+          python -B .project-config/managed/web-app-desktop/ci/build.py
+          ${{ matrix.build }}
+          "${{ runner.temp }}/buildweave-portable/package.zip"
+          "${{ runner.temp }}/desktop-artifacts.tar.gz"
       - uses: actions/upload-artifact@v7
+        if: steps.delivery.outputs.ready == 'true'
         with:
           name: desktop-${{ matrix.target }}
-          path: .project-config/tools/web_app_build_system/temp/desktop-artifacts.tar.gz
+          path: ${{ runner.temp }}/desktop-artifacts.tar.gz
           if-no-files-found: error

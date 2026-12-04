@@ -15,10 +15,11 @@ function choice(component, applied = false) {
   }
   const supported = (group, option) => group === 'Frameworks' && option === 'React'
     || group === 'Styling' && option === 'TailwindCSS'
+    // Accept the native Web projection and historical Release selection in retained manifests.
     || group === 'Tools' && ['WebAppBuildSystem', 'ReleasePipeline'].includes(option);
   if (options[0] === ASTRO && (component.children || []).some(c => incompatible.has(c.group_id)
       && (applied ? !supported(c.group_id, c.option_id) : c.options?.some(o => !supported(c.group_id, o.option_id))))) {
-    throw new Error('Astro supports React, Tailwind CSS, Web App Build System and Release Pipeline. Preserve the project and resolve unsupported selections.');
+    throw new Error('Astro supports React, Tailwind CSS and the BuildWeave Web App browser target. Preserve the project and resolve unsupported selections.');
   }
   return options[0];
 }
