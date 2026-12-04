@@ -12,7 +12,7 @@ import type { HubLanguage } from './preferences';
 import type { TerminalThemePreference } from './terminalTheme';
 import type { ShortcutMap } from './shortcuts';
 import { projectManagementAvailable, showProjectManagement, type ManagementDestination } from './projectManagement';
-import { pageLabels, showWorkloadManagement } from './workloadManagement';
+import { showWorkloadManagement } from './workloadManagement';
 import { projectResultText, type ProjectAttention } from './projectManagementResults';
 import './applicationMenu.css';
 
@@ -37,12 +37,13 @@ export type ApplicationPreferences = {
 const groupLabels = { runner: 'menu.runner', project: 'project.menu', workloads: 'workloads.menu',
   view: 'menu.view', settings: 'menu.settings', help: 'menu.help' } as const;
 type Group = keyof typeof groupLabels;
+type MenuGroup = Exclude<Group, 'workloads'>;
 const groups = Object.keys(groupLabels) as Group[];
 type Trigger = Group | 'compact';
 type Editor = 'installation' | 'shortcuts' | 'preview';
 type Submenu = 'allocation' | 'theme' | 'terminal-theme' | 'domain' | 'language' | 'retention' | 'notification-sounds';
 type MenuPath = {
-  trigger: Trigger; group?: Group; submenu?: Submenu; focusItem?: string;
+  trigger: Trigger; group?: MenuGroup; submenu?: Submenu; focusItem?: string;
   mouse?: 'click' | 'hover'; flyout?: Submenu;
 };
 const themes: Choice<Theme> = [{ value: 'light', label: 'preferences.light' }, { value: 'black', label: 'preferences.black' }];
@@ -100,7 +101,7 @@ export function ApplicationMenu({ workspace, projectStatus, onRestart, ...props 
     setPath(undefined);
     setEditor(undefined);
   }
-  function open(trigger: Trigger, mouse?: MenuPath['mouse']) {
+  function open(trigger: Exclude<Trigger, 'workloads'>, mouse?: MenuPath['mouse']) {
     setPath({ trigger, group: trigger === 'compact' ? undefined : trigger, mouse });
   }
   function goBack() {
@@ -127,7 +128,7 @@ export function ApplicationMenu({ workspace, projectStatus, onRestart, ...props 
       setPath(undefined);
       return;
     }
-    if (trigger && (key === 'ArrowDown' || key === 'ArrowUp')) {
+    if (trigger && trigger !== 'workloads' && (key === 'ArrowDown' || key === 'ArrowUp')) {
       event.preventDefault();
       open(trigger);
       return;
@@ -154,7 +155,11 @@ export function ApplicationMenu({ workspace, projectStatus, onRestart, ...props 
     if (!active || active === 'compact' || !['ArrowLeft', 'ArrowRight'].includes(key)) return;
     event.preventDefault();
     const next = groups[(groups.indexOf(active) + (key === 'ArrowRight' ? 1 : -1) + groups.length) % groups.length];
-    if (path) open(next); else focusTrigger(next);
+    if (path && next !== 'workloads') open(next);
+    else {
+      setPath(undefined);
+      focusTrigger(next);
+    }
   }
 
   function onPanelPointerMove(event: PointerEvent<HTMLDivElement>) {
@@ -211,6 +216,15 @@ export function ApplicationMenu({ workspace, projectStatus, onRestart, ...props 
     void showProjectManagement(props.installation, { language, theme: props.theme }, destination)
       .catch(error => setProjectIssue(errorText(error)));
   }
+  const workloadsAvailable = !!props.installation && projectManagementAvailable();
+  const workloadsTitle = projectManagementAvailable() ? undefined : t('project.nativeRequired');
+  function openWorkloads() {
+    if (!props.installation || !workloadsAvailable) return;
+    close();
+    setWorkloadIssue(undefined);
+    void showWorkloadManagement(props.installation, { language, theme: props.theme })
+      .catch(error => setWorkloadIssue(errorText(error)));
+  }
   const entries = {
     runner: () => <>
       {editorItem('installation', 'location.installation', '⌂', displayPath, location)}
@@ -238,20 +252,6 @@ export function ApplicationMenu({ workspace, projectStatus, onRestart, ...props 
           void projectStatus.select(item.identity).catch(error => setProjectIssue(errorText(error)));
         }} />)}
       {projectIssue && <p role="alert">{tr(projectIssue)}</p>}
-    </>,
-    workloads: () => <>
-      {(['manage', 'recover', 'reissue', 'settle', 'export', 'cleanup', 'folder'] as const).map(page =>
-        <MenuItem key={page} id={'workload-' + page} label={t(pageLabels[page])}
-          disabled={!props.installation || !projectManagementAvailable()}
-          title={projectManagementAvailable() ? undefined : t('project.nativeRequired')}
-          onSelect={() => {
-            if (!props.installation) return;
-            setWorkloadIssue(undefined);
-            close();
-            void showWorkloadManagement(props.installation, { language, theme: props.theme }, { page })
-              .catch(error => setWorkloadIssue(errorText(error)));
-          }} />)}
-      {workloadIssue && <p role="alert">{tr(workloadIssue)}</p>}
     </>,
     view: () => <>
       {choiceItem('theme', 'preferences.theme', '◐', themes, props.theme, props.onTheme)}
@@ -288,8 +288,11 @@ export function ApplicationMenu({ workspace, projectStatus, onRestart, ...props 
         {group ? <>
           {path?.trigger === 'compact' && <MenuItem id="back" label={t('menu.back')} icon="‹" onSelect={goBack} />}
           {entries[group]()}
-        </> : groups.map(id => <MenuItem key={id} id={id} label={t(groupLabels[id])} submenu
-          onSelect={() => setPath({ trigger: 'compact', group: id })} />)}
+        </> : groups.map(id => id === 'workloads'
+          ? <MenuItem key={id} id={id} label={t(groupLabels[id])} disabled={!workloadsAvailable}
+              title={workloadsTitle} onSelect={openWorkloads} />
+          : <MenuItem key={id} id={id} label={t(groupLabels[id])} submenu
+              onSelect={() => setPath({ trigger: 'compact', group: id })} />)}
       </MenuPanel>
       {path?.flyout && renderSubmenu(path.flyout, true)}
     </div>;
@@ -298,14 +301,18 @@ export function ApplicationMenu({ workspace, projectStatus, onRestart, ...props 
     {path && <div aria-hidden="true" className="application-menu-shield" onClick={close} />}
     <div className="application-menu-triggers">
     {([...groups, 'compact'] as const).map(id => <button key={id} type="button" className="application-menu-trigger"
-      data-menu-trigger={id} aria-haspopup="menu" aria-expanded={path?.trigger === id}
+      data-menu-trigger={id} aria-haspopup={id === 'workloads' ? undefined : 'menu'}
+      aria-expanded={id === 'workloads' ? undefined : path?.trigger === id}
+      aria-disabled={id === 'workloads' ? !workloadsAvailable : undefined}
+      title={id === 'workloads' ? workloadsTitle : undefined}
       aria-controls={path?.trigger === id ? 'application-menu-panel' : undefined}
       onPointerMove={event => {
-        if (path?.mouse && path.trigger !== id && id !== 'compact' && submenu !== 'retention'
+        if (path?.mouse && path.trigger !== id && id !== 'compact' && id !== 'workloads' && submenu !== 'retention'
           && event.pointerType === 'mouse' && !event.buttons) open(id, 'hover');
       }}
       onClick={event => {
-        if (path?.trigger === id && path.mouse !== 'hover') close();
+        if (id === 'workloads') openWorkloads();
+        else if (path?.trigger === id && path.mouse !== 'hover') close();
         else open(id, id !== 'compact' && isMouseClick(event) ? 'click' : undefined);
       }}>
       {id === 'compact' && <span aria-hidden="true">☰ </span>}{t(id === 'compact' ? 'menu.compact' : groupLabels[id])}
@@ -318,6 +325,7 @@ export function ApplicationMenu({ workspace, projectStatus, onRestart, ...props 
     </button>)}
     </div>
     {path && renderPanel()}
+    {workloadIssue && <p className="application-menu-panel" role="alert">{tr(workloadIssue)}</p>}
     {editor?.kind === 'installation' && <InstallationDialog installation={props.installation} onVerified={props.onVerified} onClose={close} />}
     {editor?.kind === 'shortcuts' && <ShortcutSettings value={props.shortcuts} onSave={props.onShortcutsSave} onClose={close} />}
     {editor?.kind === 'preview' && <PreviewHelp onClose={close} />}

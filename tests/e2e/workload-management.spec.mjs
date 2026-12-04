@@ -6,7 +6,7 @@ async function boot(page) {
       'cleanup.cancel', 'cleanup.reservations', 'cleanup.start', 'operations.get', 'actions.discover', 'actions.resolve'];
     const workload = { kind: 'direct-run', identity: 'saved-direct-workload', target_folder: '', role_id: '', run_id: '' };
     const row = { workload, title: 'Saved Direct workload', classification: 'Inactive',
-      folder: 'C:\\runs\\sample', actions: ['export.prepare', 'cleanup.start'] };
+      folder: 'C:\\runs\\sample', actions: ['export.prepare', 'cleanup.start', 'open_folder'] };
     const listeners = new Map(), callbacks = new Map(), requests = [];
     const emit = (event, payload) => {
       for (const [id, args] of listeners) if (args.event === event) callbacks.get(args.handler)({ id, payload });
@@ -34,8 +34,9 @@ async function boot(page) {
       'cleanup.reservations': () => ({ reservations: fixture.cancel ? [] : [{ workload, state: 'queued', position: 2, can_cancel: true }] }),
       'operations.get': ({ operation_id }) => ({
         operation_id, kind: operation_id.split('-')[0],
-        state: fixture.cancel ? 'settled' : operation_id.startsWith('cleanup') ? 'queued' : 'running',
+        state: fixture.cancel || fixture.cleanupResult ? 'settled' : operation_id.startsWith('cleanup') ? 'queued' : 'running',
         can_cancel: !fixture.cancel, result: fixture.cancel ? { status: operation_id.startsWith('cleanup') ? 'skipped' : 'cancelled' } : undefined,
+        ...(fixture.cleanupResult && { result: fixture.cleanupResult }),
       }),
       'actions.discover': () => ({ rows: fixture.actionRows ?? [], complete: true, diagnostics: [] }),
       'actions.resolve': () => ({ rows: [
@@ -63,6 +64,10 @@ async function boot(page) {
             return destination;
           }
           case 'workload_management_connect': return [fixture.connection, methods];
+          case 'workload_management_open_folder':
+            (fixture.folders ??= []).push(args.path);
+            if (fixture.folderFailure) throw Error('The Runner folder is unavailable');
+            return;
           case 'workload_management_request': {
             const { method, params, connectionId } = args;
             requests.push(args);
@@ -92,6 +97,19 @@ test('applies a new menu destination to the existing management window', async (
   const requests = await page.evaluate(() => window.fixture.requests);
   expect(requests.filter(request => request.method === 'inventory').map(request => request.params.view))
     .toEqual(['export', 'cleanup']);
+});
+
+test('logs folder opening failures only', async ({ page }) => {
+  await boot(page);
+  await page.getByRole('button', { name: 'Open Export Folder' }).click();
+  const open = page.getByRole('button', { name: 'Open Workload Folder' });
+  await open.click();
+  expect(await page.evaluate(() => window.fixture.folders)).toEqual(['C:\\exports', 'C:\\runs\\sample']);
+  await expect(page.locator('.workload-latest')).toHaveCount(0);
+  await page.evaluate(() => { window.fixture.folderFailure = true; });
+  await open.click();
+  await expect(page.locator('.workload-latest')).toContainText('Failed');
+  await expect(page.locator('.workload-problem')).toContainText('The Runner folder is unavailable');
 });
 
 test('distinguishes incomplete discovery and preserves multiple exact action candidates', async ({ page }) => {
@@ -159,7 +177,13 @@ for (const action of ['reissue', 'settle']) test(`shows the authoritative ${acti
     });
   }, { id: sent.id, reissue });
   await expect(page.locator('.workload-action-status')).toContainText(reissue ? 'Execution has not started' : 'Settled');
-  if (!reissue) await expect(page.locator('.workload-action-status')).toContainText('Task 7');
+  if (!reissue) {
+    await expect(page.locator('.workload-action-status')).toContainText('Task 7');
+    await page.evaluate(() => window.fixture.updates('workload-management-appearance', { language: 'ko', theme: 'light' }));
+    await expect(page.locator('.workload-pages [aria-pressed="true"]')).toHaveText('강제 게시');
+    await expect(page.locator('.workload-selection').getByRole('button', { name: '강제 게시', exact: true })).toBeVisible();
+    await expect(page.locator('.workload-latest')).toContainText('강제 게시');
+  }
 });
 
 test('cancels a waiting cleanup using the original connection and exact workload', async ({ page }) => {
@@ -186,4 +210,45 @@ test('preserves unknown export outcome across explicit reconnect without replay'
   expect(requests.filter(request => request.method === 'export.start')).toHaveLength(1);
   expect(requests.filter(request => request.method === 'operations.get').every(request => request.connectionId === 1
     && request.params.operation_id === 'export-in-original-process')).toBe(true);
+});
+
+for (const [status, primary, secondary] of [
+  ['removed', 'Removed', ['retained', 'not_evaluated']],
+  ['partial', 'Removed', ['removed', 'failure']],
+  ['removed', 'Removed', ['already_absent']],
+  ['already_absent', 'Already absent', []],
+  ['failure', 'Failed', []],
+  ['partial', 'Partial', []],
+]) test(`presents cleanup ${status} with ${secondary.join(', ') || 'no secondary outcomes'}`, async ({ page }, testInfo) => {
+  await boot(page);
+  await page.evaluate(({ status, primary, secondary }) => {
+    window.fixture.cleanupResult = { status, primary_removed: primary === 'Removed',
+      secondary_outcomes: secondary.map((state, index) => ({
+        resource: index === 0 ? 'discussion' : 'git_source', status: state,
+        code: 'cleanup_code', details: [['path', 'C:\\fixture\\source']],
+      })), recommended_action: 'inspect references' };
+  }, { status, primary, secondary });
+  await page.getByRole('button', { name: 'Delete Workload' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Delete Workload' }).click();
+  await expect(page.locator(`.workload-log-list [data-status="${status}"]`)).toBeVisible();
+  const effect = page.locator('.workload-effect');
+  await expect(effect.locator(':scope > .workload-effect-status')).toHaveText('Primary workload' + primary);
+  await expect(effect.locator('.workload-source-results [data-status]')).toHaveCount(secondary.length);
+  for (const state of secondary) await expect(effect.locator(`li [data-status="${state}"]`)).toBeVisible();
+  if (secondary.includes('retained')) await expect(effect).toContainText('because references still exist');
+  if (secondary.includes('not_evaluated')) {
+    await page.setViewportSize({ width: 1060, height: 700 });
+    await expect(effect).toContainText('reference status could not be established');
+    await expect(effect.getByText('Kept because the reference status could not be established.')).toBeInViewport({ ratio: 1 });
+    await testInfo.attach('mixed-cleanup-result', {
+      body: await page.screenshot(), contentType: 'image/png',
+    });
+  }
+  await expect(effect.getByText('inspect references', { exact: true })).toBeHidden();
+  await effect.getByText('Result details', { exact: true }).click();
+  await expect(effect.getByText('inspect references', { exact: true })).toBeVisible();
+  if (secondary.includes('failure')) {
+    await expect(effect.getByText('cleanup_code', { exact: true }).last()).toBeVisible();
+    await expect(effect.getByText('C:\\fixture\\source', { exact: true }).last()).toBeVisible();
+  }
 });

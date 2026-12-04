@@ -1002,6 +1002,37 @@ async function configure(page) {
   await expect.poll(() => page.evaluate(() => window.__nativeFixture.acknowledgements.length)).toBeGreaterThan(0);
 }
 
+test('opens Workloads directly by click and keyboard in both menu layouts', async ({ page }) => {
+  await transport(page);
+  await configure(page);
+  await page.evaluate(() => {
+    const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
+    window.workloadOpens = [];
+    native.invoke = (command, args) => {
+      if (command !== 'workload_management_open') return invoke(command, args);
+      window.workloadOpens.push(args);
+      return window.workloadOpens.length === 3 ? Promise.reject('Management window unavailable') : Promise.resolve();
+    };
+  });
+  const work = page.getByRole('button', { name: 'Workloads', exact: true });
+  await page.locator('[data-menu-trigger="runner"]').click();
+  await work.hover();
+  await expect(page.locator('#application-menu-panel')).toBeVisible();
+  expect(await page.evaluate(() => window.workloadOpens)).toEqual([]);
+  await expect(work).not.toHaveAttribute('aria-haspopup');
+  await work.click();
+  await expect(page.locator('#application-menu-panel')).toHaveCount(0);
+  await work.press('Enter');
+  await page.setViewportSize({ width: 440, height: 740 });
+  await page.locator('[data-menu-trigger="compact"]').click();
+  const item = page.getByRole('menuitem', { name: 'Workloads' });
+  await expect(item).not.toHaveAttribute('aria-haspopup');
+  await item.press('Space');
+  await expect(page.locator('.application-menu [role="alert"]')).toHaveText('Management window unavailable');
+  expect(await page.evaluate(() => window.workloadOpens.map(args => Object.keys(args).sort())))
+    .toEqual(Array.from({ length: 3 }, () => ['appearance', 'root']));
+});
+
 function generatedFixture() {
   // Synthetic PNG and delivery boundary; never genuine Codex generation evidence.
   const png = PNG.sync.write({ width: 2, height: 1, data: Buffer.from([255, 0, 0, 255, 0, 255, 0, 255]) });

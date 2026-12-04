@@ -24,7 +24,7 @@ export const workloadActionUpdate = 'workload-action-update';
 export const mainWindow = { kind: 'WebviewWindow', label: 'main' } as const;
 export const workloadActionWindow = { kind: 'WebviewWindow', label: workloadWindow } as const;
 export type Page = 'manage' | 'export' | 'cleanup' | Action;
-export type Destination = { page: Page | 'folder' };
+export type Destination = { page: Page };
 export type Target = { owner: 'Workspace' | 'Project'; project: string | null };
 export type Scope = { kind: Kind; project?: Target; role_id?: string };
 export type Identity = { kind: Kind; identity: string; [field: string]: Json };
@@ -42,7 +42,15 @@ export type Inventory = { rows: InventoryRow[]; complete: boolean; failures: Jso
 export type Candidates = { rows: Candidate[]; complete: boolean; diagnostics: Json; code?: string };
 export type Reservation = { workload: Identity; state: string; position?: number; can_cancel: boolean };
 export type ExportPlan = { base_archive: string; export_folder: string; collision: boolean; strategies: string[] };
+export type SourceCleanupOutcome = {
+  resource: 'discussion' | 'git_source';
+  status: 'removed' | 'already_absent' | 'retained' | 'not_evaluated' | 'failure';
+  code: string;
+  details: [string, string][];
+  recommended_action?: string;
+};
 export type Effect = { status: string; archive?: string; failure_code?: string; recommended_action?: string;
+  primary_removed?: boolean; secondary_outcomes?: SourceCleanupOutcome[];
   included_count?: number; skipped_count?: number; [field: string]: Json | undefined };
 export type Operation = { operation_id: string; kind: string; state: string; can_cancel?: boolean; position?: number;
   total?: number; completed?: number; result?: Effect; results?: Effect[]; discovery_complete?: boolean };
@@ -51,7 +59,7 @@ export type Connection = { id: number; methods: string[]; catalog: Catalog };
 
 export const pageLabels: Record<Destination['page'], MessageKey> = {
   manage: 'workloads.title', export: 'workloads.export', cleanup: 'workloads.cleanup',
-  recover: 'workloads.recover', reissue: 'workloads.reissue', settle: 'workloads.settle', folder: 'workloads.exportFolder',
+  recover: 'workloads.recover', reissue: 'workloads.reissue', settle: 'workloads.settle',
 };
 export const kindLabels: Record<Kind, MessageKey> = {
   'direct-run': 'workloads.direct', 'task-run': 'workloads.task', 'issue_runs': 'workloads.issue',
@@ -102,9 +110,8 @@ export function supportsScope(page: Page, kind: Kind) {
 }
 export const candidateAction = (page: Page): Action | undefined =>
   page === 'recover' || page === 'reissue' || page === 'settle' ? page : undefined;
-export const showWorkloadManagement = (installation: RunnerInstallation, appearance: Appearance,
-  destination: Destination, activate = false) =>
-  invoke<void>('workload_management_open', { root: installation.root, appearance, destination, activate });
+export const showWorkloadManagement = (installation: RunnerInstallation, appearance: Appearance) =>
+  invoke<void>('workload_management_open', { root: installation.root, appearance });
 export const syncWorkloadAppearance = (appearance: Appearance) => invoke('workload_management_appearance', { appearance });
 export const readWorkloadAppearance = () => invoke<Appearance>('workload_management_appearance');
 export const readWorkloadDestination = () => invoke<Destination | null>('workload_management_destination');

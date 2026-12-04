@@ -39,7 +39,10 @@
   gap: 8px; text-align: start; line-height: 1.25;
 }
 .application-menu-item:focus-visible { outline-offset: -2px; }
-.application-menu-item[aria-disabled='true'] { color: var(--disabled); cursor: not-allowed; }
+.application-menu-item[aria-disabled='true'], .application-menu-trigger[aria-disabled='true'] {
+  color: var(--disabled); cursor: not-allowed;
+}
+.application-menu > [role='alert'] { margin: 0; overflow-wrap: anywhere; color: var(--attention); }
 .menu-mark, .menu-arrow { flex: 0 0 16px; color: var(--muted); text-align: center; }
 .menu-mark { color: var(--accent); }
 .menu-value {

@@ -2,7 +2,7 @@
 
 ## Window and process
 
-The Windows Workloads menu opens one management WebView at the chosen destination. Closing the window hides it and retains its selection, decisions, management log, and active operation observers. Reopening the same destination preserves its status filter. Opening another destination reuses that window. Hub appearance and language apply live.
+Workloads opens the single Windows management WebView directly on click or keyboard activation in both application menu layouts. The first open starts at Workload List. Closing the window hides it, and reopening preserves the current page, filters, selection, decisions, management log, and active operation observers. Workload List, Recover, Reissue, Settle, Export Artifacts, and Clean Workloads are available inside the window. Hub appearance and language apply live.
 
 [Workload Management's native entry points](../../src-tauri/src/workload_management.rs) use the [shared native management host](../../src-tauri/src/management_desktop.rs) with the verified installed Runner's `workloads manage` entry and `runner.workload-management.v1` handshake. Inventory and artifact calls stay on that management connection. The management process owns observation and cancellation of its accepted operation IDs.
 
@@ -12,9 +12,13 @@ The [window](../../src/hub/WorkloadManagementWindow.tsx) projects Runner's order
 
 Runner's advertised methods, row actions, and scope controls govern which artifact actions are available. The GUI shows cleanup consequences, including the scope and policy for bulk cleanup. Export preparation displays the exact ZIP path. Unknown collisions are handled through Runner's start response, and an existing ZIP requires an explicit replace or numbered-copy decision. The export preferences in effect are read by Runner. The GUI opens Runner-returned folders through the native desktop opener and displays the published ZIP path from the settled result.
 
+Open Export Folder remains available in the management toolbar and with applicable export results. Opening either an export or workload folder successfully leaves the management log unchanged. Native opener errors remain visible and are recorded in the log.
+
 ## Selected actions
 
 Recover, Reissue, and Settle show the ordered discovery results and also resolve exact candidates from historical inventory rows. Each eligible candidate with a matching delivery has its own action. Blocked, unavailable, and incomplete evidence remains visible with the supplied reasons. The selected `delivery.operation` and `delivery.fields` cross intact to the main Hub and its [Runner session owner](../../src/hub/RunnerSessions.ts).
+
+The Korean UI labels Settle as 강제 게시 in navigation, controls, and history. The operation still uses `workload.settle`.
 
 The [action flow](../../src/hub/RunnerWorkloadAction.ts) uses the existing pool and session reservation, then verifies Local Control capability and ordinary command availability on that destination. Runner's configuration owner prepares the destination when required. Settle uses Task Run mode and binds the operation to the candidate's explicit Target, independently of session Target selection. Reissue delegates historical binding and execution to Runner's fresh IssueRun owner. A returned new IssueRun ID establishes allocation, with execution status reported independently.
 
@@ -23,6 +27,8 @@ When the submitted action reaches a foreground interaction, the management windo
 ## Progress, results, and connection loss
 
 The [observer](../../src/hub/useWorkloadOperations.ts) requests operation state and live cleanup reservations while accepted work is active. A cancellation acknowledgment and the final operation outcome are shown independently. The collapsible management log shows result details, available cancellation, and diagnostics. The main Hub receives result summaries through Hub Log and notification sounds using existing preferences.
+
+Cleanup history shows the overall outcome. The selected result uses Runner's `primary_removed` to show successful primary removal independently, and lists each Discussion and Git source entry from `secondary_outcomes`. Already absent is a normal completion. Retained resources have existing references, while resources marked not evaluated have unverified reference status. Secondary warnings or failures remain visible beside successful primary removal. If primary removal was not confirmed, its reported status remains visible. Failure codes, paths, details, and recommended actions are available under Result details.
 
 A selected action displays destination preparation, Runner progress, the authoritative outcome and retained diagnostics. Applicable results invalidate the affected inventory scope. A lost connection leaves unresolved effects with an unknown outcome. Refresh reuses ordinary inventory discovery and does not move original operation IDs to a replacement connection. Hub Exit settles both native management hosts under the existing Hub lifecycle.
 

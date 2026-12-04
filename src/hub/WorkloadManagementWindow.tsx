@@ -55,7 +55,6 @@ export function WorkloadManagement() {
   const [selected, setSelected] = useState<Record<string, string>>({});
   const [cache, setCache] = useState(new Map<string, Observation>());
   const [issue, setIssue] = useState<{ key: string; detail: Diagnostic }>();
-  const [folderRequested, setFolderRequested] = useState(false);
   const [logShown, setLogShown] = useState(false);
   const [activity, setActivity] = useState<number>();
   const [decision, setDecision] = useState<Decision>();
@@ -113,9 +112,7 @@ export function WorkloadManagement() {
     finally { setConnecting(false); }
   }
 
-  function navigate(destination: Destination) {
-    const next = destination.page === 'folder' ? 'export' : destination.page;
-    if (destination.page === 'folder') setFolderRequested(true);
+  function navigate({ page: next }: Destination) {
     if (next === destinationPage.current) return;
     destinationPage.current = next;
     setPage(next);
@@ -190,14 +187,9 @@ export function WorkloadManagement() {
   }, [connection, key, observation, issue, revision]);
 
   async function folder(path: string) {
-    try { await openWorkloadFolder(path); local('folder', path); }
+    try { await openWorkloadFolder(path); }
     catch (error) { setEffectIssue(workloadDiagnostic(error)); local('folder', path, error); setLogShown(true); }
   }
-  useEffect(() => {
-    if (!folderRequested || !connection) return;
-    setFolderRequested(false);
-    void folder(connection.catalog.export_folder);
-  }, [folderRequested, connection]);
 
   const rows = observation?.rows ?? [];
   const rowStatus = (row: InventoryRow | Candidate) =>

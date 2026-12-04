@@ -72,11 +72,13 @@
   background: var(--toolbar); color: var(--text); font-size: 11px; font-weight: 600; white-space: nowrap;
 }
 .workload-status:is([data-status='success'], [data-status='Completed'], [data-status='eligible'],
-  [data-status='recovered'], [data-status='allocated'], [data-status='settled']) {
+  [data-status='recovered'], [data-status='allocated'], [data-status='settled'],
+  [data-status='removed'], [data-status='already_absent']) {
   background: var(--workload-good-bg); color: var(--running);
 }
 .workload-status:is([data-status='Recoverable'], [data-status='Unknown'], [data-status='partial'], [data-status='queued'],
-  [data-status='outcome_unknown'], [data-status='blocked'], [data-status='incomplete'], [data-status='unverified'], [data-status='retained']) {
+  [data-status='outcome_unknown'], [data-status='blocked'], [data-status='incomplete'], [data-status='unverified'],
+  [data-status='retained'], [data-status='not_evaluated']) {
   background: var(--workload-warning-bg); color: var(--attention);
 }
 .workload-status:is([data-status='failed'], [data-status='failure'], [data-status='rejected']) {
@@ -120,6 +122,9 @@
 .workload-log-detail { overflow-wrap: anywhere; }
 .workload-log-detail details, .workload-effect { margin-top: 6px; }
 .workload-effect { padding: 6px; border: 1px solid var(--border); border-radius: 5px; }
+.workload-effect-status { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
+.workload-source-results { list-style: none; margin: .5rem 0 0; padding: 0; }
+.workload-source-results li { border-top: 1px solid var(--border); padding-block: .4rem; }
 .workload-dialog {
   box-sizing: border-box; max-height: 80vh; width: min(520px, 92vw); overflow: auto;
   padding: 18px; border: 1px solid var(--border); border-radius: 10px;
