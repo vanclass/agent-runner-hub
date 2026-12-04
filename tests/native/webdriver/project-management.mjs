@@ -145,16 +145,27 @@ export function projectManagementCase(installed, isolated = true, partial = fals
         await hub.dom.click('[data-menu-item="work-popup"]');
         await hub.dom.click('.application-menu-shield');
       }
-      const open = async () => {
-        await hub.settings.openMenu('project');
-        await hub.dom.click('[data-menu-item="project-management"]');
+      const pages = ['management', 'new', 'link', 'reconnect', 'unlink'];
+      const open = async (page = 'management', compact = false) => {
+        await browser.switchToWindow('main');
+        if (compact) {
+          await hub.dom.click('[data-menu-trigger="compact"]');
+          await hub.dom.click('[data-menu-item="project"]');
+        } else await hub.settings.openMenu('project');
+        const entries = await browser.execute(() => [...document.querySelectorAll('[data-menu-item^="project-"]')]
+          .filter(node => node.offsetWidth).map(node => node.dataset.menuItem));
+        assert.deepEqual(entries, pages.map(item => 'project-' + item));
+        await hub.dom.click('[data-menu-item="project-' + page + '"]');
         await browser.waitUntil(async () => (await browser.getWindowHandles()).includes(label), {
           timeout: commandMs, timeoutMsg: 'Project menu did not open a secondary WebView',
         });
         await browser.switchToWindow(label);
-        await browser.waitUntil(() => browser.execute(() =>
-          !!document.querySelector('.management-projects button:not(:disabled)') ||
-          !!document.querySelector('.management-feedback [role="alert"]')), { timeout: startupMs });
+        await waitForSettings(browser, () => browser.execute(page => {
+          const main = document.querySelector('[data-project-screen="' + page + '"]');
+          return !!(main && (main.querySelector(page === 'management' ? '.management-projects button:not(:disabled)' :
+            ':is(.project-wizard, .project-connection-screen):not([hidden]) [data-registration-draft]:not([aria-busy="true"])') ||
+            main.querySelector('.management-feedback [role="alert"]')));
+        }, page), 'Project destination did not render: ' + page, startupMs);
         const error = await browser.execute(() => document.querySelector('.management-feedback [role="alert"]')?.textContent);
         assert.equal(error ?? '', '');
         assert.equal(await visible(browser), true);
@@ -175,7 +186,44 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       const key = item => item.owner === 'Workspace' ? 'Workspace' :
         JSON.stringify([item.owner, item.project, item.registration_id ?? null]);
       assert.deepEqual(await rendered(), list.map(key));
-      if (!isolated) return { projects: list.length, managementRoot: installation.root, protocol: 'runner.project-management.v1' };
+      if (!isolated) {
+        const layouts = [];
+        async function observe(page, theme) {
+          await browser.waitUntil(() => browser.execute(theme =>
+            document.querySelector('[data-project-screen]')?.dataset.theme === theme, theme),
+          { timeout: commandMs, timeoutMsg: 'Project theme did not update: ' + theme });
+          const measured = await browser.execute(() => {
+            const root = document.querySelector('[data-project-screen]');
+            const panels = [...root.querySelectorAll('.management-content, .project-steps')].filter(node => node.offsetWidth);
+            return { theme: root.dataset.theme, title: root.querySelector('h1').textContent,
+              viewport: [innerWidth, innerHeight], steps: root.querySelectorAll('.project-wizard:not([hidden]) [data-step]').length,
+              fits: panels.every(node => node.scrollWidth <= node.clientWidth + 1),
+              text: getComputedStyle(root).color, surface: getComputedStyle(root).backgroundColor };
+          });
+          assert.equal(measured.theme, theme);
+          if (theme === 'black') assert.ok(measured.viewport[0] <= 560 && measured.viewport[1] <= 445,
+            JSON.stringify(measured));
+          assert.equal(measured.steps, ['new', 'link', 'reconnect'].includes(page) ? 6 : 0);
+          assert.ok(measured.fits && measured.text !== measured.surface, JSON.stringify(measured));
+          if (process.env.HUB_PROJECT_SCREENSHOTS) await fs.writeFile(
+            path.join(process.env.HUB_PROJECT_SCREENSHOTS, page + '-' + theme + '.png'),
+            Buffer.from(await browser.takeScreenshot(), 'base64'));
+          layouts.push({ page, ...measured });
+        }
+        for (const page of pages) { await open(page); await observe(page, 'light'); }
+        const size = await browser.getWindowRect();
+        await browser.setWindowRect(size.x, size.y, 535, 420);
+        await browser.switchToWindow('main');
+        await hub.settings.setTheme('black');
+        const mainSize = await browser.getWindowRect();
+        await browser.setWindowRect(mainSize.x, mainSize.y, 440, mainSize.height);
+        await hub.wait(() => browser.execute(() => innerWidth <= 460), 'Compact menu did not become available');
+        for (const page of pages) { await open(page, true); await observe(page, 'black'); }
+        await hub.dom.click('.project-connection-screen .project-return');
+        await hub.wait(() => browser.execute(() => !!document.querySelector('#project-activity-heading')),
+          'Unlink did not return to Project Management');
+        return { projects: list.length, layouts, protocol: 'runner.project-management.v1' };
+      }
 
       const game = list.find(item => item.owner === 'Project' && item.project === 'Game');
       const other = list.find(item => item.owner === 'Project' && item.project === 'Other');
@@ -224,10 +272,9 @@ export function projectManagementCase(installed, isolated = true, partial = fals
         assert.equal(await hub.dom.state(badge), null);
         return { code, draftId, operations: operations.length, requestLog: await projectLog(browser, 1) };
       }
-      const registration = '[data-registration-draft]';
-      const registrationButton = kind => '[data-registration-kind="' + kind + '"]';
+      const registration = ':is(.project-wizard, .project-connection-screen):not([hidden]) [data-registration-draft]';
       const registrationView = async () => {
-        const draft = await browser.execute(() => document.querySelector('[data-registration-draft]').dataset.registrationDraft);
+        const draft = await browser.execute(selector => document.querySelector(selector).dataset.registrationDraft, registration);
         return (await request(browser, 'registration.view', { draft_id: draft })).result;
       };
       async function registrationStep(selector, hide = false, expected = 'success') {
@@ -262,24 +309,30 @@ export function projectManagementCase(installed, isolated = true, partial = fals
         return view;
       }
       const selectRegistration = (id, hide, outcome) =>
-        registrationStep(registration + ' ' + entry(id) + ' button', hide, outcome);
+        registrationStep(registration + ' ' + entry(id) + ' :is(button, input[type="radio"], input[type="checkbox"])', hide, outcome);
       async function registrationInput(id, value) {
         const view = await selectRegistration(id);
         assert.equal(view.user_action.kind, 'input');
-        await hub.dom.changeValue(registration + ' #project-registration-input', value);
+        await hub.dom.changeValue(registration + ' .management-input input', value);
         return registrationStep(registration + ' form button[type="submit"]');
       }
       async function openRegistration(kind) {
-        await click(registrationButton(kind));
-        await hub.wait(() => browser.execute(kind =>
-          document.querySelector('[data-registration-kind="' + kind + '"]').getAttribute('aria-pressed') === 'true',
-        kind), 'Registration view did not open');
+        await open(kind);
+        await hub.wait(() => hub.dom.state(registration), 'Registration view did not open');
       }
       const folderId = folder => 'path:' + Buffer.from(folder.toLowerCase()).toString('hex');
-      async function browseExisting() {
+      async function browseExisting(checkBack = false) {
         await registrationInput('__link_project_id__', 'linked');
         await registrationInput(company, 'Fixture Co');
-        await selectRegistration('continue');
+        const folder = await selectRegistration('continue');
+        assert.equal(folder.phase, 'link_existing_project_folder');
+        if (checkBack) {
+          const info = await registrationStep('.project-wizard:not([hidden]) [data-step="1"]');
+          assert.equal(info.phase, 'link_existing_project_information');
+          assert.equal(info.project_id, 'linked');
+          assert.equal((await hub.dom.state('.project-wizard:not([hidden]) [data-step="6"]')).disabled, true);
+          await selectRegistration('continue');
+        }
         await selectRegistration(folderId(path.join(installation.root, 'sources')));
         const view = await selectRegistration(folderId(path.join(installation.root, 'sources', 'Existing')));
         assert.equal(await fs.realpath(view.directory), await fs.realpath(path.join(installation.root, 'sources', 'Existing')));
@@ -292,7 +345,7 @@ export function projectManagementCase(installed, isolated = true, partial = fals
         return list;
       }
       await openRegistration('link');
-      let link = await browseExisting();
+      let link = await browseExisting(true);
       await selectRegistration(link.entries.find(row => row.choice === 'git').id);
       link = await selectRegistration('continue');
       assert.equal(link.review_id, link.interaction_id);
@@ -315,13 +368,13 @@ export function projectManagementCase(installed, isolated = true, partial = fals
 
       await openRegistration('new');
       const input = await selectRegistration('__project_id__');
-      await hub.dom.changeValue(registration + ' #project-registration-input', 'fresh-project');
+      await hub.dom.changeValue(registration + ' .management-input input', 'fresh-project');
       await browser.closeWindow();
       await browser.waitUntil(async () => !await visible(browser), { timeout: commandMs });
       await browser.switchToWindow('main');
-      await open();
+      await openRegistration('new');
       assert.equal((await registrationView()).interaction_id, input.interaction_id);
-      assert.equal((await hub.dom.state(registration + ' #project-registration-input')).value, 'fresh-project');
+      assert.equal((await hub.dom.state(registration + ' .management-input input')).value, 'fresh-project');
       await registrationStep(registration + ' form button[type="submit"]');
       await selectRegistration('__project_folder__');
       await registrationInput('create_directory', 'test-repository');
@@ -331,6 +384,13 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       await registrationInput(company, 'Fixture Co');
       await selectRegistration('continue');
       await selectRegistration('type:General');
+      await selectRegistration('continue');
+      await click('.project-wizard:not([hidden]) [data-step="1"]');
+      await hub.wait(() => browser.execute(selector =>
+        document.querySelector(selector)?.dataset.registrationScreen === 'new_project_information', registration),
+      'New Project did not follow multiple Runner Back transitions');
+      assert.equal((await registrationView()).project_id, 'fresh-project');
+      await selectRegistration('continue');
       await selectRegistration('continue');
       await selectRegistration('project.git.github_token');
       await registrationInput('project.git.github_token/direct', 'fixture-token');
@@ -434,11 +494,28 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       await browser.waitUntil(() => browser.execute(() =>
         document.documentElement.lang === 'ko' && document.querySelector('.hub').dataset.theme === 'black'),
       { timeout: commandMs, timeoutMsg: 'Project window did not synchronize Hub language and theme' });
-      assert.equal(await browser.execute(() => document.querySelector('.management-projects [aria-current="true"]').textContent.trim()), 'Game');
+      assert.equal(await browser.execute(() => document.querySelector('.management-projects [aria-current="true"]')
+        .textContent.trim()), 'Game');
+      await click('.project-return');
+      assert.equal(await browser.execute(() => !!document.querySelector('#project-activity-heading')), true);
       await browser.waitUntil(() => browser.execute(id => {
         const row = [...document.querySelectorAll('[data-operation-id]')].find(node => node.dataset.operationId === id);
         return row?.dataset.operationTerminal === 'true' && row.dataset.operationOutcome === 'success';
       }, operation.request_id), { timeout: startupMs, timeoutMsg: 'Retained Apply did not settle successfully' });
+      const settled = (await request(browser, 'operations.get', { operation_id: operation.request_id })).result.operation;
+      assert.ok(settled.accepted_at && settled.started_at && settled.completed_at);
+      const renderedTime = await browser.execute(id => {
+        const row = [...document.querySelectorAll('.project-activity-list [data-operation-id]')]
+          .find(node => node.dataset.operationId === id);
+        const time = row.querySelector('time');
+        const local = new Intl.DateTimeFormat('sv-SE', { dateStyle: 'short', timeStyle: 'short' })
+          .format(new Date(time.dateTime));
+        return { datetime: time.dateTime, text: time.textContent, local,
+          logExpanded: !!document.querySelector('.management-log-tools [aria-expanded="true"]') };
+      }, operation.request_id);
+      assert.equal(renderedTime.datetime, settled.completed_at);
+      assert.equal(renderedTime.text, renderedTime.local);
+      assert.equal(renderedTime.logExpanded, false);
       assert.equal(JSON.parse(await fs.readFile(projectConfig, 'utf8')).company_name, 'Hub Protocol Co');
       assert.equal((await request(browser, 'settings.view', { draft_id: retained.id })).result.draft_id, retained.id);
       await hub.dom.click(projectRow(other) + ' button');
@@ -448,10 +525,10 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       })), retained);
       await browser.switchToWindow('main');
       assert.deepEqual(await hubIdentity(), before);
-      const process = await operationOwner(installation, operation.request_id);
-      assert.equal(process.presence, 'alive');
+      const managementProcess = await operationOwner(installation, operation.request_id);
+      assert.equal(managementProcess.presence, 'alive');
       const log = await projectLog(browser, 5);
-      return { operation: operation.request_id, managementProcess: process.identity, retainedDraft: retained,
+      return { operation: operation.request_id, managementProcess: managementProcess.identity, retainedDraft: retained,
         projects: list.length, log, externalService: 'scripted GitHub and local bare Git peer' };
     },
   });

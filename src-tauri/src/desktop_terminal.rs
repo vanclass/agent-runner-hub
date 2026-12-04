@@ -24,7 +24,7 @@ pub fn configure<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
         hub_window::configure_hub_tray, project_management::project_management_open,
         project_management::project_management_appearance, project_management::project_management_connect,
         project_management::project_management_request, project_management::project_management_destination,
-        project_management::project_management_settle,
+        project_management::project_management_settle, project_management::project_management_set_title,
         workload_management::workload_management_open, workload_management::workload_management_appearance,
         workload_management::workload_management_connect, workload_management::workload_management_request,
         workload_management::workload_management_destination, workload_management::workload_management_open_folder,

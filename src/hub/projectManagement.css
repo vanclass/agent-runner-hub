@@ -39,9 +39,6 @@
 .management-operations, .management-activity { margin-block-start: 16px; padding-block-start: 10px; border-block-start: 1px solid var(--border); }
 .management-operations li { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-block: 6px; }
 .management-operations small { flex-basis: 100%; }
-.management-registration-actions { padding: 8px 12px; border-bottom: 1px solid var(--border); }
-.management-registration-actions [aria-pressed='true'] { outline: 1px solid var(--focus); }
-.management-registration .management-entry { flex-direction: row-reverse; justify-content: flex-end; }
 .management-registration .management-entry button { white-space: normal; text-align: start; }
 .management-directory, .management-operation-detail, .management-public-key { overflow-wrap: anywhere; }
 .management-public-key { white-space: pre-wrap; user-select: text; }

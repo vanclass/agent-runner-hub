@@ -237,14 +237,15 @@ export function ApplicationMenu({ workspace, projectStatus, onRestart, ...props 
     </>,
     project: () => <>
       {([
-        ['project-management', 'project.title', undefined],
+        ['project-management', 'project.title', 'management'],
         ['project-new', 'project.newProject', 'new'],
         ['project-link', 'project.linkProject', 'link'],
-        ['project-operations', 'project.operationsMenu', 'operations'],
+        ['project-reconnect', 'project.reconnectProject', 'reconnect'],
+        ['project-unlink', 'project.unlinkProject', 'unlink'],
       ] as const).map(([id, label, page]) => <MenuItem key={id} id={id} label={t(label)}
         disabled={!props.installation || !projectManagementAvailable()}
         title={projectManagementAvailable() ? undefined : t('project.nativeRequired')}
-        onSelect={() => openProject(page ? { page } : undefined)} />)}
+        onSelect={() => openProject({ page })} />)}
       {projectStatus.attention.map(item => <MenuItem key={item.identity} id={item.identity}
         label={projectResultText(item.effect, item.project, item.outcome)}
         onSelect={() => {

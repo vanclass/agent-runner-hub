@@ -1,0 +1,102 @@
+import { useEffect } from 'react';
+import { useHubTranslation } from './i18n';
+import { DiagnosticDetails } from './ProjectDiagnostic';
+import { operationDiagnostic, operationLabel, outcomeLabel, progressLabel } from './ProjectOperationDetails';
+import type { Operation, ProjectIdentity } from './projectManagement';
+import { asRecord, projectFailure } from './projectManagementResults';
+import type { ProjectOperationAttempt } from './ProjectOperationObservation';
+import type { useProjectManagement } from './useProjectManagement';
+
+export function latestProjectActivity(projects: ProjectIdentity[], attempts: Iterable<ProjectOperationAttempt>) {
+  const ordered = [...attempts].filter(({ operation }) => operation.sequence != null &&
+    ['settings_apply', 'project_update', 'publication_retry'].includes(operation.operation))
+    .sort((a, b) => b.operation.sequence! - a.operation.sequence!);
+  const names = new Map(projects.flatMap(item => item.owner === 'Project' ? [[item.project, item] as const] : []));
+  const identities = new Map(projects.flatMap(item => item.owner === 'Project' && item.registration_id
+    ? [[item.registration_id, item] as const] : []));
+  const latest = new Map<string, ProjectOperationAttempt>();
+  for (const attempt of ordered) {
+    const item = attempt.operation;
+    const result = asRecord(item.result);
+    const checkpoint = item.evidence?.filter(event => event.boundary === 'identity_rename_completed').at(-1);
+    const renamed = (result.renamed_from === item.project && result.project_identity) || asRecord(checkpoint?.payload).identity;
+    const currentName = typeof renamed === 'string' ? renamed : item.project;
+    const identity = item.registration_id ?? result.registration_id;
+    const project = typeof identity === 'string' ? identities.get(identity) : currentName && names.get(currentName);
+    if (!project) continue;
+    if (item.project && item.project !== currentName && !names.has(item.project)) names.set(item.project, project);
+    if (!latest.has(project.project)) latest.set(project.project, attempt);
+  }
+  return latest;
+}
+
+function displayedTime(operation: Operation) {
+  const timestamp = operation.terminal ? operation.completed_at :
+    operation.state === 'running' ? operation.started_at : operation.accepted_at;
+  if (!timestamp) return;
+  const date = new Date(timestamp);
+  if (!Number.isFinite(date.getTime())) return;
+  const pad = (value: number) => String(value).padStart(2, '0');
+  const day = [date.getFullYear(), pad(date.getMonth() + 1), pad(date.getDate())].join('-');
+  return { timestamp, label: day + ' ' + [pad(date.getHours()), pad(date.getMinutes())].join(':') };
+}
+
+export function ProjectActivityOverview({ model, openDetails }: {
+  model: ReturnType<typeof useProjectManagement>; openDetails: (id: string) => void;
+}) {
+  const { t } = useHubTranslation();
+  const connected = model.methods.includes('operations.list');
+  const latest = latestProjectActivity(model.projects, model.observer.attempts.values());
+  useEffect(() => {
+    if (!connected || !model.methods.includes('operations.get') || model.pending) return;
+    for (const attempt of latest.values()) {
+      const { operation, events } = attempt;
+      const outcome = operation.outcome ?? operation.state;
+      const diagnostic = operationDiagnostic(operation, events);
+      const needsReason = projectFailure(outcome) &&
+        (!diagnostic?.actual_result || !diagnostic.recommended_next_action);
+      if ((operation.terminal && !operation.outcome) || needsReason) {
+        void model.observer.fillLatest(operation.request_id);
+      }
+    }
+  });
+  return <section aria-labelledby="project-activity-heading">
+    <header className="project-content-heading">
+      <h2 id="project-activity-heading">{t('project.latestActivity')}</h2>
+      <button disabled={!connected || model.pending} onClick={model.refreshOverview}>{t('project.refreshActivity')}</button>
+    </header>
+    {!connected && !model.connectionIssue && <p>{t('project.connecting')}</p>}
+    {connected && <p className="project-muted">{t('project.select')}</p>}
+    {connected && !model.projects.some(item => item.owner === 'Project') && <p>{t('project.noRegisteredProjects')}</p>}
+    <ul className="project-activity-list">{model.projects.flatMap(project => {
+      if (project.owner !== 'Project') return [];
+      const attempt = latest.get(project.project);
+      if (!attempt) return [<li key={project.project}><strong>{project.project}</strong>
+        <span className="project-muted">{t('project.noHistory')}</span></li>];
+      const { operation, events } = attempt;
+      const outcome = operation.outcome ?? operation.state;
+      const time = displayedTime(operation);
+      const diagnostic = operationDiagnostic(operation, events);
+      const progress = operation.last_progress ?? [...events].reverse().find(event => event.event === 'progress');
+      return [<li key={project.project} data-operation-id={operation.request_id}
+        data-operation-outcome={outcome} data-operation-terminal={operation.terminal}>
+        <div className="project-activity-summary">
+          <div><strong>{project.project}</strong><span className="project-muted">{operationLabel(operation.operation, t)}</span></div>
+          <div className="project-activity-meta">
+            <span className="project-outcome" data-outcome={outcome}>{outcomeLabel(outcome, t)}</span>
+            {time ? <time dateTime={time.timestamp}>{time.label}</time> : <span>{t('project.timeUnavailable')}</span>}
+          </div>
+        </div>
+        {!operation.terminal && progress && <p role="status">{progressLabel(progress, t)}</p>}
+        {projectFailure(outcome) || outcome === 'cancelled' || !operation.terminal
+          ? <div className="project-activity-detail">
+              {diagnostic && <DiagnosticDetails diagnostic={diagnostic} />}
+              {attempt.requirement?.requirement && <p role="status">{String(attempt.requirement.requirement.message ??
+                t('project.actionRequired'))}</p>}
+              <button onClick={() => openDetails(operation.request_id)}>{t('project.diagnostics')}</button>
+            </div>
+          : null}
+      </li>];
+    })}</ul>
+  </section>;
+}

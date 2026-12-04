@@ -5,11 +5,32 @@ import { DiagnosticDetails, ResultEvidence } from './ProjectDiagnostic';
 
 const outcomes: Record<string, MessageKey> = {
   accepted: 'project.accepted', success: 'project.success', completed: 'project.completed',
-  running: 'project.working', waiting: 'project.waiting', unchanged: 'project.unchanged',
+  running: 'project.working', waiting: 'project.waiting', claimed: 'project.waiting', unchanged: 'project.unchanged',
   rejected: 'project.rejected', blocked: 'project.blocked', failed: 'project.failed', partial: 'project.partial',
   cancelled: 'project.cancelled', unverified: 'project.unverified',
 };
 export const readableLabel = (value: string) => value.replace(/[_-]+/g, ' ');
+const operations: Record<string, MessageKey> = {
+  settings_apply: 'project.effectSettings', project_update: 'project.effectUpdate', publication_retry: 'project.effectRetry',
+  new: 'project.effectCreate', link: 'project.effectLink', reconnect: 'project.effectReconnect', unlink: 'project.effectUnlink',
+};
+export const operationLabel = (value: string, translate: (key: MessageKey) => string) =>
+  operations[value] ? translate(operations[value]) : readableLabel(value);
+
+export function operationDiagnostic(operation: Operation, events: ManagementEvent[]) {
+  const result = record(operation.result);
+  const completion = [...events].reverse().find(event => event.event === 'completion');
+  const publication = record(result.publication);
+  const diagnostic = operation.diagnostic
+    ?? (typeof result.failure_code === 'string' ? result as Diagnostic : result.diagnostic as Diagnostic | undefined)
+    ?? [...events].reverse().find(event => event.diagnostic)?.diagnostic;
+  const actual = diagnostic?.actual_result || completion?.message || result.failure_reason ||
+    publication.actual_result || publication.reason;
+  const next = diagnostic?.recommended_next_action || completion?.next_action ||
+    publication.recommended_next_action || publication.next_action;
+  if (!diagnostic && !actual && !next) return;
+  return { ...diagnostic, actual_result: actual, recommended_next_action: next };
+}
 export const outcomeLabel = (value: string, translate: (key: MessageKey) => string) =>
   outcomes[value] ? translate(outcomes[value]) : readableLabel(value);
 
@@ -39,12 +60,8 @@ export function ProjectOperationDetails({ operation, events, disabled, inspect, 
   const duration = operation.elapsed_seconds ?? progress.at(-1)?.elapsed_seconds;
   const outcome = operation.outcome ?? operation.state;
   const showState = outcome !== operation.state && (operation.terminal || outcome !== 'unverified');
-  const result = record(operation.result);
-  const diagnostic = operation.diagnostic
-    ?? (typeof result.failure_code === 'string' ? result as Diagnostic : result.diagnostic as Diagnostic | undefined)
-    ?? [...events].reverse().find(event => event.diagnostic)?.diagnostic;
-  const name = [operation.project, readableLabel(operation.operation), operation.action && readableLabel(operation.action)]
-    .filter(Boolean).join(' · ');
+  const diagnostic = operationDiagnostic(operation, events);
+  const name = [operation.project, operationLabel(operation.operation, t)].filter(Boolean).join(' · ');
   return <li tabIndex={-1} data-operation-id={operation.request_id} data-operation-terminal={operation.terminal}
     data-operation-outcome={outcome} data-operation-state={operation.state}>
     <strong>{name}</strong>
@@ -65,10 +82,10 @@ export function ProjectOperationDetails({ operation, events, disabled, inspect, 
           {event.evidence != null && <ResultEvidence value={event.evidence} />}
         </li>)}</ol>
       </details>}
-      {operation.result != null && <details open><summary>{t('project.result')}</summary>
+      {operation.result != null && <details><summary>{t('project.result')}</summary>
         <ResultEvidence value={operation.result} />
       </details>}
-      {operation.recovery != null && <details open><summary>{t('project.recovery')}</summary>
+      {operation.recovery != null && <details><summary>{t('project.recovery')}</summary>
         <ResultEvidence value={operation.recovery} />
       </details>}
       {(!!operation.evidence?.length || !!operation.completed_effect_ids?.length || operation.remaining != null ||

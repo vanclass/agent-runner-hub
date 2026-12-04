@@ -113,7 +113,6 @@ export function useProjectManagement() {
     if (item.draft_id && live.registrationOperations.get(item.request_id) === live.version) {
       const updated = await registration.settle(item);
       if (!updated) return;
-      if (registration.ownsDraft(item.draft_id)) setOutcome(item.outcome);
       if (updated.closed && updated.result != null) await refreshProjects();
     } else if (draftId && (item.operation === 'settings_apply' || item.operation === 'publication_retry')) {
       const version = live.version;
@@ -151,7 +150,7 @@ export function useProjectManagement() {
 
   function receive(event: ManagementEvent) {
     if (!live.connected) return;
-    const registrationEvent = registration.ownsDraft(event.draft_id);
+    const registrationEvent = !!registration.entryForDraft(event.draft_id);
     if (event.operation_id) observer.receive(event, registrationEvent, live.intent);
     if (registrationEvent) return;
     if (event.draft_id) {
@@ -280,6 +279,7 @@ export function useProjectManagement() {
   }
 
   function openRegistration(kind: RegistrationEntryPoint) {
+    if (registration.views[kind] && !registration.views[kind]?.closed) return;
     return act(async () => {
       const version = live.version;
       const reply = await registration.open(kind);
@@ -289,9 +289,11 @@ export function useProjectManagement() {
     });
   }
 
-  function editRegistration(method: string, params?: Record<string, unknown>) {
-    return act(async () => {
-      const view = registration.view!;
+  async function editRegistration(kind: RegistrationEntryPoint, method: string, params?: Record<string, unknown>) {
+    const view = registration.views[kind];
+    if (!view || view.busy || view.closed || view.unavailable) return;
+    let acceptedId: string | undefined;
+    await act(async () => {
       const action = params?.action_id;
       const executes = method === 'registration.invoke' && view.entries.some(row =>
         row.id === action && row.enabled && (view.selection_executes ||
@@ -305,7 +307,7 @@ export function useProjectManagement() {
         live.intent = observer.beginRequest({ draftId: view.draft_id, action, effect, project });
       }
       const version = live.version;
-      await registration.send(method, params, (response, id) => {
+      await registration.send(kind, method, params, (response, id) => {
         if (version === live.version) {
           setOutcome(response.outcome);
           setDiagnostic(response.diagnostic);
@@ -313,11 +315,13 @@ export function useProjectManagement() {
         if (live.intent) observer.requestResponse(live.intent, response, id);
         live.intent = undefined;
         if (id) {
+          if (version === live.version) acceptedId = id;
           live.registrationOperations.set(id, version);
-          observer.bind(id, view.kind, { draftId: view.draft_id, live: true, effect, project });
+          observer.bind(id, view.kind, { draftId: view.draft_id, live: true, effect, project, entryPoint: kind });
         }
       });
     });
+    return acceptedId;
   }
 
   function openSettings(project: ProjectIdentity) {
@@ -411,8 +415,23 @@ export function useProjectManagement() {
       await observer.inspect(id);
     });
   }
+  function refreshOverview() {
+    return act(async () => {
+      const version = live.version;
+      const reply = await managementRequest<{ operations: Operation[] }>('operations.list');
+      if (version !== live.version) return;
+      if (!reply.result) throw new Error(diagnosticText(reply.diagnostic) || reply.outcome);
+      observer.load(reply.result.operations);
+    });
+  }
+  function clearFeedback() {
+    setIssue(undefined);
+    setDiagnostic(undefined);
+    setOutcome(undefined);
+  }
   return { appearance, methods, projects, selected, view, pending, connectionIssue, issue, diagnostic, outcome, observer,
-    registration: registration.view, registrationEntryPoint: registration.entryPoint,
+    registrations: registration.views, registrationEntryForDraft: registration.entryForDraft,
     registrationUncertain: registration.uncertain, openRegistration, editRegistration,
-    activity: view && activity[view.draft_id], connect, openSettings, selectSettingsDraft, edit, reorder, cancel, inspect, canInspect };
+    activity: view && activity[view.draft_id], connect, openSettings, selectSettingsDraft,
+    deselect: () => setSelected(undefined), edit, reorder, cancel, inspect, canInspect, refreshOverview, clearFeedback };
 }

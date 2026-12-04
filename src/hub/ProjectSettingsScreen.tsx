@@ -1,0 +1,96 @@
+import { useRef, useState } from 'react';
+import { useHubTranslation } from './i18n';
+import { projectKey, type ProjectIdentity } from './projectManagement';
+import { ProjectActivityOverview } from './ProjectActivityOverview';
+import { DiagnosticDetails } from './ProjectDiagnostic';
+import { outcomeLabel, ProjectOperationDetails } from './ProjectOperationDetails';
+import { ProjectSettingsView, type SettingsInputMemory } from './ProjectSettingsView';
+import type { useProjectManagement } from './useProjectManagement';
+
+export function ProjectSettingsScreen({ model, active, openDetails }: {
+  model: ReturnType<typeof useProjectManagement>; active: boolean; openDetails: (id: string, showLog?: boolean) => void;
+}) {
+  const { t } = useHubTranslation();
+  const [query, setQuery] = useState('');
+  const [dropTarget, setDropTarget] = useState<string>();
+  const dragged = useRef<string>();
+  const settingsInputs = useRef<SettingsInputMemory>(new Map());
+  const connected = model.methods.includes('projects.list');
+  const canOrder = model.methods.includes('projects.order.capture') && model.methods.includes('projects.order.apply');
+  const name = (item: ProjectIdentity) => item.owner === 'Workspace' ? t('project.workspace') : item.project;
+  const visible = model.projects.filter(item => name(item).toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
+  const activity = model.activity;
+  const status = (value: string) => outcomeLabel(value, t);
+  const operationId = model.view?.operation_id;
+  const attempt = operationId ? model.observer.attempts.get(operationId) : undefined;
+  const openLog = (id: string) => openDetails(id, true);
+  return <div className="management-main" hidden={!active}>
+      <aside className="management-projects" aria-label={t('project.list')}>
+        <input type="search" aria-label={t('project.search')} placeholder={t('project.searchPlaceholder')} value={query}
+          onChange={event => setQuery(event.target.value)} />
+        <ul>{visible.map((item, index) => {
+          const key = projectKey(item);
+          const reorder = connected && canOrder && !model.pending;
+          return <li key={key} data-project-key={key} data-drop-target={dropTarget === key} draggable={reorder}
+            onDragStart={event => {
+              dragged.current = key;
+              event.dataTransfer.effectAllowed = 'move';
+              event.dataTransfer.setData('text/plain', key);
+            }}
+            onDragOver={event => {
+              if (!reorder || !dragged.current || dragged.current === key) return;
+              event.preventDefault();
+              event.dataTransfer.dropEffect = 'move';
+              setDropTarget(key);
+            }}
+            onDragLeave={() => setDropTarget(current => current === key ? undefined : current)}
+            onDragEnd={() => { dragged.current = undefined; setDropTarget(undefined); }}
+            onDrop={event => {
+              event.preventDefault();
+              if (reorder && dragged.current) void model.reorder(dragged.current, key);
+              dragged.current = undefined;
+              setDropTarget(undefined);
+            }}>
+            <button type="button" disabled={!connected || model.pending} title={name(item)}
+              aria-current={model.selected && projectKey(model.selected) === key ? 'true' : undefined}
+              onClick={() => void model.openSettings(item)} onKeyDown={event => {
+                if (!reorder || !event.altKey || !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
+                const other = visible[index + (event.key === 'ArrowUp' ? -1 : 1)];
+                if (other) { event.preventDefault(); void model.reorder(key, projectKey(other)); }
+              }}>
+              {name(item)}
+            </button>
+          </li>;
+        })}</ul>
+      </aside>
+      <div className="management-content" aria-busy={model.pending}>
+        {model.selected ? <>
+          <button className="project-return" onClick={() => { model.deselect(); model.clearFeedback(); }}>
+            ← {t('project.latestActivity')}
+          </button>
+          <h2>{name(model.selected)}</h2>
+          {model.view ? <ProjectSettingsView view={model.view} disabled={model.pending || !connected} edit={model.edit}
+            inputMemory={settingsInputs.current} openLog={operationId ? () => openLog(operationId) : undefined} />
+            : <p role="status">{model.pending ? t('project.working') : t('project.settingsUnavailable')}</p>}
+          {attempt && operationId && (!attempt.operation.terminal || attempt.operation.diagnostic) &&
+            <details className="management-operations">
+              <summary>{t('project.progress')} · {status(attempt.operation.outcome ?? attempt.operation.state)}</summary>
+              <ul><ProjectOperationDetails operation={attempt.operation} events={attempt.events}
+                disabled={!connected || model.pending || !model.canInspect(operationId)}
+                inspect={() => void model.inspect(operationId)} cancel={() => void model.cancel(operationId)}
+                openLog={() => openLog(operationId)} /></ul>
+            </details>}
+          {activity && <div className="management-activity" role="status">
+            {activity.requirement && <p>{activity.requirement.message as string || t('project.actionRequired')}</p>}
+            {activity.message || activity.label || (activity.outcome && status(activity.outcome))}
+            {activity.next_action && <p>{activity.next_action}</p>}
+            {activity.diagnostic && !model.view?.diagnostic && <DiagnosticDetails diagnostic={activity.diagnostic}
+              openLog={activity.operation_id ? () => openLog(activity.operation_id!) : undefined} />}
+          </div>}
+          {model.view?.busy && !operationId && model.view.interaction_id && model.methods.includes('settings.cancel_action') &&
+            <button disabled={model.pending || !connected} onClick={() => model.edit('settings.cancel_action',
+              { interaction_id: model.view!.interaction_id })}>{t('project.cancelAction')}</button>}
+        </> : active && <ProjectActivityOverview model={model} openDetails={openDetails} />}
+      </div>
+    </div>;
+}

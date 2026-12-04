@@ -1,7 +1,7 @@
 import { test, expect } from '../../.project-config/managed/web-app-testing/fixture.mjs';
 
-async function openManagement(page, interactive = false, eventOnly = false, requestFailure) {
-  await page.addInitScript(({ interactive, eventOnly, requestFailure }) => {
+async function openManagement(page, interactive = false, eventOnly = false, requestFailure, activity = []) {
+  await page.addInitScript(({ interactive, eventOnly, requestFailure, activity }) => {
     const listeners = new Map(), callbacks = new Map(), requests = [];
     const workspace = { owner: 'Workspace' };
     const original = { owner: 'Project', project: 'Game', registration_id: 'a'.repeat(32) };
@@ -10,11 +10,21 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
     let callback = 0, connected = 0, conflict = false, settled = true;
     const row = (id, label, props = {}) => ({ id, label, kind: 'execute', enabled: true, ...props });
     let view = { draft_id: 'draft', interaction_id: 'review', review_id: 'review', kind: 'new',
-      screen: 'review', phase: 'setup', busy: false, closed: false, review: { project_id: 'Fresh' },
+      screen: 'new_project_review', phase: 'new_project_review', busy: false, closed: false, review: { project_id: 'Fresh' },
       entries: [row('start', 'Start creation')] };
     if (interactive) view = { ...view, screen: 'input', interaction_id: 'typed', review_id: undefined,
       review: undefined, entries: [], user_action: { kind: 'input', continuation: 'registration.submit',
         setting_id: 'count', prompt: 'Count', required: true, empty_allowed: false, types: ['integer'] } };
+    const wizard = typeof interactive === 'string' && interactive.endsWith('-wizard');
+    const wizardPhases = interactive === 'link-wizard'
+      ? ['link_existing_project_information', 'link_existing_project_folder', 'link_existing_scm',
+        'link_existing_versioning', 'link_existing_review', 'link_existing_execution']
+      : ['new_project_information', 'new_project_type', 'new_project_scm',
+        'new_project_components', 'new_project_review', 'new_project_execution'];
+    let phaseIndex = 0, stepSequence = 0;
+    if (wizard) view = { ...view, kind: interactive === 'link-wizard' ? 'link' : 'new', review_id: undefined,
+      phase: wizardPhases[0], screen: wizardPhases[0], back_available: true,
+      project_id: 'Retained', user_action: undefined, entries: [row('continue', 'Continue')] };
     const operation = {
       draft_id: 'draft', operation_id: 'attempt', request_id: 'attempt', operation: 'new',
       state: 'running', terminal: false, cancellable: true, elapsed_seconds: 1.5,
@@ -36,10 +46,10 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
     window.isTauri = true;
     let destination;
     window.managementFixture = { requests, emit, terminal, updates: [], settle() { settled = true; },
-      navigate(id) {
-        destination = { page: 'diagnostic', requestNoticeId: id };
+      activity, navigateTo(next) {
+        destination = next;
         emit(null, 'project-management-destination');
-      } };
+      }, navigate(id) { this.navigateTo({ page: 'diagnostic', requestNoticeId: id }); } };
     window.__TAURI_INTERNALS__ = {
       transformCallback(fn) { callbacks.set(++callback, fn); return callback; },
       unregisterCallback(id) { callbacks.delete(id); },
@@ -80,7 +90,7 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
               value: false, editable: false, dependencies: { parent_setting: 'parent', requires: ['required'],
                 conflicts: ['conflicting'], exclusive: true, creation_only: true } } }),
           ] });
-          case 'operations.list': return response({ operations: [] });
+          case 'operations.list': return response({ operations: activity.map(({ detail, ...summary }) => summary) });
           case 'registration.open':
             return response(connected === 1 ? view : { ...view, kind: 'link', draft_id: 'fresh', interaction_id: 'recovery',
               review_id: undefined, review: undefined, busy: false, screen: 'recovery', entries: [row('resume', 'Use pending review')],
@@ -88,6 +98,16 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
           case 'registration.invoke':
           case 'registration.submit':
           case 'registration.back':
+            if (wizard) {
+              phaseIndex += method === 'registration.back' ? -1 : 1;
+              const id = 'step-' + ++stepSequence;
+              const phase = wizardPhases[phaseIndex];
+              view = { ...view, phase, screen: phase, interaction_id: id, operation_id: id };
+              emit({ kind: 'event', record: { event: 'completion', operation_id: id, draft_id: view.draft_id,
+                interaction_id: id, operation: { ...operation, request_id: id, operation_id: id,
+                  operation: view.kind, action: method.split('.').at(-1), terminal: true, state: 'completed', outcome: 'success' } } });
+              return response({ draft_id: view.draft_id, interaction_id: id, operation_id: id }, 'accepted');
+            }
             if (interactive) {
               if (method === 'registration.submit' && params.value === 13) {
                 const id = 'rejected-input';
@@ -147,7 +167,12 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
             }
             if (eventOnly === 'early') terminal();
             return response({ draft_id: 'draft', interaction_id: 'attempt', operation_id: 'attempt' }, 'accepted');
-          case 'operations.get':
+          case 'operations.get': {
+            const retained = activity.find(item => item.request_id === params.operation_id);
+            if (retained) {
+              const { detail, ...summary } = retained;
+              return response({ operation: { ...summary, ...detail } });
+            }
             if (params.operation_id !== operation.operation_id) throw Error('Incorrect operation ID');
             if (interactive) return response({ operation: { ...operation, state: 'completed', terminal: true,
               outcome: 'success', cancellable: false } });
@@ -157,6 +182,7 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
                 recommended_next_action: 'Use pending review',
                 details: { cause: { child_failure_code: 'GIT_FIXTURE_FAILED', report_path: '/fixture/result.md' },
                   trace: 'trace must stay private' } } } : operation });
+          }
           case 'operations.cancel': return response({ operation_id: params.operation_id }, 'accepted');
           case 'registration.view':
             if (interactive || eventOnly || requestFailure) return response(view);
@@ -169,14 +195,18 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
       },
     };
     window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
-  }, { interactive, eventOnly, requestFailure });
+  }, { interactive, eventOnly, requestFailure, activity });
   await page.goto('/?project-management');
+  await expect(page.getByRole('button', { name: 'Game', exact: true })).toBeEnabled();
 }
+
+const show = (page, destination) =>
+  page.evaluate(destination => window.managementFixture.navigateTo({ page: destination }), destination);
 
 for (const outcome of ['rejected', 'unsent', 'unverified']) {
   test(`execution request ${outcome} is navigable before Runner supplies an operation ID`, async ({ page }) => {
     await openManagement(page, false, false, outcome);
-    await page.locator('[data-registration-kind="new"]').click();
+    await show(page, 'new');
     await page.getByRole('button', { name: 'Start creation' }).click();
     const latest = () => page.evaluate(() => window.managementFixture.updates.at(-1));
     await expect.poll(latest).toMatchObject({ results: [], requestFailures: [{ outcome }] });
@@ -204,7 +234,7 @@ for (const outcome of ['rejected', 'unsent', 'unverified']) {
     }
     if (outcome === 'unverified') {
       await page.getByRole('button', { name: 'Connect to Runner', exact: true }).click();
-      await expect(page.locator('[data-registration-kind="new"]')).toBeEnabled();
+      await expect(page.getByRole('button', { name: 'Refresh activity' })).toBeEnabled();
       await page.evaluate(() => {
         window.managementFixture.terminal();
         window.managementFixture.terminal();
@@ -224,7 +254,7 @@ for (const outcome of ['rejected', 'unsent', 'unverified']) {
 
 test('uses Runner input, SSH readiness, confirmation choices, and Back', async ({ page }) => {
   await openManagement(page, true);
-  await page.getByRole('button', { name: 'New Project', exact: true }).click();
+  await show(page, 'new');
   await page.getByLabel('Count', { exact: true }).fill('42');
   await page.getByRole('button', { name: 'Submit', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'SSH readiness' })).toBeVisible();
@@ -243,6 +273,62 @@ test('uses Runner input, SSH readiness, confirmation choices, and Back', async (
     ['registration.invoke', { draft_id: 'draft', interaction_id: 'ssh-attempt', action_id: 'confirm' }],
     ['registration.back', { draft_id: 'draft', interaction_id: 'confirmation-attempt' }],
   ]);
+});
+
+for (const kind of ['new', 'link']) {
+  test(kind + ' wizard follows Runner Back through the reached phases', async ({ page }) => {
+    await openManagement(page, kind + '-wizard');
+    await show(page, kind);
+    const steps = page.getByRole('navigation', { name: 'Registration steps' }).getByRole('button');
+    await expect(steps).toHaveText(kind === 'new'
+      ? ['1Project Information', '2Project Type', '3SCM', '4Add-ons', '5Review', '6Create']
+      : ['1Project Information', '2Project Folder', '3SCM', '4Version Management', '5Review', '6Link']);
+    await expect(steps.nth(2)).toBeDisabled();
+    await page.getByRole('button', { name: 'Continue', exact: true }).click();
+    await expect(steps.nth(1)).toHaveAttribute('aria-current', 'step');
+    await page.getByRole('button', { name: 'Continue', exact: true }).click();
+    await expect(steps.nth(2)).toHaveAttribute('aria-current', 'step');
+    await show(page, 'management');
+    await expect(page.getByRole('heading', { name: 'Latest Project activity' })).toBeVisible();
+    await show(page, kind);
+    await expect(steps.nth(2)).toHaveAttribute('aria-current', 'step');
+    await steps.first().click();
+    await expect(steps.first()).toHaveAttribute('aria-current', 'step');
+    expect(await page.evaluate(() => window.managementFixture.requests.filter(([method]) =>
+      method === 'registration.back').map(([, params]) => params.interaction_id))).toEqual(['step-2', 'step-3']);
+    expect(await page.evaluate(() => window.managementFixture.requests.filter(([method]) =>
+      method === 'registration.open').length)).toBe(1);
+  });
+}
+
+test('shows only the latest durable record and reuses its outcome details', async ({ page }) => {
+  const failed = { request_id: 'failed-apply', project: 'Game', operation: 'settings_apply', sequence: 1,
+    terminal: true, state: 'failed', detail: { outcome: 'partial', diagnostic: {
+      actual_result: 'Publication stopped', recommended_next_action: 'Check the configured destination',
+    } } };
+  await openManagement(page, false, false, undefined, [failed]);
+  const problem = page.locator('[data-operation-id="failed-apply"]');
+  await expect(problem).toContainText('Time unavailable');
+  await expect(problem).toContainText('Publication stopped');
+  await problem.getByRole('button', { name: 'Diagnostic details', exact: true }).click();
+  await expect(page.locator('.project-operation-screen')).toContainText('Check the configured destination');
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
+  const timestamp = '2026-12-01T05:06:00+00:00';
+  await page.evaluate(timestamp => window.managementFixture.activity.push({
+    request_id: 'published', project: 'Game', operation: 'publication_retry', sequence: 2,
+    terminal: true, state: 'completed', completed_at: timestamp, detail: { outcome: 'success' },
+  }), timestamp);
+  await page.getByRole('button', { name: 'Refresh activity' }).click();
+  const latest = page.locator('[data-operation-id="published"]');
+  await expect(problem).toHaveCount(0);
+  await expect(latest).toContainText('Succeeded');
+  await expect(latest.locator('time')).toHaveAttribute('datetime', timestamp);
+  expect(await latest.locator('time').textContent()).toBe(await page.evaluate(timestamp => {
+    const date = new Date(timestamp);
+    return new Intl.DateTimeFormat('sv-SE', { dateStyle: 'short', timeStyle: 'short' }).format(date);
+  }, timestamp));
+  expect(await page.evaluate(() => window.managementFixture.requests.filter(([method]) => method === 'operations.get')
+    .map(([, params]) => params.operation_id))).toEqual(['failed-apply', 'published']);
 });
 
 test('keeps Runner field metadata and reloads current order once after a baseline conflict', async ({ page }) => {
@@ -269,7 +355,7 @@ test('keeps Runner field metadata and reloads current order once after a baselin
 
 test('retains rejected input in the same pending field without a Project result', async ({ page }) => {
   await openManagement(page, true);
-  await page.getByRole('button', { name: 'New Project', exact: true }).click();
+  await show(page, 'new');
   const input = page.getByLabel('Count', { exact: true });
   await input.fill('13');
   await page.getByRole('button', { name: 'Submit', exact: true }).click();
@@ -282,12 +368,9 @@ test('retains rejected input in the same pending field without a Project result'
 
 test('correlates the current Review and displays ordered progress, cancellation, and partial recovery', async ({ page }) => {
   await openManagement(page);
-  await page.getByRole('button', { name: 'New Project', exact: true }).click();
+  await show(page, 'new');
   await page.getByRole('button', { name: 'Start creation' }).click();
   const row = page.locator('[data-operation-id="attempt"]');
-  await expect(row).toContainText('Elapsed: 1.5 sec');
-  await row.getByText('Progress', { exact: true }).click();
-  await expect(row.locator('ol > li')).toHaveText([/scaffold/, /setup/]);
   await row.getByRole('button', { name: 'Cancel operation' }).click();
   await page.evaluate(() => window.managementFixture.settle());
   await expect(page.getByRole('button', { name: 'Resume pending Project' })).toBeVisible();
@@ -299,8 +382,9 @@ test('correlates the current Review and displays ordered progress, cancellation,
   await row.getByText('Diagnostic details').click();
   await expect(row.getByText('GIT_FIXTURE_FAILED')).toBeVisible();
   await expect(row.getByText('/fixture/result.md')).toBeVisible();
-  await row.getByRole('button', { name: 'Open log' }).click();
+  await row.getByRole('button', { name: 'Open log' }).first().click();
   const log = page.getByRole('region', { name: 'Management log' });
+  await expect(log.locator('.management-log-body ol > li')).toHaveText([/scaffold/, /setup/]);
   await expect(log.locator('[data-log-operation="attempt"]')).toBeVisible();
   await log.getByRole('separator').press('ArrowUp');
   await expect(log.getByRole('separator')).toHaveAttribute('aria-valuenow', '240');
@@ -321,13 +405,13 @@ test('correlates the current Review and displays ordered progress, cancellation,
 
 test('keeps an interrupted attempt unverified and opens Link recovery without mutation replay', async ({ page }) => {
   await openManagement(page);
-  await page.getByRole('button', { name: 'New Project', exact: true }).click();
+  await show(page, 'new');
   await page.getByRole('button', { name: 'Start creation' }).click();
   await expect(page.getByRole('button', { name: 'Cancel operation' })).toBeVisible();
   await page.evaluate(() => window.managementFixture.emit({ kind: 'failure', failure: { kind: 'process_exit', detail: 'Exited' } }));
   await expect(page.locator('[data-operation-id="attempt"]')).toHaveAttribute('data-operation-outcome', 'unverified');
   await page.getByRole('button', { name: 'Connect to Runner' }).click();
-  await page.getByRole('button', { name: 'Reconnect Project' }).click();
+  await show(page, 'reconnect');
   await expect(page.getByText('Pending Project found')).toBeVisible();
   const requests = await page.evaluate(() => window.managementFixture.requests);
   expect(requests.filter(([method]) => method === 'registration.invoke')).toHaveLength(1);
@@ -338,7 +422,7 @@ for (const timing of ['early', 'late']) {
   test(`settles an exact registration from the Runner event (${timing})`, async ({ page }) => {
     await page.clock.install();
     await openManagement(page, false, timing);
-    await page.getByRole('button', { name: 'New Project', exact: true }).click();
+    await show(page, 'new');
     await page.getByRole('button', { name: 'Start creation' }).click();
     const row = page.locator('[data-operation-id="attempt"]');
     if (timing === 'late') {
@@ -347,7 +431,9 @@ for (const timing of ['early', 'late']) {
       await page.evaluate(() => window.managementFixture.terminal());
     }
     await expect(row).toHaveAttribute('data-operation-outcome', 'success');
-    await expect(page.locator('.management-projects button').getByText('Fresh', { exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Management log' })).toHaveAttribute('aria-expanded', 'false');
+    await show(page, 'management');
+    await expect(page.getByRole('button', { name: 'Fresh', exact: true })).toBeVisible();
     const methods = await page.evaluate(() => window.managementFixture.requests.map(([method]) => method));
     expect(methods.filter(method => method === 'operations.get')).toHaveLength(0);
     expect(methods.filter(method => method === 'registration.invoke')).toHaveLength(1);

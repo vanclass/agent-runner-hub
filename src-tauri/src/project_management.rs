@@ -35,6 +35,18 @@ pub fn project_management_destination<R: Runtime>(window: Window<R>) -> Result<O
 }
 
 #[tauri::command]
+pub fn project_management_set_title<R: Runtime>(
+    window: Window<R>, title: String, language: String,
+) -> Result<(), String> {
+    use tauri::Manager;
+    if window.label() != FEATURE.label {
+        return Err("Expected Project Management window".into());
+    }
+    let instance = window.state::<crate::hub_instance::Instance>();
+    window.set_title(&instance.title(&title, &language)).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 pub fn project_management_appearance<R: Runtime>(window: Window<R>, appearance: Option<Appearance>) -> Result<Option<Appearance>, String> {
     ProjectManagementProcess::appearance(&window, FEATURE, appearance)
 }

@@ -1,0 +1,65 @@
+.project-screens [hidden] { display: none !important; }
+.project-screens .management-header { padding: 15px 20px; }
+.project-screens .management-header h1 { font-size: 19px; }
+.project-screens .management-content { padding: 18px 20px; }
+.project-screens .management-projects { padding: 14px 12px; }
+.project-screens .management-main { grid-template-columns: minmax(145px, 26%) minmax(0, 1fr); }
+.project-content-heading { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between;
+  gap: 8px; margin-bottom: 12px; }
+.project-screens .project-content-heading h2 { margin: 0; }
+.project-return { margin-bottom: 12px; }
+.project-muted { color: var(--muted); }
+.project-activity-list { list-style: none; padding: 0; margin: 0; border: 1px solid var(--border); border-radius: 8px; }
+.project-activity-list:empty { display: none; }
+.project-activity-list > li { display: grid; gap: 4px; padding: 11px 14px; overflow-wrap: anywhere; }
+.project-activity-list > li + li { border-top: 1px solid var(--border); }
+.project-activity-summary { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6px 18px; }
+.project-activity-summary > div { display: grid; gap: 4px; }
+.project-activity-meta { text-align: end; font-variant-numeric: tabular-nums; }
+.project-activity-meta :is(time, span:last-child) { color: var(--muted); }
+.project-outcome { font-weight: 600; }
+.project-outcome:is([data-outcome='running'], [data-outcome='success']) { color: var(--running); }
+.project-outcome:is([data-outcome='waiting'], [data-outcome='claimed'], [data-outcome='accepted']) { color: var(--accent); }
+.project-outcome:is([data-outcome='failed'], [data-outcome='rejected'], [data-outcome='blocked'],
+  [data-outcome='partial'], [data-outcome='unverified']) { color: var(--attention); }
+.project-activity-detail > p, .project-activity-list > li > p, .project-workflow-status > p { margin: 4px 0; }
+
+.project-wizard, .project-connection-screen { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); }
+.project-wizard { grid-template-columns: minmax(157px, 28%) minmax(0, 1fr); }
+.project-steps { overflow: auto; background: var(--sidebar); border-right: 1px solid var(--border); padding: 14px 10px; }
+.project-steps ol { display: grid; list-style: none; padding: 0; margin: 0; gap: 4px; }
+.project-screens .project-steps button { width: 100%; display: flex; align-items: center; gap: 8px; min-height: 38px;
+  padding: 6px 8px; border-color: transparent; text-align: start; background: transparent; overflow-wrap: anywhere; }
+.project-screens .project-steps button[aria-current='step'] {
+  background: var(--selected); color: var(--selected-text); font-weight: 600; }
+.project-screens .project-steps button:not(:disabled):hover { background: var(--hover); }
+.project-step-number { flex: 0 0 22px; height: 22px; display: grid; place-items: center;
+  border: 1px solid var(--border); border-radius: 50%; font-variant-numeric: tabular-nums; box-sizing: border-box; }
+.project-steps [data-completed='true'] .project-step-number { color: var(--running); }
+.project-registration-content > * { max-width: 740px; }
+.project-registration-content .management-review + .management-review { margin-top: 8px; }
+.project-registration .management-entry { flex-direction: row; }
+.project-screens .project-registration-entry { display: grid; justify-content: stretch; gap: 4px; }
+.project-registration-entry > button { justify-self: start; }
+.project-registration-entry[data-kind='expand'] > button { width: 100%; font-weight: 600; background: var(--toolbar); }
+.project-registration-entry :is(button, input) { max-width: 100%; box-sizing: border-box; }
+.project-registration-entry button, .project-field label, .project-choice { overflow-wrap: anywhere; }
+.project-field { display: grid; gap: 5px; }
+.project-field label, .management-input label { font-weight: 600; }
+.project-field > div { display: flex; gap: 8px; }
+.project-field input { flex: 1; min-width: 0; }
+.project-choice { display: flex; align-items: center; gap: 8px; }
+.project-workflow-status { border-top: 1px solid var(--border); margin: 14px 0; padding-top: 8px; overflow-wrap: anywhere; }
+.project-workflow-status button { margin: 4px 6px 0 0; }
+.project-operation-screen { flex: 1; }
+.project-screens .project-operation-screen .management-operations { list-style: none; padding: 0; margin: 0; }
+.project-screens .management-feedback { max-height: 30vh; overflow: auto; flex-shrink: 0; }
+
+@media (max-width: 600px) {
+  .project-screens .management-header, .project-screens .management-content { padding: 12px; }
+  .project-activity-meta { text-align: start; }
+  .project-activity-summary { gap: 4px 10px; }
+  .project-steps { padding: 8px 5px; }
+  .project-screens .project-registration-entry { padding-block: 5px; }
+  .project-registration-content .management-entries { margin-block: 6px; }
+}

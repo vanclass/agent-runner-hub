@@ -2,7 +2,10 @@ import { managementRequest, type Diagnostic, type ManagementEvent, type Manageme
   type Operation } from './projectManagement';
 import type { ProjectEffect } from './projectManagementResults';
 
-type Binding = { draftId?: string; effect?: ProjectEffect; project?: string; live: boolean };
+type Binding = {
+  draftId?: string; effect?: ProjectEffect; project?: string; live: boolean;
+  entryPoint?: import('./useProjectRegistration').RegistrationEntryPoint;
+};
 export type ProjectOperationIntent = { draftId: string; action: string; effect: ProjectEffect; project?: string };
 export type ProjectRequestIssue = ProjectOperationIntent & {
   identity: string; outcome: 'rejected' | 'unsent' | 'unverified'; diagnostic: Diagnostic;
@@ -20,6 +23,7 @@ export type ProjectOperationAttempt = {
   settled?: string;
   requirement?: ManagementEvent;
   detailed?: boolean;
+  detailRequested?: boolean;
   eventRevision?: number;
 };
 const observationLimit = 120_000;
@@ -113,7 +117,15 @@ export class ProjectOperationObservation {
     }
     for (const item of items) {
       const attempt = this.ensure(item.request_id, item.operation, item.project);
-      if (!attempt.detailed && !attempt.binding) attempt.operation = item;
+      const previous = attempt.operation;
+      if (!attempt.detailed || (!previous.terminal && item.terminal) ||
+          (!previous.terminal && !attempt.binding && previous.state !== item.state)) {
+        attempt.operation = { ...item, project: item.project ?? previous.project };
+        attempt.detailed = false;
+      } else {
+        attempt.operation = { ...item, ...previous };
+      }
+      if (!attempt.detailed && !attempt.querying) attempt.detailRequested = false;
       const matches = this.matchingRequests(item.request_id, item.draft_id, item.action);
       if (matches.length === 1 && candidates.get(matches[0])?.length === 1) {
         this.admitRequest(matches[0], item.request_id);
@@ -124,9 +136,8 @@ export class ProjectOperationObservation {
       const settings = item.operation === 'settings_apply' || item.operation === 'publication_retry';
       if (attempt.binding?.live && settings && attempt.operation.outcome === 'unverified') {
         void this.inspect(item.request_id);
-      } else if (!item.terminal && !attempt.binding && settings) {
-        attempt.deadline = Date.now() + observationLimit;
-        this.schedule(item.request_id, attempt);
+      } else if (attempt.binding?.live && item.terminal && !attempt.operation.outcome) {
+        void this.fillLatest(item.request_id);
       }
     }
     this.changed();
@@ -195,7 +206,8 @@ export class ProjectOperationObservation {
   private keep(attempt: ProjectOperationAttempt, item: Operation) {
     if (attempt.operation.terminal && !item.terminal) return;
     attempt.detailed = true;
-    attempt.operation = { ...item, project: item.project ?? attempt.operation.project ?? attempt.binding?.project };
+    attempt.operation = { ...attempt.operation, ...item,
+      project: item.project ?? attempt.operation.project ?? attempt.binding?.project };
     this.finish(attempt);
   }
 
@@ -219,6 +231,13 @@ export class ProjectOperationObservation {
     }, 1000);
   }
 
+  fillLatest(id: string) {
+    const attempt = this.attempts.get(id);
+    if (!attempt || attempt.detailRequested) return;
+    attempt.detailRequested = true;
+    return this.inspect(id);
+  }
+
   inspect(id: string) {
     const attempt = this.attempts.get(id);
     if (!attempt) return Promise.resolve();
@@ -231,8 +250,10 @@ export class ProjectOperationObservation {
         if (version !== this.generation) return;
         if (attempt.eventRevision !== eventRevision && attempt.operation.terminal) return;
         const item = reply.result?.operation;
-        if (item && this.matches(id, item, attempt.binding?.draftId)) this.keep(attempt, item);
-        else if (reply.diagnostic?.failure_code === 'PROJECT_MANAGEMENT_OPERATION_UNKNOWN') {
+        if (item && this.matches(id, item, attempt.binding?.draftId)) {
+          if (item.terminal) attempt.detailRequested = true;
+          this.keep(attempt, item);
+        } else if (reply.diagnostic?.failure_code === 'PROJECT_MANAGEMENT_OPERATION_UNKNOWN') {
           this.uncertain(attempt, reply.diagnostic);
         } else this.failed(reply.diagnostic?.failure_code ?? reply.outcome);
         this.changed();

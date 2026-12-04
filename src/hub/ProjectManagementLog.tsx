@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { useHubTranslation } from './i18n';
 import { copyManagementText, DiagnosticDetails, evidenceText, ResultEvidence } from './ProjectDiagnostic';
-import { elapsedLabel, outcomeLabel, progressLabel, readableLabel } from './ProjectOperationDetails';
+import { elapsedLabel, operationLabel, outcomeLabel, progressLabel } from './ProjectOperationDetails';
 import type { ManagementEvent, Operation } from './projectManagement';
 
 type Row = { operation: Operation; events: ManagementEvent[] };
@@ -15,7 +15,7 @@ export function ProjectManagementLog({ rows, shown, onShow, selected, onSelect }
   const [copy, setCopy] = useState<'ok' | 'failed'>();
   const drag = useRef<{ y: number; height: number }>();
   const describe = (item: Operation) =>
-    [item.project, readableLabel(item.operation), item.action && readableLabel(item.action)].filter(Boolean).join(' · ');
+    [item.project, operationLabel(item.operation, t)].filter(Boolean).join(' · ');
   const row = rows.find(item => item.operation.request_id === selected) ?? rows.at(-1);
   const operation = row?.operation;
   const events = row?.events.length ? row.events : [operation?.last_progress, operation?.last_checkpoint]
@@ -60,7 +60,8 @@ export function ProjectManagementLog({ rows, shown, onShow, selected, onSelect }
             ...lines.flatMap(({ event, time, label }, index) => [
               [time, index === lines.length - 1 ? '└─' : '├─', label].filter(Boolean).join(' '),
               event.evidence != null ? evidenceText(event.evidence) : '',
-            ]), operation.diagnostic ? evidenceText(operation.diagnostic) : ''].filter(Boolean).join('\n');
+            ]), ...[operation.diagnostic, operation.result, operation.recovery]
+              .map(value => value == null ? '' : evidenceText(value))].filter(Boolean).join('\n');
           void copyManagementText(text).then(() => setCopy('ok'), () => setCopy('failed'));
         }}>{t('project.copy')}</button>
         {copy && <span role="status">{t(copy === 'ok' ? 'project.copied' : 'preview.copyFailed')}</span>}

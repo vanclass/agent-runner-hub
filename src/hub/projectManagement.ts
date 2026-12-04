@@ -7,8 +7,9 @@ import type { HubLanguage } from './preferences';
 export const managementWindow = 'project-management';
 export const managementAppearanceEvent = 'project-management-appearance';
 export const managementDestinationEvent = 'project-management-destination';
-export type ManagementDestination = { page: 'new' | 'link' | 'operations'; operationId?: string } |
-  { page: 'diagnostic'; requestNoticeId: string };
+export type ProjectScreen = 'management' | 'new' | 'link' | 'reconnect' | 'unlink';
+export type ManagementDestination = { page: ProjectScreen } |
+  { page: 'operations'; operationId?: string } | { page: 'diagnostic'; requestNoticeId: string };
 export const projectManagementAvailable = () => isTauri() && navigator.userAgent.includes('Windows') &&
   typeof (window as Window & { __TAURI_INTERNALS__?: { transformCallback?: unknown } })
     .__TAURI_INTERNALS__?.transformCallback === 'function';
@@ -43,6 +44,8 @@ export function showProjectManagement(installation: RunnerInstallation, appearan
   return invoke<void>('project_management_open', { root: installation.root, appearance, destination, activate });
 }
 export const readManagementDestination = () => invoke<ManagementDestination | undefined>('project_management_destination');
+export const setManagementTitle = (title: string, language: HubLanguage) =>
+  invoke<void>('project_management_set_title', { title, language });
 export function syncProjectManagementAppearance(appearance: Appearance) {
   return invoke('project_management_appearance', { appearance });
 }
@@ -74,7 +77,8 @@ export type SettingsView = {
   guidance?: string; diagnostic?: Diagnostic; user_action?: UserAction;
 };
 export type Operation = {
-  request_id: string; project?: string; operation: string; state: string; outcome?: string;
+  request_id: string; project?: string; registration_id?: string | null; operation: string; state: string; outcome?: string;
+  sequence?: number; accepted_at?: string | null; started_at?: string | null; completed_at?: string | null;
   terminal: boolean; cancellable?: boolean; diagnostic?: Diagnostic;
   operation_id?: string; draft_id?: string; action?: string; elapsed_seconds?: number;
   stage?: string; last_progress?: ManagementEvent; last_checkpoint?: ManagementEvent;
@@ -85,7 +89,7 @@ export type Operation = {
 export type RegistrationKind = 'new' | 'link' | 'unlink';
 export type RegistrationView = {
   kind: RegistrationKind; draft_id: string; interaction_id: string; operation_id?: string;
-  inputIdentity?: string;
+  inputIdentity?: string; unavailable?: boolean;
   screen: string; phase?: string; project_id?: string; directory?: string;
   busy: boolean; closed: boolean; entries: SettingsEntry[]; guidance?: string;
   back_available?: boolean; selection_executes?: boolean; consequences?: Json[];
