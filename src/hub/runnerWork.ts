@@ -491,8 +491,6 @@ export class RunnerWork {
     });
   }
   async submit(instruction: string, attachmentLease?: symbol) {
-    if (this.busy || !instruction.trim() || instruction.includes('\0') || instruction.trimStart().startsWith('/'))
-      throw new HubError(msg('work.unavailable'));
     const identity = this.transport.identity();
     if (!identity) throw new HubError(msg('work.unavailable'));
     const parent = this.current?.work;

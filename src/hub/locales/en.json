@@ -645,6 +645,7 @@
     "verified": "Verified installation. Use New Runner to open an independent process."
   },
   "attachments": {
+    "chooseFiles": "Attach files",
     "dropRunner": "Drop to add files or folders to this Runner",
     "dropEntry": "Drop to add files or folders to Single Entry",
     "pending": "Pending attachments",

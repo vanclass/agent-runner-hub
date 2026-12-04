@@ -7,7 +7,7 @@ import { RunnerTabRestoration } from './RunnerTabRestoration';
 import { modeChangeBlock, configureNewTabMode, prepareNewTabMode } from './RunnerNewTabConfig';
 import { RunnerInput } from './runnerInput';
 import { RunnerGeometry, type GeometrySuspension } from './runnerGeometry';
-import { RunnerControl, commandNamed, controlTiming, isRunnerCommand, typedRunArguments, type ControlSnapshot, type RunnerObservation } from './runnerControl';
+import { RunnerControl, commandNamed, isRunnerCommand, typedRunArguments, type ControlSnapshot, type RunnerObservation } from './runnerControl';
 import { RunnerReferenceSelection } from './referenceSelection';
 import type { RunnerRemovalRisk, RunnerRemovalTarget, RunnerView } from './model';
 import { SingleEntry, idleReason, type EntryDefaults } from './singleEntry';
@@ -133,8 +133,8 @@ export class RunnerSession {
   }
   get failure() { return this.tabRecord?.failure; }
   get canCompose() {
-    return this.view.status === 'running' && !this.view.closing && !this.recoveringCrash
-      && this.connected && !this.control.connectionFailed;
+    return !this.disposed && !this.view.closing && !this.control.tabClosing && !this.recoveringCrash
+      && (this.view.status === 'starting' || this.view.status === 'running');
   }
   private retainConnectionFailure() {
     if (!this.tabRecord || this.tabRecord.failure || !this.control.connectionFailed || this.view.status !== 'running') return;
@@ -297,8 +297,8 @@ export class RunnerSession {
       else this.terminal.write(bytes, () => { consumed(); this.geometry?.parsedBatch(); });
     }, reason => this.error(reason));
     this.quick = new RunnerQuickConfig(this.control, () => this.hubSelections,
-      () => !this.disposed && !this.reservation && !this.view.closing && this.view.status === 'running'
-        && !this.recoveringCrash && !this.view.submitting && !this.submissionUncertain,
+      initialMode => !this.disposed && !this.reservation && !this.view.closing && this.view.status === 'running'
+        && !this.recoveringCrash && (initialMode || !this.view.submitting) && !this.submissionUncertain,
       () => {
         if (!this.disposed) { this.captureVerified(); this.changed(); }
       }, () => this.canRestoreSelections());
@@ -620,17 +620,17 @@ export class RunnerSession {
     }
   }
 
-  private async deliveryReady(command: boolean, brief: boolean) {
+  private async deliveryReady(command: boolean, modeDependent: boolean) {
     const { control } = this;
     const ready = await control.when(() => {
-      if (this.disposed || this.view.closing || this.view.status !== 'running'
-        || control.snapshot.state === 'disconnected') return false;
-      if (control.snapshot.state === 'ready' && !this.reservation && !control.assignmentLocked
-        && !control.recovery.busy && !this.foregroundInteraction && !control.attachmentLocked
-        && !control.sending && (command || !control.config.busy && !control.work.busy)
-        && (!brief || !control.brief.busy && !control.brief.blocked)) return true;
-    }, controlTiming.completionMs);
-    if (!ready) throw new HubError(msg('runtime.session.inputUnavailable'));
+      if (!this.canCompose || control.snapshot.state === 'disconnected') return false;
+      if (this.view.status === 'running' && control.sessionId && control.snapshot.state === 'ready'
+        && !this.reservation && !control.assignmentLocked && !control.recovery.busy
+        && !control.attachmentLocked && !control.sending
+        && (command || !this.foregroundInteraction && !control.config.busy && !control.work.busy)
+        && (!modeDependent || !control.config.busy)) return true;
+    });
+    if (!ready) throw new HubError(control.snapshot.detail || msg('runtime.session.inputUnavailable'));
   }
 
   async submit(briefRun = false) {
@@ -642,28 +642,27 @@ export class RunnerSession {
     const destination = this.control.observationFresh && observation
       && !this.control.assignmentLocked && !this.control.config.busy
       ? copy(submissionDestination(observation)) : undefined;
-    if (briefRun && destination && destination.run_mode !== 'issue-run') {
-      this.error(new HubError(msg('brief.unavailable')));
-      return;
-    }
     const generation = features?.generation;
-    const run = command && destination?.run_mode === 'issue-run' ? typedRunArguments(text) : undefined;
+    const run = command ? typedRunArguments(text) : undefined;
+    const modeDependent = !command || run !== undefined;
+    const needsInitialMode = modeDependent && this.modeAssignment?.state === 'pending';
+    const duringStartup = !this.connected || needsInitialMode;
     let selection: RunnerReferenceSelection | undefined;
     try {
       if (!command) selection = this.references.takeDraft();
     } catch (reason) {
-      this.clearSubmittedDraft(text);
       this.error(reason);
       return;
     }
     this.clearSubmittedDraft(text);
     const revision = this.draftRevision;
-    const restore = (staged = false) => {
-      if (this.disposed || !staged && !selection?.hasDraft && !selection?.otherPending.length) {
+    const restore = (staged = false, retainText = false) => {
+      if (this.disposed || this.view.closing || this.control.tabClosing
+        || !retainText && !staged && !selection?.hasDraft && !selection?.otherPending.length) {
         selection?.dispose();
         return;
       }
-      if (!staged && !this.view.closing && this.references.available
+      if (!retainText && !staged && this.references.available
         && this.draftRevision === revision && !this.references.hasDraft) {
         if (selection) this.references.takeFrom(selection);
         selection?.dispose();
@@ -671,13 +670,14 @@ export class RunnerSession {
     };
     const submitted = this.submissions.enqueue(async () => {
       try {
-        await this.deliveryReady(command, briefRun || run !== undefined);
-        if (generation !== undefined && generation !== this.control.snapshot.features?.generation)
+        await this.deliveryReady(command, modeDependent);
+        if (generation !== undefined && generation !== this.control.snapshot.features?.generation
+          || needsInitialMode && this.modeAssignment?.state === 'unresolved')
           throw new HubError(msg('runtime.session.ownershipChanged'));
         await this.deliverSubmission(text, run, briefRun, destination, selection, restore);
       } catch (reason) {
         selection?.finishSubmission(false);
-        restore();
+        restore(false, duringStartup);
         this.error(reason);
       }
     });
@@ -691,7 +691,11 @@ export class RunnerSession {
     const { control } = this;
     let receipt: SubmissionReceipt;
     if (!selection) {
-      receipt = run !== undefined ? await control.runTyped(text, run) : await control.command(text, true);
+      const current = run !== undefined ? (await control.fresh(true)).observation : undefined;
+      if (run !== undefined && (!current || destination && !same(destination, submissionDestination(current))))
+        throw new HubError(msg('runtime.session.ownershipChanged'));
+      receipt = run !== undefined && current?.run_mode === 'issue-run'
+        ? await control.runTyped(text, run) : await control.command(text, true);
     } else {
       const prepared = await this.prepareInstruction(text, brief, destination, selection);
       const lease = selection.deliveryLease;

@@ -15,8 +15,6 @@ export function modeChangeBlock(session: RunnerSession, mode: RunMode) {
   if (quick.unavailableReason) return quick.unavailableReason;
   if (control.snapshot.observation?.run_mode === mode) return;
   if (!supportsMode(session, mode)) return msg('assignment.unsupported');
-  if (control.snapshot.observation?.session_config?.availability.run_mode === false)
-    return msg('quick.settingBlocked');
 }
 
 export function prepareNewTabMode(session: RunnerSession, mode: RunMode) {

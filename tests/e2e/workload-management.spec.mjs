@@ -84,6 +84,34 @@ async function boot(page) {
   await expect(page.getByRole('button', { name: 'Saved Direct workload', exact: false })).toBeVisible();
 }
 
+test('typed workload delivery uses the operation receipt without a slash-command or interaction projection', async ({ page }) => {
+  await boot(page);
+  const evidence = await page.evaluate(async () => {
+    const { RunnerWorkloadAction } = await import('/src/hub/RunnerWorkloadAction.ts');
+    const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke, requests = [];
+    const snapshot = { state: 'ready', observation: { run_mode: 'task-run', commands: [] },
+      features: { generation: 3, workloadActions: { operations: ['workload.settle'] }, results: [] } };
+    const control = { sessionId: 'owned-pty', snapshot, fresh: async () => snapshot, when: async read => read() };
+    const fields = { api_version: 1, project: { owner: 'Project', project: 'Original' }, selection: { candidate_id: 'exact' } };
+    bridge.invoke = async (command, args) => {
+      if (command !== 'runner_feature') return invoke(command, args);
+      requests.push(args);
+      const accepted = requests.length === 1;
+      snapshot.features.results = [{ id: requests.length, feature: 'workload_actions', operation: 'workload.settle',
+        phase: 'completed', state: accepted ? 'accepted' : 'rejected', code: accepted ? '' : 'OWNER_REJECTED',
+        reply: accepted ? { outcome: 'success', worktree_absent: true } : {} }];
+      return { state: 'submitted', id: requests.length, generation: 3 };
+    };
+    const action = new RunnerWorkloadAction({ action: 'settle',
+      candidate: { eligible: true, delivery: { operation: 'workload.settle', fields } } }, () => {});
+    return { fields, requests, accepted: await action.execute(control), rejected: await action.execute(control) };
+  });
+  expect(evidence.requests).toEqual(Array(2).fill({ id: 'owned-pty',
+    request: { feature: 'workload_actions', request: { ...evidence.fields, operation: 'workload.settle' } } }));
+  expect(evidence.accepted.outcome).toBe('settled');
+  expect(evidence.rejected).toMatchObject({ outcome: 'rejected', diagnostic: { failure_code: 'OWNER_REJECTED' } });
+});
+
 test('applies a new menu destination to the existing management window', async ({ page }) => {
   await boot(page);
   const status = page.getByRole('combobox', { name: 'Status', exact: true });

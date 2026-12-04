@@ -6,7 +6,7 @@ import { useHubWindowLifecycle } from './useHubWindowLifecycle';
 import { Sidebar } from './Sidebar';
 import { useRestartProgress } from './RestartProgress';
 import { Workspace } from './Workspace';
-import { useHubFileDrop, runnerAttachmentsDisabled } from './hubFileDrop';
+import { useHubFileDrop } from './hubFileDrop';
 import { HubLog } from './HubLog';
 import { createHubLogCapture } from './HubLogCapture';
 import { HubPreferences } from './preferences';
@@ -103,7 +103,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
     disabled: () => setupRequired,
   } : dropSession ? {
     key: selectedId, selection: dropSession.references,
-    disabled: () => setupRequired || runnerAttachmentsDisabled(dropSession),
+    disabled: () => setupRequired || !dropSession.canCompose,
   } : undefined);
   useEffect(() => { if (selectedId && !selected) setSelectedId(null); }, [selectedId, selected]);
   function rename(id: string, name: string) {

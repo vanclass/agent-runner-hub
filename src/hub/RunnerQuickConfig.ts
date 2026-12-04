@@ -1,4 +1,4 @@
-import { commandNamed, controlTiming, type CommandAttempt, type RunnerControl } from './runnerControl';
+import { controlTiming, type CommandAttempt, type RunnerControl } from './runnerControl';
 import { errorText, HubError, msg, type HubText } from './i18n';
 import { isSessionProvider, record, same, type ConfigAccount, type ConfigDesired,
   type InteractionAction } from './runnerConfigContract';
@@ -57,7 +57,7 @@ export class RunnerQuickConfig {
   private restorationFinished = false;
   private changing = false;
   constructor(private readonly control: Control, private readonly selections: () => HubSelections | undefined,
-    private readonly editable: () => boolean, private readonly changed: () => void,
+    private readonly editable: (initialMode?: boolean) => boolean, private readonly changed: () => void,
     private readonly canRestore: () => boolean = () => false) {}
 
   get available() { return !this.unavailableReason; }
@@ -68,7 +68,7 @@ export class RunnerQuickConfig {
     if (snapshot.state === 'connecting') return msg('quick.connecting');
     if (snapshot.state !== 'ready') return msg('runtime.control.unavailable');
     if (config.uncertain) return msg('config.receiptUnknown');
-    if (!this.editable() || this.interactionBusy || this.control.assignmentLocked || this.control.busy
+    if (!this.editable(initialObservation) || this.interactionBusy || this.control.assignmentLocked || this.control.busy
       || this.control.work.writing || this.control.commandUnresolved || snapshot.observation?.attention.foreground_interaction_active)
       return msg('runtime.control.finishPending');
     if (!this.control.observationFresh && !(initialObservation && snapshot.observationCurrent && !snapshot.deliveryIncomplete))
@@ -330,9 +330,8 @@ export class RunnerQuickConfig {
     if (this.targetUnset) return '';
     if (this.unavailableReason) return this.unavailableReason;
     if (this.changing || config.busy || this.continuation) return msg('runtime.control.finishPending');
-    const command = commandNamed(snapshot, '/clear');
-    if (!snapshot.features?.interaction || !command) return msg('quick.unsupportedInteraction');
-    return command.enabled ? '' : command.disabled_reason || msg('quick.settingBlocked');
+    if (!snapshot.features?.interaction) return msg('quick.unsupportedInteraction');
+    return '';
   }
 
   async releaseTarget() {

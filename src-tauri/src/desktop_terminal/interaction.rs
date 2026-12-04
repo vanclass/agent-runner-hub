@@ -74,7 +74,7 @@ impl Request {
         if !v["actions"].as_array().unwrap().iter().any(|a| a == action_name) { return false; }
         match action {
             Action::Confirm { choice_id } | Action::Select { choice_id } => v["choices"].as_array().unwrap()
-                .iter().any(|c| c["choice_id"] == *choice_id && c["enabled"] == true),
+                .iter().any(|c| c["choice_id"] == *choice_id),
             _ => true,
         }
     }

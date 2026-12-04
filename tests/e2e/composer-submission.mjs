@@ -1,7 +1,107 @@
 import { chooseQuick } from './quick-settings-actions.mjs';
 import { mountedRunner } from '../native/webdriver/mounted-runner.mjs';
 import { testBrowser } from './test-browser.mjs';
+import { HubActions } from '../native/webdriver/hub-actions.mjs';
+import { PNG } from 'pngjs';
 export function registerComposerSubmission({ test, expect, transport, configure, create }) {
+  async function holdStartup(page) {
+    await page.evaluate(() => {
+      const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
+      bridge.invoke = (command, args) => command === 'pty_open'
+        ? new Promise((resolve, reject) => {
+            bridge.invoke = invoke;
+            window.__releaseTabStartup = () => invoke(command, args).then(resolve, reject);
+          })
+        : invoke(command, args);
+    });
+    await page.getByRole('button', { name: 'New Runner', exact: true }).click();
+    await expect.poll(() => page.evaluate(() => !!window.__releaseTabStartup)).toBe(true);
+    return page.locator('.runner-composer textarea');
+  }
+
+  test('Runner startup queues commands and instructions with their original attachments', async ({ page }) => {
+    await transport(page, undefined, { work: true, auto: true, clipboard: true, workMode: 'started',
+      pendingStartups: ['pty-2'] });
+    await configure(page);
+    const input = await holdStartup(page);
+    await expect(input).toBeEditable();
+    const hub = new HubActions(testBrowser(page, expect));
+    await input.fill('/help?'); await input.press('End'); await input.press('Backspace'); await input.press('Enter');
+    await expect(input).toHaveValue('');
+    await page.getByRole('button', { name: 'Attach files', exact: true }).click();
+    await hub.attachments.dropPaths('runner', ['/fixture/dropped.txt']);
+    const bytes = PNG.sync.write({ width: 1, height: 1, data: Buffer.from([31, 87, 201, 255]) });
+    await hub.attachments.pasteImage('runner', { bytes: [...bytes], name: 'startup.png', type: 'image/png' });
+    await expect(page.locator('.attachment-chip')).toHaveCount(3);
+    const instruction = 'Target\nOwner: Workspace\nProject: agent-workspace\n\nQueued during startup';
+    await hub.attachments.pasteText('runner', instruction);
+    await expect(input).toHaveValue(instruction);
+    await input.press('Enter');
+    await input.fill('next draft while startup is pending');
+    await page.evaluate(() => window.__releaseTabStartup());
+    const trace = () => page.evaluate(() => {
+      const f = window.__nativeFixture, tab = f.sessions.get('pty-2');
+      return { commands: f.commands, work: tab?.feature.requests.filter(r => r.operation === 'work.submit')
+        .map(r => r.instruction), references: f.referenceRequests.filter(r => r.request.operation === 'references.register')
+        .map(r => ({ id: r.id, path: r.request.path })) };
+    });
+    await expect.poll(trace).toEqual({ commands: [], work: [], references: [] });
+    await page.evaluate(() => {
+      const f = window.__nativeFixture;
+      f.sessions.get('pty-2').control.state = 'ready';
+      return f.publish('pty-2');
+    });
+    await expect.poll(trace).toEqual({ commands: [{ id: 'pty-2', command: '/help' }], work: [instruction],
+      references: ['/fixture/image.png', '/fixture/dropped.txt', expect.stringContaining('.png')]
+        .map(path => ({ id: 'pty-2', path })) });
+    await expect(input).toHaveValue('next draft while startup is pending');
+  });
+
+  test('Runner startup failure retains unsent text for recovery without replay', async ({ page }) => {
+    await transport(page, undefined, { work: true, auto: true });
+    await configure(page);
+    const input = await holdStartup(page);
+    await input.fill('/help'); await input.press('Enter');
+    await page.evaluate(() => {
+      window.__nativeFixture.failNext();
+      window.__releaseTabStartup();
+    });
+    await expect(page.getByText(/fixture process launch failed/).first()).toBeVisible();
+    await page.getByRole('button', { name: 'Recover', exact: true }).click();
+    await page.getByRole('button', { name: 'Restore failed draft', exact: true }).click();
+    await expect(input).toHaveValue('/help');
+    expect(await page.evaluate(() => window.__nativeFixture.commands)).toEqual([]);
+  });
+
+  test('Runner startup resolves typed Run from the authenticated destination mode', async ({ page }) => {
+    await transport(page, undefined, { work: true, auto: true, brief: 'accepted',
+      startupConfig: { 'pty-2': { current: { run_mode: 'issue-run' } } } });
+    await configure(page);
+    const input = await holdStartup(page);
+    await input.fill('/run  preserve argument'); await input.press('Enter');
+    await input.fill('later draft');
+    await page.evaluate(() => window.__releaseTabStartup());
+    await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.get('pty-2')?.run.requests))
+      .toEqual([expect.objectContaining({ operation: 'run.invoke', text: ' preserve argument' })]);
+    expect(await page.evaluate(() => window.__nativeFixture.commands)).toEqual([]);
+    await expect(input).toHaveValue('later draft');
+  });
+
+  test('closing a starting Runner cancels its queued delivery', async ({ page }) => {
+    await transport(page, undefined, { work: true, auto: true });
+    await configure(page);
+    const input = await holdStartup(page);
+    await input.fill('/help'); await input.press('Enter');
+    await page.locator('.runner-row.active .nav-row').click({ button: 'middle' });
+    await page.locator('.tab-close-confirm').click();
+    await page.getByRole('button', { name: 'New Runner', exact: true }).click();
+    await input.fill('new tab draft');
+    await page.evaluate(() => window.__releaseTabStartup());
+    await expect.poll(() => page.evaluate(() => window.__nativeFixture.closed)).toContain('pty-3');
+    expect(await page.evaluate(() => window.__nativeFixture.commands)).toEqual([]);
+    await expect(input).toHaveValue('new tab draft');
+  });
+
   for (const single of [false, true]) test(`queued drafts stay editable in ${single ? 'Single Entry' : 'Runner'}`, async ({ page }) => {
     await transport(page, undefined, { work: true, auto: true, workMode: 'rejected' });
     await page.addInitScript(() => {

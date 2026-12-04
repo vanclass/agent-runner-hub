@@ -114,7 +114,7 @@ export class RunnerReferenceSelection {
   get inventoryResult() { return [...this.results].reverse().find(result => !!result.inventory); }
   get inventory() { return this.inventoryResult?.inventory; }
   get available() {
-    return !this.disposed && !this.locked && !this.owner?.assignmentLocked
+    return !this.disposed && !this.locked
       && !this.registering && !this.listing && !this.staging && !this.picking;
   }
   result(candidate: Candidate) { return this.results.find(result => result.id === candidate.requestId); }
@@ -142,7 +142,7 @@ export class RunnerReferenceSelection {
     candidate.thumbnail = undefined;
   }
   select(paths: string[]) {
-    if (this.locked || this.owner?.assignmentLocked || this.disposed) {
+    if (this.locked || this.disposed) {
       this.error = msg('runtime.references.locked'); this.changed(); return;
     }
     this.candidates = this.candidates.filter(item => item.phase !== 'cancelled' || item.requestId !== undefined);
@@ -161,6 +161,8 @@ export class RunnerReferenceSelection {
     try {
       const result = await (folder ? selectFolder() : selectFiles(true));
       if (result && !this.disposed) this.select(Array.isArray(result) ? result : [result]);
+    } catch (reason) {
+      this.error = errorText(reason);
     } finally {
       this.picking--; this.changed();
     }

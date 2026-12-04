@@ -370,6 +370,11 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
         const { owner, session, launched } = window.__delayedAdd;
         const id = session.control.sessionId, fixture = window.__nativeFixture.sessions.get(id);
         const pending = session.modeAssignment?.state;
+        let submitted;
+        if (initial === 'different') {
+          session.setDraft('Wait for the assigned Issue Run mode');
+          submitted = session.submit();
+        }
         fixture.subscription = null;
         if (initial === 'failed') {
           fixture.control.unverified = true;
@@ -377,13 +382,16 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
         }
         fixture.releaseFirstObservation();
         await launched;
+        await submitted;
         const mutations = fixture.feature.config.requests.filter(r => /\.(plan|apply)$/.test(r.operation));
         const failure = session.modeAssignment?.failure?.status;
+        const workMode = submitted && fixture.feature.work?.run_mode;
         await owner.dispose();
-        return { pending, operations: mutations.map(r => r.operation), failure };
+        return { pending, operations: mutations.map(r => r.operation), failure, workMode };
       }, initial);
       expect(result).toEqual({ pending: 'pending', operations: initial === 'different' ? ['session_config.plan', 'session_config.apply'] : [],
-        failure: initial === 'failed' ? 'unavailable' : undefined });
+        failure: initial === 'failed' ? 'unavailable' : undefined,
+        workMode: initial === 'different' ? 'issue-run' : undefined });
     });
   }
   for (const source of ['fresh', 'retired', 'spare']) {
@@ -572,8 +580,7 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
       await fixture.publish(pty);
     }, { pty, active });
     const field = quickField(page, 'Run Mode');
-    if (active) await expect(field).toBeDisabled();
-    else await expect(field).toBeEnabled();
+    await expect(field).toBeEnabled();
   }
   test('navigation production domains observe starts, persist, add and reorder without changing ownership', async ({ page }, info) => {
     await transport(page, undefined, { auto: true, work: true }); await configure(page);

@@ -11,6 +11,7 @@ export function registerSlashCommands({ test, expect, transport, configure, crea
     await page.evaluate(async owner => {
       const fixture = window.__nativeFixture, session = fixture.sessions.get(owner);
       session.control.observation.execution.owned_execution_alive = true;
+      session.control.observation.attention.foreground_interaction_active = true;
       fixture.emit(owner, '\x1b[?9001l\x1b[?2004l');
       const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
       bridge.invoke = async (command, args) => {
@@ -40,6 +41,8 @@ export function registerSlashCommands({ test, expect, transport, configure, crea
     await input.press('Enter');
     await expect.poll(() => page.evaluate(() => window.__nativeFixture.commands.at(-1)))
       .toEqual({ id: owner, command: '/status\nsecond line' });
+    await expect(input).toHaveValue('');
+    await input.press('Control+z');
     await expect(input).toHaveValue('/status\nsecond line');
     expect(await page.evaluate(() => window.__nativeFixture.writes)).toEqual([]);
   });

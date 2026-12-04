@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { errorText, HubError, msg, tr } from './i18n';
 import type { Json } from './projectManagement';
-import { commandNamed, controlTiming, type RunnerControl } from './runnerControl';
+import { controlTiming, type RunnerControl } from './runnerControl';
 import {
   record, type ConfigDesired, type FeatureAdmission, type FeatureResult, type StructuredInteraction,
 } from './runnerConfigContract';
@@ -59,7 +59,7 @@ export class RunnerWorkloadAction {
     const { action, candidate } = this.start;
     const delivery = actionDelivery(action, candidate);
     const features = control.snapshot.features;
-    if (!delivery || !features?.interaction) return false;
+    if (!delivery || !features) return false;
     if (action !== 'recover') return features.workloadActions?.operations.includes(delivery.operation) === true;
     const reference = delivery.fields.reference;
     return features.recovery?.operations.includes(delivery.operation) === true && record(reference)
@@ -96,10 +96,8 @@ export class RunnerWorkloadAction {
       if (!current() || config.uncertain)
         return { outcome: 'not_sent', diagnostic: { failure_code: 'WORKLOAD_DESTINATION_CONFIG_UNVERIFIED' } };
     }
-    const observed = Object.values(desired).some(value => value !== undefined) ? await control.fresh(true) : initial;
-    const command = commandNamed(observed, '/' + action);
-    if (!current() || !command?.enabled) return { outcome: 'not_sent', diagnostic: {
-      failure_code: 'WORKLOAD_COMMAND_UNAVAILABLE', actual_result: command?.disabled_reason,
+    if (!current()) return { outcome: 'not_sent', diagnostic: {
+      failure_code: 'WORKLOAD_DESTINATION_CONFIG_UNVERIFIED',
     } };
 
     // Keep the discovered API version and all nested identity/evidence values intact.
@@ -123,6 +121,8 @@ export class RunnerWorkloadAction {
       const pending = await control.when(() => settled() ?? (receipt()?.state === 'pending-interaction' ? true : undefined));
       if (!pending) return unknown;
       if (pending !== true) return resultOf(pending, action);
+      if (!control.snapshot.features?.interaction)
+        return { ...unknown, diagnostic: { failure_code: 'WORKLOAD_INTERACTION_UNAVAILABLE' } };
       const response = await control.interaction({ operation: 'interaction.observe' });
       if (unsupportedInteraction(response.reply) && settled() === undefined)
         return { ...unknown, diagnostic: { failure_code: 'WORKLOAD_INTERACTION_UNAVAILABLE' } };

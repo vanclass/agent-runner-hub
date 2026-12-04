@@ -44,7 +44,9 @@ fn pending_command_does_not_serialize_foreground_input_and_keeps_final_effect_se
 fn changed_identity_choice_or_receipt_is_never_promoted() {
     let mut v=view();
     let features::Request::Interaction(r)=selected() else { unreachable!() };
-    assert!(r.permitted(&v)); v["choices"][0]["enabled"]=json!(false); assert!(!r.permitted(&v));
+    assert!(r.permitted(&v));
+    // Runner validates live eligibility for the exact observed choice.
+    v["choices"][0]["enabled"]=json!(false); assert!(r.permitted(&v));
     v=view(); v["interaction_id"]=json!("other"); assert!(!r.permitted(&v));
     v=view(); v["choices"][0]["choice_id"]=json!(""); assert!(!interaction::valid_view(&v));
     assert!(!interaction::valid_view(&json!({"state":"unsupported","prompt":"invented"})));

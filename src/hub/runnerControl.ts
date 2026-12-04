@@ -380,8 +380,7 @@ export class RunnerControl {
   }
   private commandSession(composer = false) {
     if (this.stopped || !this.id || this.snapshot.state !== 'ready') throw new HubError(msg('runtime.control.unavailable'));
-    if (composer ? this.tabClosing || this.recovery.busy || this.attachmentLocked
-      || this.snapshot.observation?.attention.foreground_interaction_active : this.busy)
+    if (composer ? this.tabClosing || this.recovery.busy || this.attachmentLocked : this.busy)
       throw new HubError(msg('runtime.control.finishPending'));
     return this.id;
   }

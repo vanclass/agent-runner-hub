@@ -1,11 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { watchFileDrop } from './composerFileDrop';
 import type { RunnerReferenceSelection } from './referenceSelection';
-import type { RunnerSession } from './RunnerSessions';
-
-export function runnerAttachmentsDisabled(session: RunnerSession) {
-  return !!session.view.closing || session.view.status !== 'running';
-}
 
 type Destination = { key: string; selection: RunnerReferenceSelection; disabled: () => boolean };
 const blockingSurface = '[role="dialog"], .application-menu-panel';

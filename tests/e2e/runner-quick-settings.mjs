@@ -415,6 +415,13 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
     const id = await page.evaluate(() => window.__quickSession);
     const before = effects((await evidence(page)).find(entry => entry.id === id));
     const field = quickField(page, 'Project / Target');
+    await page.evaluate(async id => {
+      const fixture = window.__nativeFixture;
+      const clear = fixture.sessions.get(id).control.observation.commands.find(command => command.text === '/clear');
+      clear.enabled = false;
+      clear.disabled_reason = 'Earlier command projection';
+      await fixture.publish(id);
+    }, id);
     const input = page.locator('textarea[data-instruction]');
     await input.fill('Retain this draft');
     await field.click();

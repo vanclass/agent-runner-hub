@@ -88,6 +88,11 @@ export function terminalCommands(runnerRoot, displayed = false) {
       const hub = new HubActions(browser);
       const { terminal } = hub;
       const tab = await hub.addRunner();
+      const beforeHelp = displayed ? undefined : await hub.observations.active();
+      if (!displayed) {
+        await hub.draft('runner', '/help');
+        await hub.submit('runner');
+      }
       const connection = await visibleConnection(browser, runnerRoot);
       const startup = await terminal.buffer();
       assert.ok(startup.visible.split('\n').some(line => line.trim()), 'Runner startup output missing');
@@ -101,6 +106,9 @@ export function terminalCommands(runnerRoot, displayed = false) {
         }, 'Owned Runner command control did not become ready for ' + text);
         const previousId = (await hub.observations.snapshot(connection)).results.at(-1)?.id ?? 0;
         await hub.submit('runner');
+        return await commandReceipt(text, previousId);
+      }
+      async function commandReceipt(text, previousId) {
         let receipt, result;
         await browser.waitUntil(async () => {
           const snapshot = await hub.observations.snapshot(connection);
@@ -116,8 +124,9 @@ export function terminalCommands(runnerRoot, displayed = false) {
         });
         return receipt;
       }
-      const helpReceipt = await command('/help');
+      const helpReceipt = displayed ? await command('/help') : await commandReceipt('/help', 0);
       assert.equal(helpReceipt.state, 'accepted');
+      assert.equal((await hub.observations.snapshot(connection)).results.filter(result => result.command === '/help').length, 1);
       const partialReceipt = displayed ? undefined : await command('/sta');
       const disabled = (await hub.observations.snapshot(connection)).observation?.commands
         .find(item => item.text === '/resume' && !item.enabled);
@@ -158,7 +167,7 @@ export function terminalCommands(runnerRoot, displayed = false) {
         await hub.draft(surface, '');
       }
       await hub.selectRunner(tab);
-      return { connection, startup, idleChromeRows: 0, helpReceipt, partialReceipt, disabledReceipt,
+      return { connection, startup, idleChromeRows: 0, beforeHelp, helpReceipt, partialReceipt, disabledReceipt,
         publication, canonical, errorReceipt, after, scroll, editors };
     },
     async observe(browser) {

@@ -51,7 +51,8 @@ export function RunnerQuickSettings({ session }: { session: RunnerSession }) {
     ? config.availability?.account === true || config.accountReservationAvailable === true
     : key === 'select_provider'
       ? config.supports('select_provider') && (config.availability?.provider ?? !observation?.session_config)
-      : config.availability?.[key] === true;
+      : key === 'run_mode' ? config.supports('plan') && config.supports('apply')
+        : config.availability?.[key] === true;
   const unavailableReason = (key: string) => {
     const ids: Record<string, string[]> = {
       account: ['account.select', 'account.reserve'], select_provider: ['provider'], target: ['target'],

@@ -92,7 +92,7 @@ Elapsed time, popover interaction, and tab navigation reuse available choices. I
 
 The existing observation cycle defers optional reads while foreground work competes and admits at most one background request at a time. A required equivalent lookup can join the active read. A request already admitted to Runner retains its FIFO position. Background reads leave the foreground draft, plan, progress and receipt reconciliation alone.
 
-`RunnerQuickConfig` uses retained choices and `observation.session_config` availability for registered settings. Locked values stay visible with their unavailable reason. Model, Reasoning and Fast show the configured next-execution values from Runner observations. Active execution retains its frozen selection.
+`RunnerQuickConfig` uses retained choices and the Runner's field projections for registered settings. Run Mode selection and sidebar mode changes use the advertised mode catalog and configuration capability, then present the authoritative plan and apply outcomes. Target release uses the Runner's `/clear` result and observes the current confirmation when one is required. Model, Reasoning and Fast show the configured next-execution values from Runner observations. Active execution retains its frozen selection.
 
 The Target menu starts with the localized unset choice (—), followed by the registered candidates. The unset choice uses the applicable Target state independently of catalog availability. Runner tabs select it only after a fresh authenticated observation reports an unset binding. Single Entry selects it when its initialized preferences have no Target request. The Direct modes continue to use the Root form.
 

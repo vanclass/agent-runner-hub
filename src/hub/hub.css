@@ -188,6 +188,7 @@
 .empty-note { color: var(--muted); font-size: 10px; margin-top: 14px; }
 .composer-area { padding: 0 var(--composer-inline-inset) 13px; }.composer { border: 1px solid var(--border); border-radius: 10px; background: var(--inset); overflow: hidden; }
 .attachment-composer { position: relative; }
+.attachment-pick { margin: 6px 10px 0; padding: 3px 8px; border: 1px solid var(--border); border-radius: 5px; background: transparent; color: var(--text); }
 .composer-reference-content { overflow-y: auto; overscroll-behavior: contain; }
 .composer-area textarea[data-instruction] { min-height: 0; height: auto; line-height: 1.5; padding: 8px 12px; overflow-y: auto; overscroll-behavior: contain; }
 .workspace.attachment-drop-active::after { content: ''; position: absolute; inset: 0; border: 2px solid var(--accent); pointer-events: none; z-index: 5; }
