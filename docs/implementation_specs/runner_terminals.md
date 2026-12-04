@@ -284,6 +284,8 @@ Individual restart, global restart and crash recovery share the tab's process re
 
 The Windows desktop Hub uses its application icon in the native system tray. The tray menu follows the Hub language and offers Open Hub and Exit, or 허브 열기 and 종료. The main window's X hides the existing window without prompting. The mounted Hub, selected tab, drafts, attachments, authenticated Runner sessions and PTYs stay live. PTY parsing and work-completion delivery continue while hidden. If the tray icon is unavailable or hiding fails, the window stays reachable and the Hub reports the failure.
 
+For `npm run dev:tauri` and `run.cmd` with Tauri selected, the main-window X still hides Hub even if the launcher says closing the window stops it. Use **Exit** in the tray for normal Hub shutdown and workspace saving. Press Ctrl+C in the launching console to cancel the launch or stop its owned process.
+
 Clicking the icon or choosing Open Hub shows the same main window and requests foreground activation. [Runner notification cards](hub_preferences.md#desktop-notifications) use the same native operation when activation is enabled. Windows controls foreground admission. [Windows Hub window owner](../../src-tauri/src/hub_window.rs)
 
 Tray Exit sends an explicit request to the main WebView. RunnerSessions evaluates the current tabs with the same [removal risk](#tab-status-and-closing) used for individual tab removal, using the available Control and Work observations. With no tabs or only verified settled tabs, Exit proceeds immediately. Active, unresolved, suspended or unknown work requires confirmation regardless of the individual tab removal preference.

@@ -65,8 +65,7 @@ export async function launch(root, origin, signal, stage) {
         if (result.code === 0) {
           // The finite CLI build has closed: no protected writer remains. Keep its
           // invocation-owned executable/dependencies alive outside the build lease.
-          return { file: path.join(target, targetTriple, 'debug', binary + '.exe'), backend, env,
-            tray: config.build?.features?.includes('desktop-terminal') };
+          return { file: path.join(target, targetTriple, 'debug', binary + '.exe'), backend, env };
         }
       } else {
         stage('Opening Tauri 2 window', 'Using the verified production frontend. Close the window or press Ctrl+C to stop.');
@@ -77,9 +76,7 @@ export async function launch(root, origin, signal, stage) {
     }, true);
     if (application) {
       signal.throwIfAborted();
-      stage('Opening Tauri 2 window', application.tray
-        ? 'Build complete. Closing the window hides Hub to the system tray. Choose Exit from the tray or press Ctrl+C to stop.'
-        : 'Build complete. Close the window or press Ctrl+C to stop.');
+      stage('Opening Tauri 2 window', 'Build complete. Close the window or press Ctrl+C to stop.');
       const result = await command(application.file, [], application.backend, signal, { env: application.env, quiet: false });
       if (result.code !== 0) throw new Error('Tauri launch failed. Resolve native runtime output and retry; source and locks are preserved.');
     }
