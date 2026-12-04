@@ -447,11 +447,6 @@ export class RunnerPool {
       : { operation: 'spare-failed', detail });
   }
 
-  retainRestartFailure(id: string, session: RunnerSession) {
-    this.members.set(id, { id, session, returned: false, state: 'restart-failed' });
-    this.schedule();
-  }
-
   getFailure(id: string) {
     const member = this.members.get(id);
     if (member && !member.dismissed && (member.state === 'cleanup-failed' || member.state === 'restart-failed'

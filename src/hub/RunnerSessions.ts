@@ -1,13 +1,12 @@
 import { msg, errorText, HubError, type HubText } from './i18n';
-import { Terminal } from '@xterm/xterm';
-import { FitAddon } from '@xterm/addon-fit';
+import type { IMarker } from '@xterm/xterm';
+import { RunnerTerminalPresentation } from './RunnerTerminalPresentation';
 import type { Pty, PtyExit } from '../../.project-config/managed/web-app-desktop/terminal/bridge';
 import { RunnerProcess } from './RunnerProcess';
 import { RunnerTabRestoration } from './RunnerTabRestoration';
 import { modeChangeBlock, configureNewTabMode, prepareNewTabMode } from './RunnerNewTabConfig';
 import { RunnerInput } from './runnerInput';
-import { RunnerLogViewportState } from './runnerLogViewportState';
-import { RunnerGeometry, type GeometrySuspension } from './runnerGeometry';
+import { RunnerGeometry } from './runnerGeometry';
 import { RunnerControl, commandNamed, isRunnerCommand, typedRunArguments, type ControlSnapshot, type RunnerObservation } from './runnerControl';
 import { RunnerReferenceSelection } from './referenceSelection';
 import type { RunnerRemovalRisk, RunnerRemovalTarget, RunnerView } from './model';
@@ -27,11 +26,10 @@ import { HubSelections, restoredTabDefaults } from './HubSelections';
 import { projectEntryDefaults } from './preferences';
 import { RunnerQuickConfig, modeAssignmentCode, modeAssignmentMessages, type ModeAssignmentFailure } from './RunnerQuickConfig';
 import { InstructionHistory } from './instructionHistory';
-import { terminalPalettes, type TerminalTheme } from './terminalTheme';
+import type { TerminalTheme } from './terminalTheme';
 import { runModeLabel } from './runModeLabel';
 import { actionError, RunnerWorkloadAction, waitForActionDestination } from './RunnerWorkloadAction';
 import { actionDelivery, type WorkloadActionStart, type WorkloadActionUpdate } from './workloadManagement';
-import '@xterm/xterm/css/xterm.css';
 
 export type PickRunRoot = (runner: RunnerView, mode: RunMode, root: string) => Promise<string | undefined>;
 type AllocationRequest = {
@@ -56,14 +54,10 @@ const recoveryMessages = {
 } as const satisfies Record<Exclude<RecoveryOutcome, 'recovered'>, string>;
 
 export class RunnerSession {
-  private readonly usesConPty = /\bWindows\b/.test(navigator.userAgent);
   readonly instructionHistory = new InstructionHistory();
-  readonly terminal = new Terminal({ cursorBlink: false, scrollback: 10000,
-    // Keep rows in scrollback when the Windows viewport grows.
-    windowsPty: this.usesConPty ? { backend: 'conpty' } : undefined,
-    fontFamily: 'Consolas, "Malgun Gothic", Menlo, monospace',
-    minimumContrastRatio: 4.5, theme: terminalPalettes.light });
-  readonly logViewport = new RunnerLogViewportState(this.terminal);
+  readonly presentation: RunnerTerminalPresentation;
+  get terminal() { return this.presentation.terminal; }
+  get logViewport() { return this.presentation.logViewport; }
   hubSelections?: HubSelections;
   private observedSettings?: { generation: number; mode?: RunMode; target?: EntryDefaults['target'] | null };
   get requestedRunMode() {
@@ -77,8 +71,8 @@ export class RunnerSession {
     restore: (staged?: boolean) => void; detail: RunnerView['detail'] }>();
   private draftRevision = 0;
 
-  private readonly fit = new FitAddon();
   readonly input: RunnerInput;
+  private readonly parsed: { dispose(): void };
   readonly control: RunnerControl;
   readonly quick: RunnerQuickConfig;
   modeAssignment?: { mode: RunMode; state: 'pending' } | {
@@ -107,12 +101,14 @@ export class RunnerSession {
   private readonly restoration: RunnerTabRestoration;
   private get pty() { return this.process.pty; }
   private cleanup?: Promise<void>;
-  private terminalHost?: HTMLElement;
+  private replacementOutputPending: boolean;
+  private processOutputStart?: IMarker;
+  private presentationTransferred = false;
   private openingGeometry = false;
   private fitting = false;
   private geometry?: RunnerGeometry;
   private deferredGeometry = false;
-  private geometrySuspended: GeometrySuspension | false = false;
+  private get geometrySuspended() { return this.geometry?.suspendedAt ?? false; }
   private geometryObservation?: string;
   private disposed = false;
   recoveringCrash = false;
@@ -141,7 +137,7 @@ export class RunnerSession {
   }
   private retainConnectionFailure() {
     if (!this.tabRecord || this.tabRecord.failure || !this.control.connectionFailed || this.view.status !== 'running') return;
-    const failure = this.restoration.capture(this.terminal, null, this.communicationDiagnostic ?? '');
+    const failure = this.restoration.capture(this.terminal, null, this.communicationDiagnostic ?? '', this.processOutputStart?.line);
     this.tabRecord = { ...this.tabRecord, failure };
   }
   beginCrashRecovery() {
@@ -267,7 +263,10 @@ export class RunnerSession {
   constructor(tab: RunnerTabRecord | Pick<RunnerTabRecord, 'installationRoot'>,
     private changed: () => boolean | void, restored = false, catalogs?: RunnerOptionCatalogs,
     observeAccountUsage?: (payload: unknown) => void, readonly verifiedInstallation?: Readonly<RunnerInstallation>,
-    observationApplied?: WorkObservationListener) {
+    observationApplied?: WorkObservationListener,
+    retainedPresentation?: RunnerTerminalPresentation) {
+    this.presentation = retainedPresentation ?? new RunnerTerminalPresentation();
+    this.replacementOutputPending = !!retainedPresentation;
     this.tabRecord = 'id' in tab ? tab : undefined;
     this.restoration = new RunnerTabRestoration(restored);
     this.installationRoot = tab.installationRoot;
@@ -280,7 +279,7 @@ export class RunnerSession {
       if (!this.disposed) {
         this.connected ||= this.control.observationFresh;
         this.observeRestoration();
-        this.captureVerified(); this.observeSubmission(); this.syncTerminalCursor();
+        this.captureVerified(); this.observeSubmission();
         const { state, terminalGeometrySupported, presentationGeneration, observationSerial } = this.control.snapshot;
         const geometryObservation = `${state}:${terminalGeometrySupported}:${presentationGeneration}:${observationSerial}`;
         if (this.geometryObservation !== geometryObservation) {
@@ -296,8 +295,14 @@ export class RunnerSession {
       else if (event.kind === 'started') this.update({ status: 'running', exitCode: undefined });
       else this.processLaunchFailed(event.detail);
     }, (bytes, consumed) => {
-      if (this.disposed) consumed();
-      else this.terminal.write(bytes, () => { consumed(); this.geometry?.parsedBatch(); });
+      if (this.disposed) { consumed(); return; }
+      if (this.replacementOutputPending) {
+        this.replacementOutputPending = false;
+        this.presentation.beginReplacementOutput(() => {
+          if (!this.disposed) this.processOutputStart = this.terminal.registerMarker(0);
+        });
+      }
+      this.presentation.write(bytes, () => { this.geometry?.parsedBatch(); consumed(); });
     }, reason => this.error(reason));
     this.quick = new RunnerQuickConfig(this.control, () => this.hubSelections,
       initialMode => !this.disposed && !this.reservation && !this.view.closing && this.view.status === 'running'
@@ -307,11 +312,10 @@ export class RunnerSession {
       }, () => this.canRestoreSelections());
     this.restoration.initialize(this.control.recovery, this.tabRecord);
     this.references = new RunnerReferenceSelection(this.control, () => { if (!this.disposed) this.changed(); });
-    this.terminal.loadAddon(this.fit);
-    if (this.usesConPty) this.geometry = new RunnerGeometry(this.terminal);
+    if (this.presentation.usesConPty) this.geometry = new RunnerGeometry(this.terminal);
     this.input = new RunnerInput(this.terminal, text => this.queue(new TextEncoder().encode(text)),
       () => this.protocolChanged(), this.logViewport.handleKey);
-    this.terminal.onWriteParsed(() => this.protocolChanged());
+    this.parsed = this.terminal.onWriteParsed(() => this.protocolChanged());
   }
   private update(change: Partial<RunnerView>) { this.view = { ...this.view, ...change }; this.changed(); }
   private observeRestoration() {
@@ -386,9 +390,6 @@ export class RunnerSession {
       || this.control.work.progress?.state === 'pending-interaction'
       || this.control.snapshot.results.some(r => r.state === 'pending-interaction')
       || this.references.results.some(r => r.state === 'pending-interaction');
-  }
-  private syncTerminalCursor() {
-    this.terminal.options.cursorBlink = false;
   }
   get assignmentAvailable() {
     return !this.disposed && !this.view.closing && !this.reservation && !this.quick.restorationActive && !this.control.assignmentLocked
@@ -549,11 +550,11 @@ export class RunnerSession {
       const recovery = this.control.recovery;
       const tab = this.restoration.failed(this.tabRecord,
         recovery.busy || recovery.code === 'RECOVERY_CONNECTION_ENDED', this.connected);
-      this.tabRecord = { ...tab, failure: this.restoration.capture(this.terminal, event.code, detail ?? '') };
-      this.failureCapture = new Promise<void>(resolve => this.terminal.write('', resolve)).then(() => {
+      this.tabRecord = { ...tab, failure: this.restoration.capture(this.terminal, event.code, detail ?? '', this.processOutputStart?.line) };
+      this.failureCapture = this.presentation.drained().then(() => {
         this.failureCapture = undefined;
         if (this.disposed || !this.tabRecord) return;
-        const failure = this.restoration.capture(this.terminal, event.code, detail ?? '');
+        const failure = this.restoration.capture(this.terminal, event.code, detail ?? '', this.processOutputStart?.line);
         this.tabRecord = { ...this.tabRecord, failure };
         this.changed();
       });
@@ -569,9 +570,9 @@ export class RunnerSession {
     this.observedSettings = undefined;
     this.modeAssignment = undefined;
     if (this.disposed || this.tabRecord) throw new HubError(msg('spare.unavailable', { reason: msg('spare.changed') }));
-    this.instructionHistory.reset();
-    this.logViewport.reset();
     if (this.presentationRetired) {
+      this.presentation.beginNewTab();
+      this.presentationRetired = false;
       this.control.work.beginPresentation();
       this.control.config.beginPresentation();
       this.control.images.beginPresentation();
@@ -762,17 +763,9 @@ export class RunnerSession {
     };
     this.changed();
   }
-  private measuredGeometry() {
-    const host = this.terminalHost;
-    if (!host?.clientWidth || !host.clientHeight || !host.isConnected) return;
-    const size = this.fit.proposeDimensions();
-    if (!size || !Number.isInteger(size.cols) || !Number.isInteger(size.rows)
-      || size.cols === this.terminal.cols && size.rows === this.terminal.rows) return;
-    return size;
-  }
-  private fitAttached(attemptedSize?: ReturnType<RunnerSession['measuredGeometry']>) {
+  private fitAttached(attemptedSize?: ReturnType<RunnerTerminalPresentation['measuredGeometry']>) {
     if (this.disposed || this.view.closing || this.openingGeometry || this.fitting) return;
-    const size = this.measuredGeometry();
+    const size = this.presentation.measuredGeometry();
     if (!size || size.cols === attemptedSize?.cols && size.rows === attemptedSize.rows) return;
     const pty = this.view.status === 'running' ? this.pty : undefined;
     if (!pty) { this.terminal.resize(size.cols, size.rows); return; }
@@ -793,18 +786,18 @@ export class RunnerSession {
     const observation = this.geometryObservation;
     const live = () => !this.disposed && !this.view.closing && this.pty === pty && this.view.status === 'running'
       && this.control.snapshot.state === 'ready' && this.control.snapshot.presentationGeneration === generation;
-    const result = await this.geometry!.fit(pty.id, generation, size, live);
+    const result = await this.geometry!.fit(pty.id, generation, size, live,
+      !!this.control.snapshot.terminalGeometryRecoverySupported, () => { if (!this.disposed) this.changed(); });
     this.fitting = false;
-    this.geometrySuspended = typeof result === 'object' ? result.suspendedAt : false;
     this.deferredGeometry = result === 'deferred';
-    if (this.geometrySuspended) this.changed();
-    else this.fitAttached(this.deferredGeometry && observation === this.geometryObservation ? size : undefined);
+    if (result !== 'suspended')
+      this.fitAttached(this.deferredGeometry && observation === this.geometryObservation ? size : undefined);
   }
   private async resizeAttached(pty: Pty) {
-    let size: ReturnType<RunnerSession['measuredGeometry']>;
+    let size: ReturnType<RunnerTerminalPresentation['measuredGeometry']>;
     try {
       if (this.disposed || this.view.closing || this.view.status !== 'running' || this.pty !== pty) return;
-      size = this.measuredGeometry();
+      size = this.presentation.measuredGeometry();
       if (!size) return;
       await pty.resize(size.cols, size.rows);
       if (this.disposed || this.view.closing || this.pty !== pty) return;
@@ -825,29 +818,24 @@ export class RunnerSession {
     }
   }
   attach(container: HTMLElement) {
-    if (this.terminal.element) container.appendChild(this.terminal.element);
-    else {
-      this.terminal.open(container);
-      this.input.bindTextarea();
-    }
-    this.syncTerminalCursor();
-    this.syncTerminalBackground();
-    this.terminalHost = container;
-    const observer = new ResizeObserver(() => this.fitAttached());
-    observer.observe(container);
+    const detach = this.presentation.attach(container, () => this.fitAttached());
+    this.input.bindTextarea();
     this.fitAttached();
-    return () => {
-      observer.disconnect();
-      if (this.terminalHost === container) this.terminalHost = undefined;
-      if (this.terminal.element?.parentElement === container) this.terminal.element.remove();
-    };
+    return detach;
   }
-  setTheme(theme: TerminalTheme) {
-    this.terminal.options.theme = terminalPalettes[theme];
-    this.syncTerminalBackground();
+  setTheme(theme: TerminalTheme) { this.presentation.setTheme(theme); }
+  transferPresentation() {
+    if (!this.terminationSettled || this.disposed || this.presentationTransferred)
+      throw new HubError(msg('restart.cleanupFailed'));
+    this.releaseTerminalBindings();
+    this.presentationTransferred = true;
+    return this.presentation;
   }
-  private syncTerminalBackground() {
-    this.terminal.element?.style.setProperty('background-color', this.terminal.options.theme!.background!);
+  private releaseTerminalBindings() {
+    this.input.dispose();
+    this.geometry?.dispose();
+    this.parsed.dispose();
+    this.processOutputStart?.dispose();
   }
   dispose() {
     if (this.disposed) return this.cleanup ?? Promise.resolve();
@@ -859,9 +847,10 @@ export class RunnerSession {
     this.receipts.clear();
     this.failedDrafts.dispose();
     this.references.dispose();
-    this.terminalHost = undefined;
-    this.input.dispose();
-    this.terminal.dispose();
+    if (!this.presentationTransferred) {
+      this.releaseTerminalBindings();
+      this.presentation.dispose();
+    }
     this.cleanup = closing.then(settled => {
       if (settled === false && !this.terminationSettled)
         throw new HubError(this.terminationIssue || msg('lifecycle.terminationUnknown'));
@@ -902,12 +891,13 @@ export class RunnerSessions {
   private readonly optionCatalogs = new RunnerOptionCatalogs(() => this.changed());
   private newSession(tab: RunnerTabRecord | Pick<RunnerTabRecord, 'installationRoot'>,
     restored = false, changed: () => boolean | void = this.changed,
-    installation: Readonly<RunnerInstallation> | undefined = this.pool.installationFor(tab.installationRoot)): RunnerSession {
+    installation: Readonly<RunnerInstallation> | undefined = this.pool.installationFor(tab.installationRoot),
+    retainedPresentation?: RunnerTerminalPresentation): RunnerSession {
     const session = new RunnerSession(tab, changed, restored, this.optionCatalogs, this.observeAccountUsage, installation,
       (attempt, settledSuccess, success) => {
         if (!this.disposed && this.sessions.get(session.view.id) === session)
           this.workListeners.forEach(listener => listener(session, attempt, settledSuccess, success));
-      });
+      }, retainedPresentation);
     session.setTheme(this.terminalTheme);
     return session;
   }
@@ -1211,41 +1201,37 @@ export class RunnerSessions {
       throw new HubError(msg('restart.cleanupFailed'));
     }
     if (!owns()) return 'removed';
-    const replacement = this.newSession(tab, true);
+    await session.presentation.drained();
+    if (!owns()) return 'removed';
+    const replacement = this.newSession(tab, true, this.changed, undefined, session.transferPresentation());
     replacement.setDraft(session.view.draft ?? '');
     session.failedDrafts.transferTo(replacement.failedDrafts);
     if (manual) replacement.recoveringCrash = true;
     this.sessions.set(id, replacement);
     this.bindSelections(replacement, defaults, true);
+    await session.dispose();
     this.changed();
     const replacementOwned = () => !this.disposed && this.sessions.get(id) === replacement;
-    let outcome: RestartOutcome = 'restarted';
+    if (!replacementOwned()) return 'removed';
+    let outcome: RestartOutcome;
     try {
       await replacement.open(root);
       outcome = await this.waitForReplacement(replacement, replacementOwned, 'recovery' in tab && !!tab.recovery, manual);
     } catch (reason) {
-      if (!replacementOwned()) {
-        await session.dispose();
-        return 'removed';
-      }
+      if (!replacementOwned()) return 'removed';
       if (manual) {
         replacement.recoveringCrash = false;
         replacement.quick.finishRestoration();
         this.lifecycle({ operation: 'runner-recovery-failed', runner: replacement.view.name, detail: errorText(reason) });
-        await session.dispose();
         if (replacement.view.status === 'running') replacement.showCrashRecoveryFailure(errorText(reason));
         else this.changed();
         return { state: 'restoration-failed', detail: errorText(reason) };
       }
-      this.pool.retainRestartFailure(crypto.randomUUID(), session);
-      this.lifecycle({ operation: 'runner-restart-failed', runner: session.view.name, detail: errorText(reason) });
+      this.lifecycle({ operation: 'runner-restart-failed', runner: replacement.view.name, detail: errorText(reason) });
       replacement.closeFailure(reason);
       throw reason;
     }
-    if (!replacementOwned()) {
-      await session.dispose();
-      return 'removed';
-    }
+    if (!replacementOwned()) return 'removed';
     if (manual) {
       replacement.recoveringCrash = false;
       if (typeof outcome !== 'object') {
@@ -1258,7 +1244,6 @@ export class RunnerSessions {
           this.lifecycle({ operation: 'runner-recovery-failed', runner: replacement.view.name, detail: outcome.detail });
         }
       }
-      await session.dispose();
       this.changed();
       return outcome;
     }
@@ -1266,8 +1251,6 @@ export class RunnerSessions {
       replacement.confirmCrashRecovery();
       this.changed();
     }
-    await session.dispose();
-    if (!replacementOwned()) return 'removed';
     if (typeof outcome === 'object')
       this.lifecycle({ operation: 'runner-restart-failed', runner: replacement.view.name, detail: outcome.detail });
     else this.lifecycle({ operation: 'runner-restarted', runner: replacement.view.name });
@@ -1382,10 +1365,6 @@ export class RunnerSessions {
     const pooled = this.pool.acquire(location, token, provider, eligible);
     if (!pooled) return this.createSession({ location, token, placement });
     const { session, returned } = pooled;
-    if (returned) {
-      session.terminal.clear();
-      session.terminal.write('\x1b[2J\x1b[3J\x1b[H');
-    }
     const order = ++this.order;
     const tab = { id: crypto.randomUUID(), createdOrder: order, name: `Runner ${order}`,
       installationRoot: location, launchOnOpen: true };

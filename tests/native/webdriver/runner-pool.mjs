@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { defineNativeCase } from '../../../tools/native-probe/case.mjs';
 import { HubActions } from './hub-actions.mjs';
+import { mountedRunner } from './mounted-runner.mjs';
 import { ownedConnection, readyInstalledHub, stopWatching, visibleConnection } from './runner-flow.mjs';
 
 export function runnerPoolCase(runnerRoot) {
@@ -44,7 +45,19 @@ export function runnerPoolCase(runnerRoot) {
         const replacement = await ownedConnection(browser, runnerRoot, replacementId);
         assert.equal(receipt.state, 'accepted');
         assert.equal((await visibleConnection(browser, runnerRoot)).tab, promoted.tab);
-        return { tab: promoted.tab, promotedSession: initial.session, promotedGeneration: initial.generation,
+        await hub.wait(async () => await hub.terminal.find('/troubleshoot') >= 0, 'Missing help in the original tab');
+        assert.ok(await mountedRunner(browser, 'observe-pool-return'));
+        await hub.tabs.requestRemoval(promoted.tab);
+        await hub.tabs.confirmRemoval();
+        await hub.wait(() => browser.execute(() => window.__returnedRunnerReady()), 'Closed tab did not return its Runner');
+        await hub.draft('single-entry', '/status');
+        await hub.submit('single-entry');
+        const returned = await visibleConnection(browser, runnerRoot);
+        const newTab = returned.tab;
+        assert.equal(returned.session, promoted.session);
+        assert.notEqual(newTab, promoted.tab);
+        assert.equal(await hub.terminal.find('/troubleshoot'), -1, 'Returned Runner inherited a closed tab’s history');
+        return { tab: promoted.tab, promotedSession: initial.session, promotedGeneration: initial.generation, newTab,
           replacementSession: replacement.session, replacementGeneration: replacement.generation,
           replacementReadyLogSequence: prepared.sequence, commandRequest: receipt.id };
       } finally { await stopWatching(browser); }

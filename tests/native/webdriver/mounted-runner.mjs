@@ -11,7 +11,11 @@ export function mountedRunner(browser, operation, argument) {
       const identity = { tab, session: session.control.sessionId };
       switch (operation) {
         case 'identity': return identity;
-        case 'geometry-state': return { usesConPty: session.usesConPty, fit: session.fit.proposeDimensions(),
+        case 'observe-pool-return':
+          window.__returnedRunnerReady = () => session.presentationRetired && session.reusableIdle;
+          return true;
+        case 'geometry-state': return { usesConPty: session.presentation.usesConPty,
+          fit: session.presentation.fit.proposeDimensions(),
           fitting: session.fitting, suspended: session.geometrySuspended, width: host.clientWidth,
           height: host.clientHeight, state: session.control.snapshot.state, rows: terminal.rows, cols: terminal.cols };
         case 'trace-geometry-marker': {
@@ -28,16 +32,18 @@ export function mountedRunner(browser, operation, argument) {
                 parsed = marker;
                 trace.push({ parsed: true, cols: terminal.cols, rows: terminal.rows });
               }
-              callback?.();
+              if (data === '' && callback && window.__holdGeometryFit)
+                window.__holdGeometryFit.push(callback);
+              else callback?.();
             });
           };
           const callbacks = window.__TAURI_INTERNALS__.callbacks, set = callbacks.set;
           callbacks.set = function(id, callback) {
             return set.call(this, id, reply => {
               if (reply && 'transition_phase' in Object(reply) && 'native_columns' in Object(reply)) {
-                const { status, code, transition_phase, native_resize, native_rows, native_columns } = reply;
+                const { status, code, transition_phase, native_resize, native_rows, native_columns, native_resize_settled } = reply;
                 if (transition_phase === 'preparing') preparedToken = reply.transition;
-                trace.push({ status, code, transition_phase, native_resize, native_rows, native_columns,
+                trace.push({ status, code, transition_phase, native_resize, native_rows, native_columns, native_resize_settled,
                   cols: terminal.cols, rows: terminal.rows, matchingMarker: parsed?.token === preparedToken });
               }
               return callback(reply);

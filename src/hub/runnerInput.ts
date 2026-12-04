@@ -28,6 +28,7 @@ export class RunnerInput {
   private readonly disposables;
   private blockedKey?: string;
   private pasting = false;
+  private textareaBound = false;
 
   constructor(private readonly terminal: Terminal, send: (text: string) => void, changed: () => void,
     handleLogKey: (event: KeyboardEvent) => boolean) {
@@ -89,7 +90,8 @@ export class RunnerInput {
 
   bindTextarea() {
     const { element, textarea } = this.terminal;
-    if (!element || !textarea) return;
+    if (this.textareaBound || !element || !textarea) return;
+    this.textareaBound = true;
     const blockedInsert = (event: InputEvent) => this.blockedKey !== undefined && event.inputType === 'insertText';
     const beforeinput = (event: InputEvent) => {
       if (!event.isComposing && (blockedInsert(event) || /^(delete|history|insert(LineBreak|Paragraph))/.test(event.inputType)))

@@ -8,9 +8,13 @@ export const runnerTabMenu = runnerRoot => defineNativeCase({
   ready: browser => readyInstalledHub(browser, runnerRoot),
   async run(browser) {
     const hub = new HubActions(browser);
-    const { tabs, dom, observations } = hub;
+    const { tabs, dom, observations, terminal } = hub;
     const tab = await tabs.add('runner');
     const original = await visibleConnection(browser, runnerRoot);
+    await hub.draft('runner', '/help');
+    await hub.submit('runner');
+    await hub.wait(async () => await terminal.find('/troubleshoot') >= 0, 'Original help output was absent');
+    const before = await terminal.buffer();
     await tabs.rename(tab, 'Runner tab menu acceptance');
     await hub.draft('runner', 'Unsent restart draft');
     await tabs.selectSingleEntry();
@@ -32,13 +36,17 @@ export const runnerTabMenu = runnerRoot => defineNativeCase({
     const replacement = await visibleConnection(browser, runnerRoot);
     assert.notEqual(replacement.session, original.session);
     assert.equal(replacement.tab, original.tab);
+    await hub.wait(async () => await terminal.find('/troubleshoot') >= 0, 'Restart lost original help output');
+    const retained = await terminal.buffer();
+    assert.equal(retained.full.split('/troubleshoot').length, before.full.split('/troubleshoot').length);
+    assert.ok(retained.baseY > 0);
     assert.equal((await dom.state('textarea[data-instruction]')).value, 'Unsent restart draft');
     await tabs.requestRemoval(tab);
     assert.equal((await dom.state('.tab-close-dialog[open] dd')).text, 'Runner tab menu acceptance');
     await tabs.cancelRemoval();
     assert.equal((await dom.state(await tabs.rowSelector(tab) + ' .nav-row')).focused, true);
     return { tab, replaced: true, originalExited: true, selectionPreserved: true, draftPreserved: true,
-      defaultContextEventPrevented: true, removalWarningCancelled: true };
+      defaultContextEventPrevented: true, removalWarningCancelled: true, retainedHelpScrollback: retained.baseY };
   },
   async observe(browser) {
     const { tabs, dom } = new HubActions(browser);

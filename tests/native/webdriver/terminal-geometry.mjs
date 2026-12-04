@@ -61,6 +61,46 @@ async function taskRuns(browser, hub, connection, project, fit) {
   return results;
 }
 
+async function recoverExpiredFit(browser, hub, connection, trace) {
+  if (!connection.snapshot.terminalGeometryRecoverySupported)
+    throw new BlockedPrerequisite('Installed Runner does not advertise terminal_geometry.recover');
+  const cursor = (await trace()).length;
+  await browser.execute(() => {
+    window.__holdGeometryFit = [];
+    Object.assign(document.querySelector('.terminal-host').style, { flex: 'none', width: '620px' });
+  });
+  const entries = async () => (await trace()).slice(cursor);
+  await hub.wait(async () => (await entries()).some(entry => entry.transition_phase === 'applying' &&
+    entry.native_resize_settled), 'Native resize was not witnessed before expiry');
+  await hub.wait(async () => (await mountedRunner(browser, 'geometry-state')).suspended &&
+    (await entries()).some(entry => entry.transition_phase === 'unconfirmed' && entry.native_resize_settled),
+  'Expired applied resize did not retain settlement evidence');
+  await browser.execute(() => { document.querySelector('.terminal-host').style.width = '580px'; });
+  await hub.draft('runner', '/help');
+  await hub.submit('runner');
+  await hub.wait(async () => await hub.terminal.find('/troubleshoot') >= 0, 'Durable help did not drain during suspension');
+  const suspended = await mountedRunner(browser, 'geometry-state');
+  const warning = await browser.execute(() => Array.from(document.querySelectorAll('.runner-output-diagnostic'))
+    .find(node => node.getClientRects().length && node.textContent.includes('xterm-fit'))?.textContent);
+  assert.ok(suspended.suspended && warning, 'The mounted Hub did not display its suspended-fit warning');
+  assert.equal((await entries()).filter(entry => entry.transition_phase === 'preparing').length, 1);
+  assert.equal((await entries()).filter(entry => entry.native_resize === 'submitted').length, 1);
+  assert.equal((await entries()).some(entry => entry.transition_phase === 'recovered'), false);
+  await browser.execute(() => {
+    const held = window.__holdGeometryFit;
+    delete window.__holdGeometryFit;
+    for (const callback of held) callback();
+  });
+  await hub.wait(async () => !(await mountedRunner(browser, 'geometry-state')).suspended &&
+    (await entries()).some(entry => entry.transition_phase === 'recovered'), 'Hub did not confirm recovery');
+  const exchanges = await entries();
+  const latest = exchanges.findLast(entry => entry.transition_phase === 'unconfirmed' && entry.native_resize_settled);
+  const recovered = exchanges.find(entry => entry.transition_phase === 'recovered');
+  assert.deepEqual([recovered.rows, recovered.cols], [latest.native_rows, latest.native_columns]);
+  assert.deepEqual(await mountedRunner(browser, 'identity'), { tab: connection.tab, session: connection.session });
+  return { suspended, warning, entries: exchanges };
+}
+
 export function terminalGeometryCase(runnerRoot, project, paused = false) {
   const spec = {
     id: paused ? 'terminal-geometry-paused' : 'terminal-geometry',
@@ -69,7 +109,6 @@ export function terminalGeometryCase(runnerRoot, project, paused = false) {
       if (paused && !project) throw new BlockedPrerequisite('Select an exact registered disposable Project with --task-target');
       return readyInstalledHub(browser, runnerRoot);
     },
-    observe: browser => mountedRunner(browser, 'geometry-state'),
     async run(browser, suspended) {
       const hub = new HubActions(browser);
       try {
@@ -87,7 +126,9 @@ export function terminalGeometryCase(runnerRoot, project, paused = false) {
             'Previous terminal fit did not settle');
           const from = await hub.terminal.buffer();
           const cursor = (await trace()).length;
-          await browser.execute(style => Object.assign(document.querySelector('.terminal-host').style, style), style);
+          await browser.execute(style => {
+            Object.assign(document.querySelector('.terminal-host').style, { flex: 'none' }, style);
+          }, style);
           await hub.wait(async () => {
             const entries = (await trace()).slice(cursor);
             if (entries.some(entry => entry.code === 'TERMINAL_GEOMETRY_UNCONFIRMED'))
@@ -107,7 +148,7 @@ export function terminalGeometryCase(runnerRoot, project, paused = false) {
           const finished = entries.findIndex(entry => entry.transition_phase === 'finished');
           const target = entries[finished];
           const readback = entries.findIndex((entry, index) => index > applied && entry.transition_phase === 'applying'
-            && entry.native_rows === target?.rows && entry.native_columns === target?.cols);
+            && entry.native_resize_settled && entry.native_rows === target?.rows && entry.native_columns === target?.cols);
           const parsed = entries.findIndex(entry => entry.parsed && entry.cols === from.cols && entry.rows === from.rows);
           assert.ok(prepare >= 0 && applied > prepare && readback > applied && finished > readback,
             'Geometry receipt order: ' + JSON.stringify(entries));
@@ -119,7 +160,7 @@ export function terminalGeometryCase(runnerRoot, project, paused = false) {
           console.log('Terminal geometry trace', JSON.stringify({ from: [from.cols, from.rows], entries }));
           return entries;
         };
-        if (suspended) return await checkPausedFits(browser, hub, () => observeConnection(browser, connection), fit, suspended);
+        if (paused && suspended) return await checkPausedFits(browser, hub, () => observeConnection(browser, connection), fit, suspended);
         const stages = [];
         stages.push(await fit({ width: '500px' }, 'cols'));
         stages.push(await fit({ flex: 'none', height: '200px' }, 'rows'));
@@ -141,22 +182,29 @@ export function terminalGeometryCase(runnerRoot, project, paused = false) {
           throw error;
         });
         assert.ok((await hub.terminal.buffer()).full.replace(/\s+/g, '').includes(initial.full.replace(/\s+/g, '').trim()));
+        const recovery = await recoverExpiredFit(browser, hub, connection, trace);
+        stages.push(await fit({ width: '530px' }, 'cols'));
         const tasks = project ? await taskRuns(browser, hub, connection, project, fit) : [];
         return { session: connection.session, generation: connection.snapshot.presentationGeneration,
-          initial: { cols: initial.cols, rows: initial.rows }, stages, tasks };
+          initial: { cols: initial.cols, rows: initial.rows }, stages, recovery, tasks };
       } finally {
         await stopWatching(browser);
       }
     },
   };
-  if (!paused) return defineNativeCase(spec);
-  let suspended;
+  let prepared;
   return defineNativeCase({ ...spec,
     async run(browser) {
-      suspended = await spec.run(browser);
-      return { submission: suspended.submission, interrupt: suspended.interrupt };
+      if (paused) {
+        prepared = await spec.run(browser);
+        return { submission: prepared.submission, interrupt: prepared.interrupt };
+      }
+      const hub = new HubActions(browser);
+      await hub.addRunner();
+      prepared = { connection: await visibleConnection(browser, runnerRoot) };
+      return { tab: prepared.connection.tab, session: prepared.connection.session };
     },
-    observe: browser => spec.run(browser, suspended),
+    observe: browser => spec.run(browser, prepared),
   });
 }
 

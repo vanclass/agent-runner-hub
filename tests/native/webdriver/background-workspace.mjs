@@ -85,6 +85,7 @@ export function backgroundWorkspace(runnerRoot) {
       await hub.submit('runner');
       await hub.wait(async () => await terminal.find('/troubleshoot') >= 0, 'Read-only help missing from actual xterm');
       assert.deepEqual((await terminal.buffer()).identity, { tab: first, session: firstConnection.session });
+      const helpOccurrences = (await terminal.buffer()).full.split('/troubleshoot').length;
       const scroll = await terminal.scroll('top');
       assert.equal(scroll.viewportY, 0);
       assert.ok(scroll.baseY > 0);
@@ -126,6 +127,9 @@ export function backgroundWorkspace(runnerRoot) {
         assert.equal(await observations.exited(connection.session), true);
         await hub.wait(async () => JSON.stringify((await observations.snapshot(replacement)).observation.target) === JSON.stringify(target),
           'Global replacement did not restore the verified Target');
+        const output = (await terminal.buffer()).full;
+        assert.equal(output.split('/troubleshoot').length, connection.tab === first ? helpOccurrences : 1,
+          'Global restart lost, duplicated or crossed tab history');
         replaced.push(identity(replacement));
       }
       assert.deepEqual(ordered(await tabs.inventory()), [second, first]);

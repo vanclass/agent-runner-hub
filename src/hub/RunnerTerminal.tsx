@@ -16,6 +16,7 @@ export function RunnerTerminal({ session, failureActions, recover }: {
   const [confirmRestart, setConfirmRestart] = useState<{ session: RunnerSession; invoker: HTMLElement }>();
   const crash = session.failure;
   const showingCrash = !!crash && (session.view.status !== 'running' || session.recoveringCrash || showCrash);
+  const showingSavedOutput = showingCrash && (!session.presentation.hasOutput || showCrash) && crash.output;
   const diagnostics = session.diagnostics;
   const retainedDiagnostic = showingCrash && crash && tr(failureDiagnostic(crash));
   return <section className="runner-terminal" aria-label={t('terminal.label')}>
@@ -56,10 +57,10 @@ export function RunnerTerminal({ session, failureActions, recover }: {
         {t('lifecycle.dismissLog')}
       </button>
     </div>}
-    {showingCrash && crash?.output ? <section className="runner-failure-output" aria-label={t('lifecycle.crashOutput')}>
+    {showingSavedOutput && crash ? <section className="runner-failure-output" aria-label={t('lifecycle.crashOutput')}>
       <div>{t('lifecycle.crashOutput')}</div>
       {crash.truncated && <div>{t('lifecycle.crashOutputTruncated')}</div>}
-      <pre tabIndex={0}>{crash.output}</pre>
+      <pre tabIndex={0}>{showingSavedOutput}</pre>
     </section> : <RunnerLogViewport key={session.view.id} session={session} />}
     {confirmRestart?.session === session && <RunnerRecoveryConfirmation invoker={confirmRestart.invoker}
       onCancel={() => setConfirmRestart(undefined)} onConfirm={() => {

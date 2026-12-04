@@ -80,7 +80,7 @@ export type ControlSnapshot = { state: 'connecting' | 'ready' | 'disconnected';
   observationCurrent?: boolean; coverage?: string[]; subscription?: number | null;
   deliveryIncomplete?: boolean;
   generatedImagesSupported?: boolean; presentationSupported?: boolean; presentationGeneration?: number;
-  terminalGeometrySupported?: boolean; features?: FeatureSnapshot };
+  terminalGeometrySupported?: boolean; terminalGeometryRecoverySupported?: boolean; features?: FeatureSnapshot };
 
 export type CommandAttempt = { admission: FeatureAdmission; result?: ControlResult;
   state: 'pending' | 'completed' | 'not-sent' | 'unknown' };

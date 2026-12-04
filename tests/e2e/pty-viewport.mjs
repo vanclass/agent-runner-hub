@@ -8,7 +8,9 @@ const ansi = [
   ['38;5;16', 'IndexedBlack'], ['38;5;231', 'IndexedWhite'],
   ['38;2;16;17;18', 'RgbDark'], ['38;2;250;249;248', 'RgbLight'],
 ];
-const terminalSample = ['Ordinary', '한국어 English', ...ansi.map(([code, label]) => `\x1b[${code}m${label}\x1b[0m`),
+const swatches = ansi.map(([code, label]) => `\x1b[${code}m${label}\x1b[0m`);
+// Share a row for the RGB swatches so the 24-row fixture can show its startup line too.
+const terminalSample = ['Ordinary', '한국어 English', ...swatches.slice(0, -2), swatches.slice(-2).join(' '),
   '\x1b[1;32mSuccess\x1b[0m \x1b[1;33mWarning\x1b[0m \x1b[1;31mError\x1b[0m'].join('\r\n');
 
 async function exerciseCoordinatedFits(page, expect) {
@@ -38,7 +40,7 @@ async function exerciseCoordinatedFits(page, expect) {
           return { status: 'rejected', code: 'TERMINAL_GEOMETRY_NOT_READY' };
         }
         const native_resize = fixture.mode === 'rejected' ? 'not_started'
-          : ['confirmed-uncertain', 'expiry'].includes(fixture.mode) ? 'uncertain' : 'submitted';
+          : fixture.mode === 'expiry' ? 'uncertain' : 'submitted';
         return accepted('applying', { native_resize, remaining_ms: fixture.mode === 'expiry' ? 200 : 4000 });
       }
       if (op === 'status') {
@@ -46,11 +48,25 @@ async function exerciseCoordinatedFits(page, expect) {
           fixture.readback = true;
           return accepted('applying', { native_columns: null, native_rows: null });
         }
-        return accepted('applying', { native_columns: fixture.target.columns, native_rows: fixture.target.rows });
+        const dimensions = { native_columns: fixture.target.columns, native_rows: fixture.target.rows };
+        if (fixture.mode === 'unconfirmed')
+          return accepted('unconfirmed', { ...dimensions, native_resize_settled: fixture.allowRecovery });
+        return accepted('applying', { ...dimensions, native_resize_settled: true });
       }
       if (op === 'finish') {
+        if (fixture.mode === 'recover') {
+          fixture.mode = 'unconfirmed';
+          emit('Durable while suspended\r\n');
+          return { status: 'rejected', code: 'TERMINAL_GEOMETRY_TRANSITION_INACTIVE' };
+        }
         emit('Queued publication\r\n' + (fixture.mode === 'fit' ? 'Activity\r\n' + paused : ''));
         return accepted('finished');
+      }
+      if (op === 'recover') {
+        const fitting = request.rows === fixture.target.rows && request.columns === fixture.target.columns;
+        if (!fixture.allowRecovery || !fitting) return { status: 'rejected' };
+        emit('Activity\r\n' + paused);
+        return accepted('recovered');
       }
       if (op === 'cancel') {
         emit('Cancelled publication\r\nActivity\r\n' + paused);
@@ -109,7 +125,7 @@ async function exerciseCoordinatedFits(page, expect) {
     fixture.retirement = '\x1b[?25l\x1b[1A\r\x1b[2K\r\x1b[1B\x1b[2K\r\x1b[1B\x1b[2K\x1b[2A';
     return Math.ceil(fixture.session.terminal._core._renderService.dimensions.css.cell.width * 40 + 15);
   });
-  await width(exactMargin, 'confirmed-uncertain');
+  await width(exactMargin, 'confirmed-fit');
   await expect.poll(async () => (await trace()).find(item => item.op === 'finish')?.cols).toBe(40);
   await expect.poll(async () => (await trace()).at(-1)?.op).toBe('ack');
   await width(500, 'rejected');
@@ -118,15 +134,43 @@ async function exerciseCoordinatedFits(page, expect) {
   expect((await trace()).at(-1).cols).toBe(40);
   await expect(rows).toContainText(paused);
 
-  await page.evaluate(() => { window.__geometry.retirement = '\r\x1b[2K\x1b[1A\x1b[2K'; });
-  await width(600, 'expiry');
+  await page.evaluate(async () => {
+    const { __geometry: fixture, __nativeFixture: bridge } = window;
+    fixture.trace.length = 0;
+    fixture.mode = 'recover';
+    fixture.retirement = '\r\x1b[2K\x1b[1A\x1b[2K';
+    fixture.host.style.width = '520px';
+    bridge.sessions.get('pty-1').control.terminalGeometryRecoverySupported = true;
+    await bridge.publish('pty-1');
+  });
+  await expect(rows).toContainText('Durable while suspended');
+  await expect.poll(async () => (await trace()).filter(item => item.op === 'status').length).toBeGreaterThan(2);
+  expect((await trace()).filter(item => item.op === 'recover')).toHaveLength(0);
+  await page.evaluate(() => { window.__geometry.allowRecovery = true; });
+  await expect(rows).toContainText(paused);
+  const recovered = await trace();
+  const receipt = recovered.find(item => item.op === 'recover');
+  expect(receipt.request.transition).toBe(recovered.find(item => item.op === 'apply').request.transition);
+  expect(receipt.cols).toBe(receipt.request.columns);
+  expect(recovered.filter(item => item.op === 'prepare')).toHaveLength(1);
+
+  await page.evaluate(async () => {
+    const { __geometry: fixture, __nativeFixture: bridge } = window;
+    fixture.trace.length = 0;
+    fixture.mode = 'expiry';
+    fixture.retirement = '\r\x1b[2K\x1b[1A\x1b[2K';
+    fixture.host.style.width = '600px';
+    bridge.sessions.get('pty-1').control.terminalGeometryRecoverySupported = false;
+    await bridge.publish('pty-1');
+  });
+  const recoveredColumns = receipt.cols;
   await expect.poll(() => page.evaluate(async () => {
     const { tr } = await import('/src/hub/i18n.ts');
     return window.__geometry.session.diagnostics.map(tr);
   })).toContain('Terminal fitting is suspended (native-readback). Output may continue, but live progress may be hidden until this Runner session is restarted.');
   const uncertain = await trace();
   expect(uncertain.slice(0, 4).map(item => item.op)).toEqual(['prepare', 'ack', 'apply', 'apply']);
-  expect(uncertain.slice(4).every(item => item.op === 'status' && item.cols === 40)).toBe(true);
+  expect(uncertain.slice(4).every(item => item.op === 'status' && item.cols === recoveredColumns)).toBe(true);
   expect(uncertain.length).toBeGreaterThan(4);
   await expect(rows).not.toContainText(paused);
   await width(650, 'fit');

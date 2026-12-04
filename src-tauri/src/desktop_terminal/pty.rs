@@ -46,6 +46,7 @@ pub struct Session {
     killer: Mutex<Option<ProcessKiller>>,
     #[cfg(windows)] job: Mutex<Option<Arc<job::Job>>>,
     #[cfg(windows)] control: Mutex<Option<Arc<control::Client>>>,
+    #[cfg(windows)] geometry: Mutex<Option<control::geometry::NativeTransition>>,
     #[cfg(windows)] clipboard: Mutex<clipboard::ClipboardFiles>,
     closing: AtomicBool,
     exit_finished: AtomicBool,
@@ -162,41 +163,108 @@ impl Session {
     #[cfg(windows)]
     pub fn terminal_geometry(&self, request: control::geometry::Request, generation: u64)
         -> Result<serde_json::Value, String> {
-        use std::time::{Duration, Instant};
+        use control::geometry::{NativeResize, NativeTransition, Request};
+        use std::time::Instant;
         let client = self.control.lock().unwrap().clone().ok_or("Runner control unavailable")?;
-        let target = match &request {
-            control::geometry::Request::Apply { rows, columns, .. } => {
-                if *columns > i16::MAX as u16 || *rows > i16::MAX as u16 {
-                    return Err("Terminal geometry exceeds the native coordinate range".into());
-                }
-                Some(size(*columns, *rows)?)
+        let mut geometry = self.geometry.lock().map_err(|e| e.to_string())?;
+        if let Request::Prepare { old_rows, old_columns, rows, columns } = &request {
+            if geometry.as_ref().is_some_and(|fit| matches!(fit.resize, NativeResize::Submitted { .. }
+                | NativeResize::Applied | NativeResize::Uncertain)) {
+                return Err("PTY has an unresolved geometry transition".into());
             }
-            _ => None,
-        };
-        let sent = Instant::now();
-        let mut reply = client.geometry(request, generation)?;
-        if let Some(target) = target.filter(|_| reply["status"] == "accepted" && reply["transition_phase"] == "applying") {
-            let remaining = reply["remaining_ms"].as_u64().filter(|ms| *ms > 0 && *ms <= control::geometry::LEASE.as_millis() as u64)
-                .ok_or("Invalid terminal geometry lease")?;
-            let master = self.master.lock().map_err(|e| e.to_string())?;
-            let snapshot = client.snapshot();
-            let result = match master.as_ref() {
-                Some(master) if !self.closing.load(Ordering::Acquire) && snapshot.state == "ready"
-                    && snapshot.presentation_generation == generation && sent.elapsed() < Duration::from_millis(remaining) => {
-                    if master.resize(target).is_ok() { "submitted" } else { "uncertain" }
-                }
-                _ => "not_started",
-            };
-            reply["native_resize"] = serde_json::json!(result);
+            let reply = client.geometry(request.clone(), generation)?;
+            if reply["status"] == "accepted" && reply["transition_phase"] == "preparing" {
+                let token = reply["transition"].as_str().ok_or("Missing terminal geometry transition")?;
+                *geometry = Some(NativeTransition { generation, token: token.into(),
+                    previous: (*old_rows, *old_columns), target: (*rows, *columns), resize: NativeResize::Ready });
+            }
+            return Ok(reply);
         }
+        let token = match &request {
+            Request::Apply { transition, .. } | Request::Finish { transition, .. }
+            | Request::Cancel { transition } | Request::Status { transition }
+            | Request::Recover { transition, .. } => transition,
+            Request::Prepare { .. } => unreachable!(),
+        };
+        let fit = geometry.as_mut().filter(|fit| fit.generation == generation && &fit.token == token)
+            .ok_or("Terminal geometry transition does not belong to this PTY and control generation")?;
+        match &request {
+            Request::Apply { rows, columns, .. } => {
+                if fit.resize != NativeResize::Ready || (*rows, *columns) != fit.target {
+                    return Err("Native resize is unavailable for this terminal geometry transition".into());
+                }
+                return self.apply_geometry(&client, request, fit);
+            }
+            Request::Recover { rows, columns, .. } | Request::Finish { rows, columns, .. }
+                if fit.settled_size() != Some((*rows, *columns)) => {
+                return Err("Native terminal resize settlement is unverified".into());
+            }
+            Request::Cancel { .. } if !matches!(fit.resize, NativeResize::Ready | NativeResize::NotStarted) => {
+                return Err("A native resize may have been submitted for this transition".into());
+            }
+            _ => {}
+        }
+        let status = matches!(&request, Request::Status { .. });
+        let mut reply = client.geometry(request, generation)?;
+        if status {
+            fit.settle_from_status(&reply, Instant::now());
+            reply["native_resize_settled"] = serde_json::json!(fit.settled_size()
+                .is_some_and(|size| NativeTransition::readback_matches(&reply, size)));
+        } else if reply["status"] == "accepted"
+            && matches!(reply["transition_phase"].as_str(), Some("finished" | "recovered" | "cancelled")) {
+            *geometry = None;
+        }
+        Ok(reply)
+    }
+
+    #[cfg(windows)]
+    fn apply_geometry(&self, client: &control::Client, request: control::geometry::Request,
+        fit: &mut control::geometry::NativeTransition) -> Result<serde_json::Value, String> {
+        use control::geometry::{NativeResize, LEASE};
+        use std::time::{Duration, Instant};
+        let (rows, columns) = fit.target;
+        if rows > i16::MAX as u16 || columns > i16::MAX as u16 {
+            return Err("Terminal geometry exceeds the native coordinate range".into());
+        }
+        let target = size(columns, rows)?;
+        let sent = Instant::now();
+        fit.resize = NativeResize::NotStarted;
+        let mut reply = client.geometry(request, fit.generation)?;
+        if reply["status"] != "accepted" || reply["transition_phase"] != "applying" {
+            if reply["status"] == "rejected" && reply["code"] == "TERMINAL_GEOMETRY_NOT_READY" {
+                fit.resize = NativeResize::Ready;
+            }
+            return Ok(reply);
+        }
+        let remaining = reply["remaining_ms"].as_u64().filter(|ms| *ms > 0 && *ms <= LEASE.as_millis() as u64)
+            .ok_or("Invalid terminal geometry lease")?;
+        let deadline = sent + Duration::from_millis(remaining);
+        let master = self.master.lock().map_err(|e| e.to_string())?;
+        let snapshot = client.snapshot();
+        let mut outcome = "not_started";
+        if let Some(master) = master.as_ref().filter(|_| !self.closing.load(Ordering::Acquire)
+            && snapshot.state == "ready" && snapshot.presentation_generation == fit.generation && Instant::now() < deadline) {
+            if master.resize(target).is_ok() {
+                fit.resize = NativeResize::Submitted { deadline };
+                outcome = "submitted";
+            } else {
+                fit.resize = NativeResize::Uncertain;
+                outcome = "uncertain";
+            }
+        }
+        reply["native_resize"] = serde_json::json!(outcome);
         Ok(reply)
     }
 
     pub fn resize(&self, cols: u16, rows: u16) -> Result<(), String> {
         let dimensions = size(cols, rows)?;
         if self.closing.load(Ordering::Acquire) { return Err("PTY is closing".into()); }
-        self.master.lock().map_err(|e| e.to_string())?.as_ref()
-            .ok_or("PTY has exited")?.resize(dimensions).map_err(|e| e.to_string())
+        let master = self.master.lock().map_err(|e| e.to_string())?;
+        #[cfg(windows)]
+        if self.job.lock().map_err(|e| e.to_string())?.is_some() {
+            return Err("Controlled Runner PTYs require a coordinated resize".into());
+        }
+        master.as_ref().ok_or("PTY has exited")?.resize(dimensions).map_err(|e| e.to_string())
     }
 
     pub fn acknowledge(&self, sequence: u64) -> Result<(), String> {
@@ -273,6 +341,7 @@ impl Sessions {
             killer: Mutex::new(None), closing: AtomicBool::new(false), exit_finished: AtomicBool::new(false),
             #[cfg(windows)] job: Mutex::new(None),
             #[cfg(windows)] control: Mutex::new(None),
+            #[cfg(windows)] geometry: Mutex::new(None),
             #[cfg(windows)] clipboard: Mutex::new(clipboard::ClipboardFiles::default()),
             startup_ready: Mutex::new(!cfg!(windows)), started: Condvar::new(),
             acknowledged: Mutex::new(0), drained: Condvar::new() });

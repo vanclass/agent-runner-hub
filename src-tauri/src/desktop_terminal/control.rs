@@ -204,6 +204,7 @@ pub struct Snapshot {
     pub presentation_supported: bool,
     pub presentation_generation: u64,
     pub terminal_geometry_supported: bool,
+    pub terminal_geometry_recovery_supported: bool,
 }
 impl Default for Snapshot {
     fn default() -> Self {
@@ -213,7 +214,8 @@ impl Default for Snapshot {
             delivery_incomplete: false,
             references: References::default(),
             clipboard_staging: false, generated_images_supported: false, features: features::Features::default(),
-            presentation_supported: false, presentation_generation: 0, terminal_geometry_supported: false }
+            presentation_supported: false, presentation_generation: 0, terminal_geometry_supported: false,
+            terminal_geometry_recovery_supported: false }
     }
 }
 
@@ -271,7 +273,9 @@ impl Protocol {
         }
         if self.connection.is_some() { return Err("Unexpected repeated control hello"); }
         self.connection = Some(connection.into());
-        self.snapshot.terminal_geometry_supported = geometry::supported(&packet["terminal_geometry"]);
+        let geometry = &packet["terminal_geometry"];
+        self.snapshot.terminal_geometry_supported = geometry::supported(geometry);
+        self.snapshot.terminal_geometry_recovery_supported = geometry::recovery_supported(geometry);
         Ok(())
     }
     fn recovering_direct(&self) -> bool {
@@ -299,6 +303,7 @@ impl Protocol {
         self.snapshot.presentation_generation = verified.snapshot.presentation_generation;
         self.snapshot.presentation_supported = false;
         self.snapshot.terminal_geometry_supported = verified.snapshot.terminal_geometry_supported;
+        self.snapshot.terminal_geometry_recovery_supported = verified.snapshot.terminal_geometry_recovery_supported;
         self.snapshot.state = "connecting".into();
         self.snapshot.observation = None;
         self.snapshot.activity = Activity::Unknown;
@@ -402,7 +407,8 @@ impl Protocol {
     fn geometry_request(&mut self, request: geometry::Request, generation: u64,
         completion: presentation::Completion, key: &str) -> Result<Vec<u8>, &'static str> {
         if generation != self.snapshot.presentation_generation || self.snapshot.state != "ready"
-            || !self.snapshot.terminal_geometry_supported || self.recovering_direct() {
+            || !self.snapshot.terminal_geometry_supported || self.recovering_direct()
+            || matches!(&request, geometry::Request::Recover { .. }) && !self.snapshot.terminal_geometry_recovery_supported {
             return Err("Terminal geometry is unavailable for this control generation");
         }
         let fields = serde_json::to_value(request).map_err(|_| "Invalid terminal geometry request")?;
@@ -629,6 +635,7 @@ impl Protocol {
             .map(|(id, p)| (*id, self.written_bytes <= p.wire_start)));
         self.snapshot.generated_images_supported = false;
         self.snapshot.terminal_geometry_supported = false;
+        self.snapshot.terminal_geometry_recovery_supported = false;
         for pending in self.pending.values_mut() {
             if let Some(delivery) = &mut pending.presentation {
                 delivery.settle(Err("Presentation transport disconnected; coverage is unverified".into()));

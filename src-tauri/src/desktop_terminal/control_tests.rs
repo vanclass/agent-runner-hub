@@ -60,6 +60,9 @@ fn geometry_v1_uses_the_hello_identity_and_keeps_apply_dimensions_native() {
     assert!(p.public_snapshot().terminal_geometry_supported);
     p.snapshot.state = "ready".into();
     let generation = p.snapshot.presentation_generation;
+    let recover = || geometry::Request::Recover { transition: "a".repeat(32), rows: 20, columns: 40 };
+    assert!(!p.public_snapshot().terminal_geometry_recovery_supported);
+    assert!(p.geometry_request(recover(), generation, std::sync::mpsc::channel().0, "private").is_err());
     let request = || geometry::Request::Apply { transition: "a".repeat(32), rows: 20, columns: 40 };
     let (send, receive) = std::sync::mpsc::channel();
     assert!(p.geometry_request(request(), generation + 1, send.clone(), "private").is_err());
@@ -77,7 +80,51 @@ fn geometry_v1_uses_the_hello_identity_and_keeps_apply_dimensions_native() {
     let result = receive.recv().unwrap().unwrap();
     assert_eq!(result["code"], "TERMINAL_GEOMETRY_NOT_READY");
     assert!(result.get("connection_id").is_none() && p.snapshot.results.is_empty());
+
+    advertised["terminal_geometry"]["operations"].as_array_mut().unwrap().push(json!("terminal_geometry.recover"));
+    let mut p = Protocol::new(42, "expected".into());
+    p.hello(&advertised).unwrap();
+    assert!(p.public_snapshot().terminal_geometry_recovery_supported);
+    p.snapshot.state = "ready".into();
+    let (send, receive) = std::sync::mpsc::channel();
+    let wire: Value = serde_json::from_slice(&p.geometry_request(recover(), p.snapshot.presentation_generation, send, "private").unwrap()).unwrap();
+    assert_eq!(wire["operation"], "terminal_geometry.recover");
+    assert_eq!(wire["transition"], "a".repeat(32));
+    assert_eq!(wire["rows"], 20);
+    assert_eq!(wire["columns"], 40);
+    let mut reply = packet(p.next, "accepted", "completed");
+    reply["transition_phase"] = json!("recovered");
+    p.response(reply).unwrap();
+    assert_eq!(receive.recv().unwrap().unwrap()["transition_phase"], "recovered");
 }
+#[cfg(windows)]
+#[test]
+fn geometry_settlement_cannot_be_inferred_after_expiry() {
+    use geometry::{NativeResize, NativeTransition};
+    use std::time::Instant;
+    let deadline = Instant::now() + geometry::LEASE;
+    let mut fit = NativeTransition { generation: 1, token: "a".repeat(32),
+        previous: (20, 80), target: (20, 40), resize: NativeResize::Submitted { deadline } };
+    let mut reply = json!({"status":"accepted", "transition_phase":"applying", "native_rows":20, "native_columns":80});
+    fit.settle_from_status(&reply, Instant::now());
+    assert_eq!(fit.settled_size(), None);
+    reply["native_columns"] = json!(40);
+    fit.settle_from_status(&reply, deadline);
+    assert_eq!(fit.settled_size(), None);
+    reply["transition_phase"] = json!("unconfirmed");
+    fit.settle_from_status(&reply, Instant::now());
+    assert_eq!(fit.settled_size(), None);
+    reply["transition_phase"] = json!("applying");
+    fit.settle_from_status(&reply, Instant::now());
+    assert_eq!(fit.settled_size(), Some((20, 40)));
+
+    fit.resize = NativeResize::Uncertain;
+    fit.settle_from_status(&reply, Instant::now());
+    assert_eq!(fit.settled_size(), None);
+    fit.resize = NativeResize::NotStarted;
+    assert_eq!(fit.settled_size(), Some((20, 80)));
+}
+
 #[test]
 fn event_coverage_precedes_baseline_and_gap_restarts_delivery() {
     let mut p = Protocol::new(42, "expected".into());

@@ -12,7 +12,12 @@ pub fn supported(capability: &Value) -> bool {
         .is_some_and(|ops| OPERATIONS.iter().all(|operation| ops.contains(&json!(operation))))
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+pub fn recovery_supported(capability: &Value) -> bool {
+    supported(capability) && capability["operations"].as_array()
+        .is_some_and(|ops| ops.contains(&json!("terminal_geometry.recover")))
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "operation", deny_unknown_fields)]
 pub enum Request {
     #[serde(rename = "terminal_geometry.prepare")]
@@ -25,6 +30,58 @@ pub enum Request {
     Finish { transition: String, rows: u16, columns: u16 },
     #[serde(rename = "terminal_geometry.cancel")]
     Cancel { transition: String },
+    #[serde(rename = "terminal_geometry.recover")]
+    Recover { transition: String, rows: u16, columns: u16 },
+}
+
+#[cfg(windows)]
+pub type Dimensions = (u16, u16);
+
+#[cfg(windows)]
+#[derive(Clone, Copy, PartialEq)]
+pub enum NativeResize {
+    Ready,
+    NotStarted,
+    Submitted { deadline: std::time::Instant },
+    Uncertain,
+    Applied,
+}
+
+#[cfg(windows)]
+pub struct NativeTransition {
+    pub generation: u64,
+    pub token: String,
+    pub previous: Dimensions,
+    pub target: Dimensions,
+    pub resize: NativeResize,
+}
+
+#[cfg(windows)]
+impl NativeTransition {
+    pub fn settle_from_status(&mut self, reply: &Value, now: std::time::Instant) {
+        // During the authenticated writer hold, apply has confirmed the distinct
+        // previous size and the PTY owner has sent exactly one resize. A target
+        // readback in that interval witnesses the change under the exclusive
+        // writer contract. After expiry, a matching snapshot alone can't do so.
+        if let NativeResize::Submitted { deadline } = self.resize {
+            if now < deadline && reply["status"] == "accepted" && reply["transition_phase"] == "applying"
+                && self.previous != self.target && Self::readback_matches(reply, self.target) {
+                self.resize = NativeResize::Applied;
+            }
+        }
+    }
+
+    pub fn settled_size(&self) -> Option<Dimensions> {
+        match self.resize {
+            NativeResize::NotStarted => Some(self.previous),
+            NativeResize::Applied => Some(self.target),
+            _ => None,
+        }
+    }
+
+    pub fn readback_matches(reply: &Value, (rows, columns): Dimensions) -> bool {
+        reply["native_rows"] == rows && reply["native_columns"] == columns
+    }
 }
 
 pub fn response(packet: &Value) -> Result<Value, String> {

@@ -94,9 +94,22 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
       window.__releaseCapture();
       return window.__restartOwner.get(id) === window.__originals[1];
     }, ids[1])).toBe(true);
-    await page.evaluate(id => window.__restartOwner.close(id), ids[1]);
+    await page.evaluate(async id => {
+      const session = window.__restartOwner.get(id);
+      window.__nativeFixture.emit('pty-2', 'Closed tab history\r\n');
+      await session.presentation.drained();
+      window.__restartOwner.close(id);
+    }, ids[1]);
     await expect.poll(() => page.evaluate(() => window.__originals[1].reusableIdle)).toBe(true);
-    expect(await page.evaluate(() => window.__restartOwner.allocate('/fixture/install').session === window.__originals[1])).toBe(true);
+    expect(await page.evaluate(async priorId => {
+      const { session } = window.__restartOwner.allocate('/fixture/install');
+      window.__nativeFixture.emit('pty-2', 'New tab output\r\n');
+      await session.presentation.drained();
+      const buffer = session.terminal.buffer.normal;
+      const output = Array.from({ length: buffer.length }, (_, i) => buffer.getLine(i).translateToString(true)).join('\n');
+      return { reused: session === window.__originals[1], newId: session.view.id !== priorId,
+        oldOutput: output.includes('Closed tab history'), newOutput: output.includes('New tab output') };
+    }, ids[1])).toEqual({ reused: true, newId: true, oldOutput: false, newOutput: true });
     await cleanup(page);
   });
   test('global restart sidebar projects outstanding items and removes exact results during active work', async ({ page }, info) => {
@@ -349,11 +362,11 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
         // Background replacements settle owned cleanup while retaining diagnostics for inspection.
         expect(await page.evaluate(() => window.__nativeFixture.closed))
           .toEqual(path === 'visible' ? ['pty-1'] : ['pty-1', 'pty-2']);
-        expect(await page.evaluate(() => window.__restartOwner.failures.length)).toBeGreaterThan(0);
-        if (path !== 'speculative') expect(await page.evaluate(() => {
-          const o = window.__restartOwner;
-          return o.failures.some(f => o.getFailure(f.id) === window.__originals[0]);
-        })).toBe(true);
+        expect(await page.evaluate(path => {
+          const o = window.__restartOwner, original = window.__originals[0];
+          return path === 'visible' ? o.get(original.view.id)?.terminal === original.terminal
+            : o.failures.some(f => path === 'speculative' || o.getFailure(f.id) === original);
+        }, path)).toBe(true);
         await cleanup(page);
       });
     }
@@ -772,14 +785,47 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
     expect((await snapshot(page)).restarted).toBe(0);
     expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual(['pty-1']);
     const retained = await page.evaluate(() => {
-      const o = window.__restartOwner, s = o.getFailure(o.failures[0].id);
-      return { same: s === window.__originals[0], status: o.getSnapshot()[0].status,
+      const o = window.__restartOwner, original = window.__originals[0], s = o.get(original.view.id);
+      return { same: s.terminal === original.terminal, status: s.view.status,
         log: Array.from({ length: s.terminal.buffer.active.length }, (_, i) => s.terminal.buffer.active.getLine(i).translateToString()).join('\n') };
     });
     expect(retained.same).toBe(true); expect(retained.status).toBe('failed');
     expect(retained.log).toContain('RETAIN_LAUNCH_FAILURE_LOG');
     await cleanup(page);
   });
+
+  for (const kind of ['individual', 'global']) {
+    test(`${kind} restart retains styled scrollback and appends successor output`, async ({ page }) => {
+      await owner(page);
+      await page.evaluate(kind => {
+        const [session] = window.__originals, owner = window.__restartOwner;
+        const lines = Array.from({ length: session.terminal.rows + 5 }, (_, i) => 'Committed row ' + i);
+        const data = '\x1b[1;38;2;11;22;33m' + lines.join('\r\n') + '\x1b[0m\r\n';
+        return new Promise(resolve => session.terminal.write(data, resolve)).then(() => {
+          if (kind === 'global') owner.restartAll();
+          else owner.restartRunner(session.view.id);
+        });
+      }, kind);
+      await expect.poll(async () => (await snapshot(page)).restarted).toBe(1);
+      const retained = await page.evaluate(async () => {
+        const [original] = window.__originals, next = window.__restartOwner.get(original.view.id);
+        window.__nativeFixture.emit('pty-2', '\x1b[HSuccessor only\r\n');
+        await next.presentation.drained();
+        const buffer = next.terminal.buffer.normal;
+        const lines = Array.from({ length: buffer.length }, (_, i) => buffer.getLine(i).translateToString(true));
+        const first = lines.indexOf('Committed row 0'), cell = buffer.getLine(first)?.getCell(0);
+        const successor = lines.indexOf('Successor only');
+        return { same: next.terminal === original.terminal, baseY: buffer.baseY, first, successor,
+          color: cell?.getFgColor(), bold: !!cell?.isBold(),
+          count: lines.filter(line => line === 'Committed row 0' || line === 'Successor only').length };
+      });
+      expect(retained).toMatchObject({ same: true, first: expect.any(Number), color: 0x0b1621, bold: true, count: 2 });
+      expect(retained.first).toBeGreaterThanOrEqual(0);
+      expect(retained.successor).toBeGreaterThan(retained.first);
+      expect(retained.baseY).toBeGreaterThan(0);
+      await cleanup(page);
+    });
+  }
 
   test('global restart unconfirmed exit keeps original log resources and never launches a replacement', async ({ page }) => {
     await owner(page); await page.clock.install();

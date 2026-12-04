@@ -40,12 +40,13 @@ export class RunnerTabRestoration {
     return { ...tab, launchOnOpen: retryOnOpen, manualRecoveryRequired: true as const };
   }
 
-  capture(terminal: Terminal, exitCode: number | null, diagnostic: HubText): RunnerFailure {
+  capture(terminal: Terminal, exitCode: number | null, diagnostic: HubText, start = 0): RunnerFailure {
     const buffer = terminal.buffer.active;
     const lines: string[] = [];
     let remaining = maxOutputCharacters;
     let truncated = false;
-    for (let index = buffer.length - 1; index >= 0; index--) {
+    const first = Math.max(0, start);
+    for (let index = buffer.length - 1; index >= first; index--) {
       const line = buffer.getLine(index)?.translateToString(true) ?? '';
       if (!lines.length && !line) continue;
       if (line.length > remaining) {
@@ -56,7 +57,7 @@ export class RunnerTabRestoration {
       lines.push(line);
       remaining -= line.length + 1;
       if (remaining < 0) {
-        truncated = index > 0;
+        truncated = index > first;
         break;
       }
     }
