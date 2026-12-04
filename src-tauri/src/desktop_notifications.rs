@@ -1,7 +1,7 @@
-#[path = "desktop_work_displays.rs"]
+#[path = "desktop_notification_displays.rs"]
 mod displays;
 
-use crate::hub_window::{activate, MAIN};
+use crate::hub_window::MAIN;
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, io, ptr::null_mut, sync::Mutex};
 use tauri::{AppHandle, Emitter, EventTarget, Manager, Runtime, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Window, WindowEvent};
@@ -25,8 +25,8 @@ use windows_sys::Win32::{
     },
 };
 
-const TOASTS: &str = "work-completion-toasts";
-const DISPLAYS_CHANGED: &str = "desktop-work-displays-changed";
+const TOASTS: &str = "desktop-notifications";
+const DISPLAYS_CHANGED: &str = "desktop-notification-displays-changed";
 // 카드 너비입니다. 늘리면 더 긴 이름을 표시하고, 줄이면 화면을 덜 가립니다.
 const WIDTH: f64 = 320.0;
 // 작업 영역 여백입니다. 늘리면 화면 가장자리에서 멀어지고, 줄이면 가까워집니다.
@@ -76,8 +76,8 @@ fn report<R: Runtime>(app: &AppHandle<R>, failure: PopupFailure) {
 }
 
 fn emit_failure<R: Runtime>(app: &AppHandle<R>, failure: PopupFailure) {
-    if app.emit_to(EventTarget::webview_window(MAIN), "desktop-work-toasts-failure", &failure).is_err() {
-        eprintln!("Work popup {} failed: {} ({})", failure.operation, failure.code, failure.cause);
+    if app.emit_to(EventTarget::webview_window(MAIN), "desktop-notifications-failure", &failure).is_err() {
+        eprintln!("Notification popup {} failed: {} ({})", failure.operation, failure.code, failure.cause);
     }
 }
 
@@ -209,7 +209,7 @@ unsafe extern "system" fn display_window_proc<R: Runtime>(hwnd: HWND, message: u
 }
 
 #[tauri::command]
-pub async fn desktop_work_toasts_open<R: Runtime>(window: Window<R>) -> Result<(), String> {
+pub async fn desktop_notifications_open<R: Runtime>(window: Window<R>) -> Result<(), String> {
     if window.label() != MAIN { return Err("Expected Hub window".into()); }
     let app = window.app_handle();
     if app.get_webview_window(TOASTS).is_some() { return Ok(()); }
@@ -249,7 +249,7 @@ pub async fn desktop_work_toasts_open<R: Runtime>(window: Window<R>) -> Result<(
 }
 
 fn require_toast<R: Runtime>(window: &Window<R>) -> Result<(), String> {
-    if window.label() == TOASTS { Ok(()) } else { Err("Expected Work toast window".into()) }
+    if window.label() == TOASTS { Ok(()) } else { Err("Expected notification popup window".into()) }
 }
 
 fn settings<R: Runtime>(window: &Window<R>) -> PopupSettings {
@@ -272,7 +272,7 @@ fn update_position<R: Runtime>(app: &AppHandle<R>, reset: bool) {
 }
 
 #[tauri::command]
-pub fn desktop_work_toasts_settings<R: Runtime>(window: Window<R>, settings: PopupSettings) -> Result<(), String> {
+pub fn desktop_notifications_settings<R: Runtime>(window: Window<R>, settings: PopupSettings) -> Result<(), String> {
     if window.label() != MAIN { return Err("Expected Hub window".into()); }
     let state = window.state::<State>();
     let watch_failure = state.watch_failure.lock().unwrap().take();
@@ -290,9 +290,9 @@ pub fn desktop_work_toasts_settings<R: Runtime>(window: Window<R>, settings: Pop
 }
 
 #[tauri::command]
-pub fn desktop_work_toasts_ready<R: Runtime>(window: Window<R>) -> Result<(), String> {
+pub fn desktop_notifications_ready<R: Runtime>(window: Window<R>) -> Result<(), String> {
     require_toast(&window)?;
-    window.emit_to(EventTarget::webview_window(MAIN), "desktop-work-toasts-ready", ())
+    window.emit_to(EventTarget::webview_window(MAIN), "desktop-notifications-ready", ())
         .map_err(|e| e.to_string())
 }
 
@@ -302,19 +302,17 @@ pub enum ClientFailure {
     Listen,
     Ready,
     Region,
-    Clipboard,
-    Activate,
+    Click,
 }
 
 #[tauri::command]
-pub fn desktop_work_toasts_client_failure<R: Runtime>(window: Window<R>, failure: ClientFailure) -> Result<(), String> {
+pub fn desktop_notifications_client_failure<R: Runtime>(window: Window<R>, failure: ClientFailure) -> Result<(), String> {
     require_toast(&window)?;
     let (operation, code, cause) = match failure {
         ClientFailure::Listen => ("listen-for-cards", "WORK_POPUP_STATE_LISTEN_FAILED", "Toast state listener registration rejected"),
         ClientFailure::Ready => ("signal-ready", "WORK_POPUP_READY_FAILED", "Readiness command rejected"),
         ClientFailure::Region => ("dispatch-region", "WORK_POPUP_REGION_DISPATCH_FAILED", "Native region command rejected"),
-        ClientFailure::Clipboard => ("copy-revision", "WORK_POPUP_CLIPBOARD_FAILED", "Clipboard write rejected"),
-        ClientFailure::Activate => ("dispatch-click", "WORK_POPUP_CLICK_DISPATCH_FAILED", "Native click command rejected"),
+        ClientFailure::Click => ("dispatch-click", "WORK_POPUP_CLICK_DISPATCH_FAILED", "Native click command rejected"),
     };
     // Renderer reports are already scoped to a failure streak or a single click.
     let app = window.app_handle();
@@ -323,7 +321,7 @@ pub fn desktop_work_toasts_client_failure<R: Runtime>(window: Window<R>, failure
 }
 
 #[tauri::command]
-pub fn desktop_work_displays<R: Runtime>(window: Window<R>) -> Result<Vec<displays::Display>, String> {
+pub fn desktop_notification_displays<R: Runtime>(window: Window<R>) -> Result<Vec<displays::Display>, String> {
     if window.label() != MAIN { return Err("Expected Hub window".into()); }
     let app = window.app_handle();
     match displays::options(app) {
@@ -340,7 +338,7 @@ pub fn desktop_work_displays<R: Runtime>(window: Window<R>) -> Result<Vec<displa
 }
 
 #[tauri::command]
-pub fn desktop_work_toasts_region<R: Runtime>(window: Window<R>, regions: Vec<CardRect>, generation: u32) -> Result<(), String> {
+pub fn desktop_notifications_region<R: Runtime>(window: Window<R>, regions: Vec<CardRect>, generation: u32) -> Result<(), String> {
     require_toast(&window)?;
     let toast = window.clone();
     window.run_on_main_thread(move || {
@@ -428,32 +426,21 @@ fn shape(hwnd: HWND, cards: Vec<CardRect>) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn desktop_work_toasts_activate<R: Runtime>(
-    window: Window<R>, tab_id: Option<String>, work_id: Option<String>, project_notice: Option<String>,
-    generation: u32, activate_hub: bool,
-) -> Result<(), String> {
+pub fn desktop_notifications_click<R: Runtime>(window: Window<R>, id: String, generation: u32) -> Result<(), String> {
     require_toast(&window)?;
-    let click = match (tab_id, work_id, project_notice) {
-        (Some(tab), Some(work), None) =>
-            serde_json::json!({ "tabId": tab, "workId": work, "activateHub": activate_hub }),
-        (None, None, Some(notice)) => serde_json::json!({ "projectNotice": notice }),
-        _ => return Err("Expected a Runner work or Project notification identity".into()),
-    };
     let toast = window.clone();
     window.run_on_main_thread(move || {
         let settings = settings(&toast);
         if !settings.enabled || settings.generation != generation { return; }
         let app = toast.app_handle();
         let Some(main) = app.get_webview_window(MAIN) else { return };
-        if click["activateHub"].as_bool() == Some(true) && activate(&main).is_err() {
-            emit_failure(app, failure(app, "activate-hub", "WORK_POPUP_ACTIVATE_FAILED", "Could not restore Hub window"));
-        }
-        if main.emit_to(EventTarget::webview_window(MAIN), "desktop-work-toast-clicked",
-            click).is_err() {
+        if main.emit_to(EventTarget::webview_window(MAIN), "desktop-notification-clicked",
+            serde_json::json!({ "id": id, "generation": generation })).is_err() {
             emit_failure(app, failure(app, "send-click", "WORK_POPUP_CLICK_EVENT_FAILED", "Toast click event rejected"));
         }
     }).map_err(|e| e.to_string())
 }
+
 
 pub fn on_window_event<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
     if window.label() == MAIN && matches!(event, WindowEvent::Destroyed) {

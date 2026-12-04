@@ -3,7 +3,7 @@ mod desktop_terminal;
 #[cfg(all(feature = "desktop-terminal", any(target_os = "windows", target_os = "macos")))]
 mod desktop_folder;
 #[cfg(all(feature = "desktop-terminal", windows))]
-mod desktop_work_toasts;
+mod desktop_notifications;
 #[cfg(all(feature = "desktop-terminal", windows))]
 mod hub_window;
 #[cfg(all(feature = "desktop-terminal", windows))]
@@ -79,7 +79,7 @@ pub fn run() {
                 let window = instance.webview(window).build()?;
                 #[cfg(windows)]
                 if config.label == "main" {
-                    desktop_work_toasts::watch_displays(window);
+                    desktop_notifications::watch_displays(window);
                 }
                 #[cfg(not(windows))]
                 let _ = window;

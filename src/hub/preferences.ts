@@ -167,9 +167,14 @@ export class HubPreferences {
   get logRetentionDays() { return this.value.hubLogRetentionDays ?? defaultRetentionDays; }
   get terminalTheme() { return this.value.terminalTheme ?? 'follow'; }
   get notificationSounds() { return this.value.notificationSounds ?? {}; }
-  get desktopWorkPopups() { return this.value.desktopWorkPopups ?? false; }
-  get desktopWorkDisplay() { return this.value.desktopWorkDisplay ?? null; }
-  get desktopWorkDisplayName() { return this.value.desktopWorkDisplayName ?? null; }
+  get desktopNotificationPopups() { return this.value.desktopWorkPopups ?? false; }
+  get desktopNotificationDisplay() { return this.value.desktopWorkDisplay ?? null; }
+  get desktopNotificationDisplayName() { return this.value.desktopWorkDisplayName ?? null; }
+  // Version 1 keeps the original storage keys for all popup and display settings.
+  setDesktopNotificationPopups(enabled: boolean) { this.update({ desktopWorkPopups: enabled }); }
+  setDesktopNotificationDisplay(number: number | null, name: string | null) {
+    this.update({ desktopWorkDisplay: number, desktopWorkDisplayName: name });
+  }
   get desktopWorkCopyRevision() { return this.value.desktopWorkCopyRevision ?? false; }
   get desktopWorkActivateHub() { return this.value.desktopWorkActivateHub ?? true; }
   saveNotificationSound(category: NotificationCategory, sound: NotificationSound) {

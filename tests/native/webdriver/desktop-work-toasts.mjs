@@ -6,11 +6,11 @@ import { defineNativeCase, BlockedPrerequisite } from '../../../tools/native-pro
 import { Dom } from '../../../tools/native-probe/dom.mjs';
 import { commandMs, pollMs } from '../../../tools/native-probe/limits.mjs';
 
-const toast = 'work-completion-toasts';
+const toast = 'desktop-notifications';
 const command = (browser, cmd, args = {}) => browser.execute(
   (cmd, args) => window.__TAURI_INTERNALS__.invoke(cmd, args), cmd, args);
 const configure = (browser, display, enabled = true, generation = 0, displayName = null) =>
-  command(browser, 'desktop_work_toasts_settings', { settings: { display, displayName, enabled, generation } });
+  command(browser, 'desktop_notifications_settings', { settings: { display, displayName, enabled, generation } });
 const ready = browser => browser.waitUntil(() => browser.execute(() => !!window.__TAURI_INTERNALS__?.invoke
   && !!document.querySelector('.installation-setup[open]')), { timeout: commandMs });
 
@@ -18,19 +18,19 @@ async function openToasts(browser) {
   await browser.execute(async () => {
     const native = window.__TAURI_INTERNALS__;
     const target = { kind: 'WebviewWindow', label: 'main' };
-    await native.invoke('plugin:event|listen', { event: 'desktop-work-toasts-ready', target,
+    await native.invoke('plugin:event|listen', { event: 'desktop-notifications-ready', target,
       handler: native.transformCallback(() => { window.toastProbeReady = true; }) });
-    await native.invoke('plugin:event|listen', { event: 'desktop-work-toast-clicked', target,
+    await native.invoke('plugin:event|listen', { event: 'desktop-notification-clicked', target,
       handler: native.transformCallback(({ payload }) => { window.toastProbeClick = payload; }) });
   });
-  await command(browser, 'desktop_work_toasts_open');
+  await command(browser, 'desktop_notifications_open');
   await browser.waitUntil(() => browser.execute(() => window.toastProbeReady === true), { timeout: commandMs });
 }
 
-const sendCards = (browser, cards, { copyRevision = false, activateHub = true } = {}) =>
+const sendCards = (browser, cards) =>
   command(browser, 'plugin:event|emit_to', {
-    target: { kind: 'WebviewWindow', label: toast }, event: 'desktop-work-toasts-state',
-    payload: { theme: 'light', language: 'en', generation: 0, cards, copyRevision, activateHub },
+    target: { kind: 'WebviewWindow', label: toast }, event: 'desktop-notifications-state',
+    payload: { theme: 'light', language: 'en', generation: 0, cards },
   });
 
 async function verifyWindowsClipboard(revision, click) {
@@ -86,7 +86,7 @@ async function placement(browser, monitor) {
 export async function prepareRunnerToast(browser, hub, mode, completionOnly = false) {
   let display, monitor;
   if (!completionOnly) {
-    const displays = await command(browser, 'desktop_work_displays');
+    const displays = await command(browser, 'desktop_notification_displays');
     const monitors = await command(browser, 'plugin:window|available_monitors');
     display = displays.find(display => !display.primary) ?? displays.find(display => display.primary);
     assert.ok(display, 'Expected an active Windows display option');
@@ -96,7 +96,7 @@ export async function prepareRunnerToast(browser, hub, mode, completionOnly = fa
   await hub.settings.openMenu('settings');
   await hub.dom.click('[data-menu-item="notification-sounds"]');
   if (mode !== 'disabled') {
-    await hub.dom.click('[data-menu-item="work-popup"]');
+    await hub.dom.click('[data-menu-item="notification-popups"]');
     if (display) {
       await hub.wait(() => hub.dom.state(`[data-menu-item="work-display-${display.number}"]`), 'Display menu unavailable');
       await hub.dom.click(`[data-menu-item="work-display-${display.number}"]`);
@@ -160,10 +160,10 @@ export const desktopWorkToastsCase = defineNativeCase({
   async run(browser) {
     const monitors = await command(browser, 'plugin:window|available_monitors');
     if (monitors.length !== 2) throw new BlockedPrerequisite('This case requires two extended Windows displays');
-    return { monitors, displays: await command(browser, 'desktop_work_displays') };
+    return { monitors, displays: await command(browser, 'desktop_notification_displays') };
   },
   async observe(browser) {
-    const displays = await command(browser, 'desktop_work_displays');
+    const displays = await command(browser, 'desktop_notification_displays');
     assert.equal(displays.length, 2);
     const [primaryDisplay] = displays.filter(display => display.primary);
     assert.equal(displays.filter(display => display.primary).length, 1);
@@ -175,8 +175,9 @@ export const desktopWorkToastsCase = defineNativeCase({
     assert.equal(await hubMonitor(), primary.name);
     await configure(browser, secondaryDisplay.number);
     await openToasts(browser);
-    await sendCards(browser, [{ tabId: 'probe', workId: 'probe', tabName: 'Placement probe',
-      runMode: 'task-run', completedAt: Date.now() }]);
+    await sendCards(browser, [{ id: 'work', title: 'Placement probe', heading: 'Task Published', marker: 'idle',
+      completedAt: Date.now() }, { id: 'project', title: 'Game · Settings · Partial', heading: 'Project Management',
+      marker: 'attention', completedAt: Date.now() }]);
     const shownOnSecondary = await placement(browser, secondary);
     assert.equal(secondaryDisplay.name, secondary.name.split('\\').at(-1));
     await configure(browser, primaryDisplay.number, true, 0, secondaryDisplay.name);
@@ -196,7 +197,7 @@ export const desktopWorkToastsCase = defineNativeCase({
     await browser.switchToWindow(toast);
     try {
       for (let left = -300; left < -295; left++) {
-        await command(browser, 'desktop_work_toasts_region', {
+        await command(browser, 'desktop_notifications_region', {
           regions: [{ left, top: 0, right: left + 20, bottom: 20, radius: 6 }], generation: 1,
         });
       }
@@ -215,7 +216,7 @@ export const desktopWorkToastsCase = defineNativeCase({
     }]);
     await browser.switchToWindow(toast);
     try {
-      const region = (left) => command(browser, 'desktop_work_toasts_region', {
+      const region = (left) => command(browser, 'desktop_notifications_region', {
         regions: [{ left, top: 0, right: left + 20, bottom: 20, radius: 6 }], generation: 1,
       });
       await region(0);
@@ -226,7 +227,7 @@ export const desktopWorkToastsCase = defineNativeCase({
       await region(-301);
       // Two separately detected renderer failure streaks must both reach the Hub log.
       for (let occurrence = 0; occurrence < 2; occurrence++) {
-        await command(browser, 'desktop_work_toasts_client_failure', { failure: 'region' });
+        await command(browser, 'desktop_notifications_client_failure', { failure: 'region' });
       }
     } finally {
       await browser.switchToWindow('main');
@@ -249,29 +250,55 @@ export const desktopWorkToastClickCase = defineNativeCase({
   async run() {},
   async observe(browser) {
     const revision = ' ' + randomUUID() + ' ';
-    const card = { tabId: 'probe', workId: 'copy', tabName: 'Revision probe',
-      runMode: 'task-run', completedAt: Date.now(), revision };
+    const card = { id: 'copy', title: 'Revision probe', heading: 'Task Published', marker: 'idle', completedAt: Date.now() };
+    const project = { id: 'project', title: 'Game · Settings · Partial', heading: 'Project Management',
+      marker: 'attention', completedAt: card.completedAt };
     await configure(browser, null);
     await openToasts(browser);
+    // Exercise the real native click transport with fixture-owned callbacks. The browser tests exercise feature dispatch.
+    await browser.execute(async revision => {
+      const native = window.__TAURI_INTERNALS__;
+      await native.invoke('plugin:event|listen', { event: 'desktop-notification-clicked',
+        target: { kind: 'WebviewWindow', label: 'main' },
+        handler: native.transformCallback(async ({ payload }) => {
+          if (payload.id === 'copy') await native.invoke('plugin:clipboard-manager|write_text', { text: revision });
+          if (payload.id === 'activate') await native.invoke('activate_hub');
+          window.toastProbeAction = payload.id;
+        }) });
+    }, revision);
     await browser.minimizeWindow();
     const minimized = () => command(browser, 'plugin:window|is_minimized', { label: 'main' });
     assert.equal(await minimized(), true);
     const selector = '.work-toast-card:not(:disabled)';
     const dom = new Dom(browser);
-    for (const activateHub of [false, true]) {
-      await browser.execute(() => { window.toastProbeClick = null; });
-      const workId = activateHub ? 'activate' : 'copy';
-      await sendCards(browser, [{ ...card, workId }], { copyRevision: !activateHub, activateHub });
-      await browser.switchToWindow(toast);
-      await browser.waitUntil(async () => !!await dom.state(selector), { timeout: commandMs });
-      if (activateHub) await dom.click(selector);
-      else await verifyWindowsClipboard(revision, () => dom.click(selector));
-      await browser.switchToWindow('main');
-      await browser.waitUntil(() => browser.execute(() => !!window.toastProbeClick), { timeout: commandMs });
-      assert.deepEqual(await browser.execute(() => window.toastProbeClick), { tabId: 'probe', workId, activateHub });
-      assert.equal(await minimized(), !activateHub);
-    }
+    const primary = await command(browser, 'plugin:window|primary_monitor');
+    await sendCards(browser, [card, project]);
+    const position = await placement(browser, primary);
+    assert.equal(await minimized(), true);
+    await browser.switchToWindow(toast);
+    const bounds = await browser.execute(() => [...document.querySelectorAll('.work-toast-card')].map(
+      item => ({ heading: item.querySelector('.work-toast-heading > span:nth-child(2)').textContent,
+        top: item.getBoundingClientRect().top, bottom: item.getBoundingClientRect().bottom })));
+    assert.equal(bounds.length, 2);
+    assert.equal(bounds[0].heading, 'Task Published');
+    assert.equal(bounds[1].heading, 'Project Management');
+    assert.ok(bounds[1].bottom < bounds[0].top, 'Project card stacks above the first Work card');
+    await verifyWindowsClipboard(revision, () => dom.click(selector));
+    await browser.switchToWindow('main');
+    await browser.waitUntil(() => browser.execute(() => window.toastProbeAction === 'copy'), { timeout: commandMs });
+    assert.deepEqual(await browser.execute(() => window.toastProbeClick), { id: 'copy', generation: 0 });
+    assert.equal(await minimized(), true);
+    await sendCards(browser, [{ ...card, id: 'activate', title: 'Activate probe' }]);
+    await browser.switchToWindow(toast);
+    await browser.waitUntil(() => browser.execute(() => !!document.querySelector('.work-toast-card:not(:disabled) .work-toast-name')
+      && document.querySelector('.work-toast-card:not(:disabled) .work-toast-name').textContent === 'Activate probe'),
+    { timeout: commandMs });
+    await dom.click(selector);
+    await browser.switchToWindow('main');
+    await browser.waitUntil(() => browser.execute(() => window.toastProbeAction === 'activate'), { timeout: commandMs });
+    assert.deepEqual(await browser.execute(() => window.toastProbeClick), { id: 'activate', generation: 0 });
+    assert.equal(await minimized(), false);
     await configure(browser, null, false, 1);
-    return { exactWindowsClipboardReadback: true, remainedMinimized: true, restoredWhenEnabled: true };
+    return { position, bounds, exactWindowsClipboardReadback: true, remainedMinimized: true, restoredWhenEnabled: true };
   },
 });

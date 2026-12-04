@@ -1,5 +1,5 @@
 import { tabAction } from './runner-tab-actions.mjs';
-import { openAppEntry, appItem } from './application-menu.mjs';
+import { openAppEntry, appItem, chooseAppPreference } from './application-menu.mjs';
 import { fixtureWav } from '../fixtures/notification-audio.mjs';
 
 export function registerWorkNotifications({ test, expect, transport, configure, create }) {
@@ -8,14 +8,19 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     await page.addInitScript(() => {
       Object.defineProperty(navigator, 'userAgent', { value: 'Windows desktop fixture' });
       const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
+      window.projectWorkActions = [];
       window.projectEvent = (event, payload) => invoke('plugin:event|emit_to', {
         target: { kind: 'WebviewWindow', label: 'main' }, event, payload,
       });
       native.invoke = async (command, args) => {
+        if (command === 'activate_hub' || command === 'plugin:clipboard-manager|write_text') {
+          window.projectWorkActions.push(command);
+          return;
+        }
         if (command === 'project_management_open') { window.openedProject = args.destination; return; }
-        if (command === 'desktop_work_toasts_settings') return;
-        if (command === 'desktop_work_toasts_open') return window.projectEvent('desktop-work-toasts-ready');
-        if (command === 'plugin:event|emit_to' && args.event === 'desktop-work-toasts-state') {
+        if (command === 'desktop_notifications_settings') return;
+        if (command === 'desktop_notifications_open') return window.projectEvent('desktop-notifications-ready');
+        if (command === 'plugin:event|emit_to' && args.event === 'desktop-notifications-state') {
           window.projectCards = args.payload.cards;
           return;
         }
@@ -24,15 +29,15 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     });
     await configure(page);
     await openAppEntry(page, 'settings', 'notification-sounds');
-    await appItem(page, 'work-popup').click();
+    await appItem(page, 'notification-popups').click();
     await page.keyboard.press('Tab');
     const draft = page.locator('.composer textarea');
     await draft.fill('Keep typing');
     await draft.focus();
     const result = { operationId: 'exact-project-attempt', effect: 'settings', project: 'Game', outcome: 'partial' };
-    const update = (results, requestFailures = []) => page.evaluate(({ results, requestFailures }) =>
+    const update = (results, requestFailures = [], requests = []) => page.evaluate(({ results, requestFailures, requests }) =>
       window.projectEvent('project-management-update',
-        { active: 2, results, requests: [], requestFailures, drained: false }), { results, requestFailures });
+        { active: 2, results, requests, requestFailures, drained: false }), { results, requestFailures, requests });
     await update([result, result]);
     await expect(draft).toBeFocused();
     const badge = page.locator('[data-menu-trigger="project"] .project-status-badge');
@@ -40,15 +45,19 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     await expect(badge.locator('.project-status-active')).toHaveText('2');
     await expect(badge).toHaveAttribute('data-project-active', '2');
     const cards = () => page.evaluate(() => window.projectCards);
-    await expect.poll(cards).toMatchObject([{ detail: result }]);
-    expect((await cards())[0].tabId).toBeUndefined();
+    await expect.poll(cards).toMatchObject([{ heading: 'Project Management', marker: 'attention',
+      id: JSON.stringify(['project', JSON.stringify([result.operationId, result.outcome])]) }]);
+    expect((await cards())[0].title).toContain('Game');
     const rejected = { requestNoticeId: 'request:1', effect: 'create', project: 'Fresh', outcome: 'rejected' };
     const uncertain = { ...rejected, requestNoticeId: 'request:2', effect: 'settings', outcome: 'unverified' };
     await update([result], [rejected, uncertain]);
     await expect(badge).toHaveAttribute('data-project-errors', '3');
     for (const failure of [rejected, uncertain]) {
-      await expect.poll(cards).toEqual(expect.arrayContaining([expect.objectContaining({ detail: expect.objectContaining(failure) })]));
-      await page.evaluate(id => window.projectEvent('desktop-work-toast-clicked', { projectNotice: id }),
+      await expect.poll(cards).toEqual(expect.arrayContaining([expect.objectContaining({
+        id: JSON.stringify(['project', failure.requestNoticeId]),
+        marker: failure.outcome === 'unverified' ? 'unknown' : 'failed',
+      })]));
+      await page.evaluate(id => window.projectEvent('desktop-notification-clicked', { id: JSON.stringify(['project', id]), generation: 0 }),
         failure.requestNoticeId);
       await expect.poll(() => page.evaluate(() => window.openedProject))
         .toEqual({ page: 'diagnostic', requestNoticeId: failure.requestNoticeId });
@@ -61,8 +70,8 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
       record.component === 'project' && record.expected === 'request-admission').map(record => record.actual)))
       .toEqual(['rejected', 'unverified']);
     await expect.poll(async () => (await entries()).map(entry => entry.actual)).toEqual(['partial', 'success']);
-    await page.evaluate(() => window.projectEvent('desktop-work-toast-clicked',
-      { projectNotice: window.projectCards[0].projectNotice }));
+    await page.evaluate(() => window.projectEvent('desktop-notification-clicked',
+      { id: window.projectCards[0].id, generation: 0 }));
     await expect.poll(() => page.evaluate(() => window.openedProject))
       .toEqual({ page: 'operations', operationId: result.operationId });
     await expect(badge.locator('.project-status-error')).toHaveCount(0);
@@ -72,6 +81,23 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     await expect.poll(async () => (await entries()).map(entry => entry.actual))
       .toEqual(['partial', 'success', 'cancelled', 'unchanged']);
     await expect(badge).toHaveAttribute('data-project-errors', '0');
+    await expect.poll(cards).toEqual([]);
+    expect(await page.evaluate(() => window.projectWorkActions)).toEqual([]);
+    await update([], [], [{ ...result, identity: 'required-action', outcome: 'required' }]);
+    await expect.poll(cards).toMatchObject([{ id: JSON.stringify(['project', 'required-action']), marker: 'attention' }]);
+    await update([]);
+    await expect.poll(cards).toEqual([]);
+    await chooseAppPreference(page, 'settings', 'language', 'ko');
+    await openAppEntry(page, 'settings', 'notification-sounds');
+    await expect(page.getByRole('group', { name: '데스크톱 알림', exact: true })).toBeVisible();
+    await expect(appItem(page, 'notification-popups')).toHaveAccessibleName('알림 팝업');
+    await appItem(page, 'notification-popups').click();
+    await update([{ ...result, operationId: 'disabled-project', outcome: 'failed' }]);
+    await expect(badge).toHaveAttribute('data-project-errors', '1');
+    await expect.poll(cards).toEqual([]);
+    await appItem(page, 'notification-popups').click();
+    await update([{ ...result, operationId: 'disabled-project', outcome: 'failed' }]);
+    await expect.poll(cards).toEqual([]);
   });
 
   test('work notifications follow live authoritative events across inactive tabs and reconnects', async ({ page }) => {
@@ -86,6 +112,7 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
       window.soundReads = [];
       window.soundStarts = 0;
       window.toastOpens = 0;
+      window.clickActions = [];
       window.toastCards = [];
       window.displayOptions = [{ number: 1, primary: false, name: 'DISPLAY6' }, { number: 2, primary: true, name: 'DISPLAY1' }];
       Object.defineProperty(navigator, 'userAgent', { value: 'Windows desktop fixture' });
@@ -93,14 +120,20 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
         target: { kind: 'WebviewWindow', label: 'main' }, event, payload,
       });
       native.invoke = async (command, args) => {
-        if (command === 'desktop_work_displays') return window.displayOptions;
-        if (command === 'desktop_work_toasts_settings') { window.toastSettings = args.settings; return; }
-        if (command === 'desktop_work_toasts_open') {
+        if (command === 'activate_hub') { window.clickActions.push('activate'); return; }
+        if (command === 'plugin:clipboard-manager|write_text') {
+          window.clickActions.push(args.text);
+          if (window.holdCopy) await new Promise(resolve => { window.finishCopy = resolve; });
+          return;
+        }
+        if (command === 'desktop_notification_displays') return window.displayOptions;
+        if (command === 'desktop_notifications_settings') { window.toastSettings = args.settings; return; }
+        if (command === 'desktop_notifications_open') {
           window.toastOpens++;
-          await window.toastEvent('desktop-work-toasts-ready');
+          await window.toastEvent('desktop-notifications-ready');
           return new Promise(resolve => { window.finishToastOpen = resolve; });
         }
-        if (command === 'plugin:event|emit_to' && args.event === 'desktop-work-toasts-state') {
+        if (command === 'plugin:event|emit_to' && args.event === 'desktop-notifications-state') {
           if (window.failToastSend) {
             window.failedToastSends = (window.failedToastSends ?? 0) + 1;
             throw new Error('private fixture payload');
@@ -133,8 +166,10 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
 
     await configure(page);
     await openAppEntry(page, 'settings', 'notification-sounds');
-    await expect(appItem(page, 'work-popup')).toContainText('Do not show');
-    await appItem(page, 'work-popup').click();
+    await expect(page.getByRole('group', { name: 'Desktop Notifications', exact: true })).toBeVisible();
+    await expect(appItem(page, 'notification-popups')).toHaveAccessibleName('Notification Popups');
+    await expect(appItem(page, 'notification-popups')).toContainText('Do not show');
+    await appItem(page, 'notification-popups').click();
     await page.keyboard.press('Tab');
     const activePty = async () => {
       const rows = page.locator('.terminal-host .xterm-rows');
@@ -154,6 +189,13 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     const firstUnread = firstRow.locator('.unread-completion');
     const secondUnread = secondRow.locator('.unread-completion');
     const home = page.getByRole('button', { name: 'Single Entry', exact: true });
+    const clickActions = () => page.evaluate(() => window.clickActions);
+    const click = (card, generation) => page.evaluate(({ id, generation }) =>
+      window.toastEvent('desktop-notification-clicked', { id, generation: generation ?? window.toastState.generation }),
+    { id: card.id, generation });
+    const workId = card => JSON.parse(card.id)[2];
+    const tabId = card => JSON.parse(card.id)[1];
+    const taskIds = async () => (await toastCards()).map(card => JSON.parse(workId(card))[1]);
 
     await expect.poll(() => page.evaluate(id => window.__nativeFixture.sessions.get(id).feature.requests
       .some(request => request.operation === 'work.list'), first)).toBe(true);
@@ -200,7 +242,9 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     await expect(firstUnread).toBeVisible();
     await expect(firstRow.locator('.status-dot.completed')).toHaveCount(0);
     await page.evaluate(() => window.finishToastOpen());
-    await expect.poll(toastCards).toMatchObject([{ workId: '["task","task-20",""]', runMode: 'task-run', revision }]);
+    await expect.poll(taskIds).toEqual(['task-20']);
+    expect((await toastCards())[0]).toMatchObject({ heading: 'Task Published', context: expect.stringMatching(/^Task Run/) });
+    expect((await toastCards())[0]).not.toHaveProperty('revision');
     await work(first, 20, 5, { state: 'succeeded', outcome: 'succeeded', terminal: true, result: publication });
     await firstRow.locator('.nav-row').click();
     await expect(firstUnread).toHaveCount(0);
@@ -213,12 +257,13 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
         work_id: { kind, id: 'result-' + index }, state: 'succeeded', outcome: 'succeeded', terminal: true,
         result: { revision } });
     }
-    await expect.poll(async () => (await toastCards()).slice(1).map(card => card.runMode))
-      .toEqual(outcomes.map(([mode]) => mode));
+    await expect.poll(async () => (await toastCards()).slice(1).map(card => card.context.split(' · ')[0]))
+      .toEqual(['Pure Direct Run', 'Direct Run', 'Issue Run', 'Subagent Run']);
     await expect(firstUnread).toBeVisible();
     for (const card of (await toastCards()).slice(1)) {
       expect(card).not.toHaveProperty('revision');
-      await page.evaluate(card => window.toastEvent('desktop-work-toast-clicked', { ...card, activateHub: false }), card);
+      expect(card.heading).toBe('Work Completed');
+      await click(card);
     }
     await expect.poll(async () => (await toastCards()).length).toBe(1);
     expect(await reads()).toEqual([]);
@@ -271,7 +316,7 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
       Object.assign(session, { subscription: 2, incomplete: false });
       await f.publish(id);
     }, second);
-    await expect.poll(async () => (await toastCards()).at(-1)?.revision).toBe('reconciled-publication');
+    await expect.poll(taskIds).toEqual(['task-20', 'task-5']);
     await expect(secondUnread).toBeVisible();
     await secondRow.locator('.nav-row').click();
     await expect(secondUnread).toHaveCount(0);
@@ -303,16 +348,17 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     await save('workCompleted', 'Silent');
     await work(second, 8, 14, { state: 'succeeded', outcome: 'succeeded', terminal: true,
       result: { published_revision: 'terminal-publication' } });
-    await expect.poll(async () => (await toastCards()).map(card => JSON.parse(card.workId)[1]))
+    await expect.poll(taskIds)
       .toEqual(['task-20', 'task-5', 'task-8']);
     expect(await page.evaluate(() => window.toastOpens)).toBe(1);
     const [firstCard, ...secondCards] = await toastCards();
-    expect(secondCards.every(card => card.tabId === secondCards[0].tabId && card.tabId !== firstCard.tabId)).toBe(true);
-    expect(secondCards[0].revision).toBe('reconciled-publication');
-    await page.evaluate(card => window.toastEvent('desktop-work-toast-clicked', { ...card, activateHub: true }), secondCards[0]);
-    await expect(page.locator('.runner-row.active')).toContainText(secondCards[0].tabName);
-    await expect.poll(async () => (await toastCards()).map(card => card.workId))
-      .toEqual([firstCard.workId, ...secondCards.slice(1).map(card => card.workId)]);
+    expect(secondCards.every(card => tabId(card) === tabId(secondCards[0]) && tabId(card) !== tabId(firstCard))).toBe(true);
+    await expect.poll(clickActions).toEqual(Array(4).fill('activate'));
+    await click(secondCards[0]);
+    await expect.poll(clickActions).toEqual(Array(5).fill('activate'));
+    await expect(page.locator('.runner-row.active')).toContainText(secondCards[0].title);
+    await expect.poll(async () => (await toastCards()).map(card => card.id))
+      .toEqual([firstCard.id, ...secondCards.slice(1).map(card => card.id)]);
 
     await appItem(page, 'workInterrupted').click();
     const preview = page.locator('.notification-sound-selector[open]');
@@ -325,7 +371,7 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     await expect.poll(started).toBe(9);
 
     await save('workCompleted', 'success-test.wav');
-    const popup = appItem(page, 'work-popup');
+    const popup = appItem(page, 'notification-popups');
     const display = appItem(page, 'work-display-1');
     const copyRevision = appItem(page, 'work-copy-revision');
     const activateHub = appItem(page, 'work-activate-hub');
@@ -338,13 +384,17 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     await activateHub.click();
     await expect(copyRevision).toHaveAttribute('aria-checked', 'true');
     await expect(activateHub).toHaveAttribute('aria-checked', 'false');
-    const clickSettings = { copyRevision: true, activateHub: false };
-    await expect.poll(() => page.evaluate(() => window.toastState)).toMatchObject(clickSettings);
     expect(JSON.parse(await stored())).toMatchObject({ desktopWorkCopyRevision: true, desktopWorkActivateHub: false });
-    await page.evaluate(card => window.toastEvent('desktop-work-toast-clicked', { ...card, activateHub: false }), firstCard);
-    await expect(page.locator('.runner-row.active')).toContainText(secondCards[0].tabName);
-    await expect.poll(async () => (await toastCards()).map(card => card.workId))
-      .toEqual(secondCards.slice(1).map(card => card.workId));
+    await page.evaluate(() => { window.holdCopy = true; });
+    await click(firstCard);
+    await expect.poll(clickActions).toEqual([...Array(5).fill('activate'), revision]);
+    expect(await toastCards()).toContainEqual(firstCard);
+    await click(firstCard);
+    expect(await clickActions()).toEqual([...Array(5).fill('activate'), revision]);
+    await page.evaluate(() => { window.holdCopy = false; window.finishCopy(); });
+    await expect(page.locator('.runner-row.active')).toContainText(secondCards[0].title);
+    await expect.poll(async () => (await toastCards()).map(card => card.id))
+      .toEqual(secondCards.slice(1).map(card => card.id));
     await expect(popup).toContainText('Show');
     await expect(appItem(page, 'work-display-2')).toContainText('Primary');
     await expect(appItem(page, 'work-display-primary')).toHaveAttribute('aria-checked', 'true');
@@ -353,13 +403,13 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     expect(JSON.parse(await stored()).desktopWorkDisplayName).toBe('DISPLAY6');
     await page.evaluate(() => {
       window.displayOptions = [{ number: 1, primary: true, name: 'DISPLAY1' }, { number: 2, primary: false, name: 'DISPLAY6' }];
-      return window.toastEvent('desktop-work-displays-changed');
+      return window.toastEvent('desktop-notification-displays-changed');
     });
     await expect(display).toHaveAttribute('aria-checked', 'false');
     await expect(appItem(page, 'work-display-2')).toHaveAttribute('aria-checked', 'true');
     await page.evaluate(() => {
       window.displayOptions = [{ number: 1, primary: true, name: 'DISPLAY1' }];
-      return window.toastEvent('desktop-work-displays-changed');
+      return window.toastEvent('desktop-notification-displays-changed');
     });
     await expect(page.getByRole('status').filter({ hasText: 'DISPLAY6 is unavailable' })).toBeVisible();
     expect(JSON.parse(await stored()).desktopWorkDisplay).toBe(1);
@@ -383,7 +433,7 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     await openAppEntry(page, 'settings', 'notification-sounds');
     await page.evaluate(() => {
       window.displayOptions = [{ number: 1, primary: false, name: 'DISPLAY6' }, { number: 2, primary: true, name: 'DISPLAY1' }];
-      return window.toastEvent('desktop-work-displays-changed');
+      return window.toastEvent('desktop-notification-displays-changed');
     });
     await expect(display).toBeDisabled();
     await expect(display).toHaveAttribute('aria-checked', 'true');
@@ -399,26 +449,27 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     await expect(firstUnread).toBeVisible();
     await expect(secondUnread).toHaveCount(0);
     expect(await toastCards()).toEqual([]);
-    await copyRevision.click();
+    await display.click();
     await expect.poll(() => page.evaluate(() => window.failedToastSends)).toBe(2);
-    await page.evaluate(() => { window.failToastSend = false; });
-    await copyRevision.click();
-    await expect.poll(async () => (await toastCards()).map(card => JSON.parse(card.workId)[1])).toEqual(['task-13']);
-    expect(await page.evaluate(() => window.toastOpens)).toBe(1);
-    await expect.poll(started).toBe(soundCount + 2);
-    const survivingCard = (await toastCards())[0];
     const popupFailures = () => page.evaluate(() => window.__nativeFixture.logRecords
       .filter(record => record.operation === 'desktop-work-popup/send-cards'));
     await expect.poll(popupFailures).toMatchObject([{
-      code: 'WORK_POPUP_SEND_FAILED', actual: 'Toast state event rejected', runner: survivingCard.tabId, target: 'Display/1/DISPLAY6',
+      code: 'WORK_POPUP_SEND_FAILED', actual: 'Toast state event rejected', runner: tabId(firstCard), target: 'Display/1/DISPLAY6',
     }]);
     await page.evaluate(() => { window.failToastSend = false; });
     const sentBeforeRecovery = await page.evaluate(() => window.deliveredToastStates);
-    await copyRevision.click();
+    await display.click();
     await expect.poll(() => page.evaluate(() => window.deliveredToastStates)).toBeGreaterThan(sentBeforeRecovery);
+    await expect.poll(taskIds).toEqual(['task-13']);
+    expect(await page.evaluate(() => window.toastOpens)).toBe(1);
+    await expect.poll(started).toBe(soundCount + 2);
+    const survivingCard = (await toastCards())[0];
+    await click(survivingCard, 0);
+    expect(await toastCards()).toEqual([survivingCard]);
+    expect(await clickActions()).toEqual([...Array(5).fill('activate'), revision]);
     await page.evaluate(() => { window.failToastSend = true; });
     for (const attempt of [3, 4]) {
-      await copyRevision.click();
+      await display.click();
       await expect.poll(() => page.evaluate(() => window.failedToastSends)).toBe(attempt);
     }
     await expect.poll(async () => (await popupFailures()).map(record => record.code))

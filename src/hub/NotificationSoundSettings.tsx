@@ -2,8 +2,9 @@
 import { useEffect, useId, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { desktopDisplaysChanged, desktopWorkToastsAvailable,
-  type DesktopDisplay, type useDesktopWorkToasts } from './desktopWorkToasts';
+import { desktopDisplaysChanged, desktopNotificationsAvailable,
+  type DesktopDisplay, type useDesktopNotifications } from './desktopNotifications';
+import type { HubPreferences } from './preferences';
 import { useHubTranslation } from './i18n';
 import { transientHub } from './hubStorage';
 import { MenuItem, MenuPanel } from './MenuPanel';
@@ -15,14 +16,14 @@ import {
 } from './notificationSounds';
 
 export type NotificationSoundSettingsProps = {
-  desktopToasts: Pick<ReturnType<typeof useDesktopWorkToasts>,
-    'settings' | 'setEnabled' | 'setDisplay' | 'setCopyRevision' | 'setActivateHub'>;
+  desktopNotifications: Pick<ReturnType<typeof useDesktopNotifications>, 'settings' | 'setEnabled' | 'setDisplay'>;
+  preferences: Pick<HubPreferences, 'desktopWorkCopyRevision' | 'desktopWorkActivateHub' | 'update'>;
   selections: NotificationSoundSelections;
   player: NotificationSoundPlayer;
   onSave: (category: NotificationCategory, sound: NotificationSound) => void;
 };
 
-export function NotificationSoundSettings({ desktopToasts, selections, player, onSave, onBack, flyout }: NotificationSoundSettingsProps & {
+export function NotificationSoundSettings({ desktopNotifications, preferences, selections, player, onSave, onBack, flyout }: NotificationSoundSettingsProps & {
   onBack: () => void; flyout?: boolean;
 }) {
   const { t } = useHubTranslation();
@@ -38,8 +39,8 @@ export function NotificationSoundSettings({ desktopToasts, selections, player, o
   return <>
     <MenuPanel label={t('notificationSounds.title')} flyout={flyout}>
       <MenuItem id="back" label={t('menu.back')} icon="‹" onSelect={onBack} />
-      {desktopWorkToastsAvailable() && <DesktopWorkSettings {...desktopToasts} />}
-      {desktopWorkToastsAvailable() && <div className="notification-menu-heading">{t('desktopNotifications.sounds')}</div>}
+      {desktopNotificationsAvailable() && <DesktopNotificationSettings {...desktopNotifications} preferences={preferences} />}
+      {desktopNotificationsAvailable() && <div className="notification-menu-heading">{t('desktopNotifications.sounds')}</div>}
       {notificationSoundCategories.map(item => {
         const sound = selectedNotificationSound(selections, item.id);
         return <MenuItem key={item.id} id={item.id} label={t(item.label)} value={sound ?? t('notificationSounds.silent')}
@@ -55,13 +56,15 @@ export function NotificationSoundSettings({ desktopToasts, selections, player, o
   </>;
 }
 
-function DesktopWorkSettings({ settings, setEnabled, setDisplay,
-  setCopyRevision, setActivateHub }: NotificationSoundSettingsProps['desktopToasts']) {
+function DesktopNotificationSettings({ settings, setEnabled, setDisplay, preferences }:
+  NotificationSoundSettingsProps['desktopNotifications'] & Pick<NotificationSoundSettingsProps, 'preferences'>) {
   const { t } = useHubTranslation();
   const heading = useId();
   const monitorLabel = useId();
   const [displays, setDisplays] = useState<DesktopDisplay[] | null>();
-  const { enabled, display, displayName, copyRevision, activateHub } = settings;
+  const { enabled, display, displayName } = settings;
+  const [copyRevision, setCopyRevision] = useState(preferences.desktopWorkCopyRevision);
+  const [activateHub, setActivateHub] = useState(preferences.desktopWorkActivateHub);
   const selected = (option: DesktopDisplay) => display !== null
     && (displayName ? option.name === displayName : option.number === display);
   useEffect(() => {
@@ -70,7 +73,7 @@ function DesktopWorkSettings({ settings, setEnabled, setDisplay,
     async function refresh() {
       if (!active) return;
       const id = ++request;
-      const result = await invoke<DesktopDisplay[]>('desktop_work_displays').catch(() => null);
+      const result = await invoke<DesktopDisplay[]>('desktop_notification_displays').catch(() => null);
       if (active && id === request) setDisplays(result);
     }
     const listener = listen(desktopDisplaysChanged, refresh, { target: { kind: 'WebviewWindow', label: 'main' } });
@@ -83,12 +86,18 @@ function DesktopWorkSettings({ settings, setEnabled, setDisplay,
 
   return <div role="group" aria-labelledby={heading}>
     <div id={heading} className="notification-menu-heading">{t('desktopNotifications.title')}</div>
-    <MenuItem id="work-popup" label={t('desktopNotifications.popup')} checked={enabled}
+    <MenuItem id="notification-popups" label={t('desktopNotifications.popup')} checked={enabled}
       value={t(enabled ? 'desktopNotifications.show' : 'desktopNotifications.hide')} onSelect={() => setEnabled(!enabled)} />
     <MenuItem id="work-copy-revision" label={t('desktopNotifications.copyRevision')} checked={copyRevision}
-      onSelect={() => setCopyRevision(!copyRevision)} />
+      onSelect={() => {
+        preferences.update({ desktopWorkCopyRevision: !copyRevision });
+        setCopyRevision(preferences.desktopWorkCopyRevision);
+      }} />
     <MenuItem id="work-activate-hub" label={t('desktopNotifications.activateHub')} checked={activateHub}
-      onSelect={() => setActivateHub(!activateHub)} />
+      onSelect={() => {
+        preferences.update({ desktopWorkActivateHub: !activateHub });
+        setActivateHub(preferences.desktopWorkActivateHub);
+      }} />
     <div role="group" aria-labelledby={monitorLabel}>
       <div id={monitorLabel} className="notification-menu-heading">{t('desktopNotifications.monitor')}</div>
       <MenuItem id="work-display-primary" label={t('desktopNotifications.usePrimary')} radio

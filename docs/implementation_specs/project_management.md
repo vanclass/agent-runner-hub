@@ -31,7 +31,7 @@ Expanded and copied diagnostics use the same allowlisted projection of Runner's 
 
 ## Main Hub integration
 
-The Project menu indicator prioritizes unacknowledged errors over active work. Failure, partial, uncertainty and operation-required user actions use the Hub's notification queue and preferences. Explicit selection opens the exact operation and its log in the existing management window. The [Single Entry Hub Log](hub_logs.md) records authoritative operation outcomes by operation and outcome.
+The Project menu indicator prioritizes unacknowledged errors over active work. Failure, partial, uncertainty and operation-required user actions use the [shared desktop notification queue and preferences](hub_preferences.md#desktop-notifications). The Project attention handler owns card content, exact navigation and withdrawal of attention that resolves. Explicit selection opens the exact operation and its log in the existing management window. The [Single Entry Hub Log](hub_logs.md) records authoritative operation outcomes by operation and outcome.
 
 An execution request can need attention before Runner supplies an operation ID. The observer retains its action, draft and diagnostic and distinguishes Runner rejection, native proof the request was unsent, and unverified delivery. These notices reach the main Hub while the management window is hidden. Selecting the notice focuses the retained diagnostic and selects the associated draft if it is available. If the connection is gone, the diagnostic remains accessible alongside connection feedback.
 

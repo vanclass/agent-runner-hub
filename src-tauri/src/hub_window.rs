@@ -102,6 +102,12 @@ fn open_hub<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
+#[tauri::command]
+pub fn activate_hub<R: Runtime>(window: WebviewWindow<R>) -> Result<(), String> {
+    if window.label() != MAIN { return Err("Expected Hub window".into()); }
+    activate(&window).map_err(|e| e.to_string())
+}
+
 pub fn activate<R: Runtime>(window: &WebviewWindow<R>) -> tauri::Result<()> {
     if !window.is_visible()? {
         window.show()?;

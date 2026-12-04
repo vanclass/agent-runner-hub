@@ -1,13 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { writeText } from '@tauri-apps/plugin-clipboard-manager';
-import { initializeHubLanguage, useHubTranslation } from './i18n';
-import { runModeLabel } from './runModeLabel';
+import { initializeHubLanguage } from './i18n';
 import { StatusMarker } from './Sidebar';
-import { toastKey, toastState, toastWindow, type DesktopToast, type DesktopToastState } from './desktopWorkToasts';
-import { projectResultText } from './projectManagementResults';
-import './desktopWorkToasts.css';
+import { toastState, toastWindow, type DesktopNotificationCard, type DesktopToastState } from './desktopNotifications';
+import './desktopNotifications.css';
 
 // 카드 높이입니다. 값을 늘리면 카드가 높아지고, 줄이면 더 많은 카드가 화면에 들어갑니다.
 const cardHeight = 90;
@@ -17,19 +14,21 @@ const gap = 8;
 const radius = 6;
 
 const empty: DesktopToastState = {
-  theme: 'light', language: 'en', cards: [], generation: 0, copyRevision: false, activateHub: true,
+  theme: 'light', language: 'en', cards: [], generation: 0,
 };
 const stackStyle = { '--toast-height': cardHeight + 'px', '--toast-radius': radius + 'px' } as CSSProperties;
 const viewport = () => ({ height: innerHeight, scale: devicePixelRatio });
 
-function visibleCards(previous: DesktopToast[], cards: readonly DesktopToast[], capacity: number) {
+function visibleCards(previous: DesktopNotificationCard[], cards: readonly DesktopNotificationCard[], capacity: number) {
+  const active = new Map(cards.map(card => [card.id, card]));
   const retained = previous.slice(0, capacity);
-  return retained.some(card => !cards.includes(card)) ? retained : cards.slice(0, capacity);
+  return retained.some(card => !active.has(card.id))
+    ? retained.map(card => active.get(card.id) ?? card) : cards.slice(0, capacity);
 }
 
-function reportClientFailure(failure: 'listen' | 'ready' | 'region' | 'clipboard' | 'activate') {
-  void invoke('desktop_work_toasts_client_failure', { failure }).catch(() => {
-    console.warn('Could not report Work popup failure', failure);
+function reportClientFailure(failure: 'listen' | 'ready' | 'region' | 'click') {
+  void invoke('desktop_notifications_client_failure', { failure }).catch(() => {
+    console.warn('Could not report notification popup failure', failure);
   });
 }
 
@@ -51,7 +50,7 @@ function useCardRegions(host: React.RefObject<HTMLElement>, generation: number) 
       const next = JSON.stringify(regions);
       if (next !== last.current) {
         last.current = next;
-        void invoke('desktop_work_toasts_region', { regions, generation }).then(() => {
+        void invoke('desktop_notifications_region', { regions, generation }).then(() => {
           dispatchFailed.current = false;
         }, () => {
           if (!dispatchFailed.current) reportClientFailure('region');
@@ -67,7 +66,7 @@ function useCardRegions(host: React.RefObject<HTMLElement>, generation: number) 
   });
 }
 
-export function DesktopWorkToastStack() {
+export function DesktopNotificationStack() {
   const [state, setState] = useState(empty);
 
   useEffect(() => {
@@ -75,16 +74,10 @@ export function DesktopWorkToastStack() {
     const listening = listen<DesktopToastState>(toastState, ({ payload }) => {
       if (!active) return;
       initializeHubLanguage(payload.language);
-      setState(current => {
-        if (payload.generation < current.generation) return current;
-        if (payload.generation !== current.generation) return payload;
-        // Keep the same objects for surviving cards across serialized snapshots.
-        const existing = new Map(current.cards.map(card => [toastKey(card), card]));
-        return { ...payload, cards: payload.cards.map(card => existing.get(toastKey(card)) ?? card) };
-      });
+      setState(current => payload.generation < current.generation ? current : payload);
     }, { target: { kind: 'WebviewWindow', label: toastWindow } });
     void listening.then(() => {
-      if (active) void invoke('desktop_work_toasts_ready').catch(() => reportClientFailure('ready'));
+      if (active) void invoke('desktop_notifications_ready').catch(() => reportClientFailure('ready'));
     }, () => {
       if (active) reportClientFailure('listen');
     });
@@ -99,9 +92,8 @@ export function DesktopWorkToastStack() {
 
 function ToastCards({ state }: { state: DesktopToastState }) {
   const [{ height, scale }, setViewport] = useState(viewport);
-  const [shown, setShown] = useState<DesktopToast[]>([]);
+  const [shown, setShown] = useState<DesktopNotificationCard[]>([]);
   const host = useRef<HTMLDivElement>(null);
-  const { t } = useHubTranslation();
   const capacity = Math.max(0, Math.floor((height + gap) / (cardHeight + gap)));
   const time = new Intl.DateTimeFormat(state.language, { hour: 'numeric', minute: '2-digit' });
 
@@ -121,46 +113,27 @@ function ToastCards({ state }: { state: DesktopToastState }) {
   }, [state.cards, capacity]);
   useCardRegions(host, state.generation);
 
-  async function activate(card: DesktopToast) {
-    if ('projectNotice' in card) {
-      await invoke('desktop_work_toasts_activate', {
-        projectNotice: card.projectNotice, generation: state.generation, activateHub: false,
-      }).catch(() => reportClientFailure('activate'));
-      return;
-    }
-    const { tabId, workId, revision } = card;
-    if (state.copyRevision && revision) {
-      await writeText(revision).catch(() => reportClientFailure('clipboard'));
-    }
-    await invoke('desktop_work_toasts_activate', {
-      tabId, workId, generation: state.generation, activateHub: state.activateHub,
-    }).catch(() => reportClientFailure('activate'));
+  function click(id: string) {
+    void invoke('desktop_notifications_click', { id, generation: state.generation })
+      .catch(() => reportClientFailure('click'));
   }
 
   return <div ref={host} className="hub work-toast-stack" data-theme={state.theme} style={stackStyle}>
     {shown.map((card, index) => {
-      const dismissing = !state.cards.includes(card);
-      const project = 'projectNotice' in card ? card.detail : undefined;
-      const marker = !project ? 'idle' : project.outcome === 'unverified' ? 'unknown'
-        : ['required', 'partial'].includes(project.outcome) ? 'attention' : 'failed';
-      const heading = 'projectNotice' in card ? 'project.title'
-        : card.runMode === 'task-run' ? 'notificationSounds.taskPublished' : 'notificationSounds.workCompleted';
-      return <div className="work-toast-slot" key={toastKey(card)} style={{ bottom: index * (cardHeight + gap) }}>
+      const dismissing = !state.cards.some(item => item.id === card.id);
+      return <div className="work-toast-slot" key={card.id} style={{ bottom: index * (cardHeight + gap) }}>
         <button type="button" className={'work-toast-card' + (dismissing ? ' dismissing' : '')}
-          disabled={dismissing} onClick={() => { void activate(card); }}
+          disabled={dismissing} onClick={() => click(card.id)}
           onAnimationEnd={() => {
-            if (dismissing) setShown(current => visibleCards(current.filter(item => item !== card), state.cards, capacity));
+            if (dismissing) setShown(current => visibleCards(current.filter(item => item.id !== card.id), state.cards, capacity));
           }}>
           <span className="work-toast-heading">
-            <span aria-hidden="true"><StatusMarker state={marker} /></span>
-            <span>{t(heading)}</span>
+            <span aria-hidden="true"><StatusMarker state={card.marker} /></span>
+            <span>{card.heading}</span>
             <time dateTime={new Date(card.completedAt).toISOString()}>{time.format(card.completedAt)}</time>
           </span>
-          {project && <strong className="work-toast-name">{projectResultText(project.effect, project.project, project.outcome)}</strong>}
-          {'tabId' in card && <><strong className="work-toast-name" title={card.tabName}>{card.tabName}</strong>
-          <span className="work-toast-context" title={[runModeLabel(card.runMode), card.project].filter(Boolean).join(' · ')}>
-            {runModeLabel(card.runMode)}{card.project ? ' · ' + card.project : ''}
-          </span></>}
+          <strong className="work-toast-name" title={card.titleTooltip}>{card.title}</strong>
+          {card.context && <span className="work-toast-context" title={card.context}>{card.context}</span>}
         </button>
       </div>;
     })}

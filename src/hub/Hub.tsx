@@ -12,7 +12,8 @@ import { createHubLogCapture } from './HubLogCapture';
 import { HubPreferences } from './preferences';
 import { NotificationSoundPlayer } from './notificationSoundPlayback';
 import { HubWorkNotifications } from './HubWorkNotifications';
-import { useDesktopWorkToasts } from './desktopWorkToasts';
+import { useDesktopNotifications } from './desktopNotifications';
+import { useWorkNotificationPopups } from './useWorkNotificationPopups';
 import { HubAccountUsage } from './HubAccountUsage';
 import { useAccountUsageGroup } from './AccountUsage';
 import { resolveTerminalTheme } from './terminalTheme';
@@ -69,12 +70,13 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
   useEffect(() => {
     if (projectManagementAvailable()) void syncProjectManagementAppearance({ language, theme }).catch(() => {});
   }, [language, theme]);
-  const desktopToasts = useDesktopWorkToasts(sessions, liveRunners, theme, preferences.value.language, setSelectedId, preferences, hubLog);
+  const desktopNotifications = useDesktopNotifications(theme, language, preferences, hubLog);
+  const showWorkPopup = useWorkNotificationPopups(desktopNotifications, liveRunners, sessions, setSelectedId, preferences);
   const [workNotifications] = useState(() => new HubWorkNotifications(
-    () => preferences.notificationSounds, sound => soundPlayer.notify(sound), desktopToasts.show));
+    () => preferences.notificationSounds, sound => soundPlayer.notify(sound), showWorkPopup));
   useEffect(() => workNotifications.subscribe(sessions), [sessions, workNotifications]);
-  const projectStatus = useHubProjectManagement(hubLog, workNotifications, desktopToasts.show,
-    desktopToasts.dismissProject, destination => installation ?
+  const projectStatus = useHubProjectManagement(hubLog, workNotifications, desktopNotifications,
+    destination => installation ?
       showProjectManagement(installation, { language, theme }, destination, true) :
       Promise.reject(new Error(t('project.connectionProblem'))));
   const { pickRoot, dialog: rootDialog } = useRunnerRootDialog(liveRunners);
@@ -125,7 +127,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
   }
   const appPreferences: ApplicationPreferences = {
     installation, theme, terminalTheme, confirmRemoval, domainDisplay, retentionDays, shortcuts,
-    notificationSounds: { desktopToasts, selections: soundSelections, player: soundPlayer, onSave: (category, sound) => {
+    notificationSounds: { desktopNotifications, preferences, selections: soundSelections, player: soundPlayer, onSave: (category, sound) => {
       preferences.saveNotificationSound(category, sound);
       setSoundSelections(preferences.notificationSounds);
     } },

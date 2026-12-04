@@ -5,7 +5,7 @@ pub(crate) mod job;
 #[cfg(windows)]
 pub(crate) use pty::runner as installation;
 #[cfg(windows)]
-use crate::{desktop_work_toasts, hub_window, project_management, workload_management};
+use crate::{desktop_notifications, hub_window, project_management, workload_management};
 use pty::{control, runner, OpenRequest, PtyEvent, Sessions};
 use std::sync::Arc;
 use tauri::{ipc::Channel, Manager, Runtime, State, Window};
@@ -17,11 +17,11 @@ pub fn configure<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
         pty_resize, pty_ack, pty_close, local_file_preview, crate::hub_log::hub_log, crate::hub_instance::hub_instance_language,
         crate::notification_sounds::list_notification_sounds, crate::notification_sounds::read_notification_sound,
         crate::notification_sounds::open_notification_sound_folder,
-        desktop_work_toasts::desktop_work_toasts_open, desktop_work_toasts::desktop_work_toasts_ready,
-        desktop_work_toasts::desktop_work_displays, desktop_work_toasts::desktop_work_toasts_settings,
-        desktop_work_toasts::desktop_work_toasts_region, desktop_work_toasts::desktop_work_toasts_activate,
-        desktop_work_toasts::desktop_work_toasts_client_failure,
-        hub_window::configure_hub_tray, project_management::project_management_open,
+        desktop_notifications::desktop_notifications_open, desktop_notifications::desktop_notifications_ready,
+        desktop_notifications::desktop_notification_displays, desktop_notifications::desktop_notifications_settings,
+        desktop_notifications::desktop_notifications_region, desktop_notifications::desktop_notifications_click,
+        desktop_notifications::desktop_notifications_client_failure,
+        hub_window::configure_hub_tray, hub_window::activate_hub, project_management::project_management_open,
         project_management::project_management_appearance, project_management::project_management_connect,
         project_management::project_management_request, project_management::project_management_destination,
         project_management::project_management_settle, project_management::project_management_set_title,
@@ -36,7 +36,7 @@ pub fn configure<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
         crate::notification_sounds::list_notification_sounds, crate::notification_sounds::read_notification_sound,
         crate::notification_sounds::open_notification_sound_folder]);
     #[cfg(windows)]
-    let builder = builder.manage(desktop_work_toasts::State::default())
+    let builder = builder.manage(desktop_notifications::State::default())
         .manage(Arc::new(project_management::ProjectManagementProcess::default()))
         .manage(Arc::new(workload_management::WorkloadManagementProcess::default()));
     builder.manage(Arc::new(Sessions::default()))
@@ -44,7 +44,7 @@ pub fn configure<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
             #[cfg(windows)]
             {
                 hub_window::on_window_event(window, event);
-                desktop_work_toasts::on_window_event(window, event);
+                desktop_notifications::on_window_event(window, event);
                 project_management::on_window_event(window, event);
                 workload_management::on_window_event(window, event);
             }

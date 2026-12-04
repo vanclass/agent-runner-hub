@@ -216,7 +216,7 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       if (partial || diagnostic) {
         await hub.settings.openMenu('settings');
         await hub.dom.click('[data-menu-item="notification-sounds"]');
-        await hub.dom.click('[data-menu-item="work-popup"]');
+        await hub.dom.click('[data-menu-item="notification-popups"]');
         await hub.dom.click('.application-menu-shield');
       }
       const pages = ['management', 'new', 'link', 'reconnect', 'unlink'];
@@ -330,9 +330,9 @@ export function projectManagementCase(installed, isolated = true, partial = fals
         await browser.switchToWindow('main');
         const badge = '[data-menu-trigger="project"] [data-project-errors="1"]';
         await hub.wait(() => hub.dom.state(badge), 'Hidden Apply rejection did not reach the Hub');
-        await browser.waitUntil(async () => (await browser.getWindowHandles()).includes('work-completion-toasts'),
+        await browser.waitUntil(async () => (await browser.getWindowHandles()).includes('desktop-notifications'),
           { timeout: commandMs, timeoutMsg: 'Rejection did not open the notification stack' });
-        await browser.switchToWindow('work-completion-toasts');
+        await browser.switchToWindow('desktop-notifications');
         await click('.work-toast-card');
         await browser.switchToWindow(label);
         const panel = '[data-request-diagnostic]';
@@ -479,9 +479,9 @@ export function projectManagementCase(installed, isolated = true, partial = fals
         await browser.switchToWindow('main');
         const badge = '[data-menu-trigger="project"] [data-project-errors="1"]';
         await hub.wait(() => hub.dom.state(badge), 'Partial Create did not expose an unacknowledged error');
-        await browser.waitUntil(async () => (await browser.getWindowHandles()).includes('work-completion-toasts'),
+        await browser.waitUntil(async () => (await browser.getWindowHandles()).includes('desktop-notifications'),
           { timeout: commandMs, timeoutMsg: 'Partial Create did not open the Hub notification stack' });
-        await browser.switchToWindow('work-completion-toasts');
+        await browser.switchToWindow('desktop-notifications');
         await hub.wait(() => browser.execute(() => !![...document.querySelectorAll('button')].find(
           node => node.textContent.includes('fresh-project') && node.textContent.includes('Partially completed'))),
         'Project notification did not identify the partial Create');

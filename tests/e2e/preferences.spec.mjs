@@ -48,17 +48,18 @@ test('missing preferences start in English independently of browser language and
   await expect(page.getByRole('combobox', { name: /assignment policy/i })).toHaveCount(0);
 });
 
-test('desktop Work popup settings restore and default within version 1 preferences', async ({ page }) => {
+test('desktop notification popup settings restore and default within version 1 preferences', async ({ page }) => {
   const legacy = { ...defaults, notificationSounds: { workCompleted: 'Chime.wav' } };
   await seed(page, JSON.stringify(legacy));
   await page.goto('/');
   const result = await page.evaluate(async key => {
     const { HubPreferences } = await import('/src/hub/preferences.ts');
     const preferences = new HubPreferences();
-    const snapshot = store => ({ enabled: store.desktopWorkPopups, display: store.desktopWorkDisplay,
+    const snapshot = store => ({ enabled: store.desktopNotificationPopups, display: store.desktopNotificationDisplay,
       copyRevision: store.desktopWorkCopyRevision, activateHub: store.desktopWorkActivateHub, issue: store.issue });
     const before = snapshot(preferences);
-    preferences.update({ desktopWorkPopups: false, desktopWorkDisplay: 2 });
+    preferences.setDesktopNotificationPopups(false);
+    preferences.update({ desktopWorkDisplay: 2 });
     preferences.update({ desktopWorkCopyRevision: true });
     const copyOnly = snapshot(new HubPreferences());
     preferences.update({ desktopWorkActivateHub: false });

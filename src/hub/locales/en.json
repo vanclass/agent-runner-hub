@@ -287,9 +287,9 @@
     "limits": "GIFs animate in thumbnails and in the focused viewer. PNG and WebP previews are static. SVGs render as static images without scripts, linked or embedded images, fonts, filters, patterns, or masks. Unreadable, unsupported, invalid, or oversized previews are unavailable. Text previews show the original UTF-8 text."
   },
   "desktopNotifications": {
-    "title": "Desktop Work Notifications",
+    "title": "Desktop Notifications",
     "sounds": "Notification sounds",
-    "popup": "Work completion popup",
+    "popup": "Notification Popups",
     "copyRevision": "Copy Task Run revision",
     "activateHub": "Activate Hub and select originating Runner tab",
     "show": "Show",

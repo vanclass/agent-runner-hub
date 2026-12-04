@@ -163,7 +163,7 @@ async function transport(page, freshTarget, referenceOptions) {
       invoke: async (command, args) => {
         if (command === 'hub_instance_language' || command === 'configure_hub_tray') return;
         if (referenceOptions?.tray) {
-          if (command === 'desktop_work_toasts_settings' || command === 'project_management_appearance') return;
+          if (command === 'desktop_notifications_settings' || command === 'project_management_appearance') return;
           if (command === 'project_management_settle' || command.startsWith('plugin:window|')) {
             const action = command.replace('plugin:window|', '');
             tray.commands.push(action);
