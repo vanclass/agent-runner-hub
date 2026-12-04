@@ -29,7 +29,8 @@ export class RunnerInput {
   private blockedKey?: string;
   private pasting = false;
 
-  constructor(private readonly terminal: Terminal, send: (text: string) => void, changed: () => void) {
+  constructor(private readonly terminal: Terminal, send: (text: string) => void, changed: () => void,
+    handleLogKey: (event: KeyboardEvent) => boolean) {
     // xterm 6's public onData merges user bytes and parser replies.
     // Keep the origin flag so protocol-shaped paste cannot be accepted as a reply.
     const core = (terminal as unknown as { _core: { coreService: {
@@ -69,6 +70,11 @@ export class RunnerInput {
       if (event.type === 'keyup') {
         if (identity === this.blockedKey) this.blockedKey = undefined;
         return true;
+      }
+      if (event.type === 'keydown' && !event.defaultPrevented && handleLogKey(event)) {
+        this.blockedKey = identity;
+        event.preventDefault();
+        return false;
       }
       const allowed = allowsTextKey(event);
       if (event.type === 'keydown') {

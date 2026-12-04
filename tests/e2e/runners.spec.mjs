@@ -50,10 +50,10 @@ registerWG3({ test, expect, transport, configure });
 registerAutoRecovery({ test, expect, transport, configure, create: createPrepared });
 registerRunnerStatus({ test, expect, transport, configure, create: createWork });
 registerWorkNotifications({ test, expect, transport, configure, create });
-registerLogViewport({ test, expect, transport, configure, create });
+registerLogViewport({ test, expect, transport, configure, create, activePty });
 registerHubSelectionUI({ test, expect, transport, configure, create });
 registerComposerAttachments({ test, expect, transport, configure, create: createWork });
-registerRunnerInteractions({ test, expect, transport, configure, create: createWork, generatedFixture });
+registerRunnerInteractions({ test, expect, transport, configure, create: createWork, generatedFixture, activePty });
 registerQuickSettings({ test, expect, transport, configure, create: createWork, chooseAppPreference });
 registerSlashCommands({ test, expect, transport, configure, create, entry });
 
@@ -161,10 +161,9 @@ async function transport(page, freshTarget, referenceOptions) {
       transformCallback: handler => { callbacks.set(++callback, handler); return callback; },
       unregisterCallback: () => {},
       invoke: async (command, args) => {
-        if (command === 'hub_instance_language') return;
+        if (command === 'hub_instance_language' || command === 'configure_hub_tray') return;
         if (referenceOptions?.tray) {
-          if (command === 'configure_hub_tray' || command === 'desktop_work_toasts_settings'
-            || command === 'project_management_appearance') return;
+          if (command === 'desktop_work_toasts_settings' || command === 'project_management_appearance') return;
           if (command === 'project_management_settle' || command.startsWith('plugin:window|')) {
             const action = command.replace('plugin:window|', '');
             tray.commands.push(action);
@@ -509,7 +508,7 @@ async function transport(page, freshTarget, referenceOptions) {
 registerSessionConfigUI({ test, expect, transport, configure });
 registerQuickSettingsLayout({ test, expect, transport, configure, create, generatedFixture });
 registerSingleEntryWork({ test, expect, transport, configure, create });
-registerHubShortcuts({ test, expect, transport, configure, create, foreground });
+registerHubShortcuts({ test, expect, transport, configure, create, foreground, activePty });
 registerBriefSubmission({ test, expect, transport, configure, create });
 registerRunnerTabs({ test, expect, transport, configure, create, drop });
 registerRunnerTabRaces({ test, expect, transport, configure, create: createPrepared, records });
@@ -1287,6 +1286,12 @@ test('generated image previews render verified delivery, select, enlarge, refres
 
 
 
+
+async function activePty(page) {
+  const rows = page.locator('.xterm-rows');
+  await expect(rows).toContainText(/pty-\d+:/);
+  return (await rows.textContent()).match(/pty-\d+(?=:)/)[0];
+}
 
 async function create(page) {
   await page.getByRole('button', { name: 'New Runner', exact: true }).click();

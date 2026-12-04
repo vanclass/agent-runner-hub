@@ -6,6 +6,7 @@ import { RunnerProcess } from './RunnerProcess';
 import { RunnerTabRestoration } from './RunnerTabRestoration';
 import { modeChangeBlock, configureNewTabMode, prepareNewTabMode } from './RunnerNewTabConfig';
 import { RunnerInput } from './runnerInput';
+import { RunnerLogViewportState } from './runnerLogViewportState';
 import { RunnerGeometry, type GeometrySuspension } from './runnerGeometry';
 import { RunnerControl, commandNamed, isRunnerCommand, typedRunArguments, type ControlSnapshot, type RunnerObservation } from './runnerControl';
 import { RunnerReferenceSelection } from './referenceSelection';
@@ -61,6 +62,7 @@ export class RunnerSession {
     windowsPty: this.usesConPty ? { backend: 'conpty' } : undefined,
     fontFamily: 'Consolas, "Malgun Gothic", Menlo, monospace',
     minimumContrastRatio: 4.5, theme: terminalPalettes.light });
+  readonly logViewport = new RunnerLogViewportState(this.terminal);
   hubSelections?: HubSelections;
   private observedSettings?: { generation: number; mode?: RunMode; target?: EntryDefaults['target'] | null };
   get requestedRunMode() {
@@ -307,7 +309,7 @@ export class RunnerSession {
     this.terminal.loadAddon(this.fit);
     if (this.usesConPty) this.geometry = new RunnerGeometry(this.terminal);
     this.input = new RunnerInput(this.terminal, text => this.queue(new TextEncoder().encode(text)),
-      () => this.protocolChanged());
+      () => this.protocolChanged(), this.logViewport.handleKey);
     this.terminal.onWriteParsed(() => this.protocolChanged());
   }
   private update(change: Partial<RunnerView>) { this.view = { ...this.view, ...change }; this.changed(); }
@@ -567,6 +569,7 @@ export class RunnerSession {
     this.modeAssignment = undefined;
     if (this.disposed || this.tabRecord) throw new HubError(msg('spare.unavailable', { reason: msg('spare.changed') }));
     this.instructionHistory.reset();
+    this.logViewport.reset();
     if (this.presentationRetired) {
       this.control.work.beginPresentation();
       this.control.config.beginPresentation();
@@ -654,6 +657,7 @@ export class RunnerSession {
       this.error(reason);
       return;
     }
+    this.logViewport.jumpToLatest();
     this.clearSubmittedDraft(text);
     const revision = this.draftRevision;
     const restore = (staged = false, retainText = false) => {

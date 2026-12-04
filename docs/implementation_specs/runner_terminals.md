@@ -14,7 +14,7 @@ A newly added Runner tab accepts editing, native file selection, drops and image
 
 The Runner workspace contains the session's original PTY output in xterm, generated-image previews, the Quick Settings row and the instruction composer in that order. Idle, running, pending, rejected, failed, completed, disconnected and foreground-attention states use the same workspace layout. No Hub instruction history, work/result/status card, manual work refresh or structured interaction panel is rendered. Single Entry shows its independent Hub log above the shared settings row and composer. The composer's one-line Hub Activity footer remains governed by [configuration presentation](runner_session_config.md#ui-and-evidence-destinations).
 
-`RunnerComposer.tsx` reserves its actual height below the terminal and caps multiline editing to half the available workspace with internal scrolling. Submission returns to three rows immediately, retaining compact presentation across tab switches, pending delivery, rejection, unsent failure and uncertainty. Editing or explicitly restoring text expands it again within the cap. `tests/e2e/log-viewport.mjs`, `pty-viewport.mjs` and `composer-submission.mjs` cover geometry, original output, delivery states and tab return through a simulated native bridge. Native Ctrl+F remains WebView-owned: Hub installs no search controller or SearchAddon. Simulated key non-interception does not establish native visible-match or offscreen scrollback search acceptance.
+`RunnerComposer.tsx` reserves its actual height below the terminal and caps multiline editing to half the available workspace with internal scrolling. Submission returns to three rows immediately, retaining compact presentation across tab switches, pending delivery, rejection, unsent failure and uncertainty. Editing or explicitly restoring text expands it again within the cap. `tests/e2e/log-viewport.mjs`, `pty-viewport.mjs` and `composer-submission.mjs` cover geometry, original output, delivery states and tab return through a simulated native bridge.
 
 ## Original Runner terminal output
 
@@ -42,9 +42,21 @@ Focused browser evidence lives in `pty-viewport.mjs`, `log-viewport.mjs` and `co
 
 The displayed case changes Account through authenticated Quick Settings after checking that an enabled alternate account supports the current model, reasoning effort and service tier. It compares the transition and selected-account panel, including the conditional rows, with the diagnostic Runner records for the same PTY and generation. It checks publication count, order and the ANSI styles of the selected account and panel border in xterm scrollback, then reads the corresponding rows from the mounted xterm viewport. The Account check requires a compatible alternate account in the existing Runner installation. The separate Work and Work presentation selections are documented in the [native probe guide](../../tools/native-probe/README.md#actual-hub-cases-and-explicit-selection).
 
+### Runner log navigation and search
+
+`RunnerLogViewport.tsx` attaches the retained terminal and places search in the upper right and Jump to latest log at the bottom center. Both controls float over the output and leave fitting dimensions intact. The latest-log button appears whenever the active xterm viewport is above its latest row, including after normal exit.
+
+`runnerLogViewportState.ts` uses xterm's viewport and scrollback to follow at the bottom and preserve historical rows as output arrives, subject to existing scrollback eviction. Returning to the bottom by scrolling, pressing End, or clicking Jump to latest log resumes following. `RunnerSession.submit` also jumps at local admission after a non-empty draft passes the composer and reference checks. Editing or focusing a draft leaves the viewport alone.
+
+`runnerLogSearch.ts` uses the official xterm SearchAddon on each tab's retained buffer, including off-screen lines. It keeps query, search visibility and results per tab. Active and other hits have distinct decorations. The count shows 1000+ when the addon's 1,000-result tracking limit is reached, and a dash when the active result has no tracked index. Navigation can still reach matches beyond the tracked set. Passive result refreshes preserve the viewing position.
+
+With the log focused, arrows move one row, PageUp/PageDown move one viewport, and Home/End with or without Ctrl go to the oldest/latest row. Ctrl+A selects all retained content and Ctrl+C copies the xterm selection through the desktop clipboard or browser clipboard. Ctrl+F opens and focuses search, and F3/Shift+F3 navigate matches in log or search focus. Enter/Shift+Enter navigate matches from the search field. Escape closes search and returns focus to xterm, or clears the log selection when search is closed.
+
+Focused Chromium coverage in `tests/e2e/log-viewport.mjs` exercises viewport movement and layout, composer admission, both overlays, off-screen search, selection and clipboard contents, and tab isolation. The `terminal-commands` native case exercises viewport and search handler effects on the installed Runner's rendered log through WebView2. Physical keyboard and system clipboard delivery require native input evidence.
+
 ## Hub keyboard navigation
 
-Ctrl+Home/End/PageUp/PageDown are not intercepted by Hub navigation and retain focused textarea/terminal editing and scrolling behavior.
+Ctrl+Home/End/PageUp/PageDown retain focused-editor behavior in composer textareas. The focused Runner log owns Ctrl+Home/End.
 
 `shortcuts.ts` owns Hub chord matching and capture-phase registration/cleanup. `Hub.tsx` supplies current visible Runner IDs and selected identity. Ctrl+Shift+Home selects Single Entry; Ctrl+Shift+End selects the last Runner. Ctrl+Shift+PageUp/PageDown moves through `[Single Entry, Runner 1, …, Runner N]` without wrapping; with no Runners both endpoints select Single Entry. Ctrl+1–9 selects the corresponding current Runner position by default. The configurable number family addresses current order rather than names, UUID history or creation counters. Deletion closes gaps; missing positions do nothing. Add and termination-failure entries never enter this order. Tab count is unrestricted.
 
@@ -54,7 +66,7 @@ Ctrl+Home/End/PageUp/PageDown are not intercepted by Hub navigation and retain f
 
 Grouped keyboard navigation uses the current sidebar order. A mode change can move a Runner to a different shortcut position, while its draft history stays with the same tab ID. The mode-move case in `tests/e2e/runner-navigation.mjs` exercises this boundary through `runners.spec.mjs`.
 
-Handled keydown, repeats, keypress and matching keyup are consumed before xterm receives them. IME composition, Process/Dead keys and AltGraph do not trigger actions. Open dialogs suspend ordinary shortcuts; capture remains inside the settings dialog. Reserved clipboard/text-editing combinations cannot be configured, and unrelated terminal input remains with RunnerInput. Shortcut preferences and local-save failures belong to [Hub preferences](hub_preferences.md#independent-preference-storage).
+Hub navigation consumes handled keydown, repeats, keypress and matching keyup before xterm receives them. Global Runner navigation remains available in log and search focus. Configurable chords yield to fixed log shortcuts and focused search editing in those contexts. RunnerInput handles terminal log chords locally and preserves its text, paste and parser reply paths. IME composition, Process/Dead keys and AltGraph do not trigger shortcut actions. Open dialogs suspend ordinary Hub shortcuts and own their own capture. Shortcut preferences and local-save failures belong to [Hub preferences](hub_preferences.md#independent-preference-storage).
 
 `tests/e2e/hub-shortcuts.mjs`, registered by `runners.spec.mjs`, exercises production Hub selection, Single Entry submission and actual xterm rendering with the simulated native transport; `preferences.spec.mjs` covers capture, languages/themes, restoration and protected storage. These browser checks do not establish native WebView key delivery, native focus or installed-Runner acceptance.
 

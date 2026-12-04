@@ -244,6 +244,30 @@ export function terminalNativeText(runnerRoot, computerUse) {
   });
 }
 
+async function observeLogViewport(hub) {
+  const input = '.terminal-host textarea', query = '.runner-log-search input', latest = '.runner-log-latest';
+  const before = await hub.dom.state('.terminal-host');
+  assert.equal(await hub.dom.key(input, 'Home', { ctrlKey: true }), false);
+  await hub.wait(() => hub.dom.state(latest), 'Historical viewport did not offer Jump to latest log');
+  const top = await hub.terminal.buffer();
+  assert.equal(top.viewportY, 0);
+  await hub.dom.click(latest);
+  await hub.wait(async () => {
+    const { viewportY, baseY } = await hub.terminal.buffer();
+    return viewportY === baseY && !await hub.dom.state(latest);
+  }, 'Jump to latest log did not restore the latest viewport');
+  assert.equal(await hub.dom.key(input, 'f', { ctrlKey: true }), false);
+  await hub.wait(() => hub.dom.state(query), 'Runner log search did not open');
+  await hub.dom.changeValue(query, '/troubleshoot');
+  await hub.wait(async () => await hub.terminal.find('/troubleshoot', { viewport: true }) >= 0
+    && await hub.dom.state('.xterm-decoration'), 'Search did not reveal and highlight the retained help text');
+  const after = await hub.dom.state('.terminal-host');
+  assert.deepEqual(after.rect, before.rect);
+  await hub.dom.key(query, 'Escape');
+  await hub.wait(async () => !await hub.dom.state(query), 'Search did not close');
+  return { historicalViewport: top.viewportY, latestReached: true, retainedMatchVisible: true, layoutPreserved: true };
+}
+
 export function terminalCommands(runnerRoot, displayed = false) {
   let displayedConnection;
   return defineNativeCase({
@@ -311,6 +335,7 @@ export function terminalCommands(runnerRoot, displayed = false) {
       const after = await terminal.buffer();
       assert.ok(after.full.includes('/troubleshoot'), 'Help remains after subsequent error output');
       assert.ok(normalize(after.full).includes(errorReceipt.code));
+      const logViewport = await observeLogViewport(hub);
       const scroll = await hub.terminal.scroll('top');
       assert.equal(scroll.viewportY, 0); assert.ok(scroll.baseY > 0);
       const editors = [];
@@ -334,9 +359,9 @@ export function terminalCommands(runnerRoot, displayed = false) {
       }
       await hub.selectRunner(tab);
       if (displayed) return { tab, session: connection.session, generation: connection.generation,
-        help: helpReceipt.state, rejection: errorReceipt.code, scroll, editors };
+        help: helpReceipt.state, rejection: errorReceipt.code, logViewport, scroll, editors };
       return { connection, startup, idleChromeRows: 0, beforeHelp, helpReceipt, partialReceipt, disabledReceipt,
-        publication, canonical, errorReceipt, after, scroll, editors };
+        publication, canonical, errorReceipt, after, logViewport, scroll, editors };
     },
     async observe(browser) {
       const hub = new HubActions(browser);

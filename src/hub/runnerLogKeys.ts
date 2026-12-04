@@ -1,0 +1,34 @@
+type LogKeyContext = 'terminal' | 'search' | 'query';
+
+export function logKeyContext(target: EventTarget | null): LogKeyContext | undefined {
+  if (!(target instanceof Element)) return;
+  if (target.closest('[data-runner-log-search]')) return target instanceof HTMLInputElement ? 'query' : 'search';
+  if (target.closest('.terminal-host .xterm')) return 'terminal';
+}
+
+export function logKeyAction(event: KeyboardEvent, context: LogKeyContext) {
+  if (event.isComposing || event.keyCode === 229 || event.altKey || event.metaKey
+    || event.getModifierState('AltGraph')) return;
+  const { key, ctrlKey, shiftKey } = event;
+  if (ctrlKey && !shiftKey && key.toLowerCase() === 'f') return 'openSearch';
+  if (!ctrlKey && key === 'F3') return shiftKey ? 'previousMatch' : 'nextMatch';
+  if (!ctrlKey && !shiftKey && key === 'Escape') return 'escape';
+  if (context === 'query' && !ctrlKey && key === 'Enter') return shiftKey ? 'previousMatch' : 'nextMatch';
+  // Keep normal search field editing ahead of configurable tab shortcuts.
+  if (context === 'query' && ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'].includes(key))
+    return 'editQuery';
+  if (context !== 'terminal' || shiftKey) return;
+  if (key === 'Home') return 'top';
+  if (key === 'End') return 'latest';
+  if (ctrlKey) {
+    if (key.toLowerCase() === 'a') return 'selectAll';
+    if (key.toLowerCase() === 'c') return 'copy';
+    return;
+  }
+  switch (key) {
+    case 'ArrowUp': return 'lineUp';
+    case 'ArrowDown': return 'lineDown';
+    case 'PageUp': return 'pageUp';
+    case 'PageDown': return 'pageDown';
+  }
+}

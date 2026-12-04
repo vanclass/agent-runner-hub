@@ -10,11 +10,12 @@ function paste(input, text) {
   }, text);
 }
 
-function modes(page, sequence) {
-  return page.evaluate(sequence => window.__nativeFixture.emit('pty-1', sequence + '\x1b[?9001$p'), sequence);
+function modes(page, sequence, owner = 'pty-1') {
+  return page.evaluate(({ sequence, owner }) => window.__nativeFixture.emit(owner, sequence + '\x1b[?9001$p'),
+    { sequence, owner });
 }
 
-export function registerRunnerInteractions({ test, expect, transport, configure, create }) {
+export function registerRunnerInteractions({ test, expect, transport, configure, create, activePty }) {
   for (const state of ['active', 'pending-command', 'disconnected']) {
     test('Runner workspace preserves canonical foreground guards: ' + state, async ({ page }) => {
       await transport(page, undefined, { work: true, auto: true }); await configure(page); await create(page);
@@ -44,18 +45,19 @@ export function registerRunnerInteractions({ test, expect, transport, configure,
   test('terminal text reaches the owned PTY in negotiated Win32 mode', async ({ page }) => {
     await transport(page, undefined, { work: true, auto: true }); await configure(page); await create(page);
     const input = page.locator('.terminal-host textarea');
+    const owner = await activePty(page);
     await expect(input).toBeEditable();
-    await page.evaluate(async () => {
+    await page.evaluate(async owner => {
       const fixture = window.__nativeFixture;
-      fixture.sessions.get('pty-1').control.observation.attention.foreground_interaction_active = true;
-      await fixture.publish('pty-1');
-    });
-    await modes(page, '\x1b[?9001h\x1b[?2004h');
-    const replies = [['pty-1', '\x1b[?9001;1$y']];
+      fixture.sessions.get(owner).control.observation.attention.foreground_interaction_active = true;
+      await fixture.publish(owner);
+    }, owner);
+    await modes(page, '\x1b[?9001h\x1b[?2004h', owner);
+    const replies = [[owner, '\x1b[?9001;1$y']];
     await expect.poll(() => writes(page)).toEqual(replies);
     await input.focus();
     await page.keyboard.press('2');
-    const expected = [...replies, ['pty-1', '\x1b[0;0;50;1;0;1_']];
+    const expected = [...replies, [owner, '\x1b[0;0;50;1;0;1_']];
     await expect.poll(() => writes(page)).toEqual(expected);
     await page.keyboard.press('a');
     await page.keyboard.press('Shift+A');
@@ -63,56 +65,59 @@ export function registerRunnerInteractions({ test, expect, transport, configure,
     await ime.send('Input.imeSetComposition', { text: 'ㄱ', selectionStart: 1, selectionEnd: 1 });
     await ime.send('Input.imeSetComposition', { text: '글', selectionStart: 1, selectionEnd: 1 });
     const record = unit => `\x1b[0;0;${unit};1;0;1_`;
-    expected.push(['pty-1', record(97)], ['pty-1', record(65)]);
+    expected.push([owner, record(97)], [owner, record(65)]);
     expect(await writes(page)).toEqual(expected);
     await ime.send('Input.insertText', { text: '글' });
-    expected.push(['pty-1', record(44544)]);
+    expected.push([owner, record(44544)]);
     await expect.poll(() => writes(page)).toEqual(expected);
     await ime.detach();
     await paste(input, 'x\r\n나\ty');
-    expected.push(['pty-1', record(120) + '\x1b[13;0;13;1;16;1_' + record(45208) + record(9) + record(121)]);
+    expected.push([owner, record(120) + '\x1b[13;0;13;1;16;1_' + record(45208) + record(9) + record(121)]);
     await page.keyboard.insertText('한🌍');
-    expected.push(['pty-1', record(54620) + record(55356) + record(57101)]);
+    expected.push([owner, record(54620) + record(55356) + record(57101)]);
     await expect.poll(() => writes(page)).toEqual(expected);
     await page.getByRole('button', { name: 'New Runner', exact: true }).click();
-    await expect(page.locator('.xterm-rows')).toContainText('pty-2:');
+    const other = await activePty(page);
+    expect(other).not.toBe(owner);
     await input.press('9');
-    expected.push(['pty-2', record(57)]);
+    expected.push([other, record(57)]);
     await page.keyboard.press('Control+1');
-    await expect(page.locator('.xterm-rows')).toContainText('pty-1:');
+    await expect(page.locator('.xterm-rows')).toContainText(owner + ':');
     await input.press('b');
-    expected.push(['pty-1', record(98)]);
+    expected.push([owner, record(98)]);
     await expect.poll(() => writes(page)).toEqual(expected);
   });
 
   test('terminal VT text works without composer readiness and preserves bracketed paste', async ({ page }) => {
     await transport(page, undefined, { work: true, auto: true }); await configure(page); await create(page);
     const input = page.locator('.terminal-host textarea');
-    await modes(page, '\x1b[?9001l\x1b[?2004l');
-    const expected = [['pty-1', '\x1b[?9001;2$y']];
+    const owner = await activePty(page);
+    await modes(page, '\x1b[?9001l\x1b[?2004l', owner);
+    const expected = [[owner, '\x1b[?9001;2$y']];
     await expect.poll(() => writes(page)).toEqual(expected);
     await input.focus();
     await page.keyboard.press('2');
     await page.keyboard.insertText('한글');
     await paste(input, '/status\nplain');
-    expected.push(['pty-1', '2'], ['pty-1', '한글'], ['pty-1', '/status\rplain']);
+    expected.push([owner, '2'], [owner, '한글'], [owner, '/status\rplain']);
     await expect.poll(() => writes(page)).toEqual(expected);
 
-    await modes(page, '\x1b[?2004h');
-    expected.push(['pty-1', '\x1b[?9001;2$y']);
+    await modes(page, '\x1b[?2004h', owner);
+    expected.push([owner, '\x1b[?9001;2$y']);
     await expect.poll(() => writes(page)).toEqual(expected);
     await paste(input, '문자\ntext');
-    expected.push(['pty-1', '\x1b[200~문자\rtext\x1b[201~']);
+    expected.push([owner, '\x1b[200~문자\rtext\x1b[201~']);
     await expect.poll(() => writes(page)).toEqual(expected);
     await expect(input).toHaveValue('');
-    expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').control.results)).toEqual([]);
+    expect(await page.evaluate(owner => window.__nativeFixture.sessions.get(owner).control.results, owner)).toEqual([]);
   });
 
   test('terminal input excludes special keys and pasted controls while preserving internal replies and Hub shortcuts', async ({ page }) => {
     await transport(page, undefined, { work: true, auto: true }); await configure(page); await create(page);
     const input = page.locator('.terminal-host textarea');
-    await modes(page, '\x1b[?9001h\x1b[?2004h');
-    const expected = [['pty-1', '\x1b[?9001;1$y']];
+    const owner = await activePty(page);
+    await modes(page, '\x1b[?9001h\x1b[?2004h', owner);
+    const expected = [[owner, '\x1b[?9001;1$y']];
     await expect.poll(() => writes(page)).toEqual(expected);
     await input.focus();
     for (const key of ['Enter', 'Escape', 'Backspace', 'Delete', 'ArrowDown', 'PageUp', 'Home',
@@ -127,8 +132,8 @@ export function registerRunnerInteractions({ test, expect, transport, configure,
     await page.keyboard.insertText('\x1b[0n');
     await page.keyboard.insertText('\x1b[200~text\x1b[201~');
     expect(await writes(page)).toEqual(expected);
-    await page.evaluate(() => window.__nativeFixture.emit('pty-1', '\x1b[5n\x1b[?9001$p'));
-    expected.push(['pty-1', '\x1b[0n'], ['pty-1', '\x1b[?9001;1$y']);
+    await page.evaluate(owner => window.__nativeFixture.emit(owner, '\x1b[5n\x1b[?9001$p'), owner);
+    expected.push([owner, '\x1b[0n'], [owner, '\x1b[?9001;1$y']);
     await expect.poll(() => writes(page)).toEqual(expected);
 
     // Playwright cannot press AltGraph. Model Chromium's AltGraph keypress
@@ -137,13 +142,15 @@ export function registerRunnerInteractions({ test, expect, transport, configure,
       el.dispatchEvent(new KeyboardEvent('keypress', { key: '@', charCode: 64, keyCode: 64,
         modifierAltGraph: true, ctrlKey: true, altKey: true, bubbles: true, cancelable: true }));
     });
-    expected.push(['pty-1', '\x1b[0;0;64;1;0;1_']);
+    expected.push([owner, '\x1b[0;0;64;1;0;1_']);
     await expect.poll(() => writes(page)).toEqual(expected);
     const prevented = await input.evaluate(el => {
       const event = new KeyboardEvent('keydown', { key: 'f', code: 'KeyF', ctrlKey: true, bubbles: true, cancelable: true });
       el.dispatchEvent(event); return event.defaultPrevented;
     });
-    expect(prevented).toBe(false);
+    expect(prevented).toBe(true);
+    await expect(page.getByRole('textbox', { name: 'Search log' })).toBeFocused();
+    await page.keyboard.press('Escape');
     await page.keyboard.press('Control+Home');
     await expect(input).toBeFocused();
     await page.keyboard.press('Control+Shift+Home');
@@ -154,12 +161,13 @@ export function registerRunnerInteractions({ test, expect, transport, configure,
   test('blocked terminal keys leave the helper intact and cannot leak through input', async ({ page }) => {
     await transport(page, undefined, { work: true, auto: true }); await configure(page); await create(page);
     const input = page.locator('.terminal-host textarea');
-    await modes(page, '\x1b[?9001l\x1b[?2004l');
-    const expected = [['pty-1', '\x1b[?9001;2$y']];
+    const owner = await activePty(page);
+    await modes(page, '\x1b[?9001l\x1b[?2004l', owner);
+    const expected = [[owner, '\x1b[?9001;2$y']];
     await expect.poll(() => writes(page)).toEqual(expected);
     await input.focus();
     await page.keyboard.insertText('seed');
-    expected.push(['pty-1', 'seed']);
+    expected.push([owner, 'seed']);
     await expect(input).toHaveValue('seed');
     await page.keyboard.press('Backspace');
     await page.keyboard.press('Enter');
@@ -186,10 +194,10 @@ export function registerRunnerInteractions({ test, expect, transport, configure,
     await ime.send('Input.imeSetComposition', { text: '한', selectionStart: 1, selectionEnd: 1 });
     await ime.send('Input.insertText', { text: '한' });
     await ime.detach();
-    expected.push(['pty-1', '한']);
+    expected.push([owner, '한']);
     await page.keyboard.press('Shift+A');
     await page.keyboard.insertText('🌍');
-    expected.push(['pty-1', 'A'], ['pty-1', '🌍']);
+    expected.push([owner, 'A'], [owner, '🌍']);
     await expect.poll(() => writes(page)).toEqual(expected);
   });
 

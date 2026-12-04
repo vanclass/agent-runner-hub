@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { logKeyAction, logKeyContext } from './runnerLogKeys';
 
 export type ShortcutMap = { assign: string; entry: string; runner: string };
 export const defaultShortcuts: ShortcutMap = { assign: 'Enter', entry: 'Ctrl+Shift+Home', runner: 'Ctrl+Digit' };
@@ -85,6 +86,8 @@ export function useHubShortcuts(shortcuts: ShortcutMap, runnerIds: readonly stri
           : Math.max(0, Math.min(order.length - 1, index + (chord === 'Ctrl+Shift+PageUp' ? -1 : 1)));
         state.actions.select(order[next]); return;
       }
+      const logContext = logKeyContext(event.target);
+      if (logContext && logKeyAction(event, logContext)) return;
       const action = shortcutAction(event, state.shortcuts);
       if (!action) return;
       if (action === 'assign' && (!(event.target instanceof HTMLTextAreaElement)

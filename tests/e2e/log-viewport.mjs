@@ -1,5 +1,6 @@
 import { chooseQuick, expectQuickChoice, setQuickRoot } from './quick-settings-actions.mjs';
-export function registerLogViewport({ test, expect, transport, configure, create }) {
+import { chooseAppPreference } from './application-menu.mjs';
+export function registerLogViewport({ test, expect, transport, configure, create, activePty }) {
   for (const single of [false, true]) test(`shared composer viewport ${single ? 'Single Entry' : 'Runner'}`, async ({ page }, info) => {
     await transport(page, undefined, { work: true, auto: true }); await configure(page); await create(page);
     if (single) await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
@@ -87,6 +88,133 @@ export function registerLogViewport({ test, expect, transport, configure, create
       await info.attach(`single-${language}-${theme}`, { body: await page.screenshot(), contentType: 'image/png' });
     });
   }
+  test('Runner log follows new output until history is inspected and resumes on admitted submission', async ({ page }) => {
+    await transport(page, undefined, { work: true, auto: true }); await configure(page); await create(page);
+    await chooseQuick(page, 'Run Mode', 'Task Run');
+    const rows = page.locator('.xterm-rows'), terminal = page.locator('.xterm-helper-textarea');
+    const owner = await activePty(page);
+    const input = page.locator('textarea[data-instruction]');
+    const latest = page.getByRole('button', { name: 'Jump to latest log' });
+    const emit = text => page.evaluate(({ owner, text }) => window.__nativeFixture.emit(owner, text), { owner, text });
+    await emit('\r\n' + Array.from({ length: 180 }, (_, i) => `history-${i}\r\n`).join(''));
+    await expect(rows).toContainText('history-179');
+    await expect(latest).toHaveCount(0);
+    await terminal.press('Control+Home');
+    await expect(rows).toContainText('history-0');
+    await expect(latest).toBeVisible();
+    const firstRow = rows.locator(':scope > div').first();
+    const first = await firstRow.textContent();
+    await terminal.press('ArrowDown');
+    await expect(firstRow).not.toHaveText(first);
+    await terminal.press('ArrowUp');
+    await expect(firstRow).toHaveText(first);
+    await terminal.press('PageDown');
+    await expect(rows).not.toContainText('history-0');
+    await terminal.press('PageUp');
+    await expect(firstRow).toHaveText(first);
+    const historical = await rows.textContent();
+    const acknowledgements = () => page.evaluate(owner =>
+      window.__nativeFixture.acknowledgements.filter(ack => ack.id === owner).length, owner);
+    const before = await acknowledgements();
+    await emit('historical follow-up\r\n');
+    await expect.poll(acknowledgements).toBeGreaterThan(before);
+    await expect(rows).toHaveText(historical);
+    await input.fill('   '); await input.press('Enter');
+    await expect(latest).toBeVisible();
+    await input.fill('admitted viewport instruction');
+    await expect(latest).toBeVisible();
+    await input.press('Enter');
+    await expect(rows).toContainText('historical follow-up');
+    await expect(latest).toHaveCount(0);
+    await emit('following again\r\n');
+    await expect(rows).toContainText('following again');
+    await terminal.press('Home'); await expect(latest).toBeVisible();
+    await terminal.press('Control+End'); await expect(latest).toHaveCount(0);
+    await terminal.press('Home'); await expect(latest).toBeVisible();
+    await terminal.press('End'); await expect(latest).toHaveCount(0);
+  });
+  test('Runner log search and copy use retained scrollback with per-tab shortcut context', async ({ page, context }, info) => {
+    await transport(page, undefined, { work: true, auto: true });
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await page.addInitScript(() => localStorage.setItem('agent-runner-hub.preferences.v1',
+      JSON.stringify({ version: 1, language: 'en', theme: 'light', singleEntry: {},
+        shortcuts: { assign: 'Enter', entry: 'F3', runner: 'Ctrl+Digit' } })));
+    await configure(page); await create(page);
+    const owner = await activePty(page);
+    await create(page);
+    const other = await activePty(page);
+    await page.keyboard.press('Control+1');
+    await page.evaluate(({ owner, other }) => {
+      const fixture = window.__nativeFixture, bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
+      bridge.invoke = (name, args) => name === 'plugin:clipboard-manager|write_text'
+        ? navigator.clipboard.writeText(args.text) : invoke(name, args);
+      fixture.writes.length = 0;
+      fixture.emit(owner, '\r\n' + Array.from({ length: 180 }, (_, i) =>
+        `row-${i}${[4, 84].includes(i) ? ' search-marker' : ''}\r\n`).join(''));
+      fixture.emit(other, 'second terminal only\r\n');
+    }, { owner, other });
+    const host = page.locator('.terminal-host'), rows = host.locator('.xterm-rows'), terminal = host.locator('textarea');
+    const query = page.getByRole('textbox', { name: 'Search log' });
+    const count = page.locator('.runner-log-search output');
+    await expect(rows).toContainText('row-179');
+    const box = await host.boundingBox();
+    await terminal.press('Control+a'); await terminal.press('Control+c');
+    const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
+    await expect.poll(clipboard).toContain('row-179');
+    expect((await clipboard()).replaceAll('\r', '').split('\n').filter(line => line.startsWith('row-'))).toEqual(
+      Array.from({ length: 180 }, (_, i) => `row-${i}${[4, 84].includes(i) ? ' search-marker' : ''}`));
+    await terminal.press('Escape');
+    await page.evaluate(() => navigator.clipboard.writeText('clipboard sentinel'));
+    await terminal.press('Control+c');
+    expect(await clipboard()).toBe('clipboard sentinel');
+    await terminal.press('Control+f');
+    await expect(query).toBeFocused();
+    await query.fill('search-marker');
+    await expect(count).toHaveText('1 of 2');
+    await expect(rows).toContainText('row-4 search-marker');
+    await expect(host.locator('.xterm-decoration').first()).toBeVisible();
+    expect(await host.boundingBox()).toEqual(box);
+    await query.press('Enter'); await expect(count).toHaveText('2 of 2');
+    await expect(rows).toContainText('row-84 search-marker');
+    await query.press('Shift+Enter'); await expect(count).toHaveText('1 of 2');
+    await query.press('F3'); await expect(count).toHaveText('2 of 2');
+    await terminal.press('Shift+F3'); await expect(count).toHaveText('1 of 2');
+    await page.getByRole('button', { name: 'Next match' }).click(); await expect(count).toHaveText('2 of 2');
+    await page.getByRole('button', { name: 'Previous match' }).click(); await expect(count).toHaveText('1 of 2');
+    await page.keyboard.press('Control+2');
+    await expect(rows).toContainText('second terminal only');
+    await expect(query).toHaveCount(0);
+    await page.keyboard.press('Control+1');
+    await expect(query).toHaveValue('search-marker');
+    await expect(rows).toContainText('row-4 search-marker');
+    const historical = await rows.textContent();
+    await page.evaluate(owner => window.__nativeFixture.emit(owner, 'incoming search-marker\r\n'), owner);
+    await expect(count).toContainText('of 3');
+    expect(await rows.textContent()).toBe(historical);
+    await query.press('Escape');
+    await expect(query).toHaveCount(0); await expect(terminal).toBeFocused();
+    await expect(host.locator('.xterm-decoration')).toHaveCount(0);
+    expect(await page.evaluate(() => window.__nativeFixture.writes)).toEqual([]);
+    expect(await page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.preferences.v1')).shortcuts.entry)).toBe('F3');
+    await page.locator('textarea[data-instruction]').press('F3');
+    await expect(page.getByRole('button', { name: 'Single Entry', exact: true })).toHaveAttribute('aria-current', 'page');
+    await page.keyboard.press('Control+1');
+    await terminal.press('Control+f');
+    await query.fill('unmatched query'); await expect(count).toHaveText('No matches');
+    await page.evaluate(owner => window.__nativeFixture.emit(owner, ' capped '.repeat(1200) + '\r\n'), owner);
+    await query.fill('capped'); await expect(count).toContainText('1000+');
+    await info.attach('runner-log-light', { body: await page.screenshot(), contentType: 'image/png' });
+    await chooseAppPreference(page, 'view', 'theme', 'black');
+    const searchColor = () => page.locator('.runner-log-search').evaluate(node => getComputedStyle(node).backgroundColor);
+    await expect.poll(searchColor).toBe('rgb(17, 18, 20)');
+    await chooseAppPreference(page, 'settings', 'language', 'ko');
+    await expect(page.getByRole('textbox', { name: '로그 검색' })).toBeVisible();
+    await expect(page.getByRole('button', { name: '최신 로그로 이동' })).toHaveAttribute('title', '최신 로그로 이동');
+    await page.keyboard.press('Escape');
+    await info.attach('runner-log-dark', { body: await page.screenshot(), contentType: 'image/png' });
+    await page.getByRole('button', { name: '검색 닫기' }).click();
+    await expect(terminal).toBeFocused();
+  });
   test('completed log viewport retains scrollback after exit and tab switching', async ({ page }, info) => {
     await transport(page, undefined, { work: true, auto: true, workMode: 'succeeded' }); await configure(page);
     await expectQuickChoice(page, 'Model', 'm0');
@@ -99,7 +227,7 @@ export function registerLogViewport({ test, expect, transport, configure, create
     await page.evaluate(() => window.__nativeFixture.emit('pty-1', '\r\nLOG-BEGIN\r\n' +
       Array.from({ length: 600 }, (_, i) => `line ${i} DirectRun output\r\n`).join('') + '\x1b[32mLOG-END\x1b[0m\r\n'));
     await expect(page.locator('.xterm-rows')).toContainText('LOG-END');
-    await page.evaluate(() => window.__nativeFixture.exit('pty-1', 1));
+    await page.evaluate(() => window.__nativeFixture.exit('pty-1', 0));
     await expect(page.locator('.workspace > .output, .workspace > .workspace-context, .workspace > .runner-composer')).toHaveCount(3);
     await expect(page.locator('.workspace > .hub-activity')).toHaveCount(1);
     await expect(page.locator('.runner-interaction, .runner-work-status, .runner-instructions, .terminal-tools')).toHaveCount(0);
@@ -113,11 +241,21 @@ export function registerLogViewport({ test, expect, transport, configure, create
       expect(box.height).toBeGreaterThan(height === 550 ? 140 : 300);
       expect(await page.locator('.workspace').evaluate(n => n.scrollHeight - n.clientHeight)).toBeLessThan(2);
       await expect(page.locator('.terminal-tools')).toHaveCount(0);
-      await page.locator('.terminal-host').hover();
-      for (let i = 0; i < 220; i++) await page.mouse.wheel(0, -1000);
+      const host = page.locator('.terminal-host'), input = host.locator('textarea');
+      const latest = page.getByRole('button', { name: 'Jump to latest log' });
+      await input.press('Home');
       await expect(page.locator('.xterm-rows')).toContainText('LOG-BEGIN');
-      for (let i = 0; i < 220; i++) await page.mouse.wheel(0, 1000);
+      await expect(latest).toBeVisible();
+      expect(await host.boundingBox()).toEqual(box);
+      await latest.click();
+      await expect(latest).toHaveCount(0);
       await expect(page.locator('.xterm-rows')).toContainText('LOG-END');
+      expect(await host.boundingBox()).toEqual(box);
+      await host.locator('.xterm-screen').hover({ position: { x: 30, y: 24 } });
+      await page.mouse.wheel(0, -600);
+      await expect(latest).toBeVisible();
+      await page.mouse.wheel(0, 1200);
+      await expect(latest).toHaveCount(0);
       await info.attach(`exited-log-${height}`, { body: await page.screenshot(), contentType: 'image/png' });
     }
     await page.getByRole('button', { name: 'Single Entry', exact: true }).click();

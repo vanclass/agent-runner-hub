@@ -725,7 +725,16 @@
     "placeholder": "Write an instruction…"
   },
   "terminal": {
-    "label": "Runner terminal"
+    "label": "Runner terminal",
+    "jumpToLatest": "Jump to latest log",
+    "search": "Search log",
+    "previousMatch": "Previous match",
+    "nextMatch": "Next match",
+    "closeSearch": "Close search",
+    "noMatches": "No matches",
+    "matches": "{{index}} of {{total}}",
+    "cappedMatches": "{{index}} of {{total}}+",
+    "copyFailed": "Could not copy the selected log."
   },
   "images": {
     "label": "Generated images",

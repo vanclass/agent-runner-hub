@@ -725,7 +725,16 @@
     "placeholder": "지시문 작성…"
   },
   "terminal": {
-    "label": "Runner 터미널"
+    "label": "Runner 터미널",
+    "jumpToLatest": "최신 로그로 이동",
+    "search": "로그 검색",
+    "previousMatch": "이전 결과",
+    "nextMatch": "다음 결과",
+    "closeSearch": "검색 닫기",
+    "noMatches": "검색 결과 없음",
+    "matches": "{{total}}개 중 {{index}}",
+    "cappedMatches": "{{total}}개 이상 중 {{index}}",
+    "copyFailed": "선택한 로그를 복사할 수 없습니다."
   },
   "images": {
     "label": "생성 이미지",
