@@ -2,7 +2,8 @@ import { invoke } from '@tauri-apps/api/core';
 import type { Terminal } from '@xterm/xterm';
 
 type Size = { cols: number; rows: number };
-type Result = 'fitted' | 'deferred' | 'suspended';
+export type GeometrySuspension = 'prepare' | 'apply' | 'native-resize' | 'cancel' | 'native-readback' | 'xterm-fit' | 'finish';
+type Result = 'fitted' | 'deferred' | { suspendedAt: GeometrySuspension };
 type Reply = {
   status: string;
   code?: string;
@@ -67,7 +68,7 @@ export class RunnerGeometry {
       const prepared = await exchange('prepare', {
         old_rows: this.terminal.rows, old_columns: this.terminal.cols, ...dimensions,
       });
-      if (prepared.code === 'TERMINAL_GEOMETRY_UNCONFIRMED') return 'suspended';
+      if (prepared.code === 'TERMINAL_GEOMETRY_UNCONFIRMED') return { suspendedAt: 'prepare' };
       if (prepared.status !== 'accepted' || prepared.transition_phase !== 'preparing'
         || !prepared.transition || !isToken(prepared.transition)) return 'deferred';
       const token = transition = prepared.transition;
@@ -84,28 +85,28 @@ export class RunnerGeometry {
         const applied = await beforeDeadline<Reply | undefined>(deadline, resolve => {
           void exchange('apply', { transition: token, ...dimensions }).then(resolve, () => resolve(undefined));
         });
-        if (!applied) return 'suspended';
+        if (!applied) return { suspendedAt: 'apply' };
         if (applied.status === 'rejected') {
           cancelSafe = true;
           if (applied.code === 'TERMINAL_GEOMETRY_NOT_READY') continue;
-          return applied.code === 'TERMINAL_GEOMETRY_UNCONFIRMED' ? 'suspended' : 'deferred';
+          return applied.code === 'TERMINAL_GEOMETRY_UNCONFIRMED' ? { suspendedAt: 'apply' } : 'deferred';
         }
-        if (applied.status !== 'accepted' || applied.transition_phase !== 'applying') return 'suspended';
+        if (applied.status !== 'accepted' || applied.transition_phase !== 'applying') return { suspendedAt: 'apply' };
         if (applied.native_resize === 'not_started') {
           // Authorization is already live. Confirm cancellation before allowing another fit.
-          if (!live()) return 'suspended';
-          const cancelled = await exchange('cancel', { transition });
-          return cancelled.status === 'accepted' && cancelled.transition_phase === 'cancelled'
-            ? 'deferred' : 'suspended';
+          if (!live()) return { suspendedAt: 'cancel' };
+          const cancelled = await exchange('cancel', { transition }).catch(() => undefined);
+          return cancelled?.status === 'accepted' && cancelled.transition_phase === 'cancelled'
+            ? 'deferred' : { suspendedAt: 'cancel' };
         }
         const remaining = applied.remaining_ms;
         if ((applied.native_resize !== 'submitted' && applied.native_resize !== 'uncertain') || !Number.isInteger(remaining)
-          || !remaining || remaining < 0 || remaining > leaseMs) return 'suspended';
+          || !remaining || remaining < 0 || remaining > leaseMs) return { suspendedAt: 'native-resize' };
         return await this.finish(exchange, transition, target, sent + remaining, live);
       }
       return 'deferred';
     } catch {
-      return cancelSafe ? 'deferred' : 'suspended';
+      return cancelSafe ? 'deferred' : { suspendedAt: 'apply' };
     } finally {
       this.retirement = undefined;
       if (transition && cancelSafe && live()) {
@@ -120,8 +121,8 @@ export class RunnerGeometry {
   ): Promise<Result> {
     const active = () => live() && performance.now() < deadline;
     while (active()) {
-      const status = await exchange('status', { transition });
-      if (status.status !== 'accepted' || status.transition_phase !== 'applying') break;
+      const status = await exchange('status', { transition }).catch(() => undefined);
+      if (status?.status !== 'accepted' || status.transition_phase !== 'applying') break;
       if (status.native_rows !== size.rows || status.native_columns !== size.cols) continue;
       if (!active()) break;
       const fitted = await beforeDeadline<boolean>(deadline, resolve => {
@@ -132,11 +133,13 @@ export class RunnerGeometry {
             resolve(true);
           } catch { resolve(false); }
         });
-      });
-      if (!fitted || !active()) break;
-      const finished = await exchange('finish', { transition, rows: size.rows, columns: size.cols });
-      return finished.status === 'accepted' && finished.transition_phase === 'finished' ? 'fitted' : 'suspended';
+      }).catch(() => undefined);
+      if (!fitted) return { suspendedAt: 'xterm-fit' };
+      if (!active()) return { suspendedAt: 'finish' };
+      const finished = await exchange('finish', { transition, rows: size.rows, columns: size.cols }).catch(() => undefined);
+      return finished?.status === 'accepted' && finished.transition_phase === 'finished'
+        ? 'fitted' : { suspendedAt: 'finish' };
     }
-    return 'suspended';
+    return { suspendedAt: 'native-readback' };
   }
 }

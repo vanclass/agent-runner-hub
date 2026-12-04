@@ -12,7 +12,8 @@ const terminalSample = ['Ordinary', '한국어 English', ...ansi.map(([code, lab
   '\x1b[1;32mSuccess\x1b[0m \x1b[1;33mWarning\x1b[0m \x1b[1;31mError\x1b[0m'].join('\r\n');
 
 async function exerciseCoordinatedFits(page, expect) {
-  await page.evaluate(() => {
+  const paused = '• Task 411 · Paused (12s)';
+  await page.evaluate(paused => {
     const fixture = window.__geometry;
     fixture.respond = async (op, request, accepted, emit) => {
       if (op === 'prepare') {
@@ -37,8 +38,8 @@ async function exerciseCoordinatedFits(page, expect) {
           return { status: 'rejected', code: 'TERMINAL_GEOMETRY_NOT_READY' };
         }
         const native_resize = fixture.mode === 'rejected' ? 'not_started'
-          : fixture.mode === 'expiry' ? 'uncertain' : 'submitted';
-        return accepted('applying', { native_resize, remaining_ms: fixture.mode === 'expiry' ? 20 : 4000 });
+          : ['confirmed-uncertain', 'expiry'].includes(fixture.mode) ? 'uncertain' : 'submitted';
+        return accepted('applying', { native_resize, remaining_ms: fixture.mode === 'expiry' ? 200 : 4000 });
       }
       if (op === 'status') {
         if (fixture.mode === 'expiry' || !fixture.readback) {
@@ -47,20 +48,32 @@ async function exerciseCoordinatedFits(page, expect) {
         }
         return accepted('applying', { native_columns: fixture.target.columns, native_rows: fixture.target.rows });
       }
-      if (op === 'finish') { emit('Queued publication\r\n'); return accepted('finished'); }
-      if (op === 'cancel') { emit('Cancelled publication\r\n'); return accepted('cancelled'); }
+      if (op === 'finish') {
+        emit('Queued publication\r\n' + (fixture.mode === 'fit' ? 'Activity\r\n' + paused : ''));
+        return accepted('finished');
+      }
+      if (op === 'cancel') {
+        emit('Cancelled publication\r\nActivity\r\n' + paused);
+        return accepted('cancelled');
+      }
     };
     fixture.host.style.width = '460px';
-  });
+  }, paused);
   const trace = () => page.evaluate(() => window.__geometry.trace);
   await expect.poll(async () => (await trace()).filter(entry => entry.op === 'prepare').length).toBe(1);
-  await page.evaluate(async () => {
+  const deferred = (await trace()).filter(entry => entry.op !== 'ack');
+  expect(deferred.map(entry => entry.op)).toEqual(['prepare']);
+  expect(deferred[0].cols).toBe(deferred[0].request.old_columns);
+  expect(await page.evaluate(() => window.__geometry.session.terminal.cols)).toBe(deferred[0].cols);
+  await page.evaluate(async paused => {
     const fixture = window.__geometry;
     const bridge = window.__nativeFixture;
     const parsed = new Promise(resolve => { fixture.markerParsed = resolve; });
+    const history = Array.from({ length: fixture.session.terminal.rows + 2 },
+      (_, row) => 'prior scrollback row ' + row + '\r\n').join('');
     // Replay the old-size retirement footprint from the Runner writer's wide-character case.
-    bridge.emit('pty-1', '\r\nhistory-0\r\nhistory-1\r\nhistory-2\r\n'
-      + 'Activity\r\n' + 'x'.repeat(39) + '界' + 'y'.repeat(40) + '\r\nold footer\x1b[1A\r\x1b[79C');
+    bridge.emit('pty-1', '\r\n' + history + 'history-0\r\nhistory-1\r\nhistory-2\r\n'
+      + 'Activity\r\n' + 'x'.repeat(39) + '界' + 'y'.repeat(40) + '\r\n' + paused + '\x1b[1A\r\x1b[79C');
     await parsed;
     fixture.markerParsed = undefined;
     fixture.retirement = '\x1b[?25l\x1b[1A\r\x1b[2K\r\x1b[1B\x1b[2K\r\x1b[1B\x1b[2K\x1b[2A';
@@ -68,7 +81,7 @@ async function exerciseCoordinatedFits(page, expect) {
     fixture.mode = 'fit';
     bridge.sessions.get('pty-1').control.observationSerial++;
     await bridge.publish('pty-1');
-  });
+  }, paused);
   await expect.poll(async () => (await trace()).map(item => item.op)).toEqual([
     'prepare', 'ack', 'apply', 'apply', 'status', 'status', 'finish', 'ack',
   ]);
@@ -76,6 +89,9 @@ async function exerciseCoordinatedFits(page, expect) {
   expect(ordered.slice(1, 6).every(entry => entry.cols === ordered[0].cols)).toBe(true);
   expect(ordered[6].cols).toBe(ordered[0].request.columns);
   expect(ordered[6].request.transition).toBe(ordered[2].request.transition);
+  const rows = page.locator('.xterm-rows');
+  await expect(rows).toContainText('Activity');
+  await expect(rows).toContainText(paused);
 
   const width = (width, mode) => page.evaluate(({ width, mode }) => {
     const fixture = window.__geometry;
@@ -86,37 +102,47 @@ async function exerciseCoordinatedFits(page, expect) {
   const exactMargin = await page.evaluate(async () => {
     const fixture = window.__geometry;
     const parsed = new Promise(resolve => { fixture.markerParsed = resolve; });
-    window.__nativeFixture.emit('pty-1', 'margin-history\r\nActivity\r\n' + 'x'.repeat(40)
+    window.__nativeFixture.emit('pty-1', '\r\x1b[2K\x1b[1A\x1b[2Kmargin-history\r\nActivity\r\n' + 'x'.repeat(40)
       + '\r\nmargin footer\x1b[1A\r\x1b[40C');
     await parsed;
     fixture.markerParsed = undefined;
     fixture.retirement = '\x1b[?25l\x1b[1A\r\x1b[2K\r\x1b[1B\x1b[2K\r\x1b[1B\x1b[2K\x1b[2A';
     return Math.ceil(fixture.session.terminal._core._renderService.dimensions.css.cell.width * 40 + 15);
   });
-  await width(exactMargin, 'fit');
+  await width(exactMargin, 'confirmed-uncertain');
   await expect.poll(async () => (await trace()).find(item => item.op === 'finish')?.cols).toBe(40);
   await expect.poll(async () => (await trace()).at(-1)?.op).toBe('ack');
   await width(500, 'rejected');
   await expect.poll(async () => (await trace()).map(item => item.op))
     .toEqual(['prepare', 'ack', 'apply', 'apply', 'cancel', 'ack']);
   expect((await trace()).at(-1).cols).toBe(40);
+  await expect(rows).toContainText(paused);
 
+  await page.evaluate(() => { window.__geometry.retirement = '\r\x1b[2K\x1b[1A\x1b[2K'; });
   await width(600, 'expiry');
-  await expect.poll(() => page.evaluate(() => window.__geometry.session.diagnostics))
-    .toContainEqual(expect.objectContaining({ key: 'lifecycle.geometrySuspended' }));
-  expect((await trace()).map(item => item.op)).not.toContain('finish');
-  expect((await trace()).map(item => item.op)).not.toContain('cancel');
+  await expect.poll(() => page.evaluate(async () => {
+    const { tr } = await import('/src/hub/i18n.ts');
+    return window.__geometry.session.diagnostics.map(tr);
+  })).toContain('Terminal fitting is suspended (native-readback). Output may continue, but live progress may be hidden until this Runner session is restarted.');
+  const uncertain = await trace();
+  expect(uncertain.slice(0, 4).map(item => item.op)).toEqual(['prepare', 'ack', 'apply', 'apply']);
+  expect(uncertain.slice(4).every(item => item.op === 'status' && item.cols === 40)).toBe(true);
+  expect(uncertain.length).toBeGreaterThan(4);
+  await expect(rows).not.toContainText(paused);
   await width(650, 'fit');
   await page.evaluate(() => window.__nativeFixture.emit('pty-1', 'Output after expiry\r\n'));
   await expect.poll(async () => (await trace()).map(item => item.op)).toEqual(['ack']);
-  const lines = await page.evaluate(() => {
+  const { lines, baseY } = await page.evaluate(() => {
     const buffer = window.__geometry.session.terminal.buffer.active;
-    return Array.from({ length: buffer.length }, (_, i) => buffer.getLine(i).translateToString(true)).join('\n');
+    return { baseY: buffer.baseY,
+      lines: Array.from({ length: buffer.length }, (_, i) => buffer.getLine(i).translateToString(true)).join('\n') };
   });
+  expect(baseY).toBeGreaterThan(0);
+  expect(lines.split('\n').filter(line => line === 'prior scrollback row 0')).toHaveLength(1);
   for (const text of ['history-0', 'history-1', 'history-2', 'margin-history', 'Cancelled publication', 'Output after expiry'])
     expect(lines.split(text)).toHaveLength(2);
   expect(lines.split('Queued publication')).toHaveLength(3);
-  expect(lines).not.toContain('old footer');
+  expect(lines).not.toContain(paused);
   expect(lines).not.toContain('margin footer');
 }
 

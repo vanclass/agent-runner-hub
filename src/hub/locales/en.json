@@ -412,7 +412,7 @@
     "recovery": "Runner work recovery could not be verified.\n{{cause}}\nWhen available, use /recover in Runner to verify and select the original work before resuming. {{code}}",
     "historyIncomplete": "Runner restored only part of the terminal history. Review the available output in this tab.",
     "historyUnverified": "Runner did not confirm terminal history playback. Check the original Runner output for missing history.",
-    "geometrySuspended": "Terminal fitting is suspended. Output may continue, but live progress may be hidden until this Runner session is restarted.",
+    "geometrySuspended": "Terminal fitting is suspended ({{stage}}). Output may continue, but live progress may be hidden until this Runner session is restarted.",
     "recoveryOutcome": {
       "absent": "The referenced work was not found.",
       "blocked": "Runner blocked recovery.",

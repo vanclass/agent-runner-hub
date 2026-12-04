@@ -6,7 +6,7 @@ import { RunnerProcess } from './RunnerProcess';
 import { RunnerTabRestoration } from './RunnerTabRestoration';
 import { modeChangeBlock, configureNewTabMode, prepareNewTabMode } from './RunnerNewTabConfig';
 import { RunnerInput } from './runnerInput';
-import { RunnerGeometry } from './runnerGeometry';
+import { RunnerGeometry, type GeometrySuspension } from './runnerGeometry';
 import { RunnerControl, commandNamed, controlTiming, isRunnerCommand, typedRunArguments, type ControlSnapshot, type RunnerObservation } from './runnerControl';
 import { RunnerReferenceSelection } from './referenceSelection';
 import type { RunnerRemovalRisk, RunnerRemovalTarget, RunnerView } from './model';
@@ -109,7 +109,7 @@ export class RunnerSession {
   private fitting = false;
   private geometry?: RunnerGeometry;
   private deferredGeometry = false;
-  private geometrySuspended = false;
+  private geometrySuspended: GeometrySuspension | false = false;
   private geometryObservation?: string;
   private disposed = false;
   recoveringCrash = false;
@@ -194,7 +194,7 @@ export class RunnerSession {
         : recovery.historyWarning === 'unverified' ? msg('lifecycle.historyUnverified') : undefined,
       this.terminationIssue,
       this.assignmentDiagnostic,
-      this.geometrySuspended ? msg('lifecycle.geometrySuspended') : undefined,
+      this.geometrySuspended ? msg('lifecycle.geometrySuspended', { stage: this.geometrySuspended }) : undefined,
     ].filter(Boolean);
   }
   get submissionUncertain() {
@@ -786,7 +786,7 @@ export class RunnerSession {
       && this.control.snapshot.state === 'ready' && this.control.snapshot.presentationGeneration === generation;
     const result = await this.geometry!.fit(pty.id, generation, size, live);
     this.fitting = false;
-    this.geometrySuspended = result === 'suspended';
+    this.geometrySuspended = typeof result === 'object' ? result.suspendedAt : false;
     this.deferredGeometry = result === 'deferred';
     if (this.geometrySuspended) this.changed();
     else this.fitAttached(this.deferredGeometry && observation === this.geometryObservation ? size : undefined);
