@@ -8,7 +8,7 @@ import { domainLocalAdd, runnerReadOnly } from '../../tests/native/webdriver/run
 import { rendererProbe } from '../../tests/native/webdriver/probe.mjs';
 import { languageCase } from '../../tests/native/webdriver/language.mjs';
 import { notificationSoundsCase, notificationSoundEventsCase } from '../../tests/native/webdriver/notification-sounds.mjs';
-import { desktopWorkToastsCase, desktopWorkToastClickCase } from '../../tests/native/webdriver/desktop-work-toasts.mjs';
+import { desktopWorkToastsCase, desktopWorkToastClickCase, workloadExportToastCase } from '../../tests/native/webdriver/desktop-work-toasts.mjs';
 import { hubLogCase } from '../../tests/native/webdriver/hub-log.mjs';
 import { subagentRun } from '../../tests/native/webdriver/subagent.mjs';
 import { terminalCommands } from '../../tests/native/webdriver/terminal-presentation.mjs';
@@ -54,7 +54,8 @@ export async function runProbe(args, { smoke = false } = {}) {
     hubLogCase(runnerRoot), hubLogCase(runnerRoot, true), subagentRun(runnerRoot), terminalCommands(runnerRoot), terminalCommands(runnerRoot, true),
     configurationPresentation(runnerRoot), domInteractions, notificationSoundsCase, notificationSoundEventsCase(runnerRoot)];
   if (process.platform === 'win32') {
-    cases.push(runnerTabMenu(runnerRoot), instanceStorage(runnerRoot), desktopWorkToastsCase, desktopWorkToastClickCase, workloadManagementCase(runnerRoot),
+    cases.push(runnerTabMenu(runnerRoot), instanceStorage(runnerRoot), desktopWorkToastsCase, desktopWorkToastClickCase,
+      workloadExportToastCase, workloadManagementCase(runnerRoot),
       workloadActionsCase(runnerRoot), workloadActionsCase(runnerRoot, 'workload-reissue'), workloadActionsCase(runnerRoot, 'workload-recovery'),
       projectManagementCase(runnerRoot), projectManagementCase(runnerRoot, false),
       projectManagementCase(runnerRoot, true, true), projectManagementCase(runnerRoot, true, false, true),

@@ -1,8 +1,100 @@
-import { tabAction } from './runner-tab-actions.mjs';
+import { activeFixtureSession, openTabMenu, tabAction } from './runner-tab-actions.mjs';
 import { openAppEntry, appItem, chooseAppPreference } from './application-menu.mjs';
 import { fixtureWav } from '../fixtures/notification-audio.mjs';
 
+async function publishExportWork(page, id, event, state) {
+  await page.evaluate(async ({ id, event, state }) => {
+    const { terminalWork } = await import('/tests/fixtures/work.ts');
+    const work = terminalWork(1, event, { started_event_id: 1, state, terminal: state === 'failed',
+      outcome: state === 'failed' ? 'failed' : 'pending',
+      work_id: { kind: 'direct_turn', id: 'exact-work', original_session_id: 'original-session' } });
+    window.__nativeFixture.notify(id, 'work.changed', { change: 'updated', work });
+  }, { id, event, state });
+}
+
+async function checkExportNotification(page, row, request, expect) {
+  const notice = { method: 'export.start', operationId: 'exact-operation', requestId: request.id,
+    sourceTabName: request.sourceTabName, archive: 'C:\\exports\\exact (2).zip', outcome: 'success' };
+  const send = payload => page.evaluate(payload => window.exportEvent('workload-management-result', payload), payload);
+  const cards = () => page.evaluate(() => window.exportFixture.cards);
+  await send(notice);
+  expect(await cards()).toEqual([]);
+  await openAppEntry(page, 'settings', 'notification-sounds');
+  await appItem(page, 'notification-popups').click();
+  await appItem(page, 'work-display-2').click();
+  await appItem(page, 'work-copy-revision').click();
+  await page.locator('.application-menu-shield').click({ position: { x: 800, y: 300 } });
+  for (const outcome of ['failure', 'cancelled', 'rejected', 'outcome_unknown']) await send({ ...notice, outcome });
+  await send({ ...notice, archive: ' ' });
+  await send(notice);
+  await expect.poll(cards).toMatchObject([{ heading: 'Workload Export Complete', title: 'exact (2).zip',
+    context: 'Runner 1 · Click to show in File Explorer' }]);
+  await expect.poll(() => page.evaluate(() => window.exportFixture.settings)).toMatchObject({ enabled: true, display: 2 });
+  await tabAction(row, 'close');
+  const dialog = page.locator('.tab-close-dialog');
+  if (await dialog.isVisible()) await dialog.locator('.tab-close-actions button').last().click();
+  await expect(row).toHaveCount(0);
+  const [card] = await cards();
+  await page.evaluate(id => window.exportEvent('desktop-notification-clicked', {
+    id, generation: window.exportFixture.settings.generation,
+  }), card.id);
+  await expect.poll(() => page.evaluate(() => window.exportFixture.actions))
+    .toEqual([['workload_management_select_archive', { path: notice.archive }]]);
+  await expect.poll(cards).toEqual([]);
+}
+
 export function registerWorkNotifications({ test, expect, transport, configure, create }) {
+  test('recent workload export opens the exact destination and archive notification survives tab removal', async ({ page }) => {
+    await transport(page, undefined, { work: true, auto: true, captureHubLog: true });
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'userAgent', { value: 'Windows desktop fixture' });
+      const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
+      window.exportFixture = { actions: [], cards: [] };
+      window.exportEvent = (event, payload) => invoke('plugin:event|emit_to', {
+        target: { kind: 'WebviewWindow', label: 'main' }, event, payload,
+      });
+      native.invoke = async (command, args) => {
+        const fixture = window.exportFixture;
+        if (command === 'workload_management_open') { fixture.destination = args.destination; return; }
+        if (command === 'desktop_notification_displays') return [{ number: 2, primary: false, name: 'DISPLAY6' }];
+        if (command === 'desktop_notifications_settings') { fixture.settings = args.settings; return; }
+        if (command === 'desktop_notifications_open') return window.exportEvent('desktop-notifications-ready');
+        if (command === 'plugin:event|emit_to' && args.event === 'desktop-notifications-state') {
+          fixture.cards = args.payload.cards;
+          return;
+        }
+        if (['workload_management_select_archive', 'activate_hub', 'plugin:clipboard-manager|write_text'].includes(command)) {
+          fixture.actions.push([command, args]);
+          return;
+        }
+        return invoke(command, args);
+      };
+    });
+    await configure(page);
+    await create(page);
+    const id = await activeFixtureSession(page);
+    const row = page.locator('.runner-row').first();
+    const menu = await openTabMenu(row);
+    const exportItem = menu.getByRole('menuitem', { name: 'Export Recent Workload' });
+    await expect(exportItem).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await publishExportWork(page, id, 1, 'active');
+    await openTabMenu(row);
+    await expect(exportItem).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await publishExportWork(page, id, 2, 'suspended');
+    await openTabMenu(row);
+    await expect(exportItem).toBeVisible();
+    await page.keyboard.press('Escape');
+    await publishExportWork(page, id, 3, 'failed');
+    await page.evaluate(id => window.__nativeFixture.exit(id, 0), id);
+    await tabAction(row, 'export');
+    const destination = await page.evaluate(() => window.exportFixture.destination);
+    expect(destination).toMatchObject({ page: 'export', exportRequest: { id: expect.any(String), sourceTabName: 'Runner 1',
+      selection: { selector: { scope: { kind: 'direct-run' }, workload: { identity: 'original-session' } } } } });
+    await checkExportNotification(page, row, destination.exportRequest, expect);
+  });
+
   test('Project attention uses the desktop popup and exact operation destination', async ({ page }) => {
     await transport(page, undefined, { work: true, auto: true, captureHubLog: true });
     await page.addInitScript(() => {

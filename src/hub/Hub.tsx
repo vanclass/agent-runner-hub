@@ -81,7 +81,8 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
       Promise.reject(new Error(t('project.connectionProblem'))));
   const { pickRoot, dialog: rootDialog } = useRunnerRootDialog(liveRunners);
   useEffect(() => sessions.retain(), [sessions]);
-  const settleWorkloads = useHubWorkloadManagement(hubLog, workNotifications, { language, theme }, sessions, setSelectedId);
+  const { settle: settleWorkloads, exportRecent } = useHubWorkloadManagement(hubLog, workNotifications,
+    desktopNotifications, { language, theme }, sessions, setSelectedId);
   const settleManagement = useCallback(async () => {
     await Promise.all([projectStatus.settle(), settleWorkloads()]);
   }, [projectStatus.settle, settleWorkloads]);
@@ -177,7 +178,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
         selectedId={selectedId} onSelect={setSelectedId} onRename={rename}
         canDropRunner={(id, source, destination) => sessions.canDropRunner(id, source, destination)}
         onDropRunner={drop => void sessions.dropRunner(fixtures, domainDisplay, drop, pickRoot)}
-        onAdd={createRunner} addDisabled={!installation}
+        onAdd={createRunner} addDisabled={!installation} onExport={exportRecent}
         onRemove={closeRunner} confirmRemoval={confirmRemoval} failures={sessions.failures} />
       <Workspace key={selectedId ?? 'single-entry'} runner={selected}
         fileDropActive={fileDrop.active} fileDropUnavailable={fileDrop.unavailable}

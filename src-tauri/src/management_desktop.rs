@@ -346,6 +346,7 @@ pub struct Feature {
     pub command: &'static str,
     pub size: (f64, f64),
     pub minimum: (f64, f64),
+    pub single_destination: bool,
 }
 
 impl Feature {
@@ -373,7 +374,17 @@ impl<D: Send + 'static> Management<D> {
         }
         Self::appearance(&window, feature, Some(appearance.clone()))?;
         let activate = activate || window.is_focused().map_err(|e| e.to_string())?;
-        *state.destination.lock().unwrap() = destination;
+        if !feature.single_destination {
+            *state.destination.lock().unwrap() = destination;
+        } else {
+            let mut pending = state.destination.lock().unwrap();
+            if destination.is_some() && pending.is_some() && app.get_webview_window(feature.label).is_some() {
+                return Err("Workload Management already has a pending destination".into());
+            }
+            if destination.is_some() || app.get_webview_window(feature.label).is_none() {
+                *pending = destination;
+            }
+        }
         let secondary = match app.get_webview_window(feature.label) {
             Some(existing) => existing,
             None => {

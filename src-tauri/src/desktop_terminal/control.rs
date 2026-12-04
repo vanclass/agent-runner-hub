@@ -193,6 +193,7 @@ impl Activity {
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
     pub state: String, pub observation: Option<Observation>,
+    pub runner_session_id: Option<String>,
     pub activity: Activity,
     pub observation_serial: u64, pub observation_age_ms: Option<u64>,
     pub observation_current: bool, pub coverage: Vec<String>, pub subscription: Option<u64>,
@@ -210,7 +211,7 @@ pub struct Snapshot {
 }
 impl Default for Snapshot {
     fn default() -> Self {
-        Self { state: "connecting".into(), observation: None, activity: Activity::Unknown, observation_serial: 0,
+        Self { state: "connecting".into(), observation: None, runner_session_id: None, activity: Activity::Unknown, observation_serial: 0,
             observation_age_ms: None, results: Vec::new(), detail: None, observation_failure: None,
             observation_current: false, coverage: Vec::new(), subscription: None,
             delivery_incomplete: false,
@@ -275,6 +276,7 @@ impl Protocol {
         }
         if self.connection.is_some() { return Err("Unexpected repeated control hello"); }
         self.connection = Some(connection.into());
+        self.snapshot.runner_session_id = Some(self.session.clone());
         let geometry = &packet["terminal_geometry"];
         self.snapshot.terminal_geometry_supported = geometry::supported(geometry);
         self.snapshot.terminal_geometry_recovery_supported = geometry::recovery_supported(geometry);
@@ -302,6 +304,7 @@ impl Protocol {
         verified.hello(packet)?;
         self.session = expected.1;
         self.connection = verified.connection;
+        self.snapshot.runner_session_id = verified.snapshot.runner_session_id;
         self.snapshot.presentation_generation = verified.snapshot.presentation_generation;
         self.snapshot.presentation_supported = false;
         self.snapshot.terminal_geometry_supported = verified.snapshot.terminal_geometry_supported;

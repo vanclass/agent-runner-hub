@@ -9,7 +9,8 @@ import {
   type Connection, type Effect, type Operation, type Reservation, type Selector,
 } from './workloadManagement';
 
-type Request = { method: string; params: object; target?: Selector; identity: string };
+type Request = { method: string; params: object; target?: Selector; identity: string;
+  requestId?: string; sourceTabName?: string };
 export type Activity = Request & { id: number; time: number; outcome: string; diagnostic?: Diagnostic;
   data?: Json; connectionId?: number; operation?: Operation };
 type SelectedAction = { item: Activity; update: WorkloadActionUpdate; inputPending?: boolean };
@@ -53,8 +54,11 @@ export function useWorkloadOperations(connection: Connection | undefined,
       : [item, ...previous]);
     if (notify) {
       const effect = item.operation?.result ?? item.operation?.results?.find(result => result.failure_code);
+      const archive = item.method === 'export.start' && item.operation?.state === 'settled'
+        && item.operation.result?.status === 'success' ? item.operation.result.archive : undefined;
       void announceWorkloadResult({ method: item.method, outcome: item.outcome,
-        code: item.diagnostic?.failure_code ?? effect?.failure_code }).catch(() => {});
+        code: item.diagnostic?.failure_code ?? effect?.failure_code, archive,
+        operationId: item.operation?.operation_id, requestId: item.requestId, sourceTabName: item.sourceTabName }).catch(() => {});
     }
   }
 
@@ -180,7 +184,9 @@ export function useWorkloadOperations(connection: Connection | undefined,
     });
   }
 
-  return { log, reservations, run, local, selectedAction, actionReady, startAction, respondAction };
+  const operationBusy = () => active.current.size > 0
+    || !!selected.current && selected.current.update.stage !== 'finished';
+  return { log, reservations, run, local, selectedAction, actionReady, startAction, respondAction, operationBusy };
 }
 
 export function effectDetails(effect: Effect) {

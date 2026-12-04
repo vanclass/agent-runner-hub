@@ -6,6 +6,7 @@ import { runModeLabel } from './runModeLabel';
 import type { RunnerView, SidebarActivity } from './model';
 import { RunnerTabRemoval } from './RunnerTabRemoval';
 import { RunnerTabMenu, type RunnerTabControls } from './RunnerTabMenu';
+import type { ExportRequest } from './workloadManagement';
 import type { ContextMenuAnchor } from './HubContextMenu';
 
 const statusLabel = (state: SidebarActivity) => t(({ idle: 'tabs.states.idle', running: 'tabs.states.running',
@@ -34,6 +35,7 @@ export function StatusMarker({ state, label = statusLabel(state), tooltip = fals
 
 type SidebarProps = {
   tabControls: RunnerTabControls;
+  onExport: (root: string, request: ExportRequest) => void;
   managementGroups: readonly (SidebarGroupRegistration | null)[];
   domains: readonly RunnerDomain[];
   runners: readonly RunnerView[];
@@ -59,9 +61,10 @@ function RunnerTabContent({ runner }: { runner: RunnerView }) {
   </>;
 }
 
-function RunnerRow({ runner, active, tabControls, onSelect, onRename, onRemove, origin, offset }: {
+function RunnerRow({ runner, active, tabControls, onSelect, onRename, onRemove, onExport, origin, offset }: {
   runner: RunnerView; active: boolean; onSelect: () => void; onRename: (name: string) => void;
   onRemove: (invoker: HTMLElement) => void; tabControls: RunnerTabControls;
+  onExport: SidebarProps['onExport'];
   origin: boolean; offset: number;
 }) {
   const [editing, setEditing] = useState(false);
@@ -118,7 +121,7 @@ function RunnerRow({ runner, active, tabControls, onSelect, onRename, onRemove, 
         }} />
     </div>}
     <RunnerTabMenu id={runner.id} name={runner.name} anchor={menu} controls={tabControls}
-      onDismiss={() => setMenu(undefined)} onRename={startRename} onSelect={onSelect} onRemove={onRemove} />
+      onDismiss={() => setMenu(undefined)} onRename={startRename} onSelect={onSelect} onRemove={onRemove} onExport={onExport} />
   </li>;
 }
 
@@ -162,7 +165,7 @@ function listDisplacement(geometry: TabGeometry | undefined, placement: RunnerDr
 // Mouse motion below this distance in CSS pixels remains a normal tab press.
 const tabDragThreshold = 6;
 
-export function Sidebar({ managementGroups, domains, runners, tabControls, canDropRunner, onDropRunner, selectedId, onSelect, onRename, onRemove, confirmRemoval, failures, onAdd, addDisabled }: SidebarProps) {
+export function Sidebar({ managementGroups, domains, runners, tabControls, canDropRunner, onDropRunner, selectedId, onSelect, onRename, onRemove, onExport, confirmRemoval, failures, onAdd, addDisabled }: SidebarProps) {
   useHubTranslation();
   const singleEntry = useRef<HTMLButtonElement>(null);
   const dragging = useRef<TabPress>();
@@ -337,7 +340,7 @@ export function Sidebar({ managementGroups, domains, runners, tabControls, canDr
               {domain.runners.map((runner, index) => <RunnerRow key={runner.id} runner={runner} tabControls={tabControls}
                 origin={drag?.id === runner.id} offset={slot?.offset(index) ?? 0}
                 active={selectedId === runner.id} onSelect={() => onSelect(runner.id)} onRename={name => onRename(runner.id, name)}
-                onRemove={invoker => remove(runner, invoker)} />)}
+                onRemove={invoker => remove(runner, invoker)} onExport={onExport} />)}
               {slot && <li className="runner-drop-space" aria-hidden="true" data-before={placement?.before ?? ''}
                 data-same-list={sameList || undefined} style={{ top: slot.top, height: slot.height }} />}
             </ul>

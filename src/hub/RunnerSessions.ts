@@ -30,6 +30,7 @@ import type { TerminalTheme } from './terminalTheme';
 import { runModeLabel } from './runModeLabel';
 import { actionError, RunnerWorkloadAction, waitForActionDestination } from './RunnerWorkloadAction';
 import { actionDelivery, type WorkloadActionStart, type WorkloadActionUpdate } from './workloadManagement';
+import { RecentRunnerWork } from './RecentRunnerWork';
 
 export type PickRunRoot = (runner: RunnerView, mode: RunMode, root: string) => Promise<string | undefined>;
 type AllocationRequest = {
@@ -872,6 +873,7 @@ export class RunnerSessions {
   };
   private lifecycle(event: RunnerLifecycleEvent) { this.lifecycleListeners.forEach(listener => listener(event)); }
   readonly navigation = new RunnerNavigation(() => this.changed());
+  readonly recentWork = new RecentRunnerWork();
   private readonly sessions = new Map<string, RunnerSession>();
   private readonly listeners = new Set<() => void>();
   private readonly workListeners = new Set<(session: RunnerSession, attempt: WorkAttempt, settledSuccess: boolean, success?: WorkSuccess) => void>();
@@ -926,6 +928,7 @@ export class RunnerSessions {
     private readonly saveSelections: (id: string, value: EntryDefaults) => void = () => {},
     private readonly forgetSelection: (id: string) => void = () => {},
     private readonly observeAccountUsage?: (payload: unknown) => void) {
+    this.subscribeWork((session, attempt) => this.recentWork.observe(session.view.id, attempt, session.control));
     this.savedSelections = { ...savedSelections };
     this.entry = new SingleEntry(() => [...this.sessions.values()],
       (location, token, provider, mode) => {
@@ -1016,6 +1019,7 @@ export class RunnerSessions {
       this.selections.forEach(selections => selections.initialize());
     }
     for (const [id, session] of this.sessions) {
+      this.recentWork.reconcile(id, session.control);
       const started = this.navigation.observe(id, session.control.work,
         this.selections.get(id)?.defaults.runMode ?? session.tab.lastVerified?.runMode);
       if (started) session.retireModeAssignment();
@@ -1266,6 +1270,7 @@ export class RunnerSessions {
     }
     const terminate = session.control.recovery.busy || !!session.control.recovery.saved?.reference;
     this.sessions.delete(id);
+    this.recentWork.forget(id);
     this.selections.delete(id);
     delete this.savedSelections[id];
     this.forgetSelection(id);
@@ -1404,6 +1409,8 @@ export class RunnerSessions {
     this.entry.attachments.dispose();
     this.disposal = Promise.all([this.pool.dispose(), ...[...this.sessions.values()].map(session => session.dispose())]);
     this.sessions.clear();
+    this.recentWork.clear();
+    this.workListeners.clear();
     this.selections.clear();
     this.listeners.clear();
     this.lifecycleListeners.clear();

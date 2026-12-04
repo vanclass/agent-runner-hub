@@ -75,6 +75,7 @@ export type RunnerActivity = 'idle' | 'running' | 'attention' | 'suspended' | 'u
 export type ControlSnapshot = { state: 'connecting' | 'ready' | 'disconnected';
   activity?: RunnerActivity;
   observation?: RunnerObservation; results: ControlResult[]; detail?: HubText;
+  runnerSessionId?: string | null;
   observationFailure?: { requestId: number; status: string; phase: string | null; code: string | null } | null;
   observationSerial?: number; observationAgeMs?: number | null; references?: ReferenceSnapshot; clipboardStaging?: boolean;
   observationCurrent?: boolean; coverage?: string[]; subscription?: number | null;

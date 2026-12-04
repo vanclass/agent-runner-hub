@@ -5,10 +5,13 @@ import { t, type MessageKey } from './i18n';
 import type { RunnerSession, RunnerSessions } from './RunnerSessions';
 import { RunnerRecoveryConfirmation } from './RunnerTerminal';
 import { interruptContext, runTabWork, tabWorkActions } from './runnerTabWork';
+import { projectManagementAvailable } from './projectManagement';
+import type { ExportRequest } from './workloadManagement';
 
 const icons = {
   interrupt: 'M6 6h12v12H6z',
   resume: 'M8 5l12 7-12 7z',
+  export: 'M12 3v12m-4-4 4 4 4-4M5 16v5h14v-5',
   configure: 'M12 7v5l3 2M21 12a9 9 0 1 1-9-9',
   cancel: 'M4 4l16 16M5.6 5.6a9 9 0 0 1 12.8 12.8M3 12a9 9 0 0 0 9 9',
   ready: 'M20 7v5h-5M20 12a8 8 0 1 0-2 5',
@@ -20,7 +23,7 @@ const icons = {
   close: 'M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7',
 };
 
-export type RunnerTabControls = Pick<RunnerSessions, 'get' | 'restartState' | 'restartRunner' | 'cancelRestart' | 'recover'>;
+export type RunnerTabControls = Pick<RunnerSessions, 'get' | 'restartState' | 'restartRunner' | 'cancelRestart' | 'recover' | 'recentWork'>;
 type Confirmation = { session: RunnerSession; invoker: HTMLElement }
   & ({ kind: 'interrupt'; context: string; name: string } | { kind: 'recover' });
 
@@ -31,10 +34,11 @@ function item(id: keyof typeof icons, key: MessageKey, select: () => void, disab
   </svg> };
 }
 
-export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename, onRemove, onSelect }: {
+export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename, onRemove, onSelect, onExport }: {
   id: string; name: string; anchor?: ContextMenuAnchor;
   controls: RunnerTabControls; onDismiss: () => void; onRename: () => void;
   onRemove: (invoker: HTMLElement) => void; onSelect: () => void;
+  onExport: (root: string, request: ExportRequest) => void;
 }) {
   const [confirmation, setConfirmation] = useState<Confirmation>();
   const descriptionId = useId();
@@ -69,6 +73,14 @@ export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename,
     }));
     if (work.cancel) workItems.push(item('cancel', 'tabMenu.cancelAutoResume', () => void runTabWork(session, 'cancel')));
   }
+  const recent = projectManagementAvailable() && controls.recentWork.eligible(id);
+  if (session && recent) workItems.push(item('export', 'tabMenu.exportRecentWorkload', () => {
+    const current = controls.recentWork.eligible(id);
+    const source = controls.get(id);
+    if (!source || !current?.selection || current.key !== recent.key || current.start !== recent.start
+      || current.session !== recent.session || current.generation !== recent.generation) return;
+    onExport(source.installationRoot, { id: crypto.randomUUID(), selection: current.selection, sourceTabName: source.view.name });
+  }));
   if (restart === 'ready') lifecycle.push(item('ready', 'tabMenu.restart', () => controls.restartRunner(id)));
   if (restart === 'deferred') lifecycle.push(item('deferred', 'tabMenu.scheduleRestart', () => controls.restartRunner(id)));
   if (restart === 'pending') lifecycle.push(item('pending', 'tabMenu.cancelRestart', () => controls.cancelRestart(id)));

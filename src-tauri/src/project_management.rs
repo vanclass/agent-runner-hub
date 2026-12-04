@@ -11,6 +11,7 @@ pub(super) const FEATURE: Feature = Feature {
     command: "project",
     size: (890., 640.),
     minimum: (520., 380.),
+    single_destination: false,
 };
 
 #[derive(Default, Deserialize, Serialize)]

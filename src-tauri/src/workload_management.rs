@@ -11,19 +11,60 @@ pub(super) const FEATURE: Feature = Feature {
     command: "workloads",
     size: (1060., 700.),
     minimum: (610., 410.),
+    single_destination: true,
 };
 
 #[derive(Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Destination {
     page: String,
+    export_request: Option<ExportRequest>,
 }
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExportRequest {
+    id: String,
+    selection: ExportSelection,
+    source_tab_name: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(untagged)]
+enum ExportSelection {
+    Exact { selector: ExportSelector },
+    Task { scope: ExportScope, #[serde(rename = "taskNumber")] task_number: String },
+}
+
+#[derive(Deserialize, Serialize)]
+struct ExportSelector {
+    scope: ExportScope,
+    workload: ExportIdentity,
+}
+
+#[derive(Deserialize, Serialize)]
+struct ExportScope {
+    kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    project: Option<ExportTarget>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    role_id: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct ExportTarget { owner: String, project: String }
+
+#[derive(Deserialize, Serialize)]
+struct ExportIdentity { kind: String, identity: String, target_folder: String, role_id: String, run_id: String }
 
 pub type WorkloadManagementProcess = Management<Destination>;
 
 #[tauri::command]
 pub async fn workload_management_open<R: Runtime>(window: Window<R>, root: String, appearance: Appearance,
     destination: Option<Destination>, activate: Option<bool>) -> Result<(), String> {
+    if destination.as_ref().is_some_and(|value| value.export_request.is_some() && value.page != "export") {
+        return Err("An export request requires the Workload Management Export page".into());
+    }
     WorkloadManagementProcess::open(window, FEATURE, root, appearance, destination, activate.unwrap_or(false)).await
 }
 
@@ -67,5 +108,13 @@ pub async fn workload_management_open_folder<R: Runtime>(window: Window<R>, path
         let path = std::path::Path::new(&path);
         if !path.is_absolute() || !path.is_dir() { return Err("The Runner folder is unavailable".into()); }
         crate::desktop_folder::open(path)
+    }).await.map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn workload_management_select_archive<R: Runtime>(window: Window<R>, path: String) -> Result<(), String> {
+    if window.label() != "main" { return Err("Expected Hub main window".into()); }
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::desktop_folder::select_file(std::path::Path::new(&path))
     }).await.map_err(|error| error.to_string())?
 }

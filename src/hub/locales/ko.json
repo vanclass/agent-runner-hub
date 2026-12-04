@@ -287,6 +287,8 @@
     "limits": "GIF는 썸네일과 확대 보기에서 재생됩니다. PNG와 WebP는 정적 이미지만 지원합니다. SVG는 정적 이미지로 렌더링하며 스크립트, 연결되거나 포함된 이미지, 글꼴, 필터, 패턴, 마스크는 지원하지 않습니다. 읽을 수 없거나, 지원하지 않거나, 손상되었거나, 크기 제한을 초과한 미리 보기는 사용할 수 없습니다. 텍스트는 UTF-8 원문을 표시합니다."
   },
   "desktopNotifications": {
+    "exportCompleted": "워크로드 내보내기 완료",
+    "showExportedFile": "클릭하여 탐색기에서 파일 보기",
     "title": "데스크톱 알림",
     "sounds": "알림음",
     "popup": "알림 팝업",
@@ -470,6 +472,7 @@
     "presentationFailed": "허브 종료 확인을 표시하거나 닫지 못했습니다. {{detail}}"
   },
   "tabMenu": {
+    "exportRecentWorkload": "최근 워크로드 내보내기",
     "label": "{{name}} 작업 메뉴",
     "interrupt": "작업 중단",
     "resume": "작업 재개",

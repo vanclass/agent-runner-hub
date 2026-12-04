@@ -244,6 +244,12 @@ The native observation owner projects optional `account_exhaustion` and `auto_re
 
 The [renderer regression](../../tests/e2e/runner-tab-menu.mjs) exercises tab action guards and Interrupt delivery before and after the Resume timeout. The [native control test](../../src-tauri/src/desktop_terminal/control_tests.rs) exercises the retained acknowledgement and independent final receipts. The [Windows TaskRun probe](../../tests/native/webdriver/task-interrupt-resume.mjs) selects the tab flow with `--case task-tab-interrupt-resume` and requires an exact registered disposable TaskRun target.
 
+### Recent Workload export
+
+[RecentRunnerWork](../../src/hub/RecentRunnerWork.ts) consumes authenticated RunnerSessions Work observations and holds one record per stable tab ID in Hub memory. A confirmed start replaces the record even when its identity is unresolved. Admission and input delivery leave the record in place. Same-Work observations update eligibility and start-event order excludes delayed older Work. The start freezes Run Mode and the bound Target snapshot. Direct uses the exact original session ID when supplied or the Runner session ID verified by native control. Task lookup binds the verified recovery reference to the same Task Workload ID. The record survives a Runner restart or exit and is released on tab removal or Hub exit.
+
+Export Recent Workload is available for explicitly suspended Work or a confirmed succeeded, failed, or interrupted outcome with an exact selector. The context menu checks the Work again on selection and passes its frozen selector and the current tab name to the [Workload Management Export destination](workload_management.md#inventory-and-artifact-decisions). The accepted export keeps that identity through subsequent tab changes. [Recent Work renderer checks](../../tests/e2e/recent-runner-work.spec.mjs) cover start ordering and scope retention.
+
 ## Global Runner restart
 
 `ApplicationMenu.tsx` exposes Restart all Runners in the Runner menu after installation is verified, including when no Runner tabs are visible. Selecting the command invokes `RunnerSessions.restartAll()` immediately.

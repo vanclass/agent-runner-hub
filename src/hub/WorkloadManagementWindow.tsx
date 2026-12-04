@@ -8,15 +8,15 @@ import { WorkloadActionStatus, WorkloadConfirmation } from './WorkloadActionPres
 import {
   actionDelivery, candidateAction, candidateKey, candidateStatus, connectWorkloads, identityKey, kindLabels, kinds, listenWorkload, openWorkloadFolder,
   pageLabels, readWorkloadAppearance, readWorkloadDestination, statusLabels, supportsScope, workloadDiagnostic,
-  workloadResult, type Action, type Candidate, type Candidates, type Connection, type Destination, type ExportPlan,
-  type Inventory, type InventoryRow, type Kind, type Page, type Selector, type Target,
+  workloadResult, WorkloadRequestError, type Action, type Candidate, type Candidates, type Connection, type Destination, type ExportPlan,
+  type ExportRequest, type Inventory, type InventoryRow, type Kind, type Page, type Selector, type Target,
 } from './workloadManagement';
 import './projectManagement.css';
 import './workloadManagement.css';
 
 type Observation = Inventory | Candidates;
 type Decision =
-  | { kind: 'export'; plan: ExportPlan; target: Selector; label: string }
+  | { kind: 'export'; plan: ExportPlan; target: Selector; label: string; connectionId: number; request?: ExportRequest }
   | { kind: 'cleanup'; target: Selector; label: string; row?: InventoryRow; policy?: string }
   | { kind: 'tag'; target: Selector; label: string; tag: string }
   | { kind: 'resolve'; label: string; action: Action; scope: Selector['scope']; connectionId: number; result: Candidates };
@@ -61,6 +61,9 @@ export function WorkloadManagement() {
   const [effectIssue, setEffectIssue] = useState<Diagnostic>();
   const [busy, setBusy] = useState(false);
   const busyGuard = useRef(false);
+  const pendingExport = useRef<ExportRequest>();
+  const [exportRequest, setExportRequest] = useState<ExportRequest>();
+  const seenExports = useRef(new Set<string>());
   const projectsRequest = useRef<{ id: number; result: Promise<{ projects: Target[] }> }>();
   const inFlight = useRef(new Map<string, Promise<Observation>>());
   const scopeRevision = useRef(new Map<string, number>());
@@ -90,7 +93,7 @@ export function WorkloadManagement() {
     setCache(previous => new Map([...previous].filter(([key]) => JSON.parse(key)[0] !== scope)));
     setIssue(current => current && JSON.parse(current.key)[0] === scope ? undefined : current);
   }
-  const { log, reservations, run, local, selectedAction, actionReady, startAction, respondAction } =
+  const { log, reservations, run, local, selectedAction, actionReady, startAction, respondAction, operationBusy } =
     useWorkloadOperations(connection, invalidate);
   const actionBusy = !!selectedAction && selectedAction.update.stage !== 'finished';
   const confirmation = selectedAction?.update.interaction;
@@ -132,7 +135,17 @@ export function WorkloadManagement() {
     async function destinationChanged() {
       if (!live) return;
       const destination = await readWorkloadDestination();
-      if (live && destination) navigate(destination);
+      if (!live || !destination) return;
+      navigate(destination);
+      const request = destination.page === 'export' ? destination.exportRequest : undefined;
+      if (!request || seenExports.current.has(request.id)) return;
+      seenExports.current.add(request.id);
+      if (pendingExport.current) {
+        exportFailure(request, 'WORKLOAD_EXPORT_BUSY');
+        return;
+      }
+      pendingExport.current = request;
+      setExportRequest(request);
     }
     const appearance = listenWorkload<Appearance>('appearance', appearanceChanged);
     const dest = listenWorkload('destination', () => { void destinationChanged().catch(() => {}); });
@@ -234,15 +247,69 @@ export function WorkloadManagement() {
     setEffectIssue(undefined);
   }
 
+  async function startExport(link: Connection, item: Extract<Decision, { kind: 'export' }>, strategy?: string) {
+    const response = await run<ExportPlan>(link, { method: 'export.start', target: item.target, identity: item.label,
+      requestId: item.request?.id, sourceTabName: item.request?.sourceTabName,
+      params: { ...item.target, ...(strategy ? { strategy } : {}) } }, true);
+    if (response.outcome === 'decision_required' && response.result && item.connectionId === currentLinkId())
+      setDecision({ ...item, plan: response.result });
+    else { setActivity(undefined); setLogShown(true); }
+  }
+
   function exportStart(item: Extract<Decision, { kind: 'export' }>, strategy?: string) {
     setDecision(undefined);
-    void perform(async link => {
-      const response = await run<ExportPlan>(link, { method: 'export.start', target: item.target, identity: item.label,
-        params: { ...item.target, ...(strategy ? { strategy } : {}) } }, true);
-      if (response.outcome === 'decision_required' && response.result) setDecision({ ...item, plan: response.result });
-      else { setActivity(undefined); setLogShown(true); }
-    });
+    if (item.connectionId === currentLinkId()) void perform(link => startExport(link, item, strategy));
   }
+
+  const currentLinkId = () => link.current?.id;
+  async function prepareExport(origin: Connection, target: Selector, label: string, request?: ExportRequest) {
+    if (origin.id !== currentLinkId() || !target.workload) return;
+    const response = await run<ExportPlan>(origin, { method: 'export.prepare', identity: target.workload.identity, params: target });
+    if (!response.result || origin.id !== currentLinkId()) return;
+    const item = { kind: 'export' as const, plan: response.result, target, label, request, connectionId: origin.id };
+    if (request && !item.plan.collision) await startExport(origin, item);
+    else setDecision(item);
+  }
+
+  function exportFailure(request: ExportRequest, code: string) {
+    const error = new WorkloadRequestError('not_sent', { failure_code: code });
+    local('export.prepare', request.sourceTabName, error);
+    setEffectIssue(workloadDiagnostic(error));
+    setLogShown(true);
+  }
+
+  async function taskExportSelector(link: Connection, { scope, taskNumber }: Extract<ExportRequest['selection'], { taskNumber: string }>) {
+    const scopeKey = JSON.stringify(scope);
+    const key = JSON.stringify([scopeKey, 'export']);
+    const matching = (observation?: Observation) => observation && 'bulk_cleanup' in observation
+      ? observation.rows.filter(({ workload }) => workload.kind === 'task-run' && workload.identity === taskNumber
+        && typeof workload.target_folder === 'string' && workload.target_folder.trim()) : [];
+    let rows = matching(cache.get(key));
+    if (!rows.length) {
+      const requestKey = JSON.stringify([link.id, key, scopeRevision.current.get(scopeKey) ?? 0]);
+      rows = matching(await (inFlight.current.get(requestKey) ??
+        workloadResult<Inventory>(link.id, 'inventory', { scope, view: 'export' })));
+    }
+    if (rows.length === 1) return { scope, workload: rows[0].workload };
+  }
+
+  useEffect(() => {
+    if (!exportRequest || pendingExport.current !== exportRequest || (!connection && connecting)) return;
+    pendingExport.current = undefined;
+    setExportRequest(undefined);
+    if (!connection) { exportFailure(exportRequest, 'WORKLOAD_EXPORT_CONNECTION_UNAVAILABLE'); return; }
+    if (busyGuard.current || operationBusy() || decision) { exportFailure(exportRequest, 'WORKLOAD_EXPORT_BUSY'); return; }
+    const { selection } = exportRequest;
+    void perform(async link => {
+      if (!link.methods.includes('export.prepare') || !link.methods.includes('export.start')) {
+        exportFailure(exportRequest, 'WORKLOAD_EXPORT_UNAVAILABLE');
+        return;
+      }
+      const selector = 'selector' in selection ? selection.selector : await taskExportSelector(link, selection);
+      if (selector) await prepareExport(link, selector, selector.workload.identity, exportRequest);
+      else exportFailure(exportRequest, 'WORKLOAD_SELECTION_UNAVAILABLE');
+    });
+  }, [exportRequest, connection, connecting]);
 
   function cancelActivity(item: Activity) {
     if (item.connectionId !== connection?.id || !item.operation) return;
@@ -383,10 +450,8 @@ export function WorkloadManagement() {
             <div className="workload-identity workload-selection-id" title={chosen.workload.identity}>{chosen.workload.identity}</div>}
           <div className="management-buttons">
             {has('export.prepare') && allows('export.start') && <button type="button" className="workload-primary"
-              disabled={cannotAct || isExporting} onClick={() => void perform(async link => {
-                const response = await run<ExportPlan>(link, { method: 'export.prepare', identity: chosen.workload.identity, params: target });
-                if (response.result) setDecision({ kind: 'export', plan: response.result, target, label: chosen.title || chosen.workload.identity });
-              })}>{t('workloads.exportZip')}</button>}
+              disabled={cannotAct || isExporting} onClick={() => void perform(link =>
+                prepareExport(link, target, chosen.title || chosen.workload.identity))}>{t('workloads.exportZip')}</button>}
             {has('tag.write') && has('tag.read') && <button type="button" disabled={cannotAct} onClick={() => void perform(async link => {
               const response = await run<{ tag: string }>(link, { method: 'tag.read', identity: chosen.workload.identity, params: target });
               if (response.result) setDecision({ kind: 'tag', tag: response.result.tag, target, label: chosen.title || chosen.workload.identity });

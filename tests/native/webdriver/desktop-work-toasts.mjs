@@ -2,6 +2,11 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { defineNativeCase, BlockedPrerequisite } from '../../../tools/native-probe/case.mjs';
 import { Dom } from '../../../tools/native-probe/dom.mjs';
 import { commandMs, pollMs } from '../../../tools/native-probe/limits.mjs';
@@ -13,6 +18,37 @@ const configure = (browser, display, enabled = true, generation = 0, displayName
   command(browser, 'desktop_notifications_settings', { settings: { display, displayName, enabled, generation } });
 const ready = browser => browser.waitUntil(() => browser.execute(() => !!window.__TAURI_INTERNALS__?.invoke
   && !!document.querySelector('.installation-setup[open]')), { timeout: commandMs });
+
+const powershell = promisify(execFile);
+async function explorerProbe(script, env = {}) {
+  const { stdout } = await powershell('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-EncodedCommand',
+    Buffer.from(script, 'utf16le').toString('base64')], {
+    env: { ...process.env, ...env }, windowsHide: true, timeout: commandMs + commandMs,
+  });
+  return stdout.trim();
+}
+
+const shellWindows = '$views = (New-Object -ComObject Shell.Application).Windows()';
+async function explorerSelection(folder, expected, existing) {
+  return JSON.parse(await explorerProbe(`
+    $ErrorActionPreference = 'Stop'
+    ${shellWindows}
+    $deadline = [DateTime]::UtcNow.AddMilliseconds(${commandMs})
+    do {
+      foreach ($view in $views) {
+        if ($view.Document.Folder.Self.Path -ne $env:HUB_PROBE_FOLDER) { continue }
+        $selected = @($view.Document.SelectedItems() | ForEach-Object Path)
+        if ($env:HUB_PROBE_ARCHIVE -and ($selected.Count -ne 1 -or $selected[0] -cne $env:HUB_PROBE_ARCHIVE)) { continue }
+        if (!$env:HUB_PROBE_ARCHIVE -and $selected.Count) { continue }
+        @{ parent = $view.Document.Folder.Self.Path; selected = $selected } | ConvertTo-Json -Compress
+        if ($view.HWND -and $view.HWND -notin ($env:HUB_PROBE_EXISTING -split ',')) { $view.Quit() }
+        exit 0
+      }
+      Start-Sleep -Milliseconds ${pollMs}
+    } while ([DateTime]::UtcNow -lt $deadline)
+    throw 'Explorer did not show the fixture folder with the expected selection'
+  `, { HUB_PROBE_FOLDER: folder, HUB_PROBE_ARCHIVE: expected, HUB_PROBE_EXISTING: existing }));
+}
 
 async function openToasts(browser) {
   await browser.execute(async () => {
@@ -240,6 +276,65 @@ export const desktopWorkToastsCase = defineNativeCase({
     assert.equal(await hubMonitor(), primary.name);
     return { primaryDisplay, secondaryDisplay, shownOnSecondary, movedToPrimary, unavailable, unavailableFallback,
       hubMonitor: primary.name, hiddenWhenDisabled: true };
+  },
+});
+
+async function clickExportToast(browser, archive, folder, expected, existing) {
+  const operationId = randomUUID();
+  await command(browser, 'plugin:event|emit_to', {
+    target: { kind: 'WebviewWindow', label: 'main' }, event: 'workload-management-result',
+    payload: { method: 'export.start', operationId, outcome: 'success', archive, sourceTabName: 'Export probe' },
+  });
+  await browser.waitUntil(async () => (await browser.getWindowHandles()).includes(toast),
+    { timeout: commandMs, timeoutMsg: 'Hub did not open a notification window for the export result' });
+  const primary = await command(browser, 'plugin:window|primary_monitor');
+  await placement(browser, primary);
+  await browser.switchToWindow(toast);
+  try {
+    const name = path.basename(archive);
+    await browser.waitUntil(() => browser.execute(name => document.querySelector('.work-toast-card:not(:disabled) .work-toast-name')
+      ?.textContent === name, name), { timeout: commandMs });
+    await new Dom(browser).click('.work-toast-card:not(:disabled)');
+    const result = await explorerSelection(folder, expected, existing);
+    assert.deepEqual(result, { parent: folder, selected: expected ? [expected] : [] });
+    return result;
+  } finally { await browser.switchToWindow('main'); }
+}
+
+export const workloadExportToastCase = defineNativeCase({
+  id: 'desktop-workload-export-click',
+  presentation: 'nonactivating',
+  ready,
+  async run(browser) {
+    await browser.execute(() => {
+      const key = 'agent-runner-hub.preferences.v1';
+      const preferences = JSON.parse(localStorage.getItem(key)) ?? {};
+      localStorage.setItem(key, JSON.stringify({ version: 1, language: 'en', theme: 'light', singleEntry: {}, ...preferences,
+        desktopWorkPopups: true, desktopWorkActivateHub: true, desktopWorkCopyRevision: true }));
+    });
+    await browser.refresh();
+    await ready(browser);
+  },
+  async observe(browser) {
+    const existing = await explorerProbe(`${shellWindows}; ($views | ForEach-Object HWND) -join ','`);
+    const root = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'hub-export-toast-'));
+    const folder = path.join(root, 'export');
+    const fallback = path.join(root, 'fallback');
+    const archive = path.join(folder, 'Output (2).zip');
+    try {
+      await fs.mkdir(folder);
+      await fs.mkdir(fallback);
+      const zip = Buffer.alloc(22);
+      zip.writeUInt32LE(0x06054b50);
+      await fs.writeFile(archive, zip);
+      const selected = await clickExportToast(browser, archive, folder, archive, existing);
+      const parent = await clickExportToast(browser, path.join(fallback, 'Removed.zip'), fallback, '', existing);
+      return { selected, parent };
+    } finally {
+      await browser.switchToWindow('main');
+      await fs.rm(archive, { force: true });
+      for (const dir of [folder, fallback, root]) await fs.rmdir(dir).catch(error => { if (error.code !== 'ENOENT') throw error; });
+    }
   },
 });
 

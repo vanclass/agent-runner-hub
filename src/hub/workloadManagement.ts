@@ -24,7 +24,10 @@ export const workloadActionUpdate = 'workload-action-update';
 export const mainWindow = { kind: 'WebviewWindow', label: 'main' } as const;
 export const workloadActionWindow = { kind: 'WebviewWindow', label: workloadWindow } as const;
 export type Page = 'manage' | 'export' | 'cleanup' | Action;
-export type Destination = { page: Page };
+export type ExportSelection = { selector: Selector & { workload: Identity } }
+  | { scope: { kind: 'task-run'; project: Target }; taskNumber: string };
+export type ExportRequest = { id: string; selection: ExportSelection; sourceTabName: string };
+export type Destination = { page: Exclude<Page, 'export'> } | { page: 'export'; exportRequest?: ExportRequest };
 export type Target = { owner: 'Workspace' | 'Project'; project: string | null };
 export type Scope = { kind: Kind; project?: Target; role_id?: string };
 export type Identity = { kind: Kind; identity: string; [field: string]: Json };
@@ -54,7 +57,8 @@ export type Effect = { status: string; archive?: string; failure_code?: string; 
   included_count?: number; skipped_count?: number; [field: string]: Json | undefined };
 export type Operation = { operation_id: string; kind: string; state: string; can_cancel?: boolean; position?: number;
   total?: number; completed?: number; result?: Effect; results?: Effect[]; discovery_complete?: boolean };
-export type WorkloadResultNotice = { method: string; outcome: string; code?: string };
+export type WorkloadResultNotice = { method: string; outcome: string; code?: string; archive?: string;
+  operationId?: string; requestId?: string; sourceTabName?: string };
 export type Connection = { id: number; methods: string[]; catalog: Catalog };
 
 export const pageLabels: Record<Destination['page'], MessageKey> = {
@@ -110,8 +114,10 @@ export function supportsScope(page: Page, kind: Kind) {
 }
 export const candidateAction = (page: Page): Action | undefined =>
   page === 'recover' || page === 'reissue' || page === 'settle' ? page : undefined;
-export const showWorkloadManagement = (installation: RunnerInstallation, appearance: Appearance) =>
-  invoke<void>('workload_management_open', { root: installation.root, appearance });
+export const showWorkloadManagement = (installation: Pick<RunnerInstallation, 'root'>, appearance: Appearance,
+  destination?: Destination) => invoke<void>('workload_management_open', {
+  root: installation.root, appearance, ...(destination && { destination, activate: true }),
+});
 export const syncWorkloadAppearance = (appearance: Appearance) => invoke('workload_management_appearance', { appearance });
 export const readWorkloadAppearance = () => invoke<Appearance>('workload_management_appearance');
 export const readWorkloadDestination = () => invoke<Destination | null>('workload_management_destination');
