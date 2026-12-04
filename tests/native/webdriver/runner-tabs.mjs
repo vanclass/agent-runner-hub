@@ -50,14 +50,20 @@ export class RunnerTabs {
 
   async rename(id, name) {
     const row = await this.rowSelector(id);
-    await this.dom.click(row + ' .rename-action');
+    await this.openMenu(id);
+    await this.dom.click('.hub-context-menu [data-context-item="rename"]');
     const input = row + ' .rename-row input';
     await this.dom.changeValue(input, name);
     await this.dom.key(input, 'Enter', { code: 'Enter' });
   }
 
   async requestRemoval(id) {
-    await this.dom.click(await this.rowSelector(id) + ' .remove-action');
+    await this.openMenu(id);
+    await this.dom.click('.hub-context-menu [data-context-item="close"]');
+  }
+
+  async openMenu(id) {
+    return this.dom.rightClick(await this.rowSelector(id) + ' .nav-row');
   }
 
   removalPrompt() {

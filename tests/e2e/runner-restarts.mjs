@@ -104,7 +104,7 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
     await page.evaluate(async () => {
       const { RunnerRestarts } = await import('/src/hub/RunnerRestarts.ts');
       const request = RunnerRestarts.prototype.request;
-      RunnerRestarts.prototype.request = function () {
+      RunnerRestarts.prototype.request = function (_targets, additionalOnly) {
         window.__restartOwner = { restarts: this };
         let attempts = 0;
         const settled = ['restarted', 'context-restored', 'mode-restored', 'removed',
@@ -112,16 +112,16 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
           { state: 'restoration-uncertain', detail: 'Fixture restoration unconfirmed' },
           { state: 'restoration-failed', detail: 'Second restoration failure' }];
         return request.call(this, [
-          ...settled.map((outcome, index) => ({ name: [
+          ...settled.map((outcome, index) => ({ id: String(index), name: [
             'Settled 0', 'Settled 1', 'Settled 2', 'Settled 3', 'Same Runner name', 'Same Runner name',
             'Restoration failure with a name wider than the sidebar',
           ][index],
             ready: () => true, restart: async () => outcome })),
-          { name: 'Runner 7 with a name wider than the sidebar',
+          { id: '7', name: 'Runner 7 with a name wider than the sidebar',
             ready: () => true, restart: () => new Promise(resolve => { window.__settleRestart = resolve; }) },
-          { name: 'Runner 8', ready: () => true, revalidation: () => 'unchanged',
+          { id: '8', name: 'Runner 8', ready: () => true, revalidation: () => 'unchanged',
             restart: async () => ++attempts === 1 ? 'pending' : 'restarted' },
-        ]);
+        ], additionalOnly);
       };
     });
     const group = restartGroup(page), summary = restartSummary(page);
@@ -241,7 +241,7 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
       const { RunnerRestarts } = await import('/src/hub/RunnerRestarts.ts');
       let calls = 0, ready = true;
       const r = new RunnerRestarts(() => r.observe());
-      r.request([{ name: 'eligible', ready: () => ready, restart: async () => {
+      r.request([{ id: 'eligible', name: 'eligible', ready: () => ready, restart: async () => {
         if (++calls === 8) r.dispose(); // Bound the regression probe even on the broken scheduler.
         return 'pending';
       } }]);
@@ -384,7 +384,7 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
     await cleanup(page);
   });
 
-  test('global restart retry preserves two slots and skips running and settled items', async ({ page }) => {
+  test('global restart appends new targets, preserves two slots and skips running and settled items', async ({ page }) => {
     await owner(page, 3);
     await page.evaluate(() => {
       window.__releases = [];
@@ -407,14 +407,48 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
     });
     expect(await page.evaluate(() => window.__releases.map(item => item.index))).toEqual([0, 1]);
     await page.evaluate(() => window.__releases[0].resolve());
-    await expect.poll(async () => (await snapshot(page)).items.map(item => item.status)).toEqual(['restarted', 'running', 'running']);
+    await expect.poll(async () => (await snapshot(page)).items.map(item => item.status))
+      .toEqual(['restarted', 'running', 'running', 'pending']);
     await page.evaluate(() => {
       window.__restartOwner.restartAll();
       window.__releases.forEach(item => item.resolve());
     });
-    await expect.poll(async () => (await snapshot(page)).restarted).toBe(3);
+    await expect.poll(async () => (await snapshot(page)).restarted).toBe(4);
     expect(await page.evaluate(() => [window.__releases.map(item => item.index), [...window.__nativeFixture.closed].sort(),
-      window.__nativeFixture.count()])).toEqual([[0, 1, 2], ['pty-1', 'pty-2', 'pty-3'], 7]);
+      window.__nativeFixture.count()])).toEqual([[0, 1, 2], ['pty-1', 'pty-2', 'pty-3', 'pty-4'], 8]);
+    await cleanup(page);
+  });
+
+  test('individual and global restart share reservations and cancel only the exact pending tab', async ({ page }) => {
+    await owner(page, 3);
+    await page.evaluate(async () => {
+      const [first, second, third] = window.__originals, owner = window.__restartOwner;
+      const f = window.__nativeFixture;
+      for (const session of [first, second, third]) session.rename('Same display name');
+      for (const id of ['pty-2', 'pty-3']) {
+        f.sessions.get(id).control.observation.execution.owned_execution_alive = true;
+        await f.publish(id);
+      }
+      owner.restartRunner(second.view.id);
+      owner.restartRunner(first.view.id);
+      owner.restartAll();
+    });
+    await expect.poll(async () => (await snapshot(page)).items.map(item => item.status))
+      .toEqual(['pending', 'restarted', 'pending']);
+    expect(await page.evaluate(async () => {
+      const [first, second, third] = window.__originals, owner = window.__restartOwner;
+      const f = window.__nativeFixture;
+      const cancelled = owner.cancelRestart(third.view.id);
+      const otherStillPending = owner.restartState(second.view.id) === 'pending';
+      for (const id of ['pty-2', 'pty-3']) {
+        f.sessions.get(id).control.observation.execution.owned_execution_alive = false;
+        await f.publish(id);
+      }
+      return [cancelled, otherStillPending, owner.get(first.view.id) !== first];
+    })).toEqual([true, true, true]);
+    await expect.poll(async () => (await snapshot(page)).items.map(item => item.status))
+      .toEqual(['restarted', 'restarted', 'cancelled']);
+    expect(await page.evaluate(() => window.__nativeFixture.closed.sort())).toEqual(['pty-1', 'pty-2']);
     await cleanup(page);
   });
 

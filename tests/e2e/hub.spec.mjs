@@ -93,7 +93,8 @@ test('Runner order, truncation, selection and inline rename preserve navigation 
   await longRow.locator('.nav-row').click();
   await expect(page.locator('.workspace-header')).toHaveCount(0);
   await expect(longRow.locator('.nav-row')).toHaveAttribute('aria-current', 'page');
-  await expect(longRow.locator('.remove-action')).toBeVisible();
+  await expect(longRow.locator('button')).toHaveCount(1);
+  await expect(longRow.locator('.nav-row')).toHaveCSS('padding-right', '10px');
   await expect(page.locator('.workspace .context-settings')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Send instruction' })).toHaveCount(0);
   await page.keyboard.press('F2');

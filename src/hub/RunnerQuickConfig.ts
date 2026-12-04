@@ -350,6 +350,17 @@ export class RunnerQuickConfig {
     await this.openCommand(command);
   }
 
+  get autoResumeInteractionAvailable() {
+    return !this.interactionBusy && !this.continuation && !!this.control.snapshot.features?.interaction;
+  }
+  async configureAutoResume() {
+    if (this.autoResumeInteractionAvailable) await this.openCommand('/auto-resume');
+  }
+  showCommandDetail(detail: HubText) {
+    this.detail = detail;
+    this.changed();
+  }
+
   private async openCommand(command: string) {
     const provider = this.control.config.observedAgentId;
     this.interactionBusy = true; this.interactionUnknown = false; this.detail = ''; this.changed();
@@ -417,7 +428,7 @@ export class RunnerQuickConfig {
     else if (continuation.command === '/clear' && this.targetUnset)
       this.selections()?.synchronizeConfirmed(this.control.config, { target: '' });
     this.confirmations = [];
-    this.detail = continuation.command === '/queue' ? '' : msg('quick.reviewAgain');
+    this.detail = continuation.command === '/queue' || continuation.command === '/auto-resume' ? '' : msg('quick.reviewAgain');
   }
 
   async refreshInteraction() {

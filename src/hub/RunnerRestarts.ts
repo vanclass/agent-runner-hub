@@ -5,14 +5,16 @@ type RestorationProblem = 'restoration-failed' | 'restoration-uncertain';
 export type RestartOutcome = 'pending' | 'restarted' | 'removed' | RestorationSuccess
   | { state: RestorationProblem; detail: HubText };
 export type RestartTarget = Readonly<{
+  id: string;
   name: string;
   ready: () => boolean;
   revalidation?: () => string;
   restart: () => Promise<RestartOutcome>;
 }>;
-type RestartItem = { name: string; target?: RestartTarget;
-  state: Exclude<RestartOutcome, object> | RestorationProblem | 'running' | 'failed'; detail?: HubText;
+type RestartItem = { id: string; name: string; target?: RestartTarget;
+  state: Exclude<RestartOutcome, object> | RestorationProblem | 'running' | 'failed' | 'cancelled'; detail?: HubText;
   waiting?: { key?: string }; wasReady?: boolean };
+const replacementLimit = 2;
 
 function immutableDetail(detail: HubText): HubText {
   if (typeof detail === 'string') return detail;
@@ -21,7 +23,7 @@ function immutableDetail(detail: HubText): HubText {
   return Object.freeze({ key: detail.key, ...(values && { values }) });
 }
 
-// One explicit, process-local capture. Session owners alone decide safe release and replacement.
+// Session owners alone decide safe release and replacement.
 export class RunnerRestarts {
   private items: RestartItem[] = [];
   private disposed = false;
@@ -30,6 +32,10 @@ export class RunnerRestarts {
   private batch = 0;
   constructor(private readonly changed: () => void) {}
   get pending() { return this.items.some(item => item.state === 'pending' || item.state === 'running'); }
+  private outstanding(id: string) { return this.items.find(item => item.id === id && item.target); }
+  state(id: string) { return this.outstanding(id)?.state; }
+  private get capacity() { return replacementLimit - this.items.filter(item => item.state === 'running').length; }
+  get hasCapacity() { return this.capacity > 0; }
   get snapshot() {
     const count = (state: RestartItem['state']) => this.items.filter(item => item.state === state).length;
     return { batch: this.batch, requested: this.requested, total: this.items.length, pending: count('pending'), running: count('running'),
@@ -41,13 +47,31 @@ export class RunnerRestarts {
         name, status: state, ...(detail !== undefined && { detail }),
       }))) };
   }
-  request(targets: readonly RestartTarget[]) {
-    if (this.disposed || this.pending) return false;
+  request(targets: readonly RestartTarget[], additionalOnly = false) {
+    if (this.disposed || !targets.length) return false;
+    const active = this.pending;
+    const seen = new Set(active ? this.items.filter(item => item.target
+      || additionalOnly && item.state !== 'cancelled').map(item => item.id) : []);
+    const additions: RestartItem[] = [];
+    for (const target of targets) {
+      if (seen.has(target.id)) continue;
+      seen.add(target.id);
+      additions.push({ id: target.id, target, name: target.name, state: 'pending' });
+    }
+    if (!additions.length) return false;
     this.requested = true;
-    this.batch += 1;
-    this.items = targets.map(target => ({ target, name: target.name, state: 'pending' }));
+    if (!active) { this.batch += 1; this.items = []; }
+    this.items.push(...additions);
     this.changed();
     this.observe();
+    return true;
+  }
+  cancel(id: string) {
+    const item = this.outstanding(id);
+    if (this.disposed || item?.state !== 'pending') return false;
+    item.target = undefined;
+    item.state = 'cancelled';
+    this.changed();
     return true;
   }
   retryPending() {
@@ -66,7 +90,7 @@ export class RunnerRestarts {
   private pump() {
     if (this.disposed) return;
     // Native launches share host resources; at most two independent owners settle at once.
-    let capacity = 2 - this.items.filter(item => item.state === 'running').length;
+    let capacity = this.capacity;
     for (const item of this.items) {
       if (!capacity) break;
       const target = item.target;
@@ -93,7 +117,7 @@ export class RunnerRestarts {
       item.waiting = { key: target.revalidation?.() };
       item.wasReady = target.ready();
     } else item.target = undefined;
-    if (!this.disposed) this.changed();
+    if (!this.disposed) { this.changed(); this.observe(); }
   }
   dispose() { this.disposed = true; this.items.forEach(item => { item.target = undefined; }); }
 }

@@ -20,6 +20,7 @@ import { domInteractions } from '../../tests/native/webdriver/dom-interactions.m
 import { attachmentWorkCase } from '../../tests/native/webdriver/attachment-work.mjs';
 import { backgroundWorkspace } from '../../tests/native/webdriver/background-workspace.mjs';
 import { runnerPoolCase } from '../../tests/native/webdriver/runner-pool.mjs';
+import { runnerTabMenu } from '../../tests/native/webdriver/runner-tab-menu.mjs';
 import { providerSwitchCase, providerWorkCase } from '../../tests/native/webdriver/provider-switch.mjs';
 import { menuPresentation } from '../../tests/native/webdriver/menu-presentation.mjs';
 import { quickSettings } from '../../tests/native/webdriver/quick-settings.mjs';
@@ -51,7 +52,7 @@ export async function runProbe(args, { smoke = false } = {}) {
     hubLogCase(runnerRoot), hubLogCase(runnerRoot, true), subagentRun(runnerRoot), terminalCommands(runnerRoot), terminalCommands(runnerRoot, true),
     configurationPresentation(runnerRoot), domInteractions, notificationSoundsCase, notificationSoundEventsCase(runnerRoot)];
   if (process.platform === 'win32') {
-    cases.push(instanceStorage(runnerRoot), desktopWorkToastsCase, desktopWorkToastClickCase, workloadManagementCase(runnerRoot),
+    cases.push(runnerTabMenu(runnerRoot), instanceStorage(runnerRoot), desktopWorkToastsCase, desktopWorkToastClickCase, workloadManagementCase(runnerRoot),
       workloadActionsCase(runnerRoot), workloadActionsCase(runnerRoot, 'workload-reissue'), workloadActionsCase(runnerRoot, 'workload-recovery'),
       projectManagementCase(runnerRoot), projectManagementCase(runnerRoot, false),
       projectManagementCase(runnerRoot, true, true), projectManagementCase(runnerRoot, true, false, true),

@@ -1,5 +1,5 @@
 import { useHubTranslation, t } from './i18n';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type { RunnerSession } from './RunnerSessions';
 import { runModeLabel } from './runModeLabel';
 import { failureDiagnostic } from './RunnerTabRestoration';
@@ -60,15 +60,22 @@ export function RunnerTerminal({ session, failureActions, recover }: {
       {crash.truncated && <div>{t('lifecycle.crashOutputTruncated')}</div>}
       <pre tabIndex={0}>{crash.output}</pre>
     </section> : <TerminalHost session={session} />}
-    {confirmRestart?.session === session && <ConfirmationDialog title={t('lifecycle.recoverDisconnected')}
-      describedBy="runner-recovery-consequence" invoker={confirmRestart.invoker}
-      description={<p id="runner-recovery-consequence">{t('lifecycle.recoverDisconnectedDetail')}</p>}
-      cancelLabel={t('hubExit.cancel')} confirmLabel={t('lifecycle.recover')}
+    {confirmRestart?.session === session && <RunnerRecoveryConfirmation invoker={confirmRestart.invoker}
       onCancel={() => setConfirmRestart(undefined)} onConfirm={() => {
         setConfirmRestart(undefined);
         recover?.();
       }} />}
   </section>;
+}
+
+export function RunnerRecoveryConfirmation({ invoker, onCancel, onConfirm }: {
+  invoker: HTMLElement; onCancel: () => void; onConfirm: () => void;
+}) {
+  const description = useId();
+  return <ConfirmationDialog title={t('lifecycle.recoverDisconnected')} describedBy={description} invoker={invoker}
+    description={<p id={description}>{t('lifecycle.recoverDisconnectedDetail')}</p>}
+    cancelLabel={t('hubExit.cancel')} confirmLabel={t('lifecycle.recover')}
+    onCancel={onCancel} onConfirm={onConfirm} />;
 }
 
 function TerminalHost({ session }: { session: RunnerSession }) {

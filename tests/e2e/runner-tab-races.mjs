@@ -1,4 +1,5 @@
 import { openAppMenu, chooseAppPreference } from './application-menu.mjs';
+import { tabAction } from './runner-tab-actions.mjs';
 export function registerRunnerTabRaces({ test, expect, transport, configure, create }) {
     for (const dispose of [false, true]) test(`Unsupported presentation allows ${dispose ? 'dispose' : 'close'} without semantic requests`, async ({ page }) => {
       await transport(page, undefined, { auto: true, work: true }); await page.goto('/');
@@ -33,7 +34,7 @@ export function registerRunnerTabRaces({ test, expect, transport, configure, cre
     });
   const own = page => page.locator('.runner-row').filter({ has: page.getByText('Runner 1', { exact: true }) });
   const confirm = async page => {
-    await own(page).locator('.remove-action').click();
+    await tabAction(own(page), 'close');
     await page.getByRole('dialog').locator('.tab-close-confirm').click();
   };
   const reasons = ['execution', 'retained-task', 'suspension', 'foreground', 'native-unknown', 'unverified',
@@ -71,7 +72,7 @@ export function registerRunnerTabRaces({ test, expect, transport, configure, cre
     });
     expect(saved.installationRoot).toBe(root);
     expect(saved.recovery.reference.task_workload_id).toBe('a'.repeat(32));
-    await failed.hover(); await failed.locator('.remove-action').click();
+    await tabAction(failed, 'close');
     const dialog = page.getByRole('dialog');
     await expect(dialog.locator('#tab-close-consequence')).toContainText(language === 'ko'
       ? '현재 작업 상태를 확인할 수 없습니다.' : 'The current work state cannot be confirmed.');
@@ -84,7 +85,7 @@ export function registerRunnerTabRaces({ test, expect, transport, configure, cre
     await expect(page.locator('.runner-row')).toContainText('Neighbor');
   });
   for (const language of ['en', 'ko']) for (const theme of ['light', 'black']) {
-    test(`runner removal settings and hover focus ${language} ${theme}`, async ({ page }, info) => {
+    test(`runner removal settings and context menu ${language} ${theme}`, async ({ page }, info) => {
       await transport(page, undefined, { auto: true, work: true, recoveryContexts: [] });
       await configure(page); await create(page);
       await openAppMenu(page, 'runner');
@@ -96,14 +97,17 @@ export function registerRunnerTabRaces({ test, expect, transport, configure, cre
       await chooseAppPreference(page, 'settings', 'language', language);
       await page.keyboard.press('Escape');
       await own(page).hover();
-      const rename = own(page).locator('.rename-action'), trash = own(page).locator('.remove-action');
-      await expect(rename).toHaveCSS('opacity', '1'); await expect(trash).toHaveCSS('opacity', '1');
-      expect((await trash.boundingBox()).x).toBeGreaterThan((await rename.boundingBox()).x);
-      await page.mouse.move(900, 20); await own(page).locator('.nav-row').focus();
-      await expect(trash).toHaveCSS('opacity', '1');
-      await page.keyboard.press('Tab'); await expect(rename).toBeFocused();
-      await page.keyboard.press('Tab'); await expect(trash).toBeFocused();
+      const tab = own(page).locator('.nav-row');
+      await expect(own(page).locator('button')).toHaveCount(1);
+      await expect(tab).toHaveCSS('padding-right', '10px');
+      await tab.press('Shift+F10');
+      const menu = page.locator('.hub-context-menu');
+      await expect(menu.getByRole('menuitem').last()).toHaveText(language === 'en' ? 'Close Tab' : '탭 닫기');
+      await page.keyboard.press('End');
+      await expect(menu.getByRole('menuitem').last()).toBeFocused();
       await info.attach('sidebar-actions', { body: await page.screenshot({ path: info.outputPath('sidebar-actions.png') }), contentType: 'image/png' });
+      await page.keyboard.press('Escape');
+      await expect(tab).toBeFocused();
       await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1'))
         .tabs[0].recovery?.runMode)).toBe('task-run');
       await page.reload();
@@ -111,7 +115,7 @@ export function registerRunnerTabRaces({ test, expect, transport, configure, cre
       expect(await page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.preferences.v1')).confirmRunnerRemoval)).toBe(false);
       await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1')?.feature?.features.results
         .some(result => result.operation === 'work.list' && result.state === 'accepted'))).toBe(true);
-      await own(page).locator('.remove-action').click();
+      await tabAction(own(page), 'close');
       await expect(own(page)).toHaveCount(0);
       await expect(page.getByRole('dialog')).toHaveCount(0);
       await openAppMenu(page, 'runner');
@@ -120,7 +124,7 @@ export function registerRunnerTabRaces({ test, expect, transport, configure, cre
       await page.keyboard.press('Escape');
       await page.locator('.add-runner').click();
       await expect(page.locator('.runner-row')).toHaveCount(1);
-      await page.locator('.runner-row .remove-action').click();
+      await tabAction(page.locator('.runner-row'), 'close');
       await expect(page.getByRole('dialog')).toBeVisible();
       if (language === 'ko') await expect(page.getByRole('dialog', { name: '러너 탭 닫기' })).toBeVisible();
       await page.keyboard.press('Escape');

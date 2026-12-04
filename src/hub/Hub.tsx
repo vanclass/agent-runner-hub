@@ -170,7 +170,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
     {windowIssue && <p role="alert" className="runner-error">{tr(windowIssue)}</p>}
     {exitDialog}
     <div ref={workspace} className="shell-body">
-      <Sidebar domains={domains} runners={allRunners}
+      <Sidebar domains={domains} runners={allRunners} tabControls={sessions}
         managementGroups={[usageGroup, restart.group]}
         selectedId={selectedId} onSelect={setSelectedId} onRename={rename}
         canDropRunner={(id, source, destination) => sessions.canDropRunner(id, source, destination)}

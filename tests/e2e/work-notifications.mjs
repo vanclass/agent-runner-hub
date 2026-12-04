@@ -1,3 +1,4 @@
+import { tabAction } from './runner-tab-actions.mjs';
 import { openAppEntry, appItem } from './application-menu.mjs';
 import { fixtureWav } from '../fixtures/notification-audio.mjs';
 
@@ -402,7 +403,7 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     await expect(page.locator('.application-menu-shield')).toHaveCount(0);
     const active = page.locator('.runner-row.active');
     await active.hover();
-    await active.locator('.remove-action').click();
+    await tabAction(active, 'close');
     await page.locator('.tab-close-dialog .tab-close-actions button').last().click();
     await expect.poll(toastCards).toEqual([survivingCard]);
     await page.getByRole('button', { name: 'Single Entry', exact: true }).click();

@@ -387,11 +387,11 @@ export class RunnerPool {
   restartTargets(): RestartTarget[] {
     const targets: RestartTarget[] = [];
     for (const member of this.members.values()) {
-      if (!['opening', 'preparing', 'pooled'].includes(member.state)) continue;
+      if (member.restartPending || !['opening', 'preparing', 'pooled'].includes(member.state)) continue;
       const { session } = member;
       member.restartPending = true;
       const owns = () => this.owns(member) && ['opening', 'preparing', 'pooled'].includes(member.state);
-      targets.push({ name: session.view.name || 'Runner',
+      targets.push({ id: 'pool:' + member.id, name: session.view.name || 'Runner',
         ready: () => !owns() || member.state === 'pooled' && session.restartReady,
         revalidation: () => JSON.stringify([owns(), member.state, session.restartObservation]),
         restart: async () => {

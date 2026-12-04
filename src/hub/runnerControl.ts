@@ -42,6 +42,8 @@ export type IssueRunUserAction = {
   requirements: { kind: 'clarification' | 'approval' | 'discussion' | 'dialogue' | 'human_request'; request_key: string; request_version: string }[];
 };
 export type RunnerObservation = {
+  account_exhaustion?: boolean | null;
+  auto_resume?: { enabled?: boolean | null; phase?: string | null; mode?: string | null } | null;
   session_config?: ObservedConfig;
   brief_staging?: { revision: number; count: number };
   configured_startup_agent_id?: 'codex' | 'claude' | 'none' | null;
@@ -346,6 +348,9 @@ export class RunnerControl {
   }
   get pending() { return this.recovery.busy || this.controlBusy || this.config.busy || this.work.writing || this.brief.busy; }
   get busy() { return this.tabClosing || this.pending; }
+  get tabCommandsAvailable() {
+    return this.observationFresh && !this.busy && !this.stopped && !!this.id;
+  }
   private get controlBusy() {
     return this.assignmentLocked || this.otherControlBusy;
   }
@@ -521,4 +526,8 @@ export function flattenCommands(commands: RunnerCommand[]): RunnerCommand[] {
 }
 export function commandNamed(snapshot: ControlSnapshot, text: string) {
   return flattenCommands(snapshot.observation?.commands ?? []).find(command => command.text === text && command.visible);
+}
+
+export function autoResumeOff(observation?: RunnerObservation) {
+  return observation?.auto_resume?.enabled === false && observation.auto_resume.phase === 'off';
 }

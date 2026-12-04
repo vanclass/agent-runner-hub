@@ -42,7 +42,7 @@ Management remains right-aligned. Both displays render each domain through the s
 
 The domain add button follows the last row and is available in an empty unified domain. It shares the Runner rows' 36px height, width, horizontal alignment and 6px radius. The centered 22px plus uses the existing Light and Black colors and hover styling.
 
-The Runner tab hover tooltip displays the complete current name, including after rename or visual truncation. The status marker inherits that tooltip and retains its accessible status label. Rename, close and unread state retain their existing controls and labels.
+The Runner tab hover tooltip displays the complete current name, including after rename or visual truncation. The status marker inherits that tooltip and retains its accessible status label. Rename and Close Tab are available in the [Runner tab context menu](runner_terminals.md#tab-status-and-closing). Double-click and F2 rename, middle-click close and unread indicators retain their existing behavior.
 
 ## Evidence destinations and limits
 

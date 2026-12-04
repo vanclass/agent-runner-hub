@@ -1,3 +1,4 @@
+import { tabAction } from './runner-tab-actions.mjs';
 import { quickField, chooseQuick, expectQuickChoice } from './quick-settings-actions.mjs';
 export function registerRunnerPromotion({ test, expect, transport, configure, create, generatedFixture }) {
   test('tab replacement scopes completed work and images to its native owner', async ({ page }) => {
@@ -18,7 +19,7 @@ export function registerRunnerPromotion({ test, expect, transport, configure, cr
     await page.evaluate(() => { window.__nativeFixture.sessions.get('pty-1').feature.mode = 'succeeded'; });
     await expect(page.locator('.unread-completion')).toBeVisible();
     const old = await page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).tabs[0]);
-    await page.locator('.runner-row .remove-action').click();
+    await tabAction(page.locator('.runner-row'), 'close');
     await page.getByRole('dialog').locator('.tab-close-confirm').click();
     await page.waitForTimeout(2000); await create(page);
     const next = await page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).tabs[0]);

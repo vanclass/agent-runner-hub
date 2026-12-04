@@ -469,9 +469,26 @@
     "windowHidden": "Hub window is still hidden.",
     "presentationFailed": "Could not present or close the Hub exit confirmation. {{detail}}"
   },
+  "tabMenu": {
+    "label": "Actions for {{name}}",
+    "interrupt": "Interrupt",
+    "resume": "Resume Work",
+    "autoResume": "Auto Resume",
+    "cancelAutoResume": "Cancel Auto Resume",
+    "restart": "Restart",
+    "scheduleRestart": "Schedule Restart",
+    "cancelRestart": "Cancel Scheduled Restart",
+    "restarting": "Restarting",
+    "recover": "Recover Runner",
+    "close": "Close Tab",
+    "interruptTitle": "Interrupt active work?",
+    "interruptDetail": "Interrupting active work may suspend it. Whether you can resume afterward depends on the Runner state.",
+    "no": "No",
+    "yes": "Yes",
+    "autoResumeCancelled": "Auto Resume cancelled.",
+    "autoResumeUnconfirmed": "Runner has not confirmed that Auto Resume is off."
+  },
   "tabs": {
-    "close": "Remove Runner tab",
-    "removeNamed": "Remove {{name}} tab",
     "confirmPreference": "Confirm before removing Runner tab",
     "failures": "Runner cleanup and retained logs",
     "confirmTitle": "Close Runner tab",
@@ -809,13 +826,12 @@
   },
   "sidebar": {
     "runnerName": "Runner name",
-    "rename": "Rename Runner",
+    "rename": "Rename",
     "navigation": "Workspace navigation",
     "runners": "Runner",
     "domainDisplay": "Domain display",
     "unified": "Unified",
-    "byMode": "By execution mode",
-    "renameNamed": "Rename {{name}}"
+    "byMode": "By execution mode"
   },
   "entry": {
     "instructions": "Single Entry instructions",

@@ -469,9 +469,26 @@
     "windowHidden": "허브 창이 아직 숨겨져 있습니다.",
     "presentationFailed": "허브 종료 확인을 표시하거나 닫지 못했습니다. {{detail}}"
   },
+  "tabMenu": {
+    "label": "{{name}} 작업 메뉴",
+    "interrupt": "작업 중단",
+    "resume": "작업 재개",
+    "autoResume": "자동 재개",
+    "cancelAutoResume": "자동 재개 취소",
+    "restart": "다시 시작",
+    "scheduleRestart": "다시 시작 예약",
+    "cancelRestart": "다시 시작 예약 취소",
+    "restarting": "다시 시작 중",
+    "recover": "Runner 복구",
+    "close": "탭 닫기",
+    "interruptTitle": "진행 중인 작업을 중단할까요?",
+    "interruptDetail": "작업을 중단하면 일시 중지될 수 있습니다. 이후 재개 가능 여부는 Runner 상태에 따라 달라집니다.",
+    "no": "아니요",
+    "yes": "예",
+    "autoResumeCancelled": "자동 재개를 취소했습니다.",
+    "autoResumeUnconfirmed": "Runner에서 자동 재개가 꺼졌는지 확인하지 못했습니다."
+  },
   "tabs": {
-    "close": "러너 탭 제거",
-    "removeNamed": "{{name}} 탭 제거",
     "confirmPreference": "러너 탭 제거 전 확인",
     "failures": "Runner 정리 및 보관된 로그",
     "confirmTitle": "러너 탭 닫기",
@@ -814,8 +831,7 @@
     "runners": "Runner",
     "domainDisplay": "도메인 표시 방식",
     "unified": "통합",
-    "byMode": "실행 모드별",
-    "renameNamed": "{{name}} 이름 변경"
+    "byMode": "실행 모드별"
   },
   "entry": {
     "instructions": "Single Entry 지시문",

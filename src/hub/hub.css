@@ -78,7 +78,7 @@
 .sidebar-label { margin: 0 10px 10px; color: var(--muted); font-size: 10px; font-weight: 650; letter-spacing: 1.1px; }
 .nav-row { width: 100%; height: 36px; flex-shrink: 0; border: 0; border-radius: 6px; background: transparent; display: flex; align-items: center; gap: 10px; padding: 0 10px; text-align: left; white-space: nowrap; }
 .nav-row[hidden] { display: none; }
-.nav-row:hover, .rename-action:hover { background: var(--hover); }
+.nav-row:hover { background: var(--hover); }
 .nav-row.active, .runner-row.active { background: var(--selected); color: var(--selected-text); }
 .entry-icon { font-size: 18px; width: 14px; }
 .runner-domains { overflow-y: auto; min-height: 0; }
@@ -120,7 +120,7 @@
 .directory-input input { flex: 1; min-width: 0; width: 100%; }
 .directory-input button { flex-shrink: 0; }
 .directory-field > p { margin: 0; }
-.runner-row .nav-row { padding-right: 33px; user-select: none; }
+.runner-row .nav-row { user-select: none; }
 .runner-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .status-dot { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; flex: 0 0 18px; color: #9CA3AF; }
 .status-dot.idle { color: #22C55E; }
@@ -159,13 +159,6 @@
 .tab-close-dialog .tab-close-actions { flex-wrap: wrap; }
 .tab-close-dialog .tab-close-actions button { min-height: 38px; }
 .tab-close-actions .tab-close-confirm { color: #fff; background: #b42318; border-color: #b42318; }
-/* 오른쪽 오프셋을 늘리면 버튼이 왼쪽으로, 줄이면 오른쪽으로 이동한다. */
-.rename-action, .remove-action { position: absolute; right: 33px; top: 4px; width: 28px; height: 28px; border: 0; border-radius: 4px; background: var(--surface); opacity: 0; }
-.remove-action { right: 3px; display: grid; place-items: center; }
-.runner-row:hover :is(.rename-action, .remove-action), .runner-row:focus-within :is(.rename-action, .remove-action) { opacity: 1; }
-/* 오른쪽 여백을 늘리면 작업 버튼 공간이 늘고, 줄이면 이름 표시 공간이 늘어난다. */
-.runner-row .nav-row { padding-right: 65px; }
-.remove-action:hover { background: var(--hover); }
 .termination-failures ul { list-style: none; padding: 0; }
 .rename-row { height: 36px; display: flex; align-items: center; gap: 10px; padding: 0 10px; }
 .rename-row input { min-width: 0; width: 100%; height: 25px; border: 0; box-shadow: inset 0 0 0 1px var(--focus); border-radius: 3px; color: var(--text); background: var(--surface); padding: 0; }

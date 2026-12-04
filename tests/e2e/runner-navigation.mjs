@@ -1,3 +1,4 @@
+import { tabAction } from './runner-tab-actions.mjs';
 import { quickField, chooseQuick, setQuickRoot } from './quick-settings-actions.mjs';
 import { appItem, chooseAppPreference, openAppMenu } from './application-menu.mjs';
 export function registerRunnerNavigation({ test, expect, transport, configure, create }) {
@@ -54,7 +55,7 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     await expect(domain(page, 'task-run')).toHaveCount(0);
     expect(await page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).presentation)).toEqual(presentation);
     await info.attach('unknown-outcome-restored', { body: await page.screenshot(), contentType: 'image/png' });
-    await domain(page, 'issue-run').locator('.remove-action').click();
+    await tabAction(domain(page, 'issue-run').locator('.runner-row'), 'close');
     await page.getByRole('dialog').locator('.tab-close-confirm').click();
     await expect(page.locator('.runner-domain, .add-runner')).toHaveCount(0);
     await expect(page.locator('.single-entry')).toBeVisible();
@@ -272,7 +273,7 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
       const heldPty = await page.evaluate(() => window.__heldIssuePty);
       expect(laterPty).not.toBe(heldPty);
       const heldRow = issue.locator(`[data-runner-id="${held}"]`);
-      await heldRow.locator('.rename-action').click();
+      await tabAction(heldRow, 'rename');
       const name = 'Requested Issue Runner';
       const rename = page.getByRole('textbox', { name: 'Runner name', exact: true });
       await rename.fill(name);
@@ -548,8 +549,7 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     await expect(slot).toHaveCSS('pointer-events', 'none');
     await expect(from).toHaveAttribute('data-drag-origin', 'true');
     await expect(from.locator('.nav-row')).toHaveCSS('opacity', '0');
-    await expect(from.locator('.rename-action')).toHaveCSS('opacity', '0');
-    await expect(from.locator('.remove-action')).toHaveCSS('opacity', '0');
+    await expect(from.locator('button')).toHaveCount(1);
     await expect(page.locator('.sidebar')).toHaveAttribute('data-tab-drag', 'move');
     await expect(to.locator('.nav-row')).toHaveCSS('cursor', 'move');
     const ghost = await preview.boundingBox();

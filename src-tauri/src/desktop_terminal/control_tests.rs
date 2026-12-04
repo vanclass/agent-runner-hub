@@ -104,13 +104,31 @@ fn event_coverage_precedes_baseline_and_gap_restarts_delivery() {
         "payload":{"observation":observation()}})
         .as_object().unwrap().clone());
     event["payload"]["observation"]["selection"]["model"] = json!("pushed");
+    event["payload"]["observation"]["account_exhaustion"] = json!(true);
+    event["payload"]["observation"]["auto_resume"] = json!({
+        "enabled": true, "phase": "waiting", "mode": "custom_interval"
+    });
     p.notification(event.clone()).unwrap();
     initial["request_id"] = json!(3);
     p.response(initial.clone()).unwrap();
     assert!(p.snapshot.observation_current);
-    assert_eq!(p.snapshot.observation.as_ref().unwrap().selection.model, "pushed");
+    let pushed = p.snapshot.observation.as_ref().unwrap();
+    assert_eq!(pushed.selection.model, "pushed");
+    assert_eq!(pushed.account_exhaustion, Some(true));
+    let auto_resume = pushed.auto_resume.as_ref().unwrap();
+    assert_eq!(auto_resume.enabled, Some(true));
+    assert_eq!(auto_resume.phase.as_deref(), Some("waiting"));
+    assert_eq!(auto_resume.mode.as_deref(), Some("custom_interval"));
+    event["sequence"] = json!(2);
+    event["payload"]["observation"]["account_exhaustion"] = Value::Null;
+    event["payload"]["observation"]["auto_resume"] = json!({"enabled": null});
+    p.notification(event.clone()).unwrap();
+    let unknown = p.snapshot.observation.as_ref().unwrap();
+    assert!(unknown.account_exhaustion.is_none());
+    let auto_resume = unknown.auto_resume.as_ref().unwrap();
+    assert!(auto_resume.enabled.is_none() && auto_resume.phase.is_none() && auto_resume.mode.is_none());
     assert!(p.follow_up("private-key").unwrap().is_none());
-    event["sequence"] = json!(3);
+    event["sequence"] = json!(4);
     assert!(p.notification(event.clone()).unwrap().is_none());
     assert!(p.snapshot.coverage.is_empty() && p.snapshot.delivery_incomplete);
     assert!(p.notification(event.clone()).unwrap().is_none());

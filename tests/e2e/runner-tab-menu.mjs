@@ -1,0 +1,203 @@
+import { activeFixtureSession, openTabMenu, tabAction } from './runner-tab-actions.mjs';
+
+export function registerRunnerTabMenu({ test, expect, transport, configure, create }) {
+  const row = (page, index = 0) => page.locator('.runner-row').nth(index);
+  const commandLog = page => page.evaluate(() => window.__nativeFixture.commands);
+  const draft = page => page.locator('textarea[data-instruction]');
+
+  async function setup(page, count = 1) {
+    await transport(page, undefined, { auto: true, work: true });
+    await configure(page);
+    for (let i = 0; i < count; i++) await create(page);
+    await row(page).locator('.nav-row').click();
+    const targetId = await activeFixtureSession(page);
+    await page.evaluate(async targetId => {
+      window.__tabMenuTarget = targetId;
+      const f = window.__nativeFixture;
+      const c = f.sessions.get(targetId).control;
+      for (const [id, text] of [['interrupt', '/interrupt'], ['auto_resume', '/auto-resume']]) {
+        c.observation.commands.push({ id, text, visible: true, enabled: true, children: [], aliases: [] });
+      }
+      c.features.interaction = { version: 1, operations: ['interaction.observe', 'interaction.respond'] };
+      await f.publish(targetId);
+    }, targetId);
+    return targetId;
+  }
+
+  async function state(page, values) {
+    await page.evaluate(async values => {
+      const id = window.__tabMenuTarget, f = window.__nativeFixture, c = f.sessions.get(id).control;
+      const o = c.observation;
+      if ('interrupt' in values) o.commands.find(x => x.text === '/interrupt').enabled = values.interrupt;
+      if ('resume' in values) o.commands.find(x => x.text === '/resume').enabled = values.resume;
+      if ('autoCommand' in values) o.commands.find(x => x.id === 'auto_resume').enabled = values.autoCommand;
+      if ('exhausted' in values) o.account_exhaustion = values.exhausted;
+      if ('auto' in values) o.auto_resume = values.auto;
+      if ('receipt' in values) Object.assign(c.results[0], { state: 'accepted', phase: 'completed', ownerStatus: values.receipt });
+      await f.publish(id);
+    }, values);
+  }
+
+  test('Runner tab menu binds Interrupt and Resume to the background tab and its work context', async ({ page }) => {
+    const id = await setup(page, 2);
+    const target = row(page), selected = row(page, 1);
+    await target.locator('.nav-row').click();
+    await draft(page).fill('Unsent target draft');
+    await selected.locator('.nav-row').click();
+    await draft(page).fill('Unsent neighbor draft');
+    const menu = await openTabMenu(target);
+    await expect(menu.getByRole('menuitem')).toHaveText(['Interrupt', 'Restart', 'Rename', 'Close Tab']);
+    await expect(menu.getByRole('separator')).toHaveCount(2);
+    await expect(selected.locator('.nav-row')).toHaveAttribute('aria-current', 'page');
+    await page.locator('header.toolbar').click({ position: { x: 2, y: 2 } });
+    await expect(menu).toHaveCount(0);
+    const prevented = await target.locator('.nav-row').evaluate(button => !button.dispatchEvent(
+      new MouseEvent('contextmenu', { button: 2, bubbles: true, cancelable: true, clientX: innerWidth - 1, clientY: innerHeight - 1 })));
+    expect(prevented).toBe(true);
+    expect(await menu.evaluate(panel => {
+      const rect = panel.getBoundingClientRect();
+      return rect.right <= innerWidth && rect.bottom <= innerHeight;
+    })).toBe(true);
+    await page.keyboard.press('Escape');
+    await expect(menu).toHaveCount(0);
+
+    await tabAction(target, 'interrupt');
+    const dialog = page.getByRole('dialog', { name: 'Interrupt active work?' });
+    await expect(dialog).toContainText('Runner 1');
+    await expect(dialog).toContainText('depends on the Runner state');
+    await expect(dialog.getByRole('button', { name: 'No', exact: true })).toBeFocused();
+    await dialog.getByRole('button', { name: 'No', exact: true }).click();
+    expect(await commandLog(page)).toEqual([]);
+
+    await tabAction(target, 'interrupt');
+    await state(page, { interrupt: false });
+    await state(page, { interrupt: true });
+    await dialog.getByRole('button', { name: 'Yes', exact: true }).click();
+    expect(await commandLog(page)).toEqual([]);
+
+    await tabAction(target, 'interrupt');
+    await dialog.getByRole('button', { name: 'Yes', exact: true }).click();
+    await expect.poll(() => commandLog(page)).toEqual([{ id, command: '/interrupt' }]);
+    await state(page, { receipt: 'SUCCESS', interrupt: false, resume: true });
+    await tabAction(target, 'resume');
+    await expect.poll(() => commandLog(page)).toEqual([
+      { id, command: '/interrupt' }, { id, command: '/resume' },
+    ]);
+    await expect(draft(page)).toHaveValue('Unsent neighbor draft');
+    await target.locator('.nav-row').click();
+    await expect(draft(page)).toHaveValue('Unsent target draft');
+  });
+
+  test('Runner tab menu requires observed Auto Resume state and the completed Off receipt', async ({ page }) => {
+    const id = await setup(page);
+    await state(page, { interrupt: false, exhausted: true, auto: { enabled: null, phase: null, mode: null } });
+    const tab = row(page);
+    const menu = await openTabMenu(tab);
+    await expect(menu.getByRole('menuitem')).toHaveText(['Restart', 'Rename', 'Close Tab']);
+    await expect(menu.getByRole('separator')).toHaveCount(1);
+
+    await state(page, { exhausted: null, auto: { enabled: false, phase: 'off', mode: null } });
+    await expect(menu.getByRole('menuitem', { name: 'Auto Resume', exact: true })).toHaveCount(0);
+    await state(page, { exhausted: true });
+    await expect(menu.getByRole('menuitem', { name: 'Auto Resume', exact: true })).toBeVisible();
+    await state(page, { auto: { enabled: true, phase: 'waiting', mode: 'custom_interval' }, autoCommand: false });
+    await expect(menu.getByRole('menuitem', { name: 'Cancel Auto Resume' })).toHaveCount(0);
+    await state(page, { autoCommand: true });
+    await menu.getByRole('menuitem', { name: 'Cancel Auto Resume' }).click();
+    await expect.poll(() => commandLog(page)).toEqual([{ id, command: '/auto-resume off' }]);
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await state(page, { auto: { enabled: false, phase: 'off', mode: null }, receipt: 'CANCELLED' });
+    await expect(page.getByText('Auto Resume cancelled.', { exact: true })).toHaveCount(0);
+    await state(page, { auto: { enabled: true, phase: 'waiting', mode: 'custom_interval' } });
+    await tabAction(tab, 'cancel');
+    await expect.poll(() => commandLog(page)).toEqual([
+      { id, command: '/auto-resume off' }, { id, command: '/auto-resume off' },
+    ]);
+    await state(page, { receipt: 'SUCCESS' });
+    await expect(page.getByText('Auto Resume cancelled.', { exact: true })).toHaveCount(0);
+    await state(page, { auto: { enabled: false, phase: 'off', mode: null } });
+    await expect(page.getByText('Auto Resume cancelled.', { exact: true })).toBeVisible();
+  });
+
+  test('Runner tab menu schedules and cancels a deferred restart without confirmation', async ({ page }) => {
+    const id = await setup(page);
+    await page.evaluate(async id => {
+      const f = window.__nativeFixture;
+      f.sessions.get(id).control.observation.execution.owned_execution_alive = true;
+      await f.publish(id);
+    }, id);
+    const tab = row(page);
+    const menu = await openTabMenu(tab);
+    await expect(menu.getByRole('menuitem', { name: 'Schedule Restart', exact: true })).toBeVisible();
+    await menu.getByRole('menuitem', { name: 'Schedule Restart', exact: true }).click();
+    const progress = page.locator('[data-sidebar-group="restart"]');
+    await expect(progress).toBeVisible();
+    await tabAction(tab, 'pending');
+    await expect(progress).toHaveCount(0);
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual([]);
+  });
+
+  test('Runner tab menu opens the structured Reset time, Custom interval and Off choices', async ({ page }) => {
+    await setup(page);
+    await state(page, { interrupt: false, exhausted: true, auto: { enabled: false, phase: 'off', mode: null } });
+    await page.evaluate(() => {
+      const f = window.__nativeFixture, c = f.sessions.get(window.__tabMenuTarget).control;
+      const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
+      let stage = 'choice';
+      window.__autoResumeResponses = [];
+      bridge.invoke = async (operation, args) => {
+        if (operation === 'runner_command' && args.command === '/auto-resume') {
+          const result = await invoke(operation, args);
+          c.results[0].state = 'pending-interaction';
+          c.observation.attention.foreground_interaction_active = true;
+          stage = 'choice';
+          await f.publish(args.id);
+          return result;
+        }
+        if (operation !== 'runner_feature' || args.request.feature !== 'interaction') return invoke(operation, args);
+        const request = args.request.request;
+        const id = Math.max(90000, ...c.features.results.map(result => result.id)) + 1;
+        const choices = [['reset_time', 'Reset time'], ['custom_interval', 'Custom interval'], ['off', 'Off']]
+          .map(([choice_id, label]) => ({ choice_id, label, enabled: true }));
+        let reply = { interaction: { state: 'active', interaction_id: stage,
+          prompt: stage === 'choice' ? 'Auto Resume' : 'Enter the interval (minutes)',
+          actions: [stage === 'choice' ? 'select' : 'text', 'cancel'], choices: stage === 'choice' ? choices : [] } };
+        if (request.operation === 'interaction.respond') {
+          window.__autoResumeResponses.push(request);
+          if (request.choice_id === 'custom_interval') stage = 'interval';
+          else {
+            const mode = request.choice_id ?? 'custom_interval';
+            c.observation.auto_resume = mode === 'off' ? { enabled: false, phase: 'off', mode: null }
+              : { enabled: true, phase: 'waiting', mode };
+            c.observation.attention.foreground_interaction_active = false;
+            Object.assign(c.results[0], { state: 'accepted', phase: 'completed', ownerStatus: 'SUCCESS' });
+          }
+          reply = { input_status: 'accepted' };
+        }
+        c.features.results.push({ id, feature: 'interaction', operation: request.operation, state: 'accepted', phase: 'completed', reply });
+        await f.publish(args.id);
+        return { state: 'submitted', id, generation: c.features.generation };
+      };
+    });
+    const tab = row(page);
+    await draft(page).fill('Unsent configuration draft');
+    for (const choice of ['Reset time', 'Custom interval', 'Off']) {
+      await state(page, { auto: { enabled: false, phase: 'off', mode: null } });
+      await tabAction(tab, 'configure');
+      const panel = page.locator('.quick-interaction');
+      await expect(panel.getByRole('button')).toHaveText(['Reset time', 'Custom interval', 'Off', 'Cancel']);
+      await panel.getByRole('button', { name: choice, exact: true }).click();
+      if (choice === 'Custom interval') {
+        await panel.getByRole('textbox', { name: 'Enter the interval (minutes)' }).fill('17');
+        await panel.getByRole('button', { name: 'Send response' }).click();
+      }
+      await expect(panel).toHaveCount(0);
+    }
+    const responses = await page.evaluate(() => window.__autoResumeResponses);
+    expect(responses.map(({ interaction_id, choice_id, text }) => [interaction_id, choice_id ?? text])).toEqual([
+      ['choice', 'reset_time'], ['choice', 'custom_interval'], ['interval', '17'], ['choice', 'off'],
+    ]);
+    await expect(draft(page)).toHaveValue('Unsent configuration draft');
+  });
+}

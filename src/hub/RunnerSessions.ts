@@ -1100,16 +1100,32 @@ export class RunnerSessions {
   }
   restartAll() {
     if (this.disposed) return false;
-    if (this.restarts.pending) return this.restarts.retryPending();
+    const wasPending = this.restarts.pending;
     const targets = [...this.sessions].map(([id, session]) => this.restartTarget(id, session));
     targets.push(...this.pool.restartTargets());
-    return this.restarts.request(targets);
+    const added = this.restarts.request(targets, true);
+    return wasPending ? this.restarts.retryPending() || added : added;
   }
+  restartState(id: string) {
+    const reserved = this.restarts.state(id);
+    if (reserved === 'pending' || reserved === 'running') return reserved;
+    const session = this.sessions.get(id);
+    if (!session || session.view.closing || session.recoveringCrash || session.showRecover
+      || !['starting', 'running'].includes(session.view.status)) return undefined;
+    return session.restartReady && this.restarts.hasCapacity ? 'ready' : 'deferred';
+  }
+  restartRunner(id: string) {
+    const session = this.sessions.get(id);
+    const state = this.restartState(id);
+    return !!session && (state === 'ready' || state === 'deferred')
+      && this.restarts.request([this.restartTarget(id, session)]);
+  }
+  cancelRestart(id: string) { return this.restarts.cancel(id); }
   private restartTarget(id: string, session: RunnerSession): RestartTarget {
     const owns = () => !this.disposed && this.sessions.get(id) === session;
     const unavailable = () => ['failed', 'exited'].includes(session.view.status)
       || session.control.snapshot.state === 'disconnected';
-    return { name: session.view.name || 'Runner',
+    return { id, name: session.view.name || 'Runner',
       ready: () => !owns() || session.restartReady || unavailable(),
       revalidation: () => JSON.stringify([owns(), session.restartObservation]),
       restart: async () => {
@@ -1132,7 +1148,7 @@ export class RunnerSessions {
   }
   recover(id: string) {
     const session = this.sessions.get(id);
-    if (this.disposed || !session?.canRecover) return;
+    if (this.disposed || !session?.canRecover || this.restartState(id) === 'running') return;
     if (!session.beginCrashRecovery()) return;
     void this.replaceForRestart(id, session, true).catch(reason => {
       if (this.sessions.get(id) !== session) return;

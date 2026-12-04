@@ -10,7 +10,7 @@ const removalCopy = {
 } as const;
 
 export function RunnerTabRemoval({ name, risk, invoker, onRemove, onCancel }: {
-  name: string; risk: RunnerRemovalRisk; invoker: HTMLButtonElement; onRemove: () => void; onCancel: () => void;
+  name: string; risk: RunnerRemovalRisk; invoker: HTMLElement; onRemove: () => void; onCancel: () => void;
 }) {
   useHubTranslation();
   const copy = removalCopy[risk];

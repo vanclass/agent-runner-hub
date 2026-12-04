@@ -1,3 +1,4 @@
+import { activeFixtureSession, tabAction } from './runner-tab-actions.mjs';
 import { chooseQuick, expectQuickChoice } from './quick-settings-actions.mjs';
 import { appItem, chooseAppPreference, openAppMenu } from './application-menu.mjs';
 export function registerRunnerTabs({ test, expect, transport, configure, create, drop }) {
@@ -42,11 +43,7 @@ export function registerRunnerTabs({ test, expect, transport, configure, create,
     window.__nativeFixture.nativeEvent('hub-exit-requested');
   });
   const tray = page => page.evaluate(() => window.__nativeFixture.tray);
-  async function activeFixturePty(page) {
-    const output = page.locator('.terminal-host .xterm-rows');
-    await expect(output).toContainText(/pty-\d+:/);
-    return (await output.textContent()).match(/pty-\d+(?=:)/)[0];
-  }
+  const activeFixturePty = activeFixtureSession;
   for (const hasTab of [false, true]) {
     test(`tray exit proceeds immediately with ${hasTab ? 'settled' : 'no'} Runner tabs`, async ({ page }) => {
       await ready(page, { tray: true });
@@ -250,9 +247,10 @@ export function registerRunnerTabs({ test, expect, transport, configure, create,
       await expect(own.locator('.status-dot')).toHaveClass(new RegExp(state));
       await expect(own.locator('.unread-completion')).toHaveCount(0);
       const evidence = await closeEvidence(page);
-      for (const method of ['trash', 'middle']) {
-        const invoker = own.locator(method === 'trash' ? '.remove-action' : '.nav-row');
-        await invoker.click({ button: method === 'trash' ? 'left' : 'middle' });
+      for (const method of ['menu', 'middle']) {
+        const invoker = own.locator('.nav-row');
+        if (method === 'menu') await tabAction(own, 'close');
+        else await invoker.click({ button: 'middle' });
         await expect(page.locator('#tab-close-consequence')).toContainText(outcome === 'unknown'
           ? 'The current work state cannot be confirmed.' : 'This tab has unresolved work.');
         await page.keyboard.press('Escape');
@@ -270,15 +268,15 @@ export function registerRunnerTabs({ test, expect, transport, configure, create,
         await expect(own.locator('.status-dot.idle')).toBeVisible();
         if (risk === 'unknown') {
           await disableConfirmation(page);
-          await page.evaluate(async () => {
+          await page.evaluate(async id => {
             const fixture = window.__nativeFixture;
-            fixture.sessions.get('pty-1').control.unverified = true;
-            await fixture.publish('pty-1');
-          });
+            fixture.sessions.get(id).control.unverified = true;
+            await fixture.publish(id);
+          }, await activeFixtureSession(page));
         }
         await chooseAppPreference(page, 'settings', 'language', language);
         await page.keyboard.press('Escape');
-        await own.locator('.remove-action').click();
+        await tabAction(own, 'close');
         const dialog = page.getByRole('dialog');
         const [label, consequence] = risk === 'settled'
           ? language === 'en' ? ['Close tab', 'unsaved input'] : ['탭 닫기', '저장하지 않은 입력이 삭제됩니다.']
@@ -295,10 +293,10 @@ export function registerRunnerTabs({ test, expect, transport, configure, create,
       const neighbor = row(page, 'Runner 2');
       await expect(own.locator('.status-dot.running')).toBeVisible();
       await disableConfirmation(page);
-      await own.locator('.remove-action').click();
+      await tabAction(own, 'close');
       await expect(page.getByRole('dialog')).toBeVisible();
       await page.keyboard.press('Escape');
-      await expect(own.locator('.remove-action')).toBeFocused();
+      await expect(own.locator('.nav-row')).toBeFocused();
       await expect(neighbor.locator('.nav-row')).toHaveAttribute('aria-current', 'page');
       expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual([]);
       await chooseAppPreference(page, 'settings', 'language', language);
@@ -332,7 +330,7 @@ export function registerRunnerTabs({ test, expect, transport, configure, create,
       await expect(invoker).toBeFocused();
       await expect(own).toBeVisible();
       expect(await closeEvidence(page)).toEqual(evidence);
-      await own.locator('.remove-action').click();
+      await tabAction(own, 'close');
       await dialog.getByRole('button', { name: language === 'en' ? 'Stop work and close tab' : '작업 중단하고 탭 닫기', exact: true }).click();
       await expect(own).toHaveCount(0);
       await expect(neighbor.locator('.nav-row')).toHaveAttribute('aria-current', 'page');
@@ -351,19 +349,20 @@ export function registerRunnerTabs({ test, expect, transport, configure, create,
       if (state === 'unresolved Work') await assign(page);
       else await create(page);
       await disableConfirmation(page);
-      await page.evaluate(async state => {
-        const fixture = window.__nativeFixture, s = fixture.sessions.get('pty-1');
+      await page.evaluate(async ({ state, id }) => {
+        const fixture = window.__nativeFixture, s = fixture.sessions.get(id);
         if (state === 'stale') s.control.unverified = true;
         if (state === 'unavailable') s.control.observation = null;
         if (state === 'disconnected') s.control.state = 'disconnected';
         if (state === 'contradictory') s.control.observation.execution.owned_execution_alive = true;
         if (state === 'unresolved Work') s.control.activity = 'idle';
         if (state === 'uncertain delivery') s.control.results.push({ id: 950, command: '/run', state: 'outcome-unknown' });
-        await fixture.publish('pty-1');
-      }, state);
+        await fixture.publish(id);
+      }, { state, id: await activeFixtureSession(page) });
       const before = await closeEvidence(page);
-      const invoker = row(page, 'Runner 1').locator('.remove-action');
-      await invoker.click();
+      const own = row(page, 'Runner 1');
+      const invoker = own.locator('.nav-row');
+      await tabAction(own, 'close');
       await expect(page.locator('#tab-close-consequence')).toContainText('Work may still be running');
       await page.keyboard.press('Escape');
       await expect(invoker).toBeFocused();

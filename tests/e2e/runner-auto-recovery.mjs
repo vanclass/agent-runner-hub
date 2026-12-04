@@ -1,5 +1,6 @@
 import { chooseAppPreference, openAppEntry } from './application-menu.mjs';
 import { mountedRunner } from '../native/webdriver/mounted-runner.mjs';
+import { tabAction } from './runner-tab-actions.mjs';
 
 export function registerAutoRecovery({ test, expect, transport }) {
   const key = 'agent-runner-hub.workspace.v1';
@@ -83,17 +84,19 @@ export function registerAutoRecovery({ test, expect, transport }) {
     await seed(page, [undefined]);
     await page.locator('.runner-row .nav-row').click();
     await expect(page.locator('.runner-composer textarea')).toBeEnabled();
-    await page.evaluate(async () => {
+    const session = (await terminal(page)).identity.session;
+    await page.evaluate(async session => {
       const fixture = window.__nativeFixture;
-      fixture.sessions.get('pty-1').control.state = 'disconnected';
-      await fixture.publish('pty-1');
-    });
-    await expect(page.locator('.runner-composer textarea')).toBeDisabled();
-    await page.getByRole('button', { name: 'Recover', exact: true }).click();
+      fixture.sessions.get(session).control.state = 'disconnected';
+      await fixture.publish(session);
+    }, session);
+    await expect(page.getByRole('button', { name: 'Recover', exact: true })).toBeEnabled();
+    await tabAction(page.locator('.runner-row'), 'recover');
     await page.getByRole('dialog').getByRole('button', { name: 'Recover', exact: true }).click();
     await expect(page.locator('.runner-composer textarea')).toBeEnabled();
-    await expect.poll(async () => (await terminal(page))?.identity.session).not.toBe('pty-1');
-    expect(await page.evaluate(() => window.__nativeFixture.closed)).toContain('pty-1');
+    await expect.poll(async () => (await terminal(page))?.identity.session).toBeTruthy();
+    await expect.poll(async () => (await terminal(page))?.identity.session).not.toBe(session);
+    expect(await page.evaluate(() => window.__nativeFixture.closed)).toContain(session);
   });
 
   test('transient Hub displays failed output without writing the persistent workspace', async ({ page }) => {

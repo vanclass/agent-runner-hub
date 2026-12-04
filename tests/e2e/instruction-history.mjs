@@ -1,3 +1,4 @@
+import { tabAction } from './runner-tab-actions.mjs';
 import { chooseQuick } from './quick-settings-actions.mjs';
 export function registerInstructionHistory({ test, expect, transport, configure, create }) {
   test('instruction history starts empty when the same idle session gets a new tab', async ({ page }) => {
@@ -29,7 +30,7 @@ export function registerInstructionHistory({ test, expect, transport, configure,
     await input.press('Control+z');
     await expect(input).toHaveValue('');
 
-    await row.locator('.remove-action').click();
+    await tabAction(row, 'close');
     const confirm = page.getByRole('dialog').locator('.tab-close-confirm');
     if (await confirm.isVisible()) await confirm.click();
     await expect(row).toHaveCount(0);

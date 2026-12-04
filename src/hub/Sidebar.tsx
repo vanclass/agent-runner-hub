@@ -5,6 +5,8 @@ import type { DomainCapture, RunMode, RunnerDomain, RunnerDrop } from './RunnerN
 import { runModeLabel } from './runModeLabel';
 import type { RunnerView, SidebarActivity } from './model';
 import { RunnerTabRemoval } from './RunnerTabRemoval';
+import { RunnerTabMenu, type RunnerTabControls } from './RunnerTabMenu';
+import type { ContextMenuAnchor } from './HubContextMenu';
 
 const statusLabel = (state: SidebarActivity) => t(({ idle: 'tabs.states.idle', running: 'tabs.states.running',
   attention: 'tabs.states.attention', failed: 'tabs.states.failed', starting: 'status.starting',
@@ -31,6 +33,7 @@ export function StatusMarker({ state, label = statusLabel(state), tooltip = fals
 }
 
 type SidebarProps = {
+  tabControls: RunnerTabControls;
   managementGroups: readonly (SidebarGroupRegistration | null)[];
   domains: readonly RunnerDomain[];
   runners: readonly RunnerView[];
@@ -56,15 +59,17 @@ function RunnerTabContent({ runner }: { runner: RunnerView }) {
   </>;
 }
 
-function RunnerRow({ runner, active, onSelect, onRename, onRemove, origin, offset }: {
+function RunnerRow({ runner, active, tabControls, onSelect, onRename, onRemove, origin, offset }: {
   runner: RunnerView; active: boolean; onSelect: () => void; onRename: (name: string) => void;
-  onRemove: (invoker: HTMLButtonElement) => void;
+  onRemove: (invoker: HTMLElement) => void; tabControls: RunnerTabControls;
   origin: boolean; offset: number;
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(runner.name);
+  const [menu, setMenu] = useState<ContextMenuAnchor>();
   const rowButton = useRef<HTMLButtonElement>(null);
   function startRename() {
+    setMenu(undefined);
     onSelect();
     setDraft(runner.name);
     setEditing(true);
@@ -78,6 +83,10 @@ function RunnerRow({ runner, active, onSelect, onRename, onRemove, origin, offse
   const status = runner.issueUserActionRequired ? t('tabs.states.userAction') : statusLabel(state);
   return <li className={`runner-row ${active ? 'active' : ''}`} data-runner-id={runner.id}
     data-drag-origin={origin || undefined} style={offset ? { transform: `translateY(${offset}px)` } : undefined}
+    onContextMenu={event => {
+      event.preventDefault();
+      if (!editing && rowButton.current) setMenu({ x: event.clientX, y: event.clientY, invoker: rowButton.current });
+    }}
     onMouseDown={event => { if (event.button === 1) event.preventDefault(); }}
     onAuxClick={event => {
       if (event.button !== 1) return;
@@ -87,7 +96,15 @@ function RunnerRow({ runner, active, onSelect, onRename, onRemove, origin, offse
     <button ref={rowButton} className="nav-row" hidden={editing} type="button" autoFocus={active}
       aria-current={active ? 'page' : undefined} onClick={event => { if (event.button === 0) onSelect(); }}
       onDoubleClick={event => { if (event.button === 0) startRename(); }}
-      onKeyDown={event => { if (event.key === 'F2') { event.preventDefault(); startRename(); } }}
+      aria-haspopup="menu" aria-expanded={!!menu}
+      onKeyDown={event => {
+        if (event.key === 'F2') { event.preventDefault(); startRename(); }
+        if (event.key === 'ContextMenu' || event.shiftKey && event.key === 'F10') {
+          event.preventDefault();
+          const rect = event.currentTarget.getBoundingClientRect();
+          setMenu({ x: rect.left, y: rect.bottom, invoker: event.currentTarget });
+        }
+      }}
       title={runner.name}>
       <RunnerTabContent runner={runner} />
     </button>
@@ -100,14 +117,8 @@ function RunnerRow({ runner, active, onSelect, onRename, onRemove, origin, offse
           if (event.key === 'Escape') { event.preventDefault(); finish(false, true); }
         }} />
     </div>}
-    {!editing && <button type="button" className="rename-action" aria-label={t('sidebar.renameNamed', { name: runner.name })}
-      title={t('sidebar.rename')} onClick={event => { if (event.button === 0) startRename(); }}>✎</button>}
-    {!editing && <button type="button" className="remove-action" aria-label={t('tabs.removeNamed', { name: runner.name })}
-      title={t('tabs.close')} onClick={event => onRemove(event.currentTarget)}>
-      <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7">
-        <path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7" />
-      </svg>
-    </button>}
+    <RunnerTabMenu id={runner.id} name={runner.name} anchor={menu} controls={tabControls}
+      onDismiss={() => setMenu(undefined)} onRename={startRename} onSelect={onSelect} onRemove={onRemove} />
   </li>;
 }
 
@@ -151,7 +162,7 @@ function listDisplacement(geometry: TabGeometry | undefined, placement: RunnerDr
 // Mouse motion below this distance in CSS pixels remains a normal tab press.
 const tabDragThreshold = 6;
 
-export function Sidebar({ managementGroups, domains, runners, canDropRunner, onDropRunner, selectedId, onSelect, onRename, onRemove, confirmRemoval, failures, onAdd, addDisabled }: SidebarProps) {
+export function Sidebar({ managementGroups, domains, runners, tabControls, canDropRunner, onDropRunner, selectedId, onSelect, onRename, onRemove, confirmRemoval, failures, onAdd, addDisabled }: SidebarProps) {
   useHubTranslation();
   const singleEntry = useRef<HTMLButtonElement>(null);
   const dragging = useRef<TabPress>();
@@ -176,7 +187,7 @@ export function Sidebar({ managementGroups, domains, runners, canDropRunner, onD
   const captures = domains.map(d => ({ domain: d.id, ids: d.runners.map(r => r.id) }));
   const signature = JSON.stringify(captures);
   useLayoutEffect(cancelDrag, [signature, cancelDrag]);
-  const [removing, setRemoving] = useState<{ runner: RunnerView; invoker: HTMLButtonElement }>();
+  const [removing, setRemoving] = useState<{ runner: RunnerView; invoker: HTMLElement }>();
   useEffect(() => {
     const resetClick = (event: globalThis.PointerEvent) => {
       if (event.isPrimary && event.button === 0) skipClick.current = false;
@@ -290,7 +301,7 @@ export function Sidebar({ managementGroups, domains, runners, canDropRunner, onD
   function cancelPointer(event: PointerEvent<HTMLDivElement>) {
     if (dragging.current?.pointerId === event.pointerId) cancelDrag();
   }
-  function remove(runner: RunnerView, invoker: HTMLButtonElement) {
+  function remove(runner: RunnerView, invoker: HTMLElement) {
     if (confirmRemoval || runner.removalRisk !== 'settled') setRemoving({ runner, invoker });
     else onRemove(runner.id);
   }
@@ -323,7 +334,7 @@ export function Sidebar({ managementGroups, domains, runners, canDropRunner, onD
           return <section className="runner-domain" key={domain.id} data-domain={domain.id}>
             <p className="sidebar-label">{domain.id === 'runner' ? t('sidebar.runners') : runModeLabel(domain.id)}</p>
             <ul className="runner-list" style={slot?.extraSpace ? { paddingBottom: `calc(var(--runner-list-padding) + ${slot.extraSpace}px)` } : undefined}>
-              {domain.runners.map((runner, index) => <RunnerRow key={runner.id} runner={runner}
+              {domain.runners.map((runner, index) => <RunnerRow key={runner.id} runner={runner} tabControls={tabControls}
                 origin={drag?.id === runner.id} offset={slot?.offset(index) ?? 0}
                 active={selectedId === runner.id} onSelect={() => onSelect(runner.id)} onRename={name => onRename(runner.id, name)}
                 onRemove={invoker => remove(runner, invoker)} />)}

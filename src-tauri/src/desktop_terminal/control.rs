@@ -133,6 +133,10 @@ fn startup_provider<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Opti
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Observation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_exhaustion: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_resume: Option<AutoResume>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_config: Option<session_config::ObservedConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brief_staging: Option<BriefStaging>,
@@ -146,6 +150,12 @@ pub struct Observation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_location: Option<ContextLocation>,
     pub execution: Execution, pub attention: Attention, pub commands: Vec<CommandView>,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct AutoResume {
+    pub enabled: Option<bool>,
+    pub phase: Option<String>,
+    pub mode: Option<String>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct BriefStaging { pub revision: u64, pub count: u64 }

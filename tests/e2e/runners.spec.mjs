@@ -17,6 +17,8 @@ import { registerRunnerDiscovery } from './runner-work-discovery.mjs';
 import { registerRunnerNavigation } from './runner-navigation.mjs';
 import { registerRunnerAddDirectory } from './runner-add-directory.mjs';
 import { registerRunnerRestarts } from './runner-restarts.mjs';
+import { registerRunnerTabMenu } from './runner-tab-menu.mjs';
+import { tabAction } from './runner-tab-actions.mjs';
 import { registerInstallationSetup } from './installation-setup.mjs';
 import { registerQuickSettingsLayout } from './quick-settings-layout.mjs';
 import { registerLogViewport } from './log-viewport.mjs';
@@ -516,6 +518,7 @@ registerRunnerDiscovery({ test, expect, transport, configure, create: createPrep
 registerRunnerNavigation({ test, expect, transport, configure, create: createPrepared });
 registerRunnerAddDirectory({ test, expect, transport, configure, create });
 registerRunnerRestarts({ test, expect, transport, configure, create: createPrepared });
+registerRunnerTabMenu({ test, expect, transport, configure, create: createPrepared });
 registerInstallationSetup({ test, expect, transport, configure, create });
 
 test('hidden spare parses output and promotes the original PTY without a workspace record', async ({ page }) => {
@@ -1861,7 +1864,7 @@ test('two terminal sessions survive keyed views and keep independent output, inp
   expect(await page.evaluate(() => window.__nativeFixture.count())).toBe(3);
   expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual([]);
   await testInfo.attach('persistent-black-terminal', { body: await page.screenshot(), contentType: 'image/png' });
-  await page.locator(`[data-runner-id="${firstId}"] .remove-action`).click();
+  await tabAction(page.locator(`[data-runner-id="${firstId}"]`), 'close');
   await page.getByRole('dialog').locator('.tab-close-confirm').click();
   await expect(page.locator(`[data-runner-id="${firstId}"]`)).toHaveCount(0);
   await expect.poll(() => page.evaluate(() => window.__nativeFixture.closed)).toEqual(['pty-1']);
