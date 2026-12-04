@@ -79,11 +79,20 @@ fn test_inspect() -> features::Request {
     serde_json::from_value(json!({"feature":"session_config","request":{
         "operation":"session_config.inspect","api_version":1,"execution_context":"test","agent_id":"codex"}})).unwrap()
 }
-fn selected(id: u64) -> Value {
+fn fixture_path(path: &std::path::Path) -> String {
+    let spelling = path.to_string_lossy().replace('\\', "/");
+    if let Some(unc) = spelling.strip_prefix("//?/UNC/") {
+        format!("//{unc}")
+    } else {
+        spelling.strip_prefix("//?/").unwrap_or(&spelling).to_owned()
+    }
+}
+
+fn selected(id: u64, fixture: &TestInstallation) -> Value {
     let mut value = packet(id, "accepted", "completed");
     value.as_object_mut().unwrap().extend(json!({"api_version":1,"execution_context":"test",
-        "account":{"agent_id":"codex","profile_name":"test"},"codex_home":"D:/Runner/test",
-        "runner_root":"D:/Runner","authentication":"available"}).as_object().unwrap().clone());
+        "account":{"agent_id":"codex","profile_name":"test"},"codex_home":fixture_path(&fixture.home("test")),
+        "runner_root":fixture_path(&fixture.0),"authentication":"available"}).as_object().unwrap().clone());
     value
 }
 #[test]
@@ -105,7 +114,8 @@ fn test_selection_is_exclusive_and_capability_gated() {
 #[test]
 fn test_selection_completion_rejects_incomplete_or_unverified_success_and_keeps_failures() {
     let request = test_inspect();
-    let reply = selected(2);
+    let fixture = TestInstallation::new();
+    let reply = selected(2, &fixture);
     assert!(matches!(request.response(&reply, 2).unwrap(), features::Response::SessionConfig(session_config::Response::TestSelection(_))));
     for key in ["account", "codex_home", "runner_root", "authentication", "execution_context", "api_version"] {
         let mut bad = reply.clone(); bad.as_object_mut().unwrap().remove(key);
@@ -132,14 +142,12 @@ fn test_selection_completion_rejects_incomplete_or_unverified_success_and_keeps_
 #[test]
 fn claude_selection_binds_provider_profile_path_and_installation() {
     let fixture = TestInstallation::new();
-    let root = fixture.0.canonicalize().unwrap();
-    let canonical = |path: &std::path::Path| path.to_string_lossy().replace('\\', "/").trim_start_matches("//?/").to_owned();
+    let root = &fixture.0;
     let home = root.join("local/profiles/claude/accounts/test");
     std::fs::create_dir_all(&home).unwrap();
-    let mut reply = selected(2);
-    reply["runner_root"] = json!(canonical(&root));
+    let mut reply = selected(2, &fixture);
     reply["account"]["agent_id"] = json!("claude");
-    reply["claude_config_dir"] = json!(canonical(&home));
+    reply["claude_config_dir"] = json!(fixture_path(&home));
     assert!(test_inspect().response(&reply, 2).is_err());
     reply.as_object_mut().unwrap().remove("codex_home");
     assert!(test_inspect().response(&reply, 2).is_err());
@@ -150,7 +158,7 @@ fn claude_selection_binds_provider_profile_path_and_installation() {
     assert!(request.validate().is_ok());
     assert!(request.response(&reply).is_ok());
     assert!(session_config::verify_test_installation(&reply, &root.to_string_lossy()).is_ok());
-    reply["claude_config_dir"] = json!(canonical(&fixture.home("test")));
+    reply["claude_config_dir"] = json!(fixture_path(&fixture.home("test")));
     assert!(session_config::verify_test_installation(&reply, &root.to_string_lossy()).is_err());
 }
 
@@ -158,7 +166,8 @@ struct TestInstallation(std::path::PathBuf);
 impl TestInstallation {
     fn new() -> Self {
         let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let fixture = Self(std::env::temp_dir().join(format!("hub-test-selection-{}-{unique}", std::process::id())));
+        let temp_root = std::env::temp_dir().canonicalize().unwrap();
+        let fixture = Self(temp_root.join(format!("hub-test-selection-{}-{unique}", std::process::id())));
         for profile in ["test", "other"] { std::fs::create_dir_all(fixture.home(profile)).unwrap(); }
         fixture
     }
@@ -172,13 +181,11 @@ impl Drop for TestInstallation {
 #[test]
 fn test_selection_binds_canonical_opened_installation_and_unknown_completion() {
     let fixture = TestInstallation::new();
-    let root = fixture.0.canonicalize().unwrap();
-    let canonical = |path: &std::path::Path| path.to_string_lossy().replace('\\', "/").trim_start_matches("//?/").to_owned();
-    let mut reply = selected(2);
-    reply["runner_root"] = json!(canonical(&root)); reply["codex_home"] = json!(canonical(&fixture.home("test")));
+    let root = &fixture.0;
+    let mut reply = selected(2, &fixture);
     assert!(session_config::verify_test_installation(&reply, &root.to_string_lossy()).is_ok());
     for path in [root.clone(), fixture.home("other")] {
-        let mut bad = reply.clone(); bad["codex_home"] = json!(canonical(&path));
+        let mut bad = reply.clone(); bad["codex_home"] = json!(fixture_path(&path));
         assert!(session_config::verify_test_installation(&bad, &root.to_string_lossy()).is_err());
     }
     for profile in ["", " test", ".", "..", "../test", "other/../test", "other\\test", "C:test", "test/", "missing"] {
@@ -189,9 +196,9 @@ fn test_selection_binds_canonical_opened_installation_and_unknown_completion() {
     assert!(session_config::verify_test_installation(&bad, &root.to_string_lossy()).is_err());
     let other = TestInstallation::new();
     assert!(session_config::verify_test_installation(&reply, &other.0.to_string_lossy()).is_err());
-    reply["runner_root"] = json!(canonical(root.parent().unwrap()));
-    assert!(session_config::verify_test_installation(&reply, &root.to_string_lossy()).is_err());
-    reply["codex_home"] = json!(format!("{}/missing-test-home", canonical(&root)));
+    let wrong_root = selected(2, &other);
+    assert!(session_config::verify_test_installation(&wrong_root, &root.to_string_lossy()).is_err());
+    reply["codex_home"] = json!(fixture_path(&root.join("missing-test-home")));
     assert!(session_config::verify_test_installation(&reply, &root.to_string_lossy()).is_err());
     let mut protocol = configured(); let mut cap = capability(); cap["test_account_selection"] = json!(true);
     protocol.snapshot.features.discover(&json!({"session_config":cap}));
@@ -208,17 +215,16 @@ fn test_selection_rejects_home_alias_and_registered_profile_escape() {
     #[cfg(windows)]
     {
         let result = std::process::Command::new("cmd.exe").args(["/d", "/c", "mklink", "/J"])
-            .arg(alias.to_string_lossy().replace('/', "\\")).arg(target.to_string_lossy().replace('/', "\\"))
+            .arg(fixture_path(&alias).replace('/', "\\")).arg(fixture_path(&target).replace('/', "\\"))
             .output().unwrap();
         assert!(result.status.success(), "{} {}", String::from_utf8_lossy(&result.stdout), String::from_utf8_lossy(&result.stderr));
     }
     #[cfg(unix)]
     std::os::unix::fs::symlink(&target, &alias).unwrap();
-    let canonical = |path: &std::path::Path| path.to_string_lossy().replace('\\', "/").trim_start_matches("//?/").to_owned();
-    let mut reply = selected(2); reply["runner_root"] = json!(canonical(&fixture.0));
+    let mut reply = selected(2, &fixture);
     reply["account"]["profile_name"] = json!("alias");
     for path in [&alias, &target] {
-        reply["codex_home"] = json!(canonical(path));
+        reply["codex_home"] = json!(fixture_path(path));
         assert!(session_config::verify_test_installation(&reply, &fixture.0.to_string_lossy()).is_err());
     }
     #[cfg(windows)]

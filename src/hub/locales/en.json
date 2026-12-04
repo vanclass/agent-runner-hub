@@ -360,7 +360,6 @@
     "problemCount": "Problems ({{count}})",
     "restarting": "Restarting ({{count}})",
     "pending": "Pending ({{count}})",
-    "failures": "Failures ({{count}})",
     "viewLog": "View Log",
     "copy": "Copy",
     "copied": "Copied",
