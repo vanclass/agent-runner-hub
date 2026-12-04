@@ -4,6 +4,7 @@ import { defineNativeCase } from '../../../tools/native-probe/case.mjs';
 import { HubActions } from './hub-actions.mjs';
 import { mountedRunner } from './mounted-runner.mjs';
 import { ownedConnection, readyInstalledHub, stopWatching, visibleConnection } from './runner-flow.mjs';
+import { executionReleased } from './runner-observations.mjs';
 
 export function runnerPoolCase(runnerRoot) {
   return defineNativeCase({
@@ -23,11 +24,15 @@ export function runnerPoolCase(runnerRoot) {
           return true;
         }, 'Initial assignable background Runner unavailable');
         const initial = await ownedConnection(browser, runnerRoot, initialId);
-        await hub.draft('single-entry', '/help');
-        await hub.submit('single-entry');
+        assert.ok(executionReleased(initial.snapshot));
+        assert.equal(await browser.execute(() => document.querySelectorAll('.runner-row').length), 0);
+        const added = await hub.addRunner();
         const promoted = await visibleConnection(browser, runnerRoot);
-        assert.equal(promoted.session, initial.session, 'Single Entry must promote the prepared process');
+        assert.equal(promoted.tab, added);
+        assert.equal(promoted.session, initial.session, 'Sidebar Add must promote the prepared process');
         assert.equal(promoted.generation, initial.generation);
+        await hub.draft('runner', '/help');
+        await hub.submit('runner');
 
         let receipt, replacementId, prepared;
         await hub.wait(async () => {
@@ -43,6 +48,7 @@ export function runnerPoolCase(runnerRoot) {
         }, 'Replacement did not become assignable automatically after tab assignment');
 
         const replacement = await ownedConnection(browser, runnerRoot, replacementId);
+        assert.ok(executionReleased(replacement.snapshot));
         assert.equal(receipt.state, 'accepted');
         assert.equal((await visibleConnection(browser, runnerRoot)).tab, promoted.tab);
         await hub.wait(async () => await hub.terminal.find('/troubleshoot') >= 0, 'Missing help in the original tab');

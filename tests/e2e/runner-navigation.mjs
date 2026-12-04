@@ -235,11 +235,20 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
       await transport(page, undefined, { auto: true, work: true, captureHubLog: true, quickConfirm: true, quickAccept: true });
       await configure(page); await create(page);
       await chooseQuick(page, 'Run Mode', 'Issue Run');
+      const issuePty = await selectedPty(page);
       await create(page);
+      const taskPty = await selectedPty(page);
       await display(page, 'run-mode');
       const issue = domain(page, 'issue-run'), task = domain(page, 'task-run');
       const oldIssue = await ids(issue), oldTask = await ids(task);
-      await page.evaluate(outcome => {
+      await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.size)).toBe(3);
+      await page.evaluate(async ({ outcome, issuePty, taskPty }) => {
+        const fixture = window.__nativeFixture;
+        for (const [id, session] of fixture.sessions) {
+          if (id === issuePty || id === taskPty) continue;
+          session.control.observation.attention.account_setup_required = true;
+          await fixture.publish(id);
+        }
         const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
         let launches = 0;
         native.invoke = async (command, args) => {
@@ -259,7 +268,7 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
           await new Promise(resolve => { window.__releaseIssueAdd = resolve; });
           return id;
         };
-      }, outcome);
+      }, { outcome, issuePty, taskPty });
       // Hold the second independent Issue launch while allowing the first to proceed.
       await issue.locator('.add-runner').evaluate(button => { button.click(); button.click(); });
       await expect(issue.locator('.runner-row')).toHaveCount(oldIssue.length + 2);
@@ -404,7 +413,7 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
         const location = '/fixture/install';
         const owner = window.__domainOwner = new RunnerSessions();
         window.__domainInstallation = await resolveRunnerInstallation(location);
-        if (source === 'spare') owner.setInstallation(window.__domainInstallation);
+        if (source !== 'fresh') owner.setInstallation(window.__domainInstallation);
         if (source === 'retired') {
           const { session, launched } = owner.create(location); await launched;
           await session.control.fresh();
@@ -429,10 +438,40 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
         await owner.dispose();
         return result;
       });
-      expect(result).toEqual({ reused: false, promoted: false, visible: ['issue-run'],
+      expect(result).toEqual({ reused: source === 'retired', promoted: source === 'spare', visible: ['issue-run'],
         mode: 'issue-run', applies: 1, submits: 0 });
     });
   }
+
+  test('navigation manual Add leaves a mode-incompatible standby available', async ({ page }) => {
+    await transport(page, undefined, { auto: true, work: true }); await page.goto('/');
+    await page.evaluate(async () => {
+      const { RunnerSessions } = await import('/src/hub/RunnerSessions.ts');
+      const { resolveRunnerInstallation } = await import('/src/hub/runnerInstallation.ts');
+      const owner = window.__incompatibleAdd = new RunnerSessions();
+      owner.setInstallation(await resolveRunnerInstallation('/fixture/install'));
+    });
+    await expect.poll(() => page.evaluate(() => {
+      const owner = window.__incompatibleAdd;
+      return owner.poolSnapshot.state === 'ready'
+        && owner.pool.optionsSource?.control.config.currentCatalog?.options.run_modes.includes('issue-run');
+    })).toBe(true);
+    const outcome = await page.evaluate(async () => {
+      const owner = window.__incompatibleAdd, standby = owner.pool.optionsSource;
+      const modes = standby.control.config.currentCatalog.options.run_modes;
+      const index = modes.indexOf('issue-run');
+      modes.splice(index, 1);
+      const { session, launched } = owner.add('/fixture/install', 'issue-run');
+      modes.splice(index, 0, 'issue-run');
+      await launched;
+      const config = window.__nativeFixture.sessions.get(session.control.sessionId).feature.config;
+      const result = { reused: session === standby, retained: owner.pool.optionsSource === standby,
+        mode: config.current.run_mode, pool: owner.poolSnapshot.state };
+      await owner.dispose();
+      return result;
+    });
+    expect(outcome).toEqual({ reused: false, retained: true, mode: 'issue-run', pool: 'ready' });
+  });
 
   for (const source of ['fresh', 'retired', 'prepared']) {
     test(`navigation Single Entry publishes the requested domain for a ${source} Runner`, async ({ page }) => {

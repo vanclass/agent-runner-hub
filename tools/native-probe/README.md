@@ -74,10 +74,11 @@ node --test tests/native/wg3.test.mjs tests/native/lifecycle.test.mjs tests/nati
 
 ## Actual Hub cases and explicit selection
 
-`runner-pool` uses Single Entry to send a read-only `/help` command in a fresh
-Hub profile. It checks that assignment retains the original PTY and control
-generation, then observes a distinct background Runner and its readiness event
-without another UI action.
+`runner-pool` observes startup standby readiness in a fresh Hub profile and
+checks that sidebar Add retains the original PTY and control generation. It
+sends a read-only `/help` command from the promoted tab and observes a distinct
+replacement and its readiness event. Single Entry then exercises safe return
+reuse under a new tab identity.
 
 `background-workspace` exercises Runner tab identity, rename, reorder, navigation,
 global restart, removal confirmation and settlement, and application and tab

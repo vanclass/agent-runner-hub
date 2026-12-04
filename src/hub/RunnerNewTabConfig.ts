@@ -9,6 +9,10 @@ function supportsMode({ control: { config } }: RunnerSession, mode: RunMode) {
   return config.supports('plan') && config.supports('apply') && (!modes || modes.includes(mode));
 }
 
+export function canConfigureNewTabMode(session: RunnerSession, mode: RunMode) {
+  return session.control.snapshot.observation?.run_mode === mode || supportsMode(session, mode);
+}
+
 export function modeChangeBlock(session: RunnerSession, mode: RunMode) {
   const { control, quick } = session;
   if (quick.restorationActive) return msg('runtime.control.finishPending');

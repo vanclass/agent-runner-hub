@@ -4,7 +4,7 @@ import { RunnerTerminalPresentation } from './RunnerTerminalPresentation';
 import type { Pty, PtyExit } from '../../.project-config/managed/web-app-desktop/terminal/bridge';
 import { RunnerProcess } from './RunnerProcess';
 import { RunnerTabRestoration } from './RunnerTabRestoration';
-import { modeChangeBlock, configureNewTabMode, prepareNewTabMode } from './RunnerNewTabConfig';
+import { canConfigureNewTabMode, modeChangeBlock, configureNewTabMode, prepareNewTabMode } from './RunnerNewTabConfig';
 import { RunnerInput } from './runnerInput';
 import { RunnerGeometry } from './runnerGeometry';
 import { RunnerControl, commandNamed, isRunnerCommand, typedRunArguments, type ControlSnapshot, type RunnerObservation } from './runnerControl';
@@ -1328,7 +1328,11 @@ export class RunnerSessions {
     return { ...allocated, launched: this.configureNewMode(allocated.session, allocated.launched, mode) };
   }
   add(location: string, mode?: RunMode, pickRoot?: PickRunRoot) {
-    const allocated = this.createSession({ location, placement: mode ? { kind: 'manual', mode } : undefined });
+    const allocated = this.allocate({
+      location,
+      placement: mode ? { kind: 'manual', mode } : undefined,
+      eligible: mode ? session => canConfigureNewTabMode(session, mode) : undefined,
+    });
     if (!mode) return allocated;
     return { ...allocated, launched: this.configureNewMode(allocated.session, allocated.launched, mode, pickRoot) };
   }
