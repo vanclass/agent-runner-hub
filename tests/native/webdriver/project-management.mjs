@@ -104,16 +104,89 @@ async function projectLog(browser, count) {
   return rows();
 }
 
-export function projectManagementCase(installed, isolated = true, partial = false, diagnostic = false) {
+async function openRenameManagement(browser) {
+  const hub = new HubActions(browser);
+  await hub.settings.openMenu('project');
+  await hub.dom.click('[data-menu-item="project-management"]');
+  await hub.wait(async () => (await browser.getWindowHandles()).includes(label), 'Project Management did not open');
+  await browser.switchToWindow(label);
+  await waitForSettings(browser, () => hub.dom.state('.management-projects button:not(:disabled)'),
+    'Fresh Project Management connection did not load Projects', startupMs);
+  return hub;
+}
+
+async function exerciseRename(browser) {
+  const hub = await openRenameManagement(browser);
+  const from = 'Game', to = 'RenamedGame';
+  const { result: { projects } } = await request(browser, 'projects.list');
+  const original = projects.find(item => item.owner === 'Project' && item.project === from);
+  assert.ok(original);
+  const key = JSON.stringify([original.owner, from, original.registration_id ?? null]);
+  await hub.dom.click('[data-project-key=' + JSON.stringify(key) + '] button');
+  const setting = id => '.management-settings ' + entry(id) + ' button';
+  async function choose(id) {
+    await hub.wait(async () => (await hub.dom.state(setting(id)))?.disabled === false, 'Missing Settings entry ' + id);
+    await hub.dom.click(setting(id));
+  }
+  await choose('domain:Project Information');
+  await choose('project_identity');
+  await hub.wait(() => hub.dom.state('#project-setting-input'), 'Project Name input did not open');
+  await hub.dom.changeValue('#project-setting-input', to);
+  await hub.dom.click('.management-settings .management-input button[type="submit"]');
+  await waitForSettings(browser, () => browser.execute(([selector, name]) =>
+    document.querySelector(selector)?.closest('li')?.textContent.includes(name), [setting('project_identity'), to]),
+    'Project Name input was not reflected');
+  await browser.waitUntil(() => browser.execute(() => {
+    if (!document.querySelector('.management-settings .management-path')) return true;
+    const button = [...document.querySelectorAll('.management-buttons button')].find(item => item.textContent === 'Back');
+    if (!button || button.disabled) return false;
+    button.click();
+    return true;
+  }), { timeout: commandMs, timeoutMsg: 'Could not return from Project Information' });
+  await browser.waitUntil(() => browser.execute(selector => {
+    const button = document.querySelector(selector) ?? [...document.querySelectorAll('.management-buttons button')]
+      .find(item => item.textContent === 'Review');
+    if (!button || button.disabled) return false;
+    button.click();
+    return true;
+  }, setting('review')), { timeout: commandMs, timeoutMsg: 'Settings Review did not become available' });
+  await choose('apply');
+  let summary;
+  await waitForSettings(browser, async () => {
+    const { result } = await request(browser, 'operations.list');
+    summary = result.operations.find(item => item.project === from && item.operation === 'settings_apply');
+    return summary?.terminal;
+  }, 'Rename Apply did not settle under its original Project name', startupMs);
+  assert.equal(summary.result, undefined);
+  const { result } = await request(browser, 'operations.get', { operation_id: summary.request_id });
+  assert.equal(result.operation.outcome, 'success');
+  assert.equal(result.operation.result.renamed_from, from);
+  assert.equal(result.operation.result.project_identity, to);
+  const checkpoint = result.operation.evidence.find(item => item.boundary === 'identity_rename_completed');
+  assert.equal(checkpoint.payload.identity, to);
+  return { from, to, operation: summary.request_id, sequence: summary.sequence, checkpoint: checkpoint.boundary };
+}
+
+export function projectManagementCase(installed, isolated = true, partial = false, diagnostic = false, { rename = false } = {}) {
   let installation;
   return defineNativeCase({
-    id: diagnostic ? 'project-management-diagnostic' : partial ? 'project-management-partial' :
+    id: rename ? 'project-management-rename' : diagnostic ? 'project-management-diagnostic' : partial ? 'project-management-partial' :
       isolated ? 'project-management' : 'project-management-installed',
     // Selecting the notification intentionally activates its secondary window.
     presentation: diagnostic ? 'focus-required' : 'background',
     configuredRunnerProfile: true,
     ...(diagnostic ? { settle: async () => ({ nativeInputIssued: false }) } : {}),
-    ...(isolated && !partial && !diagnostic ? {
+    ...(rename ? {
+      async afterRestart(browser, prior) {
+        const hub = await openRenameManagement(browser);
+        const row = '.project-activity-list [data-operation-id=' + JSON.stringify(prior.operation) + ']';
+        await hub.wait(() => browser.execute(([selector, name]) => {
+          const item = document.querySelector(selector);
+          return item?.querySelector('strong')?.textContent === name && item.dataset.operationOutcome === 'success';
+        }, [row, prior.to]), 'Fresh connection did not associate the durable rename operation');
+        return { project: prior.to, operation: prior.operation, outcome: 'success' };
+      },
+    } : isolated && !partial && !diagnostic ? {
       async afterRestart(browser, prior) {
         const exited = await operationOwner(installation, prior.operation);
         assert.deepEqual(exited.identity, prior.managementProcess);
@@ -138,6 +211,7 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       assert.equal(result.rejection, null, JSON.stringify(result));
     },
     async run(browser) {
+      if (rename) return exerciseRename(browser);
       const hub = new HubActions(browser);
       if (partial || diagnostic) {
         await hub.settings.openMenu('settings');

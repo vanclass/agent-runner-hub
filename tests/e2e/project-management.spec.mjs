@@ -1,7 +1,7 @@
 import { test, expect } from '../../.project-config/managed/web-app-testing/fixture.mjs';
 
-async function openManagement(page, interactive = false, eventOnly = false, requestFailure, activity = []) {
-  await page.addInitScript(({ interactive, eventOnly, requestFailure, activity }) => {
+async function openManagement(page, interactive = false, eventOnly = false, requestFailure, activity = [], renamed = false) {
+  await page.addInitScript(({ interactive, eventOnly, requestFailure, activity, renamed }) => {
     const listeners = new Map(), callbacks = new Map(), requests = [];
     const workspace = { owner: 'Workspace' };
     const original = { owner: 'Project', project: 'Game', registration_id: 'a'.repeat(32) };
@@ -78,7 +78,7 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
         switch (method) {
           case 'projects.list': return response({ projects: view.result ?
             [workspace, original, other, { owner: 'Project', project: 'Fresh' }] :
-            conflict ? current : [workspace, original, other] });
+            conflict || renamed ? current : [workspace, original, other] });
           case 'projects.order.capture': return response({ order_id: 'order', projects: [workspace, original, other] });
           case 'projects.order.apply':
             conflict = true;
@@ -195,9 +195,9 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
       },
     };
     window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
-  }, { interactive, eventOnly, requestFailure, activity });
+  }, { interactive, eventOnly, requestFailure, activity, renamed });
   await page.goto('/?project-management');
-  await expect(page.getByRole('button', { name: 'Game', exact: true })).toBeEnabled();
+  await expect(page.getByRole('button', { name: renamed ? 'Renamed' : 'Game', exact: true })).toBeEnabled();
 }
 
 const show = (page, destination) =>
@@ -330,6 +330,38 @@ test('shows only the latest durable record and reuses its outcome details', asyn
   expect(await page.evaluate(() => window.managementFixture.requests.filter(([method]) => method === 'operations.get')
     .map(([, params]) => params.operation_id))).toEqual(['failed-apply', 'published']);
 });
+
+const renamedActivity = newerPresent => async ({ page }) => {
+  const record = (request_id, project, sequence, detail, summary = {}) => ({
+    request_id, project, sequence, detail, operation: 'settings_apply', terminal: true, state: 'completed',
+    completed_at: '2026-12-01T05:06:00Z', outcome: 'success', ...summary,
+  });
+  const newer = record('newer-success', 'Renamed', 5);
+  await openManagement(page, false, false, undefined, [
+    record('old-failure', 'Renamed', 3, {}, { outcome: 'failed', completed_at: '2026-12-03T00:00:00Z',
+      diagnostic: { actual_result: 'Failed', recommended_next_action: 'Review settings' } }),
+    record('older-game', 'Game', 1, { result: { renamed_from: 'Game', project_identity: 'Other' } }),
+    record('renamed-game', 'Game', 4, { result: { renamed_from: 'Game', project_identity: 'Renamed' } }),
+    record('unrelated', 'Unregistered', 6, { result: { renamed_from: 'Game', project_identity: 'Renamed' } }),
+    record('checkpoint-only', 'Former Other', 2, { evidence: [
+      { boundary: 'identity_rename_completed', payload: { identity: 'Other' } },
+    ] }),
+    record('unmatched-update', 'Game', 8, {}, { operation: 'project_update' }),
+    ...(newerPresent ? [newer] : []),
+  ], true);
+  const rows = page.locator('.project-activity-list [data-operation-id]');
+  await expect(rows.locator('strong')).toHaveText(['Renamed', 'Other']);
+  await expect(rows.first()).toHaveAttribute('data-operation-id', newerPresent ? newer.request_id : 'renamed-game');
+  await expect(rows.last()).toHaveAttribute('data-operation-id', 'checkpoint-only');
+  if (!newerPresent) await page.evaluate(item => window.managementFixture.activity.unshift(item), newer);
+  await page.getByRole('button', { name: 'Refresh activity' }).click();
+  await expect(rows.first()).toHaveAttribute('data-operation-id', 'newer-success');
+  expect(await page.evaluate(() => window.managementFixture.requests.filter(([method]) => method === 'operations.get')
+    .map(([, params]) => params.operation_id))).toEqual(['unrelated', 'renamed-game', 'checkpoint-only']);
+};
+
+test('recovers renamed Project activity with bounded exact detail requests', renamedActivity(false));
+test('recovers renamed Project activity while retaining a newer operation', renamedActivity(true));
 
 test('keeps Runner field metadata and reloads current order once after a baseline conflict', async ({ page }) => {
   await openManagement(page);

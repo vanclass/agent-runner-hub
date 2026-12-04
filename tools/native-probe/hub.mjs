@@ -54,7 +54,8 @@ export async function runProbe(args, { smoke = false } = {}) {
     cases.push(instanceStorage(runnerRoot), desktopWorkToastsCase, desktopWorkToastClickCase, workloadManagementCase(runnerRoot),
       workloadActionsCase(runnerRoot), workloadActionsCase(runnerRoot, 'workload-reissue'), workloadActionsCase(runnerRoot, 'workload-recovery'),
       projectManagementCase(runnerRoot), projectManagementCase(runnerRoot, false),
-      projectManagementCase(runnerRoot, true, true), projectManagementCase(runnerRoot, true, false, true));
+      projectManagementCase(runnerRoot, true, true), projectManagementCase(runnerRoot, true, false, true),
+      projectManagementCase(runnerRoot, true, false, false, { rename: true }));
     for (const mode of ['background', 'minimized', 'tray', 'disabled']) {
       cases.push(runnerToastCase(runnerRoot, root, mode));
     }

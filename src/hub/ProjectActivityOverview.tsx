@@ -15,19 +15,25 @@ export function latestProjectActivity(projects: ProjectIdentity[], attempts: Ite
   const identities = new Map(projects.flatMap(item => item.owner === 'Project' && item.registration_id
     ? [[item.registration_id, item] as const] : []));
   const latest = new Map<string, ProjectOperationAttempt>();
+  const unmatched = new Map<string, ProjectOperationAttempt>();
   for (const attempt of ordered) {
     const item = attempt.operation;
     const result = asRecord(item.result);
-    const checkpoint = item.evidence?.filter(event => event.boundary === 'identity_rename_completed').at(-1);
-    const renamed = (result.renamed_from === item.project && result.project_identity) || asRecord(checkpoint?.payload).identity;
+    const settingsApply = item.operation === 'settings_apply';
+    const checkpoint = settingsApply
+      ? item.evidence?.filter(event => event.boundary === 'identity_rename_completed').at(-1) : undefined;
+    const renamed = settingsApply && item.project && ((result.renamed_from === item.project &&
+      typeof result.project_identity === 'string' && result.project_identity) || asRecord(checkpoint?.payload).identity);
     const currentName = typeof renamed === 'string' ? renamed : item.project;
     const identity = item.registration_id ?? result.registration_id;
     const project = typeof identity === 'string' ? identities.get(identity) : currentName && names.get(currentName);
+    if (settingsApply && item.project && !names.has(item.project) && !unmatched.has(item.project)) {
+      unmatched.set(item.project, attempt);
+    }
     if (!project) continue;
-    if (item.project && item.project !== currentName && !names.has(item.project)) names.set(item.project, project);
     if (!latest.has(project.project)) latest.set(project.project, attempt);
   }
-  return latest;
+  return { latest, unmatched };
 }
 
 function displayedTime(operation: Operation) {
@@ -46,9 +52,18 @@ export function ProjectActivityOverview({ model, openDetails }: {
 }) {
   const { t } = useHubTranslation();
   const connected = model.methods.includes('operations.list');
-  const latest = latestProjectActivity(model.projects, model.observer.attempts.values());
+  const { latest, unmatched } = latestProjectActivity(model.projects, model.observer.attempts.values());
   useEffect(() => {
     if (!connected || !model.methods.includes('operations.get') || model.pending) return;
+    if (model.projects.some(item => item.owner === 'Project')) {
+      for (const attempt of unmatched.values()) {
+        const { operation } = attempt;
+        if (!attempt.detailed && !model.projects.some(project => project.owner === 'Project' &&
+          operation.registration_id && project.registration_id === operation.registration_id)) {
+          void model.observer.fillLatest(operation.request_id);
+        }
+      }
+    }
     for (const attempt of latest.values()) {
       const { operation, events } = attempt;
       const outcome = operation.outcome ?? operation.state;
