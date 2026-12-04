@@ -5,7 +5,7 @@ test('recent export memory follows confirmed starts, exact identities and stable
   const result = await page.evaluate(async () => {
     const { RecentRunnerWork } = await import('/src/hub/RecentRunnerWork.ts');
     const { RunnerWork } = await import('/src/hub/runnerWork.ts');
-    const { terminalWork } = await import('/tests/fixtures/work.ts');
+    const { terminalWork, WorkFixture } = await import('/tests/fixtures/work.ts');
     const owner = new RecentRunnerWork();
     let tab = 'first';
     const control = {
@@ -13,13 +13,20 @@ test('recent export memory follows confirmed starts, exact identities and stable
       snapshot: { state: 'ready', features: { generation: 1, results: [] },
         observation: { run_mode: 'task-run', target: { binding_state: 'bound', owner: 'Project', project: 'Original' } } },
     };
-    const update = (value, reference) => {
+    const update = (value, reference, fixture) => {
       const identity = { session: value, generation: 1 };
       control.sessionId = value;
       control.recovery.connectedReference = reference;
-      control.work = new RunnerWork({ identity: () => identity }, () => owner.reconcile(tab, control),
+      control.work = new RunnerWork({ identity: () => identity,
+        ...(fixture && { available: () => true, submit: (_session, request) => fixture.submit(request) }) },
+        () => owner.reconcile(tab, control),
         attempt => owner.observe(tab, attempt, control));
-      control.work.observe(value, 'ready', control.snapshot.features, control.snapshot.observation.run_mode);
+      const sync = () => {
+        if (fixture) control.snapshot.features = structuredClone(fixture.features);
+        control.work.observe(value, 'ready', control.snapshot.features, control.snapshot.observation.run_mode);
+      };
+      if (fixture) fixture.changed = sync;
+      sync();
     };
     const selector = id => owner.eligible(id)?.selection ?? null;
     const send = (id, event, changes) => control.work.receive({ change: 'updated', work: terminalWork(id, event, changes) });
@@ -86,9 +93,36 @@ test('recent export memory follows confirmed starts, exact identities and stable
     const startedWithoutId = selector(tab);
     send(7, 10, { ...done, started_event_id: 9, work_id: { kind: 'direct_turn', id: 'late-identity' } });
     const completedWithId = selector(tab);
+    tab = 'direct-continuation';
+    update('direct-original');
+    control.snapshot.runnerSessionId = 'original-runner-session';
+    const directWait = { state: 'suspended', outcome: 'incomplete', owner: 'direct_settlement' };
+    const identity = { kind: 'direct_turn', id: 'continued-turn' };
+    send(8, 1, { work_id: identity });
+    send(8, 2, { ...directWait, work_id: identity, started_event_id: 1 });
+    const waitingDirect = selector(tab);
+    send(8, 3, { work_id: identity, started_event_id: 1 });
+    const activeDirect = selector(tab);
+    send(8, 4, { ...directWait, work_id: identity, started_event_id: 1 });
+    const suspendedAgain = selector(tab);
+    const replacement = new WorkFixture('continued-runner');
+    update('continued-runner', undefined, replacement);
+    control.snapshot.runnerSessionId = 'replacement-runner-session';
+    const beforeReplacementEvidence = selector(tab);
+    send(9, 1, { work_id: identity, started_event_id: 0, state: 'instruction_admitted' });
+    const beforeReplacementStart = selector(tab);
+    replacement.observations.set('terminal:9', terminalWork(9, 2, { work_id: identity }));
+    await control.work.refreshInventory();
+    const activeOnReplacement = selector(tab);
+    send(9, 3, { state: 'incomplete', outcome: 'incomplete', work_id: identity, started_event_id: 2 });
+    const incompleteDirect = selector(tab);
+    send(9, 4, { ...done, work_id: identity, started_event_id: 2 });
+    const completedOnReplacement = selector(tab);
     owner.forget('first');
     return { active, mismatch, frozen, ignored, unresolvedLatest, direct, retained, pure, isolated, subagent, conflict,
       beforeIssueStart, liveIssue, finishedIssue, ignoredFollowup, authenticatedDirect, startedWithoutId, completedWithId,
+      waitingDirect, activeDirect, suspendedAgain, beforeReplacementEvidence, beforeReplacementStart,
+      activeOnReplacement, incompleteDirect, completedOnReplacement,
       removed: selector('first'), freshHub: new RecentRunnerWork().eligible('second') ?? null };
   });
   expect(result).toMatchObject({
@@ -108,4 +142,12 @@ test('recent export memory follows confirmed starts, exact identities and stable
   expect(result.ignoredFollowup).toEqual(result.finishedIssue);
   expect(result.startedWithoutId).toBeNull();
   expect(result.completedWithId).toEqual(result.authenticatedDirect);
+  expect(result.waitingDirect).toMatchObject({ selector: { workload: { identity: 'original-runner-session' } } });
+  expect(result.activeDirect).toBeNull();
+  expect(result.suspendedAgain).toEqual(result.waitingDirect);
+  expect(result.beforeReplacementEvidence).toEqual(result.waitingDirect);
+  expect(result.beforeReplacementStart).toEqual(result.waitingDirect);
+  expect(result.activeOnReplacement).toBeNull();
+  expect(result.incompleteDirect).toBeNull();
+  expect(result.completedOnReplacement).toEqual(result.waitingDirect);
 });

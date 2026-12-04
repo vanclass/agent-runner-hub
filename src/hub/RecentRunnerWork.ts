@@ -72,26 +72,30 @@ export class RecentRunnerWork {
     const previous = this.tabs.get(tab);
     const sameConnection = previous?.session === session && previous.generation === generation;
     const key = workKey(attempt, work);
-    const sameWork = sameConnection && previous?.observation === work.observation_id
-      && (previous.key === key || !previous.identified);
     const observation = control.observationFresh ? control.snapshot.observation : undefined;
     const started = control.work.hasConfirmedStart(attempt)
       || !!observation && control.work.hasLiveIssueStart(attempt, observation);
-    if (!sameWork && !started) return;
+    const sameWork = sameConnection
+      ? previous.observation === work.observation_id && (previous.key === key || !previous.identified)
+      : started && !!previous?.selection && previous.key === key && previous.mode === work.run_mode;
+    const retained = sameWork ? previous : undefined;
+    if (!retained && !started) return;
     const start = work.started_event_id || work.event_id;
     if (sameConnection && (sameWork ? work.event_id < previous.event : start <= previous.start)) return;
 
-    const mode = sameWork ? previous.mode : work.run_mode;
-    const target = sameWork ? previous.target : observation?.run_mode === mode ? boundTarget(observation) : undefined;
-    const resolved = exportSelection(work, target, control.recovery.connectedReference, control.snapshot.runnerSessionId);
-    const selection = sameWork ? previous.selection : undefined;
-    const conflicted = (sameWork && previous.conflicted) || mode !== work.run_mode || resolved === 'conflict'
+    const mode = retained?.mode ?? work.run_mode;
+    const target = retained ? retained.target : observation?.run_mode === mode ? boundTarget(observation) : undefined;
+    const selection = retained?.selection;
+    // An exact retained Direct selector already supplies the session identity.
+    const resolved = exportSelection(work, target, control.recovery.connectedReference,
+      selection ? undefined : control.snapshot.runnerSessionId);
+    const conflicted = retained?.conflicted === true || mode !== work.run_mode || resolved === 'conflict'
       || !!(selection && resolved && JSON.stringify(selection) !== JSON.stringify(resolved));
     const eligible = !attempt.uncertain && work.admission === 'admitted' && (work.terminal
       ? work.state === work.outcome && ['succeeded', 'failed', 'interrupted'].includes(work.outcome)
-      : work.state === 'suspended' && ['pending', 'interrupted'].includes(work.outcome));
+      : work.state === 'suspended' && ['pending', 'interrupted', 'incomplete'].includes(work.outcome));
     this.tabs.set(tab, { key, identified: work.work_id !== null, observation: work.observation_id, session, generation,
-      start: sameWork ? previous.start : start, event: work.event_id, mode, target, conflicted, eligible,
+      start: sameConnection && sameWork ? previous.start : start, event: work.event_id, mode, target, conflicted, eligible,
       selection: conflicted ? undefined : selection ?? resolved });
   }
 
@@ -100,8 +104,12 @@ export class RecentRunnerWork {
     // Disconnect marks unfinished attempts uncertain locally. Preserve the last observed Work state.
     if (control.snapshot.state !== 'ready') return;
     const recent = this.tabs.get(tab);
-    if (recent && recent.session === control.sessionId && recent.generation === control.snapshot.features?.generation) {
-      const attempt = control.work.attempts.find(item => item.work?.observation_id === recent.observation);
+    if (recent) {
+      const sameConnection = recent.session === control.sessionId && recent.generation === control.snapshot.features?.generation;
+      const attempt = control.work.attempts.find(item => item.work && (sameConnection
+        ? item.work.observation_id === recent.observation
+        : !!recent.selection && item.work.run_mode === recent.mode && workKey(item, item.work) === recent.key
+          && control.work.hasConfirmedStart(item)));
       if (attempt) this.observe(tab, attempt, control);
     }
     const observation = control.observationFresh ? control.snapshot.observation : undefined;
