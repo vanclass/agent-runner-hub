@@ -20,7 +20,11 @@ export function WorkloadActionStatus({ item, update, showDetails }: {
   else if (update.outcome === 'allocated' && typeof result?.new_issue_run_id === 'string') {
     const issue = t('workloads.freshIssue', { id: result.new_issue_run_id });
     detail = result.execution_outcome === 'not_started' ? issue + ' ' + t('workloads.executionNotStarted') : issue;
-  } else if (update.outcome === 'settled' && typeof result?.worktree_name === 'string') detail = result.worktree_name;
+  } else if (update.outcome === 'settled') {
+    if (typeof result?.task_number === 'string' && result.task_number)
+      detail = t('workloads.settledTask', { id: result.task_number });
+    else if (typeof result?.worktree_name === 'string') detail = result.worktree_name;
+  }
   else if (update.outcome === 'retained' && typeof result?.retained_reason === 'string') detail = result.retained_reason;
   else if (update.outcome === 'outcome_unknown') detail = t('workloads.uncertain');
   else if (update.outcome !== 'cancelled') {

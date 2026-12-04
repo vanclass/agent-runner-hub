@@ -11,6 +11,15 @@ if not re.fullmatch(r"hub-probe-[a-f0-9]{32}-long-workload-identity", identity):
     raise ValueError("Expected the probe's unique workload identity")
 sys.path.insert(0, str(root))
 
+if len(sys.argv) > 3 and sys.argv[3] in (
+    "selected-actions", "cleanup-actions", "verify-reissue", "check-settlement-notifications",
+):
+    from runpy import run_path
+
+    run = run_path(str(Path(__file__).with_name("workload-actions-fixture.py")))["run"]
+    run(root, identity, sys.argv[3], sys.argv[4:])
+    raise SystemExit(0)
+
 from runner.storage import RunnerStoragePaths
 from runner.workload_management.cleanup import WorkloadCleanup
 from runner.workload_management.exports import WorkloadExports

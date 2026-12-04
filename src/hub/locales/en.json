@@ -13,6 +13,7 @@
     "retained": "Retained",
     "freshIssue": "New IssueRun {{id}} was allocated.",
     "executionNotStarted": "Execution has not started.",
+    "settledTask": "Task {{id}}",
     "menu": "Workloads",
     "title": "Workload Management",
     "inventory": "Inventory",

@@ -30,10 +30,11 @@ async function capture(browser, name) {
     const main = document.querySelector('.workload-management');
     const box = query => document.querySelector(query)?.getBoundingClientRect().toJSON();
     const list = document.querySelector('.workload-list');
+    const action = document.querySelector('.workload-action-status');
     return { theme: main.dataset.theme, viewport: [innerWidth, innerHeight], list: box('.workload-list'),
       toolbar: box('.workload-toolbar'), selection: box('.workload-selection'), log: box('.workload-log'),
       action: box('.workload-action-status'), confirmation: box('.workload-dialog[open]'),
-      horizontalOverflow: main.scrollWidth > main.clientWidth || list.scrollWidth > list.clientWidth,
+      horizontalOverflow: [main, list, action].some(node => node && node.scrollWidth > node.clientWidth),
       font: getComputedStyle(main).fontFamily };
   });
   if (process.env.HUB_WORKLOAD_SCREENSHOTS) {
@@ -336,9 +337,144 @@ export const workloadManagementCase = root => defineNativeCase({
   },
 });
 
-export const workloadActionsCase = root => defineNativeCase({
-  id: 'workload-actions', presentation: 'background', configuredRunnerProfile: true,
-  ready: workloadManagementCase(root).ready,
+async function prepareActionDestination(hub, root) {
+  const tab = await hub.tabs.add('runner');
+  let active;
+  await hub.wait(async () => (active = await hub.observations.active())?.fresh,
+    'Disposable destination Runner was not ready');
+  const connection = await ownedConnection(hub.browser, root, active.identity.session);
+  let before;
+  await hub.edit('mode', 'issue-run');
+  await hub.wait(async () => {
+    before = (await hub.observations.snapshot(connection)).observation;
+    return before.run_mode === 'issue-run';
+  }, 'Disposable destination did not enter Issue Run mode');
+  if (before.target.owner !== 'Workspace') {
+    await hub.edit('target', { binding_state: 'bound', owner: 'Workspace', project: '' });
+    await hub.wait(async () => {
+      before = (await hub.observations.snapshot(connection)).observation;
+      return before.target.binding_state === 'bound' && before.target.owner === 'Workspace';
+    }, 'Disposable destination did not bind the Workspace Target');
+  }
+  await hub.tabs.requestRemoval(tab);
+  if (await hub.tabs.removalPrompt()) await hub.tabs.confirmRemoval();
+  await hub.wait(async () => !(await hub.tabs.inventory()).domains.flatMap(domain => domain.tabs)
+    .some(item => item.id === tab), 'Disposable destination tab did not return to the pool');
+  return { connection, before };
+}
+
+async function selectActionCandidate(hub, open, record, action, identity) {
+  await open(action);
+  if (action === 'settle') {
+    const selector = 'select[aria-label="Project"]';
+    let project;
+    await hub.wait(async () => {
+      project = (await hub.dom.state(selector))?.options?.find(option => option.label === record.project);
+      return !!project;
+    }, 'Disposable Settlement Project was unavailable');
+    await hub.dom.changeValue(selector, project.value);
+  }
+  const row = '[data-workload-id="' + identity + '"]';
+  await hub.wait(() => hub.dom.state(row + ' [data-status="eligible"]'), 'Exact ' + action + ' candidate was unavailable');
+  await hub.browser.execute(row => document.querySelector(row).scrollIntoView({ block: 'nearest' }), row);
+  await hub.dom.click(row);
+  await hub.dom.click('.workload-selection .workload-action-button');
+  return row;
+}
+
+async function waitForAction(hub, status) {
+  const choices = '.workload-confirmation[aria-busy="false"] .workload-confirm-choice:enabled';
+  const prompts = [];
+  await hub.wait(async () => {
+    if (await hub.dom.state(status + ' [data-status]')) return true;
+    if (!await hub.dom.state(choices)) return false;
+    const prompt = (await hub.dom.state('.workload-confirmation')).text;
+    if (prompts.includes(prompt)) return false;
+    const count = await hub.browser.execute(selector => document.querySelectorAll(selector).length, choices);
+    assert.equal(count, 1, 'Expected an unambiguous Runner confirmation');
+    await hub.dom.click(choices);
+    prompts.push(prompt);
+    return false;
+  }, 'Hub action did not reach a final result');
+  const banner = (await hub.dom.state(status)).text;
+  await hub.dom.click(status + ' button');
+  const diagnostics = (await hub.dom.state('.workload-log')).text;
+  return { banner, diagnostics, prompts };
+}
+
+async function selectedAction({ hub, root, open, record, action, identity, onReceipt }) {
+  const { browser } = hub;
+  await browser.switchToWindow('main');
+  const { connection, before } = await prepareActionDestination(hub, root);
+  const reissue = action === 'reissue';
+  const row = await selectActionCandidate(hub, open, record, action, identity);
+  const status = '.workload-action-status[aria-label="' + (reissue ? 'Reissue' : 'Settle') + '"]';
+  const rendering = await waitForAction(hub, status);
+  const shown = await hub.dom.state(status + ' [data-status="' + (reissue ? 'allocated' : 'settled') + '"]');
+  if (shown && !reissue) await hub.wait(async () => await hub.dom.state('.workload-heading small')
+    && !await hub.dom.state(row + ' [data-status="eligible"]'), 'Settled Task remained eligible after the inventory refresh');
+  const screenshot = await capture(browser, '408-' + action + '-result');
+  await browser.switchToWindow('main');
+  const native = await hub.observations.snapshot(connection);
+  const receipts = native.features.results.filter(result =>
+    result.operation === 'workload.' + action && result.phase === 'completed');
+  assert.equal(receipts.length, 1, 'Expected a single final receipt on the exact returned Runner\n' + rendering.diagnostics);
+  const { reply } = receipts[0];
+  onReceipt?.(reply);
+  assert.ok(shown, JSON.stringify({ ...rendering, receipt: receipts[0] }));
+  if (reissue) verifyReissueResult(record, reply, native.observation, rendering.banner);
+  else {
+    assert.equal(reply.task_number, record.task);
+    assert.ok(rendering.banner.includes('Task ' + record.task), rendering.banner);
+    assert.equal(reply.owner_status, 'SUCCESS');
+    assert.equal(reply.worktree_absent, true);
+    assert.equal(native.observation.run_mode, 'task-run');
+    assert.deepEqual(native.observation.target, before.target);
+    await assert.rejects(fs.stat(record.worktree), { code: 'ENOENT' });
+  }
+  const { model, reasoning_effort } = native.observation.selection;
+  return { connection: { session: connection.session, generation: connection.generation },
+    before: { target: before.target, mode: before.run_mode },
+    after: { target: native.observation.target, mode: native.observation.run_mode, model, reasoning_effort },
+    receipt: receipts[0], rendering, screenshot };
+}
+
+function verifyReissueResult(record, reply, observation, banner) {
+  assert.equal(reply.original_issue_run_id, record.original);
+  assert.match(reply.new_issue_run_id, /^ir-[1-9][0-9]*$/);
+  assert.notEqual(reply.new_issue_run_id, record.original);
+  assert.equal(observation.run_mode, 'issue-run');
+  assert.equal(observation.target.owner, record.target.owner);
+  assert.equal(observation.target.project, record.target.project);
+  assert.equal(observation.selection.model, record.configuration.model);
+  assert.equal(observation.selection.reasoning_effort, record.configuration.reasoning_effort);
+  assert.ok(banner.includes(reply.new_issue_run_id));
+  assert.equal(reply.execution_outcome, 'not_started');
+  assert.match(banner, /Execution has not started/);
+}
+
+export const workloadActionsCase = (root, id = 'workload-actions') => {
+  const identity = 'hub-probe-' + randomUUID().replaceAll('-', '') + '-long-workload-identity';
+  const python = root && path.join(root, 'local/runtime/python-env/Scripts/python.exe');
+  const fixtureOperation = async (operation, ...args) => JSON.parse((await exec(
+    python, ['-I', '-B', fixture, root, identity, operation, ...args],
+    { timeout: startupMs, windowsHide: true })).stdout);
+  let seedStarted = false;
+  let fresh;
+  async function verifySettlementIsolation() {
+    if ((await fixtureOperation('check-settlement-notifications')).configured)
+      throw new BlockedPrerequisite('Settle could send through the installed Runner Telegram integration.');
+  }
+  return defineNativeCase({
+  id,
+  presentation: 'background', configuredRunnerProfile: true,
+  async ready(browser) {
+    await workloadManagementCase(root).ready(browser);
+    if (id === 'workload-actions') await verifySettlementIsolation();
+  },
+  async afterOwnedExit() {
+    if (seedStarted) return fixtureOperation('cleanup-actions', ...(fresh ? [fresh] : []));
+  },
   async run(browser) {
     const hub = new HubActions(browser);
     const tab = await hub.tabs.add('runner');
@@ -352,7 +488,26 @@ export const workloadActionsCase = root => defineNativeCase({
     };
     const snapshots = [];
     const python = path.join(root, 'local/runtime/python-env/Scripts/python.exe');
-    const recovery = await selectedRecovery({ hub, root, open, python, tab, snapshots });
-    return { snapshots, recovery };
+    if (id === 'workload-recovery') {
+      const recovery = await selectedRecovery({ hub, root, open, python, tab, snapshots });
+      return { snapshots, recovery };
+    }
+    seedStarted = true;
+    const record = await fixtureOperation('selected-actions', id);
+    const observations = {};
+    const failures = {};
+    try {
+      observations.reissue = await selectedAction({ hub, root, open, record, action: 'reissue', identity: record.original,
+        onReceipt: reply => { fresh = reply.new_issue_run_id; } });
+      observations.provenance = await fixtureOperation('verify-reissue', fresh);
+    } catch (error) { failures.reissue = error.message; }
+    if (id === 'workload-actions') try {
+      await verifySettlementIsolation();
+      observations.settle = await selectedAction({ hub, root, open, record, action: 'settle', identity: record.task });
+    } catch (error) { failures.settle = error.message; }
+    assert.deepEqual(failures, {}, JSON.stringify({ project: record.project, original: record.original,
+      task: record.task, fresh, failures, observations }));
+    return observations;
   },
-});
+  });
+};

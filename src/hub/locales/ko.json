@@ -13,6 +13,7 @@
     "retained": "유지됨",
     "freshIssue": "새 IssueRun {{id}}이 할당되었습니다.",
     "executionNotStarted": "실행이 시작되지 않았습니다.",
+    "settledTask": "태스크 {{id}}",
     "menu": "작업 이력",
     "title": "작업 이력 관리",
     "inventory": "작업 목록",

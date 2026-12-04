@@ -51,7 +51,8 @@ export async function runProbe(args, { smoke = false } = {}) {
     hubLogCase(runnerRoot), hubLogCase(runnerRoot, true), subagentRun(runnerRoot), terminalCommands(runnerRoot), terminalCommands(runnerRoot, true),
     configurationPresentation(runnerRoot), domInteractions, notificationSoundsCase, notificationSoundEventsCase(runnerRoot)];
   if (process.platform === 'win32') {
-    cases.push(instanceStorage(runnerRoot), desktopWorkToastsCase, desktopWorkToastClickCase, workloadManagementCase(runnerRoot), workloadActionsCase(runnerRoot),
+    cases.push(instanceStorage(runnerRoot), desktopWorkToastsCase, desktopWorkToastClickCase, workloadManagementCase(runnerRoot),
+      workloadActionsCase(runnerRoot), workloadActionsCase(runnerRoot, 'workload-reissue'), workloadActionsCase(runnerRoot, 'workload-recovery'),
       projectManagementCase(runnerRoot), projectManagementCase(runnerRoot, false),
       projectManagementCase(runnerRoot, true, true), projectManagementCase(runnerRoot, true, false, true));
     for (const mode of ['background', 'minimized', 'tray', 'disabled']) {

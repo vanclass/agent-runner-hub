@@ -1,0 +1,197 @@
+"""Seed and retire the exact disposable Project used by the native workload-actions case."""
+
+import json
+import subprocess
+from dataclasses import asdict
+from pathlib import Path
+
+from runner.agents.common.profile_lock import ProfileLock
+from runner.commands.project.materialization import PROJECT_MANAGEMENT_LOCK_PATH
+from runner.commands.project.registry import REQUIRED_PROJECT_PATHS
+from runner.issue_run.paths import IssueRunPaths
+from runner.configuration.reasoning import ReasoningPair
+from runner.issue_run.worker_reasoning import freeze_settings
+from runner.lifecycle_components.telegram_transport import TelegramNotificationTransport
+from runner.platform.workload_cleanup import remove_residue, workload_lock
+from runner.project_management.persistence import PROJECT_REGISTRY_PATH, project_state_root
+from runner.session.target import TargetSpec
+from runner.scm.core.discussion_source import (
+    discussion_source_cleanup_claim, discussion_source_container, remove_discussion_source,
+)
+from runner.storage import RunnerStoragePaths
+from runner.storage.json_persistence import dump_json, load_json
+from runner.task.workload_store import TaskWorkloadStore
+from runner.workload_management.discussion_cleanup import capture_reference
+from tests.support.closed_settlement_fixtures import ClosedSettlementFixture
+from tests.support.package_lifecycle_acceptance import git, initialize_git
+from tests.support.recovery_scope_fixtures import create_issue_run
+from tests.support.svn_task_fixtures import TaskFixtureLifecycle
+
+
+def registration(root, project, source, *, remove=False):
+    entry = {key: source.as_posix() for key in (*REQUIRED_PROJECT_PATHS, "git_root")}
+    entry["project_environment_root"] = project_state_root(root, project).as_posix()
+    path = root / PROJECT_REGISTRY_PATH
+    with ProfileLock(root / PROJECT_MANAGEMENT_LOCK_PATH, timeout_seconds=10):
+        registry = load_json(path)
+        projects = registry["projects"]
+        if remove:
+            if project not in projects:
+                return
+            if projects.get(project) != entry:
+                raise ValueError("Fixture registration changed before cleanup")
+            del projects[project]
+        else:
+            if project in projects:
+                raise ValueError("Fixture Project already registered")
+            projects[project] = entry
+        dump_json(path, registry)
+
+
+def seed(root, identity, *, include_settlement):
+    storage = RunnerStoragePaths(root)
+    project = "HubActions" + identity[10:22]
+    target = {"owner": "Project", "project": project}
+    scratch = root / "temp" / project
+    source = scratch / "source"
+    state_root = project_state_root(root, project)
+    task_repo = storage.task_repository_root(storage.task_target_directory(target))
+    for path in (scratch, state_root, task_repo):
+        if path.exists() or path.resolve() != path or not path.is_relative_to(root):
+            raise ValueError(f"Expected a new fixture-owned path: {path}")
+    scratch.mkdir()
+    record = {"identity": identity, "project": project, "target": target, "scratch": str(scratch),
+              "source": str(source), "stateRoot": str(state_root), "taskRepo": str(task_repo)}
+    dump_json(scratch / "fixture.json", record)
+    source.mkdir()
+    (source / "a.txt").write_bytes(b"base\n")
+    initialize_git(source)
+    closed = ClosedSettlementFixture.__new__(ClosedSettlementFixture)
+    closed.native = native = TaskFixtureLifecycle()
+    closed.root = scratch
+    closed.remote = scratch / "remote.git"
+    subprocess.run(["git", "init", "--bare", str(closed.remote)], check=True, capture_output=True)
+    git(source, "remote", "add", "origin", closed.remote.as_uri())
+    git(source, "push", "-u", "origin", "main")
+    native.owner = source
+    native.runtime_root = root
+    native.storage = storage
+    native.target = TargetSpec("Project", project, "", "", "")
+    native.namespace = storage.task_target_key(target)
+    closed._configure_git_project_transport()
+    registration(root, project, source)
+    record["registered"] = True
+    dump_json(scratch / "fixture.json", record)
+    if include_settlement:
+        closed.state, payload, _ = native.start(identity)
+        worktree = Path(payload["worktree_path"])
+        location = storage.new_task_workload_location(
+            payload["repository_namespace"], payload["task_number"], payload["task_workload_id"],
+            target_key=Path(payload["task_root"]).parent.name)
+        closed.store = TaskWorkloadStore(storage, location.identity, runner_session_id=payload["session_id"],
+                                         location=location)
+        closed.close()
+        (worktree / "a.txt").write_bytes(b"disposable settlement content\n")
+        record.update(task=payload["task_number"], workload=location.identity, worktree=str(worktree))
+        dump_json(scratch / "fixture.json", record)
+    original = create_issue_run(storage, target, source, 1)
+    record["original"] = original.name
+    dump_json(scratch / "fixture.json", record)
+    paths = IssueRunPaths(original)
+    paths.artifacts_root.mkdir(exist_ok=True)
+    (paths.artifacts_root / "approved_requirements.md").write_bytes(b"Report the disposable probe identity.\n")
+    # The unavailable model bounds the probe at provider admission after canonical allocation.
+    configuration = {"model": "unavailable-" + project.lower(), "reasoning_effort": "high"}
+    reasoning_path = scratch / "reasoning.json"
+    dump_json(reasoning_path, {})
+    snapshot = freeze_settings(original.name, reasoning_path, ReasoningPair(**configuration))
+    state = load_json(paths.state_path)
+    state["origin_selection"]["source_revision"] = git(source, "rev-parse", "HEAD")
+    state["worker_reasoning"] = asdict(snapshot)
+    dump_json(paths.state_path, state)
+    record["configuration"] = configuration
+    return record
+
+
+def verify_reissue(storage, record, fresh):
+    paths = IssueRunPaths(storage.canonical_issue_run_root(fresh))
+    catalog = load_json(paths.artifacts_root / "reissue_evidence.json")
+    if fresh == record["original"] or catalog["original_issue_run_id"] != record["original"]:
+        raise ValueError("Fresh allocation does not belong to the selected fixture")
+    state = load_json(paths.state_path)
+    origin = state["origin_selection"]
+    if state["identity"]["issue_run_id"] != fresh or origin["target"] != record["target"]:
+        raise ValueError("Fresh IssueRun identity or Target crossed")
+    if Path(origin["source_root"]) != Path(record["source"]):
+        raise ValueError("Fresh IssueRun source crossed")
+    if not any(ref["artifact_type"] == "approved_requirements" and ref["availability"] == "present"
+               for ref in catalog["references"].values()):
+        raise ValueError("Fresh IssueRun did not retain the historical requirements reference")
+    return {"original": catalog["original_issue_run_id"], "fresh": fresh, "target": origin["target"],
+            "source": origin["source_root"], "sourceRevision": origin["source_revision"]}
+
+
+def retire_reissue(storage, record, fresh):
+    verify_reissue(storage, record, fresh)
+    issue = storage.canonical_issue_run_root(fresh)
+    allocation = IssueRunPaths(issue.parent).process_lock_path("allocation")
+    with workload_lock(allocation, session=False):
+        evidence, selection = capture_reference(issue, storage, validate_git=True)
+        container = discussion_source_container(evidence, storage.discussion_sources_root)
+        descriptor = load_json(Path(evidence["path"]))
+        # This repository and its Git pins have the same disposable fixture owner.
+        if Path(descriptor["object_store"]) != Path(record["source"]) / ".git" / "objects":
+            raise ValueError("Fresh IssueRun source uses a different Git object store")
+        with discussion_source_cleanup_claim(container, storage, evidence=evidence, selection=selection):
+            failures = remove_residue(issue)
+            if failures or issue.exists():
+                raise ValueError(f"Fresh fixture removal did not settle: {failures}")
+            remove_discussion_source(evidence, storage)
+    return str(container)
+
+
+def cleanup(root, storage, record, fresh):
+    source = Path(record["source"])
+    owned = [Path(record["scratch"]), Path(record["stateRoot"]), Path(record["taskRepo"])]
+    if "original" in record and storage.canonical_issue_run_root(record["original"]).exists():
+        original = storage.canonical_issue_run_root(record["original"])
+        owner = load_json(IssueRunPaths(original).state_path)["origin_selection"]
+        if owner["target"] != record["target"] or Path(owner["source_root"]) != source:
+            raise ValueError("Original fixture ownership changed")
+        failures = remove_residue(original)
+        if failures or original.exists():
+            raise ValueError(f"Historical fixture removal did not settle: {failures}")
+    discussion = retire_reissue(storage, record, fresh) if fresh else None
+    for path in owned:
+        if path.resolve() != path or path == root or not path.is_relative_to(root):
+            raise ValueError(f"Fixture cleanup path escaped its owner: {path}")
+    if record.get("registered"):
+        registration(root, record["project"], source, remove=True)
+    for path in owned:
+        failures = remove_residue(path) if path.exists() else ()
+        if failures or path.exists():
+            raise ValueError(f"Fixture path remained after cleanup: {path}: {failures}")
+    return {"removed": list(map(str, owned)), "freshIssueRemoved": fresh, "discussionSourceRemoved": discussion}
+
+
+def run(root, identity, operation, args):
+    if operation == "check-settlement-notifications":
+        status = TelegramNotificationTransport().send(source_checkout_root=root,
+            diagnostic_root=root, message_text="", validate_only=True)
+        print(json.dumps({"configured": status["telegram_final_state"] == "SUCCESS"}))
+        return
+    if operation == "selected-actions":
+        print(json.dumps(seed(root, identity, include_settlement=args == ["workload-actions"])))
+        return
+    project = "HubActions" + identity[10:22]
+    marker = root / "temp" / project / "fixture.json"
+    if operation == "cleanup-actions" and not marker.exists():
+        print(json.dumps({"fixtureCreated": False}))
+        return
+    record = load_json(marker)
+    if record["identity"] != identity or record["project"] != project:
+        raise ValueError("Fixture identity changed")
+    storage = RunnerStoragePaths(root)
+    result = (verify_reissue(storage, record, args[0]) if operation == "verify-reissue"
+              else cleanup(root, storage, record, args[0] if args else None))
+    print(json.dumps(result))

@@ -153,12 +153,13 @@ for (const action of ['reissue', 'settle']) test(`shows the authoritative ${acti
   await page.evaluate(({ id, reissue }) => {
     window.fixture.updates('workload-action-update', { id, stage: 'running', runner: 'Runner 2', requestId: 8 });
     const result = reissue ? { new_issue_run_id: 'ir-5', execution_outcome: 'not_started' }
-      : { worktree_name: 'task-7', worktree_absent: true };
+      : { task_number: '7', worktree_name: '7', worktree_absent: true };
     window.fixture.updates('workload-action-update', {
       id, stage: 'finished', outcome: reissue ? 'allocated' : 'settled', result, refresh: true,
     });
   }, { id: sent.id, reissue });
   await expect(page.locator('.workload-action-status')).toContainText(reissue ? 'Execution has not started' : 'Settled');
+  if (!reissue) await expect(page.locator('.workload-action-status')).toContainText('Task 7');
 });
 
 test('cancels a waiting cleanup using the original connection and exact workload', async ({ page }) => {

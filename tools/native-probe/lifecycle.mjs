@@ -231,6 +231,10 @@ export async function executeCase(spec, environment, resources) {
       await resources.release();
       evidence.resourcesReleased = true;
     } catch (error) { cleanupErrors.push({ stage: 'profile', message: error.message }); }
+    if (testCase.afterOwnedExit && evidence.teardown?.stopped && evidence.teardown.listenerReleased) {
+      try { evidence.fixtureCleanup = await testCase.afterOwnedExit(); }
+      catch (error) { cleanupErrors.push({ stage: 'fixture', message: error.message }); }
+    }
     evidence.outcome = cleanupErrors.length ? 'failed' : outcome(failure);
     if (cleanupErrors.length) evidence.cleanupErrors = cleanupErrors;
     await resources.record(evidence);
