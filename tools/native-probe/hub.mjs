@@ -82,6 +82,7 @@ export async function runProbe(args, { smoke = false } = {}) {
   cases.push(quickSettings(runnerRoot));
   cases.push(taskInterruptCase(runnerRoot, values.get('--task-target')));
   cases.push(taskInterruptCase(runnerRoot, values.get('--task-target'), true));
+  cases.push(taskInterruptCase(runnerRoot, values.get('--task-target'), 'replacement'));
   cases.push(terminalGeometryCase(runnerRoot, values.get('--task-target')));
   cases.push(terminalGeometryCase(runnerRoot, values.get('--task-target'), true));
   cases.push(runnerIssueSubmission(runnerRoot, false, false, values.get('--issue-target')),
@@ -96,7 +97,7 @@ export async function runProbe(args, { smoke = false } = {}) {
     console.log('Repeat --case to select cases. Without selectors the npm entry runs the displayed smoke cases; the direct hub.mjs entry runs the installation/configuration/read-only cases.');
     for (const spec of cases) console.log('  ' + spec.id + ' (' + spec.presentation + ')');
     console.log('  provider-work (both Quick Settings work cases)');
-    console.log('  --task-target <registered disposable Project> is required for task-interrupt-resume, task-tab-interrupt-resume and terminal-geometry-paused');
+    console.log('  --task-target <registered disposable Project> is required for task-interrupt-resume, task-tab-interrupt-resume, task-restart-recent-export and terminal-geometry-paused');
     console.log('  terminal-geometry uses the configured Runner profile. --task-target adds two TaskRun publications.');
     console.log('  --direct-root <absolute directory> optionally selects the candidate Root for desktop-work-toast-claude.');
     console.log('See tools/native-probe/README.md for case prerequisites and Provider work effects.');

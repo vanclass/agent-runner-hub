@@ -24,7 +24,7 @@ test('connected observations retain verified state through conflict, storage fai
     };
     const reply = async (reference_status, reference = null) => {
       const lifecycle = reference && { reference, lifecycle_version: 1, run_mode: 'task-run',
-        authoritative: true, eligibility: 'eligible' };
+        authoritative: true, eligibility: 'eligible', disposition: 'suspended', ownership: 'available', terminal: false };
       snapshot.results.push({ id, feature: 'recovery', operation: 'recovery.current', state: 'accepted',
         phase: 'completed', reply: { connected_version: 1, run_mode: 'task-run', reference_status, reference, lifecycle } });
       recovery.observe(snapshot, true, false);
@@ -45,6 +45,12 @@ test('connected observations retain verified state through conflict, storage fai
     await reply('present', replacement);
     const replaced = recovery.saved;
     const reconciled = recovery.contextReconciled;
+    const projection = recovery.connectedLifecycle;
+    start();
+    const dirty = recovery.connectedLifecycle;
+    recovery.receive({ connected_version: 1, run_mode: 'task-run', reference_status: 'unverified' });
+    await reply('present', replacement);
+    const invalidatedByEvent = recovery.connectedLifecycle;
     start();
     const write = Storage.prototype.setItem;
     Storage.prototype.setItem = () => { throw new Error('fixture quota'); };
@@ -58,8 +64,26 @@ test('connected observations retain verified state through conflict, storage fai
     start();
     await reply('absent');
     const cleared = recovery.saved;
+    const lifecycle = { lifecycle_version: 1, run_mode: 'task-run', reference, eligibility: 'eligible',
+      disposition: 'suspended', terminal: false, ownership: 'available', authoritative: true };
+    const publish = changes => {
+      recovery.receive({ connected_version: 1, run_mode: 'task-run', reference_status: 'present',
+        reference, lifecycle: { ...lifecycle, ...changes } });
+      return recovery.connectedLifecycle;
+    };
+    const mismatched = publish({ reference: replacement });
+    const unknown = publish({ eligibility: 'unknown' });
+    const unverified = publish({ authoritative: false });
+    const contradictory = publish({ terminal: true });
+    const validEvent = publish({});
+    recovery.observe({ ...snapshot, generation: 2 }, true, false);
+    const wrongGeneration = recovery.connectedLifecycle;
+    publish({});
     recovery.close();
-    return { saved, replacement, nonblocking, conflict, warning, retired, repeated, replaced, reconciled, failed, stale, cleared };
+    const closed = recovery.connectedLifecycle;
+    return { saved, replacement, nonblocking, conflict, warning, retired, repeated, replaced, reconciled,
+      projection, dirty, invalidatedByEvent, failed, stale, cleared, wrongGeneration, closed,
+      mismatched, unknown, unverified, contradictory, validEvent };
   });
   expect(observed.nonblocking).toBe(true);
   expect(observed.conflict).toEqual(observed.saved);
@@ -68,6 +92,13 @@ test('connected observations retain verified state through conflict, storage fai
   expect(observed.repeated).toEqual(observed.warning);
   expect(observed.replaced.reference).toEqual(observed.replacement);
   expect(observed.reconciled).toBe(true);
+  expect(observed.projection).toEqual({ reference: observed.replacement, disposition: 'suspended',
+    terminal: false, eligibility: 'eligible' });
+  expect(observed.dirty).toBeUndefined();
+  expect(observed.invalidatedByEvent).toBeUndefined();
+  expect(observed).toMatchObject({ validEvent: { disposition: 'suspended' } });
+  for (const field of ['wrongGeneration', 'closed', 'mismatched', 'unknown', 'unverified', 'contradictory'])
+    expect(observed[field], field).toBeUndefined();
   expect(observed.failed).toEqual({ live: observed.replaced, stored: observed.replaced,
     code: 'RECOVERY_SAVE_FAILED', reconciled: false });
   expect(observed.stale).toEqual(observed.replaced);

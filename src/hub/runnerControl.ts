@@ -274,11 +274,13 @@ export class RunnerControl {
     this.snapshot = snapshot;
     if (snapshot.observationSerial !== previous.observationSerial) this.refreshDiagnostic = '';
     const subscriptionChanged = (snapshot.subscription ?? null) !== (previous.subscription ?? null);
+    if (subscriptionChanged || this.covers('recovery.changed') !== !!previous.coverage?.includes('recovery.changed')
+      || snapshot.features?.generation !== previous.features?.generation
+      || snapshot.runnerSessionId !== previous.runnerSessionId) this.recovery.invalidate();
     const workCovered = this.covers('work.changed');
     if (subscriptionChanged || workCovered !== !!previous.coverage?.includes('work.changed'))
       this.work.coverageChanged(workCovered);
     if (subscriptionChanged) {
-      this.recovery.invalidate();
       this.images.invalidate();
     }
     this.observeCommand();

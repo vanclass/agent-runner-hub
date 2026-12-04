@@ -1,5 +1,101 @@
 import { test, expect } from '../../.project-config/managed/web-app-testing/fixture.mjs';
 
+for (const { mode, workId, reference, mismatches } of [
+  { mode: 'direct-run', workId: { kind: 'direct_turn', id: 'direct', original_session_id: 'source' },
+    reference: { family: 'direct-run', source_exec_run_id: 'exec-1', session_id: 'source' },
+    mismatches: [{ source_exec_run_id: 'different' }, { session_id: 'different' }] },
+  { mode: 'issue-run', workId: { kind: 'issue', id: 'ir-1' },
+    reference: { family: 'issue-run', issue_run_id: 'ir-1', created_by_runner_session_id: 'source',
+      creation_provenance_digest: 'original' },
+    mismatches: [{ issue_run_id: 'ir-2' }, { created_by_runner_session_id: 'different' },
+      { creation_provenance_digest: 'different' }] },
+]) {
+  test(`replacement lifecycle uses the immutable ${mode} identity`, async ({ page }) => {
+    await page.goto('/');
+    const result = await page.evaluate(async ({ mode, workId, reference, mismatches }) => {
+      const { RecentRunnerWork } = await import('/src/hub/RecentRunnerWork.ts');
+      const { terminalWork } = await import('/tests/fixtures/work.ts');
+      const owner = new RecentRunnerWork();
+      const control = { sessionId: 'old', snapshot: { state: 'ready', features: { generation: 1 } },
+        observationFresh: false, recovery: { connectedReference: reference },
+        work: { attempts: [], hasConfirmedStart: () => true } };
+      owner.observe('tab', { identity: { session: 'old', generation: 1 },
+        work: terminalWork(1, 1, { run_mode: mode, work_id: workId, state: 'suspended' }) }, control);
+      control.sessionId = 'new';
+      const reconcile = changes => {
+        control.recovery.connectedLifecycle = { reference: { ...reference, ...changes }, disposition: 'suspended' };
+        owner.reconcile('tab', control);
+        return owner.eligible('tab')?.selection.selector.workload.identity ?? null;
+      };
+      return { rejected: mismatches.map(reconcile), exact: reconcile({}) };
+    }, { mode, workId, reference, mismatches });
+    expect(result).toEqual({ rejected: mismatches.map(() => null), exact: workId.original_session_id ?? workId.id });
+  });
+}
+
+test('replacement lifecycle reconciles the exact Task and its frozen Target', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { RecentRunnerWork } = await import('/src/hub/RecentRunnerWork.ts');
+    const { RunnerRecovery } = await import('/src/hub/RunnerRecovery.ts');
+    const { terminalWork } = await import('/tests/fixtures/work.ts');
+    const owner = new RecentRunnerWork();
+    const reference = { version: 1, family: 'task-run', repository_namespace: 'project-original',
+      task_workload_id: 'workload', task_number: '17' };
+    const control = { sessionId: 'runner', observationFresh: true,
+      snapshot: { state: 'ready', features: { generation: 1 },
+        observation: { run_mode: 'task-run', target: { binding_state: 'bound', owner: 'Project', project: 'Original' } } },
+      work: { attempts: [], hasConfirmedStart: () => true },
+      recovery: new RunnerRecovery(undefined, false, {}, () => {}) };
+    const eligible = () => {
+      owner.reconcile('tab', control);
+      return owner.eligible('tab')?.selection ?? null;
+    };
+    const receive = (disposition, exact = reference) => {
+      control.recovery.receive({ connected_version: 1, run_mode: 'task-run',
+        reference_status: disposition ? 'present' : 'absent', reference: disposition ? exact : null,
+        lifecycle: disposition ? { lifecycle_version: 1, run_mode: 'task-run', reference: exact,
+          disposition, terminal: disposition === 'completed', authoritative: true, eligibility: 'ineligible',
+          ownership: disposition === 'in_use' ? 'in_use' : 'available' } : null });
+      return eligible();
+    };
+    const suspended = { run_mode: 'task-run', state: 'suspended', outcome: 'interrupted',
+      work_id: { kind: 'task', id: reference.task_workload_id } };
+    const send = (id, event, work, generation = control.snapshot.features.generation) =>
+      owner.observe('tab', { identity: { session: control.sessionId, generation }, work: terminalWork(id, event, work) }, control);
+    receive('suspended');
+    send(1, 1, suspended);
+    const original = eligible();
+    control.snapshot.features.generation++;
+    control.recovery.restore(undefined, false);
+    const pending = eligible();
+    const incomplete = receive('incomplete');
+    const restored = receive('suspended');
+    const resumed = receive('in_use');
+    const suspendedAgain = receive('suspended');
+    const absent = receive(null);
+    const wrongNamespace = receive('suspended', { ...reference, repository_namespace: 'project-other' });
+    const wrongNumber = receive('suspended', { ...reference, task_number: '18' });
+    const wrongWorkload = receive('suspended', { ...reference, task_workload_id: 'other' });
+    control.snapshot.observation.target.project = 'Other';
+    const wrongTarget = receive('suspended');
+    control.snapshot.observation.target.project = 'Original';
+    const terminal = receive('completed');
+    control.recovery.invalidate();
+    const dirty = eligible();
+    send(2, 5, { ...suspended, state: 'active', work_id: { kind: 'task', id: 'new-work' } });
+    receive('suspended');
+    send(1, 6, { ...suspended, started_event_id: 3 });
+    send(1, 7, suspended, 1);
+    return { original, pending, resumed, incomplete, restored, suspendedAgain, absent, wrongNamespace, wrongNumber,
+      wrongWorkload, wrongTarget, terminal, dirty, newWork: eligible() };
+  });
+  const selector = { taskNumber: '17', scope: { kind: 'task-run', project: { owner: 'Project', project: 'Original' } } };
+  expect(result).toEqual({ original: selector, pending: null, resumed: null, incomplete: null, restored: selector, suspendedAgain: selector,
+    absent: null, wrongNamespace: null, wrongNumber: null, wrongWorkload: null, wrongTarget: null,
+    terminal: selector, dirty: null, newWork: null });
+});
+
 test('recent export memory follows confirmed starts, exact identities and stable tab lifetime', async ({ page }) => {
   await page.goto('/');
   const result = await page.evaluate(async () => {
@@ -97,32 +193,46 @@ test('recent export memory follows confirmed starts, exact identities and stable
     update('direct-original');
     control.snapshot.runnerSessionId = 'original-runner-session';
     const directWait = { state: 'suspended', outcome: 'incomplete', owner: 'direct_settlement' };
-    const identity = { kind: 'direct_turn', id: 'continued-turn' };
-    send(8, 1, { work_id: identity });
-    send(8, 2, { ...directWait, work_id: identity, started_event_id: 1 });
+    const continuation = { execution_id: 'exec-8',
+      work_id: { kind: 'direct_turn', id: 'continued-turn', original_session_id: 'original-runner-session' } };
+    send(8, 1, continuation);
+    send(8, 2, { ...directWait, ...continuation, started_event_id: 1 });
     const waitingDirect = selector(tab);
-    send(8, 3, { work_id: identity, started_event_id: 1 });
+    send(8, 3, { ...continuation, started_event_id: 1 });
     const activeDirect = selector(tab);
-    send(8, 4, { ...directWait, work_id: identity, started_event_id: 1 });
+    send(8, 4, { ...directWait, ...continuation, started_event_id: 1 });
     const suspendedAgain = selector(tab);
     const replacement = new WorkFixture('continued-runner');
     update('continued-runner', undefined, replacement);
     control.snapshot.runnerSessionId = 'replacement-runner-session';
+    owner.reconcile(tab, control);
     const beforeReplacementEvidence = selector(tab);
-    send(9, 1, { work_id: identity, started_event_id: 0, state: 'instruction_admitted' });
+    send(9, 1, { ...continuation, started_event_id: 0, state: 'instruction_admitted' });
     const beforeReplacementStart = selector(tab);
-    replacement.observations.set('terminal:9', terminalWork(9, 2, { work_id: identity }));
+    replacement.observations.set('terminal:9', terminalWork(9, 2, continuation));
     await control.work.refreshInventory();
     const activeOnReplacement = selector(tab);
-    send(9, 3, { state: 'incomplete', outcome: 'incomplete', work_id: identity, started_event_id: 2 });
+    send(9, 3, { ...continuation, state: 'incomplete', outcome: 'incomplete', started_event_id: 2 });
     const incompleteDirect = selector(tab);
-    send(9, 4, { ...done, work_id: identity, started_event_id: 2 });
+    send(9, 4, { ...continuation, ...done, started_event_id: 2 });
     const completedOnReplacement = selector(tab);
+    tab = 'subagent-continuation';
+    update('subagent-original');
+    const subagentWork = { run_mode: 'subagent-run', execution_id: 'subagent-exec', ...suspended,
+      work_id: { kind: 'subagent_turn', id: 'subagent-run', role_id: 'reviewer', workload_name: 'Reviewer_3' } };
+    send(10, 1, subagentWork);
+    const suspendedSubagent = selector(tab);
+    update('subagent-replacement');
+    owner.reconcile(tab, control);
+    const unresolvedSubagent = selector(tab);
+    send(10, 1, subagentWork);
+    const continuedSubagent = selector(tab);
     owner.forget('first');
     return { active, mismatch, frozen, ignored, unresolvedLatest, direct, retained, pure, isolated, subagent, conflict,
       beforeIssueStart, liveIssue, finishedIssue, ignoredFollowup, authenticatedDirect, startedWithoutId, completedWithId,
       waitingDirect, activeDirect, suspendedAgain, beforeReplacementEvidence, beforeReplacementStart,
-      activeOnReplacement, incompleteDirect, completedOnReplacement,
+      activeOnReplacement, incompleteDirect, completedOnReplacement, suspendedSubagent, unresolvedSubagent,
+      continuedSubagent,
       removed: selector('first'), freshHub: new RecentRunnerWork().eligible('second') ?? null };
   });
   expect(result).toMatchObject({
@@ -145,9 +255,12 @@ test('recent export memory follows confirmed starts, exact identities and stable
   expect(result.waitingDirect).toMatchObject({ selector: { workload: { identity: 'original-runner-session' } } });
   expect(result.activeDirect).toBeNull();
   expect(result.suspendedAgain).toEqual(result.waitingDirect);
-  expect(result.beforeReplacementEvidence).toEqual(result.waitingDirect);
-  expect(result.beforeReplacementStart).toEqual(result.waitingDirect);
+  expect(result.beforeReplacementEvidence).toBeNull();
+  expect(result.beforeReplacementStart).toBeNull();
   expect(result.activeOnReplacement).toBeNull();
   expect(result.incompleteDirect).toBeNull();
   expect(result.completedOnReplacement).toEqual(result.waitingDirect);
+  expect(result.suspendedSubagent).toMatchObject({ selector: { workload: { identity: 'Reviewer_3' } } });
+  expect(result.unresolvedSubagent).toBeNull();
+  expect(result.continuedSubagent).toEqual(result.suspendedSubagent);
 });

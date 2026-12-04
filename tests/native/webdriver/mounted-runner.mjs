@@ -161,6 +161,7 @@ export function mountedRunner(browser, operation, argument) {
           return { identity, process: view.status, activity: view.activity, assignmentAvailable: session.assignmentAvailable,
             connection: session.control.snapshot.state, fresh: session.control.observationFresh, controlBusy: session.control.busy,
             observation: session.control.snapshot.observation ?? null,
+            connectedLifecycle: session.control.recovery.connectedLifecycle ?? null,
             work: session.control.work.current?.work ?? null };
         }
         case 'scroll': {

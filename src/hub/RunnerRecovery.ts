@@ -11,6 +11,13 @@ export type RecoveryReference = { version: 1; family: 'direct-run'; session_id: 
   thread_id: string; resume_id: string; source_exec_run_id: string }
   | { version: 1; family: 'task-run'; repository_namespace: string; task_number: string; task_workload_id: string }
   | { version: 1; family: 'issue-run'; issue_run_id: string; created_by_runner_session_id: string; creation_provenance_digest: string };
+const connectedDispositions = ['completed', 'discarded', 'suspended', 'incomplete', 'in_use'] as const;
+type ConnectedLifecycle = Readonly<{
+  reference: Readonly<RecoveryReference>;
+  disposition: typeof connectedDispositions[number];
+  terminal: boolean;
+  eligibility: 'eligible' | 'ineligible';
+}>;
 export const recoveryOutcomes = ['recovered', 'absent', 'blocked', 'identity_conflict', 'interaction_required', 'unverified', 'partial'] as const;
 export type RecoveryOutcome = typeof recoveryOutcomes[number];
 export type RecoveryRecord = { reference?: RecoveryReference; runMode?: ConnectedRunMode;
@@ -64,6 +71,7 @@ export class RunnerRecovery {
   private snapshot?: FeatureSnapshot;
   private capturing?: Promise<void>;
   private verifiedContext?: RecoveryRecord;
+  private verifiedLifecycle?: ConnectedLifecycle;
   private revision = 0;
   private dirty = true;
   private deferred?: Record<string, unknown>;
@@ -95,6 +103,10 @@ export class RunnerRecovery {
     const reference = this.verifiedContext?.reference;
     return !this.dirty && same(reference, this.saved?.reference) ? reference : undefined;
   }
+  get connectedLifecycle() {
+    const lifecycle = this.verifiedLifecycle;
+    return lifecycle && same(lifecycle.reference, this.connectedReference) ? lifecycle : undefined;
+  }
   get contextReconciled() {
     return !this.dirty && this.protectedEmptyMode === undefined
       && !!this.verifiedContext && same(this.verifiedContext, this.saved);
@@ -115,11 +127,13 @@ export class RunnerRecovery {
   invalidate() {
     this.revision++;
     this.dirty = true;
+    this.verifiedLifecycle = undefined;
     this.deferred = this.unmatchedConnected = undefined;
   }
   receive(reply: Record<string, unknown>) {
     if (this.closed) return;
     this.revision++;
+    this.verifiedLifecycle = undefined;
     if (this.busy) this.deferred = reply;
     else this.applyConnected(this.connectedResult(reply));
   }
@@ -129,6 +143,7 @@ export class RunnerRecovery {
   }
   observe(snapshot: FeatureSnapshot | undefined, ready: boolean, available: boolean, liveMode?: string,
     interactionRequired = false) {
+    if (this.snapshot && this.snapshot.generation !== snapshot?.generation) this.invalidate();
     this.snapshot = snapshot;
     this.settleRequest();
     if (this.closed || !ready || !snapshot || this.waiting || this.restoring) return;
@@ -194,7 +209,14 @@ export class RunnerRecovery {
       && reply.lifecycle.lifecycle_version === 1 && reply.lifecycle.authoritative === true
       && reply.lifecycle.run_mode === runMode && same(reply.lifecycle.reference, reply.reference)
       && ['eligible', 'ineligible'].includes(String(reply.lifecycle.eligibility))) {
-      return { reply, context: { runMode, reference: reply.reference, state: 'eligible' } satisfies RecoveryRecord };
+      const { terminal, ownership, eligibility, disposition: reported } = reply.lifecycle;
+      const disposition = connectedDispositions.find(value => value === reported);
+      const lifecycle = disposition && terminal === (disposition === 'completed' || disposition === 'discarded')
+        && ownership === (disposition === 'in_use' ? 'in_use' : 'available')
+        && (eligibility === 'eligible' || eligibility === 'ineligible')
+        ? Object.freeze({ reference: Object.freeze(copy(reply.reference)), disposition, terminal, eligibility })
+        : undefined;
+      return { reply, lifecycle, context: { runMode, reference: reply.reference, state: 'eligible' } satisfies RecoveryRecord };
     }
     return { reply };
   }
@@ -233,6 +255,7 @@ export class RunnerRecovery {
     const revision = this.revision;
     this.dirty = false;
     this.verifiedContext = this.unmatchedConnected = undefined;
+    this.verifiedLifecycle = undefined;
     const connected = await this.readConnected(generation);
     if (!this.valid(epoch, generation) || revision !== this.revision) return;
     this.applyConnected(connected);
@@ -246,6 +269,7 @@ export class RunnerRecovery {
     const unresolvedReference = retained && (this.protectedEmptyMode !== undefined
       || !this.saved?.runMode || priorAttempt);
     this.verifiedContext = undefined;
+    this.verifiedLifecycle = undefined;
     // An unresolved restoration target requires a verified connected reference to replace it.
     if (unresolvedReference && (!context || !('reference' in context))) return;
     if (priorAttempt && retained && context?.reference
@@ -270,6 +294,7 @@ export class RunnerRecovery {
       if (!('reference' in context) && context.runMode === this.protectedEmptyMode) return;
       if (this.commit(context)) {
         this.verifiedContext = context;
+        this.verifiedLifecycle = connected.lifecycle;
         this.protectedEmptyMode = undefined;
         if (!this.restorationFailed) {
           if (this.outcome !== 'recovered' && this.outcome !== 'mode-restored') this.outcome = undefined;
@@ -320,9 +345,9 @@ export class RunnerRecovery {
       const revision = this.revision;
       const current = await this.readConnected(generation);
       if (!this.valid(epoch, generation)) return;
-      const { context, reply } = revision === this.revision ? current : this.connectedResult(this.deferred);
+      const { context, reply, lifecycle } = revision === this.revision ? current : this.connectedResult(this.deferred);
       if (context && this.matchesPriorAdoption(context, reply, reference, savedMode)) {
-        this.confirmAdoption(context);
+        this.confirmAdoption(context, lifecycle);
         return;
       }
       if (!context || context.reference) {
@@ -378,22 +403,23 @@ export class RunnerRecovery {
       return;
     }
     const revision = this.revision;
-    const { context } = await this.readConnected(generation);
+    const current = await this.readConnected(generation);
     if (!this.valid(epoch, generation)) return;
-    const connected = revision === this.revision ? context : this.connectedResult(this.deferred).context;
-    if (connected?.runMode !== runMode || !same(connected.reference, reference)) {
+    const { context, lifecycle } = revision === this.revision ? current : this.connectedResult(this.deferred);
+    if (context?.runMode !== runMode || !same(context.reference, reference)) {
       this.fail('partial', 'RECOVERY_CONNECTED_CONTEXT_UNVERIFIED');
       return;
     }
-    this.confirmAdoption(connected);
+    this.confirmAdoption(context, lifecycle);
   }
-  private confirmAdoption(connected: RecoveryRecord) {
+  private confirmAdoption(connected: RecoveryRecord, lifecycle?: ConnectedLifecycle) {
     if (this.commit(connected)) {
       this.history ??= 'unverified';
       this.outcome = 'recovered';
       this.restorationFailed = false;
       this.failure = this.code = undefined;
       this.verifiedContext = connected;
+      this.verifiedLifecycle = lifecycle;
       this.deferred = undefined;
       this.dirty = false;
       this.protectedEmptyMode = undefined;
@@ -429,6 +455,7 @@ export class RunnerRecovery {
     this.closed = true;
     this.deferred = this.unmatchedConnected = undefined;
     this.verifiedContext = undefined;
+    this.verifiedLifecycle = undefined;
     this.capturing = undefined;
     this.pending = this.restoring = false;
     this.waiting?.finish();

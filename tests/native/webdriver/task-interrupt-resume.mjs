@@ -74,9 +74,73 @@ export async function interruptTask(hub, observe) {
   return interrupt;
 }
 
+async function restartSuspendedForExport(browser, hub, original, project, runnerRoot) {
+  const { tabs, dom, observations } = hub;
+  const menu = '.hub-context-menu';
+  const item = name => menu + ' [data-context-item="' + name + '"]';
+  const selected = () => mountedRunner(browser, 'state');
+  const exportVisible = async () => {
+    await tabs.openMenu(original.tab);
+    const visible = !!await dom.state(item('export'));
+    await dom.key(menu, 'Escape');
+    return visible;
+  };
+  let reference;
+  await hub.wait(async () => {
+    const state = await selected();
+    const lifecycle = state?.connectedLifecycle;
+    if (lifecycle?.reference.family !== 'task-run'
+      || lifecycle.reference.task_workload_id !== state.work?.work_id?.id) return false;
+    reference = lifecycle.reference;
+    return exportVisible();
+  }, 'Original suspended Task Run did not expose Recent Workload export with its exact reference');
+  await hub.wait(async () => {
+    await tabs.openMenu(original.tab);
+    if (await dom.state(item('ready'))) return true;
+    await dom.key(menu, 'Escape');
+    return false;
+  }, 'The installed Runner did not allow individual restart of the suspended Task Run');
+  await dom.click(item('ready'));
+  await hub.wait(() => observations.exited(original.session), 'Original Runner did not exit');
+  return verifyReplacementExport(browser, hub, original, runnerRoot, project, reference, exportVisible);
+}
+
+async function verifyReplacementExport(browser, hub, original, runnerRoot, project, reference, exportVisible) {
+  await hub.wait(async () => !(await hub.tabs.restartStatus()).pending, 'Runner replacement did not settle');
+  const replacement = await visibleConnection(browser, runnerRoot);
+  assert.notEqual(replacement.session, original.session);
+  assert.equal(replacement.tab, original.tab);
+  const exact = async () => {
+    const state = await mountedRunner(browser, 'state');
+    const target = state?.observation?.target;
+    if (state?.identity.session !== replacement.session || !state.fresh || target?.binding_state !== 'bound'
+      || target.owner !== 'Project' || target.project !== project) return null;
+    const lifecycle = state.connectedLifecycle;
+    if (!lifecycle) return null;
+    assert.deepEqual(lifecycle.reference, reference);
+    return lifecycle;
+  };
+  await hub.wait(async () => (await exact())?.disposition === 'suspended' && await exportVisible(),
+    'Replacement Runner did not provide exact suspended lifecycle evidence and Recent Workload export');
+  await hub.draft('runner', '/resume');
+  await hub.submit('runner');
+  const observe = () => observeSession(browser, replacement.session);
+  await hub.wait(async () => {
+    const snapshot = await observe();
+    return snapshot.activity === 'running' && snapshot.observation?.execution.owned_execution_alive
+      && !await exportVisible();
+  }, 'Resumed replacement Task Run did not hide Recent Workload export', subagentCompletionMs);
+  await interruptTask(hub, observe);
+  await hub.wait(async () => (await exact())?.disposition === 'suspended' && await exportVisible(),
+    'Replacement Runner did not restore export for the same suspended Task Run', subagentCompletionMs);
+  return { original: original.session, replacement: replacement.session, tab: original.tab, target: project, reference };
+}
+
 export function taskInterruptCase(runnerRoot, project, tabMenu = false) {
+  const replacement = tabMenu === 'replacement';
   return defineNativeCase({
-    id: tabMenu ? 'task-tab-interrupt-resume' : 'task-interrupt-resume', presentation: 'background',
+    id: replacement ? 'task-restart-recent-export' : tabMenu ? 'task-tab-interrupt-resume' : 'task-interrupt-resume',
+    presentation: 'background',
     ready(browser) {
       if (!project) throw new BlockedPrerequisite('Select an exact registered disposable TaskRun target using --task-target.');
       return readyInstalledHub(browser, runnerRoot);
@@ -146,6 +210,7 @@ export function taskInterruptCase(runnerRoot, project, tabMenu = false) {
         const interrupt = await interruptTask(hub, observe);
         await record('suspended', 'suspended', s => s.observation.execution.lifecycle_state === 'TASK_SUSPENDED');
         console.log('TaskRun request IDs:', JSON.stringify({ work: first.id, interrupt: interrupt.id }));
+        if (replacement) return await restartSuspendedForExport(browser, hub, connection, project, runnerRoot);
         if (tabMenu) return await interruptResumedTask(hub, connection, observe, waitFor);
         const suspensionStart = performance.now();
         await waitFor(s => {
