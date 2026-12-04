@@ -99,6 +99,10 @@ export class RunnerRecovery {
     this.restore(saved, restore);
   }
   get busy() { return this.pending || this.restoring; }
+  get adoptionUnresolved() {
+    return !this.contextReconciled && (this.outcome === 'partial'
+      || this.saved?.state === 'attempting' || this.saved?.state === 'partial');
+  }
   get connectedReference() {
     const reference = this.verifiedContext?.reference;
     return !this.dirty && same(reference, this.saved?.reference) ? reference : undefined;

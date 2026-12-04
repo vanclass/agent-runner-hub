@@ -51,6 +51,7 @@ export class RunnerGeometry {
   private readonly marker;
   private suspended?: { stage: GeometrySuspension; transition?: Transition };
   get suspendedAt() { return this.suspended?.stage; }
+  get suspension() { return this.suspended; }
 
   constructor(private readonly terminal: Terminal) {
     this.marker = terminal.parser.registerOscHandler(6973, text => {

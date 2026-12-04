@@ -335,7 +335,8 @@ test('runner removal retires tab before delayed close and isolates neighbor', as
     const diagnostic = await page.evaluate(() => {
       const owner = window.__unknownLaunch, id = owner.failures[0].id;
       const session = owner.getFailure(id);
-      const result = { settled: session.terminationSettled, retryable: session.canRetryTermination, detail: session.diagnostics };
+      const result = { settled: session.terminationSettled, retryable: session.canRetryTermination,
+        detail: session.diagnostics.map(message => message.text) };
       owner.dismissFailure(id);
       return result;
     });
@@ -380,7 +381,9 @@ test('runner removal retires tab before delayed close and isolates neighbor', as
       const before = await page.evaluate(() => window.__nativeFixture.count());
       await page.locator('.termination-failures button').click();
       await expect(page.locator('.terminal-host .xterm-screen')).toBeVisible();
-      await expect(page.locator('.runner-output-diagnostic')).toContainText(mode === 'failed' ? 'termination-failed fixture exact termination failed' : 'unconfirmed');
+      await expect(page.locator('.runner-output-diagnostic').filter({
+        hasText: mode === 'failed' ? 'fixture exact termination failed' : 'unconfirmed',
+      })).toHaveCount(1);
       await page.locator('.terminal-host').evaluate(host => {
         let fiber = host[Object.keys(host).find(key => key.startsWith('__reactFiber$'))];
         for (; fiber; fiber = fiber.return) {

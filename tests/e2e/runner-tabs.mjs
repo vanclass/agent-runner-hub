@@ -52,7 +52,8 @@ export function registerRunnerTabs({ test, expect, transport, configure, create,
         await expect(row(page, 'Runner 1').locator('.status-dot.idle')).toBeVisible();
       }
       await requestExit(page);
-      await expect.poll(async () => (await tray(page)).commands).toEqual(['project_management_settle', 'destroy']);
+      await expect.poll(async () => (await tray(page)).commands)
+        .toEqual(['project_management_settle', 'workload_management_settle', 'destroy']);
       await expect(page.locator('dialog[open]')).toHaveCount(0);
     });
   }
@@ -84,7 +85,8 @@ export function registerRunnerTabs({ test, expect, transport, configure, create,
     await dialog.getByRole('button', { name: 'Exit Hub', exact: true }).click();
     await expect.poll(async () => (await tray(page)).commands).toEqual([
       'is_visible', 'is_minimized', 'show', 'set_focus', 'is_visible', 'hide',
-      'is_visible', 'is_minimized', 'show', 'set_focus', 'is_visible', 'project_management_settle', 'destroy',
+      'is_visible', 'is_minimized', 'show', 'set_focus', 'is_visible',
+      'project_management_settle', 'workload_management_settle', 'destroy',
     ]);
   });
   test('tray exit fails closed and reports a confirmation presentation error', async ({ page }) => {
@@ -236,7 +238,7 @@ export function registerRunnerTabs({ test, expect, transport, configure, create,
   });
   for (const [outcome, state] of [['suspended', 'suspended'], ['incomplete', 'attention'], ['unknown', 'unknown']]) {
     test(`runner tabs retains nonterminal ${outcome} without completion`, async ({ page }) => {
-      await ready(page); await assign(page); await home(page);
+      await ready(page, { tray: true }); await assign(page); await home(page);
       await disableConfirmation(page);
       await page.evaluate(async ({ outcome, state }) => {
         const fixture = window.__nativeFixture, s = fixture.sessions.get('pty-1');
@@ -248,6 +250,11 @@ export function registerRunnerTabs({ test, expect, transport, configure, create,
       await expect(own.locator('.status-dot')).toHaveClass(new RegExp(state));
       await expect(own.locator('.unread-completion')).toHaveCount(0);
       const evidence = await closeEvidence(page);
+      await requestExit(page);
+      const exitDialog = page.getByRole('dialog', { name: 'Exit Agent Runner Hub?' });
+      await expect(exitDialog.locator('dd')).toHaveText(outcome === 'unknown' ? 'Work status unknown' : 'Active or unresolved work');
+      await page.keyboard.press('Escape');
+      await expect(exitDialog).toHaveCount(0);
       for (const method of ['menu', 'middle']) {
         const invoker = own.locator('.nav-row');
         if (method === 'menu') await tabAction(own, 'close');

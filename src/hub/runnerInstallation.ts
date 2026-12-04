@@ -18,9 +18,10 @@ export function launchFailure(location: string, reason: unknown, verifying = fal
   const notCreated = Object.hasOwn(launchReasons, code);
   const cause = verifying && ['missing-installation', 'invalid-installation'].includes(code)
     ? msg('lifecycle.chooseInstallation') : notCreated ? msg(launchReasons[code as keyof typeof launchReasons])
-      : msg(verifying ? 'lifecycle.installationUnavailable' : 'lifecycle.launchUnknown');
-  return { notCreated, detail: msg(verifying ? 'lifecycle.verifyInstallation' : 'lifecycle.launch', {
-    location, cause, code, diagnostic: errorText(reason),
+      : verifying ? msg('lifecycle.installationUnavailable') : '';
+  return { notCreated, detail: msg(verifying ? 'lifecycle.verifyInstallation'
+    : notCreated ? 'lifecycle.launch' : 'lifecycle.launchUnknown', {
+    location, cause: !verifying && code === 'process-launch' ? '' : cause, code, diagnostic: errorText(reason),
   }) };
 }
 const storageKey = 'agent-runner-hub.installation';

@@ -167,7 +167,7 @@ async function transport(page, freshTarget, referenceOptions) {
         if (command === 'hub_instance_language' || command === 'configure_hub_tray') return;
         if (referenceOptions?.tray) {
           if (command === 'desktop_notifications_settings' || command === 'project_management_appearance') return;
-          if (command === 'project_management_settle' || command.startsWith('plugin:window|')) {
+          if (['project_management_settle', 'workload_management_settle'].includes(command) || command.startsWith('plugin:window|')) {
             const action = command.replace('plugin:window|', '');
             tray.commands.push(action);
             if (action === tray.failure) throw new Error('Fixture could not present the window');
@@ -1807,8 +1807,11 @@ test('process exit retains final output without restoring command controls', asy
     n.emit('pty-1', '\r\nfinal output\r\n');
     n.exit('pty-1', 0, { ...n.sessions.get('pty-1').control, state: 'disconnected' });
   });
-  await expect(page.getByText('Process exited (0)', { exact: true })).toHaveCount(0);
-  await expect(page.locator('textarea[data-instruction]')).toBeEditable();
+  const result = page.locator('.runner-output-result');
+  await expect(result).toContainText('Runner exited normally.');
+  await result.getByRole('button', { name: /^Dismiss message/ }).click();
+  await expect(page.locator('.runner-output-diagnostics')).toHaveCount(0);
+  await expect(page.locator('textarea[data-instruction]')).toBeDisabled();
   await expect(page.locator('.xterm-rows')).toContainText('final output');
   await expect(page.locator('.task-panel .command-button, .task-panel .shortcut-bar')).toHaveCount(0);
 });
@@ -1915,7 +1918,7 @@ test('configuration failure, launch failure and unexpected exit stay local to th
   await page.locator(`[data-runner-id="${firstId}"] .nav-row`).click();
   await expect(page.locator('.terminal-host .xterm-screen')).toBeVisible();
   await page.evaluate(() => window.__nativeFixture.exit('pty-1', 23));
-  await expect(page.getByText('Process exited (23)', { exact: true })).toHaveCount(0);
-  await expect(page.getByRole('textbox', { name: 'Runner instructions', exact: true })).toBeEditable();
+  await expect(page.locator('.runner-output-diagnostic')).toContainText('Runner exited with code 23.');
+  await expect(page.getByRole('textbox', { name: 'Runner instructions', exact: true })).toBeDisabled();
   expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual(['pty-2']);
 });

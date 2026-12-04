@@ -8,6 +8,7 @@ import '@xterm/xterm/css/xterm.css';
 
 // A logical tab keeps this presentation when its RunnerProcess is replaced.
 export class RunnerTerminalPresentation {
+  headerDismissals = new RunnerHeaderDismissals();
   readonly usesConPty = /\bWindows\b/.test(navigator.userAgent);
   readonly terminal = new Terminal({
     cursorBlink: false,
@@ -65,6 +66,7 @@ export class RunnerTerminalPresentation {
   }
 
   beginNewTab() {
+    this.headerDismissals = new RunnerHeaderDismissals();
     // Only a released pool session can reach this boundary. Keep the live
     // process's parser modes and cursor while separating the closed tab's cells.
     this.terminal.write('\x1b[2J\x1b[3J', () => this.provenance.clear());
@@ -109,3 +111,4 @@ export class RunnerTerminalPresentation {
     this.terminal.dispose();
   }
 }
+import { RunnerHeaderDismissals } from './RunnerHeaderMessages';

@@ -1,8 +1,9 @@
-import { useHubTranslation, t } from './i18n';
+import { useHubTranslation, msg, t } from './i18n';
 import { useId, useState } from 'react';
 import type { RunnerSession } from './RunnerSessions';
 import { runModeLabel } from './runModeLabel';
-import { failureDiagnostic } from './RunnerTabRestoration';
+import { failureDiagnostic, replacementDiagnostic, truncatedOutputNotice } from './RunnerTabRestoration';
+import { RunnerHeaderMessages, type RunnerHeaderMessage } from './RunnerHeaderMessages';
 import { ConfirmationDialog } from './ConfirmationDialog';
 import { RunnerLogViewport } from './RunnerLogViewport';
 
@@ -11,42 +12,45 @@ export type FailureActions = { retry: () => void; dismiss: () => void };
 export function RunnerTerminal({ session, failureActions, recover }: {
   session: RunnerSession; failureActions?: FailureActions; recover?: () => void;
 }) {
-  const { tr } = useHubTranslation();
+  useHubTranslation();
   const [showCrash, setShowCrash] = useState(false);
   const [confirmRestart, setConfirmRestart] = useState<{ session: RunnerSession; invoker: HTMLElement }>();
   const crash = session.failure;
   const showingCrash = !!crash && (session.view.status !== 'running' || session.recoveringCrash || showCrash);
   const showingSavedOutput = showingCrash && (!session.presentation.hasOutput || showCrash) && crash.output;
-  const diagnostics = session.diagnostics;
-  const retainedDiagnostic = showingCrash && crash && tr(failureDiagnostic(crash));
+  const messages: RunnerHeaderMessage[] = [];
+  const assignment = session.modeAssignment;
+  if (assignment?.state === 'pending') messages.push({
+    source: assignment, progress: true, text: msg('assignment.pending', { mode: runModeLabel(assignment.mode) }),
+  });
+  const { recovery, snapshot } = session.control;
+  const { status, exitCode, detail } = session.view;
+  const progress = session.recoveringCrash || recovery.busy && snapshot.state === 'ready' ? 'lifecycle.recovering'
+    : status === 'starting' ? 'lifecycle.starting'
+    : status === 'running' && snapshot.state === 'connecting' ? 'lifecycle.connecting' : undefined;
+  if (progress) messages.push({ source: session, text: msg(progress), progress: true });
+  if (status === 'exited' && exitCode === 0 && !detail)
+    messages.push({ source: session, text: msg('lifecycle.normalExit'), result: true });
+  if (showingCrash && crash && status === 'running') messages.push(failureDiagnostic(crash));
+  messages.push(...session.diagnostics);
+  if (showingCrash && crash) {
+    const replacement = replacementDiagnostic(crash);
+    if (replacement) messages.push(replacement);
+    if (status !== 'running') messages.push(failureDiagnostic(crash));
+    const truncated = showingSavedOutput && truncatedOutputNotice(crash);
+    if (truncated) messages.push(truncated);
+  }
+  const canOfferRecovery = !session.recoveringCrash && session.showRecover && recover;
+  const canShowCrashOutput = crash?.output && status === 'running' && !session.recoveringCrash;
   return <section className="runner-terminal" aria-label={t('terminal.label')}>
-    {session.modeAssignment?.state === 'pending' &&
-      <div className="runner-output-status" role="status">
-        {t('assignment.pending', { mode: runModeLabel(session.modeAssignment.mode) })}
-      </div>}
-    {session.control.recovery.busy && session.control.snapshot.state === 'ready' && !session.recoveringCrash &&
-      <div className="runner-output-status" role="status">{t('lifecycle.recovering')}</div>}
-    {session.control.snapshot.state === 'connecting'
-      && !session.recoveringCrash && ['starting', 'running'].includes(session.view.status) &&
-      <div className="runner-output-status" role="status">{t('lifecycle.connecting')}</div>}
-    {session.view.status === 'exited' && session.view.exitCode === 0 && !session.view.detail
-      && <div className="runner-output-status" role="status">{t('lifecycle.normalExit')}</div>}
-    {(diagnostics.length > 0 || session.showRecover || session.recoveringCrash || crash) && <div className="runner-output-diagnostics">
-      {retainedDiagnostic && session.view.status === 'running' &&
-        <div className="runner-output-diagnostic" role="alert">{retainedDiagnostic}</div>}
-      {diagnostics.map((diagnostic, index) =>
-        <div className="runner-output-diagnostic" role="alert" key={index}>{tr(diagnostic)}</div>)}
-      {crash?.replacementDiagnostic && showingCrash && !diagnostics.some(diagnostic => tr(diagnostic) === crash.replacementDiagnostic) &&
-        <div className="runner-output-diagnostic" role="alert">{crash.replacementDiagnostic}</div>}
-      {retainedDiagnostic && session.view.status !== 'running' && !diagnostics.some(diagnostic => tr(diagnostic) === retainedDiagnostic) &&
-        <div className="runner-output-diagnostic" role="alert">{retainedDiagnostic}</div>}
-      {session.recoveringCrash ? <div role="status">{t('lifecycle.recovering')}</div>
-        : session.showRecover && recover && <button type="button" disabled={!session.canRecover} onClick={event => {
+    <RunnerHeaderMessages messages={messages} dismissals={session.presentation.headerDismissals} />
+    {(canOfferRecovery || canShowCrashOutput) && <div className="terminal-tools runner-header-actions">
+      {canOfferRecovery && <button type="button" disabled={!session.canRecover} onClick={event => {
           setShowCrash(false);
           if (session.view.status === 'running') setConfirmRestart({ session, invoker: event.currentTarget });
           else recover();
         }}>{t('lifecycle.recover')}</button>}
-      {crash?.output && session.view.status === 'running' && !session.recoveringCrash && <button type="button" aria-pressed={showingCrash}
+      {canShowCrashOutput && <button type="button" aria-pressed={showingCrash}
         onClick={() => setShowCrash(!showingCrash)}>{t('lifecycle.crashOutput')}</button>}
     </div>}
     {failureActions && <div className="tab-close-actions">
@@ -59,7 +63,6 @@ export function RunnerTerminal({ session, failureActions, recover }: {
     </div>}
     {showingSavedOutput && crash ? <section className="runner-failure-output" aria-label={t('lifecycle.crashOutput')}>
       <div>{t('lifecycle.crashOutput')}</div>
-      {crash.truncated && <div>{t('lifecycle.crashOutputTruncated')}</div>}
       <pre tabIndex={0}>{showingSavedOutput}</pre>
     </section> : <RunnerLogViewport key={session.view.id} session={session} />}
     {confirmRestart?.session === session && <RunnerRecoveryConfirmation invoker={confirmRestart.invoker}

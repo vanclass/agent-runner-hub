@@ -321,7 +321,7 @@ export class RunnerPool {
     if (!this.owns(member, 'cleaning')) { finish?.('removed'); return; }
     if (!settled) {
       member.state = 'cleanup-failed';
-      member.cleanupDetail = session.diagnostics.at(-1) || msg('restart.cleanupFailed');
+      member.cleanupDetail = session.terminationIssue || msg('restart.cleanupFailed');
     } else if (preparationFailure) member.state = 'restart-failed';
     else {
       this.remove(member);
@@ -416,7 +416,7 @@ export class RunnerPool {
     const settled = await session.closeTab();
     if (!this.owns(member, 'restarting')) return 'removed' as const;
     if (!settled) {
-      const detail = session.diagnostics.at(-1) || msg('restart.cleanupFailed');
+      const detail = session.terminationIssue || msg('restart.cleanupFailed');
       member.state = 'cleanup-failed';
       member.cleanupDetail = detail;
       this.restartFailure(member, detail);

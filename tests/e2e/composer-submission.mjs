@@ -308,9 +308,9 @@ export function registerComposerSubmission({ test, expect, transport, configure,
     if (single) await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
     const feedback = {
       started: /Runner verified start/,
-      rejected: /admission rejected: FIXTURE_REJECTED/,
+      rejected: /FIXTURE_REJECTED/,
       unknown: /Runner work: unknown/,
-      'not-sent': /Instruction unsent or admission rejected/,
+      'not-sent': single ? /Instruction unsent or admission rejected/ : /Instruction was not accepted/,
     };
     if (single || outcome === 'rejected' || outcome === 'not-sent') {
       await expect(page.getByText(feedback[outcome]).first()).toBeVisible();

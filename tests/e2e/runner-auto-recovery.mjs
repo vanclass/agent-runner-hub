@@ -48,7 +48,7 @@ export function registerAutoRecovery({ test, expect, transport }) {
     await page.locator('.runner-row .nav-row').first().click();
     await page.clock.fastForward(45000);
     await expect(page.getByText('Waiting for Runner to connect…')).toBeVisible();
-    await expect(page.locator('.runner-composer textarea')).toBeDisabled();
+    await expect(page.locator('.runner-output-status').getByRole('button')).toHaveCount(0);
     await page.evaluate(async () => {
       const fixture = window.__nativeFixture;
       fixture.sessions.get('pty-1').control.state = 'ready';
@@ -56,6 +56,7 @@ export function registerAutoRecovery({ test, expect, transport }) {
     });
     await expect.poll(async () => (await calls(page)).map(call => call.reference))
       .toEqual([contexts[0].reference, contexts[1].reference]);
+    await expect(page.locator('.runner-output-status')).toHaveCount(0);
     await expect(page.locator('.runner-composer textarea')).toBeEnabled();
     expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
   });
@@ -99,6 +100,43 @@ export function registerAutoRecovery({ test, expect, transport }) {
     await expect.poll(async () => (await terminal(page))?.identity.session).toBeTruthy();
     await expect.poll(async () => (await terminal(page))?.identity.session).not.toBe(session);
     expect(await page.evaluate(() => window.__nativeFixture.closed)).toContain(session);
+  });
+
+  test('terminal header dismissal preserves crash evidence and a new identical incident appears', async ({ page }, info) => {
+    await seed(page, [undefined, undefined], { captureHubLog: true, recoveryContexts: [] });
+    const tabs = page.locator('.runner-row .nav-row');
+    await tabs.first().click();
+    await expect(page.locator('.runner-composer textarea')).toBeEnabled();
+    const diagnostic = page.locator('.runner-output-diagnostic').filter({ hasText: 'Identical native error' });
+    const recover = page.getByRole('button', { name: 'Recover', exact: true });
+    const crash = id => page.evaluate(id => {
+      const fixture = window.__nativeFixture;
+      fixture.emit(id, 'Original output from Runner\r\n');
+      fixture.exit(id, 31, undefined, { error: 'Identical native error' });
+    }, id);
+    await crash('pty-1');
+    await expect(diagnostic).toHaveCount(1);
+    await expect(diagnostic.locator('.runner-header-detail')).toHaveText('Identical native error');
+    await info.attach('terminal-header-en', { body: await page.screenshot(), contentType: 'image/png' });
+    await expect(recover).toBeEnabled();
+    await diagnostic.getByRole('button', { name: /^Dismiss message/ }).click();
+    await tabs.last().click();
+    await tabs.first().click();
+    await expect(diagnostic).toHaveCount(0);
+    await expect(recover).toBeEnabled();
+    expect((await saved(page)).tabs[0].failure).toMatchObject({ exitCode: 31, output: expect.stringContaining('Original output') });
+    expect(await page.evaluate(() => window.__nativeFixture.logRecords
+      .some(event => event.operation === 'runner-lifecycle' && event.runner === 'Exact 1' && event.actual === 'failed'))).toBe(true);
+    await recover.click();
+    await expect.poll(async () => (await terminal(page))?.identity.session).toMatch(/^pty-(?!1$)\d+$/);
+    const crashOutput = page.getByRole('button', { name: 'Crash output' });
+    await crashOutput.click();
+    await expect(retainedOutput(page)).toContainText('Original output');
+    await expect(diagnostic).toHaveCount(0);
+    await crashOutput.click();
+    await crash((await terminal(page)).identity.session);
+    await expect(diagnostic).toHaveCount(1);
+    await expect(diagnostic).toContainText('Identical native error');
   });
 
   test('transient Hub displays failed output without writing the persistent workspace', async ({ page }) => {
@@ -380,9 +418,9 @@ export function registerAutoRecovery({ test, expect, transport }) {
         const { full, identity, foreground } = await terminal(page, first);
         expect(identity.tab).toBe(initial.tabs[index].id);
         expect(foreground).toBe(2);
-        expect(full.split(first)).toHaveLength(2);
+        expect(full.split(first)).toHaveLength(launches + 1);
         expect(full.indexOf(first)).toBeLessThan(full.indexOf(second));
-        expect(full.split(second)).toHaveLength(2);
+        expect(full.split(second)).toHaveLength(launches + 1);
         if (context.history === 'incomplete')
           await expect(page.locator('.runner-output-diagnostic')).toContainText('only part of the terminal history');
       }
@@ -417,19 +455,51 @@ export function registerAutoRecovery({ test, expect, transport }) {
   });
   test('connected recovery keeps in-use work after an uncertain attempt until explicit removal', async ({ page }) => {
     const unresolved = { ...restoreRecords[2], state: 'attempting' };
-    await seed(page, [unresolved], { recoveryContexts: [
+    await seed(page, [unresolved], { tray: true, recoveryContexts: [
       { ...contexts[2], observation: { ownership: 'in_use', code: 'RECOVERY_IN_USE' } },
     ] });
     await page.locator('.runner-row .nav-row').click();
     await expect(page.locator('.runner-output-diagnostic')).toContainText('RECOVERY_IN_USE');
-    await expect(page.locator('.runner-output-diagnostic')).toContainText('/recover');
+    await expect(page.locator('.runner-output-diagnostic')).not.toContainText('/recover');
     await expect(page.locator('.runner-composer textarea')).toBeEnabled();
     expect((await saved(page)).tabs[0].recovery).toEqual(unresolved);
     expect(await calls(page)).toEqual([]);
+    await page.evaluate(() => window.__nativeFixture.nativeEvent('hub-exit-requested'));
+    await expect(page.getByRole('dialog', { name: 'Exit Agent Runner Hub?' }).locator('dd')).toHaveText('Work status unknown');
+    await page.keyboard.press('Escape');
     await page.locator('.runner-row .nav-row').click({ button: 'middle' });
+    await expect(page.locator('#tab-close-consequence')).toContainText('The current work state cannot be confirmed.', { timeout: 2500 });
     await page.getByRole('dialog').locator('.tab-close-confirm').click();
     await page.reload();
     await expect(page.locator('.runner-row')).toHaveCount(0);
+  });
+
+  test('failed recovery with verified idle work shows the settled tab-close consequence', async ({ page }, info) => {
+    const record = restoreRecords[2];
+    await seed(page, [record], { recoveryContexts: [] }, [{ manualRecoveryRequired: true }]);
+    const row = page.locator('.runner-row');
+    await row.locator('.nav-row').click();
+    await expect(page.locator('.runner-header-detail')).toContainText('RECOVERY_ELIGIBILITY_UNVERIFIED');
+    await expect(row.locator('.status-dot.idle')).toBeVisible();
+    expect(await calls(page)).toEqual([]);
+    expect((await saved(page)).tabs[0]).toMatchObject({ recovery: record, manualRecoveryRequired: true });
+    await chooseAppPreference(page, 'settings', 'language', 'ko');
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('alert')).toContainText('저장된 작업이 복구 가능한지 확인하지 못했습니다.');
+    await info.attach('terminal-header-ko', { body: await page.screenshot(), contentType: 'image/png' });
+    await page.getByRole('button', { name: /^메시지 닫기/ }).click();
+    await page.getByRole('navigation').locator('.nav-row').first().click();
+    await row.locator('.nav-row').click();
+    await page.evaluate(() => window.__nativeFixture.publish('pty-1', true));
+    await chooseAppPreference(page, 'settings', 'language', 'en');
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.runner-output-diagnostics')).toHaveCount(0);
+    expect((await saved(page)).tabs[0].recovery).toEqual(record);
+    await tabAction(row, 'close');
+    await expect(page.locator('#tab-close-consequence')).toHaveText('Closing this tab discards any unsaved input in it.');
+    await page.getByRole('dialog').locator('.tab-close-confirm').click();
+    await expect(row).toHaveCount(0);
+    await expect.poll(() => page.evaluate(() => window.__nativeFixture.closed)).toContain('pty-1');
   });
   async function publishReplacement(page, replacement, referenceField, connectedFirst, unresolved) {
     const notify = (status, id = 'fixture-work') => page.evaluate(({ replacement, status, referenceField, id }) => {
