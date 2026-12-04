@@ -294,7 +294,7 @@ export class RunnerSession {
       if (event.kind === 'exit') this.processExited(event.exit);
       else if (event.kind === 'started') this.update({ status: 'running', exitCode: undefined });
       else this.processLaunchFailed(event.detail);
-    }, (bytes, consumed) => {
+    }, (bytes, consumed, provenance) => {
       if (this.disposed) { consumed(); return; }
       if (this.replacementOutputPending) {
         this.replacementOutputPending = false;
@@ -302,7 +302,7 @@ export class RunnerSession {
           if (!this.disposed) this.processOutputStart = this.terminal.registerMarker(0);
         });
       }
-      this.presentation.write(bytes, () => { this.geometry?.parsedBatch(); consumed(); });
+      this.presentation.write(bytes, () => { this.geometry?.parsedBatch(); consumed(); }, provenance);
     }, reason => this.error(reason));
     this.quick = new RunnerQuickConfig(this.control, () => this.hubSelections,
       initialMode => !this.disposed && !this.reservation && !this.view.closing && this.view.status === 'running'

@@ -197,7 +197,7 @@ impl Harness {
     fn accept(&mut self, event: PtyEvent) {
         match event {
             PtyEvent::Control { id, update } => self.updates.entry(id).or_default().push(update),
-            PtyEvent::Output { id, sequence, bytes } => {
+            PtyEvent::Output { id, sequence, bytes, .. } => {
                 self.output.entry(id.clone()).or_default().extend(bytes);
                 self.sessions.owned(&id, "test-window").unwrap().acknowledge(sequence).unwrap();
             }

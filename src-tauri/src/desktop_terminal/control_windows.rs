@@ -18,7 +18,7 @@ struct SubmitError { detail: String, unknown: bool }
 impl From<&str> for SubmitError {
     fn from(detail: &str) -> Self { Self { detail: detail.into(), unknown: false } }
 }
-fn random_hex<const N: usize>() -> Result<String, String> {
+pub(crate) fn random_hex<const N: usize>() -> Result<String, String> {
     let mut bytes = [0u8; N];
     if unsafe { BCryptGenRandom(std::ptr::null_mut(), bytes.as_mut_ptr(), bytes.len() as u32,
         BCRYPT_USE_SYSTEM_PREFERRED_RNG) } != 0 { return Err("Secure Runner identity generation failed".into()); }

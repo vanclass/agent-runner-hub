@@ -26,10 +26,18 @@ pub struct OpenRequest {
 }
 
 #[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PtyProvenance {
+    stream_id: String,
+    workspace: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum PtyEvent {
     Control { id: String, update: control::Update },
-    Output { id: String, sequence: u64, bytes: Vec<u8> },
+    Output { id: String, sequence: u64, bytes: Vec<u8>,
+        #[serde(skip_serializing_if = "Option::is_none")] provenance: Option<PtyProvenance> },
     Exit { id: String, code: Option<u32>, error: Option<String>, settled: bool,
         #[serde(rename = "terminationError", skip_serializing_if = "Option::is_none")]
         termination_error: Option<String>,
@@ -398,6 +406,16 @@ impl Sessions {
         for (key, value) in request.env { command.env(key, value); }
         command.env("TERM", "xterm-256color");
         #[cfg(windows)]
+        let mut provenance = if contained {
+            let stream_id = control::random_hex::<16>()?;
+            let workspace = command.get_cwd().ok_or_else(|| "Missing verified Runner Workspace".to_string())?
+                .to_string_lossy().into_owned();
+            command.env("AGENT_RUNNER_PTY_PROVENANCE", &stream_id);
+            Some(PtyProvenance { stream_id, workspace })
+        } else { None };
+        #[cfg(not(windows))]
+        let mut provenance = None;
+        #[cfg(windows)]
         let control_launch = if contained { Some(control::Launch::new(&mut command)?) } else { None };
         *session.master.lock().unwrap() = Some(pair.master);
         *session.writer.lock().unwrap() = Some(writer);
@@ -430,7 +448,9 @@ impl Sessions {
                 }
                 if forwarded.is_empty() || output_session.closing.load(Ordering::Acquire) { continue; }
                 sequence += 1;
-                if let Err(error) = output_sink(PtyEvent::Output { id: output_id.clone(), sequence, bytes: forwarded }) {
+                if let Err(error) = output_sink(PtyEvent::Output {
+                    id: output_id.clone(), sequence, bytes: forwarded, provenance: provenance.take(),
+                }) {
                     let _ = output_session.close();
                     delivery_error = Some(error);
                     continue;

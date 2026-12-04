@@ -14,6 +14,8 @@ import { subagentRun } from '../../tests/native/webdriver/subagent.mjs';
 import { terminalCommands } from '../../tests/native/webdriver/terminal-presentation.mjs';
 import { terminalGeometryCase } from '../../tests/native/webdriver/terminal-geometry.mjs';
 import { parallelRecoveryCase, runnerToastCase, semanticWorkCase } from '../../tests/native/webdriver/semantic-work.mjs';
+import { replayProvenanceCase } from '../../tests/native/webdriver/runner-replay-provenance.mjs';
+import { claudeResumptionCase } from '../../tests/native/webdriver/claude-resumption.mjs';
 import { singleEntryIssueCase } from '../../tests/native/webdriver/single-entry-issue.mjs';
 import { issueSidebarLifecycle } from '../../tests/native/webdriver/issue-sidebar-lifecycle.mjs';
 import { domInteractions } from '../../tests/native/webdriver/dom-interactions.mjs';
@@ -73,6 +75,8 @@ export async function runProbe(args, { smoke = false } = {}) {
   cases.push(attachmentWorkCase(runnerRoot, root));
   cases.push(backgroundWorkspace(runnerRoot), runnerPoolCase(runnerRoot), domainLocalAdd(runnerRoot));
   cases.push(parallelRecoveryCase(runnerRoot, root));
+  cases.push(replayProvenanceCase(runnerRoot));
+  cases.push(claudeResumptionCase(runnerRoot));
   cases.push(menuPresentation(runnerRoot));
   cases.push(quickSettings(runnerRoot));
   cases.push(taskInterruptCase(runnerRoot, values.get('--task-target')));

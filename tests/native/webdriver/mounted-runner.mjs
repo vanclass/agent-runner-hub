@@ -17,6 +17,54 @@ export function mountedRunner(browser, operation, argument) {
       const identity = { tab, session: session.control.sessionId };
       switch (operation) {
         case 'identity': return identity;
+        case 'trace-pty-provenance': {
+          if (window.__ptyProvenanceTrace) return false;
+          const trace = { frames: [], removedRows: 0 };
+          terminal.parser.registerOscHandler(6975, body => {
+            try {
+              const { stream_id, writer_id, batch, index, event, origin, placed, count } = JSON.parse(body);
+              trace.frames.push({ stream_id, writer_id, batch, index, event, origin, placed, count });
+            } catch { /* Keep malformed metadata out of the retained trace. */ }
+            return false;
+          });
+          terminal._core._bufferService.buffers.normal.lines.onDelete(event => {
+            trace.removedRows += event.amount;
+          });
+          window.__ptyProvenanceTrace = trace;
+          return true;
+        }
+        case 'pty-provenance-state':
+          return { stream: session.presentation.provenance.stream, ...window.__ptyProvenanceTrace };
+        case 'retire-runner-for-fixture': return (async () => {
+          session.control.tabClosing = true;
+          if (!await session.process.close()) throw new Error('Original fixture PTY did not settle');
+          await session.presentation.drained();
+          return true;
+        })();
+        case 'open-terminal-fixture': return (async () => {
+          const previous = window.__terminalFixture?.process;
+          if (!session.process.settled || (previous && !previous.settled))
+            throw new Error('Retire the exact previous owner before binding the fixture');
+          const state = {};
+          let first = true;
+          const process = new session.process.constructor({ start() {}, receive() {} },
+            event => { state.event = event; },
+            (bytes, ack) => {
+              const provenance = first ? argument.provenance : undefined;
+              if (first) session.presentation.beginReplacementOutput(() => {});
+              first = false;
+              session.presentation.write(bytes, ack, provenance);
+            },
+            reason => { state.error = String(reason); });
+          window.__terminalFixture = { process, state };
+          const { cols, rows } = terminal;
+          await process.open({ ...argument.request, cols, rows });
+          return { id: process.pty?.id, cols, rows, ...state };
+        })();
+        case 'terminal-fixture-state': return window.__terminalFixture && {
+          ...window.__terminalFixture.state, cursor: [terminal.buffer.active.cursorX, terminal.buffer.active.cursorY],
+        };
+        case 'close-terminal-fixture': return window.__terminalFixture?.process.close();
         case 'retain-work-session': {
           if (identity.tab !== argument.tab || identity.session !== argument.session
             || session.control.snapshot.features?.generation !== argument.generation) return false;

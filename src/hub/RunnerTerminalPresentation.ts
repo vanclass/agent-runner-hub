@@ -1,6 +1,8 @@
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
+import type { PtyProvenance } from '../../.project-config/managed/web-app-desktop/terminal/bridge';
 import { RunnerLogViewportState } from './runnerLogViewportState';
+import { RunnerPtyProvenance } from './runnerPtyProvenance';
 import { terminalPalettes, type TerminalTheme } from './terminalTheme';
 import '@xterm/xterm/css/xterm.css';
 
@@ -17,6 +19,7 @@ export class RunnerTerminalPresentation {
     theme: terminalPalettes.light,
   });
   readonly logViewport = new RunnerLogViewportState(this.terminal);
+  private readonly provenance = new RunnerPtyProvenance(this.terminal);
   private readonly fit = new FitAddon();
   private host?: HTMLElement;
   private outputReceived = false;
@@ -26,9 +29,10 @@ export class RunnerTerminalPresentation {
     this.terminal.loadAddon(this.fit);
   }
 
-  write(bytes: Uint8Array, parsed: () => void) {
+  write(bytes: Uint8Array, parsed: () => void, stream?: PtyProvenance) {
     this.outputReceived = true;
-    this.terminal.write(bytes, parsed);
+    if (stream) this.provenance.begin(stream);
+    this.provenance.write(bytes, parsed);
   }
 
   drained() {
@@ -36,6 +40,7 @@ export class RunnerTerminalPresentation {
   }
 
   beginReplacementOutput(boundary: () => void) {
+    this.provenance.begin();
     const { terminal } = this;
     const buffer = terminal.buffer.normal;
     let occupied = buffer.cursorY;
@@ -53,13 +58,16 @@ export class RunnerTerminalPresentation {
     // screen, and reset modes without discarding the normal buffer. Scroll the old
     // viewport into history before a new native cursor starts at row 1, column 1.
     terminal.write('\x18\x1b[?1049l\x1b[!p\x1b[?25l'
-      + '\x1b[' + terminal.rows + ';1H' + '\n'.repeat(occupied) + '\x1b[H', boundary);
+      + '\x1b[' + terminal.rows + ';1H' + '\n'.repeat(occupied) + '\x1b[H', () => {
+      this.provenance.parsed();
+      boundary();
+    });
   }
 
   beginNewTab() {
     // Only a released pool session can reach this boundary. Keep the live
     // process's parser modes and cursor while separating the closed tab's cells.
-    this.terminal.write('\x1b[2J\x1b[3J');
+    this.terminal.write('\x1b[2J\x1b[3J', () => this.provenance.clear());
     this.outputReceived = false;
     this.logViewport.reset();
   }
@@ -96,5 +104,8 @@ export class RunnerTerminalPresentation {
     this.terminal.element?.style.setProperty('background-color', this.terminal.options.theme!.background!);
   }
 
-  dispose() { this.terminal.dispose(); }
+  dispose() {
+    this.provenance.dispose();
+    this.terminal.dispose();
+  }
 }

@@ -46,6 +46,8 @@ type ImageCompletion = std::sync::mpsc::Sender<Result<generated_images::Reply, g
 mod windows;
 #[cfg(windows)]
 pub use windows::{Client, Launch};
+#[cfg(windows)]
+pub(super) use windows::random_hex;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct CommandView {

@@ -36,11 +36,13 @@ import { registerInstructionHistory } from './instruction-history.mjs';
 import { registerHubFileDrop } from './hub-file-drop.mjs';
 import { registerGeneratedConsumer } from './generated-consumer.mjs';
 import { registerAccountUsage } from './account-usage.mjs';
+import { registerPtyProvenance } from './runner-pty-provenance.mjs';
 
 test.setTimeout(90_000);
 test.use({ navigationTimeout: 60_000 });
 registerGeneratedConsumer({ test, expect, transport, configure, generatedFixture });
 registerAccountUsage({ test, expect, transport, configure, create: createPrepared });
+registerPtyProvenance({ test, expect, transport });
 registerPtyViewport({ test, expect, transport, configure, create: createWork });
 registerComposerSubmission({ test, expect, transport, configure, create: createWork });
 registerInstructionHistory({ test, expect, transport, configure, create: createWork });
@@ -118,9 +120,10 @@ async function transport(page, freshTarget, referenceOptions) {
       })) });
     let count = 0, callback = 0, failNext = false, failWrite = false, serial = 0, alignNew = false;
     let writeGate, releaseWrite;
-    const emit = (id, text) => {
+    const emit = (id, text, provenance) => {
       const session = sessions.get(id);
-      session.channel.onmessage({ type: 'output', id, sequence: ++session.sequence, bytes: [...new TextEncoder().encode(text)] });
+      const bytes = typeof text === 'string' ? [...new TextEncoder().encode(text)] : text;
+      session.channel.onmessage({ type: 'output', id, sequence: ++session.sequence, bytes, provenance });
     };
     const exit = (id, code = 0, control, result = {}) =>
       sessions.get(id).channel.onmessage({ type: 'exit', id, code, error: null, settled: true, control, ...result });

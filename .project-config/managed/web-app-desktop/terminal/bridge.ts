@@ -7,7 +7,9 @@ export type PtyRequest = {
 };
 export type PtyExit = { id: string; code: number | null; error: string | null;
   settled: boolean; terminationError?: string };
-type PtyEvent = ({ type: 'output'; id: string; sequence: number; bytes: number[] })
+export type PtyProvenance = { streamId: string; workspace: string };
+export type PtyOutput = (bytes: Uint8Array, consumed: () => void, provenance?: PtyProvenance) => void;
+type PtyEvent = ({ type: 'output'; id: string; sequence: number; bytes: number[]; provenance?: PtyProvenance })
   | { type: 'control'; id: string; update: unknown }
   | ({ type: 'exit' } & PtyExit);
 export type Pty = {
@@ -17,7 +19,7 @@ export type Pty = {
   close(): Promise<boolean>;
 };
 
-export async function openPty(request: PtyRequest, output: (bytes: Uint8Array, consumed: () => void) => void,
+export async function openPty(request: PtyRequest, output: PtyOutput,
   exit: (event: PtyExit) => void, error: (reason: unknown) => void,
   control?: (id: string, update: unknown) => void): Promise<Pty> {
   let exited = false, settled = false;
@@ -28,7 +30,7 @@ export async function openPty(request: PtyRequest, output: (bytes: Uint8Array, c
     // Acknowledge after xterm consumes this batch; the Rust reader bounds queued output.
     try { output(new Uint8Array(event.bytes), () => {
       void invoke('pty_ack', { id: event.id, sequence: event.sequence }).catch(reason => { if (!exited) error(reason); });
-    }); } catch (reason) {
+    }, event.provenance); } catch (reason) {
       error(reason);
       void invoke('pty_close', { id: event.id }).catch(error);
     }

@@ -1,4 +1,4 @@
-import { openPty, type Pty, type PtyExit, type PtyRequest } from '../../.project-config/managed/web-app-desktop/terminal/bridge';
+import { openPty, type Pty, type PtyExit, type PtyOutput, type PtyRequest } from '../../.project-config/managed/web-app-desktop/terminal/bridge';
 import { errorText, msg, type HubText } from './i18n';
 import { launchFailure } from './runnerInstallation';
 
@@ -20,7 +20,7 @@ export class RunnerProcess {
 
   constructor(private control: { start(id: string): void; receive(update: unknown): void },
     private event: (event: ProcessEvent) => void,
-    private output: (bytes: Uint8Array, consumed: () => void) => void,
+    private output: PtyOutput,
     private error: (reason: unknown) => void) {}
 
   write(bytes: Uint8Array) {
