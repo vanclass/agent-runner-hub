@@ -240,7 +240,9 @@ Tabs with authoritative pre-spawn rejection or verified exit can be removed imme
 
 The Hub terminal header presents startup and connection, recovery and replay, submission and mode assignment, terminal sizing, process exit and termination, and retained crash and replacement messages. Localized summaries precede technical details. Progress follows its operation. Results and diagnostics can be dismissed individually.
 
-For fresh Task Run submissions, the Hub drops redundant header alerts for `TARGET_BINDING_MISMATCH` and `TARGET_REQUIRED` once the same tab has parsed the submitted instruction and the matching Runner diagnostic. The former includes `validate_target_binding` and the `/target` and `/clear` recovery commands. The latter includes `resolve_prompt_target` and guidance to add a leading `Target` block. The correlated Work rejection and Hub Log remain available.
+For fresh Task Run submissions, the Hub drops redundant header alerts for `TARGET_BINDING_MISMATCH` and `TARGET_REQUIRED` once the same tab has parsed the submitted instruction card and the matching Runner rejection tree. The former includes `validate_target_binding` and the `/target` and `/clear` recovery commands. The latter includes `resolve_prompt_target` and guidance to add a leading `Target` block. Diagnostic fields are separate from card rows, even when they repeat the text of a short instruction.
+
+A ready, unbound Subagent Run can also accept a dispatch and then reject it with `TARGET_BINDING_REQUIRED`. For that route the same tab must parse the submitted card followed by the complete localized Runner console message with `/target` and resubmission guidance. The correlated Work rejection and Hub Log remain available.
 
 An earlier attempt with unconfirmed output can keep a repeated rejection ambiguous within the current tab presentation. A later submission with a distinguishable card and matching diagnostic can still suppress its own duplicate. Receipt-only rejections, ambiguous or missing output, local preparation failures and uncertain delivery keep their existing feedback. See [composer submission checks](../../tests/e2e/composer-submission.mjs).
 

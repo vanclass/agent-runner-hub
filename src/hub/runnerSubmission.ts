@@ -14,28 +14,54 @@ export function targetRejectionCode(receipt: SubmissionReceipt) {
   const { submission, work } = receipt;
   if (submission?.phase === 'completed' && submission.state === 'accepted'
     && work?.origin === 'api' && work.submission_request_id === submission.id
-    && work.run_mode === 'task-run' && work.owner === 'input_admission'
+    && work.owner === 'input_admission'
     && work.admission === 'rejected' && work.state === 'rejected' && work.terminal
-    && work.work_id === null && work.started_event_id === 0
-    && (work.code === 'TARGET_BINDING_MISMATCH' || work.code === 'TARGET_REQUIRED')) return work.code;
+    && work.work_id === null && work.started_event_id === 0) {
+    if (work.run_mode === 'task-run'
+      && (work.code === 'TARGET_BINDING_MISMATCH' || work.code === 'TARGET_REQUIRED')) return work.code;
+    if (work.run_mode === 'subagent-run' && work.code === 'TARGET_BINDING_REQUIRED') return work.code;
+  }
 }
 
 export const instructionCardKey = (instruction: string) => instruction.replace(/\s/g, '');
 
-export function hasTargetRejectionDiagnostic(output: string, card: string, code: NonNullable<ReturnType<typeof targetRejectionCode>>) {
-  const normalized = instructionCardKey(output);
-  const cardStart = normalized.indexOf(card);
-  if (!card || cardStart < 0 || normalized.indexOf(card, cardStart + 1) >= 0) return false;
-  const blocks = normalized.slice(cardStart + card.length).split('\u2022').slice(1);
-  const rejection = blocks.find(block => /\u251c[^:\u251c\u2514]+:TARGET_(?:BINDING_MISMATCH|REQUIRED)\u251c/.test(block));
-  if (!rejection) return false;
-  return code === 'TARGET_REQUIRED'
-    ? /\u251c[^:\u251c\u2514]+:TARGET_REQUIRED\u251c/.test(rejection)
-      && /\u251c[^:\u251c\u2514]+:resolve_prompt_target[\u251c\u2514]/.test(rejection)
-      && /\u2514[^:\u251c\u2514]+:[^\u251c\u2514]*Target[^\u251c\u2514]*[.。]/.test(rejection)
-    : /\u251c[^:\u251c\u2514]+:TARGET_BINDING_MISMATCH\u251c/.test(rejection)
-    && /\u251c[^:\u251c\u2514]+:validate_target_binding[\u251c\u2514]/.test(rejection)
-    && /\u2514[^:\u251c\u2514]+:[^\u251c\u2514]*\/target[^\u251c\u2514]*\/clear/.test(rejection);
+// This Runner route publishes a localized console line without the structured rejection tree.
+const subagentTargetGuidance = new Set([
+  'No Target selected. Use /target, then submit your instruction again. Your input is retained.',
+  'Target이 선택되지 않았습니다. /target으로 선택한 뒤 지시를 다시 제출하세요. 입력은 보존됩니다.',
+].map(instructionCardKey));
+
+export function hasTargetRejectionDiagnostic(lines: string[], instruction: string,
+  code: NonNullable<ReturnType<typeof targetRejectionCode>>) {
+  const card = instruction.trim().split(/\r\n?|\n/).map(instructionCardKey);
+  const rows = lines.map(instructionCardKey);
+  const diagnostics: { start: number; matches: boolean }[] = [];
+  const cardRows: (string | undefined)[] = [...rows];
+  for (let index = 0; index < rows.length; index++) {
+    if (code === 'TARGET_BINDING_REQUIRED') {
+      if (subagentTargetGuidance.has(rows[index])) diagnostics.push({ start: index, matches: true });
+      continue;
+    }
+    if (!rows[index].startsWith('\u2022')) continue;
+    let end = index + 1;
+    while (rows[end]?.startsWith('\u251c')) end++;
+    const branch = rows.slice(index + 1, end);
+    const reported = branch.find(row => /^\u251c[^:]+:TARGET_(BINDING_MISMATCH|REQUIRED)$/.test(row));
+    if (!reported) continue;
+    const operation = code === 'TARGET_REQUIRED' ? 'resolve_prompt_target' : 'validate_target_binding';
+    const action = code === 'TARGET_REQUIRED' ? /^\u2514[^:]+:.*Target.*[.。]$/
+      : /^\u2514[^:]+:.*\/target.*\/clear/;
+    diagnostics.push({ start: index, matches: reported.endsWith(':' + code)
+      && branch.some(row => /^\u251c[^:]+:/.test(row) && row.endsWith(':' + operation))
+      && action.test(rows[end] ?? '') });
+    // The rejection tree can quote the instruction. Only separate card rows can prove an echo.
+    cardRows.fill(undefined, index, rows[end]?.startsWith('\u2514') ? end + 1 : end);
+  }
+  const cards = cardRows.flatMap((_, index) =>
+    card.every((row, offset) => row === cardRows[index + offset]) ? [index + card.length] : []);
+  if (cards.length !== 1) return false;
+  const following = diagnostics.filter(diagnostic => diagnostic.start >= cards[0]);
+  return following.length === 1 && following[0].matches;
 }
 
 export function submissionOutcome(control: RunnerControl, receipt: SubmissionReceipt, name: string) {

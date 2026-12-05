@@ -69,7 +69,7 @@ export class RunnerSession {
   readonly failedDrafts = new FailedSubmissionDrafts();
   private readonly receipts = new Map<SubmissionReceipt, { selection?: RunnerReferenceSelection;
     restore: (staged?: boolean, retainText?: boolean) => void; detail: RunnerView['detail'] }>();
-  private submissionOutput?: { marker?: IMarker; card: string; receipt?: WorkAttempt; detail?: RunnerView['detail'] };
+  private submissionOutput?: { marker?: IMarker; instruction: string; receipt?: WorkAttempt; detail?: RunnerView['detail'] };
   private readonly confirmedSubmissionOutput = new WeakSet<WorkAttempt>();
   private draftRevision = 0;
 
@@ -623,7 +623,7 @@ export class RunnerSession {
   private beginSubmissionOutput(instruction: string) {
     this.submissionOutput?.marker?.dispose();
     const output: NonNullable<RunnerSession['submissionOutput']> = {
-      card: instructionCardKey(instruction), marker: this.terminal.registerMarker(),
+      instruction, marker: this.terminal.registerMarker(),
     };
     this.submissionOutput = output;
     return output;
@@ -634,6 +634,7 @@ export class RunnerSession {
     const receipt = output.receipt;
     const code = targetRejectionCode(receipt);
     if (!code) return false;
+    const card = instructionCardKey(output.instruction);
     // Work history is scoped to the current tab presentation. A late diagnostic can
     // match a repeat of the same card and code, even after intervening submissions.
     const ambiguous = this.control.work.presentedAttempts.some(prior => {
@@ -641,17 +642,20 @@ export class RunnerSession {
         return false;
       const priorCard = instructionCardKey(prior.instruction);
       return (prior.uncertain || targetRejectionCode(prior) === code)
-        && (priorCard.includes(output.card) || output.card.includes(priorCard));
+        && (priorCard.includes(card) || card.includes(priorCard));
     });
     if (ambiguous) return false;
     const buffer = this.terminal.buffer.normal;
     if (this.terminal.buffer.active.type !== 'normal') return false;
-    const lines = [];
+    const lines: string[] = [];
     for (let index = output.marker.line; index <= buffer.baseY + buffer.cursorY; index++) {
       const line = buffer.getLine(index);
-      if (line) lines.push(line.translateToString(true));
+      if (!line) continue;
+      const text = line.translateToString(true);
+      if (line.isWrapped && lines.length) lines[lines.length - 1] += text;
+      else lines.push(text);
     }
-    if (!hasTargetRejectionDiagnostic(lines.join('\n'), output.card, code)) return false;
+    if (!hasTargetRejectionDiagnostic(lines, output.instruction, code)) return false;
     this.confirmedSubmissionOutput.add(receipt);
     output.marker.dispose();
     return true;
@@ -763,7 +767,8 @@ export class RunnerSession {
     } else {
       await this.prepareInstruction(brief, destination, selection);
       const lease = selection.deliveryLease;
-      const output = !brief && control.snapshot.observation?.run_mode === 'task-run'
+      const mode = control.snapshot.observation?.run_mode;
+      const output = !brief && (mode === 'task-run' || mode === 'subagent-run')
         ? this.beginSubmissionOutput(text) : undefined;
       receipt = brief ? await control.brief.submit(text, lease) : await control.work.submit(text, lease);
       if (output && 'notSent' in receipt) output.receipt = receipt;
