@@ -567,6 +567,9 @@ impl Protocol {
             if !superseded { self.complete_observation(); }
             self.discover_events(&packet["capabilities"]);
         }
+        if self.awaiting_event_coverage() {
+            self.snapshot.activity = Activity::Unknown;
+        }
         Ok(())
     }
     fn apply_observation(snapshot: &mut Snapshot, observed_at: &mut Option<Instant>, value: &Value,

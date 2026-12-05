@@ -4,10 +4,16 @@ export function registerRunnerStatus({ test, expect, transport, configure, creat
     await transport(page, undefined, { auto: true, work: true });
     await configure(page); await create(page);
     const marker = page.locator('.runner-row .status-dot');
-    const set = (activity, { partial = false, groups } = {}) => page.evaluate(async ({ activity, partial, groups }) => {
+    const set = (activity, { partial = false, groups, failure = false, incomplete = false } = {}) => page.evaluate(async ({
+      activity, partial, groups, failure, incomplete,
+    }) => {
       const fixture = window.__nativeFixture;
-      const { control, feature } = fixture.sessions.get('pty-1');
+      const session = fixture.sessions.get('pty-1');
+      const { control, feature } = session;
       control.activity = activity;
+      control.observationFailure = failure ? { requestId: 901, status: 'failure', phase: 'completed', code: 'DISPATCH_FAILED' } : null;
+      session.incomplete = incomplete;
+      session.subscription = incomplete ? null : undefined;
       const full = control.observation ?? window.__savedStatusObservation;
       if (groups === undefined) delete full.issue_run_activity_groups;
       else full.issue_run_activity_groups = groups;
@@ -18,7 +24,7 @@ export function registerRunnerStatus({ test, expect, transport, configure, creat
       window.__savedStatusObservation = full;
       control.observation = partial ? null : full;
       await fixture.publish('pty-1');
-    }, { activity, partial, groups });
+    }, { activity, partial, groups, failure, incomplete });
     await expect(marker).toHaveAccessibleName('Verified idle');
     await set('running'); // Preparation, before Work or an Interpreter starts.
     await expect(marker).toHaveAccessibleName('Running');
@@ -37,6 +43,10 @@ export function registerRunnerStatus({ test, expect, transport, configure, creat
     await expect(marker).toHaveAccessibleName('IssueRun needs your response or approval');
     await set('attention', { partial: true });
     await expect(marker).toHaveAccessibleName('Needs attention');
+    await set('attention', { partial: true, failure: true });
+    await expect(marker).toHaveAccessibleName('Needs attention');
+    await set('unknown', { partial: true, failure: true, incomplete: true });
+    await expect(marker).toHaveAccessibleName('Status unknown');
     await set('suspended');
     await expect(marker).toHaveAccessibleName('Suspended');
     await set('running');
@@ -55,6 +65,11 @@ export function registerRunnerStatus({ test, expect, transport, configure, creat
     await expect(marker).toHaveAccessibleName('Status unknown');
     await set('mixed', { groups: { active: 1, suspended: 2 } });
     await expect(marker).toHaveAccessibleName('Mixed · Running 1 · Suspended 2');
+    await set('unknown', { groups: { active: 1, suspended: 2 }, incomplete: true });
+    await expect(marker).toHaveAccessibleName('Status unknown');
+    await expect(marker).not.toHaveAttribute('title', /Mixed/);
+    await set('suspended');
+    await expect(marker).toHaveAccessibleName('Suspended');
     await set('idle', { groups: { active: 2, suspended: 1 } });
     await expect(marker).toHaveClass('status-dot idle');
     await expect(marker).not.toHaveAttribute('title', /Mixed/);

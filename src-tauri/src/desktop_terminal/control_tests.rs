@@ -151,6 +151,8 @@ fn event_coverage_precedes_baseline_and_gap_restarts_delivery() {
         "payload":{"observation":observation()}})
         .as_object().unwrap().clone());
     event["payload"]["observation"]["selection"]["model"] = json!("pushed");
+    event["payload"]["observation"]["activity"] = json!("mixed");
+    event["payload"]["observation"]["issue_run_activity_groups"] = json!({"active":2,"suspended":1});
     event["payload"]["observation"]["account_exhaustion"] = json!(true);
     event["payload"]["observation"]["auto_resume"] = json!({
         "enabled": true, "phase": "waiting", "mode": "custom_interval"
@@ -175,27 +177,58 @@ fn event_coverage_precedes_baseline_and_gap_restarts_delivery() {
     let auto_resume = unknown.auto_resume.as_ref().unwrap();
     assert!(auto_resume.enabled.is_none() && auto_resume.phase.is_none() && auto_resume.mode.is_none());
     assert!(p.follow_up("private-key").unwrap().is_none());
+    p.request(None, "private-key").unwrap();
+    let mut failure = packet(p.next, "failure", "completed");
+    failure["code"] = json!("DISPATCH_FAILED");
+    p.response(failure).unwrap();
+    assert!(!p.snapshot.observation_current && !p.snapshot.delivery_incomplete);
+    assert_eq!(p.snapshot.activity, Activity::Mixed);
+    assert_eq!(p.snapshot.observation.as_ref().unwrap().issue_run_activity_groups.as_ref().unwrap().active, 2);
+
+    p.request(None, "private-key").unwrap();
+    p.written_bytes = p.queued_bytes;
+    let obsolete = p.next;
     event["sequence"] = json!(4);
     assert!(p.notification(event.clone()).unwrap().is_none());
     assert!(p.snapshot.coverage.is_empty() && p.snapshot.delivery_incomplete);
+    assert_eq!(p.snapshot.activity, Activity::Unknown);
+    let serial = p.snapshot.observation_serial;
+    initial["request_id"] = json!(obsolete);
+    initial["observation"]["activity"] = json!("running");
+    p.response(initial.clone()).unwrap();
+    assert_eq!(p.snapshot.observation_serial, serial);
+    assert_eq!(p.snapshot.activity, Activity::Unknown);
     assert!(p.notification(event.clone()).unwrap().is_none());
     let replacement: Value = serde_json::from_slice(&p.follow_up("private-key").unwrap().unwrap()).unwrap();
     assert_eq!(replacement["operation"], "events.subscribe");
     let id = replacement["request_id"].as_u64().unwrap();
+    p.request(None, "private-key").unwrap();
+    initial["request_id"] = json!(p.next);
     reply["request_id"] = json!(id);
     reply["subscription_id"] = json!(id);
     p.response(reply).unwrap();
+    p.response(initial.clone()).unwrap();
     assert!(p.snapshot.delivery_incomplete && !p.snapshot.observation_current);
+    assert_eq!(p.snapshot.activity, Activity::Unknown);
     let baseline: Value = serde_json::from_slice(&p.follow_up("private-key").unwrap().unwrap()).unwrap();
     assert_eq!(baseline["operation"], "observe");
-    initial["request_id"] = baseline["request_id"].clone();
-    p.response(initial).unwrap();
-    assert!(p.snapshot.observation_current && !p.snapshot.delivery_incomplete);
+    let mut partial = packet(baseline["request_id"].as_u64().unwrap(), "accepted", "completed");
+    partial["observation"] = json!({"observation_unavailable":true,"activity":"attention"});
+    p.response(partial).unwrap();
+    assert_eq!(p.snapshot.activity, Activity::Attention);
+    assert!(p.snapshot.observation.is_none() && !p.snapshot.observation_current);
     event["subscription_id"] = json!(id);
-    event["event_type"] = json!("events.incomplete");
     event["sequence"] = json!(1);
+    event["payload"]["observation"] = observation();
+    event["payload"]["observation"]["activity"] = json!("suspended");
+    p.notification(event.clone()).unwrap();
+    assert!(p.snapshot.observation_current && !p.snapshot.delivery_incomplete);
+    assert_eq!(p.snapshot.activity, Activity::Suspended);
+    event["event_type"] = json!("events.incomplete");
+    event["sequence"] = json!(2);
     assert!(p.notification(event).unwrap().is_none());
     assert!(p.snapshot.delivery_incomplete && p.snapshot.coverage.is_empty());
+    assert_eq!(p.snapshot.activity, Activity::Unknown);
     let retry: Value = serde_json::from_slice(&p.follow_up("private-key").unwrap().unwrap()).unwrap();
     assert_eq!(retry["operation"], "events.subscribe");
 }

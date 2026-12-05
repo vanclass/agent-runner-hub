@@ -492,11 +492,13 @@ export class RunnerSession {
   }
   get tabView(): RunnerView {
     let activity: NonNullable<RunnerView['activity']>;
-    const { state, observation, activity: observedActivity } = this.control.snapshot;
+    const { state, observation, deliveryIncomplete, activity: observedActivity } = this.control.snapshot;
     if (this.terminationIssue || this.view.status === 'failed' || this.view.status === 'exited'
       && (!!this.view.detail || typeof this.view.exitCode === 'number' && this.view.exitCode !== 0)) activity = 'failed';
     else if (this.view.status === 'exited') activity = 'unknown';
-    else if (this.control.connectionFailed) activity = 'failed';
+    else if (state === 'disconnected' || (this.control.connectionFailed && !deliveryIncomplete
+      && !this.control.covers('runner.observation.changed') && (!observedActivity || observedActivity === 'unknown')))
+      activity = 'failed';
     else if (this.view.status === 'starting' || state === 'connecting' || this.control.recovery.busy) activity = 'starting';
     else activity = observedActivity ?? 'unknown';
     const groups = activity === 'mixed' ? observation?.issue_run_activity_groups : undefined;

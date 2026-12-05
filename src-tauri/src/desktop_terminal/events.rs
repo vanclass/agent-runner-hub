@@ -1,4 +1,4 @@
-use super::{Protocol, RequestKind, account_usage};
+use super::{Activity, Protocol, RequestKind, account_usage};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -115,6 +115,10 @@ impl Protocol {
         if packet["status"] == "accepted" && packet["api_version"] == 1
             && packet["subscription_id"].as_u64() == Some(id)
             && packet["event_types"] == json!(self.events.topics) {
+            if self.events.retried {
+                // Requests issued before coverage returned cannot seed the new baseline.
+                self.observation_request_cutoff = self.next;
+            }
             self.events.active = Some(id);
             self.events.sequence = 0;
             self.snapshot.coverage = self.events.topics.clone();
@@ -173,7 +177,13 @@ impl Protocol {
         Some(Some(Notification { topic: topic.into(), payload: payload_for(topic, payload)? }))
     }
 
+    pub(super) fn awaiting_event_coverage(&self) -> bool {
+        self.events.retried && self.events.active.is_none()
+    }
+
     pub(super) fn retire_delivery(&mut self) {
+        self.snapshot.activity = Activity::Unknown;
+        self.observation_request_cutoff = self.next;
         self.snapshot.delivery_incomplete |= self.events.active.is_some();
         self.events.active = None;
         self.events.observe = false;
