@@ -28,7 +28,7 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
     session_id: 'origin', generation_id: 'generation', thread_id: 'thread', resume_id: '', source_exec_run_id: 'exec' } };
   for (const [scenario, counter, code] of [
     ['adopted', 'contextRestored'], ['incomplete history', 'contextRestored'], ['unavailable history', 'contextRestored'],
-    ['mode only', 'modeRestored'], ['blocked', 'restorationFailed', 'RECOVERY_ELIGIBILITY_UNVERIFIED'],
+    ['mode only', 'restarted'], ['blocked', 'restorationFailed', 'RECOVERY_ELIGIBILITY_UNVERIFIED'],
     ['uncertain', 'restorationUncertain', 'RECOVERY_RECEIPT_UNVERIFIED'],
   ]) {
     test(`global restart reports ${scenario} recovery separately from replacement launch`, async ({ page }) => {
@@ -46,7 +46,7 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
       await page.evaluate(() => window.__restartOwner.restartAll());
       await expect.poll(async () => (await snapshot(page))[counter]).toBe(1);
       const batch = await snapshot(page);
-      expect(batch).toMatchObject({ restarted: 0, pending: 0, running: 0, failed: 0 });
+      expect(batch).toMatchObject({ restarted: scenario === 'mode only' ? 1 : 0, pending: 0, running: 0, failed: 0 });
       expect(await page.evaluate(() => {
         const { items } = window.__restartOwner.restarts.snapshot;
         const [item] = items;
@@ -58,7 +58,7 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
         status: scenario === 'blocked' ? 'restoration-failed' : 'restoration-uncertain' }]);
       if (code) expect(batch.failures[0].detail).toMatchObject({
         key: scenario === 'blocked' ? 'restart.restorationFailed' : 'restart.restorationUncertain',
-        values: { detail: { key: 'lifecycle.recovery', values: { code } } },
+        values: { detail: { key: scenario === 'blocked' ? 'lifecycle.recoveryUnconfirmed' : 'lifecycle.recovery', values: { code } } },
       });
       const replacement = await page.evaluate(() => {
         const original = window.__originals[0], next = window.__restartOwner.get(original.view.id);
@@ -565,17 +565,14 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
       const o = window.__restartOwner, [a, b, hidden] = window.__originals;
       a.rename('Kept name');
       a.setDraft('safe unsent Hub draft');
-      o.getSelections(a.view.id).setDefault('allocationPolicy', 'always-new');
+      await a.quick.change({ model: { id: 'm2', reasoning_effort: 'high' } });
       window.__beforeTabs = o.getSnapshot().map(s => ({ id: s.id, name: s.name, createdOrder: s.createdOrder }));
       o.close(hidden.view.id);
     });
     await expect.poll(() => page.evaluate(() => window.__restartOwner.poolSnapshot.state)).toBe('ready');
     await expect.poll(() => page.evaluate(() => window.__originals[2].reusableIdle)).toBe(true);
-    await expect.poll(() => page.evaluate(() => window.__restartOwner.getSelections(window.__beforeTabs[0].id).initialized)).toBe(true);
     await page.evaluate(() => {
-      const selection = window.__restartOwner.getSelections(window.__beforeTabs[0].id);
-      selection.confirmRestoredProvider(selection.defaults, 'codex');
-      window.__beforeDefaults = structuredClone(selection.defaults);
+      window.__beforeDefaults = structuredClone(window.__restartOwner.getSelections(window.__beforeTabs[0].id).defaults);
     });
     expect(await page.evaluate(() => [window.__restartOwner.restartAll(), window.__restartOwner.restartAll()])).toEqual([true, true]);
     await expect.poll(async () => (await snapshot(page)).restarted).toBe(4);
@@ -843,19 +840,18 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
     await page.evaluate(() => window.__nativeFixture.exit('pty-1', 0)); await cleanup(page);
   });
 
-  test('global restart restores actual bound and unbound Targets ahead of stale tab preferences', async ({ page }) => {
+  test('global restart observes replacement Target without restoring previous bindings', async ({ page }) => {
     await owner(page, 2, { quick: true, startupConfig: {
       'pty-3': { current: { target: '' } }, 'pty-4': { current: { target: '' } },
     } });
     const tabs = await page.evaluate(async () => {
       const owner = window.__restartOwner, fixture = window.__nativeFixture;
       return Promise.all(window.__originals.map(async (session, index) => {
-        const id = session.view.id, selections = owner.getSelections(id);
+        const id = session.view.id;
         fixture.sessions.get(session.control.sessionId).feature.config.current.target = index === 0 ? 'project:Exact' : '';
         await session.control.fresh();
-        selections.reconcileObserved(undefined, { binding_state: 'bound', owner: 'Workspace', project: '' });
         session.setDraft('keep ' + id);
-        return { id, target: session.tab.lastVerified.target, staleOwner: selections.defaults.target?.owner };
+        return { id, target: session.tab.lastVerified.target };
       }));
     });
     await page.evaluate(() => window.__restartOwner.restartAll());
@@ -863,9 +859,10 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
     await expect.poll(() => page.evaluate(tabs => tabs.map(({ id }) => {
       const session = window.__restartOwner.get(id);
       return { id: session.view.id, draft: session.view.draft, target: session.control.snapshot.observation?.target };
-    }), tabs)).toEqual(tabs.map(({ id, target }) => ({ id, target, draft: 'keep ' + id })));
+    }), tabs)).toEqual(tabs.map(({ id }) => ({ id, target: { binding_state: 'unset', owner: '', project: '' }, draft: 'keep ' + id })));
     expect(tabs.map(tab => tab.target.binding_state)).toEqual(['bound', 'unset']);
-    expect(tabs.map(tab => tab.staleOwner)).toEqual(['Workspace', 'Workspace']);
+    expect(await page.evaluate(() => ['pty-3', 'pty-4'].flatMap(id => window.__nativeFixture.sessions.get(id)
+      .feature.config.requests.filter(r => /\.(plan|apply|select_provider)$/.test(r.operation))))).toEqual([]);
     await cleanup(page);
   });
 

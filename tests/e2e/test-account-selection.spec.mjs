@@ -73,7 +73,8 @@ test('selected test catalog uses ordinary plan/apply and preserves authoritative
     const { createConfigHarness } = await import('/tests/fixtures/sessionConfig.ts');
     const { service, fixture } = createConfigHarness();
     const selected = await service.selectTestAccount('codex');
-    await service.selectAccount(selected.selection.account);
+    service.setDraft({ account: selected.selection.account });
+    await service.inspect(selected.selection.account, true);
     service.setDraft({ model: { id: 's0', reasoning_effort: 'high' }, service_tier: 'default' });
     await service.createPlan(); await service.apply();
     return { application: service.latestApplication, current: service.latestApplication.result.current,
@@ -91,7 +92,6 @@ test('explicit test consumer configures before one work submission through ordin
   const result = await page.evaluate(async () => {
     const { RunnerConfigService } = await import('/src/hub/RunnerConfigService.ts');
     const { RunnerWork } = await import('/src/hub/runnerWork.ts');
-    const { submitConfiguredWork } = await import('/src/hub/runnerSubmission.ts');
     const { WorkFixture } = await import('/tests/fixtures/work.ts');
     const fixture = new WorkFixture('test-owned'), identity = { session: 'test-owned', generation: 1 };
     // TaskRun keeps its session pair; the selected account must support that pair.
@@ -107,13 +107,12 @@ test('explicit test consumer configures before one work submission through ordin
     fixture.changed();
     const selected = await config.selectTestAccount('codex');
     await config.inspect(selected.selection.account);
-    const model = config.catalog.options.models[0];
-    const defaults = { accountIdentity: selected.selection.account,
-      model: { model: model.id, reasoning_effort: model.reasoning_efforts[0], service_tier: model.service_tiers[0] } };
-    const attempt = await submitConfiguredWork(config, work, defaults, 'Target\nOwner: Project\nProject: Explicit\nGoal\noriginal acceptance request', async () => {
-      if (config.latestApplication.result.current.account.profile_name !== selected.selection.account.profile_name)
-        throw Error('Unverified committed account');
-    });
+    config.setDraft({ account: selected.selection.account });
+    await config.createPlan();
+    const application = await config.apply();
+    if (application?.result?.current?.account.profile_name !== selected.selection.account.profile_name)
+      throw Error('Unverified committed account');
+    const attempt = await work.submit('Target\nOwner: Project\nProject: Explicit\nGoal\noriginal acceptance request');
     await work.refreshStatus();
     work.close();
     return { attempt, submissions: fixture.requests.filter(r => r.operation === 'work.submit'), application: config.latestApplication };

@@ -25,8 +25,6 @@ export function registerRunnerTabs({ test, expect, transport, configure, create,
   async function ready(page, options = {}) {
     await transport(page, undefined, { auto: true, work: true, ...options });
     await configure(page);
-    await expectQuickChoice(page, 'Model', 'm0');
-    await chooseQuick(page, 'Run Mode', 'Task Run');
   }
   async function assign(page) {
     await page.getByRole('textbox', { name: 'Single Entry instructions', exact: true }).fill('observe exactly this work');

@@ -1,10 +1,9 @@
 import { t, tr, useHubTranslation, type HubText, type MessageKey } from './i18n';
-import type { HubSelections } from './HubSelections';
 import { appliedRunMode, type RunnerConfigService } from './RunnerConfigService';
 import { isPlan } from './runnerConfigContract';
 import './hubActivity.css';
 
-type SelectionActivity = Pick<HubSelections, 'loadingOptions' | 'detail'>;
+type SelectionActivity = { loadingOptions: boolean; detail: HubText };
 type ConfigActivity = Pick<RunnerConfigService, 'activity' | 'busy' | 'presentedProgress' | 'presentedRequests'
   | 'presentedApplications' | 'presentedError' | 'presentedPlan'>;
 

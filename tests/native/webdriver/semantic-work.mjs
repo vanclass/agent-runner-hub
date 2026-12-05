@@ -79,7 +79,6 @@ async function semanticWork(browser, hub, connection, workRoot, route, presentat
   const { result: { reply: canonicalConfig } } = await inspection(browser, connection);
   const quickSettings = quick ? await quickDirect(browser, hub, connection, workRoot) : undefined;
   if (!quick) {
-    if (single) await hub.selectSingleEntry();
     await hub.selectProviderAccount(canonicalConfig.effective.agent_id, canonicalConfig.current.account);
     let mode;
     await hub.wait(async () => {
@@ -90,12 +89,17 @@ async function semanticWork(browser, hub, connection, workRoot, route, presentat
     if (!supported) throw new BlockedPrerequisite('Installed Runner does not offer Pure Direct for isolated semantic work acceptance');
     await hub.edit('mode', 'pure-direct-run');
     await hub.edit('directRoot', workRoot);
-    if (!single) await hub.wait(async () => {
+    await hub.wait(async () => {
       const { observation } = await hub.observations.snapshot(connection);
       const location = observation?.context_location;
       return observation?.run_mode === 'pure-direct-run' && location?.kind === 'direct_root'
         && location.path.replaceAll('\\', '/').toLowerCase() === workRoot.replaceAll('\\', '/').toLowerCase();
     }, 'The Runner did not confirm the requested Pure Direct mode and root');
+  }
+  if (single) {
+    await hub.settings.edit('allocation', 'reuse-idle');
+    await hub.selectSingleEntry();
+    await hub.selectEntrySetting('mode', 'pure-direct-run');
   }
   const instruction = completionOnly
     ? 'Reply with exactly HUB_CLAUDE_WORK_OK. Do not use tools or change files or settings.'

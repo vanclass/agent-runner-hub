@@ -2,7 +2,6 @@
   "workloads": {
     "actionUnavailable": "이 워크로드 작업을 실행할 수 없습니다.",
     "allocatingRunner": "유휴 Runner를 찾는 중…",
-    "configuringRunner": "대상 Runner를 준비하는 중…",
     "awaitingResult": "Runner 결과를 기다리는 중…",
     "confirmation": "Runner 확인",
     "recovered": "복구됨",
@@ -541,7 +540,6 @@
     "reuseSameMode": "동일 실행 모드에서 유휴 러너 재사용",
     "reuseIdle": "실행 모드 무관하게 유휴 러너 재사용",
     "allocationHelp": "기본값은 항상 새 Runner 할당입니다. 재사용을 선택하면 해당 표시 세션을 할당 전에 다시 검증합니다.",
-    "configuring": "{{name}} 할당됨 · 요청한 설정 검증 중…",
     "started": "{{name}} · Runner 시작 확인 (이벤트 {{event}}). 전체 출력은 해당 탭에 표시됩니다.",
     "liveStarted": "{{name}} · 논의가 시작되었습니다. 전체 출력은 해당 탭에 표시됩니다.",
     "inputDelivered": "후속 입력이 전달되었습니다.",
@@ -565,7 +563,6 @@
     "notReady": "Runner 제어 채널이 준비되지 않았습니다.",
     "incomplete": "완전하고 일관된 후보 목록을 확인하지 못했습니다. 준비된 다른 Runner를 선택하거나 Hub를 다시 열어 후보를 불러오세요.",
     "chooseTarget": "검증된 후보에서 설정을 선택하세요. 새 Runner에는 아직 선택된 Target이 없습니다.",
-    "defaultsUnresolved": "저장된 설정({{fields}})을 확인할 수 없습니다. 빠른 설정에서 해당 항목을 검토하세요.",
     "reasoning": "추론 수준",
     "root": "Direct / Pure Direct 작업 경로",
     "inspecting": "실제 설정과 전체 후보를 검증하는 중…",
@@ -654,6 +651,7 @@
       "checking": "Runner 준비 상태와 설정을 확인하는 중…",
       "inputUnsettled": "입력 소유권, 초안, 프로세스 또는 전달 상태가 확정되지 않았습니다",
       "noEligible": "배정 가능한 Runner가 없습니다. 새로 만들려면 설치를 검증하세요. 지시문은 전송하지 않았습니다.",
+      "selectionMismatch": "배정된 Runner의 프로바이더 또는 실행 모드가 다릅니다. Runner의 빠른 설정을 확인하거나 단일 입력 선택을 변경하세요. 지시문은 전송하지 않았습니다.",
       "launchFailed": "Runner를 시작하지 못했습니다. 지시문은 전송하지 않았습니다.",
       "settingsIncomplete": "적용된 Runner 설정이 불완전합니다. 지시문은 전송하지 않았습니다.",
       "unsent": "{{reason}}. 지시문은 전송하지 않았습니다."
@@ -786,7 +784,6 @@
     "connecting": "Runner 연결을 기다리는 중입니다.",
     "settingBlocked": "현재 Runner에서 이 설정을 변경할 수 없습니다.",
     "settingsPending": "Runner 설정을 기다리는 중입니다.",
-    "dropChanged": "이동을 적용하기 전에 Runner 목록이 변경되었습니다.",
     "fastActive": "Fast 켜짐",
     "fastInactive": "Fast 꺼짐",
     "fastUnsupported": "이 모델은 Fast를 지원하지 않습니다",
@@ -821,8 +818,6 @@
   },
   "assignment": {
     "result": "{{mode}} 할당이 완료되지 않았습니다. {{status}} ({{code}})",
-    "pending": "{{mode}} 준비 중…",
-    "unresolved": "{{mode}} 할당이 완료되지 않았습니다.\n{{status}}\n{{code}}",
     "unavailable": "Runner 설정을 사용할 수 없습니다.",
     "unsupported": "Runner가 이 모드 변경을 지원하지 않습니다.",
     "rejected": "Runner가 설정을 거부했습니다.",

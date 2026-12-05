@@ -26,7 +26,7 @@ import { runnerTabMenu } from '../../tests/native/webdriver/runner-tab-menu.mjs'
 import { providerSwitchCase, providerWorkCase } from '../../tests/native/webdriver/provider-switch.mjs';
 import { menuPresentation } from '../../tests/native/webdriver/menu-presentation.mjs';
 import { quickSettings } from '../../tests/native/webdriver/quick-settings.mjs';
-import { runnerIssueSubmission } from '../../tests/native/webdriver/runner-issue-submission.mjs';
+import { runnerIssueSubmission, taskTargetRelease } from '../../tests/native/webdriver/runner-issue-submission.mjs';
 import { taskInterruptCase } from '../../tests/native/webdriver/task-interrupt-resume.mjs';
 import { projectManagementCase } from '../../tests/native/webdriver/project-management.mjs';
 import { workloadActionsCase, workloadManagementCase } from '../../tests/native/webdriver/workload-management.mjs';
@@ -38,10 +38,10 @@ export async function runProbe(args, { smoke = false } = {}) {
   const ids = [], values = new Map();
   for (let i = 0; !help && i < args.length; i += 2) {
     const flag = args[i], value = args[i + 1];
-    if (!['--case', '--runner-root', '--target-dir', '--issue-target', '--task-target', '--producer-source', '--direct-root'].includes(flag) || !value) throw new Error('Use --help');
+    if (!['--case', '--runner-root', '--target-dir', '--issue-target', '--task-target', '--task-next-target', '--producer-source', '--direct-root'].includes(flag) || !value) throw new Error('Use --help');
     if (flag === '--case') ids.push(value);
     else {
-      const project = flag === '--issue-target' || flag === '--task-target';
+      const project = ['--issue-target', '--task-target', '--task-next-target'].includes(flag);
       if (values.has(flag) || !project && !path.isAbsolute(value))
         throw new Error('Use one value per option and absolute paths; see --help');
       values.set(flag, project ? value : path.resolve(value));
@@ -82,6 +82,7 @@ export async function runProbe(args, { smoke = false } = {}) {
   cases.push(menuPresentation(runnerRoot));
   cases.push(quickSettings(runnerRoot));
   cases.push(taskInterruptCase(runnerRoot, values.get('--task-target')));
+  cases.push(taskTargetRelease(runnerRoot, values.get('--task-target'), values.get('--task-next-target')));
   cases.push(taskInterruptCase(runnerRoot, values.get('--task-target'), true));
   cases.push(taskInterruptCase(runnerRoot, values.get('--task-target'), 'replacement'));
   cases.push(terminalGeometryCase(runnerRoot, values.get('--task-target')));
@@ -101,6 +102,7 @@ export async function runProbe(args, { smoke = false } = {}) {
     for (const spec of cases) console.log('  ' + spec.id + ' (' + spec.presentation + ')');
     console.log('  provider-work (both Quick Settings work cases)');
     console.log('  --task-target <registered disposable Project> is required for task-interrupt-resume, task-tab-interrupt-resume, task-restart-recent-export and terminal-geometry-paused');
+    console.log('  runner-task-target-release requires --task-target and --task-next-target with distinct registered disposable Projects.');
     console.log('  terminal-geometry uses the configured Runner profile. --task-target adds two TaskRun publications.');
     console.log('  --direct-root <absolute directory> optionally selects the candidate Root for desktop-work-toast-claude.');
     console.log('See tools/native-probe/README.md for case prerequisites and Provider work effects.');

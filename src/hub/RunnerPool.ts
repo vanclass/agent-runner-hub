@@ -5,7 +5,6 @@ import { controlTiming } from './runnerControl';
 import { idleReason } from './singleEntry';
 import type { RunnerInstallation } from './runnerInstallation';
 import type { RestartTarget } from './RunnerRestarts';
-import type { ConfigAccount } from './runnerConfigContract';
 
 type Installation = Readonly<RunnerInstallation>;
 type PoolState = 'opening' | 'preparing' | 'pooled' | 'checking-return' | 'acquiring'
@@ -19,8 +18,6 @@ type Member = {
   deadline?: ReturnType<typeof setTimeout>;
   restartPending?: boolean;
   prepared?: boolean;
-  catalogInspecting?: boolean;
-  catalogProviderChanged?: boolean;
   cleanupDetail?: HubText;
   dismissed?: boolean;
   finish?: (result: PreparationResult) => void;
@@ -118,7 +115,7 @@ export class RunnerPool {
     this.clearRetry();
     for (const member of this.members.values()) {
       if (!this.canClean(member)) continue;
-      if (different || !member.catalogInspecting && this.awaitingSetup(member)) void this.clean(member);
+      if (different || this.awaitingSetup(member)) void this.clean(member);
     }
     this.schedule();
   }
@@ -216,10 +213,7 @@ export class RunnerPool {
 
   private coversPreparation(member: Member) {
     if (member.state === 'restart-failed' || member.state === 'acquiring') return false;
-    if (member.state !== 'pooled') return true;
-    // A catalog operation borrows its current process. Keep that source stable while it holds the reservation.
-    // After a provider switch, an incomplete catalog-only session can coexist with new assignable capacity.
-    return member.catalogInspecting || !member.catalogProviderChanged || !canonicalReason(member.session);
+    return true;
   }
 
   private launch(root: string, installation: Installation | undefined, returned = false, finish?: Member['finish']) {
@@ -249,7 +243,7 @@ export class RunnerPool {
     if (state === 'pooled') {
       const assignable = this.assignable(member, true);
       if (assignable) this.prepared(member);
-      if (assignable || member.catalogInspecting || member.restartPending && session.restartReady
+      if (assignable || member.restartPending && session.restartReady
         || this.awaitingSetup(member)) this.clearDeadline(member);
       else this.armDeadline(member, controlTiming.refreshMs);
       return;
@@ -272,7 +266,7 @@ export class RunnerPool {
 
   private catalogOnly(member: Member) {
     const { config } = member.session.control;
-    return member.catalogProviderChanged || config.observedAgentId === 'none' && config.supports('select_provider');
+    return config.observedAgentId === 'none';
   }
 
   private awaitingSetup(member: Member) {
@@ -339,49 +333,9 @@ export class RunnerPool {
 
   get optionsSource() { return this.catalogMember?.session; }
   private get catalogMember() {
-    return [...this.members.values()].find(member => member.state === 'pooled' && (!member.restartPending || member.catalogInspecting)
+    return [...this.members.values()].find(member => member.state === 'pooled' && !member.restartPending
       && this.matchesInstallation(member.session) && member.session.control.snapshot.state === 'ready'
       && (member.prepared || member.returned || this.catalogOnly(member)));
-  }
-
-  loadCatalog(provider: string, account?: ConfigAccount) {
-    const member = this.catalogMember;
-    if (!member) return;
-    const { control } = member.session;
-    if (!control.observationFresh || !control.config.providers || control.busy
-      || !this.assignable(member) && !this.catalogOnly(member)) return;
-    return this.inspectCatalog(member, provider, account);
-  }
-
-  private async inspectCatalog(member: Member, provider: string, account?: ConfigAccount) {
-    const { session } = member, { control } = session, { config } = control;
-    const token = Symbol('Single Entry catalog');
-    if (!session.reserve(token)) throw new HubError(msg('config.notReady'));
-    member.catalogInspecting = true;
-    this.clearDeadline(member);
-    try {
-      if (config.observedAgentId !== provider) {
-        member.catalogProviderChanged = true;
-        const result = await config.selectProvider(provider);
-        if (!result?.confirmed) throw new HubError(result?.reason || config.error
-          || msg('config.requestFailed', { code: result?.code ?? 'CONFIG_PROVIDER_REJECTED' }));
-        const snapshot = await control.fresh(config.observedAgentId === provider);
-        if (snapshot.observation?.selection.agent_id !== provider)
-          throw new HubError(msg('config.identityChanged'));
-      }
-      if (!this.owns(member, 'pooled')) throw new HubError(msg('config.identityChanged'));
-      const current = await config.inspect(undefined, true);
-      if (!current?.catalog) throw new HubError(current?.error || msg('config.incomplete'));
-      if (account && !config.optionsFor(account) && current.catalog.options.accounts.some(choice =>
-        choice.agent_id === account.agent_id && choice.profile_name === account.profile_name)) {
-        const destination = await config.inspect(account, true);
-        if (!destination?.catalog) throw new HubError(destination?.error || msg('config.incomplete'));
-      }
-    } finally {
-      member.catalogInspecting = false;
-      session.release(token);
-      this.schedule();
-    }
   }
 
   restartTargets(): RestartTarget[] {

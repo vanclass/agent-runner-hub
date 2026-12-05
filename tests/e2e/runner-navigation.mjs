@@ -15,12 +15,13 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     await chooseAppPreference(page, 'view', 'domain', value);
     await page.keyboard.press('Escape');
   }
-  async function workloadPlacementFixture(page, promoted) {
-    await page.evaluate(async promoted => {
+  async function workloadPlacementFixture(page, promoted, action) {
+    await page.evaluate(async ({ promoted, action }) => {
       const native = window.__TAURI_INTERNALS__, invoke = native.invoke, fixture = window.__nativeFixture;
       const state = window.__workloadPlacement = { updates: [], standby: 'pty-' + fixture.count() };
       const enable = id => {
-        const { features } = fixture.sessions.get(id).control;
+        const { control: { features }, feature } = fixture.sessions.get(id);
+        if (action === 'reissue') feature.config.current.target = '';
         features.recovery = { version: 1, operations: ['recovery.adopt'], families: ['issue-run'] };
         features.workloadActions = { version: 1, operations: ['workload.reissue', 'workload.settle'] };
       };
@@ -39,7 +40,7 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
         if (command === 'pty_open') enable(result);
         return result;
       };
-    }, promoted);
+    }, { promoted, action });
   }
   async function startWorkloadPlacement(page, action) {
     const reference = { version: 1, family: 'issue-run', issue_run_id: 'ir-41',
@@ -50,7 +51,7 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     const fields = { api_version: 1, ...(action === 'recover' ? { reference } : { selection }) };
     await page.evaluate(({ action, operation, fields }) => {
       window.__nativeFixture.nativeEvent('workload-action-start', {
-        id: 'workload-placement', action, candidate: { eligible: true, delivery: { operation, fields } },
+        id: 'workload-placement', action, candidate: { eligible: true, origin: { owner: 'Project', project: 'Exact' }, delivery: { operation, fields } },
       });
     }, { action, operation, fields });
     await expect.poll(() => page.evaluate(() => window.__workloadPlacement.dispatched))
@@ -89,7 +90,7 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
       await expect.poll(() => page.evaluate(() => window.__nativeFixture.acknowledgements.some(a => a.id === 'pty-2'))).toBe(true);
       await display(page, 'run-mode');
       const promoted = scenario !== 'fresh';
-      await workloadPlacementFixture(page, promoted);
+      await workloadPlacementFixture(page, promoted, action);
       const proof = await startWorkloadPlacement(page, action);
       const destination = await page.locator('.runner-row').evaluateAll(
         (rows, peer) => rows.find(r => r.dataset.runnerId !== peer)?.dataset.runnerId, peer);
@@ -114,6 +115,8 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
       await expect(page.locator('.runner-row.active')).toHaveAttribute('data-runner-id', expected === 'recovered' ? destination : peer);
       expect(await page.evaluate(() => [...window.__nativeFixture.sessions.values()]
         .flatMap(session => session.feature.requests).filter(request => request.operation === 'work.submit'))).toEqual([]);
+      expect(await page.evaluate(() => [...window.__nativeFixture.sessions.values()].flatMap(session =>
+        session.feature.config.requests.filter(r => /\.(plan|apply|select_provider)$/.test(r.operation))))).toEqual([]);
       if (scenario === 'reissue') expect((await finished()).result).toMatchObject({
         original_issue_run_id: 'ir-41', new_issue_run_id: 'ir-42', execution_outcome: 'not_started',
       });
@@ -263,426 +266,19 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     await expect(text).toHaveValue('move this existing Runner');
     await info.attach('immediate-tab-mode-move', { body: await page.screenshot(), contentType: 'image/png' });
   });
-  for (const apply of [true, false, 'exit']) {
-    test(`navigation Pure Direct plus waits for explicit Root (apply=${apply})`, async ({ page }) => {
-      await transport(page, undefined, { auto: true, work: true }); await configure(page); await create(page);
-      const peerPty = await selectedPty(page);
-      await chooseQuick(page, 'Run Mode', 'Pure Direct Run');
-      await setQuickRoot(page, 'C:/peer-root');
-      await display(page, 'run-mode');
-      const pure = domain(page, 'pure-direct-run');
-      await pure.locator('.add-runner').click();
-      const dialog = page.getByRole('dialog', { name: 'Pure Direct Run' });
-      await expect(dialog).toBeVisible();
-      await expect(pure.locator('.runner-row')).toHaveCount(2);
-      const newPty = await selectedPty(page);
-      expect(newPty).not.toBe(peerPty);
-      if (apply === 'exit') {
-        await page.evaluate(id => window.__nativeFixture.exit(id, 23), newPty);
-        await expect(page.getByRole('alert').filter({ hasText: 'RUNNER_ASSIGNMENT_UNAVAILABLE' })).toBeVisible();
-      } else if (apply) {
-        await dialog.getByRole('textbox').fill('C:/created-root');
-        await dialog.getByRole('button', { name: 'Apply' }).click();
-        await expect(pure.locator('.runner-row.active')).toHaveCount(1);
-        await expect(quickField(page, 'Run Mode')).toHaveText('Pure Direct Run');
-      } else {
-        await page.keyboard.press('Escape');
-        await expect(pure.locator('.runner-row.active')).toHaveCount(1);
-        await expect(page.getByRole('alert').filter({ hasText: 'RUNNER_ASSIGNMENT_CANCELLED' })).toBeVisible();
-        await expect(quickField(page, 'Run Mode')).toHaveText('Task Run');
-      }
-      await expect(dialog).toHaveCount(0);
-      const observed = await page.evaluate(({ peerPty, newPty }) => {
-        const { sessions } = window.__nativeFixture;
-        return { peer: sessions.get(peerPty).feature.config.current, created: sessions.get(newPty).feature.config.current,
-          submit: [...sessions.values()].flatMap(s => s.feature.requests).filter(r => r.operation === 'work.submit') };
-      }, { peerPty, newPty });
-      expect(observed.peer).toMatchObject({ run_mode: 'pure-direct-run', root: 'C:/peer-root' });
-      expect(observed.created).toMatchObject(apply === true
-        ? { run_mode: 'pure-direct-run', root: 'C:/created-root' } : { run_mode: 'task-run', root: '' });
-      expect(observed.submit).toEqual([]);
-    });
-  }
-  test('navigation queues Direct and Pure Direct Root requests for their original Runners', async ({ page }) => {
-    await transport(page, undefined, { auto: true, work: true }); await configure(page);
-    await create(page); await chooseQuick(page, 'Run Mode', 'Direct Run'); await setQuickRoot(page, 'C:/direct-peer');
-    await create(page); await chooseQuick(page, 'Run Mode', 'Pure Direct Run'); await setQuickRoot(page, 'C:/pure-peer');
+  test('navigation domain Add places a tab without configuring its Runner', async ({ page }) => {
+    await transport(page, undefined, { auto: true, work: true, quick: true });
+    await configure(page);
+    await create(page);
+    await publish(page, await selectedPty(page), 'issue-run');
     await display(page, 'run-mode');
-    const direct = domain(page, 'direct-run'), pure = domain(page, 'pure-direct-run');
-    await page.evaluate(() => {
-      document.querySelector('[data-domain="direct-run"] .add-runner').click();
-      document.querySelector('[data-domain="pure-direct-run"] .add-runner').click();
-    });
-    await expect(direct.locator('.runner-row')).toHaveCount(2);
-    await expect(pure.locator('.runner-row')).toHaveCount(2);
-    const first = page.getByRole('dialog', { name: 'Direct Run', exact: true });
-    const second = page.getByRole('dialog', { name: 'Pure Direct Run', exact: true });
-    await expect(first).toHaveAccessibleDescription('Runner 3');
-    await expect(second).toHaveCount(0);
-    await first.getByRole('textbox').fill('C:/cancelled-root');
-    await page.keyboard.press('Escape');
-    await expect(second).toHaveAccessibleDescription('Runner 4');
-    await expect(second.getByRole('textbox')).toHaveValue('');
-    await second.getByRole('textbox').fill('C:/kept-root');
-    await second.getByRole('button', { name: 'Apply' }).click();
-    await expect(quickField(page, 'Run Mode')).toHaveText('Pure Direct Run');
-    const purePty = await selectedPty(page);
-    await direct.locator('.runner-row .nav-row').last().click();
-    await expect(page.getByRole('alert').filter({ hasText: 'RUNNER_ASSIGNMENT_CANCELLED' })).toBeVisible();
-    const directPty = await selectedPty(page);
-    const settings = await page.evaluate(ids => ids.map(id => window.__nativeFixture.sessions.get(id).feature.config.current),
-      [directPty, purePty]);
-    expect(settings[0]).toMatchObject({ run_mode: 'task-run', root: '' });
-    expect(settings[1]).toMatchObject({ run_mode: 'pure-direct-run', root: 'C:/kept-root' });
+    const issue = domain(page, 'issue-run');
+    await issue.locator('.add-runner').click();
+    await expect(issue.locator('.runner-row')).toHaveCount(2);
+    await expect(quickField(page, 'Run Mode')).toHaveText('Task Run');
+    expect(await page.evaluate(() => [...window.__nativeFixture.sessions.values()].flatMap(session =>
+      session.feature.config.requests.filter(request => /\.(plan|apply|select_provider)$/.test(request.operation))))).toEqual([]);
   });
-
-  for (const [outcome, diagnostic = outcome] of [
-    ['rejected'], ['mismatch'], ['failed'], ['uncertain'], ['confirmation_required'],
-    ['plan-outcome-unknown', 'uncertain'], ['plan-failure', 'failed'],
-  ]) {
-    test(`navigation concurrent Issue and Task additions preserve unresolved Issue placement after ${outcome}`, async ({ page }) => {
-      await transport(page, undefined, { auto: true, work: true, captureHubLog: true, quickConfirm: true, quickAccept: true });
-      await configure(page); await create(page);
-      await chooseQuick(page, 'Run Mode', 'Issue Run');
-      const issuePty = await selectedPty(page);
-      await create(page);
-      const taskPty = await selectedPty(page);
-      await display(page, 'run-mode');
-      const issue = domain(page, 'issue-run'), task = domain(page, 'task-run');
-      const oldIssue = await ids(issue), oldTask = await ids(task);
-      await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.size)).toBe(3);
-      await page.evaluate(async ({ outcome, issuePty, taskPty }) => {
-        const fixture = window.__nativeFixture;
-        for (const [id, session] of fixture.sessions) {
-          if (id === issuePty || id === taskPty) continue;
-          session.control.observation.attention.account_setup_required = true;
-          await fixture.publish(id);
-        }
-        const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
-        let launches = 0;
-        native.invoke = async (command, args) => {
-          if (command !== 'pty_open' || ++launches !== 2) return invoke(command, args);
-          const id = await invoke(command, args);
-          const config = window.__nativeFixture.sessions.get(id).feature.config;
-          config.current.target = 'project:Exact';
-          if (outcome === 'rejected') config.applyOutcome = 'rejected';
-          else if (outcome === 'mismatch') config.fault = 'applied-mode-mismatch';
-          else if (outcome === 'uncertain') config.applyOutcome = 'unknown';
-          else if (outcome === 'plan-outcome-unknown' || outcome === 'plan-failure') {
-            config.planStatus = 'confirmation_required';
-            config.planReceiptState = outcome === 'plan-outcome-unknown' ? 'outcome-unknown' : 'failure';
-          }
-          else config.planStatus = outcome === 'failed' ? 'invalid' : outcome;
-          window.__heldIssuePty = id;
-          await new Promise(resolve => { window.__releaseIssueAdd = resolve; });
-          return id;
-        };
-      }, { outcome, issuePty, taskPty });
-      // Hold the second independent Issue launch while allowing the first to proceed.
-      await issue.locator('.add-runner').evaluate(button => { button.click(); button.click(); });
-      await expect(issue.locator('.runner-row')).toHaveCount(oldIssue.length + 2);
-      const held = await issue.locator('.runner-row.active').getAttribute('data-runner-id');
-      expect(await ids(task)).toEqual(oldTask);
-      await expect(task.locator('.add-runner')).toBeEnabled();
-      await task.locator('.add-runner').click();
-      await expect(task.locator('.runner-row')).toHaveCount(oldTask.length + 1);
-      const laterPty = await selectedPty(page);
-      await expect.poll(() => page.evaluate(() => typeof window.__releaseIssueAdd)).toBe('function');
-      const heldPty = await page.evaluate(() => window.__heldIssuePty);
-      expect(laterPty).not.toBe(heldPty);
-      const heldRow = issue.locator(`[data-runner-id="${held}"]`);
-      await tabAction(heldRow, 'rename');
-      const name = 'Requested Issue Runner';
-      const rename = page.getByRole('textbox', { name: 'Runner name', exact: true });
-      await rename.fill(name);
-      await rename.press('Enter');
-      await page.evaluate(() => window.__releaseIssueAdd());
-      await heldRow.locator('.nav-row').click();
-      await expect(page.getByRole('alert').filter({ hasText: `RUNNER_ASSIGNMENT_${diagnostic.toUpperCase()}` })).toBeVisible();
-      expect(await selectedPty(page)).toBe(heldPty);
-      await expect(quickField(page, 'Run Mode')).toHaveText('Task Run');
-      const expectedEvents = {
-        rejected: [['configuration-apply', 'rejected']],
-        mismatch: [['configuration-apply', 'applied'], ['runner-mode-assignment', 'mismatch']],
-        uncertain: [['configuration-apply', 'unknown']],
-        failed: [['runner-mode-assignment', 'failed']],
-        confirmation_required: [['runner-mode-assignment', 'confirmation_required']],
-        'plan-outcome-unknown': [['runner-mode-assignment', 'uncertain']],
-        'plan-failure': [['runner-mode-assignment', 'failed']],
-      };
-      await expect.poll(() => page.evaluate(name => window.__nativeFixture.logRecords.filter(event => event.runner === name
-        && ['configuration-apply', 'runner-mode-assignment'].includes(event.operation))
-        .map(event => [event.operation, event.actual, event.target]), name))
-        .toEqual(expectedEvents[outcome].map(event => [...event, 'Project/Exact']));
-      const presentation = await page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).presentation);
-      expect(presentation.requestedPlacements[held]).toBe('issue-run');
-      expect(presentation.affinities[held]).toBe('task-run');
-      expect(presentation.executedModes).toEqual([]);
-      expect(await page.evaluate(() => window.__nativeFixture.closed.includes(window.__heldIssuePty))).toBe(false);
-      if (outcome === 'confirmation_required') {
-        await page.getByRole('button', { name: 'Release the current context and Target with /clear' }).click();
-        await page.getByRole('button', { name: 'Release context', exact: true }).click();
-        await expect(page.getByText('Runner finished the interaction.', { exact: false })).toBeVisible();
-        const readPlacement = () => page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).presentation);
-        expect((await readPlacement()).requestedPlacements[held]).toBe('issue-run');
-        await chooseQuick(page, 'Run Mode', 'Issue Run');
-        await expect.poll(async () => (await readPlacement()).affinities[held]).toBe('issue-run');
-        expect((await readPlacement()).requestedPlacements?.[held]).toBeUndefined();
-        await expect(page.getByRole('alert').filter({ hasText: 'RUNNER_ASSIGNMENT_CONFIRMATION_REQUIRED' })).toHaveCount(0);
-      } else if (outcome === 'plan-outcome-unknown' || outcome === 'plan-failure') {
-        await expect(page.getByRole('alert').filter({ hasText: 'RUNNER_ASSIGNMENT_CONFIRMATION_REQUIRED' })).toHaveCount(0);
-        await expect(page.getByRole('status').filter({ hasText: 'Use the supported Runner interaction controls' })).toHaveCount(0);
-        await expect(page.getByRole('button', {
-          name: /Release the current context and Target with \/clear|Open Account reservation|Open \/.* in Runner/,
-        })).toHaveCount(0);
-      }
-      if (outcome === 'mismatch') {
-        await expect(page.locator('.quick-feedback')).toHaveText('The Runner confirmed a different mode.');
-        await expect(page.locator('.hub-activity')).toHaveText('Hub The Runner confirmed a different mode.');
-        await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
-        await expect(page.getByRole('region', { name: 'Hub log' })).toContainText('RUNNER_ASSIGNMENT_MISMATCH');
-      }
-      if (outcome === 'rejected' || outcome === 'failed') {
-        if (outcome === 'rejected')
-          await expect(page.locator('.hub-activity')).toHaveText('Hub The settings request was rejected.');
-        if (outcome === 'rejected') await page.evaluate(async id => {
-          const fixture = window.__nativeFixture;
-          fixture.sessions.get(id).feature.config.current.run_mode = 'issue-run';
-          await fixture.publish(id);
-        }, heldPty);
-        else await publish(page, heldPty, 'issue-run');
-        await expect(page.getByRole('alert').filter({ hasText: `RUNNER_ASSIGNMENT_${diagnostic.toUpperCase()}` })).toHaveCount(0);
-        await expect(page.locator('.hub-activity')).toBeEmpty();
-        await expect.poll(() => page.evaluate(id => {
-          const presentation = JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).presentation;
-          return [presentation.affinities[id], presentation.requestedPlacements?.[id] ?? null];
-        }, held)).toEqual(['issue-run', null]);
-        await expect.poll(() => page.evaluate(name => window.__nativeFixture.logRecords
-          .filter(event => event.runner === name && ['configuration-apply', 'runner-mode-assignment'].includes(event.operation))
-          .map(event => [event.operation, event.actual, event.target]), name))
-          .toEqual(expectedEvents[outcome].map(event => [...event, 'Project/Exact']));
-      }
-      await page.reload();
-      await expect(issue.locator(`[data-runner-id="${held}"]`)).toBeVisible();
-    });
-  }
-  for (const initial of ['matching', 'different', 'failed']) {
-    test(`navigation settles domain Add from a delayed first observation (${initial})`, async ({ page }) => {
-      await transport(page, undefined, { auto: true, work: true }); await page.goto('/');
-      await page.evaluate(async initial => {
-        const { RunnerSessions } = await import('/src/hub/RunnerSessions.ts');
-        const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
-        bridge.invoke = async (command, args) => {
-          const result = await invoke(command, args);
-          if (command === 'pty_open') {
-            const fixture = window.__nativeFixture.sessions.get(result);
-            fixture.inputReady = new Promise(resolve => { fixture.releaseFirstObservation = resolve; });
-          }
-          return result;
-        };
-        const owner = new RunnerSessions();
-        const mode = initial === 'matching' ? 'task-run' : 'issue-run';
-        window.__delayedAdd = { owner, ...owner.add('/fixture/install', mode) };
-      }, initial);
-      await expect.poll(() => page.evaluate(() => window.__delayedAdd.session.control.sessionId)).toBeTruthy();
-      const result = await page.evaluate(async initial => {
-        const { owner, session, launched } = window.__delayedAdd;
-        const id = session.control.sessionId, fixture = window.__nativeFixture.sessions.get(id);
-        const pending = session.modeAssignment?.state;
-        let submitted;
-        if (initial === 'different') {
-          session.setDraft('Wait for the assigned Issue Run mode');
-          submitted = session.submit();
-        }
-        fixture.subscription = null;
-        if (initial === 'failed') {
-          fixture.control.unverified = true;
-          fixture.control.observationFailure = { requestId: 2, status: 'rejected', phase: 'completed', code: 'OBSERVE_FAILED' };
-        }
-        fixture.releaseFirstObservation();
-        await launched;
-        await submitted;
-        const mutations = fixture.feature.config.requests.filter(r => /\.(plan|apply)$/.test(r.operation));
-        const failure = session.modeAssignment?.failure?.status;
-        const workMode = submitted && fixture.feature.work?.run_mode;
-        await owner.dispose();
-        return { pending, operations: mutations.map(r => r.operation), failure, workMode };
-      }, initial);
-      expect(result).toEqual({ pending: 'pending', operations: initial === 'different' ? ['session_config.plan', 'session_config.apply'] : [],
-        failure: initial === 'failed' ? 'unavailable' : undefined,
-        workMode: initial === 'different' ? 'issue-run' : undefined });
-    });
-  }
-  for (const source of ['fresh', 'retired', 'spare']) {
-    test(`navigation manual Add applies authenticated Run Mode with ${source} background state`, async ({ page }) => {
-      await transport(page, undefined, { auto: true, work: true }); await page.goto('/');
-      await page.evaluate(async source => {
-        const { RunnerSessions } = await import('/src/hub/RunnerSessions.ts');
-        const { resolveRunnerInstallation } = await import('/src/hub/runnerInstallation.ts');
-        const location = '/fixture/install';
-        const owner = window.__domainOwner = new RunnerSessions();
-        window.__domainInstallation = await resolveRunnerInstallation(location);
-        if (source !== 'fresh') owner.setInstallation(window.__domainInstallation);
-        if (source === 'retired') {
-          const { session, launched } = owner.create(location); await launched;
-          await session.control.fresh();
-          window.__retiredRunner = session;
-        }
-      }, source);
-      if (source === 'retired') {
-        await expect.poll(() => page.evaluate(() => window.__retiredRunner.reusableIdle)).toBe(true);
-        await page.evaluate(() => window.__domainOwner.close(window.__retiredRunner.view.id));
-      }
-      if (source === 'spare') await expect.poll(() => page.evaluate(() => window.__domainOwner.poolSnapshot.state)).toBe('ready');
-      const result = await page.evaluate(async () => {
-        const owner = window.__domainOwner, installation = window.__domainInstallation;
-        const { session, launched, promoted } = owner.add(installation.root, 'issue-run');
-        await launched;
-        const config = window.__nativeFixture.sessions.get(session.control.sessionId).feature.config;
-        const result = { reused: session === window.__retiredRunner, promoted: !!promoted,
-          visible: owner.navigation.project(owner.getSnapshot(), 'run-mode').map(d => d.id),
-          mode: config.current.run_mode, applies: config.requests.filter(r => r.operation === 'session_config.apply').length,
-          submits: [...window.__nativeFixture.sessions.values()].flatMap(s => s.feature?.requests ?? [])
-            .filter(r => r.operation === 'work.submit').length };
-        await owner.dispose();
-        return result;
-      });
-      expect(result).toEqual({ reused: source === 'retired', promoted: source === 'spare', visible: ['issue-run'],
-        mode: 'issue-run', applies: 1, submits: 0 });
-    });
-  }
-
-  for (const source of ['fresh', 'promoted standby']) {
-    test(`navigation sidebar plus places the ${source} tab before configuration settles`, async ({ page }, info) => {
-      await transport(page, undefined, { auto: true, work: true });
-      await configure(page);
-      await create(page);
-      await chooseQuick(page, 'Run Mode', 'Issue Run');
-      const peerPty = await selectedPty(page);
-      await display(page, 'run-mode');
-      const issue = domain(page, 'issue-run');
-      const previous = await ids(issue);
-      const { standby, existing } = await page.evaluate(async ({ source, peerPty }) => {
-        const fixture = window.__nativeFixture;
-        const existing = [...fixture.sessions.keys()];
-        const standby = existing.find(id => id !== peerPty);
-        if (!fixture.acknowledgements.some(ack => ack.id === standby)) throw new Error('Expected a prepared standby');
-        if (source === 'fresh') {
-          fixture.sessions.get(standby).control.observation.attention.account_setup_required = true;
-          await fixture.publish(standby);
-        }
-        const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
-        native.invoke = async (command, args) => {
-          if (command === 'runner_feature' && args.request.request.operation === 'session_config.plan' && !window.__heldAddPty) {
-            window.__heldAddPty = args.id;
-            await new Promise(resolve => { window.__releaseAddPlan = resolve; });
-          }
-          return invoke(command, args);
-        };
-        return { standby, existing };
-      }, { source, peerPty });
-      await issue.locator('.add-runner').click();
-      await expect(issue.locator('.runner-row')).toHaveCount(previous.length + 1);
-      const added = issue.locator('.runner-row.active');
-      await expect(added).toBeVisible();
-      const tab = await added.getAttribute('data-runner-id');
-      expect(tab).toBeTruthy();
-      expect(previous).not.toContain(tab);
-      await expect.poll(() => page.evaluate(() => window.__heldAddPty)).toBeTruthy();
-      const pty = await selectedPty(page);
-      expect(await page.evaluate(() => window.__heldAddPty)).toBe(pty);
-      if (source === 'fresh') expect(existing).not.toContain(pty);
-      else expect(pty).toBe(standby);
-      await expect(added).toHaveAttribute('data-runner-id', tab);
-      await expect(quickField(page, 'Run Mode')).toHaveText('Task Run');
-      const before = await presentation(page);
-      expect(before.requestedPlacements[tab]).toBe('issue-run');
-      expect(before.executedModes).toEqual([]);
-
-      await page.evaluate(() => window.__releaseAddPlan());
-      await expect(quickField(page, 'Run Mode')).toHaveText('Issue Run');
-      await expect(added).toHaveAttribute('data-runner-id', tab);
-      await expect.poll(async () => (await presentation(page)).affinities[tab]).toBe('issue-run');
-      const after = await presentation(page);
-      expect(after.requestedPlacements?.[tab]).toBeUndefined();
-      expect(after.executedModes).toEqual([]);
-      expect(await page.evaluate(id => window.__nativeFixture.sessions.get(id).feature.requests
-        .filter(request => request.operation === 'work.submit'), pty)).toEqual([]);
-      await info.attach('sidebar-add-placement', { contentType: 'application/json', body: JSON.stringify({
-        source, tab, pty, standby, pendingPlacement: before.requestedPlacements[tab], settledAffinity: after.affinities[tab],
-      }) });
-    });
-  }
-
-  test('navigation manual Add leaves a mode-incompatible standby available', async ({ page }) => {
-    await transport(page, undefined, { auto: true, work: true }); await page.goto('/');
-    await page.evaluate(async () => {
-      const { RunnerSessions } = await import('/src/hub/RunnerSessions.ts');
-      const { resolveRunnerInstallation } = await import('/src/hub/runnerInstallation.ts');
-      const owner = window.__incompatibleAdd = new RunnerSessions();
-      owner.setInstallation(await resolveRunnerInstallation('/fixture/install'));
-    });
-    await expect.poll(() => page.evaluate(() => {
-      const owner = window.__incompatibleAdd;
-      return owner.poolSnapshot.state === 'ready'
-        && owner.pool.optionsSource?.control.config.currentCatalog?.options.run_modes.includes('issue-run');
-    })).toBe(true);
-    const outcome = await page.evaluate(async () => {
-      const owner = window.__incompatibleAdd, standby = owner.pool.optionsSource;
-      const modes = standby.control.config.currentCatalog.options.run_modes;
-      const index = modes.indexOf('issue-run');
-      modes.splice(index, 1);
-      const { session, launched } = owner.add('/fixture/install', 'issue-run');
-      modes.splice(index, 0, 'issue-run');
-      await launched;
-      const config = window.__nativeFixture.sessions.get(session.control.sessionId).feature.config;
-      const result = { reused: session === standby, retained: owner.pool.optionsSource === standby,
-        mode: config.current.run_mode, pool: owner.poolSnapshot.state };
-      await owner.dispose();
-      return result;
-    });
-    expect(outcome).toEqual({ reused: false, retained: true, mode: 'issue-run', pool: 'ready' });
-  });
-
-  for (const source of ['fresh', 'retired', 'prepared']) {
-    test(`navigation Single Entry publishes the requested domain for a ${source} Runner`, async ({ page }) => {
-      await transport(page, undefined, { auto: true, work: true }); await page.goto('/');
-      await page.evaluate(async source => {
-        const { RunnerSessions } = await import('/src/hub/RunnerSessions.ts');
-        const location = '/fixture/install';
-        const owner = window.__entryOwner = new RunnerSessions({
-          runMode: 'issue-run', accountIdentity: { agent_id: 'codex', profile_name: 'first' },
-        });
-        if (source === 'prepared') owner.setInstallation({ root: location, python: '/fixture/python' });
-        if (source === 'retired') {
-          const { session, launched } = owner.create(location); await launched;
-          await session.control.fresh();
-          window.__entryRetired = session;
-        }
-      }, source);
-      if (source === 'retired') {
-        await expect.poll(() => page.evaluate(() => window.__entryRetired.reusableIdle)).toBe(true);
-        await page.evaluate(() => window.__entryOwner.close(window.__entryRetired.view.id));
-        await expect.poll(() => page.evaluate(() => window.__entryRetired.view.closing)).toBe(false);
-      }
-      if (source === 'prepared')
-        await expect.poll(() => page.evaluate(() => window.__entryOwner.poolSnapshot.state)).toBe('ready');
-      const result = await page.evaluate(async () => {
-        const owner = window.__entryOwner;
-        const seen = new Set();
-        owner.subscribe(() => owner.navigation.project(owner.getSnapshot(), 'run-mode').forEach(domain => seen.add(domain.id)));
-        owner.entry.setDraft('Start the issue.');
-        await owner.entry.submit('/fixture/install');
-        const session = owner.get(owner.entry.runnerId);
-        const result = { domains: [...seen], reused: session === window.__entryRetired,
-          affinity: owner.navigation.snapshot.affinities[session.view.id],
-          mode: session.control.work.current?.work?.run_mode };
-        await owner.dispose();
-        return result;
-      });
-      expect(result).toEqual({ domains: ['issue-run'], reused: source === 'retired', affinity: 'issue-run', mode: 'issue-run' });
-    });
-  }
 
   test('navigation unstarted tab survives display toggles and reload without false history or process counts', async ({ page }) => {
     await transport(page, undefined, { auto: true, work: true }); await configure(page); await create(page);
@@ -892,7 +488,7 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     expect(settled.executedModes).toEqual(initial.executedModes);
     expect(settled.affinities).toEqual(initial.affinities);
   });
-  test('navigation eligible cross-list pointer drop still changes only the dragged tab', async ({ page }) => {
+  test('navigation cross-list pointer drop changes placement only', async ({ page }) => {
     await transport(page, undefined, { auto: true, work: true, quick: true });
     await configure(page);
     await create(page);
@@ -911,6 +507,10 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     await expect.poll(() => ids(issue)).toEqual([dragged, peer]);
     await expect(task).toHaveCount(0);
     await expect(selected).toHaveAttribute('data-runner-id', peer);
+    await issue.locator(`[data-runner-id="${dragged}"] .nav-row`).click();
+    await expect(quickField(page, 'Run Mode')).toHaveText('Task Run');
+    expect(await page.evaluate(() => [...window.__nativeFixture.sessions.values()].flatMap(session =>
+      session.feature.config.requests.filter(request => /\.(plan|apply|select_provider)$/.test(request.operation))))).toEqual([]);
   });
   test('navigation production domains observe starts, persist, add and reorder without changing ownership', async ({ page }, info) => {
     await transport(page, undefined, { auto: true, work: true }); await configure(page);
@@ -1077,314 +677,4 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     expect(await page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).presentation.order)).toEqual(savedOrder);
   });
 
-  test('navigation cross-domain pointer drops update only the dragged UUID and restore placement', async ({ page }, info) => {
-    await transport(page, undefined, { auto: true, work: true, quick: true }); await configure(page);
-    const mode = quickField(page, 'Run Mode');
-    const root = quickField(page, 'Direct / Pure Direct Root');
-    const target = quickField(page, 'Project / Target');
-    const activeId = () => page.locator('.runner-row.active').getAttribute('data-runner-id');
-    const row = id => page.locator(`[data-runner-id="${id}"]`);
-    const select = id => row(id).locator('.nav-row').click();
-    const settings = () => page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.preferences.v1')).runnerSelections);
-    const presentation = () => page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).presentation);
-    const ownership = pty => page.evaluate(pty => ({
-      tabs: JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).tabs,
-      native: [...window.__nativeFixture.sessions.keys()], closed: window.__nativeFixture.closed,
-      work: [...window.__nativeFixture.sessions.get(pty).feature.observations],
-      effects: [...window.__nativeFixture.sessions.values()].flatMap(session => [
-        ...session.feature.requests.filter(r => r.operation === 'work.submit'),
-      ]),
-    }), pty);
-    const marker = page.locator('.runner-drop-space');
-
-    await create(page);
-    const moved = await activeId();
-    const movedPty = await selectedPty(page);
-    await chooseQuick(page, 'Run Mode', 'Direct Run');
-    await setQuickRoot(page, 'C:/drag-root');
-    await publish(page, movedPty, 'direct-run');
-    await expect.poll(async () => (await presentation()).executedModes).toContain('direct-run');
-    await page.locator('.composer textarea').fill('cross-domain draft');
-    await create(page);
-    const taskPeer = await activeId();
-    await expect(mode).toBeEnabled();
-    await create(page);
-    const purePeer = await activeId();
-    const purePeerPty = await selectedPty(page);
-    await chooseQuick(page, 'Run Mode', 'Pure Direct Run');
-    await setQuickRoot(page, 'C:/peer-root');
-    await display(page, 'run-mode');
-    const bounds = await row(moved).locator('.nav-row').boundingBox();
-    await page.mouse.move(bounds.x + 45, bounds.y + bounds.height / 2);
-    await page.mouse.down();
-    await page.mouse.move(bounds.x + 48, bounds.y + bounds.height / 2);
-    await expect(marker).toHaveCount(0);
-    await page.mouse.up();
-    await expect.poll(activeId).toBe(moved);
-    await expect(mode).toBeEnabled();
-    const previous = await settings(), owners = await ownership(movedPty);
-
-    await setOwnedExecution(page, movedPty, true);
-    const beforeBlocked = await presentation();
-    await hoverDrop(page, row(moved), row(taskPeer), false);
-    await expect(row(taskPeer).locator('.nav-row')).toHaveCSS('cursor', 'not-allowed');
-    await expect(marker).toHaveCount(0);
-    await expect(page.locator('.runner-drag-preview')).toBeVisible();
-    await page.mouse.up();
-    await expectDragCleared(page);
-    expect(await presentation()).toEqual(beforeBlocked);
-    expect(await settings()).toEqual(previous);
-    await setOwnedExecution(page, movedPty, false);
-
-    await hoverDrop(page, row(moved), row(taskPeer), false);
-    await expect(marker).toHaveAttribute('data-before', taskPeer);
-    const beforeCancel = await presentation();
-    await page.keyboard.press('Escape'); await page.mouse.up();
-    await expectDragCleared(page);
-    expect(await presentation()).toEqual(beforeCancel);
-    expect(await settings()).toEqual(previous);
-
-    await page.evaluate(pty => {
-      window.__nativeFixture.sessions.get(pty).feature.config.holdOperation = 'session_config.apply';
-    }, movedPty);
-    const taskBeforeDisplacement = await row(taskPeer).boundingBox();
-    await hoverDrop(page, row(moved), row(purePeer), true);
-    await expect(domain(page, 'pure-direct-run').locator('.runner-drop-space')).toHaveAttribute('data-before', '');
-    const displacedTask = await row(taskPeer).boundingBox();
-    expect(displacedTask.y).toBeGreaterThanOrEqual(taskBeforeDisplacement.y + taskBeforeDisplacement.height);
-    for (const dx of [50, 51, 50]) {
-      await page.mouse.move(displacedTask.x + dx, displacedTask.y + 10);
-      await expect(domain(page, 'task-run').locator('.runner-drop-space')).toHaveAttribute('data-before', taskPeer);
-    }
-    await info.attach('navigation-displaced-domain', { body: await page.screenshot(), contentType: 'image/png' });
-    await page.mouse.up();
-    await expectDragCleared(page);
-    await expect.poll(() => page.evaluate(pty => window.__nativeFixture.sessions.get(pty).feature.config.features.results
-      .some(r => r.operation === 'session_config.apply' && r.phase === 'queued'), movedPty)).toBe(true);
-    expect(await ids(domain(page, 'direct-run'))).toEqual([moved]);
-    expect(await ids(domain(page, 'task-run'))).toEqual([taskPeer]);
-    await page.evaluate(pty => {
-      const config = window.__nativeFixture.sessions.get(pty).feature.config;
-      config.holdOperation = '';
-      config.complete();
-    }, movedPty);
-    await expect.poll(() => ids(domain(page, 'task-run'))).toEqual([moved, taskPeer]);
-    await expect(domain(page, 'direct-run')).toHaveCount(0);
-    await expect(row(moved)).toHaveCount(1);
-    expect(await activeId()).toBe(moved);
-    await expect(mode).toHaveText('Task Run');
-    await expect(page.locator('.hub-activity')).toHaveText('Hub Settings application verified.');
-    await expect(target).toBeVisible();
-    await expect(root).toHaveCount(0);
-    expect((await settings())[moved]).toMatchObject({ runMode: 'task-run' });
-
-    await select(taskPeer);
-    const beforeRootChoice = await presentation();
-    const settingsBeforeRootChoice = await settings();
-    const dialog = page.getByRole('dialog', { name: 'Pure Direct Run' });
-    await hoverDrop(page, row(moved), row(purePeer), true);
-    await page.mouse.up();
-    await expect(dialog).toBeVisible();
-    await page.keyboard.press('Escape');
-    await expect(dialog).toHaveCount(0);
-    expect(await presentation()).toEqual(beforeRootChoice);
-    expect(await settings()).toEqual(settingsBeforeRootChoice);
-
-    await hoverDrop(page, row(moved), row(purePeer), true);
-    await page.mouse.up();
-    await expect(dialog).toBeVisible();
-    const setModeAvailability = enabled => page.evaluate(async ({ pty, enabled }) => {
-      const fixture = window.__nativeFixture;
-      fixture.sessions.get(pty).feature.config.availability.run_mode = enabled;
-      await fixture.publish(pty);
-    }, { pty: movedPty, enabled });
-    await setModeAvailability(false);
-    await dialog.getByRole('textbox').fill('C:/unavailable-root');
-    await dialog.getByRole('button', { name: 'Apply' }).click();
-    await select(moved);
-    await expect(page.getByRole('status').filter({ hasText: 'Runner currently blocks this setting.' })).toBeVisible();
-    await expect(page.locator('.hub-activity')).toBeEmpty();
-    expect(await presentation()).toEqual(beforeRootChoice);
-    expect(await settings()).toEqual(settingsBeforeRootChoice);
-    await setModeAvailability(true);
-    await select(taskPeer);
-
-    const pureList = domain(page, 'pure-direct-run').locator('.runner-list');
-    const originalPure = await pureList.boundingBox();
-    await hoverDrop(page, row(moved), row(purePeer), true);
-    await expect(domain(page, 'pure-direct-run').locator('.runner-drop-space')).toHaveAttribute('data-before', '');
-    const endSlot = await marker.boundingBox();
-    const endY = endSlot.y + endSlot.height - 2;
-    expect(endY).toBeGreaterThan(originalPure.y + originalPure.height);
-    for (const dx of [50, 51, 50]) {
-      await page.mouse.move(endSlot.x + dx, endY);
-      await expect(pureList.locator('.runner-drop-space')).toHaveAttribute('data-before', '');
-    }
-    await info.attach('navigation-expanded-end-slot', { body: await page.screenshot(), contentType: 'image/png' });
-    await page.mouse.up();
-    await expect(marker).toHaveCount(0);
-    await expect(dialog).toBeVisible();
-    expect(await ids(domain(page, 'task-run'))).toEqual([moved, taskPeer]);
-    await dialog.getByRole('textbox').fill('C:/drag-root');
-    await dialog.getByRole('button', { name: 'Apply' }).click();
-    await expect.poll(() => ids(domain(page, 'pure-direct-run'))).toEqual([purePeer, moved]);
-    expect(await ids(domain(page, 'task-run'))).toEqual([taskPeer]);
-    expect(await activeId()).toBe(taskPeer);
-    await expect(mode).toHaveText('Task Run');
-    expect(await settings()).toEqual({ ...previous, [moved]: { ...previous[moved], runMode: 'pure-direct-run' } });
-    await select(moved);
-    await expect(mode).toHaveText('Pure Direct Run');
-    await expect(root).toHaveText('C:/drag-root');
-    await expect(target).toHaveCount(0);
-    await expect(page.locator('.composer textarea')).toHaveValue('cross-domain draft');
-    await expect(page.locator('.xterm-rows')).toContainText(`${movedPty}: 안녕 🌍`);
-    const after = await ownership(movedPty);
-    expect(after).toMatchObject({ native: owners.native, closed: owners.closed, work: owners.work, effects: [] });
-    expect(after.tabs.map(tab => tab.id)).toEqual(owners.tabs.map(tab => tab.id));
-    expect(await page.evaluate(pty => window.__nativeFixture.sessions.get(pty).feature.config.current, movedPty))
-      .toMatchObject({ run_mode: 'pure-direct-run', root: 'C:/drag-root' });
-
-    await hoverDrop(page, row(moved), row(taskPeer), false);
-    await expect(marker).toHaveAttribute('data-before', taskPeer);
-    const beforeStale = await presentation();
-    await publish(page, purePeerPty, 'task-run');
-    await expect.poll(() => ids(domain(page, 'task-run'))).toEqual([purePeer, taskPeer]);
-    await expectDragCleared(page);
-    const changedMembership = await presentation();
-    await page.mouse.up();
-    expect(changedMembership.order).toEqual(beforeStale.order);
-    expect(await presentation()).toEqual(changedMembership);
-    expect((await settings())[moved]).toEqual({ ...previous[moved], runMode: 'pure-direct-run' });
-
-    await page.reload();
-    await expect.poll(() => ids(domain(page, 'pure-direct-run'))).toEqual([moved]);
-    await expect.poll(() => ids(domain(page, 'task-run'))).toEqual([purePeer, taskPeer]);
-    await expect(domain(page, 'direct-run')).toHaveCount(0);
-    await select(moved);
-    await expect(mode).toHaveText('Pure Direct Run');
-    await expect(root).toHaveText('C:/drag-root');
-    expect(await presentation()).toEqual(changedMembership);
-    const pty = await selectedPty(page);
-    const input = page.locator('textarea[data-instruction]');
-    await expect(input).toBeEnabled();
-    await input.fill('Use the moved Runner');
-    await input.press('Enter');
-    await expect.poll(() => page.evaluate(id => window.__nativeFixture.sessions.get(id).feature.work?.run_mode, pty))
-      .toBe('pure-direct-run');
-    expect(await page.evaluate(() => [...window.__nativeFixture.sessions.values()]
-      .flatMap(s => s.feature?.requests ?? []).filter(r => r.operation === 'work.submit'))).toHaveLength(1);
-  });
-
-  test('navigation drop preserves placement for locked, unsupported, confirmation-required and rejected changes', async ({ page }) => {
-    await transport(page, undefined, { auto: true, work: true });
-    await page.goto('/');
-    await page.evaluate(async () => {
-      const { RunnerSessions } = await import('/src/hub/RunnerSessions.ts');
-      const { resolveRunnerInstallation } = await import('/src/hub/runnerInstallation.ts');
-      const location = '/fixture/install';
-      const installation = await resolveRunnerInstallation(location);
-      window.__dropSaves = [];
-      const owner = window.__dropOwner = new RunnerSessions({}, undefined, {},
-        (id, value) => window.__dropSaves.push({ id, value }));
-      owner.setInstallation(installation);
-      const source = owner.create(location, undefined, 'task-run');
-      const destination = owner.create(location, undefined, 'issue-run');
-      window.__dropSessions = [source.session, destination.session];
-      await Promise.all([source.launched, destination.launched]);
-    });
-    await expect.poll(() => page.evaluate(() => {
-      const [session] = window.__dropSessions;
-      return window.__dropOwner.canDropRunner(session.view.id, 'task-run', 'issue-run');
-    })).toBe(true);
-    const rejected = await page.evaluate(async () => {
-      const owner = window.__dropOwner;
-      const [session, peer] = window.__dropSessions;
-      const id = session.view.id, peerId = peer.view.id;
-      const choices = owner.getSelections(id), token = Symbol();
-      const drop = { id, source: { domain: 'task-run', ids: [id] },
-        destination: { domain: 'issue-run', ids: [peerId] }, before: peerId };
-      const read = () => ({ navigation: owner.navigation.snapshot, settings: structuredClone(choices.defaults),
-        stored: localStorage.getItem('agent-runner-hub.workspace.v1'), writes: window.__dropSaves.length });
-      window.__readDrop = read;
-      const attempt = window.__tryDrop = () => owner.dropRunner([], 'run-mode', drop);
-      const initial = read();
-      const supported = session.control.config.currentCatalog.options.run_modes;
-      const index = supported.indexOf('issue-run');
-      supported.splice(index, 1);
-      const unsupportedEligible = owner.canDropRunner(id, 'task-run', 'issue-run');
-      await attempt();
-      const afterUnsupported = read();
-      supported.splice(index, 0, 'issue-run');
-      const locked = session.reserve(token);
-      const lockedEligible = owner.canDropRunner(id, 'task-run', 'issue-run');
-      await attempt();
-      const afterLock = read();
-      session.release(token);
-      return { id, peerId, locked, lockedEligible, unsupportedEligible, initial, afterLock, afterUnsupported };
-    });
-    expect(rejected.locked).toBe(true);
-    expect(rejected.lockedEligible).toBe(false);
-    expect(rejected.unsupportedEligible).toBe(false);
-    expect(rejected.afterLock).toEqual(rejected.initial);
-    expect(rejected.afterUnsupported).toEqual(rejected.initial);
-    await expect.poll(() => page.evaluate(id => window.__dropOwner.canDropRunner(id, 'task-run', 'issue-run'), rejected.id))
-      .toBe(true);
-    const result = await page.evaluate(async () => {
-      const { hubActivityKey } = await import('/src/hub/HubActivity.tsx');
-      const owner = window.__dropOwner;
-      const read = window.__readDrop;
-      const ready = read();
-      const [session] = window.__dropSessions;
-      const config = window.__nativeFixture.sessions.get(session.control.sessionId).feature.config;
-      const countApplies = () => config.requests.filter(r => r.operation === 'session_config.apply').length;
-      const applies = countApplies();
-      config.planStatus = 'confirmation_required';
-      await window.__tryDrop();
-      const confirmation = { command: session.quick.continuationCommand, applies: countApplies() - applies, state: read() };
-      config.planStatus = 'ready';
-      config.applyOutcome = 'rejected';
-      await window.__tryDrop();
-      const refused = read();
-      const refusedMode = config.current.run_mode;
-      const refusedActivity = hubActivityKey(undefined, session.control.config);
-      const rejectedReceipt = session.control.config.latestApplication.receipt;
-      const lock = Symbol();
-      if (!session.reserve(lock)) throw new Error('Fixture could not reserve the rejected Runner');
-      const blocked = await session.quick.change({ run_mode: 'issue-run' });
-      const blockedActivity = hubActivityKey(undefined, session.control.config);
-      const historyRetained = session.control.config.latestApplication.receipt === rejectedReceipt;
-      session.release(lock);
-      session.control.config.error = 'Previous settings failure';
-      await session.quick.selectProvider('claude');
-      const providerDetail = session.quick.detail;
-      const providerRequests = config.requests.filter(r => r.operation === 'session_config.select_provider');
-      config.applyOutcome = '';
-      const observed = [];
-      const unsubscribe = owner.subscribe(() => observed.push(read()));
-      await window.__tryDrop();
-      const accepted = read();
-      unsubscribe();
-      owner.dispose();
-      return { ready, confirmation, refused, refusedMode, refusedActivity, blocked, blockedActivity, historyRetained,
-        providerDetail, providerRequests, observed, accepted };
-    });
-    expect(result.confirmation).toEqual({ command: '/clear', applies: 0, state: result.ready });
-    expect(result.refused).toEqual(result.ready);
-    expect(result.refusedMode).toBe('task-run');
-    expect(result.refusedActivity).toBe('activity.rejected');
-    expect(result.blocked).toEqual({ failure: { status: 'unavailable' } });
-    expect(result.blockedActivity).toBeUndefined();
-    expect(result.historyRetained).toBe(true);
-    expect(result.providerDetail).toMatchObject({ key: 'config.notSent' });
-    expect(result.providerRequests).toEqual([]);
-    expect(result.accepted.settings).toEqual({ ...result.ready.settings, runMode: 'issue-run' });
-    expect(result.accepted.writes).toBe(result.ready.writes + 1);
-    expect(result.accepted.navigation.order).toEqual([rejected.id, rejected.peerId]);
-    expect(result.accepted.navigation.affinities[rejected.id]).toBe('issue-run');
-    expect(result.observed.length).toBeGreaterThan(0);
-    for (const snapshot of result.observed.filter(s => s.navigation.affinities[rejected.id] === 'issue-run')) {
-      expect(snapshot.navigation).toEqual(result.accepted.navigation);
-      expect(snapshot.settings).toEqual(result.accepted.settings);
-    }
-  });
 }

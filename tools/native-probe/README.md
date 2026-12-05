@@ -166,6 +166,12 @@ Use the normally installed runtime, never an already-running Hub or Runner sessi
 If startup authentication or inspection is unavailable, retain the exact blocked
 reason and complete independent installation/UI, fixture and headless checks.
 
+For consecutive Task Run admission, select `runner-task-target-release` with
+`--task-target` and `--task-next-target` set to distinct registered disposable
+Projects. Use the installed Runner with Task Run session reuse disabled. The
+case checks both report-only workloads on one native session and observes Target
+release in Hub after each workload.
+
 For IssueRun composer acceptance, select `runner-issue-discussion` and
 `runner-issue-brief` with this installed Runner. The Discussion case submits
 three messages in one Runner tab and checks the settled Interpreter responses,

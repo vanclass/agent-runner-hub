@@ -175,8 +175,6 @@ export class RunnerControl {
         || !this.recovery.busy ? false
         : this.snapshot.state === 'ready' && this.snapshot.observationCurrent
           && !this.snapshot.deliveryIncomplete ? true : undefined),
-      restoreMode: mode => this.observationFresh && this.snapshot.observation?.run_mode === mode
-        ? Promise.resolve(true) : this.config.restoreMode(mode),
       matchesAdmittedWork: (mode, reference) => this.work.matchesAdmittedWork(mode, reference),
       submit: request => invoke<FeatureAdmission>('runner_feature', { id: this.id, request: { feature: 'recovery', request } }),
     }, changed);
@@ -201,7 +199,7 @@ export class RunnerControl {
         ? { session: this.id, generation: this.snapshot.features.generation } : undefined,
       available: () => !this.stopped && !this.tabClosing && !this.brief.busy && !this.brief.blocked
         && this.snapshot.state === 'ready' && !this.attachmentLocked && !this.otherControlBusyWithoutRecovery()
-        && (!this.recovery.busy || this.config.modeRestorationActive),
+        && !this.recovery.busy,
       backgroundAvailable: () => this.observationFresh && !this.busy && !this.work.busy
         && !this.brief.blocked && !this.images.busy
         && !this.snapshot.features?.results.some(result => ['sending', 'queued', 'pending-interaction'].includes(result.state)),

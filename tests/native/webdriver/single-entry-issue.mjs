@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { PNG } from 'pngjs';
 import { BlockedPrerequisite, UnverifiedObservation } from '../../../tools/native-probe/case.mjs';
-import { readyInstalledHub, ownedConnection, visibleConnection } from './runner-flow.mjs';
+import { readyInstalledHub, visibleConnection } from './runner-flow.mjs';
 import { HubActions } from './hub-actions.mjs';
 import { observeConnection } from './runner-observations.mjs';
 
@@ -78,29 +78,18 @@ export function singleEntryIssueCase(runnerRoot, project, brief) {
     async run(browser) {
       const hub = new HubActions(browser);
       const body = (brief ? 'Brief' : 'Work') + ' Windows acceptance ' + randomUUID() + '. Describe the attached one-pixel image in one sentence. Make no file, code, repository, or setting changes. Do not use tools. Ask me to confirm before any implementation. Do not publish or modify anything.';
-      const initial = await ownedConnection(browser, runnerRoot);
-      let account;
-      await wait(browser, async () => {
-        account = await browser.execute(input => {
-          const element = document.querySelector(input);
-          let fiber = element?.[Object.keys(element).find(key => key.startsWith('__reactFiber$'))];
-          for (; fiber && !fiber.memoizedProps?.entry; fiber = fiber.return) {}
-          return fiber?.memoizedProps.entry.catalog?.inspection.current.account ?? null;
-        }, input);
-        return !!account;
-      }, 'Verified current startup account is unavailable to Single Entry');
-      await hub.selectProviderAccount(account.agent_id, account);
-      const supports = initial.snapshot.features;
-      if (brief ? !supports.run?.operations?.includes('run.status') || !supports.brief?.operations?.includes('brief.stage')
-        : !supports.work?.operations?.includes('work.submit')) {
-        // IssueRun-specific capabilities can appear after configuration. Check again at the destination.
-        console.log('Startup mode gates feature capability:', initial.snapshot.observation.run_mode);
-      }
+      await hub.addRunner();
+      const initial = await visibleConnection(browser, runnerRoot);
       await hub.edit('mode', 'issue-run').catch(error => { throw new BlockedPrerequisite(error.message); });
-      const requestedTarget = (await hub.field('target'))?.options.find(({ value, disabled }) =>
+      const target = (await hub.field('target'))?.options.find(({ value, disabled }) =>
         !disabled && value?.binding_state === 'bound' && value.owner === 'Project' && value.project === project)?.value;
-      if (!requestedTarget) throw new BlockedPrerequisite('Exact IssueRun probe target was absent from the startup Runner catalog');
-      await hub.edit('target', requestedTarget);
+      if (!target) throw new BlockedPrerequisite('Exact IssueRun probe target was absent from the Runner catalog');
+      await hub.edit('target', target);
+      await hub.wait(async () => (await snapshot(browser, initial)).observation?.target.project === project,
+        'Explicit IssueRun Target was not confirmed');
+      await hub.settings.edit('allocation', 'reuse-idle');
+      await hub.selectSingleEntry();
+      await hub.selectEntrySetting('mode', 'issue-run');
       await hub.draft('single-entry', body);
       await hub.attachments.pasteImage('single-entry', { bytes: png, name: 'native-acceptance.png', type: 'image/png' });
       await wait(browser, async () => (await hub.attachments.inventory('single-entry'))?.items.length === 1,

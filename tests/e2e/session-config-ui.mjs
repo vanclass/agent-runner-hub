@@ -7,7 +7,6 @@ export function registerSessionConfigUI({ test, expect, transport, configure }) 
   const send = page => composer(page).press('Enter');
   async function open(page, options = {}) {
     await transport(page, undefined, { auto: true, work: true, ...options }); await configure(page);
-    await expectQuickChoice(page, 'Model', 'm0');
     await page.getByRole('button', { name: 'New Runner', exact: true }).click();
     await quickField(page, 'Run Mode').focus();
     await expect(quickField(page, 'Run Mode')).toBeEnabled();

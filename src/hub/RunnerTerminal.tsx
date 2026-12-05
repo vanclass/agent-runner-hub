@@ -1,7 +1,6 @@
 import { useHubTranslation, msg, t } from './i18n';
 import { useId, useState } from 'react';
 import type { RunnerSession } from './RunnerSessions';
-import { runModeLabel } from './runModeLabel';
 import { failureDiagnostic, replacementDiagnostic, truncatedOutputNotice } from './RunnerTabRestoration';
 import { RunnerHeaderMessages, type RunnerHeaderMessage } from './RunnerHeaderMessages';
 import { ConfirmationDialog } from './ConfirmationDialog';
@@ -19,10 +18,6 @@ export function RunnerTerminal({ session, failureActions, recover }: {
   const showingCrash = !!crash && (session.view.status !== 'running' || session.recoveringCrash || showCrash);
   const showingSavedOutput = showingCrash && (!session.presentation.hasOutput || showCrash) && crash.output;
   const messages: RunnerHeaderMessage[] = [];
-  const assignment = session.modeAssignment;
-  if (assignment?.state === 'pending') messages.push({
-    source: assignment, progress: true, text: msg('assignment.pending', { mode: runModeLabel(assignment.mode) }),
-  });
   const { recovery, snapshot } = session.control;
   const { status, exitCode, detail } = session.view;
   const progress = session.recoveringCrash || recovery.busy && snapshot.state === 'ready' ? 'lifecycle.recovering'

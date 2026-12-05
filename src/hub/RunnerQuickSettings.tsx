@@ -5,7 +5,9 @@ import { runModeLabel } from './runModeLabel';
 import { isDirectRunMode as direct, same, type ConfigAccount, type ConfigSettings, type ConfigDesired, type ConfigModelOption,
   type ProviderOption } from './runnerConfigContract';
 import type { OptionCatalog } from './RunnerOptionCatalogs';
-import type { HubSelections } from './HubSelections';
+import type { SingleEntry } from './singleEntry';
+import { isSessionProvider } from './runnerConfigContract';
+import { runModes } from './runnerWork';
 import type { RunnerSession } from './RunnerSessions';
 import type { RunnerQuickConfig } from './RunnerQuickConfig';
 import { flattenCommands } from './runnerControl';
@@ -33,8 +35,8 @@ export function RunnerQuickSettings({ session }: { session: RunnerSession }) {
   const { control, quick } = session, { config } = control;
   const observation = control.snapshot.state === 'ready' ? control.snapshot.observation : undefined;
   const effective = observation?.selection, location = observation?.context_location;
-  const pending = config.busy || quick.changeActive || quick.interactionBusy || session.modeAssignment?.state === 'pending';
-  const available = quick.available && session.modeAssignment?.state !== 'pending';
+  const pending = config.busy || quick.changeActive || quick.interactionBusy;
+  const available = quick.available;
   const catalog = config.currentCatalog;
   const settings = config.settings;
   const current = settings?.account && settings.model && {
@@ -88,29 +90,26 @@ export function RunnerQuickSettings({ session }: { session: RunnerSession }) {
       providerError={config.providerOutcomeUnknown ? config.presentedError : ''} />} />;
 }
 
-export function SingleEntryQuickSettings({ selections }: { selections: HubSelections }) {
+export function SingleEntryQuickSettings({ entry }: { entry: SingleEntry }) {
   useHubTranslation();
-  const { defaults, catalog, loadingOptions, editable } = selections;
-  const { accountIdentity, model, target, runMode, root = '' } = defaults;
-  const provider = selections.effectiveAgentId;
-  const selectedTarget = catalog?.options.targets.find(option => option.owner === target?.owner && option.project === target?.project);
-  const current = provider ? { target: selectedTarget?.id ?? '', root, run_mode: runMode ?? '',
-    account: accountIdentity ?? { agent_id: provider, profile_name: '' },
-    model: { id: model?.model ?? '', reasoning_effort: model?.reasoning_effort ?? '' },
-    service_tier: model?.service_tier ?? '' } : undefined;
-  const detail = selections.detail;
-  return <QuickSettings scope="single-entry" provider={provider} current={current}
-    shown={{ account: accountIdentity?.profile_name, model: model?.model, effort: model?.reasoning_effort, tier: model?.service_tier }}
-    mode={runMode} root={root} locationLabel={direct(runMode) ? root : selectedTarget?.project || target?.project || target?.owner}
-    catalog={catalog} optionsFor={() => catalog} providers={selections.providerOptions} pending={false}
-    canEdit={editable} available={editable}
-    canOpen={field => editable && (field === 'provider' || !!provider)}
-    supported={() => true}
-    targetRelease={{ unset: selections.initialized && target === undefined, run: () => selections.clearRequestedTarget() }}
-    selectProvider={id => selections.selectProvider(id)}
-    change={async desired => { selections.changeRequested(desired); }}
-    loading={field => field === 'provider' ? selections.providersLoading : loadingOptions}
-    error={field => field === 'provider' ? selections.providersError : detail} />;
+  const providers = entry.providerOptions?.filter(choice => isSessionProvider(choice.agent_id)) ?? [];
+  const provider = entry.defaults.provider;
+  return <section className="runner-quick-settings" aria-label={t('quick.label')}>
+    <label>{t('quick.provider')} <select data-entry-setting="provider" value={provider ?? ''} onChange={event => {
+      const id = event.target.value;
+      entry.setDefault('provider', isSessionProvider(id) ? id : undefined);
+    }}>
+      <option value="">{t('quick.unset')}</option>
+      {provider && !providers.some(choice => choice.agent_id === provider) && <option value={provider}>{provider}</option>}
+      {providers.map(choice => <option key={choice.agent_id} value={choice.agent_id} disabled={!choice.available}>{choice.label}</option>)}
+    </select></label>
+    <label>{t('fields.runMode')} <select data-entry-setting="mode" value={entry.defaults.runMode ?? ''} onChange={event => {
+      entry.setDefault('runMode', runModes.find(mode => mode === event.target.value));
+    }}>
+      <option value="">{t('quick.unset')}</option>
+      {runModes.map(mode => <option key={mode} value={mode}>{runModeLabel(mode)}</option>)}
+    </select></label>
+  </section>;
 }
 
 function QuickSettings({ scope, providerRevision, provider, current, shown, mode, root, locationLabel, targetRelease,

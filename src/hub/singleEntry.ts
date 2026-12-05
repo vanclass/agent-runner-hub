@@ -1,8 +1,8 @@
 import { msg, errorText, HubError, type HubText } from './i18n';
-import { HubSelections, type EntryCatalogAccess } from './HubSelections';
+import { projectEntryDefaults } from './preferences';
 import type { RunnerSession } from './RunnerSessions';
 import { commandNamed, isRunnerCommand, type RunnerObservation } from './runnerControl';
-import { FailedSubmissionDrafts, SubmissionQueue, submissionOutcome, submitConfiguredWork, type SubmissionReceipt } from './runnerSubmission';
+import { FailedSubmissionDrafts, SubmissionQueue, submissionOutcome, type SubmissionReceipt } from './runnerSubmission';
 import { copy, type ConfigAccount, type SessionProvider } from './runnerConfigContract';
 import { RunnerReferenceSelection } from './referenceSelection';
 import { InstructionHistory } from './instructionHistory';
@@ -43,10 +43,9 @@ export class SingleEntry {
   draft = '';
   readonly instructionHistory = new InstructionHistory();
   composerCompact = false;
-  readonly selections: HubSelections;
   readonly attachments: RunnerReferenceSelection;
-  get defaults() { return this.selections.defaults; }
-  get catalog() { return this.selections.catalog; }
+  defaults: EntryDefaults;
+  get providerOptions() { return this.optionsSource()?.control.config.providers?.providers; }
   detail: HubText = '';
   runnerId?: string;
   private readonly submissions = new SubmissionQueue();
@@ -55,37 +54,35 @@ export class SingleEntry {
   private draftRevision = 0;
   private readonly receipts = new Map<SubmissionReceipt, EntryReceipt>();
   constructor(private readonly list: () => readonly RunnerSession[],
-    private readonly create: (location: string, token: symbol, provider?: string, mode?: RunMode) => {
+    private readonly create: (location: string, token: symbol, provider?: string, mode?: RunMode, executionMode?: string) => {
       session: RunnerSession; launched: Promise<void>; settlePlacement?: (verifiedMode?: string) => void;
     },
     private readonly changed: () => void, defaults: EntryDefaults = {},
-    saveDefaults: (value: EntryDefaults) => void = () => {},
-    optionsSource: () => RunnerSession | undefined = () => this.list()[0],
-    private readonly affiliation: (id: string) => string | undefined = () => undefined,
-    catalogs?: EntryCatalogAccess) {
-    this.selections = new HubSelections(() => optionsSource()?.control.config, changed, defaults, saveDefaults, () => true,
-      service => {
-        const control = optionsSource()?.control;
-        return control?.config === service && control.observationFresh ? control.snapshot.observation : undefined;
-      }, undefined, false, catalogs);
+    private readonly saveDefaults: (value: EntryDefaults) => void = () => {},
+    private readonly optionsSource: () => RunnerSession | undefined = () => this.list()[0],
+    private readonly affiliation: (id: string) => string | undefined = () => undefined) {
+    const { allocationPolicy, runMode, provider } = defaults;
+    this.defaults = { allocationPolicy, runMode, provider };
     this.attachments = new RunnerReferenceSelection(undefined, changed);
   }
 
   private async allocate(submission: EntrySubmission, location?: string) {
     const { defaults, command, token } = submission;
-    const provider = command ? undefined : defaults.provider ?? defaults.accountIdentity?.agent_id;
+    const provider = command ? undefined : defaults.provider;
+    const mode = command ? undefined : submission.brief ? 'issue-run' : defaults.runMode;
     const policy = defaults.allocationPolicy ?? 'always-new';
     if (policy !== 'always-new') for (const candidate of this.list()) {
       if (!candidate.assignmentAvailable || policy === 'reuse-same-mode'
         && (!defaults.runMode || this.affiliation(candidate.view.id) !== defaults.runMode)) continue;
       try { await candidate.control.fresh(true); } catch { continue; }
-      if (provider && candidate.control.config.observedAgentId !== provider || idleReason(candidate)
+      if (provider && candidate.control.config.observedAgentId !== provider
+        || mode && candidate.control.snapshot.observation?.run_mode !== mode || idleReason(candidate)
         || !candidate.reserve(token)) continue;
-      return { session: candidate, provider, reused: true };
+      return { session: candidate, reused: true };
     }
     if (!location) throw new HubError(msg('runtime.entry.noEligible'));
-    const mode = command ? undefined : runModes.find(mode => mode === defaults.runMode);
-    return { ...this.create(location, token, provider, mode), provider, reused: false };
+    const placement = runModes.find(candidate => candidate === mode);
+    return { ...this.create(location, token, provider, placement, mode), reused: false };
   }
   get allocationPolicy() { return this.defaults.allocationPolicy ?? 'always-new'; }
 
@@ -110,7 +107,13 @@ export class SingleEntry {
       this.setDraft(text);
     }
   }
-  setDefault<K extends keyof EntryDefaults>(key: K, value: EntryDefaults[K]) { this.selections.setDefault(key, value); }
+  setDefault<K extends 'allocationPolicy' | 'runMode' | 'provider'>(key: K, value: EntryDefaults[K]) {
+    const defaults = projectEntryDefaults({ ...this.defaults, [key]: value });
+    if (!defaults) return;
+    this.defaults = defaults;
+    this.saveDefaults(copy(defaults));
+    this.changed();
+  }
   async submit(location?: string, focus: (id: string) => void = () => {}, brief = false) {
     const text = this.draft;
     if (!text.trim()) return;
@@ -143,7 +146,6 @@ export class SingleEntry {
       if ('settlePlacement' in assigned) settlePlacement = assigned.settlePlacement;
       this.runnerId = session.view.id;
       if (this.draftRevision === submission.revision) focus(this.runnerId);
-      this.detail = msg('work.configuring', { name: session.view.name }); this.changed();
       if ('launched' in assigned) await assigned.launched;
       if (session.view.status !== 'running') throw new HubError(session.view.detail || msg('runtime.entry.launchFailed'));
       const control = session.control;
@@ -155,7 +157,15 @@ export class SingleEntry {
       } else await control.fresh(true);
       const reason = assigned.reused ? idleReason(session) : '';
       if (reason) throw new HubError(msg('runtime.entry.unsent', { reason }));
-      const receipt = await this.dispatch(submission, session, assigned.provider, mode => { verifiedMode = mode; });
+      const observation = control.snapshot.observation;
+      verifiedMode = observation?.run_mode;
+      const { defaults } = submission;
+      if (!submission.command && (defaults.provider && observation?.selection.agent_id !== defaults.provider
+        || defaults.runMode && observation?.run_mode !== defaults.runMode)) {
+        this.failedDrafts.retain(submission.text);
+        throw new HubError(msg('runtime.entry.selectionMismatch'));
+      }
+      const receipt = await this.dispatch(submission, session);
       this.receipts.set(receipt, { submission, session });
       this.detail = submissionOutcome(session.control, receipt, session.view.name).detail;
       this.observe();
@@ -169,10 +179,9 @@ export class SingleEntry {
     }
   }
 
-  private async dispatch(submission: EntrySubmission, session: RunnerSession, provider: string | undefined,
-    onVerifiedMode: (mode: string) => void) {
-    const { text, command, brief, defaults, token, selection } = submission;
-    const { control } = session, { config } = control;
+  private async dispatch(submission: EntrySubmission, session: RunnerSession) {
+    const { text, command, brief, token, selection } = submission;
+    const { control } = session;
     if (session.foregroundInteraction || !session.ownsAssignment(token))
       throw new HubError(msg('runtime.entry.inputUnsettled'));
     if (command) {
@@ -181,20 +190,16 @@ export class SingleEntry {
       if (!attempt) throw new HubError(detail);
       return attempt;
     }
-    if (provider && config.observedAgentId !== provider) {
-      const result = await config.selectProvider(provider);
-      if (!result?.confirmed) throw new HubError(result?.reason || config.error
-        || msg('config.requestFailed', { code: result?.code ?? 'CONFIG_PROVIDER_REJECTED' }));
-      const snapshot = await control.fresh(config.observedAgentId === provider);
-      if (!session.ownsAssignment(token) || snapshot.observation?.selection.agent_id !== provider)
-        throw new HubError(msg('config.identityChanged'));
-    }
+    if (brief && control.snapshot.observation?.run_mode !== 'issue-run')
+      throw new HubError(msg('brief.unavailable'));
     const attachments = selection!;
     attachments.bind(control);
-    const receipt = await submitConfiguredWork<SubmissionReceipt>(config, control.work, defaults, text,
-      () => this.admitAttachments(attachments, session, token),
-      brief ? lease => control.brief.submit(text, lease) : undefined,
-      control.observationFresh ? control.snapshot.observation : undefined, onVerifiedMode);
+    const providerRevision = control.config.providerRevision;
+    const mode = control.snapshot.observation?.run_mode;
+    const lease = await this.admitAttachments(attachments, session, token);
+    if (control.config.providerRevision !== providerRevision || control.snapshot.observation?.run_mode !== mode)
+      throw new HubError(msg('runtime.session.ownershipChanged'));
+    const receipt = brief ? await control.brief.submit(text, lease) : await control.work.submit(text, lease);
     if (!attachments.ownsPendingReferences) attachments.finishSubmission(false);
     return receipt;
   }

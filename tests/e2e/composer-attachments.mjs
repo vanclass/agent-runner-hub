@@ -78,7 +78,7 @@ export function registerComposerAttachments({ test, expect, transport, configure
       f.resumeWrites();
     });
     await expect.poll(() => page.evaluate(() => window.__nativeFixture.deliveredSets.map(item => item.instruction)))
-      .toEqual(['Target\nOwner: Workspace\nProject: agent-workspace\n\nInstruction across a model change']);
+      .toEqual(['Instruction across a model change']);
     await expect(quickField(page, 'Model')).toHaveText('m2');
   });
   test('background composer helpers preserve text edits and isolate attachment owners', async ({ page }) => {

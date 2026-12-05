@@ -65,6 +65,13 @@ export class HubActions {
     return this.tabs.selectSingleEntry();
   }
 
+  async selectEntrySetting(name, value) {
+    const field = `[data-entry-setting="${name}"]`;
+    await this.wait(() => this.browser.execute((field, value) => Array.from(document.querySelector(field)?.options ?? [])
+      .some(option => option.value === value && !option.disabled), field, value), 'Single Entry option unavailable: ' + name);
+    await this.dom.changeValue(field, value);
+  }
+
   activeRunner() {
     return this.tabs.active();
   }

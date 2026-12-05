@@ -1,14 +1,16 @@
-import { expectQuickChoice, quickField } from './quick-settings-actions.mjs';
 import { appItem, openAppMenu, openAppEntry, chooseAppPreference } from './application-menu.mjs';
 export function registerWG2({ test, expect, transport, configure }) {
   for (const display of ['unified', 'run-mode']) for (const scenario of ['always-new', 'reuse-idle', 'reuse-same-mode', 'missing', 'busy']) {
     test(`WG2 allocation ${scenario} with ${display} display`, async ({ page }) => {
-      await transport(page, undefined, { work: true, auto: true }); await page.goto('/');
+      await transport(page, undefined, { work: true, auto: true, startupConfig: {
+        'pty-1': { current: { run_mode: 'issue-run' } },
+        'pty-2': { current: { run_mode: scenario === 'missing' ? 'issue-run' : 'task-run' } },
+      } }); await page.goto('/');
       const result = await page.evaluate(async ({ display, scenario }) => {
         const { RunnerSessions } = await import('/src/hub/RunnerSessions.ts');
         const { resolveRunnerInstallation } = await import('/src/hub/runnerInstallation.ts');
         const owner = new RunnerSessions({ allocationPolicy: ['missing', 'busy'].includes(scenario) ? 'reuse-same-mode' : scenario,
-          runMode: 'task-run', accountIdentity: { agent_id: 'codex', profile_name: 'first' },
+          runMode: scenario === 'reuse-idle' ? undefined : 'task-run', accountIdentity: { agent_id: 'codex', profile_name: 'first' },
           target: { binding_state: 'bound', owner: 'Workspace', project: '' } });
         const issue = owner.create('/fixture/install', undefined, 'issue-run'); await issue.launched;
         const task = owner.create('/fixture/install', undefined, scenario === 'missing' ? 'issue-run' : 'task-run'); await task.launched;
@@ -40,7 +42,7 @@ export function registerWG2({ test, expect, transport, configure }) {
       expect(result.unchanged).toBe(true); expect(result.submits, JSON.stringify(result.detail)).toBe(1);
     });
   }
-  for (const theme of ['Light', 'Black']) test(`WG2 ${theme} rendered persistence and account rejection`, async ({ page }, info) => {
+  for (const theme of ['Light', 'Black']) test(`WG2 ${theme} rendered allocation preference and submission`, async ({ page }, info) => {
     await transport(page, undefined, { work: true, auto: true });
     await page.addInitScript(() => {
       const key = 'agent-runner-hub.preferences.v1';
@@ -49,8 +51,8 @@ export function registerWG2({ test, expect, transport, configure }) {
         singleEntry: { initialized: true, provider: 'codex', runMode: 'task-run' } }));
     });
     await configure(page);
-    const account = quickField(page, 'Account');
-    await expect(account).toBeEnabled();
+    const mode = page.getByRole('combobox', { name: /^Run Mode/ });
+    await expect(mode).toHaveValue('task-run');
     await chooseAppPreference(page, 'view', 'theme', theme.toLowerCase());
     await openAppEntry(page, 'runner', 'allocation');
     const policy = appItem(page, 'allocation');
@@ -59,15 +61,15 @@ export function registerWG2({ test, expect, transport, configure }) {
     await appItem(page, 'reuse-same-mode').click();
     await info.attach(`${theme}-allocation`, { body: await page.screenshot(), contentType: 'image/png' });
     await page.keyboard.press('Escape'); await page.reload();
-    await expectQuickChoice(page, 'Account', 'first');
-    await expect(account).toBeEnabled(); await expect(account).toHaveText('—');
+    await expect(mode).toHaveValue('task-run');
     await expect(page.getByText('Runner control channel is not ready', { exact: false })).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Refresh available choices' })).toHaveCount(0);
-    await page.getByRole('textbox', { name: 'Single Entry instructions', exact: true }).fill('unresolved account');
+    await page.getByRole('textbox', { name: 'Single Entry instructions', exact: true }).fill('Use actual Runner settings');
     await page.locator('textarea[data-instruction]').press('Enter');
     await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Release unsent assignment', exact: true })).toHaveCount(0);
-    expect(await page.evaluate(() => [...window.__nativeFixture.sessions.values()].flatMap(s => s.feature.requests).filter(r => r.operation === 'work.submit').length)).toBe(0);
+    await expect.poll(() => page.evaluate(() => [...window.__nativeFixture.sessions.values()].flatMap(s =>
+      s.feature.requests).filter(r => r.operation === 'work.submit').length)).toBe(1);
     await openAppMenu(page, 'runner');
     await expect(policy).toContainText('Reuse idle Runner in the same Run Mode'); await expect(policy).toBeEnabled();
     await chooseAppPreference(page, 'settings', 'language', 'ko');

@@ -432,16 +432,18 @@ export function registerAutoRecovery({ test, expect, transport }) {
     await page.reload();
     await verify(1);
   });
-  test('connected recovery restores mode for retired work and mode-only records', async ({ page }) => {
+  test('connected recovery leaves startup mode alone for retired work and mode-only records', async ({ page }) => {
     const closed = { ...contexts[1], disposition: 'discarded', ineligible: true };
     const finished = { ...contexts[2], disposition: 'completed', ineligible: true };
     await seed(page, [restoreRecords[1], restoreRecords[2], { runMode: 'pure-direct-run', state: 'eligible' }],
       { recoveryContexts: [closed, finished] });
     await expect.poll(async () => (await saved(page)).tabs.map(tab => tab.recovery)).toEqual(
-      ['direct-run', 'task-run', 'pure-direct-run'].map(runMode => ({ runMode, state: 'eligible' })));
+      Array.from({ length: 3 }, () => ({ runMode: 'task-run', state: 'eligible' })));
     await expect.poll(() => page.evaluate(() => [...window.__nativeFixture.sessions.values()]
-      .slice(0, 3).map(session => session.feature.config.current.run_mode))).toEqual(['direct-run', 'task-run', 'pure-direct-run']);
+      .slice(0, 3).map(session => session.feature.config.current.run_mode))).toEqual(['task-run', 'task-run', 'task-run']);
     expect(await calls(page)).toEqual([]);
+    expect(await page.evaluate(() => [...window.__nativeFixture.sessions.values()].flatMap(session =>
+      session.feature.config.requests.filter(request => /\.(plan|apply|select_provider)$/.test(request.operation))))).toEqual([]);
   });
   test('connected recovery leaves an unavailable installation and its exact reference in place', async ({ page }) => {
     await seed(page, [restoreRecords[0]], { recoveryContexts: contexts,

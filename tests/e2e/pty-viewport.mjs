@@ -568,8 +568,7 @@ export function registerPtyViewport({ test, expect, transport, configure, create
       };
     });
     await configure(page); if (!single) await create(page);
-    await expectQuickChoice(page, 'Model', 'm0');
-    await chooseQuick(page, 'Run Mode', 'Task Run');
+    if (!single) await chooseQuick(page, 'Run Mode', 'Task Run');
     const input = page.locator('textarea[data-instruction]');
     await expect(input).toBeEnabled();
     const draft = '원본 submitted instruction\n' + (long ? '한국어 English multiline\n'.repeat(12) : '') + 'English multiline 끝';

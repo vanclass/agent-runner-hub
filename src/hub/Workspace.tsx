@@ -43,14 +43,13 @@ export function Workspace({ runner, session, installation, entry, onSelectRunner
     {session && <div className="workspace-context">
       <RunnerImagePreviews images={session.control.images} />
     </div>}
-    {singleEntry ? <SingleEntryQuickSettings selections={entry.selections} />
+    {singleEntry ? <SingleEntryQuickSettings entry={entry} />
       : session && <RunnerQuickSettings key={session.control.sessionId ?? session.view.id} session={session} />}
     {session ? <RunnerComposer session={session} /> : singleEntry ? <SingleEntryComposer entry={entry}
       location={installation?.root} onSelectRunner={onSelectRunner} /> : <section className="composer-area" aria-label={t('composer.label')}>
         <div className="composer"><textarea aria-label={t('composer.runnerInstructions')} disabled rows={3} />
         </div><p className="composer-note">{t('workspace.attachmentsUnavailable')}</p></section>}
-    <HubActivity selections={singleEntry ? entry.selections : undefined}
-      config={singleEntry ? undefined : session?.control.config} entryStatus={entryStatus}
+    <HubActivity config={session?.control.config} entryStatus={entryStatus}
       changeActive={singleEntry ? undefined : session?.quick.changeActive}
       communication={session?.communicationDiagnostic} />
   </main>;

@@ -24,7 +24,6 @@ import { useHubProjectManagement } from './useHubProjectManagement';
 import { useHubWorkloadManagement } from './useHubWorkloadManagement';
 import { InstallationDialog } from './InstallationDialog';
 import { defaultShortcuts, useHubShortcuts } from './shortcuts';
-import { useRunnerRootDialog } from './RunnerRootDialog';
 import type { RunnerView } from './model';
 import type { DomainDisplay, RunMode } from './RunnerNavigation';
 import './hub.css';
@@ -80,7 +79,6 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
     destination => installation ?
       showProjectManagement(installation, { language, theme }, destination, true) :
       Promise.reject(new Error(t('project.connectionProblem'))));
-  const { pickRoot, dialog: rootDialog } = useRunnerRootDialog(liveRunners);
   useEffect(() => sessions.retain(), [sessions]);
   const { settle: settleWorkloads, exportRecent } = useHubWorkloadManagement(hubLog, workNotifications,
     desktopNotifications, { language, theme }, sessions, setSelectedId);
@@ -117,7 +115,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
   }
   function createRunner(mode?: RunMode) {
     if (!installation) return;
-    const { session } = sessions.add(installation.root, mode, pickRoot);
+    const { session } = sessions.add(installation.root, mode);
     setSelectedId(session.view.id);
   }
   function closeRunner(id: string) {
@@ -178,7 +176,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
         managementGroups={[usageGroup, restart.group]}
         selectedId={selectedId} onSelect={setSelectedId} onRename={rename}
         canDropRunner={(id, source, destination) => sessions.canDropRunner(id, source, destination)}
-        onDropRunner={drop => void sessions.dropRunner(fixtures, domainDisplay, drop, pickRoot)}
+        onDropRunner={drop => sessions.dropRunner(fixtures, domainDisplay, drop)}
         onAdd={createRunner} addDisabled={!installation} onExport={exportRecent}
         onRemove={closeRunner} confirmRemoval={confirmRemoval} failures={sessions.failures} />
       <Workspace key={selectedId ?? 'single-entry'} runner={selected}
@@ -192,7 +190,6 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
         installation={installation} hubLog={hubLog}
         entry={sessions.entry} onSelectRunner={setSelectedId} />
     </div>
-    {rootDialog}
     {restart.dialog}
     {setupRequired && <InstallationDialog installation={installation} onVerified={appPreferences.onVerified}
       onClose={() => {}} setup={appPreferences} />}

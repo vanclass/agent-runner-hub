@@ -1,5 +1,4 @@
 import { msg, errorText, HubError, type HubText } from './i18n';
-import type { ConnectedRunMode } from './RunnerRecovery';
 import type { RunnerObservation } from './runnerControl';
 import { observedSettings } from './runnerConfigDefaults';
 import { RunnerOptionCatalogs } from './RunnerOptionCatalogs';
@@ -59,7 +58,6 @@ export class RunnerConfigService {
   private optionsEpoch = 0;
   private backgroundCollection = false;
   private foregroundCatalogKey?: string;
-  private settingsReadEpoch?: number;
   // Keep read progress separate while native continues to own admission and FIFO.
   private backgroundWait?: ConfigWait;
   get currentCatalog() {
@@ -85,17 +83,6 @@ export class RunnerConfigService {
     if (!scope || !account || !this.inspectionApplicable || this.providerOutcomeUnknown
       || account.agent_id !== this.observedAgentId) return;
     return this.optionCatalogs.options(scope, account, partial);
-  }
-  sharedOptions(provider: string, account?: ConfigAccount) {
-    const scope = this.scope;
-    if (scope) return this.optionCatalogs.options(scope,
-      account?.agent_id === provider ? account : { agent_id: provider, profile_name: '' }, true);
-  }
-  sharesOptionsWith(service: RunnerConfigService) {
-    return this.scope !== undefined && this.scope === service.scope;
-  }
-  sharedOptionsError(account?: ConfigAccount) {
-    return this.scope ? this.optionCatalogs.error(this.scope, this.optionKey(account)) : '';
   }
   providerOutcomeUnknown = false;
   draft: ConfigDesired = {};
@@ -126,14 +113,12 @@ export class RunnerConfigService {
   private draftVersion = 0;
   private planned?: { identity: ConfigIdentity; draftVersion: number };
   private closed = false;
-  private restoringMode = false;
   private snapshot?: FeatureSnapshot;
   private receipts = new Map<number, FeatureResult>();
   private waiting?: ConfigWait;
   constructor(private readonly transport: ConfigTransport, private readonly changed: () => void,
     private readonly optionCatalogs = new RunnerOptionCatalogs(changed)) {}
   get busy() { return !['idle', 'closed'].includes(this.activity); }
-  get modeRestorationActive() { return this.restoringMode; }
   get latestApplication() { return this.applications.at(-1); }
   get uncertain() { return this.providerOutcomeUnknown
     || this.applications.some(a => a.verification === 'unknown' || a.result?.outcome_unknown); }
@@ -589,19 +574,6 @@ export class RunnerConfigService {
       } finally { this.backgroundCollection = false; this.changed(); }
     }, retry);
   }
-  lookupSettings(refresh = false) {
-    const identity = this.transport.identity(), epoch = this.optionsEpoch;
-    if (!identity || !this.inspectionApplicable || !this.canLoadOptions
-      || !refresh && (this.actual || this.settingsReadEpoch === epoch)) return;
-    this.settingsReadEpoch = epoch;
-    this.backgroundCollection = true;
-    return this.page(identity, undefined, 0, undefined, true).then(actual => {
-      if (this.closed || epoch !== this.optionsEpoch || this.busy) return;
-      this.observeVerifiedPage(actual);
-    }).catch(() => {
-      // Defaults remain unresolved until a verified observation is available.
-    }).finally(() => { this.backgroundCollection = false; this.changed(); });
-  }
   setDraft(change: ConfigDesired) {
     if (this.closed) return;
     this.draft = { ...this.draft, ...copy(change) };
@@ -611,11 +583,6 @@ export class RunnerConfigService {
     this.error = '';
     this.changed();
   }
-  async selectAccount(account: ConfigAccount) {
-    if (this.busy) return;
-    this.setDraft({ account });
-    await this.inspect(account, true);
-  }
   resetDraft() {
     if (this.busy || this.closed) return;
     this.draft = {};
@@ -624,23 +591,6 @@ export class RunnerConfigService {
     this.planned = undefined;
     this.catalog = undefined;
     this.changed();
-  }
-  async restoreMode(mode: ConnectedRunMode) {
-    if (this.busy || this.closed || this.uncertain || this.restoringMode) return false;
-    this.restoringMode = true;
-    try {
-      if (this.settings?.run_mode === mode) return true;
-      this.setDraft({ run_mode: mode });
-      await this.createPlan();
-      if (!this.canApply) return false;
-      await this.apply();
-      const receipt = this.latestApplication;
-      return receipt?.verification === 'verified' && receipt.result?.apply_status === 'applied'
-        && confirmedSettings(receipt).run_mode === mode;
-    } finally {
-      this.resetDraft();
-      this.restoringMode = false;
-    }
   }
   async createPlan() {
     if (this.busy || this.closed) return;
@@ -676,14 +626,6 @@ export class RunnerConfigService {
     const notify = this.confirmations.get(application);
     this.confirmations.delete(application);
     notify?.(application);
-  }
-  async readSettings() {
-    const identity = this.transport.identity();
-    if (!identity) throw new HubError(msg('config.notReady'));
-    if (this.actual && this.inspectedSettings === this.observedSettings) return this.actual;
-    const actual = await this.page(identity);
-    this.observeVerifiedPage(actual);
-    return actual;
   }
   async apply(onConfirmed?: (application: ConfigApplication) => void, stillApplicable?: () => boolean) {
     if (!this.canApply || !this.plan || !this.planned) return;

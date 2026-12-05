@@ -77,7 +77,6 @@ export function backgroundWorkspace(runnerRoot) {
         await hub.edit('target', workspace);
       await hub.wait(async () => (await observations.snapshot(firstConnection)).observation.target.owner === 'Workspace',
         'First Runner did not verify the Workspace Target');
-      const firstTarget = (await observations.snapshot(firstConnection)).observation.target;
       const secondTarget = (await observations.snapshot(secondConnection)).observation.target;
       assert.deepEqual(secondTarget, { binding_state: 'unset', owner: '', project: '' });
 
@@ -120,13 +119,14 @@ export function backgroundWorkspace(runnerRoot) {
       const history = await logs.history();
       assert.equal(history.issue, null);
       const replaced = [];
-      for (const [connection, target] of [[firstConnection, firstTarget], [secondConnection, secondTarget]]) {
+      for (const connection of [firstConnection, secondConnection]) {
         await tabs.select(connection.tab);
         const replacement = await visibleConnection(browser, runnerRoot);
         assert.notEqual(replacement.session, connection.session);
         assert.equal(await observations.exited(connection.session), true);
-        await hub.wait(async () => JSON.stringify((await observations.snapshot(replacement)).observation.target) === JSON.stringify(target),
-          'Global replacement did not restore the verified Target');
+        const snapshot = await observations.snapshot(replacement);
+        assert.deepEqual(snapshot.observation.target, secondTarget);
+        assert.ok(!snapshot.features.results.some(result => ['session_config.apply', 'session_config.select_provider'].includes(result.operation)));
         const output = (await terminal.buffer()).full;
         assert.equal(output.split('/troubleshoot').length, connection.tab === first ? helpOccurrences : 1,
           'Global restart lost, duplicated or crossed tab history');
@@ -142,7 +142,7 @@ export function backgroundWorkspace(runnerRoot) {
         prefs.singleEntry.target = stale;
         localStorage.setItem(key, JSON.stringify(prefs));
       }, first, second, stale, workspace);
-      return { first, second, replaced, scroll, obsolete, missing, diagnostic, savedMode, firstTarget, secondTarget, stale };
+      return { first, second, replaced, scroll, obsolete, missing, diagnostic, savedMode, secondTarget, stale };
     },
     async afterRestart(browser, before) {
       const hub = new HubActions(browser);
@@ -172,8 +172,7 @@ export function backgroundWorkspace(runnerRoot) {
       assert.equal(connection.tab, first);
       await hub.openConfiguration();
       await hub.wait(async () => (await hub.field('mode'))?.value === savedMode, 'Saved tab mode was not restored');
-      await hub.wait(async () => JSON.stringify((await observations.snapshot(connection)).observation.target) === JSON.stringify(before.firstTarget),
-        'Hub restoration did not recover the first Runner Target');
+      assert.deepEqual((await observations.snapshot(connection)).observation.target, before.secondTarget);
 
       await tabs.requestRemoval(second);
       assert.ok(await tabs.removalPrompt());

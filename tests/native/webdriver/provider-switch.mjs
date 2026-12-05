@@ -141,8 +141,7 @@ async function submitProbe(hub, connection, provider, surface, preference) {
     await hub.edit('provider', providerLabels[provider]);
     await hub.wait(async () => {
       if (!(await hub.providerLabels())[0]?.endsWith(providerLabels[provider])) return false;
-      return surface === 'single-entry'
-        || (await hub.observations.snapshot(connection)).observation?.selection.agent_id === provider;
+      return (await hub.observations.snapshot(connection)).observation?.selection.agent_id === provider;
     }, surface + ': Quick Settings did not confirm Provider ' + provider);
   } catch (error) {
     const { observation, features } = await hub.observations.snapshot(connection);
@@ -165,7 +164,7 @@ async function submitProbe(hub, connection, provider, surface, preference) {
     return shown?.agent_id === provider && shown.profile_name === account.profile_name;
   }, surface + ': Quick Settings did not confirm the test account');
   const current = await inspection(hub.browser, connection);
-  if (surface === 'runner') assert.deepEqual(current.result.reply.current.account, account);
+  assert.deepEqual(current.result.reply.current.account, account);
   const { root } = preference;
   let model;
   await hub.wait(async () => {
@@ -216,14 +215,16 @@ async function submitProbe(hub, connection, provider, surface, preference) {
   }
   await hub.wait(async () => (await hub.field('directRoot'))?.value?.replaceAll('\\', '/').toLowerCase()
     === root.replaceAll('\\', '/').toLowerCase(), surface + ': Quick Settings did not confirm the Direct Root');
-  let configured;
-  if (surface === 'runner') {
-    await hub.wait(async () => (await mountedRunner(hub.browser, 'quick-state'))?.quick,
-      'Runner Quick Settings application did not settle');
-    const { result } = await inspection(hub.browser, connection);
-    configured = { inspectionRequest: result.id, ...verifyProviderWorkSettings(result.reply, desired) };
-    assert.deepEqual(await readFile(preference.file), preference.bytes, 'Saved Direct Root changed before submission');
-    console.log('HUB_PROVIDER_CONFIGURATION ' + JSON.stringify(configured));
+  await hub.wait(async () => (await mountedRunner(hub.browser, 'quick-state'))?.quick,
+    'Runner Quick Settings application did not settle');
+  const { result: configuredInspection } = await inspection(hub.browser, connection);
+  const configured = { inspectionRequest: configuredInspection.id, ...verifyProviderWorkSettings(configuredInspection.reply, desired) };
+  assert.deepEqual(await readFile(preference.file), preference.bytes, 'Saved Direct Root changed before submission');
+  if (surface === 'single-entry') {
+    await hub.settings.edit('allocation', 'reuse-idle');
+    await hub.selectSingleEntry();
+    await hub.selectEntrySetting('provider', provider);
+    await hub.selectEntrySetting('mode', directMode);
   }
   const marker = surface === 'runner' ? 'VERIFIED_RUNNER_312_FINAL' : 'VERIFIED_SINGLE_ENTRY_FINAL';
   const instruction = `Reply with exactly ${marker}. Use no tools and modify nothing.`;
@@ -232,10 +233,8 @@ async function submitProbe(hub, connection, provider, surface, preference) {
   const before = new Set(workSubmissions(await hub.observations.snapshot(connection)).map(r => r.id));
   await hub.submit(surface);
   const destination = await visibleConnection(hub.browser, connection.snapshot.features.runnerRoot);
-  if (surface === 'runner') {
-    assert.equal(destination.session, connection.session, 'Work must use the selected Runner tab');
-    assert.equal(destination.generation, connection.generation);
-  }
+  assert.equal(destination.session, connection.session, 'Work must use the explicitly configured Runner');
+  assert.equal(destination.generation, connection.generation);
   let result, selection, snapshot, receipt, work, started, state, attempts, rejection;
   await hub.wait(async () => {
     snapshot = await hub.observations.snapshot(destination);
@@ -401,23 +400,6 @@ export function providerSwitchCase(runnerRoot) {
   });
 }
 
-async function workSource(hub, retained, runnerRoot, runner) {
-  if (runner) {
-    await hub.addRunner();
-    return visibleConnection(hub.browser, runnerRoot);
-  }
-  await hub.selectSingleEntry();
-  let spare;
-  await hub.wait(async () => {
-    const ids = await hub.browser.execute(() => Object.keys(window.__wg3Observation.snapshots));
-    const candidates = ids.filter(id => id !== retained.session);
-    if (candidates.length !== 1) return false;
-    [spare] = candidates;
-    return true;
-  }, 'Could not identify one owned hidden spare for Single Entry');
-  return ownedConnection(hub.browser, runnerRoot, spare);
-}
-
 export function providerWorkCase(runnerRoot, surface) {
   const runner = surface === 'runner';
   return defineNativeCase({
@@ -433,7 +415,8 @@ export function providerWorkCase(runnerRoot, surface) {
           location: observation.context_location, target: observation.target,
         });
         const before = settings(await hub.observations.snapshot(retained));
-        const connection = await workSource(hub, retained, runnerRoot, runner);
+        await hub.addRunner();
+        const connection = await visibleConnection(browser, runnerRoot);
         try {
           const start = connection.snapshot.observation.selection.agent_id;
           if (!['codex', 'claude'].includes(start)) throw new BlockedPrerequisite('Codex or Claude startup is required');

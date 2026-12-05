@@ -395,6 +395,7 @@ async function transport(page, freshTarget, referenceOptions) {
               }
               else if (exact && outcome === 'recovered') {
                 fixture.config.current.run_mode = exact.runMode;
+                if (exact.target !== undefined) fixture.config.current.target = exact.target;
                 session.connectedRecovery = exact;
                 const observation = session.control.observation;
                 if (exact.runMode === 'task-run') {
@@ -1077,69 +1078,21 @@ test('live Hub language and theme preserve Runner output, ownership, settings, c
 });
 
 
-test('Single Entry preferences restore exact selections and apply changes before delivery', async ({ page }) => {
-  test.setTimeout(60000);
-  await transport(page, undefined, { work: true, auto: true });
-  await configure(page); await create(page); await entry(page, 'private instruction never saved');
-  await expectQuickChoice(page, 'Account', 'first');
-
-  await chooseQuick(page, 'Account', 'first');
-  await expect(quickField(page, 'Model')).toBeEnabled();
-  await chooseQuick(page, 'Model', 'm2');
-  await chooseQuick(page, 'Run Mode', 'Issue Run');
-  await chooseQuick(page, 'Project / Target', 'Exact');
-  const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.preferences.v1')));
-  expect(saved.singleEntry).toMatchObject({ initialized: true, runMode: 'issue-run', provider: 'codex',
-    accountIdentity: { agent_id: 'codex', profile_name: 'first' },
-    model: { agent_id: 'codex', model: 'm2' }, target: { binding_state: 'bound', owner: 'Project', project: 'Exact' } });
-  expect(JSON.stringify(saved)).not.toContain('private instruction');
+test('Single Entry persists allocation choices independently of instructions', async ({ page }) => {
+  await transport(page, undefined, { work: true, auto: true, quick: true });
+  await configure(page);
+  const mode = page.getByRole('combobox', { name: /^Run Mode/ });
+  const provider = page.getByRole('combobox', { name: /^Provider/ });
+  await expect(provider.locator('option[value="codex"]')).toHaveCount(1);
+  await provider.selectOption('codex');
+  await mode.selectOption('task-run');
+  const editor = page.locator('textarea[data-instruction]');
+  await editor.fill('private instruction never saved');
   await page.reload();
-  await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
-  const input = page.locator('textarea[data-instruction]');
-  await expect(input).toHaveValue('');
-  await expect(quickField(page, 'Model')).toHaveText('m2');
-  await expect(quickField(page, 'Project / Target')).toHaveText('Exact');
-  await expect.poll(() => page.evaluate(() => window.__nativeFixture.acknowledgements.length)).toBeGreaterThan(0);
-  await expect(quickField(page, 'Account')).toBeEnabled();
-  await input.fill('confirmed after restart');
-  await input.press('Enter');
-  await expect.poll(() => page.evaluate(() => [...window.__nativeFixture.sessions.values()].map(s => s.feature.work).filter(Boolean)), { timeout: 35000 }).toEqual(expect.arrayContaining([expect.objectContaining({ started_event_id: expect.any(Number), work_id: expect.any(Object) })]));
-  const current = await page.evaluate(() => [...window.__nativeFixture.sessions.values()].find(session =>
-    session.feature.requests.some(request => request.operation === 'work.submit'
-      && request.instruction === 'confirmed after restart')).feature.config.current);
-  expect(current.account).toEqual(saved.singleEntry.accountIdentity);
-  expect(current.run_mode).toBe(saved.singleEntry.runMode);
-  expect(current.model.id).toBe(saved.singleEntry.model.model);
-  expect(current.target).toBe('project:Exact');
-  expect(await page.evaluate(() => window.__nativeFixture.writes)).toEqual([]);
-  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.preferences.v1')).singleEntry)).toEqual(saved.singleEntry);
-});
-
-test('Single Entry toggles Fast without a default-tier button and preserves retained defaults', async ({ page }) => {
-  await transport(page, undefined, { auto: true, work: true }); await configure(page);
-  await expectQuickChoice(page, 'Model', 'm0');
-  const model = quickField(page, 'Model');
-  await expect(model).toBeEnabled();
-  await chooseQuick(page, 'Model', 'm0');
-  await chooseQuick(page, 'Reasoning effort', 'high');
-  await chooseQuick(page, 'Run Mode', 'Issue Run');
-  await page.getByRole('button', { name: 'Fast off', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Use default tier', exact: true })).toHaveCount(0);
-  await page.getByRole('button', { name: 'Fast on', exact: true }).click();
-  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.preferences.v1')).singleEntry.model)).toEqual({ model: 'm0', reasoning_effort: 'high', service_tier: 'default', agent_id: 'codex' });
-  await page.getByRole('button', { name: 'Fast off', exact: true }).click();
-  await chooseQuick(page, 'Account', 'second');
-  await expect(quickField(page, 'Model')).toHaveText('m0');
-  await expect(page.locator('.quick-fast')).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.locator('.quick-fast')).toHaveAttribute('aria-disabled', 'true');
-  await chooseAppPreference(page, 'settings', 'language', 'ko');
-  await page.keyboard.press('Escape');
-  await expect(page.getByRole('button', { name: '기본 서비스 등급 사용', exact: true })).toHaveCount(0);
-  const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.preferences.v1')).singleEntry);
-  expect(saved.model).toEqual({ model: 'm0', reasoning_effort: 'high', service_tier: 'fast', agent_id: 'codex' });
-  expect(saved.runMode).toBe('issue-run');
-  await expect(page.locator('.quick-fast')).toHaveAttribute('aria-disabled', 'true');
-  expect(await page.evaluate(() => window.__nativeFixture.writes)).toEqual([]);
+  await expect(mode).toHaveValue('task-run');
+  await expect(provider).toHaveValue('codex');
+  await expect(editor).toHaveValue('');
+  expect(await page.evaluate(() => localStorage.getItem('agent-runner-hub.preferences.v1'))).not.toContain('private instruction');
 });
 
 test('Runner observations do not become Hub defaults and raw native errors retain their diagnostic language', async ({ page }) => {
@@ -1314,15 +1267,11 @@ async function foreground(page, id, active) {
   await page.waitForTimeout(600);
 }
 async function createWork(page) {
-  await expectQuickChoice(page, 'Model', 'm0');
   await create(page);
   await quickField(page, 'Run Mode').focus();
   await chooseQuick(page, 'Run Mode', 'Task Run');
 }
 async function createPrepared(page) {
-  if (!await page.locator('.runner-row').count()) {
-    await expectQuickChoice(page, 'Model', 'm0');
-  }
   const prepared = () => page.evaluate(() => {
     const f = window.__nativeFixture, id = `pty-${f.count()}`;
     return f.observed.has(id) && f.acknowledgements.some(ack => ack.id === id);
@@ -1593,22 +1542,6 @@ for (const exclusion of ['suspended', 'disconnected', 'retained', 'unknown', 'fo
     expect((await page.evaluate(() => window.__nativeFixture.commands)).map(w => w.id)).toEqual(['pty-2']);
   });
 }
-
-test('Single Entry preserves configuration confirmation and releases its known-unsent reservation', async ({ page }) => {
-  await transport(page, undefined, { work: true, auto: true }); await configure(page); await create(page);
-  await entry(page, 'held instruction');
-  await page.evaluate(() => { window.__nativeFixture.sessions.get('pty-1').feature.config.planStatus = 'confirmation_required'; });
-  await page.locator('textarea[data-instruction]').press('Enter');
-  await assignedEntry(page);
-  await expect(page.locator('.hub-log-records')).toContainText('config.confirmation');
-  expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests)).toEqual([]);
-  expect(await page.evaluate(() => window.__nativeFixture.commands)).toEqual([]);
-  await expect(page.getByRole('textbox', { name: 'Single Entry instructions' })).toHaveValue('held instruction');
-  await expect(page.getByRole('button', { name: 'Move unsent instruction to Runner' })).toHaveCount(0);
-  await page.keyboard.press('Control+End');
-  await expect(page.getByRole('textbox', { name: 'Runner instructions', exact: true })).toHaveValue('');
-  await expect(page.getByRole('textbox', { name: 'Runner instructions', exact: true })).toBeEnabled();
-});
 
 test('Single Entry command uncertainty blocks replay or reassignment', async ({ page }) => {
   await transport(page); await configure(page); await create(page);

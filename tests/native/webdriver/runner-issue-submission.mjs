@@ -6,9 +6,10 @@ import { BlockedPrerequisite, defineNativeCase, UnverifiedObservation } from '..
 import { subagentCompletionMs } from '../../../tools/native-probe/limits.mjs';
 import { HubActions } from './hub-actions.mjs';
 import { readyInstalledHub, stopWatching, visibleConnection } from './runner-flow.mjs';
-import { workObservations } from './runner-observations.mjs';
+import { executionReleased, workObservations, workSubmissions } from './runner-observations.mjs';
 import { mountedRunner } from './mounted-runner.mjs';
 import { acceptedInputs } from './single-entry-issue.mjs';
+import { reportOnly } from './task-interrupt-resume.mjs';
 
 async function discussionWait(hub, observe, issue, afterRevision = -1) {
   let wait;
@@ -75,6 +76,72 @@ async function chooseQuick(browser, hub, field, label) {
     choice.click();
     return true;
   }, label), 'Runner Quick Settings choice unavailable: ' + label);
+}
+
+export function taskTargetRelease(runnerRoot, first, second) {
+  return defineNativeCase({
+    id: 'runner-task-target-release',
+    presentation: 'background',
+    async ready(browser) {
+      if (!runnerRoot || !first || !second || first === second)
+        throw new BlockedPrerequisite('Select the installed Runner and two distinct registered disposable TaskRun projects.');
+      const settings = JSON.parse(await fs.readFile(path.join(runnerRoot, 'local/config/runner-settings.json'), 'utf8'));
+      if (settings.task_run?.reuse_codex_session !== 'off')
+        throw new BlockedPrerequisite('The installed Runner must have Task Run session reuse disabled.');
+      await readyInstalledHub(browser, runnerRoot);
+    },
+    async run(browser) {
+      const hub = new HubActions(browser);
+      try {
+        await hub.addRunner();
+        const connection = await visibleConnection(browser, runnerRoot);
+        const observe = () => hub.observations.snapshot(connection);
+        if (connection.snapshot.observation.run_mode !== 'task-run') await chooseQuick(browser, hub, 6, 'Task Run');
+        await hub.wait(async () => (await observe()).observation?.run_mode === 'task-run', 'Task Run was not confirmed');
+        const before = await observe();
+        if (before.observation.target.binding_state !== 'unset')
+          throw new BlockedPrerequisite('The owned Runner must start Task Run with Target unset.');
+        const configOperations = new Set(['session_config.apply', 'session_config.select_provider']);
+        const existing = new Set(before.features.results.map(result => result.id));
+        const steps = [];
+        for (const project of [first, second]) {
+          const instruction = `Target\nOwner: Project\nProject: ${project}\n\nGoal\n${reportOnly}`;
+          await hub.draft('runner', instruction);
+          await hub.submit('runner');
+          let receipt, work, failure;
+          await hub.wait(async () => {
+            const snapshot = await observe();
+            const next = snapshot.features.results.filter(result => !existing.has(result.id));
+            assert.ok(!next.some(result => configOperations.has(result.operation)), 'Unexpected Hub configuration write');
+            assert.ok(!snapshot.results.some(result => /^\/(target|clear)(\s|$)/.test(result.command ?? '')));
+            receipt = workSubmissions(snapshot).find(result => !existing.has(result.id)) ?? receipt;
+            const origin = await mountedRunner(browser, 'submission-state', { session: connection.session, instruction });
+            const attempt = origin?.work?.find(item => item.requestId === receipt?.id);
+            work = attempt?.evidence ?? workObservations(snapshot).find(item => item.submission_request_id === receipt?.id);
+            if (receipt?.state === 'rejected' || attempt?.notSent || work?.admission === 'rejected'
+              || work?.terminal && work.outcome !== 'succeeded') {
+              failure = work?.code || receipt?.code || attempt?.receiptCode || work?.outcome || 'not sent';
+              return true;
+            }
+            if (!receipt) return false;
+            if (work?.outcome !== 'succeeded' || !executionReleased(snapshot) || !snapshot.observationCurrent
+              || snapshot.observation.target.binding_state !== 'unset') return false;
+            const shown = await browser.execute(() => document.querySelector('.quick-grid > button:nth-child(7)')?.textContent);
+            if (shown !== '—') return false;
+            assert.equal(attempt?.matchesInstruction, true);
+            for (const result of next) existing.add(result.id);
+            return true;
+          }, `TaskRun ${project} did not settle with Target released in Hub`, subagentCompletionMs);
+          if (failure === 'PROJECT_DETACHED') throw new BlockedPrerequisite(`Disposable Project ${project} is detached in Runner.`);
+          assert.equal(failure, undefined, `TaskRun ${project} failed: ${failure}`);
+          steps.push({ project, requestId: receipt.id, workId: work.work_id, outcome: work.outcome, released: true });
+        }
+        return { tab: connection.tab, generation: connection.generation, sessionReuse: 'off', steps };
+      } finally {
+        await stopWatching(browser);
+      }
+    },
+  });
 }
 
 export function runnerIssueSubmission(runnerRoot, brief, unbound = false, project) {

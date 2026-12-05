@@ -4,9 +4,8 @@ export function registerRunnerPromotion({ test, expect, transport, configure, cr
   test('tab replacement scopes completed work and images to its native owner', async ({ page }) => {
     await transport(page, undefined, { auto: true, work: true, ...generatedFixture() });
     await configure(page);
-    await expectQuickChoice(page, 'Model', 'm0');
-    await chooseQuick(page, 'Run Mode', 'Issue Run');
     await create(page);
+    await chooseQuick(page, 'Run Mode', 'Issue Run');
     await expect(page.locator('.generated-images summary')).toHaveCount(0);
     await expect(page.locator('.generated-image-preview img')).toBeVisible();
     await expect(quickField(page, 'Run Mode')).toBeEnabled();

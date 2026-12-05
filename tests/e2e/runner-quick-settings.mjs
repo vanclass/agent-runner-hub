@@ -32,31 +32,47 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
   const effects = entry => entry.config.filter(r =>
     ['session_config.select_provider', 'session_config.plan', 'session_config.apply'].includes(r.operation));
 
-  test('Single Entry accepts a saved Target absent from its options and delivers the exact TaskRun identity', async ({ page }) => {
-    const singleEntry = { provider: 'codex', accountIdentity: { agent_id: 'codex', profile_name: 'first' },
-      target: project, runMode: 'task-run' };
-    await restore(page, [null], { singleEntry, startupConfig: {
-      'pty-1': { omitTargets: true }, 'pty-2': { omitTargets: true }, 'pty-3': { omitTargets: true },
-    } });
+  test('Single Entry forwards exact Task Run text without applying historical settings', async ({ page }) => {
+    const singleEntry = saved('codex', 'second', 's2', { target: project, runMode: 'task-run' });
+    await restore(page, [null], { singleEntry });
     await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
-    await expectQuickChoice(page, 'Account', 'first');
-    await expect(quickField(page, 'Project / Target')).toHaveText('Exact');
-    await expect(quickBar(page).getByRole('status')).toHaveCount(0);
-    await quickField(page, 'Project / Target').click();
-    await expect(quickMenu(page).getByRole('button').first()).toHaveText('—');
-    await expect(quickMenu(page).getByRole('button', { name: '—', exact: true })).toHaveAttribute('aria-current', 'false');
-    await page.keyboard.press('Escape');
+    const instruction = 'Goal\nKeep this instruction unchanged';
     const input = page.locator('textarea[data-instruction]');
-    await input.fill('Goal\nConfirm saved Target');
+    await input.fill(instruction);
     await input.press('Enter');
     await expect.poll(async () => (await evidence(page)).flatMap(e => e.work
-      .filter(r => r.operation === 'work.submit').map(r => r.instruction)))
-      .toEqual(['Target\nOwner: Project\nProject: Exact\n\nGoal\nConfirm saved Target']);
+      .filter(r => r.operation === 'work.submit').map(r => r.instruction))).toEqual([instruction]);
     expect((await evidence(page)).flatMap(effects)).toEqual([]);
-    expect((await preferences(page)).singleEntry).toEqual(singleEntry);
   });
 
-  test('startup restoration prefers verified bound and unbound Targets while keeping independent selections', async ({ page }) => {
+  test('Runner Target release is rendered and the next Project instruction goes to Runner unchanged', async ({ page }) => {
+    const workspace = { binding_state: 'bound', owner: 'Workspace', project: 'agent-workspace' };
+    await restore(page, [{ target: workspace }]);
+    await runner(page, 0).click();
+    const first = 'Target\nOwner: Workspace\nProject: agent-workspace\n\nGoal\nFirst Task Run';
+    const second = 'Target\nOwner: Project\nProject: Exact\nReasoning: high\n\nGoal\nSecond Task Run';
+    const input = page.locator('textarea[data-instruction]');
+    const submitted = async () => (await evidence(page))[0].work.filter(r => r.operation === 'work.submit');
+    await expect(quickField(page, 'Project / Target')).toHaveText('Workspace');
+    await input.fill(first);
+    await input.press('Enter');
+    await expect.poll(async () => (await submitted()).map(r => r.instruction)).toEqual([first]);
+    await page.evaluate(async () => {
+      const fixture = window.__nativeFixture;
+      const { feature } = fixture.sessions.get('pty-1');
+      feature.mode = 'succeeded';
+      feature.config.current.target = '';
+      await fixture.publish('pty-1', true);
+    });
+    await expect(quickField(page, 'Project / Target')).toHaveText('—');
+    await input.fill(second);
+    await input.press('Enter');
+    await expect.poll(async () => (await submitted()).map(r => r.instruction)).toEqual([first, second]);
+    expect((await evidence(page)).flatMap(effects)).toEqual([]);
+    expect(await page.evaluate(() => window.__nativeFixture.commands)).toEqual([]);
+  });
+
+  test('startup restores non-Target settings and leaves Runner Target observations in force', async ({ page }) => {
     const workspace = { binding_state: 'bound', owner: 'Workspace', project: '' };
     const unbound = { binding_state: 'unset', owner: '', project: '' };
     const singleEntry = { target: workspace, runMode: 'task-run' };
@@ -66,8 +82,10 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
     await restore(page, [first, second, null, { target: project }], { singleEntry,
       startupConfig: { 'pty-2': { current: { target: '' } } } },
       [], [verified(project), verified(unbound), verified(project)]);
-    await expect.poll(async () => (await evidence(page)).slice(0, 4).map(e => e.settings.target))
-      .toEqual(['project:Exact', '', 'project:Exact', 'project:Exact']);
+    await expect.poll(async () => (await evidence(page)).slice(0, 2).map(e => e.settings.run_mode))
+      .toEqual(['direct-run', 'issue-run']);
+    expect((await evidence(page)).slice(0, 4).map(e => e.settings.target)).toEqual(['workspace', '', 'workspace', 'workspace']);
+    expect((await evidence(page)).flatMap(effects).every(r => !Object.hasOwn(r.desired ?? {}, 'target'))).toBe(true);
     const [bound, cleared] = await evidence(page);
     expect(bound.settings).toMatchObject({ account: first.accountIdentity, model: { id: 'm2' },
       run_mode: 'direct-run', root: '/fixture/root' });
@@ -77,7 +95,7 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
     expect((await preferences(page)).runnerSelections[tabId(0)]).toEqual(first);
   });
 
-  test('startup restoration accepts a matching model and applies a target/model change with incomplete options', async ({ page }) => {
+  test('startup restores a model change with incomplete options and ignores saved Target', async ({ page }) => {
     const matching = { model: { agent_id: 'codex', model: 'm0', reasoning_effort: 'medium', service_tier: 'default' } };
     const changed = saved('codex', 'first', 'm2', { target: project });
     await restore(page, [matching, changed], { startupConfig: {
@@ -91,8 +109,8 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
     const [first, second] = await evidence(page);
     expect(effects(first)).toEqual([]);
     expect(effects(second).map(r => r.operation)).toEqual(['session_config.plan', 'session_config.apply']);
-    expect(second.settings).toMatchObject({ target: 'project:Exact', model: { id: 'm2', reasoning_effort: 'high' }, service_tier: 'fast' });
-    expect((await preferences(page)).runnerSelections).toEqual({ [tabId(0)]: { ...matching, provider: 'codex' }, [tabId(1)]: changed });
+    expect(second.settings).toMatchObject({ target: 'workspace', model: { id: 'm2', reasoning_effort: 'high' }, service_tier: 'fast' });
+    expect((await preferences(page)).runnerSelections).toEqual({ [tabId(0)]: matching, [tabId(1)]: changed });
   });
 
   for (const combined of [false, true]) test(`startup restoration accepts confirmed ${combined ? 'target and model' : 'model'} absent from options`, async ({ page }) => {
@@ -150,23 +168,6 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
     expect((await preferences(page)).runnerSelections[tabId(0)]).toMatchObject(requested);
   });
 
-  test('a restored Runner with only allocation policy initializes from authenticated current settings', async ({ page }) => {
-    const allocationPolicy = 'reuse-idle';
-    await restore(page, [{ allocationPolicy }]);
-    await runner(page, 0).click();
-    await expect.poll(async () => (await preferences(page)).runnerSelections[tabId(0)]).toMatchObject({
-      initialized: true,
-      allocationPolicy,
-      target: { binding_state: 'bound', owner: 'Workspace' },
-      accountIdentity: { agent_id: 'codex', profile_name: 'first' },
-      model: { agent_id: 'codex', model: 'm0', reasoning_effort: 'medium', service_tier: 'default' },
-      runMode: 'task-run',
-    });
-    await expect(page.locator('textarea[data-instruction]')).toBeEnabled();
-    const [restored] = await evidence(page);
-    expect(effects(restored)).toEqual([]);
-  });
-
   test('startup restoration applies each saved Provider and configuration on its own Runner', async ({ page }) => {
     const first = saved('codex', 'first', 'm2', { runMode: 'issue-run', target: project });
     const legacy = saved('codex', 'second', 's2', { runMode: 'pure-direct-run', root: 'D:/Explicit Root' });
@@ -180,7 +181,7 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
 
     const verify = async () => {
       await expect.poll(async () => (await evidence(page)).slice(0, 5).map(({ settings }) => settings)).toEqual([
-        { target: 'project:Exact', account: first.accountIdentity, model: { id: 'm2', reasoning_effort: 'high' },
+        { target: 'workspace', account: first.accountIdentity, model: { id: 'm2', reasoning_effort: 'high' },
           service_tier: 'fast', run_mode: 'issue-run', root: '' },
         { target: 'workspace', account: legacy.accountIdentity, model: { id: 's2', reasoning_effort: 'high' },
           service_tier: 'fast', run_mode: 'pure-direct-run', root: 'D:/Explicit Root' },
@@ -205,13 +206,7 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
       expect(entries.flatMap(e => e.work).some(r => r.operation === 'work.submit')).toBe(false);
     };
     await verify();
-    await expect.poll(async () => (await preferences(page)).runnerSelections[tabId(1)].provider).toBe('codex');
-    await runner(page, 3).click();
-    await expect(quickField(page, 'Run Mode')).toHaveText('Task Run');
-    await expect.poll(async () => (await preferences(page)).runnerSelections[tabId(3)]).toMatchObject({
-      initialized: true, runMode: 'task-run', accountIdentity: first.accountIdentity,
-      model: matching.model,
-    });
+    expect((await preferences(page)).runnerSelections[tabId(1)]).toEqual(legacy);
     await runner(page, 2).click();
     await page.evaluate(async () => {
       for (const id of window.__nativeFixture.sessions.keys()) await window.__nativeFixture.publish(id, true);
@@ -226,9 +221,7 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
       config.target = 'workspace';
       await fixture.publish('pty-1', true);
     });
-    await expect.poll(async () => (await preferences(page)).runnerSelections[tabId(0)]).toEqual({
-      ...first, runMode: 'task-run', target: { binding_state: 'bound', owner: 'Workspace', project: '' },
-    });
+    expect((await preferences(page)).runnerSelections[tabId(0)]).toEqual(first);
     expect(effects((await evidence(page))[0])).toHaveLength(3);
   });
 
@@ -254,7 +247,7 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
     await input.press('Enter');
     await expect(input).toHaveValue('');
     const [submitted, peer] = await evidence(page);
-    expect(submitted.settings).toMatchObject({ run_mode: 'issue-run', target: 'project:Exact',
+    expect(submitted.settings).toMatchObject({ run_mode: 'issue-run', target: 'workspace',
       model: { id: 'm2', reasoning_effort: 'high' }, service_tier: 'fast' });
     expect(startupEffects[0].filter(r => r.operation === 'session_config.apply')).toHaveLength(1);
     expect(effects(submitted)).toEqual(startupEffects[0]);
@@ -266,7 +259,7 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
     expect((await preferences(page)).singleEntry).toEqual({ runMode: 'issue-run' });
   });
 
-  test('startup restoration waits for recovery release and keeps background failures quiet without replay', async ({ page }) => {
+  test('startup settings stay retired after retained recovery releases and failures do not replay', async ({ page }) => {
     const reference = { version: 1, family: 'task-run', repository_namespace: 'project-exact',
       task_number: '42', task_workload_id: 'exact-work-42' };
     const selection = saved('codex', 'first', 'm2', { target: project });
@@ -292,8 +285,8 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
       f.notify('pty-1', 'recovery.changed', f.connectedRecovery(session));
       for (const id of f.sessions.keys()) await f.publish(id, true);
     });
-    await expect.poll(async () => (await evidence(page))[0].settings.model.id).toBe('m2');
-    expect((await evidence(page)).slice(0, 5).map(e => effects(e).length)).toEqual([2, 2, 2, 2, 2]);
+    expect((await evidence(page))[0].settings.model.id).toBe('m0');
+    expect((await evidence(page)).slice(0, 5).map(e => effects(e).length)).toEqual([0, 2, 2, 2, 2]);
     expect(Object.values((await preferences(page)).runnerSelections)).toEqual(Array(5).fill(selection));
   });
 
@@ -311,39 +304,18 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
     expect((await preferences(page)).runnerSelections[tabId(0)]).toEqual(selection);
   });
 
-  test('startup restoration retains conflicting legacy and unsupported requests', async ({ page }) => {
-    const conflict = saved('codex', 'first', 'm2', { target: project });
-    delete conflict.provider;
-    conflict.model.agent_id = 'claude';
-    const cleared = { provider: 'codex', target: project, providerPreferences: {
-      codex: { accountIdentity: null, model: null }, claude: { accountIdentity: { agent_id: 'claude', profile_name: 'first' } },
-    } };
-    const unavailable = saved('claude', 'first', 'm2');
-    await restore(page, [conflict, cleared, unavailable], { startupConfig: {
-      'pty-3': { providerRejection: 'CONFIG_PROVIDER_UNAVAILABLE' },
-    } });
-    await expect.poll(async () => (await evidence(page)).slice(0, 3).map(e => effects(e).map(r => r.operation))).toEqual([
-      ['session_config.plan', 'session_config.apply'],
-      ['session_config.plan', 'session_config.apply'],
-      ['session_config.select_provider'],
-    ]);
-    await runner(page, 0).click();
-    const bar = page.getByRole('region', { name: 'Runner quick settings' });
-    await expect(bar.getByRole('status')).toHaveCount(0);
-    await runner(page, 2).click();
-    await expect(bar.getByRole('status')).toHaveCount(0);
-    expect(Object.values((await preferences(page)).runnerSelections)).toEqual([conflict, cleared, unavailable]);
-  });
-
-  test('startup restoration keeps saved requests while exact work recovery proceeds', async ({ page }) => {
+  test('startup restoration displays Target adopted by exact Runner recovery', async ({ page }) => {
     const reference = { version: 1, family: 'task-run', repository_namespace: 'project-exact',
       task_number: '42', task_workload_id: 'exact-work-42' };
     const selection = saved('codex', 'first', 'm2', { target: project, runMode: 'issue-run' });
     const unresolved = { ...selection, provider: 'claude', runMode: 'future-run' };
     await restore(page, [selection, unresolved], {
-      recoveryContexts: [{ reference, runMode: 'task-run', disposition: 'suspended' }],
+      recoveryContexts: [{ reference, runMode: 'task-run', disposition: 'suspended', target: 'project:Exact' }],
+      startupConfig: { 'pty-1': { current: { target: '' } } },
     }, [{ state: 'eligible', runMode: 'task-run', reference }]);
     await expect.poll(async () => (await evidence(page))[0]?.recovery.some(r => r.operation === 'recovery.recover')).toBe(true);
+    await runner(page, 0).click();
+    await expect(quickField(page, 'Project / Target')).toHaveText(/^Exact/);
     await runner(page, 1).click();
     await expect(quickField(page, 'Provider')).toHaveText('Claude');
     await expect(page.locator('textarea[data-instruction]')).toBeEnabled();
@@ -352,33 +324,6 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
     expect(peer.settings).toMatchObject({ run_mode: 'task-run', account: { agent_id: 'claude' } });
     expect((await preferences(page)).runnerSelections[tabId(0)]).toEqual(selection);
     expect((await preferences(page)).runnerSelections[tabId(1)]).toMatchObject(unresolved);
-  });
-
-  test('shared Hub catalogs serve Single Entry, a new Runner tab, and repeated quick menus', async ({ page }) => {
-    await transport(page, undefined, { work: true, auto: true, quick: true });
-    await configure(page);
-    await expectQuickChoice(page, 'Model', 'm4');
-    await chooseQuick(page, 'Run Mode', 'Issue Run');
-    await create(page);
-    await create(page);
-    const bar = page.getByRole('region', { name: 'Runner quick settings' });
-    await expectQuickChoice(page, 'Model', 'm4');
-    const counts = () => page.evaluate(() => {
-      const requests = [...window.__nativeFixture.sessions.values()].flatMap(s => s.feature.config.requests);
-      return {
-        pages: requests.filter(r => r.operation === 'session_config.inspect' && r.offset > 0).map(r => r.offset),
-        providers: requests.filter(r => r.operation === 'session_config.providers').length,
-      };
-    });
-    for (const label of ['Runner 1', 'Runner 2']) {
-      await page.locator('.runner-row').filter({ hasText: label }).click();
-      await bar.getByRole('button', { name: 'Model · m0', exact: true }).click();
-      await expect(bar.getByRole('dialog').getByRole('button', { name: 'm4', exact: true })).toBeVisible();
-      await page.keyboard.press('Escape');
-    }
-    await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
-    await expect(quickField(page, 'Run Mode')).toHaveText('Issue Run');
-    expect(await counts()).toEqual({ pages: [2, 4], providers: 1 });
   });
 
   async function setup(page, quickConfirm = false, options = {}) {
@@ -391,23 +336,6 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
     await terminal.evaluate(node => { window.__quickSession = node.textContent.match(/pty-\d+/)[0]; });
     return page.getByRole('region', { name: 'Runner quick settings' });
   }
-
-  test('Quick Settings retain catalog choices without account clear or fallback actions in both tabs', async ({ page }) => {
-    await setup(page);
-    for (const tab of ['Runner', 'Single Entry']) {
-      if (tab === 'Single Entry') await page.getByRole('button', { name: tab, exact: true }).click();
-      await chooseQuick(page, 'Account', 'first');
-      await chooseQuick(page, 'Model', 'm2');
-      await chooseQuick(page, 'Project / Target', 'Exact');
-      for (const [field, choice] of [['Account', 'first'], ['Model', 'm2'], ['Project / Target', 'Exact']]) {
-        await quickField(page, field).click();
-        const menu = quickMenu(page);
-        await expect(menu.getByRole('button', { name: choice, exact: true })).toHaveAttribute('aria-current', 'true');
-        await expect(menu.getByRole('button', { name: /clear account|use runner.*verified setting/i })).toHaveCount(0);
-        await page.keyboard.press('Escape');
-      }
-    }
-  });
 
   for (const confirm of [false, true]) test(`Runner Quick Settings ${confirm ? 'confirm' : 'cancel'} Target release`, async ({ page }) => {
     await setup(page, true, { quickAccept: true });
@@ -431,7 +359,7 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
     await unset.click();
     const keep = page.getByRole('button', { name: 'Keep context' });
     await expect(keep).toBeVisible();
-    expect(Object.values((await preferences(page)).runnerSelections)[0].target).toEqual(project);
+    expect(Object.values((await preferences(page))?.runnerSelections ?? {}).every(value => !value.target)).toBe(true);
     await (confirm ? page.getByRole('button', { name: 'Release context', exact: true }) : keep).click();
     await expect(field).toHaveAttribute('aria-disabled', 'false');
     await expect(field).toHaveText(confirm ? '—' : /Exact/);
@@ -439,92 +367,37 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
     await expect(unset).toHaveAttribute('aria-current', String(confirm));
     if (confirm) await unset.click();
     await expect(input).toHaveValue('Retain this draft');
-    expect(Object.values((await preferences(page)).runnerSelections)[0].target).toEqual(confirm ? undefined : project);
+    expect(Object.values((await preferences(page))?.runnerSelections ?? {}).every(value => !value.target)).toBe(true);
     expect(await page.evaluate(() => window.__nativeFixture.commands)).toEqual([{ id, command: '/clear' }]);
     expect(effects((await evidence(page)).find(entry => entry.id === id))).toEqual(before);
   });
 
-  test('Single Entry Quick Settings persist a cleared Target across reload without releasing Runner context', async ({ page }) => {
-    const singleEntry = saved('codex', 'first', 'm0', { target: project, runMode: 'task-run' });
-    await restore(page, [null], { singleEntry });
-    const home = () => page.getByRole('button', { name: 'Single Entry', exact: true }).click();
-    await home();
-    await expectQuickChoice(page, 'Account', 'first');
-    const before = (await evidence(page)).map(entry => entry.settings.target);
-    await chooseQuick(page, 'Project / Target', '—');
-    await expect(quickField(page, 'Project / Target')).toHaveText('—');
-    const { target, ...remaining } = singleEntry;
-    expect((await preferences(page)).singleEntry).toEqual({ ...remaining, initialized: true });
-    expect(await page.evaluate(() => window.__nativeFixture.commands)).toEqual([]);
-    expect((await evidence(page)).map(entry => entry.settings.target)).toEqual(before);
-
-    await page.reload();
-    await home();
-    await expectQuickChoice(page, 'Account', 'first');
-    await quickField(page, 'Project / Target').click();
-    await expect(quickMenu(page).getByRole('button').first()).toHaveAttribute('aria-current', 'true');
-    expect((await preferences(page)).singleEntry).toEqual({ ...remaining, initialized: true });
+  test('selecting a cold Provider in Single Entry leaves pooled Runners unchanged', async ({ page }) => {
+    await transport(page, undefined, { auto: true, work: true, quick: true });
+    await configure(page);
+    const provider = page.getByRole('combobox', { name: /^Provider/ });
+    await expect(provider.locator('option[value="claude"]')).toHaveCount(1);
+    await provider.selectOption('claude');
+    await expect(provider).toHaveValue('claude');
     expect((await evidence(page)).flatMap(effects)).toEqual([]);
-    expect(await page.evaluate(() => window.__nativeFixture.commands)).toEqual([]);
+    expect((await evidence(page)).every(entry => entry.settings.account.agent_id === 'codex')).toBe(true);
   });
 
-  test('Single Entry Quick Settings load a cold Provider and reuse its exact account catalog', async ({ page }) => {
-    await setup(page, false, { inputBeforeReady: true });
-    await page.evaluate(() => {
-      const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
-      const addAccount = session => session.feature.config.accounts.push({ agent_id: 'claude', profile_name: 'second' });
-      for (const session of window.__nativeFixture.sessions.values()) addAccount(session);
-      native.invoke = async (command, args) => {
-        const result = await invoke(command, args);
-        if (command === 'pty_open') addAccount(window.__nativeFixture.sessions.get(result));
-        return result;
-      };
+  test('Runner reconnect observes current state without replaying startup configuration', async ({ page }) => {
+    await restore(page, [saved('codex', 'first', 'm2')]);
+    await runner(page, 0).click();
+    await expect(quickField(page, 'Model')).toHaveText('m2');
+    const before = effects((await evidence(page))[0]);
+    await page.evaluate(async () => {
+      const f = window.__nativeFixture, session = f.sessions.get('pty-1');
+      session.control.state = 'connecting';
+      await f.publish('pty-1', true);
+      session.feature.config.current.model = { id: 'm0', reasoning_effort: 'medium' };
+      session.control.state = 'ready';
+      await f.publish('pty-1', true);
     });
-    const home = () => page.getByRole('button', { name: 'Single Entry', exact: true }).click();
-    await home();
-    await expectQuickChoice(page, 'Model', 'm0');
-    await chooseQuick(page, 'Provider', 'Claude');
-    await chooseQuick(page, 'Account', 'second');
-    await chooseQuick(page, 'Model', 's2');
-    await quickMenu(page).locator('select').nth(0).selectOption('high');
-    await quickMenu(page).locator('select').nth(1).selectOption('default');
-    await quickMenu(page).getByRole('button', { name: 'Apply', exact: true }).click();
-    await chooseQuick(page, 'Run Mode', 'Issue Run');
-    const before = await evidence(page);
-    const visibleId = await page.evaluate(() => window.__quickSession);
-    const visible = before.find(session => session.id === visibleId);
-    const spare = before.find(session => session.id !== visibleId && session.settings.account.agent_id === 'claude');
-    expect(visible.settings.account.agent_id).toBe('codex');
-    expect(effects(visible)).toEqual([]);
-    expect(effects(spare).map(request => request.operation)).toEqual(['session_config.select_provider']);
-    expect(spare.config).toContainEqual(expect.objectContaining({ operation: 'session_config.inspect',
-      account: { agent_id: 'claude', profile_name: 'second' } }));
-    await chooseQuick(page, 'Provider', 'Codex');
     await expect(quickField(page, 'Model')).toHaveText('m0');
-    await chooseQuick(page, 'Provider', 'Claude');
-    await expect(quickField(page, 'Model')).toHaveText('s2');
-    await expectQuickChoice(page, 'Model', 's4');
-    expect((await evidence(page)).map(s => s.config)).toEqual(before.map(s => s.config));
-
-    await page.evaluate(async id => {
-      const fixture = window.__nativeFixture;
-      const config = fixture.sessions.get(id).feature.config;
-      config.current.account = config.accounts.find(choice => choice.agent_id === 'codex');
-      await fixture.publish(id, true);
-    }, spare.id);
-    await page.locator('textarea[data-instruction]').fill('Use the requested Claude settings.');
-    await page.locator('textarea[data-instruction]').press('Enter');
-    const submitted = async () => (await evidence(page)).filter(s => s.work.some(r => r.operation === 'work.submit'));
-    await expect.poll(submitted).toHaveLength(1);
-    const [destination] = await submitted();
-    expect([visibleId, spare.id]).not.toContain(destination.id);
-    const after = await evidence(page);
-    expect(effects(after.find(s => s.id === visibleId))).toEqual([]);
-    expect(effects(after.find(s => s.id === spare.id))).toEqual(effects(spare));
-    expect(effects(destination).map(request => request.operation))
-      .toEqual(['session_config.select_provider', 'session_config.plan', 'session_config.apply']);
-    expect(destination.settings).toMatchObject({ account: { agent_id: 'claude', profile_name: 'second' },
-      model: { id: 's2', reasoning_effort: 'high' }, run_mode: 'issue-run' });
+    expect(effects((await evidence(page))[0])).toEqual(before);
   });
 
   test('Runner submission leaves externally observed settings in force when saved settings differ', async ({ page }) => {
@@ -628,32 +501,6 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
       await page.keyboard.press('Escape');
       await expect(model).toBeFocused();
       await expect(popup).toHaveCount(0);
-    }
-  });
-
-  test('Single Entry and Runner Quick Settings share the composer alignment in both themes', async ({ page }) => {
-    await setup(page);
-    for (const theme of ['light', 'black']) {
-      if (theme === 'black') {
-        await chooseAppPreference(page, 'view', 'theme', 'black');
-        await page.keyboard.press('Escape');
-      }
-      for (const width of [1440, 608]) {
-        await page.setViewportSize({ width, height: 700 });
-        for (const view of ['Single Entry', 'Runner 1']) {
-          if (view === 'Single Entry') await page.getByRole('button', { name: view, exact: true }).click();
-          else await runner(page, 0).click({ position: { x: 9, y: 12 } });
-          await expect(page.locator('.task-panel, .task-panel-toggle, .task-panel-body')).toHaveCount(0);
-          const row = await quickBar(page).boundingBox(), composer = await page.locator('.composer').boundingBox();
-          expect(row.x).toBe(composer.x);
-          expect(row.width).toBe(composer.width);
-          expect(row.y + row.height).toBeLessThanOrEqual(composer.y);
-          const names = await quickBar(page).locator('.quick-grid button').evaluateAll(nodes =>
-            nodes.map(node => node.getAttribute('aria-label').split(' · ')[0]));
-          expect(names).toEqual(['Provider', 'Account', 'Model', 'Reasoning effort', 'Fast off', 'Run Mode', 'Project / Target']);
-          await expectQuickChoice(page, 'Model', 'm0');
-        }
-      }
     }
   });
 

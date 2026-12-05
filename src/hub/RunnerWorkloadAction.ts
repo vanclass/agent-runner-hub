@@ -3,9 +3,8 @@ import { errorText, HubError, msg, tr } from './i18n';
 import type { Json } from './projectManagement';
 import { controlTiming, type RunnerControl } from './runnerControl';
 import {
-  record, same, type ConfigDesired, type FeatureAdmission, type FeatureResult, type StructuredInteraction,
+  record, same, type FeatureAdmission, type FeatureResult, type StructuredInteraction,
 } from './runnerConfigContract';
-import { configuredTarget } from './runnerConfigDefaults';
 import { actionDelivery, type WorkloadActionInput, type WorkloadActionStart, type WorkloadActionUpdate,
   type WorkloadDelivery } from './workloadManagement';
 import type { RunMode } from './RunnerNavigation';
@@ -94,7 +93,8 @@ export class RunnerWorkloadAction {
     const delivery = actionDelivery(action, candidate);
     const features = control.snapshot.features;
     if (!delivery || !features) return false;
-    if (action !== 'recover') return features.workloadActions?.operations.includes(delivery.operation) === true;
+    if (action !== 'recover') return features.workloadActions?.operations.includes(delivery.operation) === true
+      && (action !== 'settle' || control.snapshot.observation?.run_mode === 'task-run');
     const reference = delivery.fields.reference;
     return features.recovery?.operations.includes(delivery.operation) === true && record(reference)
       && typeof reference.family === 'string' && features.recovery.families?.includes(reference.family) === true;
@@ -119,27 +119,6 @@ export class RunnerWorkloadAction {
     };
     if (!current() || !this.supportedBy(control))
       return { outcome: 'not_sent', diagnostic: { failure_code: 'WORKLOAD_ACTION_UNSUPPORTED' } };
-
-    const desired: ConfigDesired = {};
-    if (action === 'settle' && initial.observation?.run_mode !== 'task-run') desired.run_mode = 'task-run';
-    if (action === 'reissue' && initial.observation?.target.binding_state === 'unset' && candidate.origin) {
-      const { owner, project } = candidate.origin;
-      desired.target = configuredTarget({ binding_state: 'bound', owner, project: project ?? '' });
-    }
-    if (Object.values(desired).some(value => value !== undefined)) {
-      this.publish({ stage: 'configuring' });
-      const { config } = control;
-      try {
-        config.setDraft(desired);
-        await config.createPlan();
-        if (current() && config.canApply) await config.apply(undefined, current);
-      } finally { config.resetDraft(); }
-      if (!current() || config.uncertain)
-        return { outcome: 'not_sent', diagnostic: { failure_code: 'WORKLOAD_DESTINATION_CONFIG_UNVERIFIED' } };
-    }
-    if (!current()) return { outcome: 'not_sent', diagnostic: {
-      failure_code: 'WORKLOAD_DESTINATION_CONFIG_UNVERIFIED',
-    } };
 
     // Keep the discovered API version and all nested identity/evidence values intact.
     const admission = await invoke<FeatureAdmission>('runner_feature', {

@@ -2,7 +2,6 @@ import type { HubText } from './i18n';
 import { isInputAttempt } from './runnerWork';
 import type { RunnerSessions } from './RunnerSessions';
 import type { HubEvent, HubLog } from './HubLog';
-import { modeAssignmentCode } from './RunnerQuickConfig';
 import { projectLogEvent, projectResultKey } from './projectManagementResults';
 
 export function captureProjectResults(log: HubLog) {
@@ -56,13 +55,6 @@ export function createHubLogCapture(log: HubLog) {
       const snapshot = session.control.snapshot;
       const target = snapshot.observation?.target;
       const destination = target?.binding_state === 'bound' ? token(`${target.owner}/${target.project}`) : '';
-      const assignment = session.modeAssignment;
-      if (assignment?.state === 'unresolved' && !assignment.failure.hasApplyReceipt) {
-        const { status } = assignment.failure;
-        once(`${id}:mode-assignment`, { component: 'settings', operation: 'runner-mode-assignment',
-          runner: runner || `Runner ${view.createdOrder}`, target: destination, expected: assignment.mode, actual: status,
-          code: modeAssignmentCode(status), nextAction: 'inspect-runner-settings' });
-      }
       if (['running', 'failed', 'exited'].includes(view.status))
         once(`${instance}:lifetime:${view.status}`, event('system', 'runner-lifecycle', view.status, code(view.detail) || view.status));
       if (snapshot.state !== 'connecting') observe(`${instance}:connection`,

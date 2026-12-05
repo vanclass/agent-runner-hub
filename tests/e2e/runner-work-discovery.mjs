@@ -105,8 +105,6 @@ export function registerRunnerDiscovery({ test, expect, transport, configure, cr
       await transport(page, undefined, { auto: true, work: true, workMode: 'dispatch',
         workOperations: ['work.list', 'work.submit', operation] });
       await configure(page);
-      await expectQuickChoice(page, 'Model', 'm0');
-      await chooseQuick(page, 'Run Mode', 'Task Run');
       if (!singleEntry) await create(page);
       const draft = page.getByRole('textbox', { name: `${singleEntry ? 'Single Entry' : 'Runner'} instructions`, exact: true });
       await draft.evaluate(element => {
@@ -218,8 +216,6 @@ export function registerRunnerDiscovery({ test, expect, transport, configure, cr
     test(`runner discovery ${route} respects GUI input ownership and discovers sequential inactive completion`, async ({ page }, info) => {
       await transport(page, undefined, { auto: true, work: true });
       await configure(page);
-      await expectQuickChoice(page, 'Model', 'm0');
-      await chooseQuick(page, 'Run Mode', 'Task Run');
       await create(page);
       const own = row(page, 'Runner 1');
       for (let n = 1; n <= 2; n++) {
@@ -275,8 +271,6 @@ export function registerRunnerDiscovery({ test, expect, transport, configure, cr
   test('runner discovery API route keeps one execution and one unread notification', async ({ page }) => {
     await transport(page, undefined, { auto: true, work: true });
     await configure(page);
-    await expectQuickChoice(page, 'Model', 'm0');
-    await chooseQuick(page, 'Run Mode', 'Task Run');
     const instruction = page.getByRole('textbox', { name: 'Single Entry instructions', exact: true });
     await instruction.fill('single API work');
     await instruction.evaluate(editor => {

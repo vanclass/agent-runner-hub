@@ -58,12 +58,11 @@ interface RecoveryTransport {
   submit(request: RecoveryRequest): Promise<FeatureAdmission>;
   completionMs: number;
   ready?(): Promise<boolean>;
-  restoreMode?(mode: ConnectedRunMode): Promise<boolean>;
   matchesAdmittedWork?(mode: ConnectedRunMode, reference: RecoveryReference): boolean;
 }
 export class RunnerRecovery {
   saved?: RecoveryRecord;
-  outcome?: RecoveryOutcome | 'waiting' | 'recovering' | 'mode-restored';
+  outcome?: RecoveryOutcome | 'waiting' | 'recovering';
   private pending: boolean;
   private restoring = false;
   private closed = false;
@@ -120,7 +119,7 @@ export class RunnerRecovery {
     this.closed = false;
     this.saved = saved && copy(saved);
     this.historicalModes = historicalModes;
-    this.pending = restore && !!saved;
+    this.pending = restore && !!saved?.reference;
     this.outcome = this.pending ? 'waiting' : undefined;
     this.code = this.history = this.protectedEmptyMode = undefined;
     this.failure = undefined;
@@ -301,7 +300,7 @@ export class RunnerRecovery {
         this.verifiedLifecycle = connected.lifecycle;
         this.protectedEmptyMode = undefined;
         if (!this.restorationFailed) {
-          if (this.outcome !== 'recovered' && this.outcome !== 'mode-restored') this.outcome = undefined;
+          if (this.outcome !== 'recovered') this.outcome = undefined;
           this.failure = undefined;
         }
         this.code = undefined;
@@ -333,7 +332,7 @@ export class RunnerRecovery {
       this.fail('unverified', 'RECOVERY_UNSUPPORTED');
       return;
     }
-    if (!reference) { await this.restoreMode(savedMode!, generation, epoch); return; }
+    if (!reference) return;
     if (cap.lifecycle_version !== 1 || !cap.families?.includes(reference.family)
       || !['recovery.observe', 'recovery.recover'].every(op => cap.operations.includes(op))) {
       this.fail('unverified', 'RECOVERY_FAMILY_UNSUPPORTED');
@@ -365,7 +364,19 @@ export class RunnerRecovery {
       && (observed.disposition === 'discarded' || reference.family !== 'direct-run' && observed.disposition === 'completed');
     if (savedMode && exact && (observed.run_mode == null || observed.run_mode === savedMode)
       && conclusivelyIneligible) {
-      await this.restoreMode(savedMode, generation, epoch);
+      const revision = this.revision;
+      const current = await this.readConnected(generation);
+      if (!this.valid(epoch, generation)) return;
+      const connected = revision === this.revision ? current : this.connectedResult(this.deferred);
+      if (!connected.context) {
+        this.fail('unverified', this.failureCode(connected.reply, 'RECOVERY_CURRENT_UNVERIFIED'));
+        return;
+      }
+      if (!this.commit(connected.context)) return;
+      this.outcome = undefined;
+      this.protectedEmptyMode = undefined;
+      this.deferred = undefined;
+      this.applyConnected(connected);
       return;
     }
     if (!exact || observed.eligibility !== 'eligible' || !modeMatches
@@ -430,29 +441,6 @@ export class RunnerRecovery {
     }
   }
   discard() { this.close(); this.saved = undefined; this.outcome = this.code = this.history = this.failure = undefined; }
-  private async restoreMode(runMode: ConnectedRunMode, generation: number, epoch: number) {
-    if (!await this.transport.restoreMode?.(runMode)) {
-      if (this.valid(epoch, generation)) this.fail('unverified', 'RECOVERY_MODE_RESTORE_FAILED');
-      return;
-    }
-    if (!this.valid(epoch, generation)) return;
-    const revision = this.revision;
-    const { context } = await this.readConnected(generation);
-    if (!this.valid(epoch, generation)) return;
-    const connected = revision === this.revision ? context : this.connectedResult(this.deferred).context;
-    if (connected?.runMode !== runMode || 'reference' in connected) {
-      this.fail('unverified', 'RECOVERY_MODE_UNVERIFIED');
-      return;
-    }
-    if (this.commit(connected)) {
-      this.outcome = 'mode-restored';
-      this.failure = this.code = undefined;
-      if (this.deferred) this.dirty = false;
-      this.deferred = undefined;
-      this.verifiedContext = connected;
-      this.protectedEmptyMode = undefined;
-    }
-  }
   close() {
     if (this.busy) this.fail(this.restoring ? 'partial' : 'unverified', 'RECOVERY_CONNECTION_ENDED');
     this.epoch++;

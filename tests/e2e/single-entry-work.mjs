@@ -1,5 +1,4 @@
-import { quickField, chooseQuick, expectQuickChoice, setQuickRoot } from './quick-settings-actions.mjs';
-import { appItem, openAppMenu, chooseAppPreference } from './application-menu.mjs';
+import { chooseAppPreference } from './application-menu.mjs';
 import { registerInstructionPresentation } from './instruction-presentation.mjs';
 import { drop } from './composer-attachments.mjs';
 
@@ -40,25 +39,27 @@ export function registerSingleEntryWork({ test, expect, transport, configure, cr
     await transport(page, undefined, { auto: true, work: true, ...options });
     await configure(page);
     await expect(page.locator('.spare-status')).toHaveCount(0);
-    await expectQuickChoice(page, 'Model', 'm0');
   }
-  test('Single Entry promotes its Provider-refreshed hidden spare and submits with that account', async ({ page }) => {
+  test('Single Entry refuses a fresh Runner with a different explicitly selected Provider', async ({ page }) => {
     await ready(page, { quick: true });
-    await chooseQuick(page, 'Provider', 'Claude');
-    await chooseQuick(page, 'Account', 'first');
-    await expectQuickChoice(page, 'Model', 'm1');
+    const provider = page.getByRole('combobox', { name: /^Provider/ });
+    await expect(provider.locator('option[value="claude"]')).toHaveCount(1);
+    await provider.selectOption('claude');
     const editor = page.locator('textarea[data-instruction]');
-    await editor.fill('Check the promoted Claude Runner');
+    await editor.fill('Leave this instruction unsent');
     await assign(page);
-    await expect.poll(() => page.evaluate(() => {
-      const { sessions } = window.__nativeFixture;
-      return [...sessions.entries()].flatMap(([id, session]) => session.feature.requests
-        .filter(r => r.operation === 'work.submit').map(() => [id, session.feature.config.current.account.agent_id]));
-    })).toEqual([['pty-1', 'claude']]);
+    await expect(page.locator('.hub-activity')).toContainText('different Provider or Run Mode');
+    await home(page);
+    await page.getByRole('button', { name: /Restore failed draft/ }).click();
+    await expect(editor).toHaveValue('Leave this instruction unsent');
+    expect(await page.evaluate(() => [...window.__nativeFixture.sessions.values()].flatMap(session => [
+      ...session.feature.config.requests.filter(r => /\.(apply|select_provider)$/.test(r.operation)),
+      ...session.feature.requests.filter(r => r.operation === 'work.submit'),
+    ]))).toEqual([]);
   });
   test('work Single Entry settles matching Discussion before the Work start marker', async ({ page }) => {
-    await ready(page, { workMode: 'dispatch' });
-    await chooseQuick(page, 'Run Mode', 'Issue Run');
+    await ready(page, { workMode: 'dispatch', startupConfig: { 'pty-1': { current: { run_mode: 'issue-run' } } } });
+    await page.getByRole('combobox', { name: /^Run Mode/ }).selectOption('issue-run');
     await drop(page, ['/fixture/discussion.png']);
     const origin = page.getByRole('textbox', { name: 'Brief', exact: true });
     await origin.fill('Discuss this exact image');
@@ -106,7 +107,6 @@ export function registerSingleEntryWork({ test, expect, transport, configure, cr
   });
   test('work Single Entry defaults to a promoted spare focuses immediately and submits exactly once', async ({ page }, info) => {
     await ready(page);
-    await chooseQuick(page, 'Run Mode', 'Issue Run');
     await drop(page, ['/fixture/ordinary.png']);
     await expect(page.getByRole('checkbox', { name: 'Reuse an eligible idle Runner' })).toHaveCount(0);
     await page.locator('textarea[data-instruction]').fill('one instruction\n안녕 🌍');
@@ -140,81 +140,6 @@ export function registerSingleEntryWork({ test, expect, transport, configure, cr
     expect(receipt.count).toBe(2); expect(receipt.tabs).toHaveLength(1);
     await info.attach('single-entry-work-start-summary', { body: await page.screenshot(), contentType: 'image/png' });
   });
-  for (const reject of [false, true]) {
-    test(`Single Entry Task Run stays in its requested domain during assignment (reject=${reject})`, async ({ page }) => {
-      await ready(page, { workMode: 'dispatch' });
-      await chooseQuick(page, 'Run Mode', 'Task Run');
-      await chooseAppPreference(page, 'view', 'domain', 'run-mode');
-      await page.keyboard.press('Escape');
-      await page.evaluate(async reject => {
-        const fixture = window.__nativeFixture, config = fixture.sessions.get('pty-1').feature.config;
-        config.current.run_mode = 'issue-run';
-        await fixture.publish('pty-1');
-        config.holdOperation = 'session_config.apply';
-        if (reject) config.applyOutcome = 'failed';
-        const seen = window.__entryDomains = [];
-        new MutationObserver(() => {
-          const row = document.querySelector('.runner-row');
-          if (row) seen.push(row.closest('[data-domain]').dataset.domain);
-        }).observe(document.querySelector('.runner-domains'), { childList: true, subtree: true });
-        const invoke = window.__TAURI_INTERNALS__.invoke;
-        const preparing = new Promise(resolve => { window.__releaseEntryPreparation = resolve; });
-        window.__TAURI_INTERNALS__.invoke = async (command, args) => {
-          if (command === 'runner_reference' && args.id === 'pty-1' && args.request.operation === 'references.list') {
-            window.__entryPreparing = true;
-            await preparing;
-          }
-          return invoke(command, args);
-        };
-      }, reject);
-      const editor = page.locator('textarea[data-instruction]');
-      const instruction = 'Target\nOwner: Workspace\nProject: agent-workspace\nGoal\nPreserve this assignment.';
-      const row = page.locator('.runner-row');
-      const taskRow = page.locator('[data-domain="task-run"] .runner-row');
-      const history = () => page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).presentation.executedModes);
-      await editor.fill(instruction);
-      await assign(page);
-      await expect(taskRow).toHaveCount(1);
-      await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.config.requests
-        .filter(r => r.operation === 'session_config.apply').length)).toBe(1);
-      const id = await row.getAttribute('data-runner-id');
-      const saved = await page.evaluate(id => JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).presentation.affinities[id], id);
-      expect(saved).toBe('issue-run');
-      expect(await history()).toEqual([]);
-      await page.evaluate(() => {
-        const { config } = window.__nativeFixture.sessions.get('pty-1').feature;
-        config.holdOperation = '';
-        config.complete();
-      });
-      if (reject) {
-        await expect(page.locator('[data-domain="issue-run"] .runner-row')).toHaveAttribute('data-runner-id', id);
-        expect(await history()).toEqual([]);
-        expect(await page.evaluate(() => window.__entryDomains[0])).toBe('task-run');
-        await home(page);
-        await expect(editor).toHaveValue('');
-        await editor.press('Control+z');
-        await expect(editor).toHaveValue(instruction);
-      } else {
-        await expect.poll(() => page.evaluate(() => window.__entryPreparing)).toBe(true);
-        await expect(taskRow).toHaveAttribute('data-runner-id', id);
-        expect(await history()).toEqual([]);
-        await page.evaluate(() => window.__releaseEntryPreparation());
-        await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.work?.started_event_id)).toBe(0);
-        expect(await history()).toEqual([]);
-        await page.evaluate(() => { window.__nativeFixture.sessions.get('pty-1').feature.mode = 'started'; });
-        await expect.poll(history).toEqual(['task-run']);
-        await expect(taskRow).toHaveAttribute('data-runner-id', id);
-        expect([...new Set(await page.evaluate(() => window.__entryDomains))]).toEqual(['task-run']);
-      }
-      const requests = await page.evaluate(() => {
-        const feature = window.__nativeFixture.sessions.get('pty-1').feature;
-        return { applies: feature.config.requests.filter(r => r.operation === 'session_config.apply').length,
-          submits: feature.requests.filter(r => r.operation === 'work.submit').map(r => r.instruction) };
-      });
-      expect(requests).toEqual({ applies: 1, submits: reject ? [] : [instruction] });
-    });
-  }
-
   test('work Single Entry explicit reuse preserves the selected visible process while always-new ignores it', async ({ page }) => {
     await ready(page); await create(page);
     await expect(quickField(page, 'Account')).toBeEnabled();
@@ -328,112 +253,21 @@ export function registerSingleEntryWork({ test, expect, transport, configure, cr
     await expect(page.locator('textarea[data-instruction]')).toBeEditable();
     expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests.filter(r => r.operation === 'work.submit').length)).toBe(1);
   });
-  for (const language of ['en', 'ko']) {
-    test('work Single Entry keeps pending configuration interaction gated in ' + language, async ({ page }) => {
-      await ready(page);
-      await chooseQuick(page, 'Run Mode', 'Issue Run');
-      await page.evaluate(() => { window.__nativeFixture.sessions.get('pty-1').feature.config.holdOperation = 'session_config.apply'; });
-      await page.locator('textarea[data-instruction]').fill('unsent during terminal interaction'); await assign(page);
-      await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.features.results
-        .some(r => r.operation === 'session_config.apply' && r.state === 'queued'))).toBe(true);
-      await page.evaluate(() => {
-        const fixture = window.__nativeFixture.sessions.get('pty-1').feature;
-        Object.assign(fixture.features.results.find(r => r.operation === 'session_config.apply'),
-          { state: 'pending-interaction', phase: 'awaiting_interaction' });
-        fixture.changed();
-      });
-      await page.waitForFunction(() => JSON.parse(window.__nativeFixture.observed.get('pty-1')).features.results
-        .some(r => r.operation === 'session_config.apply' && r.state === 'pending-interaction'));
-      await openAppMenu(page, 'runner');
-      const allocation = appItem(page, 'allocation');
-      await expect(allocation).toHaveAttribute('aria-disabled', 'false');
-      await chooseAppPreference(page, 'settings', 'language', language);
-      await page.keyboard.press('Escape');
-      await page.locator('.xterm-helper-textarea').press('Escape');
-      expect(await page.evaluate(() => window.__nativeFixture.writes)).toEqual([]);
-      expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests.filter(r => r.operation !== 'work.list'))).toEqual([]);
-      await page.evaluate(() => { const fixture = window.__nativeFixture.sessions.get('pty-1').feature;
-        fixture.config.holdOperation = ''; fixture.config.applyOutcome = 'cancelled'; fixture.config.complete(); });
-      await home(page);
-      await expect(page.getByRole('button', { name: language === 'en' ? 'Release unsent assignment' : '미전송 배정 해제' })).toHaveCount(0);
-      await expect(page.locator('.composer textarea')).toHaveValue('');
-      expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests.filter(r => r.operation !== 'work.list'))).toEqual([]);
-    });
-    test('work Single Entry catalogs configure exact account model Direct Root in ' + language, async ({ page }, info) => {
-      await ready(page, { captureHubLog: true });
-      await expectQuickChoice(page, 'Model', 'm0');
-
-      await expect(quickField(page, 'Account')).toBeEnabled();
-      await chooseQuick(page, 'Account', 'second');
-      await expect(quickField(page, 'Model')).toBeEnabled();
-      await chooseQuick(page, 'Model', 's2');
-      await chooseQuick(page, 'Reasoning effort', 'high');
-      await page.getByRole('button', { name: 'Fast off', exact: true }).click();
-      await chooseQuick(page, 'Project / Target', 'Exact');
-      await chooseQuick(page, 'Run Mode', 'Direct Run');
-      await setQuickRoot(page, 'C:/explicit-root');
-      await page.locator('textarea[data-instruction]').fill('configured once');
-      await assign(page);
-      await expect.poll(() => page.evaluate(() => [...window.__nativeFixture.sessions.values()].map(s => s.feature.work).filter(Boolean)), { timeout: 35000 }).toEqual(expect.arrayContaining([expect.objectContaining({ started_event_id: expect.any(Number), work_id: expect.any(Object) })]));
-      const result = await page.evaluate(() => ({ current: window.__nativeFixture.sessions.get('pty-1').feature.config.current,
-        requests: window.__nativeFixture.sessions.get('pty-1').feature.config.requests,
-        safe: JSON.parse(localStorage.getItem('agent-runner-hub.preferences.v1')).singleEntry }));
-      expect(result.current).toEqual({ target: 'project:Exact', account: { agent_id: 'codex', profile_name: 'second' },
-        model: { id: 's2', reasoning_effort: 'high' }, service_tier: 'fast', run_mode: 'direct-run', root: 'C:/explicit-root' });
-      expect(result.safe.accountIdentity).toEqual(result.current.account); expect(result.safe).not.toHaveProperty('account');
-      const apply = result.requests.find(r => r.operation === 'session_config.apply');
-      expect(apply.desired.account).toEqual(result.current.account);
-      await chooseAppPreference(page, 'settings', 'language', language);
-      await page.keyboard.press('Escape');
-      await expect(page.locator('.xterm-rows')).toContainText('pty-1: 안녕 🌍');
-      await home(page);
-      await expect(page.locator('.hub-log-records')).toContainText(language === 'ko' ? '작업 시작' : 'Task started');
-      await info.attach('single-entry-work-' + language, { body: await page.screenshot(), contentType: 'image/png' });
-    });
-  }
-  for (const mode of ['pure-direct-run', 'direct-run', 'task-run', 'issue-run']) {
-    test('work Single Entry applies Base Run Mode ' + mode, async ({ page }) => {
-      await ready(page);
-      await page.evaluate(mode => localStorage.setItem('agent-runner-hub.preferences.v1', JSON.stringify({ version: 1, language: 'en', theme: 'light',
-        singleEntry: { accountIdentity: { agent_id: 'codex', profile_name: 'first' }, runMode: mode,
-          ...(['pure-direct-run', 'direct-run'].includes(mode) ? { root: 'C:/explicit-root' } : {}) } })), mode);
-      await page.reload();
-      await expect(page.locator('.spare-status')).toHaveCount(0);
-      await page.locator('textarea[data-instruction]').fill(mode === 'task-run'
-        ? 'Target\nOwner: Workspace\nProject: agent-workspace\nGoal\nmode once' : 'mode once'); await assign(page);
-      await expect.poll(() => page.evaluate(() => [...window.__nativeFixture.sessions.values()].map(s => s.feature.work).filter(Boolean)), { timeout: 35000 }).toEqual(expect.arrayContaining([expect.objectContaining({ started_event_id: expect.any(Number), work_id: expect.any(Object) })]));
-      expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.config.current.run_mode)).toBe(mode);
-    });
-  }
-  for (const fault of ['confirmation', 'partial', 'legacy-account', 'inventory']) {
-    test('work Single Entry keeps its exact session and supports Undo on ' + fault, async ({ page }) => {
-      await ready(page);
-      await page.evaluate(fault => {
-        const s = window.__nativeFixture.sessions.get('pty-1');
-        if (fault === 'confirmation') s.feature.config.planStatus = 'confirmation_required';
-        if (fault === 'partial') s.feature.config.applyOutcome = 'partial';
-        if (fault === 'inventory') s.items.push({ reference_id: 'a'.repeat(32), display_index: 1, display_name: 'pending', kind: 'file' });
-      }, fault);
-      if (fault === 'partial' || fault === 'confirmation') {
-        await expectQuickChoice(page, 'Model', 'm0');
-        await chooseQuick(page, 'Run Mode', 'Issue Run');
-        await chooseQuick(page, 'Project / Target', 'Exact');
-      }
-      if (fault === 'legacy-account') {
-        await page.evaluate(() => localStorage.setItem('agent-runner-hub.preferences.v1', JSON.stringify({ version: 1, language: 'en', theme: 'light', singleEntry: { account: 'first' } })));
-        await page.reload(); await expect(page.locator('.spare-status')).toHaveCount(0);
-      }
-      await page.locator('textarea[data-instruction]').fill('retain this draft'); await assign(page);
-      await expect(page.locator('.runner-row .nav-row[aria-current="page"]')).toContainText('Runner 1');
-      await home(page); await expect(page.getByRole('button', { name: 'Release unsent assignment' })).toHaveCount(0);
-      const input = page.locator('textarea[data-instruction]');
-      await expect(input).toHaveValue('');
-      await input.press('Control+z');
-      await expect(input).toHaveValue('retain this draft');
-      expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests.filter(r => r.operation !== 'work.list'))).toEqual([]);
-      expect(await page.evaluate(() => window.__nativeFixture.commands)).toEqual([]);
-    });
-  }
+  test('work Single Entry leaves inventory conflicts unsent and supports Undo', async ({ page }) => {
+    await ready(page);
+    await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').items.push({
+      reference_id: 'a'.repeat(32), display_index: 1, display_name: 'pending', kind: 'file',
+    }));
+    await page.locator('textarea[data-instruction]').fill('retain this draft');
+    await assign(page);
+    await expect(page.locator('.runner-row.active')).toHaveCount(1);
+    await home(page);
+    const input = page.locator('textarea[data-instruction]');
+    await input.press('Control+z');
+    await expect(input).toHaveValue('retain this draft');
+    expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests
+      .filter(r => r.operation === 'work.submit'))).toEqual([]);
+  });
   for (const mode of ['rejected', 'unknown']) {
     test('work Single Entry retains ' + mode + ' without replay', async ({ page }) => {
       await ready(page, { workMode: mode });

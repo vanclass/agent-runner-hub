@@ -7,7 +7,7 @@ export function registerRunnerAddDirectory({ test, expect, transport, configure,
   async function ready(page) {
     await transport(page, undefined, { auto: true, work: true });
     await configure(page);
-    await expectQuickChoice(page, 'Model', 'm0');
+    await expect(page.locator('.spare-status')).toHaveCount(0);
   }
   async function picker(page) {
     await page.evaluate(() => {
@@ -116,6 +116,7 @@ export function registerRunnerAddDirectory({ test, expect, transport, configure,
       await page.getByLabel('AgentRunner location', { exact: true }).fill('/fixture/install');
       await page.getByRole('button', { name: 'Verify and Start', exact: true }).click();
       await expect(page.locator('.spare-status')).toHaveCount(0);
+      await add(page).click();
       await expectQuickChoice(page, 'Model', 'm0');
       await chooseQuick(page, 'Run Mode', 'Direct Run');
       await setQuickRoot(page, '/fixture/original');
@@ -142,9 +143,6 @@ export function registerRunnerAddDirectory({ test, expect, transport, configure,
       await expect(quickField(page, rootLabel)).toHaveText('/fixture/chosen folder');
       expect(await page.evaluate(() => window.__directoryPicker.resolves)).toBe(0);
       await expect(add(page)).toBeEnabled();
-      await page.getByRole('navigation').locator('.single-entry').focus();
-      await page.keyboard.press('Tab'); await expect(add(page)).toBeFocused();
-      await page.keyboard.press('Enter');
       await expect(page.locator('.runner-row')).toHaveCount(1);
       const row = await page.locator('.runner-row').boundingBox(), plus = await add(page).boundingBox();
       expect({ x: plus.x, width: plus.width, height: plus.height }).toEqual({ x: row.x, width: row.width, height: row.height });

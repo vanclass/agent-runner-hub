@@ -15,7 +15,7 @@ export type WorkloadOperation = typeof actionOperations[Action];
 export type WorkloadDelivery = { operation: WorkloadOperation; fields: Record<string, Json> };
 export type WorkloadActionStart = { id: string; candidate: Candidate; action: Action };
 export type WorkloadActionInput = { id: string; interactionId: string; input: InteractionAction };
-export type WorkloadActionUpdate = { id: string; stage: 'allocating' | 'configuring' | 'running' | 'confirmation' | 'finished';
+export type WorkloadActionUpdate = { id: string; stage: 'allocating' | 'running' | 'confirmation' | 'finished';
   runner?: string; requestId?: number; interaction?: StructuredInteraction; outcome?: string;
   diagnostic?: Diagnostic; result?: Json; refresh?: boolean };
 export const workloadActionStart = 'workload-action-start';

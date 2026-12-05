@@ -41,10 +41,14 @@ export function registerBriefSubmission({ test, expect, transport, configure, cr
       mode: 'issue-run', target: 'workspace', apply: [], commands: [], writes: [] });
   }
   async function ready(page, tab, options = {}) {
-    await transport(page, undefined, { auto: true, work: true, brief: 'accepted', ...options });
+    await transport(page, undefined, { auto: true, work: true, brief: 'accepted',
+      ...(!tab && { startupConfig: { 'pty-1': { current: { run_mode: 'issue-run' } } } }), ...options });
     await configure(page);
-    await expectQuickChoice(page, 'Model', 'm0');
-    if (tab) await create(page);
+    if (!tab) {
+      await page.getByRole('combobox', { name: /^Run Mode/ }).selectOption('issue-run');
+      return;
+    }
+    await create(page);
     const mode = quickField(page, 'Run Mode');
     await mode.focus();
     await expect(mode).toBeEnabled();
@@ -104,17 +108,10 @@ export function registerBriefSubmission({ test, expect, transport, configure, cr
       fixture.sessions.get(id).feature.config.current.target = target;
       await fixture.publish(id);
     }, { target, id });
-    const savedTarget = () => page.evaluate(() => {
-      const id = document.querySelector('.runner-row.active').dataset.runnerId;
-      return JSON.parse(localStorage.getItem('agent-runner-hub.preferences.v1')).runnerSelections[id].target ?? null;
-    });
     await publishTarget('project:Exact');
-    const exact = { binding_state: 'bound', owner: 'Project', project: 'Exact' };
-    await expect.poll(savedTarget).toEqual(exact);
-    await publishTarget('unknown');
-    expect(await savedTarget()).toEqual(exact);
+    await expect(quickField(page, 'Project / Target')).toHaveText('Exact');
     await publishTarget('');
-    await expect.poll(savedTarget).toBeNull();
+    await expect(quickField(page, 'Project / Target')).toHaveText('—');
     const applyCount = () => page.evaluate(id => window.__nativeFixture.sessions.get(id).feature.config.requests
       .filter(r => r.operation === 'session_config.apply').length, id);
     const priorApplies = await applyCount();
@@ -132,7 +129,7 @@ export function registerBriefSubmission({ test, expect, transport, configure, cr
     expect(await applyCount()).toBe(priorApplies);
   });
 
-  test('Runner keyboard submission uses the verified bound Target when there is no explicit request', async ({ page }) => {
+  test('Runner keyboard submission sends unchanged text even when a Target is bound', async ({ page }) => {
     await ready(page, true);
     await chooseQuick(page, 'Run Mode', 'Task Run');
     const applies = () => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.config.requests
@@ -143,7 +140,7 @@ export function registerBriefSubmission({ test, expect, transport, configure, cr
     await expect(input(page)).toHaveValue('');
     await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests
       .filter(r => r.operation === 'work.submit'))).toMatchObject([
-      { instruction: 'Target\nOwner: Workspace\nProject: agent-workspace\n\nUse the existing Target' },
+      { instruction: 'Use the existing Target' },
     ]);
     expect(await applies()).toBe(priorApplies);
   });
@@ -271,7 +268,7 @@ export function registerBriefSubmission({ test, expect, transport, configure, cr
         await expect.poll(() => page.evaluate(() => [...window.__nativeFixture.sessions.values()].map(s => s.feature.work).filter(Boolean)), { timeout: 35000 }).toEqual(expect.arrayContaining([expect.objectContaining({ started_event_id: expect.any(Number), work_id: expect.any(Object) })]));
         expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests
           .filter(r => r.operation === 'work.submit'))).toMatchObject([
-          { instruction: 'Target\nOwner: Workspace\nProject: agent-workspace\n\nordinary work after unsupported Run' },
+          { instruction: 'ordinary work after unsupported Run' },
         ]);
         expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.config.current.run_mode)).toBe('task-run');
         expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').run.requests)).toEqual([]);
@@ -367,7 +364,8 @@ export function registerBriefSubmission({ test, expect, transport, configure, cr
     });
     test(`composer Enter ${path} shares Send and preserves editing composition and mode guards`, async ({ page }) => {
       await ready(page, tab);
-      await chooseQuick(page, 'Run Mode', 'Task Run');
+      if (tab) await chooseQuick(page, 'Run Mode', 'Task Run');
+      else await page.getByRole('combobox', { name: /^Run Mode/ }).selectOption('');
       await input(page).fill('first'); await input(page).press('Shift+Enter');
       await page.keyboard.type('second'); await expect(input(page)).toHaveValue('first\nsecond');
       await input(page).press('Home'); await expect(input(page)).toBeFocused();
@@ -381,10 +379,9 @@ export function registerBriefSubmission({ test, expect, transport, configure, cr
       await input(page).press('Enter');
       await expect.poll(() => page.evaluate(() => [...window.__nativeFixture.sessions.values()].map(s => s.feature.work).filter(Boolean)), { timeout: 35000 }).toEqual(expect.arrayContaining([expect.objectContaining({ started_event_id: expect.any(Number), work_id: expect.any(Object) })]));
       expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests.filter(r => r.operation === 'work.submit')))
-        .toMatchObject([{ instruction: 'Target\nOwner: Workspace\nProject: agent-workspace\n\nfirst\nsecond' }]);
+        .toMatchObject([{ instruction: 'first\nsecond' }]);
       expect(await page.evaluate(() => window.__nativeFixture.writes)).toEqual([]);
       if (!tab) await page.keyboard.press('Control+Shift+Home');
-      await chooseQuick(page, 'Run Mode', 'Issue Run');
     });
     for (const [runResult, label] of [['human', 'brief.attention'], ['paused', 'brief.attention'],
       ['not-started', 'brief.notStarted'], ['returned', 'brief.ownerReturned'],

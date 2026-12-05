@@ -216,10 +216,9 @@ export function registerLogViewport({ test, expect, transport, configure, create
     await expect(terminal).toBeFocused();
   });
   test('completed log viewport retains scrollback after exit and tab switching', async ({ page }, info) => {
-    await transport(page, undefined, { work: true, auto: true, workMode: 'succeeded' }); await configure(page);
-    await expectQuickChoice(page, 'Model', 'm0');
-    await chooseQuick(page, 'Run Mode', 'Direct Run');
-    await setQuickRoot(page, 'C:/explicit-root');
+    await transport(page, undefined, { work: true, auto: true, workMode: 'succeeded', startupConfig: {
+      'pty-1': { current: { run_mode: 'direct-run', root: 'C:/explicit-root' } },
+    } }); await configure(page);
     await page.getByRole('textbox', { name: 'Single Entry instructions', exact: true }).fill('representative DirectRun');
     await page.locator('textarea[data-instruction]').press('Enter');
     await expect.poll(() => page.evaluate(() => [...window.__nativeFixture.sessions.values()].map(s => s.feature.work).filter(Boolean)), { timeout: 35000 }).toEqual(expect.arrayContaining([expect.objectContaining({ started_event_id: expect.any(Number), work_id: expect.any(Object) })]));

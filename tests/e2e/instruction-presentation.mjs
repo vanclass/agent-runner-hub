@@ -10,8 +10,6 @@ export function registerInstructionPresentation({ test, expect, transport, confi
   };
   async function ready(page, options = {}) {
     await transport(page, undefined, { auto: true, work: true, ...options }); await configure(page);
-    await expectQuickChoice(page, 'Model', 'm0');
-    await chooseQuick(page, 'Run Mode', 'Task Run');
   }
   test('instruction presentation counts reference receipts independently of repeated files output', async ({ page }) => {
     await ready(page); await create(page);

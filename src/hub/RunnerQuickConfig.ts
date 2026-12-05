@@ -3,9 +3,8 @@ import { errorText, HubError, msg, type HubText } from './i18n';
 import { isSessionProvider, record, same, type ConfigAccount, type ConfigDesired,
   type InteractionAction } from './runnerConfigContract';
 import type { HubSelections } from './HubSelections';
-import type { EntryDefaults } from './singleEntry';
 import { appliedRunMode, confirmedSettings, type ConfigApplication } from './RunnerConfigService';
-import { entryDefaultsToDesired, isUnboundTarget, observedSettings, savedProvider, settingChanges } from './runnerConfigDefaults';
+import { startupSettings, isUnboundTarget, observedSettings, savedProvider, settingChanges } from './runnerConfigDefaults';
 
 type Choice = { choice_id: string; label: string; description: string; enabled: boolean; disabled_reason: string };
 type Interaction = { interaction_id: string; state: 'active'; prompt: string; context: string;
@@ -57,28 +56,28 @@ export class RunnerQuickConfig {
   private restorationFinished = false;
   private changing = false;
   constructor(private readonly control: Control, private readonly selections: () => HubSelections | undefined,
-    private readonly editable: (initialMode?: boolean) => boolean, private readonly changed: () => void,
+    private readonly editable: () => boolean, private readonly changed: () => void,
     private readonly canRestore: () => boolean = () => false) {}
 
   get available() { return !this.unavailableReason; }
   get unavailableReason() { return this.blocked(); }
 
-  private blocked(initialObservation = false): HubText {
+  private blocked(): HubText {
     const { config, snapshot } = this.control;
     if (snapshot.state === 'connecting') return msg('quick.connecting');
     if (snapshot.state !== 'ready') return msg('runtime.control.unavailable');
     if (config.uncertain) return msg('config.receiptUnknown');
-    if (!this.editable(initialObservation) || this.interactionBusy || this.control.assignmentLocked || this.control.busy
+    if (!this.editable() || this.interactionBusy || this.control.assignmentLocked || this.control.busy
       || this.control.work.writing || this.control.commandUnresolved || snapshot.observation?.attention.foreground_interaction_active)
       return msg('runtime.control.finishPending');
-    if (!this.control.observationFresh && !(initialObservation && snapshot.observationCurrent && !snapshot.deliveryIncomplete))
+    if (!this.control.observationFresh)
       return msg('runtime.control.freshUnavailable');
     if (!config.requestAvailable) return msg('runtime.control.finishPending');
     return '';
   }
 
   get restorationPending() {
-    return this.selections()?.restoreOnConnect && !this.restorationFinished;
+    return this.selections()?.restoreAtStartup && !this.restorationFinished;
   }
   get restorationActive() { return this.restoring; }
   get changeActive() { return this.changing; }
@@ -91,7 +90,7 @@ export class RunnerQuickConfig {
 
   async restoreSaved() {
     const owner = this.selections();
-    if (!owner?.restoreOnConnect || !this.restorationPending || this.restoring
+    if (!owner?.restoreAtStartup || !this.restorationPending || this.restoring
       || !this.available || !this.canRestore() || this.continuation) return;
     const snapshot = owner.defaults, { config } = this.control;
     const applicable = () => this.restorationPending === true && owner === this.selections() && snapshot === owner.defaults
@@ -100,7 +99,7 @@ export class RunnerQuickConfig {
     const provider = savedProvider(snapshot);
     this.restoring = true;
     try {
-      if (provider && provider !== config.observedAgentId && !await this.selectProvider(provider, snapshot)) return;
+      if (provider && provider !== config.observedAgentId && !await this.changeProvider(provider)) return;
       if (!applicable() || !config.inspectionApplicable) return;
       const settings = config.settings;
       if (!settings || !isSessionProvider(config.observedAgentId)) return;
@@ -108,7 +107,7 @@ export class RunnerQuickConfig {
       const defaults = { ...snapshot,
         accountIdentity: picks?.accountIdentity === null ? undefined : snapshot.accountIdentity ?? picks?.accountIdentity,
         model: picks?.model === null || picks?.accountIdentity === null ? undefined : snapshot.model ?? picks?.model };
-      const { desired } = entryDefaultsToDesired(defaults, config.observedAgentId, settings.run_mode);
+      const desired = startupSettings(defaults, config.observedAgentId, settings.run_mode);
       const changes = settingChanges(desired, settings);
       if (!Object.keys(changes).length) return;
       this.control.assignmentLocked = drafted = true;
@@ -122,10 +121,7 @@ export class RunnerQuickConfig {
       if (drafted) config.resetDraft();
       if (drafted) this.control.assignmentLocked = false;
       this.restoring = false;
-      if (this.restorationPending && snapshot === owner.defaults) {
-        this.restorationFinished = true;
-        if (provider && provider === config.observedAgentId) owner.confirmRestoredProvider(snapshot, provider);
-      }
+      this.restorationFinished = true;
       this.detail = ''; this.confirmations = []; config.beginPresentation(); this.changed();
     }
   }
@@ -137,10 +133,10 @@ export class RunnerQuickConfig {
     this.changed();
   }
 
-  async change(desired: ConfigDesired, reasoningAccount?: ConfigAccount, onModeConfirmed?: () => void,
-    initialObservation = false) {
+  async change(desired: ConfigDesired, reasoningAccount?: ConfigAccount) {
+    this.finishRestoration();
     const { config } = this.control;
-    const blocked = this.blocked(initialObservation);
+    const blocked = this.blocked();
     if (blocked) {
       this.rejectBeforeDispatch(blocked);
       return { failure: { status: 'unavailable' } } as const;
@@ -150,7 +146,7 @@ export class RunnerQuickConfig {
       this.restorationFinished = true;
       this.detail = ''; this.confirmations = [];
       config.beginPresentation();
-      onModeConfirmed?.();
+      this.selections()?.synchronizeConfirmed(config, desired);
       this.changed();
       return;
     }
@@ -222,14 +218,13 @@ export class RunnerQuickConfig {
           if (appliedRunMode(application) === desired.run_mode) {
             committed.run_mode = desired.run_mode;
             if (application.result.current?.root !== undefined) committed.root = application.result.current.root;
-            onModeConfirmed?.();
           } else {
             delete committed.run_mode;
             delete committed.root;
           }
         }
-        if (Object.keys(committed).length) owner?.synchronizeConfirmed(config, committed,
-          confirmedSettings(application));
+        if (Object.keys(committed).some(key => key !== 'target'))
+          owner?.synchronizeConfirmed(config, committed, confirmedSettings(application));
       });
       const result = application?.result;
       if (result) {
@@ -241,7 +236,6 @@ export class RunnerQuickConfig {
         });
       } else if (!application) this.detail = config.error || msg('config.stalePlan');
       if (!this.confirmations.length) {
-        if (owner === this.selections()) owner?.refreshConfirmedCatalog();
         if (config.error && !this.detail) this.detail = config.error;
       }
       if (desired.run_mode) {
@@ -262,21 +256,25 @@ export class RunnerQuickConfig {
     }
   }
 
-  async selectProvider(agentId: string, restoration?: EntryDefaults) {
+  async selectProvider(agentId: string) {
+    this.finishRestoration();
+    await this.changeProvider(agentId, true);
+  }
+
+  private async changeProvider(agentId: string, explicit = false) {
     if (!this.available) {
-      if (!restoration) this.rejectBeforeDispatch(this.unavailableReason);
+      if (explicit) this.rejectBeforeDispatch(this.unavailableReason);
       return;
     }
-    if (!restoration) this.restorationFinished = true;
     const { config } = this.control;
     if (config.observedAgentId === agentId) {
-      if (!restoration) config.beginPresentation();
+      if (explicit) config.beginPresentation();
       this.detail = ''; this.confirmations = []; this.changed();
       return true;
     }
     const owner = this.selections();
     this.control.assignmentLocked = true;
-    if (!restoration) {
+    if (explicit) {
       this.changing = true;
       config.beginPresentation();
     }
@@ -291,7 +289,7 @@ export class RunnerQuickConfig {
       }
       const observed = await this.control.fresh(config.observedAgentId === agentId);
       if (observed.observation?.selection.agent_id !== agentId) throw new HubError(msg('config.identityChanged'));
-      if (!restoration) this.adoptProvider(owner);
+      if (explicit) this.adoptProvider(owner);
       return true;
     } catch (reason) { this.detail = errorText(reason); }
     finally {
@@ -305,7 +303,6 @@ export class RunnerQuickConfig {
     const { config } = this.control;
     if (owner === this.selections()) {
       owner?.synchronizeConfirmed(config, {}, config.settings, true);
-      owner?.refreshConfirmedCatalog();
     }
   }
 
@@ -336,6 +333,7 @@ export class RunnerQuickConfig {
 
   async releaseTarget() {
     if (this.targetUnset || this.releaseTargetBlocked) return;
+    this.finishRestoration();
     this.confirmations = [];
     await this.openCommand('/clear');
   }

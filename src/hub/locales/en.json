@@ -2,7 +2,6 @@
   "workloads": {
     "actionUnavailable": "This workload action is unavailable.",
     "allocatingRunner": "Finding an idle Runner…",
-    "configuringRunner": "Preparing the destination Runner…",
     "awaitingResult": "Waiting for Runner’s result…",
     "confirmation": "Runner confirmation",
     "recovered": "Recovered",
@@ -541,7 +540,6 @@
     "reuseSameMode": "Reuse idle Runner in the same Run Mode",
     "reuseIdle": "Reuse any idle Runner",
     "allocationHelp": "Always create a new Runner by default. Reuse checks the exact visible Runner again before assignment.",
-    "configuring": "Allocated {{name}} · verifying requested settings…",
     "started": "{{name}} · Runner verified start (event {{event}}). Full output is in its tab.",
     "liveStarted": "{{name}} · Discussion has started. Full output is in its tab.",
     "inputDelivered": "Follow-up delivered.",
@@ -565,7 +563,6 @@
     "notReady": "Runner control is not ready.",
     "incomplete": "A complete, consistent candidate list is unavailable. Select another ready Runner or reopen the Hub to load choices again.",
     "chooseTarget": "Choose settings from the verified candidates. This new Runner has no selected Target.",
-    "defaultsUnresolved": "Could not resolve saved settings ({{fields}}). Review these choices in Quick Settings.",
     "reasoning": "Reasoning effort",
     "root": "Direct / Pure Direct Root",
     "inspecting": "Reading actual settings and verifying all options…",
@@ -654,6 +651,7 @@
       "checking": "Checking Runner readiness and settings…",
       "inputUnsettled": "Input ownership, draft, process or dispatch is unsettled",
       "noEligible": "No eligible Runner. Verify an installation to create one. Instruction unsent.",
+      "selectionMismatch": "The assigned Runner has a different Provider or Run Mode. Review its Quick Settings or change the Single Entry selection. Instruction unsent.",
       "launchFailed": "Runner launch failed. Instruction unsent.",
       "settingsIncomplete": "Effective Runner settings are incomplete. Instruction unsent.",
       "unsent": "{{reason}}. Instruction unsent."
@@ -786,7 +784,6 @@
     "connecting": "Waiting for Runner to connect.",
     "settingBlocked": "Runner currently blocks this setting.",
     "settingsPending": "Waiting for Runner settings.",
-    "dropChanged": "The Runner list changed before the move could be applied.",
     "fastActive": "Fast on",
     "fastInactive": "Fast off",
     "fastUnsupported": "Fast unavailable for this model",
@@ -821,8 +818,6 @@
   },
   "assignment": {
     "result": "{{mode}} assignment unresolved. {{status}} ({{code}})",
-    "pending": "Preparing {{mode}}…",
-    "unresolved": "{{mode}} assignment unresolved.\n{{status}}\n{{code}}",
     "unavailable": "Runner settings are unavailable.",
     "unsupported": "The Runner does not support this mode change.",
     "rejected": "The Runner rejected the configuration.",

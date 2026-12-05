@@ -1,6 +1,6 @@
 import { errorText, type HubText } from './i18n';
 
-type RestorationSuccess = 'context-restored' | 'mode-restored';
+type RestorationSuccess = 'context-restored';
 type RestorationProblem = 'restoration-failed' | 'restoration-uncertain';
 export type RestartOutcome = 'pending' | 'restarted' | 'removed' | RestorationSuccess
   | { state: RestorationProblem; detail: HubText };
@@ -40,7 +40,7 @@ export class RunnerRestarts {
     const count = (state: RestartItem['state']) => this.items.filter(item => item.state === state).length;
     return { batch: this.batch, requested: this.requested, total: this.items.length, pending: count('pending'), running: count('running'),
       restarted: count('restarted'), removed: count('removed'), failed: count('failed'),
-      contextRestored: count('context-restored'), modeRestored: count('mode-restored'),
+      contextRestored: count('context-restored'),
       restorationFailed: count('restoration-failed'), restorationUncertain: count('restoration-uncertain'),
       failures: this.items.filter(item => item.detail !== undefined).map(item => ({ name: item.name, detail: item.detail! })),
       items: Object.freeze(this.items.map(({ name, state, detail }) => Object.freeze({

@@ -11,7 +11,7 @@ export function WorkloadActionStatus({ item, update, showDetails }: {
   const { t } = useHubTranslation();
   const action = t(methodLabels[item.method]);
   const stageLabels = {
-    allocating: 'workloads.allocatingRunner', configuring: 'workloads.configuringRunner',
+    allocating: 'workloads.allocatingRunner',
     running: 'workloads.awaitingResult', confirmation: 'workloads.confirmation',
   } as const;
   const result = update.result && typeof update.result === 'object' && !Array.isArray(update.result) ? update.result : undefined;
