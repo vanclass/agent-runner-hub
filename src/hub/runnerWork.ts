@@ -92,6 +92,8 @@ export interface WorkTransport {
   submit(session: string, request: WorkRequest): Promise<FeatureAdmission>;
 }
 const settled = (r: FeatureResult) => ['accepted', 'rejected', 'failure', 'outcome-unknown', 'not-sent'].includes(r.state);
+const rejectedBeforeWork = (r?: FeatureResult) => r?.state === 'rejected'
+  && (r.reply == null || record(r.reply) && r.reply.work == null);
 const positive = (v: unknown): v is number => Number.isSafeInteger(v) && Number(v) > 0;
 function validIdentity(v: Record<string, unknown>) {
   const id = v.submission_request_id;
@@ -193,7 +195,10 @@ export class RunnerWork {
     }
     return latest;
   }
-  get current() { return this.latest(this.attempts.filter(attempt => !isInputAttempt(attempt))); }
+  get current() {
+    return this.latest(this.attempts.filter(attempt => !isInputAttempt(attempt)
+      && (attempt.work || !rejectedBeforeWork(attempt.submission))));
+  }
   hasExecution(mode: string) {
     return this.attempts.some(attempt => attempt.work?.run_mode === mode && !attempt.work.terminal
       && ['execution_started', 'active'].includes(attempt.work.state)
@@ -203,7 +208,8 @@ export class RunnerWork {
     const work = attempt.work;
     if (this.hasConfirmedStart(attempt) || observation && this.hasLiveIssueStart(attempt, observation)
       || work?.state === 'delivered' && !attempt.uncertain) return 'delivered';
-    if (attempt.notSent || !attempt.uncertain && (work?.admission === 'rejected' || work?.terminal)) return 'rejected';
+    if (attempt.notSent || rejectedBeforeWork(attempt.submission)
+      || !attempt.uncertain && (work?.admission === 'rejected' || work?.terminal)) return 'rejected';
     return attempt.uncertain ? 'unknown' : 'pending';
   }
   hasLiveObservation(attempt: WorkAttempt) {
@@ -304,7 +310,8 @@ export class RunnerWork {
   get inventoryCurrent() { return this.coverage && this.discoverySupported && this.inventoryVerified; }
   get writing() { return this.waiting?.request.operation === 'work.submit'; }
   get activity(): WorkActivity {
-    const attempt = this.latest(this.attempts.filter(a => !isInputAttempt(a) && !a.notSent && (a.uncertain || !a.work?.terminal))) ?? this.current;
+    const attempt = this.latest(this.attempts.filter(a => !isInputAttempt(a) && !a.notSent
+      && !rejectedBeforeWork(a.submission) && (a.uncertain || !a.work?.terminal))) ?? this.current;
     return this.activityFor(attempt);
   }
   private activityFor(attempt?: WorkAttempt): WorkActivity {
@@ -322,7 +329,8 @@ export class RunnerWork {
     if (viewed && this.unread) { this.unread = false; this.changed(); }
   }
   get blocked() {
-    return this.inventoryUnverified || this.attempts.some(a => !a.notSent && (a.uncertain || !a.work?.terminal || a.work.outcome === 'unknown'));
+    return this.inventoryUnverified || this.attempts.some(a => !a.notSent && !rejectedBeforeWork(a.submission)
+      && (a.uncertain || !a.work?.terminal || a.work.outcome === 'unknown'));
   }
   get supported() {
     return this.supports('work.submit');
@@ -387,7 +395,7 @@ export class RunnerWork {
     }
     const reply = result.reply;
     if (result.phase !== 'completed' || !record(reply) || !isWork(reply.work, original!)) {
-      if (!attempt.work?.terminal) attempt.uncertain = true;
+      if (!attempt.work?.terminal) attempt.uncertain = result.operation !== 'work.submit' || !rejectedBeforeWork(result);
       return;
     }
     const work = reply.work;
@@ -538,6 +546,7 @@ export class RunnerWork {
       attempt.submission = copy(result);
       if (result.state === 'not-sent' || result.admission === 'rejected') { attempt.notSent = true; return attempt; }
       attempt.notSent = false;
+      if (rejectedBeforeWork(result)) return attempt;
       if (!attempt.submissionId || !attempt.work) attempt.uncertain = true;
       this.pendingDelivery.set(attempt, this.coverage ? this.coverageRevision : undefined);
       this.changed();
@@ -591,7 +600,10 @@ export class RunnerWork {
     const wait = this.waiting;
     if (wait) wait.finish({ id: wait.id ?? 0, feature: 'work', operation: wait.request.operation,
       state: 'outcome-unknown', admission: 'unconfirmed', code: 'WORK_SESSION_EXITED' });
-    for (const attempt of this.attempts) if (!attempt.notSent && !attempt.work?.terminal) attempt.uncertain = true;
+    for (const attempt of this.attempts) {
+      if (!attempt.notSent && !rejectedBeforeWork(attempt.submission) && !attempt.work?.terminal)
+        attempt.uncertain = true;
+    }
     this.changed();
   }
 }

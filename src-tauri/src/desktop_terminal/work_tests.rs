@@ -108,6 +108,22 @@ fn work_uses_original_identity_sequence_and_retains_submission_separately_from_s
     assert!(!public.contains("connection_id")); assert!(!public.contains("session_id"));
 }
 #[test]
+fn completed_rejection_keeps_the_request_and_code_without_work() {
+    let mut p = configured();
+    p.feature_request(submit(), "key").unwrap();
+    p.response(packet(2, "accepted", "queued")).unwrap();
+    let mut rejection = packet(2, "rejected", "completed");
+    rejection["code"] = json!("TARGET_REQUIRED");
+    p.response(rejection).unwrap();
+    let result = &p.snapshot.features.results[0];
+    assert_eq!(result.id, 2);
+    assert_eq!(result.state, "rejected");
+    assert_eq!(result.admission, "queued");
+    assert_eq!(result.code.as_deref(), Some("TARGET_REQUIRED"));
+    assert!(matches!(&result.reply, Some(features::Response::Work(reply)) if reply.work.is_none()));
+}
+
+#[test]
 fn every_status_completion_must_correlate_the_original_submission() {
     for field in ["submission_request_id","event_id","started_event_id","run_mode","state"] {
         let mut p=configured(); p.feature_request(status(2),"key").unwrap();

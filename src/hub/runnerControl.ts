@@ -413,6 +413,8 @@ export class RunnerControl {
   }
   runTyped(draft: string, text: string) {
     const session = this.commandSession(true);
+    if (!text && this.brief.blocked)
+      throw new HubError(this.brief.detail || msg('runtime.session.deliveryUnknown'));
     const features = this.snapshot.features;
     // This feature path bypasses native slash-command admission.
     if (!features || !supportsRun(features.run) || /[\x00-\x08\n\r\x0e-\x1b\x7f-\x84\x86-\x9f]/.test(draft))

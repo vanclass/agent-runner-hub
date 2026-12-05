@@ -79,12 +79,15 @@ async function chooseQuick(browser, hub, field, label) {
 
 export function runnerIssueSubmission(runnerRoot, brief, unbound = false, project) {
   let attachment;
+  const task = unbound === 'task-run';
+  const references = unbound === 'references';
   return defineNativeCase({
-    id: unbound ? 'runner-issue-unbound' : brief ? 'runner-issue-brief' : 'runner-issue-discussion',
+    id: task ? 'runner-task-unbound' : references ? 'runner-issue-unbound-references'
+      : unbound ? 'runner-issue-unbound' : brief ? 'runner-issue-brief' : 'runner-issue-discussion',
     presentation: 'background',
     async ready(browser, { profile }) {
       await readyInstalledHub(browser, runnerRoot);
-      if (brief || unbound) return;
+      if (brief || unbound && !references) return;
       attachment = path.join(profile, 'discussion-blue.png');
       const bytes = PNG.sync.write({ width: 32, height: 32,
         data: Buffer.alloc(32 * 32 * 4, Buffer.from([0, 0, 255, 255])) });
@@ -123,13 +126,18 @@ export function runnerIssueSubmission(runnerRoot, brief, unbound = false, projec
         }
         if (unbound && initialTarget.binding_state !== 'unset')
           throw new BlockedPrerequisite('The isolated Runner did not start with an unbound Target');
-        await chooseQuick(browser, hub, 6, 'Issue Run');
-        await waitFor(s => s.observation?.run_mode === 'issue-run', 'IssueRun was not confirmed');
         const modeLine = /Task Run\s*→\s*Issue Run/;
-        await hub.wait(async () => modeLine.test((await hub.terminal.buffer()).full),
-          'No Runner-generated Task Run → Issue Run result in the terminal');
-        const modeResult = (await hub.terminal.buffer()).full.match(modeLine)[0];
-        const draft = brief
+        let modeResult;
+        if (!task) {
+          await chooseQuick(browser, hub, 6, 'Issue Run');
+          await waitFor(s => s.observation?.run_mode === 'issue-run', 'IssueRun was not confirmed');
+          await hub.wait(async () => modeLine.test((await hub.terminal.buffer()).full),
+            'No Runner-generated Task Run → Issue Run result in the terminal');
+          modeResult = (await hub.terminal.buffer()).full.match(modeLine)[0];
+        }
+        const draft = task
+          ? 'Read-only verification. Report that this Task Run instruction has no Target. Do not modify files or settings or publish anything.'
+          : brief
           ? 'Prepare a read-only brief on how to identify a solid color. Ask for clarification before any implementation. Do not modify files or settings or publish anything.'
           : 'For Discussion only, explain in one sentence how to identify the dominant color in a solid-color image. Complete any required context reads with read-only tools. Do not modify files or settings, start implementation, or publish anything.';
         await hub.draft('runner', draft);
@@ -141,9 +149,36 @@ export function runnerIssueSubmission(runnerRoot, brief, unbound = false, projec
           .map(({ text, enabled, disabled_reason }) => ({ text, enabled, disabled_reason }));
         const previous = new Set((before.features.results ?? []).map(r => r.id));
         const operation = brief ? 'run.invoke' : 'work.submit';
-        const readOrigin = () => mountedRunner(browser, 'submission-state', connection.session);
+        const readOrigin = () => mountedRunner(browser, 'submission-state', { session: connection.session, instruction: draft });
         const beforeSubmit = await readOrigin();
         assert.equal(beforeSubmit?.draft, draft);
+        let reviewedReference;
+        let reviewHold;
+        if (references) {
+          const admission = await browser.execute((id, path) => window.__TAURI_INTERNALS__.invoke('runner_reference', {
+            id, request: { operation: 'references.register', path },
+          }), connection.session, attachment);
+          if (admission.state !== 'admitted') throw new BlockedPrerequisite('Owned reference registration was unavailable');
+          await waitFor(snapshot => {
+            reviewedReference = snapshot.references?.results.find(result => result.id === admission.id
+              && result.operation === 'references.register' && result.state === 'registered')?.reference;
+            return !!reviewedReference;
+          }, 'Registered reference was not observed on the owned Runner');
+          await hub.submit('runner');
+          await hub.wait(async () => (await hub.dom.state('.runner-output-diagnostic'))?.text
+            ?.includes('Review other pending references below'), 'Unreviewed reference hold was not visible');
+          reviewHold = (await hub.dom.state('.runner-output-diagnostic')).text;
+          assert.equal((await observe()).features.results.filter(r => !previous.has(r.id) && r.operation === operation).length, 0);
+          const include = await browser.execute(() => {
+            const button = [...document.querySelectorAll('.runner-composer button')]
+              .find(item => item.textContent === 'Include other pending references' && !item.disabled);
+            if (!button) return false;
+            button.click();
+            return true;
+          });
+          assert.equal(include, true);
+          await hub.draft('runner', draft);
+        }
         let evidence;
         assert.equal(await hub.submit('runner', { brief }), false, 'Hub must consume the submission key');
         await waitFor(async snapshot => {
@@ -170,13 +205,25 @@ export function runnerIssueSubmission(runnerRoot, brief, unbound = false, projec
             requestedMode: origin?.requestedMode, requestedAccount: origin?.requestedAccount,
             requestedTarget: origin?.requestedTarget, activity: live };
           if (result?.state === 'outcome-unknown') throw new UnverifiedObservation('Original request outcome unknown');
-          if (unbound && origin?.detail?.key === 'config.chooseTarget' && !origin.submitting) {
-            assert.equal(result, undefined);
-            assert.equal(origin?.draft, draft);
-            const guidance = await hub.dom.state('.runner-output-diagnostic');
-            assert.match(guidance?.text ?? '', /no selected Target|선택된 Target이 없습니다/);
-            evidence.guidance = guidance.text;
+          if (unbound && (result?.state === 'rejected' || work?.admission === 'rejected')) {
+            const code = work?.code || result.code;
+            const diagnostic = await hub.dom.state('.runner-output-diagnostic');
+            if (!code || !diagnostic?.text?.includes(code)) return false;
+            assert.equal(attempt?.matchesInstruction, true);
+            assert.equal(attempt?.identity.session, connection.session);
+            assert.equal(attempt?.identity.generation, connection.generation);
+            assert.equal(attempt?.uncertain, false);
+            assert.equal(draftRetired, true);
+            evidence.visibleRejection = diagnostic.text;
             return true;
+          }
+          if (unbound && result?.state === 'accepted' && work?.started_event_id > 0) {
+            assert.equal(attempt?.matchesInstruction, true);
+            assert.equal(attempt?.identity.session, connection.session);
+            assert.equal(attempt?.identity.generation, connection.generation);
+            const active = await hub.observations.active();
+            return draftRetired && active.identity.tab === connection.tab
+              && active.work?.started_event_id === work.started_event_id;
           }
           if (result?.state === 'rejected') throw new Error('Original submission rejected');
           if (!result && origin?.detail && !origin.submitting
@@ -194,6 +241,21 @@ export function runnerIssueSubmission(runnerRoot, brief, unbound = false, projec
           throw error;
         });
         assert.deepEqual(evidence.target, exactTarget(initialTarget));
+        if (reviewedReference) {
+          const snapshot = await observe();
+          const inventory = snapshot.references.results.findLast(result => result.operation === 'references.list'
+            && result.state === 'accepted' && result.id < evidence.requestId);
+          const expected = [reviewedReference.reference_id];
+          assert.deepEqual(inventory?.inventory?.references.map(reference => reference.reference_id), expected);
+          evidence.referenceReview = { hold: reviewHold, requestId: inventory.id, referenceIds: expected };
+        }
+        if (reviewedReference && evidence.work?.work_id?.kind === 'issue') {
+          const id = evidence.work.work_id.id;
+          await discussionWait(hub, observe, id);
+          const inputs = acceptedInputs(runnerRoot, id, false, '', true);
+          assert.deepEqual(inputs[0].bodies, [draft]);
+          assert.deepEqual(inputs[0].referenceIds, [reviewedReference.reference_id]);
+        }
         if (!brief && !unbound) {
           const issue = evidence.work.work_id.id;
           const turns = [await discussionWait(hub, observe, issue)];

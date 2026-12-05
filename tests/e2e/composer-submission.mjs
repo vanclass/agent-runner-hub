@@ -4,6 +4,33 @@ import { testBrowser } from './test-browser.mjs';
 import { HubActions } from '../native/webdriver/hub-actions.mjs';
 import { PNG } from 'pngjs';
 export function registerComposerSubmission({ test, expect, transport, configure, create }) {
+  for (const mode of ['Pure Direct Run', 'Direct Run', 'Issue Run', 'Subagent Run']) {
+    test(`Runner tab forwards ${mode} text and shows a rejection before Work exists`, async ({ page }) => {
+      await transport(page, undefined, { work: true, auto: true, workMode: 'rejected-before-work' });
+      await configure(page); await create(page);
+      await chooseQuick(page, 'Run Mode', mode);
+      const browser = testBrowser(page, expect);
+      const { session } = await mountedRunner(browser, 'identity');
+      await page.evaluate(async session => {
+        const fixture = window.__nativeFixture;
+        fixture.sessions.get(session).feature.config.current.target = '';
+        await fixture.publish(session);
+      }, session);
+      const editor = page.locator('.runner-composer textarea');
+      const instruction = '  Keep this exact text  ';
+      await editor.fill(instruction);
+      await editor.press('Enter');
+      const diagnostic = page.locator('.runner-output-diagnostic');
+      await expect(diagnostic).toContainText('FIXTURE_TARGET_REQUIRED');
+      const attempt = await mountedRunner(browser, 'submission-state', { session, instruction });
+      expect(attempt.work).toEqual([expect.objectContaining({ matchesInstruction: true,
+        requestId: expect.any(Number), receiptState: 'rejected', notSent: false, uncertain: false })]);
+      expect(attempt.work[0].evidence).toBeUndefined();
+      const deliveries = await page.evaluate(() => window.__nativeFixture.deliveredSets);
+      expect(deliveries).toEqual([{ id: session, instruction, ids: [] }]);
+    });
+  }
+
   async function holdStartup(page) {
     await page.evaluate(() => {
       const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
@@ -133,7 +160,8 @@ export function registerComposerSubmission({ test, expect, transport, configure,
     expect(await trace()).toEqual([first]);
     await page.evaluate(() => window.__releaseFirstInstruction());
     await expect.poll(trace).toEqual([first, second]);
-    await expect(page.getByText(/admission rejected: FIXTURE_REJECTED/).first()).toBeVisible();
+    if (single) await expect(page.getByText(/admission rejected: FIXTURE_REJECTED/).first()).toBeVisible();
+    else await expect(page.locator('.runner-output-diagnostic')).toContainText('FIXTURE_REJECTED');
     await expect(input).toHaveValue('new unsent draft');
   });
 
@@ -238,7 +266,10 @@ export function registerComposerSubmission({ test, expect, transport, configure,
       const evidence = () => page.evaluate(() => [...window.__nativeFixture.sessions.values()].flatMap(s => s.feature.requests
         .filter(r => r.operation === 'work.submit').map(r => r.instruction)));
       await expect.poll(evidence).toEqual([expected]);
-      if (variant === 'mismatch') await expect(page.getByText(/admission rejected: FIXTURE_REJECTED/).first()).toBeVisible();
+      if (variant === 'mismatch') {
+        if (single) await expect(page.getByText(/admission rejected: FIXTURE_REJECTED/).first()).toBeVisible();
+        else await expect(page.locator('.runner-output-diagnostic')).toContainText('FIXTURE_REJECTED');
+      }
       await expect(input).toHaveValue('');
       expect((await planCount()).slice(priorPlans).every(r => !('target' in r.desired) && !('model' in r.desired))).toBe(true);
       if (variant === 'mismatch') {
@@ -312,7 +343,7 @@ export function registerComposerSubmission({ test, expect, transport, configure,
       started: /Runner verified start/,
       rejected: /FIXTURE_REJECTED/,
       unknown: /Runner work: unknown/,
-      'not-sent': single ? /Instruction unsent or admission rejected/ : /Instruction was not accepted/,
+      'not-sent': single ? /Instruction unsent or admission rejected/ : /Instruction not sent.*fixture unsent/,
     };
     if (single || outcome === 'rejected' || outcome === 'not-sent') {
       await expect(page.getByText(feedback[outcome]).first()).toBeVisible();

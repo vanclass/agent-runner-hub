@@ -4,14 +4,15 @@ import { confirmedSettings, type RunnerConfigService } from './RunnerConfigServi
 import type { RunnerWork } from './runnerWork';
 import { configuredTarget, entryDefaultsToDesired, observedSettings, settingChanges } from './runnerConfigDefaults';
 import { same } from './runnerConfigContract';
-import { isInputDelivery, isIssueInputAttempt, type WorkAttempt } from './runnerWork';
+import { isInputDelivery, type WorkAttempt } from './runnerWork';
 import type { RunnerControl, RunnerObservation, CommandAttempt } from './runnerControl';
 import type { BriefResult } from './RunnerBrief';
 import type { RunnerTypedRun } from './RunnerTypedRun';
 import type { RunnerReferenceSelection } from './referenceSelection';
 
 /** Inspect only Runner's leading block; keep explicit metadata for Runner admission. */
-export function prepareTaskRunInstruction(instruction: string, target: EntryDefaults['target']): string {
+export function prepareTaskRunInstruction(instruction: string, target: EntryDefaults['target'],
+  missingDefaults: 'require' | 'forward' = 'require'): string {
   // Python str.strip whitespace, excluding BOM (accepted only on the heading).
   const strip = (text: string) => text.replace(/^(?:[^\S\uFEFF]|[\x1c-\x1f\x85])+|(?:[^\S\uFEFF]|[\x1c-\x1f\x85])+$/g, '');
   const lines = instruction.match(/[^\r\n\v\f\x1c-\x1e\x85\u2028\u2029]*(?:\r\n|[\r\n\v\f\x1c-\x1e\x85\u2028\u2029]|$)/g) ?? [];
@@ -34,7 +35,10 @@ export function prepareTaskRunInstruction(instruction: string, target: EntryDefa
 
   const missing = ['owner', 'project'].filter(key => !fields.has(key));
   if (!missing.length) return instruction;
-  if (!target || !configuredTarget(target)) throw new HubError(msg('config.defaultsUnresolved', { fields: 'target' }));
+  if (!target || !configuredTarget(target)) {
+    if (missingDefaults === 'forward') return instruction;
+    throw new HubError(msg('config.defaultsUnresolved', { fields: 'target' }));
+  }
   const values = { owner: target.owner, project: target.owner === 'Workspace' ? 'agent-workspace' : target.project };
   const eol = instruction.match(/\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]/)?.[0] ?? '\n';
   const additions = missing.map(key => `${key === 'owner' ? 'Owner' : 'Project'}: ${values[key as keyof typeof values]}${eol}`).join('');
@@ -69,7 +73,7 @@ export function submissionOutcome(control: RunnerControl, receipt: SubmissionRec
       : state === 'delivered' ? receipt.work?.started_event_id
         ? msg('work.started', { name, event: receipt.work.started_event_id })
         : receipt.work?.state === 'delivered' ? '' : msg('work.liveStarted', { name })
-        : msg('work.retained', { state: state === 'unknown' && isIssueInputAttempt(receipt) ? state : receipt.work?.state || 'unknown' }) };
+        : msg('work.retained', { state: state === 'unknown' ? state : receipt.work?.state || 'pending' }) };
   }
   if ('state' in receipt) {
     const rejected = receipt.state === 'completed' && receipt.result?.state !== 'accepted';

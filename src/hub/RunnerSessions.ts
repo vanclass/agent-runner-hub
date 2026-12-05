@@ -21,7 +21,7 @@ import { RunnerRestarts, type RestartTarget, type RestartOutcome } from './Runne
 import type { RunnerInstallation } from './runnerInstallation';
 import { copy, isDirectRunMode, same } from './runnerConfigContract';
 import { RunnerOptionCatalogs } from './RunnerOptionCatalogs';
-import { isIssueInputAttempt, issueUserAction, runModes, type WorkAttempt, type WorkSuccess,
+import { issueUserAction, runModes, type WorkAttempt, type WorkSuccess,
   type WorkObservationListener } from './runnerWork';
 import { HubSelections, restoredTabDefaults } from './HubSelections';
 import { projectEntryDefaults } from './preferences';
@@ -194,11 +194,12 @@ export class RunnerSession {
     const detail = this.view.detail;
     const rejectedWork = typeof detail === 'object' && detail.key === 'work.rejected';
     const uncertainInput = typeof detail === 'object' && detail.key === 'work.retained' && detail.values?.state === 'unknown'
-      && [...this.receipts].find(([receipt, submission]) => submission.detail === detail
-        && 'notSent' in receipt && isIssueInputAttempt(receipt));
+      && [...this.receipts].find(([receipt, submission]) => submission.detail === detail && 'notSent' in receipt);
     const messages: RunnerHeaderMessage[] = [];
     const add = (text: HubText | undefined, source: object) => { if (text) messages.push({ source, text }); };
     if (rejectedWork) add(msg('lifecycle.submissionRejected', { code: detail.values?.code }), detail);
+    else if (typeof detail === 'object' && ['lifecycle.submissionBlocked', 'lifecycle.submissionResult',
+      'work.inputRejected', 'runtime.session.deliveryFailure'].includes(detail.key)) add(detail, detail);
     else if (detail && ['failed', 'exited'].includes(this.view.status))
       add(detail, typeof detail === 'object' ? detail : this.process);
     if (uncertainInput) add(msg('lifecycle.submissionUnverified'), uncertainInput[0]);
@@ -405,6 +406,10 @@ export class RunnerSession {
   }
   private error(reason: unknown) {
     if (!this.disposed && !this.process.exited && !this.view.closing) this.update({ detail: errorText(reason) });
+  }
+  private submissionBlocked(reason: unknown) {
+    if (!this.disposed && !this.process.exited && !this.view.closing && this.view.status !== 'failed')
+      this.update({ detail: msg('lifecycle.submissionBlocked', { reason: errorText(reason) }) });
   }
   get foregroundInteraction() {
     return this.control.observationFresh && !!this.control.snapshot.observation?.attention.foreground_interaction_active
@@ -643,10 +648,9 @@ export class RunnerSession {
   private observeSubmission() {
     for (const [receipt, submission] of this.receipts) {
       const { selection, restore } = submission;
-      const { state, detail } = submissionOutcome(this.control, receipt, this.view.name);
+      const { state, detail } = this.submissionResult(receipt);
       if (state === 'pending' || state === 'unknown') {
-        if (state === 'unknown' && 'notSent' in receipt && isIssueInputAttempt(receipt)
-          && this.view.detail === submission.detail && !same(detail, submission.detail)) {
+        if (state === 'unknown' && this.view.detail === submission.detail && !same(detail, submission.detail)) {
           submission.detail = detail;
           this.view = { ...this.view, detail };
         }
@@ -670,13 +674,16 @@ export class RunnerSession {
         && (command || !this.foregroundInteraction && !control.config.busy && !control.work.busy)
         && (!modeDependent || !control.config.busy)) return true;
     });
-    if (!ready) throw new HubError(control.snapshot.detail || msg('runtime.session.inputUnavailable'));
+    if (ready) return;
+    if (!command && this.foregroundInteraction) throw new HubError(msg('lifecycle.submissionForeground'));
+    if ((!command || modeDependent) && control.config.busy) throw new HubError(msg('lifecycle.submissionSettings'));
+    throw new HubError(control.snapshot.detail || msg('runtime.session.inputUnavailable'));
   }
 
   async submit(briefRun = false) {
     const text = this.view.draft ?? '';
     if (!text.trim()) return;
-    if (!this.canCompose) { this.error(new HubError(msg('runtime.session.inputUnavailable'))); return; }
+    if (!this.canCompose) { this.submissionBlocked(new HubError(msg('runtime.session.inputUnavailable'))); return; }
     const command = !briefRun && isRunnerCommand(text);
     const { observation, features } = this.control.snapshot;
     const destination = this.control.observationFresh && observation
@@ -691,7 +698,7 @@ export class RunnerSession {
     try {
       if (!command) selection = this.references.takeDraft();
     } catch (reason) {
-      this.error(reason);
+      this.submissionBlocked(reason);
       return;
     }
     this.logViewport.jumpToLatest();
@@ -719,7 +726,7 @@ export class RunnerSession {
       } catch (reason) {
         selection?.finishSubmission(false);
         restore(false, duringStartup);
-        this.error(reason);
+        this.submissionBlocked(reason);
       }
     });
     this.update({ submitting: true });
@@ -743,10 +750,24 @@ export class RunnerSession {
       receipt = brief ? await control.brief.submit(text, lease) : await control.work.submit(prepared, lease);
       if (!selection.ownsPendingReferences) selection.finishSubmission(false);
     }
-    const { detail } = submissionOutcome(control, receipt, this.view.name);
+    const { detail } = this.submissionResult(receipt);
     this.receipts.set(receipt, { selection, restore, detail });
     this.update({ detail });
     this.observeSubmission();
+  }
+
+  private submissionResult(receipt: SubmissionReceipt) {
+    const { state, detail } = submissionOutcome(this.control, receipt, this.view.name);
+    const unsent = 'notSent' in receipt ? receipt.submission?.state === 'not-sent'
+      : 'state' in receipt && receipt.state === 'not-sent';
+    if (unsent) {
+      const reason = 'notSent' in receipt ? receipt.submission?.code : detail;
+      return { state, detail: msg('lifecycle.submissionBlocked', { reason: reason || msg('runtime.session.inputUnavailable') }) };
+    }
+    if (typeof detail === 'object' && (state === 'rejected' || state === 'unknown')
+      && !['work.rejected', 'work.inputRejected', 'work.retained', 'runtime.session.deliveryFailure'].includes(detail.key))
+      return { state, detail: msg('lifecycle.submissionResult', { detail }) };
+    return { state, detail };
   }
 
   private async prepareInstruction(text: string, brief: boolean,
@@ -766,7 +787,8 @@ export class RunnerSession {
       throw new HubError(msg('runtime.session.ownershipChanged'));
     if (control.config.uncertain) throw new HubError(msg('config.partial'));
     if (this.references.hasUncertainMutation) throw new HubError(msg('runtime.references.unresolved'));
-    const prepared = current.run_mode === 'task-run' && !brief ? prepareTaskRunInstruction(text, current.target) : text;
+    const prepared = current.run_mode === 'task-run' && !brief
+      ? prepareTaskRunInstruction(text, current.target, 'forward') : text;
     await selection.preflight();
     selection.assertReadyForDelivery();
     const latest = control.snapshot.observation;

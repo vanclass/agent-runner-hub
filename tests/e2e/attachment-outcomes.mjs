@@ -46,7 +46,7 @@ export function registerAttachmentOutcomes({ test, expect, ready, paste, request
       unknown: { key: 'work.retained', values: { state: 'unknown' } },
     };
     await expect.poll(state).toMatchObject({ detail: expected[outcome], attachmentLocked: outcome === 'unknown' });
-    if (outcome === 'unknown') await expect(diagnostic).toContainText('do not resend');
+    if (outcome === 'unknown') await expect(diagnostic).toContainText('Check the Runner before sending it again.');
     expect(await page.evaluate(id => window.__nativeFixture.sessions.get(id).feature.requests
       .filter(request => request.operation === 'work.submit').length, id)).toBe(2);
     const log = await page.evaluate(() => window.__nativeFixture.logRecords);
@@ -55,21 +55,31 @@ export function registerAttachmentOutcomes({ test, expect, ready, paste, request
 
   test('attachment outcomes other pending references require explicit review of complete inventory', async ({ page }) => {
     await ready(page);
+    await chooseQuick(page, 'Run Mode', 'Issue Run');
     const { session: id } = await mountedRunner(testBrowser(page, expect), 'identity');
-    await page.evaluate(id => { window.__nativeFixture.sessions.get(id).items = [1, 2, 3].map(n => ({
+    await page.evaluate(async id => {
+      const fixture = window.__nativeFixture, session = fixture.sessions.get(id);
+      session.feature.config.current.target = '';
+      session.items = [1, 2, 3].map(n => ({
       reference_id: n.toString(16).padStart(32, 'a'), display_index: n, display_name: 'terminal-' + n,
-      kind: 'file', media_kind: null, image_detail: null })); }, id);
-    await drop(page, ['/fixture/image.png']); await send(page);
+      kind: 'file', media_kind: null, image_detail: null }));
+      await fixture.publish(id);
+    }, id);
+    const instruction = 'Send this exact instruction with the reviewed inventory';
+    await drop(page, ['/fixture/image.png']); await send(page, instruction);
+    await expect(page.locator('.runner-output-diagnostic')).toContainText('Review other pending references below');
     await expect(page.getByRole('button', { name: 'Include other pending references', exact: true })).toBeEnabled();
     expect(await requests(page)).toEqual([]);
     await page.getByRole('button', { name: 'Include other pending references', exact: true }).click();
     await expect(quickField(page, 'Run Mode')).toBeEnabled();
-    const input = page.getByRole('textbox', { name: 'Runner instructions', exact: true });
+    const input = page.locator('.runner-composer textarea');
     await expect(input).toBeEditable();
     await input.press('Control+z');
     await input.press('Enter');
     await expect.poll(() => page.evaluate(() => [...window.__nativeFixture.sessions.values()].map(s => s.feature.work).filter(Boolean)), { timeout: 35000 }).toEqual(expect.arrayContaining([expect.objectContaining({ started_event_id: expect.any(Number), work_id: expect.any(Object) })]));
-    expect(await page.evaluate(() => window.__nativeFixture.deliveredSets[0].ids.length)).toBe(4);
+    expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([
+      { id, instruction, ids: [...[1, 2, 3].map(n => n.toString(16).padStart(32, 'a')), expect.any(String)] },
+    ]);
   });
   test('attachment outcomes Single Entry unknown admission cannot release or rebind its selection', async ({ page }) => {
     await ready(page, { unknownAdmission: true });

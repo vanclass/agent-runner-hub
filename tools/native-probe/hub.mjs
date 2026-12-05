@@ -87,7 +87,9 @@ export async function runProbe(args, { smoke = false } = {}) {
   cases.push(terminalGeometryCase(runnerRoot, values.get('--task-target'), true));
   cases.push(runnerIssueSubmission(runnerRoot, false, false, values.get('--issue-target')),
     runnerIssueSubmission(runnerRoot, true, false, values.get('--issue-target')),
-    runnerIssueSubmission(runnerRoot, false, true));
+    runnerIssueSubmission(runnerRoot, false, true),
+    runnerIssueSubmission(runnerRoot, false, 'references'),
+    runnerIssueSubmission(runnerRoot, false, 'task-run'));
   cases.push(semanticWorkCase(runnerRoot, root, 'runner-quick'));
   cases.push(providerSwitchCase(runnerRoot));
   const providerWork = [providerWorkCase(runnerRoot, 'runner'), providerWorkCase(runnerRoot, 'single-entry')];

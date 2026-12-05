@@ -95,8 +95,8 @@ export function registerBriefSubmission({ test, expect, transport, configure, cr
     await expectKeyboardDelivery(page, body, instruction, priorApplies);
   });
 
-  test('Runner keyboard submission keeps a confirmed unset Target and supports Undo', async ({ page }) => {
-    await ready(page, true);
+  test('Runner keyboard submission forwards Task Run text with an unset Target and supports Undo', async ({ page }) => {
+    await ready(page, true, { workMode: 'rejected-before-work' });
     await chooseQuick(page, 'Run Mode', 'Task Run');
     const id = (await page.locator('.xterm-rows').innerText()).match(/pty-\d+/)[0];
     const publishTarget = target => page.evaluate(async ({ target, id }) => {
@@ -120,7 +120,7 @@ export function registerBriefSubmission({ test, expect, transport, configure, cr
     const priorApplies = await applyCount();
     await input(page).fill('Requires a Target');
     await input(page).press('Enter');
-    await feedback(page, true, 'config.defaultsUnresolved');
+    await expect(page.locator('.runner-output-diagnostic')).toContainText('FIXTURE_TARGET_REQUIRED');
     await expect(input(page)).toHaveValue('');
     await input(page).press('Control+z');
     await expect(input(page)).toHaveValue('Requires a Target');
@@ -128,23 +128,24 @@ export function registerBriefSubmission({ test, expect, transport, configure, cr
       const { feature, briefRequests, run } = window.__nativeFixture.sessions.get(id);
       return [feature.config.current.target, feature.requests.filter(r => r.operation === 'work.submit'),
         briefRequests ?? [], run.requests];
-    }, id)).toEqual(['', [], [], []]);
+    }, id)).toEqual(['', [{ operation: 'work.submit', api_version: 1, instruction: 'Requires a Target' }], [], []]);
     expect(await applyCount()).toBe(priorApplies);
   });
 
   test('Runner keyboard submission uses the verified bound Target when there is no explicit request', async ({ page }) => {
     await ready(page, true);
     await chooseQuick(page, 'Run Mode', 'Task Run');
+    const applies = () => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.config.requests
+      .filter(r => r.operation === 'session_config.apply').length);
+    const priorApplies = await applies();
     await input(page).fill('Use the existing Target');
     await input(page).press('Enter');
     await expect(input(page)).toHaveValue('');
-    expect(await page.evaluate(() => {
-      const { feature } = window.__nativeFixture.sessions.get('pty-1');
-      return { work: feature.requests.filter(r => r.operation === 'work.submit'),
-        configure: feature.config.requests.filter(r => r.operation === 'session_config.apply') };
-    })).toMatchObject({ configure: [], work: [
+    await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests
+      .filter(r => r.operation === 'work.submit'))).toMatchObject([
       { instruction: 'Target\nOwner: Workspace\nProject: agent-workspace\n\nUse the existing Target' },
-    ] });
+    ]);
+    expect(await applies()).toBe(priorApplies);
   });
 
   test('Brief Run Single Entry retires only its original attachments on late initiation', async ({ page }) => {
@@ -240,7 +241,8 @@ export function registerBriefSubmission({ test, expect, transport, configure, cr
         await expect(quickField(page, 'Run Mode')).toBeEnabled({ timeout: 35000 });
         await input(page).fill('ordinary Send remains unavailable'); await input(page).press('Enter');
         if (!tab) await page.keyboard.press('Control+Shift+Home');
-        await feedback(page, tab, 'work.unavailable');
+        if (tab) await expect(page.locator('.runner-output-diagnostic')).toContainText('Work is unavailable');
+        else await feedback(page, tab, 'work.unavailable');
         await expect(input(page)).toHaveValue('');
         expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests
           .filter(r => r.operation === 'work.submit'))).toEqual([]);
@@ -421,7 +423,7 @@ export function registerBriefSubmission({ test, expect, transport, configure, cr
         await input(page).fill('/run'); await input(page).press('Enter');
         await expect(input(page)).toHaveValue('');
         await page.clock.fastForward(66000);
-        await feedback(page, tab, 'runtime.session.inputUnavailable');
+        await expect(page.locator('.runner-output-diagnostic')).toContainText('Run initiation unconfirmed');
         await expect(input(page)).toHaveValue('');
       }
       expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').run.requests.filter(r => r.operation === 'run.invoke').length)).toBe(1);

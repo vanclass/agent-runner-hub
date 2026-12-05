@@ -101,7 +101,7 @@ export function registerSlashCommands({ test, expect, transport, configure, crea
         if (fault === 'wrong-request') receipt.reply.run.invocation_request_id--;
         if (fault === 'unknown') receipt.state = 'outcome-unknown';
         if (fault === 'rejected') {
-          Object.assign(receipt, { state: 'rejected', reply: { outcome_unknown: false } });
+          Object.assign(receipt, { state: 'rejected', code: 'FIXTURE_RUN_REJECTED', reply: { outcome_unknown: false } });
         }
         if (fault === 'held') {
           fixture.typedReceipt = structuredClone(receipt);
@@ -182,9 +182,13 @@ export function registerSlashCommands({ test, expect, transport, configure, crea
       const trace = { requests: [{ operation: 'run.invoke', api_version: 1, text }], staged: [], commands: [], writes: [] };
       await expect.poll(() => requestTrace(page)).toEqual(trace);
       if (fault === 'not-sent' || fault === 'rejected') {
-        await expect(input).toHaveValue(draft);
+        await expect(page.locator('.runner-output-diagnostic')).toContainText(
+          fault === 'not-sent' ? 'Fixture proven unsent' : 'FIXTURE_RUN_REJECTED');
+        await expect(input).toHaveValue('');
         await expect(input).toBeEditable();
         expect(await height(input)).toBeCloseTo(base, 0);
+        await input.press('Control+z');
+        await expect(input).toHaveValue(draft);
         await input.fill(draft + 'edited');
         expect(await height(input)).toBeGreaterThan(base);
         await input.press('Control+z');
@@ -212,6 +216,8 @@ export function registerSlashCommands({ test, expect, transport, configure, crea
       await expect(page.locator('.hub-log-records')).toContainText(
         'Command unsent. Runner slash commands are limited to 4096 UTF-8 bytes. Draft retained.');
       await page.locator('.runner-row .nav-row').click();
+      await expect(page.locator('.runner-output-diagnostic')).toContainText('4096 UTF-8 bytes');
+      await input.press('Control+z');
       await expect(input).toHaveValue(oversized);
       await expect(input).toBeEditable();
       expect(await requestTrace(page)).toEqual({ requests: [], staged: [], commands: [], writes: [] });
