@@ -376,9 +376,12 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
     await transport(page, undefined, { auto: true, work: true, quick: true });
     await configure(page);
     const provider = page.getByRole('combobox', { name: /^Provider/ });
-    await expect(provider.locator('option[value="claude"]')).toHaveCount(1);
+    const claude = provider.locator('option[value="claude"]');
+    await expect(claude).toHaveAttribute('data-provider', 'claude');
+    expect(await claude.evaluate(option => getComputedStyle(option, '::before').maskImage)).toContain('data:image/svg+xml');
     await provider.selectOption('claude');
     await expect(provider).toHaveValue('claude');
+    await expect(quickBar(page).locator('.entry-provider > .provider-icon')).toHaveAttribute('data-provider', 'claude');
     expect((await evidence(page)).flatMap(effects)).toEqual([]);
     expect((await evidence(page)).every(entry => entry.settings.account.agent_id === 'codex')).toBe(true);
   });

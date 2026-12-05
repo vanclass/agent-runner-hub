@@ -1,4 +1,6 @@
 import type { HubText } from './i18n';
+import type { AccountAvatarIdentity } from './accountAvatars';
+import type { SessionProvider } from './runnerConfigContract';
 import type { IssueRunActivityGroups, RunnerActivity } from './runnerControl';
 
 export type SidebarActivity = RunnerActivity | 'starting' | 'failed';
@@ -9,6 +11,8 @@ export type RunnerView = {
   readonly id: string;
   readonly createdOrder: number;
   readonly name: string;
+  readonly provider?: SessionProvider;
+  readonly accountIdentity?: AccountAvatarIdentity;
   readonly status: 'idle' | 'running' | 'attention' | 'disconnected' | 'starting' | 'exited' | 'failed';
   readonly canSubmit?: boolean;
   readonly exitCode?: number | null;

@@ -10,6 +10,8 @@ import { useHubFileDrop } from './hubFileDrop';
 import { HubLog } from './HubLog';
 import { createHubLogCapture } from './HubLogCapture';
 import { HubPreferences } from './preferences';
+import { AccountAvatarProvider } from './AccountAvatar';
+import type { AccountAvatarAppearance } from './accountAvatars';
 import { NotificationSoundPlayer } from './notificationSoundPlayback';
 import { HubWorkNotifications } from './HubWorkNotifications';
 import { useDesktopNotifications } from './desktopNotifications';
@@ -37,6 +39,12 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
     return store;
   });
   const { t, tr } = useHubTranslation();
+  const [, refreshPreferences] = useState(0);
+  function commitAvatar(key: string, appearance?: AccountAvatarAppearance) {
+    const saved = appearance ? preferences.saveAccountAvatar(key, appearance) : preferences.resetAccountAvatar(key);
+    refreshPreferences(revision => revision + 1);
+    return saved ? '' : preferences.issue || t('avatar.saveFailed');
+  }
   const [accountUsage] = useState(() => new HubAccountUsage());
   useEffect(discardLegacyAccountUsage, []);
   const usageGroup = useAccountUsageGroup(accountUsage);
@@ -164,6 +172,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
     },
   };
   return <div ref={dropHost} className="hub" data-theme={theme}>
+    <AccountAvatarProvider overrides={preferences.value.accountAvatars} commit={commitAvatar}>
     <header className="toolbar">
       {!setupRequired &&
         <ApplicationMenu {...appPreferences} workspace={workspace} projectStatus={projectStatus}
@@ -196,5 +205,6 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
     {restart.dialog}
     {setupRequired && <InstallationDialog installation={installation} onVerified={appPreferences.onVerified}
       onClose={() => {}} setup={appPreferences} />}
+    </AccountAvatarProvider>
   </div>;
 }

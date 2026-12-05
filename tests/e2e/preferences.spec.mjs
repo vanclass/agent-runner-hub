@@ -194,7 +194,7 @@ test('saved Korean is ready for the first rendered shell and survives a new page
   await page.addInitScript(() => {
     window.__renderedShells = [];
     new MutationObserver(() => {
-      const shell = document.querySelector('.toolbar-location');
+      const shell = document.querySelector('.installation-setup #hub-dialog-title');
       if (shell) window.__renderedShells.push({ language: document.documentElement.lang, text: shell.textContent });
     }).observe(document, { childList: true, subtree: true });
   });
@@ -202,7 +202,8 @@ test('saved Korean is ready for the first rendered shell and survives a new page
   await expect(page.getByRole('combobox', { name: '언어', exact: true })).toHaveValue('ko');
   await expect(page.locator('.hub')).toHaveAttribute('data-theme', 'black');
   expect(await page.evaluate(() => window.__renderedShells.length)).toBeGreaterThan(0);
-  expect(await page.evaluate(() => window.__renderedShells.every(shell => shell.language === 'ko' && !shell.text.includes('Workspace')))).toBe(true);
+  expect(await page.evaluate(() => window.__renderedShells.every(shell => shell.language === 'ko'
+    && shell.text === 'AgentRunner 연결하기'))).toBe(true);
   await page.getByRole('combobox', { name: '언어', exact: true }).selectOption('en');
   await page.getByRole('button', { name: 'Light', exact: true }).click();
   const next = await context.newPage();

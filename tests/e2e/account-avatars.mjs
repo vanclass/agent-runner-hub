@@ -1,0 +1,202 @@
+import { chooseQuick, quickField, quickMenu } from './quick-settings-actions.mjs';
+import { activeFixtureSession, tabAction } from './runner-tab-actions.mjs';
+
+const preferenceKey = 'agent-runner-hub.preferences.v1';
+const sidebarRows = page => page.locator('.runner-row');
+const avatarButton = (row, account) => row.getByRole('button', { name: `Edit avatar for ${account}`, exact: true });
+const editor = page => page.getByRole('dialog', { name: 'Account Avatar Settings' });
+const avatarText = dialog => dialog.getByRole('textbox', { name: /^Avatar text/ });
+const avatarCircle = '.account-avatar';
+const storedPreferences = page => page.evaluate(key => JSON.parse(localStorage.getItem(key)), preferenceKey);
+const configWrites = page => page.evaluate(() => [...window.__nativeFixture.sessions.values()]
+  .flatMap(session => session.feature?.config.requests ?? [])
+  .filter(request => /\.(plan|apply|select_provider)$/.test(request.operation)));
+
+export function registerAccountAvatars({ test, expect, transport, configure, create, chooseAppPreference }) {
+  test('Account avatar editor previews, saves and resets a shared appearance in the production Hub', async ({ page }, info) => {
+    await transport(page, undefined, { auto: true, work: true, quick: true });
+    await configure(page);
+    await create(page);
+    await create(page);
+    const rows = sidebarRows(page);
+    const first = rows.first(), second = rows.nth(1);
+    const firstEdit = avatarButton(first, 'first');
+    const secondEdit = avatarButton(second, 'first');
+    await expect(secondEdit).toBeVisible();
+    await expect(first.locator('.provider-icon')).toHaveAttribute('data-provider', 'codex');
+    const layout = await first.evaluate(row => {
+      const positions = ['.provider-icon', '.account-avatar', '.status-dot', '.runner-name']
+        .map(selector => row.querySelector(selector).getBoundingClientRect().left);
+      return { ordered: positions.every((value, index) => !index || value > positions[index - 1]),
+        height: row.getBoundingClientRect().height, nested: !!row.querySelector('button button') };
+    });
+    expect(layout).toEqual({ ordered: true, height: 36, nested: false });
+    await firstEdit.click({ button: 'middle' });
+    await firstEdit.click({ button: 'right' });
+    await expect(page.locator('.hub-context-menu')).toHaveCount(0);
+    await expect(rows).toHaveCount(2);
+    await firstEdit.click();
+    await expect(second.locator('.nav-row')).toHaveAttribute('aria-current', 'page');
+    const dialog = editor(page);
+    const large = dialog.locator('.avatar-large');
+    const tabPreview = dialog.locator('.avatar-tab-preview .account-avatar');
+    await expect(avatarText(dialog)).toHaveValue('f');
+    await expect(dialog.getByRole('button', { name: /^Background #/ })).toHaveCount(12);
+    await dialog.getByRole('button', { name: 'Background #32363F' }).click();
+    await expect(large).toHaveCSS('color', 'rgb(255, 255, 255)');
+    await dialog.getByLabel('Custom background color').fill('#fefefe');
+    await expect(large).toHaveCSS('color', 'rgb(0, 0, 0)');
+    await avatarText(dialog).fill('\u{1F98A}AB');
+    await expect(avatarText(dialog)).toHaveValue('\u{1F98A}A');
+    await expect(tabPreview).toHaveText('\u{1F98A}A');
+    await dialog.getByRole('tab', { name: 'Text' }).press('ArrowRight');
+    await expect(dialog.getByRole('tabpanel').locator('svg[data-avatar-icon]')).toHaveCount(18);
+    await dialog.getByRole('button', { name: 'Game controller', exact: true }).click();
+    await expect(large.locator('svg')).toHaveAttribute('data-avatar-icon', 'gamepad-2');
+    await expect(tabPreview.locator('svg')).toHaveAttribute('data-avatar-icon', 'gamepad-2');
+    const grid = await dialog.locator('.avatar-icon-grid').evaluate(grid => getComputedStyle(grid).gridTemplateColumns.split(' ').length);
+    expect(grid).toBe(6);
+    await dialog.getByRole('tab', { name: 'Text' }).click();
+    await expect(avatarText(dialog)).toHaveValue('\u{1F98A}A');
+    await dialog.getByRole('tab', { name: 'Icon' }).click();
+    const lightCapture = info.outputPath('account-avatar-light.png');
+    await dialog.screenshot({ path: lightCapture });
+    await info.attach('Account avatar editor · Light', { path: lightCapture, contentType: 'image/png' });
+    await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(firstEdit).toBeFocused();
+    await expect(rows.locator('.runner-avatar-button [data-avatar-icon="gamepad-2"]')).toHaveCount(2);
+    await expect(quickField(page, 'Account')).toHaveText('first');
+    await expect(page.locator('.quick-account-field [data-avatar-icon="gamepad-2"]')).toBeVisible();
+    await quickField(page, 'Account').click();
+    await expect(quickMenu(page).getByRole('button', { name: 'first', exact: true })).toHaveAttribute('aria-current', 'true');
+    const alternate = avatarButton(quickMenu(page), 'second');
+    await alternate.click();
+    await editor(page).getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(alternate).toBeFocused();
+    await expect(quickField(page, 'Account')).toHaveText('first');
+    await page.keyboard.press('Escape');
+    expect(await configWrites(page)).toEqual([]);
+    expect((await storedPreferences(page)).accountAvatars).toEqual({
+      '["/fixture/install","codex","first"]': { backgroundColor: '#fefefe', content: { kind: 'icon', iconId: 'gamepad-2' } },
+    });
+
+    await chooseAppPreference(page, 'view', 'theme', 'black');
+    await page.keyboard.press('Escape');
+    await page.setViewportSize({ width: 380, height: 660 });
+    const sidebarCapture = info.outputPath('account-avatar-sidebar-black.png');
+    await page.locator('.sidebar').screenshot({ path: sidebarCapture });
+    await info.attach('Runner sidebar · Black, narrow', { path: sidebarCapture, contentType: 'image/png' });
+    await secondEdit.click();
+    await expect(dialog).toBeInViewport();
+    const blackCapture = info.outputPath('account-avatar-black-narrow.png');
+    await dialog.screenshot({ path: blackCapture });
+    await info.attach('Account avatar editor · Black, narrow', { path: blackCapture, contentType: 'image/png' });
+    await dialog.getByRole('button', { name: 'Reset to Default' }).click();
+    await expect(tabPreview).toHaveText('f');
+    await page.keyboard.press('Escape');
+    await expect(secondEdit).toBeFocused();
+    await expect(secondEdit.locator('[data-avatar-icon="gamepad-2"]')).toBeVisible();
+
+    await page.reload();
+    await expect(rows.locator('.runner-avatar-button [data-avatar-icon="gamepad-2"]')).toHaveCount(2);
+    await firstEdit.click();
+    await dialog.getByRole('button', { name: 'Reset to Default' }).click();
+    await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(rows.locator(`.runner-avatar-button ${avatarCircle}`)).toHaveText(['f', 'f']);
+    expect((await storedPreferences(page)).accountAvatars).toEqual({});
+    await chooseAppPreference(page, 'settings', 'language', 'ko');
+    await page.locator('.application-menu-shield').click({ position: { x: 4, y: 400 } });
+    await first.getByRole('button', { name: 'first 아바타 편집', exact: true }).click();
+    const korean = page.getByRole('dialog', { name: '계정 아바타 설정' });
+    await expect(korean.getByRole('button', { name: '기본값으로 재설정', exact: true })).toBeVisible();
+    await page.mouse.click(2, 2);
+    await expect(korean).toHaveCount(0);
+  });
+
+  test('Account avatar identity follows confirmed current settings and a replacement Runner', async ({ page }) => {
+    await transport(page, undefined, { auto: true, work: true, quick: true });
+    await configure(page);
+    await create(page);
+    const row = sidebarRows(page).first();
+    const original = await activeFixtureSession(page);
+    await expect(avatarButton(row, 'first')).toBeVisible();
+    await avatarButton(row, 'first').click();
+    await avatarText(editor(page)).fill('C');
+    await editor(page).getByRole('button', { name: 'Save', exact: true }).click();
+    await page.evaluate(async id => {
+      const fixture = window.__nativeFixture;
+      const session = fixture.sessions.get(id);
+      session.feature.config.reservedAccount = session.feature.config.accounts[1];
+      session.control.observation.configured_startup_agent_id = 'claude';
+      await fixture.publish(id);
+    }, original);
+    await expect(row.locator('.provider-icon')).toHaveAttribute('data-provider', 'codex');
+    await expect(avatarButton(row, 'first')).toHaveText('C');
+    await page.evaluate(async id => {
+      const fixture = window.__nativeFixture, session = fixture.sessions.get(id);
+      const config = session.feature.config;
+      config.current.account = config.reservedAccount;
+      config.reservedAccount = null;
+      await fixture.publish(id);
+    }, original);
+    await expect(avatarButton(row, 'second')).toHaveText('s');
+    await quickField(page, 'Provider').click();
+    await expect(quickMenu(page).getByRole('button', { name: 'Claude', exact: true }).locator('.provider-icon'))
+      .toHaveAttribute('data-provider', 'claude');
+    await chooseQuick(page, 'Provider', 'Claude');
+    await expect(row.locator('.provider-icon')).toHaveAttribute('data-provider', 'claude');
+    await expect(avatarButton(row, 'first')).toHaveText('f');
+    await avatarButton(row, 'first').click();
+    const dialog = editor(page);
+    await page.evaluate(async id => {
+      const fixture = window.__nativeFixture, session = fixture.sessions.get(id);
+      session.control.unverified = true;
+      await fixture.publish(id);
+    }, original);
+    await expect(row.locator('.provider-icon, .runner-avatar-button')).toHaveCount(0);
+    await expect(dialog.getByText('Claude · first')).toBeVisible();
+    await avatarText(dialog).fill('A');
+    await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+    await page.evaluate(async id => {
+      const fixture = window.__nativeFixture, session = fixture.sessions.get(id);
+      session.control.unverified = false;
+      await fixture.publish(id);
+    }, original);
+    await expect(avatarButton(row, 'first')).toHaveText('A');
+    await chooseQuick(page, 'Provider', 'Codex');
+    await expect(avatarButton(row, 'first')).toHaveText('C');
+    await page.evaluate(async id => {
+      const fixture = window.__nativeFixture, session = fixture.sessions.get(id);
+      session.feature.config.current.account = session.feature.config.accounts[1];
+      await fixture.publish(id);
+    }, original);
+    await expect(avatarButton(row, 'second')).toHaveText('s');
+    await tabAction(row, 'ready');
+    await expect.poll(() => page.evaluate(() => window.__nativeFixture.closed)).toContain(original);
+    await expect(row.locator('.provider-icon')).toHaveAttribute('data-provider', 'codex');
+    await expect(avatarButton(row, 'first')).toHaveText('C');
+  });
+
+  test('Account avatar save keeps the editor open when concurrent preference storage is protected', async ({ page }) => {
+    await transport(page, undefined, { auto: true, work: true, quick: true });
+    await configure(page);
+    await create(page);
+    const avatar = avatarButton(sidebarRows(page).first(), 'first');
+    await avatar.click();
+    const dialog = editor(page);
+    await avatarText(dialog).fill('X');
+    const concurrent = await page.evaluate(key => {
+      const value = JSON.stringify({ ...JSON.parse(localStorage.getItem(key)), language: 'ko' });
+      localStorage.setItem(key, value);
+      return value;
+    }, preferenceKey);
+    await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(dialog.getByRole('alert')).toBeVisible();
+    await expect(dialog.locator('.avatar-large')).toHaveText('X');
+    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(avatar).toHaveText('f');
+    await expect(page.locator('.preferences-error')).toBeVisible();
+    expect(await page.evaluate(key => localStorage.getItem(key), preferenceKey)).toBe(concurrent);
+    expect(await configWrites(page)).toEqual([]);
+  });
+}

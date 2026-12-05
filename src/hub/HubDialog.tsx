@@ -2,8 +2,9 @@ import { useEffect, useRef, type ReactNode } from 'react';
 import { t } from './i18n';
 import { useDialogBackdropDismiss } from './useDialogBackdropDismiss';
 
-export function HubDialog({ className, title, description, required = false, children, onClose }: {
-  className: string; title: string; description?: string; required?: boolean; children: ReactNode; onClose: () => void;
+export function HubDialog({ className, title, description, headingVisual, required = false, children, onClose }: {
+  className: string; title: string; description?: string; headingVisual?: ReactNode;
+  required?: boolean; children: ReactNode; onClose: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   useDialogBackdropDismiss(dialog, onClose, !required);
@@ -14,6 +15,10 @@ export function HubDialog({ className, title, description, required = false, chi
     return () => { element.close(); };
   }, [required]);
 
+  const heading = <>
+    <h1 id="hub-dialog-title">{title}</h1>
+    {description && <p id="hub-dialog-description">{description}</p>}
+  </>;
   return <dialog ref={dialog} className={`hub-dialog ${className}`} aria-labelledby="hub-dialog-title"
     aria-describedby={description ? 'hub-dialog-description' : undefined}
     onCancel={event => { event.preventDefault(); if (!required) onClose(); }}
@@ -27,8 +32,7 @@ export function HubDialog({ className, title, description, required = false, chi
     }}>
     {required && <div className="installation-brand"><span className="brand-mark" aria-hidden="true">A</span><strong>AgentRunnerHub</strong></div>}
     {!required && <button type="button" className="settings-close" aria-label={t('menu.close')} onClick={onClose}>×</button>}
-    <h1 id="hub-dialog-title">{title}</h1>
-    {description && <p id="hub-dialog-description">{description}</p>}
+    {headingVisual ? <header className="hub-dialog-heading">{headingVisual}<div>{heading}</div></header> : heading}
     {children}
   </dialog>;
 }

@@ -36,12 +36,14 @@ import { registerInstructionHistory } from './instruction-history.mjs';
 import { registerHubFileDrop } from './hub-file-drop.mjs';
 import { registerGeneratedConsumer } from './generated-consumer.mjs';
 import { registerAccountUsage } from './account-usage.mjs';
+import { registerAccountAvatars } from './account-avatars.mjs';
 import { registerPtyProvenance } from './runner-pty-provenance.mjs';
 
 test.setTimeout(90_000);
 test.use({ navigationTimeout: 60_000 });
 registerGeneratedConsumer({ test, expect, transport, configure, generatedFixture });
 registerAccountUsage({ test, expect, transport, configure, create: createPrepared });
+registerAccountAvatars({ test, expect, transport, configure, create, chooseAppPreference });
 registerPtyProvenance({ test, expect, transport });
 registerPtyViewport({ test, expect, transport, configure, create: createWork });
 registerComposerSubmission({ test, expect, transport, configure, create: createWork });

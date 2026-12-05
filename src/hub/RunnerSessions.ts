@@ -18,7 +18,9 @@ import { RunnerNavigation, type DomainDisplay, type RunnerDrop, type RunMode } f
 import { RunnerPool, type PoolEvent } from './RunnerPool';
 import { RunnerRestarts, type RestartTarget, type RestartOutcome } from './RunnerRestarts';
 import type { RunnerInstallation } from './runnerInstallation';
-import { copy, same } from './runnerConfigContract';
+import { copy, isSessionProvider, same } from './runnerConfigContract';
+import { observedSettings } from './runnerConfigDefaults';
+import { accountAvatarKey, isAccountAvatarKey } from './accountAvatars';
 import { RunnerOptionCatalogs } from './RunnerOptionCatalogs';
 import { issueUserAction, type WorkAttempt, type WorkSuccess,
   type WorkObservationListener } from './runnerWork';
@@ -465,7 +467,14 @@ export class RunnerSession {
       && Number.isSafeInteger(groups.suspended) && groups.suspended > 0 ? groups : undefined;
     const issueUserActionRequired = activity === 'attention' && !!observation
       && issueUserAction(undefined, observation) === 'required';
-    return { ...this.view, activity, issueRunActivityGroups, issueUserActionRequired, removalRisk: this.removalRisk,
+    const observed = this.view.status === 'running' && this.control.observationFresh ? observation : undefined;
+    const agentId = observed?.selection.agent_id;
+    const provider = isSessionProvider(agentId) ? agentId : undefined;
+    const account = observed && !observed.attention.account_setup_required ? observedSettings(observed).account : undefined;
+    const identity = provider && account?.agent_id === provider && account.profile_name
+      ? { ...account, installationRoot: this.installationRoot } : undefined;
+    const accountIdentity = identity && isAccountAvatarKey(accountAvatarKey(identity)) ? identity : undefined;
+    return { ...this.view, provider, accountIdentity, activity, issueRunActivityGroups, issueUserActionRequired, removalRisk: this.removalRisk,
       unreadCompletion: this.control.work.unread };
   }
   reserve(token: symbol) {

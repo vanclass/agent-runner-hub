@@ -1,0 +1,54 @@
+import type { ReactNode } from 'react';
+import { t } from './i18n';
+import type { RunnerView, SidebarActivity } from './model';
+import type { IssueRunActivityGroups } from './runnerControl';
+import { ProviderIcon } from './ProviderIcon';
+
+export type RunnerTabAppearance = Pick<RunnerView, 'provider' | 'name' | 'activity' | 'issueRunActivityGroups'
+  | 'issueUserActionRequired' | 'unreadCompletion'>;
+
+const statusLabel = (state: Exclude<SidebarActivity, 'mixed'>) => t(({ idle: 'tabs.states.idle', running: 'tabs.states.running',
+  attention: 'tabs.states.attention', failed: 'tabs.states.failed', starting: 'status.starting',
+  suspended: 'tabs.states.suspended', unknown: 'tabs.states.unknown' } as const)[state]);
+export function StatusMarker({ state: activity, label, groups, tooltip = false }: {
+  state: SidebarActivity; label?: string; groups?: IssueRunActivityGroups; tooltip?: boolean;
+}) {
+  const mixedGroups = activity === 'mixed' ? groups : undefined;
+  const state = activity === 'mixed' && !mixedGroups ? 'unknown' : activity;
+  const name = activity === 'mixed'
+    ? mixedGroups ? t('tabs.states.mixed', { active: mixedGroups.active, suspended: mixedGroups.suspended })
+      : statusLabel('unknown')
+    : label ?? statusLabel(activity);
+  return <span className={`status-dot ${state}`} role="img" aria-label={name} title={tooltip || mixedGroups ? name : undefined}>
+    <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <circle cx="12" cy="12" r="9" />
+      {state === 'idle' && <circle cx="12" cy="12" r="2" fill="currentColor" stroke="none" />}
+      {state === 'running' && <path d="m10 8 6 4-6 4Z" />}
+      {state === 'attention' && <path d="M12 7v6m0 4h.01" />}
+      {state === 'suspended' && <path d="M10 8v8m4-8v8" />}
+      {state === 'mixed' && <path d="m7 9 5 3-5 3Z M14.5 9v6m2.5-6v6" />}
+      {state === 'failed' && <path d="m9 9 6 6m0-6-6 6" />}
+      {state === 'unknown' && <path d="M9.5 9a2.5 2.5 0 0 1 5 0c0 2-2.5 2-2.5 4m0 4h.01" />}
+      {state === 'starting' && <g className="starting-dots" fill="currentColor" stroke="none">
+        <circle cx="7" cy="12" r="1.25" />
+        <circle cx="12" cy="12" r="1.25" />
+        <circle cx="17" cy="12" r="1.25" />
+      </g>}
+    </svg>
+  </span>;
+}
+
+export function RunnerTabMarker({ runner }: { runner: RunnerTabAppearance }) {
+  return <StatusMarker state={runner.activity ?? 'unknown'} groups={runner.issueRunActivityGroups}
+    label={runner.issueUserActionRequired ? t('tabs.states.userAction') : undefined} />;
+}
+
+export function RunnerTabContent({ runner, avatar }: { runner: RunnerTabAppearance; avatar?: ReactNode }) {
+  return <>
+    <ProviderIcon provider={runner.provider} />
+    {avatar}
+    <RunnerTabMarker runner={runner} />
+    <span className="runner-name">{runner.name}</span>
+    {runner.unreadCompletion && <span className="unread-completion" role="img" aria-label={t('tabs.unread')}>●</span>}
+  </>;
+}

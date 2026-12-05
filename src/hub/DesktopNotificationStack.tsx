@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { initializeHubLanguage } from './i18n';
-import { StatusMarker } from './Sidebar';
+import { StatusMarker } from './RunnerTabAppearance';
 import { toastState, toastWindow, type DesktopNotificationCard, type DesktopToastState } from './desktopNotifications';
 import './desktopNotifications.css';
 

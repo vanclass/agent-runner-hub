@@ -10,14 +10,15 @@
   gap: 5px;
   min-width: 460px;
 }
-.quick-grid > button, .runner-quick-settings button.quick-option, .quick-interaction button,
+.quick-grid > button, .quick-account-field > button:not(.edit-account-avatar),
+.runner-quick-settings button.quick-option, .quick-interaction button,
 .quick-popover form > button, .quick-feedback button, .runner-quick-settings > button {
   border: 1px solid var(--border);
   border-radius: 5px;
   background: var(--inset);
   color: var(--text);
 }
-.quick-grid > button {
+.quick-grid > button, .quick-account-field > button:not(.edit-account-avatar) {
   box-sizing: border-box;
   min-width: 0;
   width: 100%;
@@ -29,6 +30,19 @@
   text-overflow: ellipsis;
 }
 .quick-grid > button:focus-visible { outline-offset: -2px; }
+.quick-account-field, .quick-account-option { display: flex; align-items: center; gap: 3px; min-width: 0; }
+.quick-account-field > .edit-account-avatar { width: 24px; }
+.quick-provider-label { display: flex; align-items: center; gap: 5px; }
+.quick-provider-label > span { overflow: hidden; text-overflow: ellipsis; }
+.quick-option .provider-icon { margin-inline-end: 6px; }
+.entry-provider > .provider-icon { margin-inline: 3px; }
+@supports (appearance: base-select) {
+  .entry-provider-select, .entry-provider-select::picker(select) { appearance: base-select; }
+  .entry-provider-select option { gap: 6px; }
+  .provider-option[data-provider]::before { content: ''; width: 16px; height: 16px; flex: 0 0 16px;
+    background-color: var(--provider-icon-color); mask: var(--provider-mask) center / contain no-repeat; }
+  .entry-provider-select::picker(select) { background: var(--surface); color: var(--text); border-color: var(--border); }
+}
 .runner-quick-settings button:not([aria-disabled='true']):not(:disabled):hover { background: var(--hover); }
 .runner-quick-settings button:is([aria-disabled='true'], :disabled) { color: var(--disabled); cursor: default; }
 .quick-grid > .quick-fast { padding: 0; text-align: center; font-size: 17px; }

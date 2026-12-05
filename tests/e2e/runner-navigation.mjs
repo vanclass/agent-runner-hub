@@ -301,7 +301,7 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
   });
   async function hoverDrop(page, from, to, after) {
     const a = await from.boundingBox(), b = await to.boundingBox();
-    await page.mouse.move(a.x + 45, a.y + a.height / 2); await page.mouse.down();
+    await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2); await page.mouse.down();
     const y = after ? b.y + b.height - 2 : b.y + 2;
     await page.mouse.move(b.x + 50, y, { steps: 12 });
     return { from: a, target: b, x: b.x + 50, y };
@@ -357,7 +357,7 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     const boxes = await rows.evaluateAll(items => items.map(row => row.getBoundingClientRect().toJSON()));
     const [first, second, last] = boxes;
     const grab = 5;
-    const x = first.x + 45;
+    const x = first.x + first.width / 2;
     const slot = page.locator('.runner-drop-space');
     await page.mouse.move(x, first.y + grab);
     await page.mouse.down();
@@ -397,12 +397,15 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     await expect(slot).toHaveCSS('pointer-events', 'none');
     await expect(from).toHaveAttribute('data-drag-origin', 'true');
     await expect(from.locator('.nav-row')).toHaveCSS('opacity', '0');
-    await expect(from.locator('button')).toHaveCount(1);
+    await expect(from.locator('button.nav-row')).toHaveCount(1);
+    await expect(preview.locator('.provider-icon')).toHaveCount(await from.locator('.provider-icon').count());
+    await expect(preview.locator('.account-avatar')).toHaveCount(await from.locator('.account-avatar').count());
+    await expect(preview.locator('button')).toHaveCount(0);
     await expect(page.locator('.sidebar')).toHaveAttribute('data-tab-drag', 'move');
     await expect(to.locator('.nav-row')).toHaveCSS('cursor', 'move');
     const ghost = await preview.boundingBox();
     expect(ghost).toMatchObject({ width: baseline.width, height: baseline.height });
-    expect(Math.abs(ghost.x - (x - 45))).toBeLessThan(2);
+    expect(Math.abs(ghost.x - (x - baseline.width / 2))).toBeLessThan(2);
     expect(Math.abs(ghost.y - (y - baseline.height / 2))).toBeLessThan(2);
     const anchor = await slot.getAttribute('data-before');
     const sameList = await slot.getAttribute('data-same-list') === 'true';
@@ -430,9 +433,9 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     const anchor = expected[to + 1] ?? '';
     await observeRelease(page, list);
     const a = await rows.nth(from).boundingBox(), b = await rows.nth(to).boundingBox();
-    await page.mouse.move(a.x + 45, a.y + a.height / 2);
+    await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2);
     await page.mouse.down();
-    await page.mouse.move(b.x + 45, to > from ? b.y + b.height - 2 : b.y + 2);
+    await page.mouse.move(b.x + b.width / 2, to > from ? b.y + b.height - 2 : b.y + 2);
     if (settleBeforeRelease) {
       await expect.poll(() => rows.nth(to).evaluate(row => row.getAnimations().length)).toBe(0);
     }

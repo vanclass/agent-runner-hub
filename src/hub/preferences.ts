@@ -182,13 +182,19 @@ export class HubPreferences {
     this.update({ runnerSelections });
   }
   saveAccountAvatar(key: string, appearance: AccountAvatarAppearance) {
-    this.update({ accountAvatars: { ...this.value.accountAvatars, [key]: appearance } });
+    return this.commitAccountAvatars({ ...this.value.accountAvatars, [key]: appearance });
   }
   resetAccountAvatar(key: string) {
-    if (!Object.hasOwn(this.value.accountAvatars ?? {}, key)) return;
+    if (!Object.hasOwn(this.value.accountAvatars ?? {}, key)) return this.writable && !this.issue;
     const accountAvatars = { ...this.value.accountAvatars };
     delete accountAvatars[key];
-    this.update({ accountAvatars });
+    return this.commitAccountAvatars(accountAvatars);
+  }
+  private commitAccountAvatars(accountAvatars: NonNullable<HubPreferencesValue['accountAvatars']>) {
+    const previous = this.value;
+    if (this.update({ accountAvatars })) return true;
+    this.value = previous;
+    return false;
   }
   get logRetentionDays() { return this.value.hubLogRetentionDays ?? defaultRetentionDays; }
   get terminalTheme() { return this.value.terminalTheme ?? 'follow'; }
@@ -228,13 +234,14 @@ export class HubPreferences {
       ...(shortcuts ? { shortcuts } : {}), ...(accountAvatars ? { accountAvatars } : {}) };
     if (!this.writable) return;
     const raw = JSON.stringify(this.value);
-    if (raw === this.committed) return;
+    if (raw === this.committed) return true;
     try {
       // Do not replace data modified by another window after this store loaded it.
       if (hubStorage.getItem(hubPreferencesKey) !== this.committed) { this.retainOriginal(); return; }
       hubStorage.setItem(hubPreferencesKey, raw);
       this.committed = raw;
       this.issue = '';
+      return true;
     } catch (reason) { this.issue = msg('preferences.saveFailed', { diagnostic: errorText(reason) }); }
   }
 }

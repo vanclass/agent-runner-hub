@@ -11,12 +11,17 @@ import { runModes } from './runnerWork';
 import type { RunnerSession } from './RunnerSessions';
 import type { RunnerQuickConfig } from './RunnerQuickConfig';
 import { flattenCommands } from './runnerControl';
+import { EditAccountAvatarButton } from './AccountAvatar';
+import { accountAvatarKey, isAccountAvatarKey } from './accountAvatars';
+import { ProviderIcon, providerName } from './ProviderIcon';
+import type { RunnerView } from './model';
 import './runnerQuickSettings.css';
 
 type Field = 'provider' | 'account' | 'model' | 'reasoning' | 'mode' | 'location';
 
 type QuickSettingsProps = {
   scope: string; providerRevision?: number; provider?: string;
+  runner: RunnerView; installationRoot: string;
   current?: ConfigSettings; shown?: { account?: string; model?: string; effort?: string; tier?: string };
   mode?: string; root: string; locationLabel?: string;
   reservedAccount?: ConfigAccount | null;
@@ -68,7 +73,8 @@ export function RunnerQuickSettings({ session }: { session: RunnerSession }) {
       .find(command => ids[key]?.includes(command.id) && !command.enabled && command.disabled_reason)?.disabled_reason
       || t(config.availability ? 'quick.settingBlocked' : 'quick.settingsPending');
   };
-  return <QuickSettings scope={session.view.id} providerRevision={config.providerRevision} provider={effective?.agent_id}
+  return <QuickSettings scope={session.view.id} runner={session.tabView} installationRoot={session.installationRoot}
+    providerRevision={config.providerRevision} provider={effective?.agent_id}
     current={current} shown={current && { account: current.account.profile_name, model: current.model.id,
       effort: current.model.reasoning_effort, tier: current.service_tier }}
     reservedAccount={config.reservedAccount} unavailableReason={unavailableReason}
@@ -95,13 +101,16 @@ export function SingleEntryQuickSettings({ entry }: { entry: SingleEntry }) {
   const providers = entry.providerOptions?.filter(choice => isSessionProvider(choice.agent_id)) ?? [];
   const provider = entry.defaults.provider;
   return <section className="runner-quick-settings" aria-label={t('quick.label')}>
-    <label>{t('quick.provider')} <select data-entry-setting="provider" value={provider ?? ''} onChange={event => {
+    <label className="entry-provider">{t('quick.provider')} <ProviderIcon provider={provider} />
+      <select className="entry-provider-select" data-entry-setting="provider" value={provider ?? ''} onChange={event => {
       const id = event.target.value;
       entry.setDefault('provider', isSessionProvider(id) ? id : undefined);
     }}>
       <option value="">{t('quick.unset')}</option>
-      {provider && !providers.some(choice => choice.agent_id === provider) && <option value={provider}>{provider}</option>}
-      {providers.map(choice => <option key={choice.agent_id} value={choice.agent_id} disabled={!choice.available}>{choice.label}</option>)}
+      {provider && !providers.some(choice => choice.agent_id === provider)
+        && <ProviderIcon provider={provider} option={{ label: providerName(provider) ?? provider }} />}
+      {providers.map(choice => <ProviderIcon key={choice.agent_id} provider={choice.agent_id}
+        option={{ label: choice.label, disabled: !choice.available }} />)}
     </select></label>
     <label>{t('fields.runMode')} <select data-entry-setting="mode" value={entry.defaults.runMode ?? ''} onChange={event => {
       entry.setDefault('runMode', runModes.find(mode => mode === event.target.value));
@@ -113,6 +122,7 @@ export function SingleEntryQuickSettings({ entry }: { entry: SingleEntry }) {
 }
 
 function QuickSettings({ scope, providerRevision, provider, current, shown, mode, root, locationLabel, targetRelease,
+  runner, installationRoot,
   catalog, optionsFor, providers, pending, canEdit, available, canOpen, supported, reservedAccount, unavailableReason,
   selectProvider, change, loading, error, feedback }: QuickSettingsProps) {
   useHubTranslation();
@@ -129,8 +139,7 @@ function QuickSettings({ scope, providerRevision, provider, current, shown, mode
   const nextTier = shown?.tier === 'fast' ? 'default' : 'fast';
   const fastSupported = !!advertised?.service_tiers.includes('fast');
   const providerLabel = providers?.find(p => p.agent_id === provider)?.label
-    ?? (provider === 'codex' ? 'Codex' : provider === 'claude' ? 'Claude'
-      : provider === 'none' ? t('config.providerNone') : provider);
+    ?? providerName(provider) ?? (provider === 'none' ? t('config.providerNone') : provider);
   const activeContext = direct(mode);
   const setting = {
     provider: 'select_provider', account: 'account', model: 'model', reasoning: 'model',
@@ -166,6 +175,7 @@ function QuickSettings({ scope, providerRevision, provider, current, shown, mode
       popup.style.maxHeight = Math.max(0, viewportHeight - offset - edge) + 'px';
     };
     const dismiss = (event: PointerEvent) => {
+      if (document.querySelector('dialog[open]')) return;
       if (event.target instanceof Node && !popup.contains(event.target) && !trigger.contains(event.target)) close();
     };
     const escape = (event: KeyboardEvent) => {
@@ -209,10 +219,19 @@ function QuickSettings({ scope, providerRevision, provider, current, shown, mode
     const name = t('quick.value', { field: label(key), value });
     const canOpenField = canOpen(key) || (isTargetField(key) && canReleaseTarget);
     const disabled = !fieldSupported(key) || field !== key && (pending || !canOpenField);
-    return <button type="button" aria-haspopup="dialog" aria-expanded={field === key} aria-label={name}
+    const trigger = <button type="button" aria-haspopup="dialog" aria-expanded={field === key} aria-label={name}
       aria-disabled={disabled} title={disabled ? name + ' · ' + (pending ? t('config.inspecting')
         : unavailableReason?.(setting[key]) || t('quick.unavailable')) : name}
-      onClick={event => { if (!disabled) selectField(key, event.currentTarget); }}>{value}</button>;
+      onClick={event => { if (!disabled) selectField(key, event.currentTarget); }}>
+      {key === 'provider' && runner.provider ? <span className="quick-provider-label">
+        <ProviderIcon provider={runner.provider} /><span>{value}</span>
+      </span> : value}
+    </button>;
+    const identity = runner.accountIdentity;
+    return key === 'account' && identity && current?.account.agent_id === identity.agent_id
+      && current.account.profile_name === identity.profile_name ? <div className="quick-account-field">
+      <EditAccountAvatarButton identity={identity} preview={runner} />{trigger}
+    </div> : trigger;
   }
 
   function apply(desired: ConfigDesired, reasoningAccount?: ConfigAccount) {
@@ -221,13 +240,14 @@ function QuickSettings({ scope, providerRevision, provider, current, shown, mode
   }
 
   function option(key: string, text: string, selected: boolean, accept: () => void, reason = '', reserved = false,
-    action?: { description?: string }) {
+    action?: { description?: string }, choiceProvider?: string) {
     const disabled = !!reason || !available || pending || (!action && field !== 'provider' && !canEdit);
     return <button key={key} type="button" className="quick-option" aria-current={selected}
       aria-disabled={disabled} aria-label={action && text} aria-description={action?.description}
       title={reason || action?.description || text} onClick={() => { if (!disabled) accept(); }}>
       <span aria-hidden="true">{selected ? '✓' : reserved ? <span className="quick-reserved">◷</span> : ''}</span>
-      <span>{text}{(reason || action?.description) && <small>{reason || action?.description}</small>}</span>
+      <span>{choiceProvider && <ProviderIcon provider={choiceProvider} />}{text}
+        {(reason || action?.description) && <small>{reason || action?.description}</small>}</span>
       {reserved && <span className="quick-reserved">{t('quick.reserved')}</span>}
     </button>;
   }
@@ -243,7 +263,7 @@ function QuickSettings({ scope, providerRevision, provider, current, shown, mode
     if (field === 'provider') return providers?.map(choice =>
       option(choice.agent_id, choice.label, choice.agent_id === provider, () => { close(true); selectProvider(choice.agent_id); },
         !choice.available ? choice.disabled_reason || t('quick.unavailable')
-          : !supported('select_provider') ? t('config.unsupported') : ''));
+          : !supported('select_provider') ? t('config.unsupported') : '', false, undefined, choice.agent_id));
     if (directory) return <DirectRootForm value={directory.value} disabled={!canEdit} scope={scope}
       onApply={value => apply({ ...(directory.mode && { run_mode: directory.mode }), root: value })}
       onChange={value => setDirectory(previous => previous && { ...previous, value })} />;
@@ -281,15 +301,21 @@ function QuickSettings({ scope, providerRevision, provider, current, shown, mode
       if (direct(choice) && choice !== mode) setDirectory({ mode: choice, value: root });
       else apply({ run_mode: choice });
     }, supported('run_mode') ? '' : t('quick.settingBlocked')));
-    if (field === 'account' && !account) return options.accounts.map(candidate => option(candidate.profile_name,
-      candidate.profile_name, candidate.profile_name === shown?.account, () => {
+    if (field === 'account' && !account) return options.accounts.map(candidate => {
+      const identity = { ...candidate, installationRoot };
+      const key = accountAvatarKey(identity);
+      const select = option(key, candidate.profile_name, same(candidate, current.account), () => {
         const request = opening.current;
         void change({ account: candidate }).then(result => {
           if (request !== opening.current) return;
           if (result) setAccount(result.account);
           else close(true);
         });
-      }, '', same(candidate, reservedAccount)));
+      }, '', same(candidate, reservedAccount));
+      return !isAccountAvatarKey(key) ? select : <div key={key} className="quick-account-option">
+        <EditAccountAvatarButton identity={identity} preview={runner} fallback={anchor.current} />{select}
+      </div>;
+    });
     if (field === 'model' || (field === 'account' && account)) {
       if (!same(candidates.inspection.model_options_account, account ?? current.account)) return;
       return options.models.map(model => option(model.id, model.id, !account && model.id === shown?.model,
