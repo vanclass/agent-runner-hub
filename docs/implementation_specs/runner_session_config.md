@@ -76,7 +76,7 @@ The browser cases in `tests/e2e/runner-quick-settings.mjs` cover startup, reconn
 
 Runner tabs expose Provider, Account, Model, Reasoning, Fast, Run Mode and Target or Root above the composer. Single Entry exposes Provider and Run Mode allocation choices in the corresponding area.
 
-Runner Quick Settings shows Provider graphics and Account avatars beside the authenticated current settings and in their respective choice lists. An account's avatar opens the [shared appearance editor](hub_preferences.md#account-avatars) independently of the selection button. Single Entry shows the Provider graphic for its allocation preference and alongside the available Provider choices. Its selector retains native keyboard and selection behavior.
+Runner Quick Settings shows the current Provider and Account as text-only controls. Their choice lists display Provider graphics and Account avatars, respectively. An account's avatar opens the [shared appearance editor](hub_preferences.md#account-avatars) independently of the selection button. Single Entry shows the Provider graphic for its allocation preference and alongside the available Provider choices. Its selector retains native keyboard and selection behavior.
 
 Quick Settings popovers open below the trigger when the row center is above the visible window midpoint and above it at or below the midpoint. An open popover follows row movement as the composer or window changes size. The panel fits horizontally and scrolls within the available height on its chosen side.
 

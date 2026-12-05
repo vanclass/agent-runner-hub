@@ -66,9 +66,10 @@ export function registerAccountAvatars({ test, expect, transport, configure, cre
     await expect(firstEdit).toBeFocused();
     await expect(rows.locator('.runner-avatar-button [data-avatar-icon="gamepad-2"]')).toHaveCount(2);
     await expect(quickField(page, 'Account')).toHaveText('first');
-    await expect(page.locator('.quick-account-field [data-avatar-icon="gamepad-2"]')).toBeVisible();
+    await expect(page.locator('.quick-grid .edit-account-avatar')).toHaveCount(0);
     await quickField(page, 'Account').click();
     await expect(quickMenu(page).getByRole('button', { name: 'first', exact: true })).toHaveAttribute('aria-current', 'true');
+    await expect(avatarButton(quickMenu(page), 'first').locator('[data-avatar-icon="gamepad-2"]')).toBeVisible();
     const alternate = avatarButton(quickMenu(page), 'second');
     await alternate.click();
     await editor(page).getByRole('button', { name: 'Cancel', exact: true }).click();

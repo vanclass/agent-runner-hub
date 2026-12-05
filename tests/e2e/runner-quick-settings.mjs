@@ -466,9 +466,13 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
     await target.click();
     await bar.getByRole('dialog').getByRole('button', { name: 'Exact' }).click();
     await expect(bar.getByRole('button', { name: /long registered Target label/ })).toBeVisible();
+    const grid = bar.locator('.quick-grid');
+    await expect(grid.locator(':scope > button')).toHaveCount(7);
+    await expect(grid.locator(':scope > button:nth-child(-n+2) > *')).toHaveCount(0);
+    await expect(grid.locator('.quick-fast')).toHaveText('⚡︎');
     for (const width of [1440, 1101, 900, 640, 520]) {
       await page.setViewportSize({ width, height: 800 });
-      const layout = await bar.locator('.quick-grid').evaluate(grid => {
+      const layout = await grid.evaluate(grid => {
         const buttons = [...grid.children];
         const bounds = buttons.map(button => button.getBoundingClientRect());
         const scroll = grid.parentElement;
@@ -483,10 +487,20 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
       expect(layout.gap).toBe(5);
       expect(layout.title).toContain('long registered Target label');
       const variable = layout.total - 60;
-      [11, 14, 23, 9, 0, 17, 26].forEach((weight, i) => {
+      [12, 18, 15, 8, 0, 17, 30].forEach((weight, i) => {
         if (weight) expect(Math.abs(layout.widths[i] - variable * weight / 100)).toBeLessThan(1);
       });
-      if (width === 520) { expect(layout.scrolls).toBe(true); expect(layout.clipped).toBe(true); }
+      if (width === 520) {
+        expect(layout.total).toBe(460);
+        expect(layout.scrolls).toBe(true);
+        expect(layout.clipped).toBe(true);
+        await expect(grid.locator(':scope > button').last()).toHaveCSS('text-overflow', 'ellipsis');
+        expect(await grid.evaluate(grid => {
+          const scroll = grid.parentElement;
+          scroll.scrollLeft = scroll.scrollWidth;
+          return scroll.scrollLeft;
+        })).toBeGreaterThan(0);
+      }
     }
     await page.setViewportSize({ width: 1280, height: 800 });
     const model = bar.getByRole('button', { name: 'Model · m0', exact: true });

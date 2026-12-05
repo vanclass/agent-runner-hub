@@ -6,11 +6,11 @@
 .quick-scroll { overflow-x: auto; padding: 2px 0; }
 .quick-grid {
   display: grid;
-  grid-template-columns: minmax(0, 11fr) minmax(0, 14fr) minmax(0, 23fr) minmax(0, 9fr) 30px minmax(0, 17fr) minmax(0, 26fr);
+  grid-template-columns: minmax(0, 12fr) minmax(0, 18fr) minmax(0, 15fr) minmax(0, 8fr) 30px minmax(0, 17fr) minmax(0, 30fr);
   gap: 5px;
   min-width: 460px;
 }
-.quick-grid > button, .quick-account-field > button:not(.edit-account-avatar),
+.quick-grid > button,
 .runner-quick-settings button.quick-option, .quick-interaction button,
 .quick-popover form > button, .quick-feedback button, .runner-quick-settings > button {
   border: 1px solid var(--border);
@@ -18,7 +18,7 @@
   background: var(--inset);
   color: var(--text);
 }
-.quick-grid > button, .quick-account-field > button:not(.edit-account-avatar) {
+.quick-grid > button {
   box-sizing: border-box;
   min-width: 0;
   width: 100%;
@@ -30,10 +30,7 @@
   text-overflow: ellipsis;
 }
 .quick-grid > button:focus-visible { outline-offset: -2px; }
-.quick-account-field, .quick-account-option { display: flex; align-items: center; gap: 3px; min-width: 0; }
-.quick-account-field > .edit-account-avatar { width: 24px; }
-.quick-provider-label { display: flex; align-items: center; gap: 5px; }
-.quick-provider-label > span { overflow: hidden; text-overflow: ellipsis; }
+.quick-account-option { display: flex; align-items: center; gap: 3px; min-width: 0; }
 .quick-option .provider-icon { margin-inline-end: 6px; }
 .entry-provider > .provider-icon { margin-inline: 3px; }
 @supports (appearance: base-select) {

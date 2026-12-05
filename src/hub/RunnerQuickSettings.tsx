@@ -219,19 +219,12 @@ function QuickSettings({ scope, providerRevision, provider, current, shown, mode
     const name = t('quick.value', { field: label(key), value });
     const canOpenField = canOpen(key) || (isTargetField(key) && canReleaseTarget);
     const disabled = !fieldSupported(key) || field !== key && (pending || !canOpenField);
-    const trigger = <button type="button" aria-haspopup="dialog" aria-expanded={field === key} aria-label={name}
+    return <button type="button" aria-haspopup="dialog" aria-expanded={field === key} aria-label={name}
       aria-disabled={disabled} title={disabled ? name + ' · ' + (pending ? t('config.inspecting')
         : unavailableReason?.(setting[key]) || t('quick.unavailable')) : name}
       onClick={event => { if (!disabled) selectField(key, event.currentTarget); }}>
-      {key === 'provider' && runner.provider ? <span className="quick-provider-label">
-        <ProviderIcon provider={runner.provider} /><span>{value}</span>
-      </span> : value}
+      {value}
     </button>;
-    const identity = runner.accountIdentity;
-    return key === 'account' && identity && current?.account.agent_id === identity.agent_id
-      && current.account.profile_name === identity.profile_name ? <div className="quick-account-field">
-      <EditAccountAvatarButton identity={identity} preview={runner} />{trigger}
-    </div> : trigger;
   }
 
   function apply(desired: ConfigDesired, reasoningAccount?: ConfigAccount) {
