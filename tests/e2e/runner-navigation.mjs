@@ -5,6 +5,7 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
   const modes = ['pure-direct-run', 'direct-run', 'task-run', 'issue-run'];
   const domain = (page, mode) => page.locator(`[data-domain="${mode}"]`);
   const ids = locator => locator.locator('.runner-row').evaluateAll(rows => rows.map(r => r.dataset.runnerId));
+  const presentation = page => page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).presentation);
   async function selectedPty(page) {
     const output = page.locator('.xterm-rows');
     await expect(output).toContainText(/pty-\d+:/);
@@ -78,7 +79,7 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     }, { scenario, action, proof, promoted });
   }
   for (const scenario of ['fresh', 'promoted', 'cancelled', 'failed', 'unverified', 'superseded', 'reissue', 'settle']) {
-    test(`navigation places the exact Workload Management destination (${scenario})`, async ({ page }) => {
+    test(`navigation places the exact Workload Management destination (${scenario})`, async ({ page }, info) => {
       const action = scenario === 'reissue' || scenario === 'settle' ? scenario : 'recover';
       await transport(page, undefined, { auto: true, work: true, tray: true });
       await configure(page);
@@ -94,10 +95,10 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
         (rows, peer) => rows.find(r => r.dataset.runnerId !== peer)?.dataset.runnerId, peer);
       expect(destination).toBeTruthy();
       const tab = page.locator(`.runner-row[data-runner-id="${destination}"]`);
-      const present = () => page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).presentation);
       await expect(domain(page, action === 'settle' ? 'task-run' : 'issue-run').locator(tab)).toBeVisible();
-      expect((await present()).affinities[destination]).not.toBe('issue-run');
-      expect((await present()).executedModes).toEqual([]);
+      await expect.poll(async () => (await presentation(page)).affinities[destination]).toBe('task-run');
+      const before = await presentation(page);
+      expect(before.executedModes).toEqual([]);
 
       await finishWorkloadPlacement(page, scenario, action, proof, promoted);
       const expected = { fresh: 'recovered', promoted: 'recovered', failed: 'blocked',
@@ -106,15 +107,20 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
       await expect.poll(finished).toMatchObject({ id: 'workload-placement', outcome: expected });
       const confirmed = ['recovered', 'allocated'].includes(expected);
       await expect(domain(page, confirmed ? 'issue-run' : 'task-run').locator(tab)).toBeVisible();
-      expect((await present()).affinities[destination]).toBe(confirmed ? 'issue-run' : 'task-run');
-      expect((await present()).affinities[peer]).toBe('task-run');
-      expect((await present()).executedModes).toEqual([]);
+      await expect.poll(async () => (await presentation(page)).affinities[destination]).toBe(confirmed ? 'issue-run' : 'task-run');
+      const after = await presentation(page);
+      expect(after.affinities[peer]).toBe('task-run');
+      expect(after.executedModes).toEqual([]);
       await expect(page.locator('.runner-row.active')).toHaveAttribute('data-runner-id', expected === 'recovered' ? destination : peer);
       expect(await page.evaluate(() => [...window.__nativeFixture.sessions.values()]
         .flatMap(session => session.feature.requests).filter(request => request.operation === 'work.submit'))).toEqual([]);
       if (scenario === 'reissue') expect((await finished()).result).toMatchObject({
         original_issue_run_id: 'ir-41', new_issue_run_id: 'ir-42', execution_outcome: 'not_started',
       });
+      await info.attach('destination-affinity', { contentType: 'application/json', body: JSON.stringify({
+        scenario, destination, promoted, before: before.affinities[destination], after: after.affinities[destination],
+        outcome: expected,
+      }) });
     });
   }
   async function publish(page, pty, mode, started = true, outcome = 'succeeded') {
@@ -543,6 +549,68 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
       });
       expect(result).toEqual({ reused: source === 'retired', promoted: source === 'spare', visible: ['issue-run'],
         mode: 'issue-run', applies: 1, submits: 0 });
+    });
+  }
+
+  for (const source of ['fresh', 'promoted standby']) {
+    test(`navigation sidebar plus places the ${source} tab before configuration settles`, async ({ page }, info) => {
+      await transport(page, undefined, { auto: true, work: true });
+      await configure(page);
+      await create(page);
+      await chooseQuick(page, 'Run Mode', 'Issue Run');
+      const peerPty = await selectedPty(page);
+      await display(page, 'run-mode');
+      const issue = domain(page, 'issue-run');
+      const previous = await ids(issue);
+      const { standby, existing } = await page.evaluate(async ({ source, peerPty }) => {
+        const fixture = window.__nativeFixture;
+        const existing = [...fixture.sessions.keys()];
+        const standby = existing.find(id => id !== peerPty);
+        if (!fixture.acknowledgements.some(ack => ack.id === standby)) throw new Error('Expected a prepared standby');
+        if (source === 'fresh') {
+          fixture.sessions.get(standby).control.observation.attention.account_setup_required = true;
+          await fixture.publish(standby);
+        }
+        const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
+        native.invoke = async (command, args) => {
+          if (command === 'runner_feature' && args.request.request.operation === 'session_config.plan' && !window.__heldAddPty) {
+            window.__heldAddPty = args.id;
+            await new Promise(resolve => { window.__releaseAddPlan = resolve; });
+          }
+          return invoke(command, args);
+        };
+        return { standby, existing };
+      }, { source, peerPty });
+      await issue.locator('.add-runner').click();
+      await expect(issue.locator('.runner-row')).toHaveCount(previous.length + 1);
+      const added = issue.locator('.runner-row.active');
+      await expect(added).toBeVisible();
+      const tab = await added.getAttribute('data-runner-id');
+      expect(tab).toBeTruthy();
+      expect(previous).not.toContain(tab);
+      await expect.poll(() => page.evaluate(() => window.__heldAddPty)).toBeTruthy();
+      const pty = await selectedPty(page);
+      expect(await page.evaluate(() => window.__heldAddPty)).toBe(pty);
+      if (source === 'fresh') expect(existing).not.toContain(pty);
+      else expect(pty).toBe(standby);
+      await expect(added).toHaveAttribute('data-runner-id', tab);
+      await expect(quickField(page, 'Run Mode')).toHaveText('Task Run');
+      const before = await presentation(page);
+      expect(before.requestedPlacements[tab]).toBe('issue-run');
+      expect(before.executedModes).toEqual([]);
+
+      await page.evaluate(() => window.__releaseAddPlan());
+      await expect(quickField(page, 'Run Mode')).toHaveText('Issue Run');
+      await expect(added).toHaveAttribute('data-runner-id', tab);
+      await expect.poll(async () => (await presentation(page)).affinities[tab]).toBe('issue-run');
+      const after = await presentation(page);
+      expect(after.requestedPlacements?.[tab]).toBeUndefined();
+      expect(after.executedModes).toEqual([]);
+      expect(await page.evaluate(id => window.__nativeFixture.sessions.get(id).feature.requests
+        .filter(request => request.operation === 'work.submit'), pty)).toEqual([]);
+      await info.attach('sidebar-add-placement', { contentType: 'application/json', body: JSON.stringify({
+        source, tab, pty, standby, pendingPlacement: before.requestedPlacements[tab], settledAffinity: after.affinities[tab],
+      }) });
     });
   }
 
