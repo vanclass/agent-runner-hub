@@ -19,15 +19,18 @@ from tests.support.issue_run.session_ownership import init_repo
 from prompt_toolkit.history import InMemoryHistory
 from prompt_toolkit.input.defaults import create_pipe_input
 
-language, request_number, instruction, code, columns = json.loads(sys.stdin.read())
+language, request_number, instruction, code, columns, *options = json.loads(sys.stdin.read())
+bound_target = bool(options and options[0])
 guidance = {
     "TARGET_BINDING_MISMATCH": ("validate_target_binding", "/target", "/clear"),
     "TARGET_REQUIRED": ("resolve_prompt_target", "Target"),
     "TARGET_BINDING_REQUIRED": ("/target",),
     "SUBAGENT_RUN_REPORT_REQUIRED": ("/handoff",),
     "SUBAGENT_RUN_SELECT_ROLE_OR_NEW_SESSION": ("/run",),
+    "RESEARCH_INPUT_INVALID": ("RESEARCH_INPUT_INVALID",),
 }[code]
-mode = "subagent-run" if code.startswith("SUBAGENT_RUN_") or code == "TARGET_BINDING_REQUIRED" else "task-run"
+research = code == "RESEARCH_INPUT_INVALID"
+mode = "task-run" if code in {"TARGET_REQUIRED", "TARGET_BINDING_MISMATCH"} else "subagent-run"
 subagent = mode == "subagent-run"
 scratch = Path.cwd() / "temp"
 scratch.mkdir(exist_ok=True)
@@ -48,7 +51,7 @@ with TemporaryDirectory(prefix="hub-target-binding-", dir=scratch) as temporary,
     fixture = LiveWorkFixture(root, mode, backend=backend, console=console)
     runner, state = fixture.runner, fixture.state
     try:
-        if code in {"TARGET_REQUIRED", "TARGET_BINDING_REQUIRED"}:
+        if code == "TARGET_BINDING_REQUIRED" or (code == "TARGET_REQUIRED" and not bound_target):
             state.target.target_binding_state = "unset"
             state.target.target = {}
             runner._persist_runner_state(state)
@@ -58,6 +61,12 @@ with TemporaryDirectory(prefix="hub-target-binding-", dir=scratch) as temporary,
         if code == "SUBAGENT_RUN_REPORT_REQUIRED":
             session = runner._subagent_run_session
             session.role, session.state = "versioning", "awaiting_input"
+        if research:
+            session = runner._subagent_run_session
+            session.role, session.state = "research", "awaiting_input"
+        assert bool(state.target.target) == (
+            bound_target if code == "TARGET_REQUIRED" else code != "TARGET_BINDING_REQUIRED"
+        )
         if code == "TARGET_BINDING_MISMATCH":
             attachment = root / "draft.txt"
             attachment.write_bytes(b"isolated attachment")
@@ -75,7 +84,7 @@ with TemporaryDirectory(prefix="hub-target-binding-", dir=scratch) as temporary,
         dispatch.execute()
         work = runner._local_work_evidence.snapshot(request_id)
         assert receipt["receipt"] == "dispatch_received", receipt
-        assert work["owner"] == "input_admission" and work["code"] == code, work
+        assert work["owner"] == "input_admission" and work["code"] == ("" if research else code), work
         assert work["state"] == "rejected" and work["terminal"] and not work["work_id"] and not work["started_event_id"], work
         assert not fixture.entered.is_set()
         attachment_preserved = any(ref.display_name == "draft.txt" for ref in runner.pending_references.references)
@@ -87,6 +96,8 @@ with TemporaryDirectory(prefix="hub-target-binding-", dir=scratch) as temporary,
                 message = runner.localization.tr("subagent.target_required")
             elif code == "SUBAGENT_RUN_REPORT_REQUIRED":
                 message = runner.localization.tr("subagent.versioning.report_required")
+            elif research:
+                message = runner.localization.tr("subagent.rejected", code="ValueError")
             else:
                 message = runner.localization.tr("subagent.rejected", code=code)
             facts = (message, *guidance)

@@ -129,11 +129,9 @@ export function registerAutoRecovery({ test, expect, transport }) {
       .some(event => event.operation === 'runner-lifecycle' && event.runner === 'Exact 1' && event.actual === 'failed'))).toBe(true);
     await recover.click();
     await expect.poll(async () => (await terminal(page))?.identity.session).toMatch(/^pty-(?!1$)\d+$/);
-    const crashOutput = page.getByRole('button', { name: 'Crash output' });
-    await crashOutput.click();
-    await expect(retainedOutput(page)).toContainText('Original output');
+    await expect.poll(async () => (await saved(page)).tabs[0].failure).toBeUndefined();
+    await expect(page.getByRole('button', { name: 'Crash output', exact: true })).toHaveCount(0);
     await expect(diagnostic).toHaveCount(0);
-    await crashOutput.click();
     await crash((await terminal(page)).identity.session);
     await expect(diagnostic).toHaveCount(1);
     await expect(diagnostic).toContainText('Identical native error');

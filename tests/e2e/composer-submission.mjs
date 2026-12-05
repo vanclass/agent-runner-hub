@@ -14,50 +14,53 @@ const noTargetGuidance = {
 const submittedCard = instruction => '\r\n' + instruction.split('\n').map(line =>
   '\x1b[38;2;255;255;255;48;2;48;48;48m' + line + '\x1b[K\x1b[0m\r\n').join('') + '\r\n';
 
-async function settleTargetRejection(page, session, producerWork) {
+async function settleTargetRejection(page, session, producerWork, fixtureCode = 'TARGET_BINDING_MISMATCH') {
   await page.waitForFunction(session => {
     const f = window.__nativeFixture.sessions.get(session)?.feature;
     return f?.work && f.work.state === 'dispatching';
   }, session);
-  await page.evaluate(({ session, producerWork }) => {
+  await page.evaluate(({ session, producerWork, fixtureCode }) => {
     const f = window.__nativeFixture;
     const feature = f.sessions.get(session).feature;
     const work = producerWork ?? { ...feature.work, event_id: feature.work.event_id + 1, state: 'rejected',
       admission: 'rejected', outcome: 'rejected', terminal: true, owner: 'input_admission',
-      code: 'TARGET_BINDING_MISMATCH' };
+      code: fixtureCode };
     if (producerWork && producerWork.observation_id !== feature.work.observation_id)
       throw new Error('Runner trace request does not match Hub dispatch');
     feature.work = work;
     feature.observations.set(work.observation_id, work);
     f.notify(session, 'work.changed', { change: 'updated', work });
-  }, { session, producerWork });
+  }, { session, producerWork, fixtureCode });
 }
 
 export function registerComposerSubmission({ test, expect, transport, configure, create }) {
-  for (const [code, language, columns = 180] of [
+  for (const [code, language, columns = 180, boundTarget = false] of [
     ['TARGET_BINDING_MISMATCH', 'ko', 80], ['TARGET_REQUIRED', 'ko'],
+    ['TARGET_REQUIRED', 'en', 180, true],
     ['TARGET_BINDING_REQUIRED', 'ko'], ['TARGET_BINDING_REQUIRED', 'en'],
     ['SUBAGENT_RUN_REPORT_REQUIRED', 'ko'], ['SUBAGENT_RUN_REPORT_REQUIRED', 'en'],
     ['SUBAGENT_RUN_SELECT_ROLE_OR_NEW_SESSION', 'en'],
-  ]) test(`Candidate renders the isolated Runner ${code} trace (${language})`, async ({ page }, info) => {
+    ['RESEARCH_INPUT_INVALID', 'en'],
+  ]) test(`Candidate renders the isolated Runner ${code} trace (${language}${boundTarget ? ', bound' : ''})`, async ({ page }, info) => {
     const { RUNNER_SOURCE_ROOT, RUNNER_PYTHON } = process.env;
     test.skip(!RUNNER_SOURCE_ROOT || !RUNNER_PYTHON, 'Requires the local Runner source and Python environment');
     test.setTimeout(90_000);
     await transport(page, undefined, { work: true, auto: true, workMode: 'dispatch', clipboard: true });
     await configure(page); await create(page);
-    const subagent = code === 'TARGET_BINDING_REQUIRED' || code.startsWith('SUBAGENT_RUN_');
+    const research = code === 'RESEARCH_INPUT_INVALID';
+    const subagent = research || code === 'TARGET_BINDING_REQUIRED' || code.startsWith('SUBAGENT_RUN_');
     await chooseQuick(page, 'Run Mode', subagent ? 'Subagent Run' : 'Task Run');
     const browser = testBrowser(page, expect);
     const { session } = await mountedRunner(browser, 'identity');
     const input = page.locator('.runner-composer textarea');
     const mismatch = code === 'TARGET_BINDING_MISMATCH';
     if (mismatch) await new HubActions(browser).attachments.dropPaths('runner', ['/fixture/draft.txt']);
-    if (code === 'TARGET_REQUIRED' || code === 'TARGET_BINDING_REQUIRED') await page.evaluate(async session => {
+    if ((code === 'TARGET_REQUIRED' && !boundTarget) || code === 'TARGET_BINDING_REQUIRED') await page.evaluate(async session => {
       const fixture = window.__nativeFixture;
       fixture.sessions.get(session).feature.config.current.target = '';
       await fixture.publish(session);
     }, session);
-    const instruction = mismatch ? 'Target\nOwner: Project\nProject: Fixture\n\nGoal\nQuote a prior rejection:\n'
+    const instruction = research ? '{}' : mismatch ? 'Target\nOwner: Project\nProject: Fixture\n\nGoal\nQuote a prior rejection:\n'
       + '• Input rejected\n  ├ Code: TARGET_BINDING_MISMATCH\n  ├ Operation: validate_target_binding\n'
       + '  └ Action: Use /target or /clear.'
       : code === 'TARGET_BINDING_REQUIRED' ? noTargetGuidance[language]
@@ -74,7 +77,7 @@ export function registerComposerSubmission({ test, expect, transport, configure,
     expect(request.instruction).toBe(instruction);
     const script = fileURLToPath(new URL('../native/webdriver/target-binding-rejection.py', import.meta.url));
     const result = spawnSync(RUNNER_PYTHON, ['-B', script], {
-      input: JSON.stringify([language, request.work.submission_request_id, request.instruction, code, columns]),
+      input: JSON.stringify([language, request.work.submission_request_id, request.instruction, code, columns, boundTarget]),
       encoding: 'utf8', timeout: 60_000, windowsHide: true,
       env: { ...process.env, PYTHONIOENCODING: 'utf-8',
         PYTHONPATH: [RUNNER_SOURCE_ROOT, resolve(RUNNER_SOURCE_ROOT, '..')].join(delimiter) },
@@ -85,7 +88,9 @@ export function registerComposerSubmission({ test, expect, transport, configure,
     expect(trace.receipt.work).toEqual(expect.objectContaining({
       observation_id: request.work.observation_id, state: 'dispatching', work_id: null,
     }));
-    expect(trace.work).toEqual(expect.objectContaining({ code, state: 'rejected', started_event_id: 0, work_id: null }));
+    expect(trace.work).toEqual(expect.objectContaining({
+      code: research ? '' : code, state: 'rejected', started_event_id: 0, work_id: null,
+    }));
     expect(trace.attachment_preserved).toBe(mismatch);
     if (subagent) expect(trace.retained_instruction).toBe(instruction);
     await info.attach('runner-submission.json', { body: result.stdout, contentType: 'application/json' });
@@ -94,10 +99,11 @@ export function registerComposerSubmission({ test, expect, transport, configure,
     const header = page.locator('.runner-output-diagnostic');
     const emit = text => page.evaluate(({ session, text }) => window.__nativeFixture.emit(session, text), { session, text });
     const compact = text => text.replace(/\s/g, '');
-    await expect(header).toContainText(code);
+    const warning = research ? 'Instruction was not accepted. Draft retained.' : code;
+    await expect(header).toContainText(warning);
     await emit(trace.terminal.slice(0, trace.card_end));
     await expect.poll(async () => compact(await terminal())).toContain(compact(instruction));
-    await expect(header).toContainText(code);
+    await expect(header).toContainText(warning);
     let diagnostic = trace.terminal.slice(trace.card_end);
     if (mismatch) {
       const physical = diagnostic.split('\r\n');
@@ -121,7 +127,8 @@ export function registerComposerSubmission({ test, expect, transport, configure,
     await emit(diagnostic);
     for (const fact of trace.guidance)
       await expect.poll(async () => compact(await terminal())).toContain(compact(fact));
-    await expect(header).toHaveCount(0);
+    if (research) await expect(header).toContainText(warning);
+    else await expect(header).toHaveCount(0);
     if (mismatch) {
       await page.getByRole('button', { name: 'Restore failed draft', exact: true }).click();
       await expect(input).toHaveValue(trace.instruction);
@@ -441,18 +448,24 @@ export function registerComposerSubmission({ test, expect, transport, configure,
       .toEqual(['first IssueRun draft', 'next IssueRun draft']);
   });
 
-  for (const single of [false, true]) for (const variant of ['complete', 'complete-unset', 'owner', 'project', 'missing', 'fields', 'unavailable', 'mismatch'])
-    test(`TaskRun prepared instruction ${single ? 'Single Entry' : 'Runner'} ${variant}`, async ({ page }) => {
+  for (const single of [false, true]) for (const variant of [
+    'complete', 'owner', 'project', 'missing', 'fields', 'mismatch', ...(single ? [] : ['complete-unset', 'unavailable']),
+  ])
+    test(`Task Run forwards the original draft from ${single ? 'Single Entry' : 'Runner'} (${variant})`, async ({ page }) => {
       const unset = variant === 'complete-unset';
+      const singleRejection = single && (variant === 'missing' || variant === 'mismatch');
       await transport(page, undefined, { work: true, auto: true, quick: unset, quickConfirm: unset, quickAccept: unset,
-        captureHubLog: variant === 'mismatch', workMode: variant === 'mismatch' ? 'rejected' : 'started' });
+        captureHubLog: variant === 'mismatch', workMode: singleRejection ? 'dispatch' : variant === 'mismatch' ? 'rejected' : 'started' });
       await configure(page); await create(page);
-      if (single) await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
-      await chooseQuick(page, 'Run Mode', 'Task Run');
       await chooseQuick(page, 'Project / Target', 'Exact');
+      const entry = page.getByRole('button', { name: 'Single Entry', exact: true });
+      if (single) {
+        await entry.click();
+        await page.getByRole('combobox', { name: 'Run Mode', exact: true }).selectOption('task-run');
+      }
       if (unset) {
         await chooseQuick(page, 'Project / Target', '—');
-        if (!single) await page.getByRole('button', { name: 'Release context', exact: true }).click();
+        await page.getByRole('button', { name: 'Release context', exact: true }).click();
         await expect(page.getByRole('button', { name: 'Project / Target · —', exact: true })).toHaveAttribute('aria-disabled', 'false');
       }
       const planCount = () => page.evaluate(() => [...window.__nativeFixture.sessions.values()].flatMap(s => s.feature.config.requests)
@@ -478,17 +491,20 @@ export function registerComposerSubmission({ test, expect, transport, configure,
         : variant.startsWith('complete') ? 'Target\nOwner: Project\nProject: Explicit\nReasoning: high\n' + body
         : variant === 'owner' ? 'Target\nOwner: Project\n' + body
         : variant === 'project' ? 'Target\nProject: Explicit\n' + body : body;
-      const expected = variant.startsWith('complete') || variant === 'mismatch' ? draft : variant === 'owner' ? draft.replace('Target\n', 'Target\nProject: Exact\n')
-        : variant === 'project' ? draft.replace('Target\n', 'Target\nOwner: Project\n')
-        : 'Target\nOwner: Project\nProject: Exact\n\n' + (variant === 'fields' ? 'Goal\n' : '') + body;
       const input = page.locator('textarea[data-instruction]'); await input.fill(draft); await input.press('Enter');
-      if (single) await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
       const evidence = () => page.evaluate(() => [...window.__nativeFixture.sessions.values()].flatMap(s => s.feature.requests
         .filter(r => r.operation === 'work.submit').map(r => r.instruction)));
-      await expect.poll(evidence).toEqual([expected]);
-      if (variant === 'mismatch') {
-        if (single) await expect(page.getByText(/admission rejected: FIXTURE_REJECTED/).first()).toBeVisible();
-        else await expect(page.locator('.runner-output-diagnostic')).toContainText('FIXTURE_REJECTED');
+      await expect.poll(evidence).toEqual([draft]);
+      if (single) await entry.click();
+      if (singleRejection) {
+        const id = await page.evaluate(() => [...window.__nativeFixture.sessions].find(([, session]) =>
+          session.feature.requests.some(r => r.operation === 'work.submit'))?.[0]);
+        const code = variant === 'missing' ? 'TARGET_REQUIRED' : 'TARGET_BINDING_MISMATCH';
+        await settleTargetRejection(page, id, undefined, code);
+        await expect(page.getByRole('status').filter({ hasText: code })).toBeVisible();
+        await expect(page.locator('.runner-output-diagnostic')).toHaveCount(0);
+      } else if (variant === 'mismatch') {
+        await expect(page.locator('.runner-output-diagnostic')).toContainText('FIXTURE_REJECTED');
       }
       await expect(input).toHaveValue('');
       expect((await planCount()).slice(priorPlans).every(r => !('target' in r.desired) && !('model' in r.desired))).toBe(true);
@@ -499,7 +515,7 @@ export function registerComposerSubmission({ test, expect, transport, configure,
         await expect(input).toHaveValue(draft);
         await input.press('Control+y');
         await expect(input).toHaveValue('');
-        expect(await evidence()).toEqual([expected]);
+        expect(await evidence()).toEqual([draft]);
         expect(await page.evaluate(() => window.__nativeFixture.commands)).toEqual([]);
         if (!single) {
           await expect(page.getByRole('button', { name: 'Project / Target · Workspace', exact: true })).toBeEnabled();
@@ -508,13 +524,13 @@ export function registerComposerSubmission({ test, expect, transport, configure,
           await input.press('Control+z');
           await expect(input).toHaveValue(draft);
           await input.press('Enter');
-          await expect.poll(evidence).toEqual([expected, expected]);
+          await expect.poll(evidence).toEqual([draft, draft]);
           await page.waitForFunction(id => window.__nativeFixture.sessions.get(id).feature.work?.state === 'active', id);
           await page.evaluate(id => { window.__nativeFixture.sessions.get(id).feature.mode = 'succeeded'; }, id);
           await page.waitForFunction(() => window.__nativeFixture.logRecords.some(record =>
             record.operation === 'work-outcome' && record.actual === 'succeeded'));
           await expect(input).toHaveValue('');
-          expect(await evidence()).toEqual([expected, expected]);
+          expect(await evidence()).toEqual([draft, draft]);
         }
       }
       expect(await page.evaluate(() => window.__nativeFixture.writes)).toEqual([]);
