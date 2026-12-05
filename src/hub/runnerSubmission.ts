@@ -10,6 +10,25 @@ import type { IBuffer, IBufferCell, IBufferLine } from '@xterm/xterm';
 export type SubmissionReceipt = WorkAttempt | BriefResult | CommandAttempt
   | Awaited<ReturnType<RunnerTypedRun['submit']>>;
 
+const taskRejections = new Map<string, { operation: string; action: string | RegExp }>([
+  ['TARGET_BINDING_MISMATCH', {
+    operation: 'validate_target_binding', action: /.*\/target.*\/clear.*[.。]$/,
+  }],
+  ['TARGET_REQUIRED', { operation: 'resolve_prompt_target', action: /.*Target.*[.。]$/ }],
+  ['CODEX_PROFILE_MISSING', {
+    operation: 'resolve_named_codex_profile',
+    action: 'Use /account Add or Select to configure an existing runtime Codex profile.',
+  }],
+  ['CODEX_PROFILE_ROOT_INVALID', {
+    operation: 'discover_codex_profiles',
+    action: 'Fix the codex profile root path and rerun the runner.',
+  }],
+  ['CODEX_PROFILE_NAME_CASE_COLLISION', {
+    operation: 'discover_codex_profiles',
+    action: 'Rename or remove one of the conflicting local profile directories, then rerun the runner.',
+  }],
+]);
+
 export function submissionRejectionCode(receipt: SubmissionReceipt) {
   if (!('notSent' in receipt) || receipt.notSent || receipt.uncertain) return;
   const { submission, work } = receipt;
@@ -18,8 +37,7 @@ export function submissionRejectionCode(receipt: SubmissionReceipt) {
     && work.owner === 'input_admission'
     && work.admission === 'rejected' && work.state === 'rejected' && work.terminal
     && work.work_id === null && work.started_event_id === 0) {
-    if (work.run_mode === 'task-run'
-      && (work.code === 'TARGET_BINDING_MISMATCH' || work.code === 'TARGET_REQUIRED')) return work.code;
+    if (work.run_mode === 'task-run' && taskRejections.has(work.code)) return work.code;
     if (work.run_mode === 'subagent-run' && (work.code === 'TARGET_BINDING_REQUIRED'
       || work.code === 'SUBAGENT_RUN_REPORT_REQUIRED'
       || work.code === 'SUBAGENT_RUN_SELECT_ROLE_OR_NEW_SESSION')) return work.code;
@@ -145,18 +163,23 @@ export function hasSubmissionRejectionDiagnostic(lines: TerminalRow[], instructi
   if (code in subagentGuidance) {
     return consoleGuidanceCount(rows.map(row => row.text), subagentGuidance[code as keyof typeof subagentGuidance]) === 1;
   }
+  const expected = taskRejections.get(code);
+  if (!expected) return false;
   const diagnostics: boolean[] = [];
   for (let index = 0; index < rows.length; index++) {
     if (!rows[index].text.startsWith('\u2022')) continue;
     const { branches, action } = rejectionTree(rows, index + 1);
-    const reported = branches.filter(row => /^\u251c[^:]+:TARGET_(BINDING_MISMATCH|REQUIRED)$/.test(row));
+    const reported = branches
+      .map(row => /^\u251c[^:]+:([A-Z_]+)$/.exec(row)?.[1])
+      .filter(value => value !== undefined && taskRejections.has(value));
     if (!reported.length) continue;
-    const operation = code === 'TARGET_REQUIRED' ? 'resolve_prompt_target' : 'validate_target_binding';
-    const guidance = code === 'TARGET_REQUIRED' ? /^\u2514[^:]+:.*Target.*[.。]$/
-      : /^\u2514[^:]+:.*\/target.*\/clear.*[.。]$/;
-    diagnostics.push(reported.length === 1 && reported[0].endsWith(':' + code)
-      && branches.some(row => /^\u251c[^:]+:/.test(row) && row.endsWith(':' + operation))
-      && guidance.test(action));
+    const guidance = /^\u2514[^:]+:(.+)$/.exec(action)?.[1];
+    const completeAction = guidance !== undefined && (typeof expected.action === 'string'
+      ? guidance === instructionCardKey(expected.action)
+      : expected.action.test(guidance));
+    diagnostics.push(reported.length === 1 && reported[0] === code
+      && branches.some(row => /^\u251c[^:]+:/.test(row) && row.endsWith(':' + expected.operation))
+      && completeAction);
   }
   return diagnostics.length === 1 && diagnostics[0];
 }

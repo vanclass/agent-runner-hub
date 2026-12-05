@@ -37,6 +37,8 @@ export function registerComposerSubmission({ test, expect, transport, configure,
   for (const [code, language, columns = 180, boundTarget = false] of [
     ['TARGET_BINDING_MISMATCH', 'ko', 80], ['TARGET_REQUIRED', 'ko'],
     ['TARGET_REQUIRED', 'en', 180, true],
+    ['CODEX_PROFILE_MISSING', 'en'], ['CODEX_PROFILE_MISSING', 'ko', 82],
+    ['CODEX_PROFILE_ROOT_INVALID', 'en'], ['CODEX_PROFILE_NAME_CASE_COLLISION', 'en'],
     ['TARGET_BINDING_REQUIRED', 'ko'], ['TARGET_BINDING_REQUIRED', 'en'],
     ['SUBAGENT_RUN_REPORT_REQUIRED', 'ko'], ['SUBAGENT_RUN_REPORT_REQUIRED', 'en'],
     ['SUBAGENT_RUN_SELECT_ROLE_OR_NEW_SESSION', 'en'],
@@ -50,6 +52,7 @@ export function registerComposerSubmission({ test, expect, transport, configure,
     await configure(page); await create(page);
     const research = code === 'RESEARCH_INPUT_INVALID';
     const issueAdmission = code === 'ISSUE_RUN_SCM_CLIENT_UNAVAILABLE';
+    const profileRejection = code.startsWith('CODEX_PROFILE_');
     const subagent = research || code === 'TARGET_BINDING_REQUIRED' || code.startsWith('SUBAGENT_RUN_');
     await chooseQuick(page, 'Run Mode', issueAdmission ? 'Issue Run' : subagent ? 'Subagent Run' : 'Task Run');
     const browser = testBrowser(page, expect);
@@ -67,7 +70,9 @@ export function registerComposerSubmission({ test, expect, transport, configure,
       + '  └ Action: Use /target or /clear.'
       : code === 'TARGET_BINDING_REQUIRED' ? noTargetGuidance[language]
         : subagent ? 'Run this Subagent instruction'
-          : issueAdmission ? 'Investigate the isolated source readiness failure' : 'resolve_prompt_target';
+          : issueAdmission ? 'Investigate the isolated source readiness failure'
+            : profileRejection ? 'Target\nOwner: Workspace\nProject: agent-workspace\n\nExercise profile rejection'
+              : 'resolve_prompt_target';
     await input.fill(instruction);
     await input.press('Enter');
     const pending = await page.waitForFunction(session => {
@@ -110,6 +115,18 @@ export function registerComposerSubmission({ test, expect, transport, configure,
     await expect.poll(async () => compact(await terminal())).toContain(compact(instruction));
     await expect(header).toContainText(warning);
     let diagnostic = trace.terminal.slice(trace.card_end);
+    if (code === 'CODEX_PROFILE_MISSING') {
+      const physical = diagnostic.split('\r\n');
+      const plain = physical.map(row => row.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').trim());
+      const action = plain.findIndex(row => /^└\s*(Action|조치)/.test(row));
+      expect(action).toBeGreaterThan(0);
+      const stop = language === 'ko' ? action + 1 : action;
+      if (stop > action) expect(compact(plain[action])).not.toContain(compact(trace.guidance.at(-1)));
+      await emit(physical.slice(0, stop).join('\r\n') + '\r\n');
+      await expect.poll(async () => compact(await terminal())).toContain(compact(plain[stop - 1]));
+      await expect(header).toContainText(code);
+      diagnostic = physical.slice(stop).join('\r\n');
+    }
     if (mismatch) {
       const physical = diagnostic.split('\r\n');
       const plain = physical.map(row => row.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').trim());
@@ -138,7 +155,7 @@ export function registerComposerSubmission({ test, expect, transport, configure,
       await page.getByRole('button', { name: 'Restore failed draft', exact: true }).click();
       await expect(input).toHaveValue(trace.instruction);
       await expect(page.locator('.attachment-chip')).toContainText('draft.txt');
-    } else if (subagent || issueAdmission) {
+    } else if (subagent || issueAdmission || profileRejection) {
       await input.press('Control+z');
       await expect(input).toHaveValue(instruction);
     }

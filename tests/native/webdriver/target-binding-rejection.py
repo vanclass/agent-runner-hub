@@ -8,6 +8,7 @@ from tempfile import TemporaryDirectory
 import time
 from unittest.mock import patch
 
+from runner.agents.codex.account.profile import codex_profiles_root
 from runner.commands.availability import CommandContext
 from runner.interactive.retained_backend import build_retained_interactive_backend
 from runner.interactive.terminal_control import TerminalCapabilities, TerminalControl
@@ -28,6 +29,17 @@ bound_target = bool(options and options[0])
 guidance = {
     "TARGET_BINDING_MISMATCH": ("validate_target_binding", "/target", "/clear"),
     "TARGET_REQUIRED": ("resolve_prompt_target", "Target"),
+    "CODEX_PROFILE_MISSING": (
+        "resolve_named_codex_profile",
+        "Use /account Add or Select to configure an existing runtime Codex profile.",
+    ),
+    "CODEX_PROFILE_ROOT_INVALID": (
+        "discover_codex_profiles", "Fix the codex profile root path and rerun the runner.",
+    ),
+    "CODEX_PROFILE_NAME_CASE_COLLISION": (
+        "discover_codex_profiles",
+        "Rename or remove one of the conflicting local profile directories, then rerun the runner.",
+    ),
     "TARGET_BINDING_REQUIRED": ("/target",),
     "SUBAGENT_RUN_REPORT_REQUIRED": ("/handoff",),
     "SUBAGENT_RUN_SELECT_ROLE_OR_NEW_SESSION": ("/run",),
@@ -41,7 +53,7 @@ research = code == "RESEARCH_INPUT_INVALID"
 issue_admission = code == "ISSUE_RUN_SCM_CLIENT_UNAVAILABLE"
 if issue_admission:
     mode = "issue-run"
-elif code in {"TARGET_REQUIRED", "TARGET_BINDING_MISMATCH"}:
+elif code in {"TARGET_REQUIRED", "TARGET_BINDING_MISMATCH"} or code.startswith("CODEX_PROFILE_"):
     mode = "task-run"
 else:
     mode = "subagent-run"
@@ -72,6 +84,19 @@ with TemporaryDirectory(prefix="hub-target-binding-", dir=scratch) as temporary,
         runner.localization.locale = language
         runner._start_interactive_backend(backend, announce_selection=False)
         runner._interactive_controller.retain_context(state, None, None)
+        if code.startswith("CODEX_PROFILE_"):
+            profiles = codex_profiles_root(root)
+            assert state.agent.profile.profile_name == "bailesx"
+            if code == "CODEX_PROFILE_MISSING":
+                # Simulate the selected directory disappearing after the Runner is ready.
+                (profiles / "bailesx").rename(profiles / "moved-fixture-profile")
+            elif code == "CODEX_PROFILE_ROOT_INVALID":
+                profiles.rename(profiles.with_name("moved-fixture-accounts"))
+                profiles.touch()
+            else:
+                # These distinct directory names casefold to the same key even on Windows.
+                (profiles / "Stra\u00dfe").mkdir()
+                (profiles / "STRASSE").mkdir()
         if code == "SUBAGENT_RUN_REPORT_REQUIRED":
             session = runner._subagent_run_session
             session.role, session.state = "versioning", "awaiting_input"
