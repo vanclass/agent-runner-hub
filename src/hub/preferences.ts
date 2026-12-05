@@ -6,6 +6,7 @@ import { defaultRetentionDays, validRetentionDays } from './HubLog';
 import { msg, errorText, type HubText } from './i18n';
 import { projectShortcuts, restoreShortcuts, type ShortcutMap } from './shortcuts';
 import { terminalThemeChoices, type TerminalThemePreference } from './terminalTheme';
+import { isAccountAvatarKey, projectAccountAvatar, type AccountAvatarAppearance } from './accountAvatars';
 import { restoreNotificationSounds, validNotificationSound, type NotificationCategory,
   type NotificationSound, type NotificationSoundSelections } from './notificationSounds';
 
@@ -14,6 +15,7 @@ export type HubTheme = 'light' | 'black';
 export type HubPreferencesValue = { version: 1; language: HubLanguage; theme: HubTheme; terminalTheme?: TerminalThemePreference; singleEntry: EntryDefaults;
   runnerSelections?: Record<string, EntryDefaults>; confirmRunnerRemoval: boolean; shortcuts?: ShortcutMap; domainDisplay?: DomainDisplay;
   hubLogRetentionDays?: number; notificationSounds?: NotificationSoundSelections;
+  accountAvatars?: Record<string, AccountAvatarAppearance>;
   desktopWorkPopups?: boolean; desktopWorkDisplay?: number | null; desktopWorkDisplayName?: string | null;
   desktopWorkCopyRevision?: boolean; desktopWorkActivateHub?: boolean };
 export const hubPreferencesKey = 'agent-runner-hub.preferences.v1';
@@ -107,6 +109,18 @@ function projectRunnerSelections(value: unknown): Record<string, EntryDefaults> 
   return Object.fromEntries(entries);
 }
 
+function projectAccountAvatars(value: unknown): Record<string, AccountAvatarAppearance> | undefined {
+  if (!object(value)) return;
+  const entries: [string, AccountAvatarAppearance][] = [];
+  for (const [key, candidate] of Object.entries(value)) {
+    if (!isAccountAvatarKey(key)) return;
+    const appearance = projectAccountAvatar(candidate);
+    if (!appearance) return;
+    entries.push([key, appearance]);
+  }
+  return Object.fromEntries(entries);
+}
+
 export class HubPreferences {
   value = defaultHubPreferences();
   issue: HubText = '';
@@ -119,7 +133,7 @@ export class HubPreferences {
       if (raw === null) return;
       const value: unknown = JSON.parse(raw);
       if (!object(value) || !keys(value, ['version', 'language', 'theme', 'terminalTheme', 'singleEntry', 'runnerSelections', 'confirmRunnerRemoval', 'shortcuts', 'domainDisplay', 'hubLogRetentionDays', 'notificationSounds',
-        'desktopWorkPopups', 'desktopWorkDisplay', 'desktopWorkDisplayName', 'desktopWorkCopyRevision', 'desktopWorkActivateHub']) || value.version !== 1
+        'desktopWorkPopups', 'desktopWorkDisplay', 'desktopWorkDisplayName', 'desktopWorkCopyRevision', 'desktopWorkActivateHub', 'accountAvatars']) || value.version !== 1
         || (value.desktopWorkPopups !== undefined && typeof value.desktopWorkPopups !== 'boolean')
         || (value.desktopWorkCopyRevision !== undefined && typeof value.desktopWorkCopyRevision !== 'boolean')
         || (value.desktopWorkActivateHub !== undefined && typeof value.desktopWorkActivateHub !== 'boolean')
@@ -136,6 +150,8 @@ export class HubPreferences {
       if (!singleEntry) { this.retainOriginal(); return; }
       const runnerSelections = value.runnerSelections === undefined ? undefined : projectRunnerSelections(value.runnerSelections);
       if (value.runnerSelections !== undefined && !runnerSelections) { this.retainOriginal(); return; }
+      const accountAvatars = value.accountAvatars === undefined ? undefined : projectAccountAvatars(value.accountAvatars);
+      if (value.accountAvatars !== undefined && !accountAvatars) { this.retainOriginal(); return; }
       const shortcuts = value.shortcuts === undefined ? undefined : restoreShortcuts(value.shortcuts);
       this.value = { version: 1, language: value.language as HubLanguage, theme: value.theme as HubTheme, singleEntry,
         ...(value.terminalTheme !== undefined ? { terminalTheme: value.terminalTheme } : {}),
@@ -148,6 +164,7 @@ export class HubPreferences {
         ...(typeof value.desktopWorkActivateHub === 'boolean' ? { desktopWorkActivateHub: value.desktopWorkActivateHub } : {}),
         ...(value.domainDisplay ? { domainDisplay: value.domainDisplay as DomainDisplay } : {}),
         confirmRunnerRemoval: value.confirmRunnerRemoval !== false,
+        ...(accountAvatars ? { accountAvatars } : {}),
         ...(runnerSelections ? { runnerSelections } : {}), ...(shortcuts ? { shortcuts } : {}) };
     } catch (reason) {
       this.writable = false;
@@ -163,6 +180,15 @@ export class HubPreferences {
     const runnerSelections = { ...this.value.runnerSelections };
     delete runnerSelections[id];
     this.update({ runnerSelections });
+  }
+  saveAccountAvatar(key: string, appearance: AccountAvatarAppearance) {
+    this.update({ accountAvatars: { ...this.value.accountAvatars, [key]: appearance } });
+  }
+  resetAccountAvatar(key: string) {
+    if (!Object.hasOwn(this.value.accountAvatars ?? {}, key)) return;
+    const accountAvatars = { ...this.value.accountAvatars };
+    delete accountAvatars[key];
+    this.update({ accountAvatars });
   }
   get logRetentionDays() { return this.value.hubLogRetentionDays ?? defaultRetentionDays; }
   get terminalTheme() { return this.value.terminalTheme ?? 'follow'; }
@@ -194,10 +220,12 @@ export class HubPreferences {
     if (!singleEntry) return;
     const runnerSelections = change.runnerSelections === undefined ? undefined : projectRunnerSelections(change.runnerSelections);
     if (change.runnerSelections !== undefined && !runnerSelections) return;
+    const accountAvatars = change.accountAvatars === undefined ? undefined : projectAccountAvatars(change.accountAvatars);
+    if (change.accountAvatars !== undefined && !accountAvatars) return;
     const shortcuts = change.shortcuts === undefined ? this.value.shortcuts : projectShortcuts(change.shortcuts);
     if (change.shortcuts !== undefined && !shortcuts) return;
     this.value = { ...this.value, ...change, singleEntry, ...(runnerSelections ? { runnerSelections } : {}),
-      ...(shortcuts ? { shortcuts } : {}) };
+      ...(shortcuts ? { shortcuts } : {}), ...(accountAvatars ? { accountAvatars } : {}) };
     if (!this.writable) return;
     const raw = JSON.stringify(this.value);
     if (raw === this.committed) return;

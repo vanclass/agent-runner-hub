@@ -13,6 +13,110 @@ async function seed(page, raw) {
     }
   }, { key, raw });
 }
+test('account avatar identity and defaults are deterministic', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { accountAvatarKey, accountAvatarPalette, accountAvatarIconIds, resolveAccountAvatar } =
+      await import('/src/hub/accountAvatars.ts');
+    const identity = { installationRoot: 'C:\\Runner\\', agent_id: 'codex', profile_name: 'Case' };
+    const equivalent = { ...identity, installationRoot: 'c:/runner' };
+    return { key: accountAvatarKey(identity), equivalentKey: accountAvatarKey(equivalent),
+      avatar: resolveAccountAvatar(identity), equivalentAvatar: resolveAccountAvatar(equivalent),
+      unicodeAvatar: resolveAccountAvatar({ ...identity, profile_name: '\u{1F98A}ops' }),
+      caseSensitive: accountAvatarKey({ ...identity, profile_name: 'case' }) !== accountAvatarKey(identity),
+      palette: accountAvatarPalette, icons: accountAvatarIconIds };
+  });
+  expect(result.key).toBe('["c:/runner","codex","Case"]');
+  expect(result.equivalentKey).toBe(result.key);
+  expect(result.avatar).toEqual({ backgroundColor: '#BC5540', content: { kind: 'text', text: 'C' } });
+  expect(result.equivalentAvatar).toEqual(result.avatar);
+  expect(result.unicodeAvatar).toEqual({ backgroundColor: '#E5B94C', content: { kind: 'text', text: '\u{1F98A}' } });
+  expect(result.caseSensitive).toBe(true);
+  expect(result.palette).toEqual(['#078E9C', '#356BC4', '#7755B5', '#C24C72', '#BC5540', '#B77920',
+    '#35804C', '#596574', '#32363F', '#E5B94C', '#A7C9EE', '#E8ADC6']);
+  expect(result.icons).toEqual(['user', 'cat', 'dog', 'bird', 'rabbit', 'fish', 'bot', 'ghost', 'star',
+    'moon', 'zap', 'flame', 'gem', 'heart', 'crown', 'rocket', 'gamepad-2', 'coffee']);
+});
+
+test('account avatar overrides round-trip and reset independently in legacy v1 preferences', async ({ page }) => {
+  const legacy = { ...defaults, theme: 'black', singleEntry: { runMode: 'issue-run' }, desktopWorkPopups: true };
+  await seed(page, JSON.stringify(legacy));
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { accountAvatarKey, accountAvatarPalette, resolveAccountAvatar } = await import('/src/hub/accountAvatars.ts');
+    const { HubPreferences, hubPreferencesKey } = await import('/src/hub/preferences.ts');
+    const identity = { installationRoot: '/runner', agent_id: 'codex', profile_name: 'profile' };
+    const identities = [identity, { ...identity, installationRoot: '/Runner' },
+      { ...identity, agent_id: 'claude' }, { ...identity, profile_name: 'Profile' }];
+    const keys = identities.map(accountAvatarKey);
+    const store = new HubPreferences();
+    const before = store.value;
+    store.saveAccountAvatar(keys[0], { content: { kind: 'text', text: '\u{1F98A}A' } });
+    store.saveAccountAvatar(keys[1], { backgroundColor: accountAvatarPalette[2] });
+    store.saveAccountAvatar(keys[2], { backgroundColor: '#a1B2c3', content: { kind: 'icon', iconId: 'gamepad-2' } });
+    store.saveAccountAvatar(keys[3], { content: { kind: 'text', text: 'P' } });
+    const restored = new HubPreferences();
+    const saved = restored.value;
+    const effective = resolveAccountAvatar(identity, saved.accountAvatars[keys[0]]);
+    const automatic = resolveAccountAvatar(identity);
+    restored.resetAccountAvatar(keys[0]);
+    const reloaded = new HubPreferences();
+    return { before, keys, saved, effective, automatic, reset: reloaded.value, issue: reloaded.issue,
+      afterReset: resolveAccountAvatar(identity, reloaded.value.accountAvatars[keys[0]]),
+      persisted: JSON.parse(localStorage.getItem(hubPreferencesKey)) };
+  });
+  expect(result.before).toEqual(legacy);
+  const [primary, otherRoot, otherProvider, otherProfile] = result.keys;
+  expect(new Set(result.keys).size).toBe(4);
+  const remaining = { [otherRoot]: { backgroundColor: '#7755B5' },
+    [otherProvider]: { backgroundColor: '#a1B2c3', content: { kind: 'icon', iconId: 'gamepad-2' } },
+    [otherProfile]: { content: { kind: 'text', text: 'P' } } };
+  const customText = { kind: 'text', text: '\u{1F98A}A' };
+  expect(result.saved).toEqual({ ...legacy, accountAvatars: { ...remaining, [primary]: { content: customText } } });
+  expect(result.effective).toEqual({ ...result.automatic, content: customText });
+  expect(result.reset).toEqual({ ...legacy, accountAvatars: remaining });
+  expect(result.persisted).toEqual(result.reset);
+  expect(result.afterReset).toEqual(result.automatic);
+  expect(result.issue).toBe('');
+});
+
+test('malformed account avatar data is rejected and protects the original preferences', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async defaults => {
+    const { accountAvatarKey } = await import('/src/hub/accountAvatars.ts');
+    const { HubPreferences, hubPreferencesKey } = await import('/src/hub/preferences.ts');
+    const key = accountAvatarKey({ installationRoot: '/runner', agent_id: 'codex', profile_name: 'profile' });
+    const valid = { content: { kind: 'icon', iconId: 'cat' } };
+    const invalidAppearances = [null, { backgroundColor: '#abc' }, { backgroundColor: '#12345g' },
+      { backgroundColor: '#11223344' }, { backgroundColor: '#123456\n' },
+      { content: { kind: 'text', text: '' } }, { content: { kind: 'text', text: '\u{1F98A}AB' } },
+      { content: { kind: 'text', text: '\uD800' } }, { content: { kind: 'icon', iconId: 'unknown' } },
+      { content: { kind: 'emoji', text: 'A' } }, { ...valid, token: 'fixture-secret' }];
+    const invalidMaps = [null, [], { '__invalid_key__': valid }, { '[ "/runner","codex","profile"]': valid },
+      { '["C:/RUNNER","codex","profile"]': valid }, { '["/runner","","profile"]': valid },
+      ...invalidAppearances.map(appearance => ({ [key]: appearance }))];
+    const protectedRecords = invalidMaps.map(accountAvatars => {
+      const raw = JSON.stringify({ ...defaults, theme: 'black', accountAvatars }, null, 2);
+      localStorage.setItem(hubPreferencesKey, raw);
+      const store = new HubPreferences();
+      const invalid = store.issue?.key === 'preferences.invalid' && store.value.theme === 'light';
+      store.saveAccountAvatar(key, valid);
+      store.resetAccountAvatar(key);
+      store.update({ language: 'ko' });
+      return invalid && localStorage.getItem(hubPreferencesKey) === raw;
+    });
+    localStorage.setItem(hubPreferencesKey, JSON.stringify(defaults));
+    const store = new HubPreferences();
+    const raw = localStorage.getItem(hubPreferencesKey);
+    for (const appearance of invalidAppearances) store.saveAccountAvatar(key, appearance);
+    store.saveAccountAvatar('invalid', valid);
+    store.update({ accountAvatars: { [key]: { content: { kind: 'text', text: 'ABC' } } } });
+    return { protectedRecords: protectedRecords.every(Boolean),
+      rejectedWrites: localStorage.getItem(hubPreferencesKey) === raw && store.value.accountAvatars === undefined };
+  }, defaults);
+  expect(result).toEqual({ protectedRecords: true, rejectedWrites: true });
+});
+
 test('user language and theme changes restore together in a fresh page', async ({ page, context }) => {
   await page.goto('/');
   await page.getByRole('combobox', { name: 'Language', exact: true }).selectOption('ko');
