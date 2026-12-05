@@ -28,7 +28,7 @@ export function submissionRejectionCode(receipt: SubmissionReceipt) {
 
 export const instructionCardKey = (instruction: string) => instruction.replace(/\s/g, '');
 
-type TerminalRow = { text: string; submitted: boolean };
+type TerminalRow = { text: string; submitted: boolean; firstRgb?: number; lastRgb?: number };
 
 // Runner's submitted-input frame uses the runner-submitted-card semantic style.
 function submittedCell(cell: IBufferCell | undefined) {
@@ -36,13 +36,21 @@ function submittedCell(cell: IBufferCell | undefined) {
     && cell.isFgRGB() && cell.getFgColor() === 0xffffff;
 }
 
-function submittedRow(line: IBufferLine, cell: IBufferCell, text: string) {
-  if (!text.trim()) return false;
+function terminalRow(line: IBufferLine, cell: IBufferCell): TerminalRow {
+  const text = line.translateToString(true);
+  if (!text.trim()) return { text, submitted: false };
+  const row: TerminalRow = { text, submitted: true };
+  let first = true;
   for (let column = 0; column < line.length; column++) {
     const current = line.getCell(column, cell);
-    if (current?.getChars().trim() && !submittedCell(current)) return false;
+    if (!current?.getChars().trim()) continue;
+    const rgb = current.isFgRGB() ? current.getFgColor() : undefined;
+    if (first) row.firstRgb = rgb;
+    first = false;
+    row.lastRgb = rgb;
+    row.submitted &&= !!submittedCell(current);
   }
-  return true;
+  return row;
 }
 
 export function submissionOutputRows(buffer: IBuffer, start: number): TerminalRow[] {
@@ -51,13 +59,16 @@ export function submissionOutputRows(buffer: IBuffer, start: number): TerminalRo
   for (let index = start; index <= buffer.baseY + buffer.cursorY; index++) {
     const line = buffer.getLine(index);
     if (!line) continue;
-    const text = line.translateToString(true);
-    const submitted = submittedRow(line, cell, text);
+    const row = terminalRow(line, cell);
     const prior = rows.at(-1);
     if (line.isWrapped && prior) {
-      prior.text += text;
-      if (text.trim()) prior.submitted &&= submitted;
-    } else rows.push({ text, submitted: submitted && !line.isWrapped });
+      if (!prior.text.trim()) prior.firstRgb = row.firstRgb;
+      prior.text += row.text;
+      if (row.text.trim()) {
+        prior.submitted &&= row.submitted;
+        prior.lastRgb = row.lastRgb;
+      }
+    } else rows.push({ ...row, submitted: row.submitted && !line.isWrapped });
   }
   return rows;
 }
@@ -89,6 +100,28 @@ function consoleGuidanceCount(rows: string[], expected: string[]) {
   })).length;
 }
 
+function rejectionTree(rows: TerminalRow[], start: number) {
+  const branches: string[] = [];
+  for (let index = start; index < rows.length;) {
+    const field = rows[index++];
+    if (!/^[\u251c\u2514]/.test(field.text)) break;
+    let text = field.text;
+    let endRgb = field.lastRgb;
+    // Runner can publish a physical CRLF within a styled tree field. Continue
+    // through the same span, stopping at another tree marker or output boundary.
+    while (index < rows.length && endRgb !== undefined) {
+      const next = rows[index];
+      if (!next.text || /^[\u2022\u251c\u2514]/.test(next.text) || next.firstRgb !== endRgb) break;
+      text += next.text;
+      endRgb = next.lastRgb;
+      index++;
+    }
+    if (text.startsWith('\u2514')) return { branches, action: text };
+    branches.push(text);
+  }
+  return { branches, action: '' };
+}
+
 export function hasSubmissionRejectionDiagnostic(lines: TerminalRow[], instruction: string,
   code: NonNullable<ReturnType<typeof submissionRejectionCode>>) {
   const card = instruction.trim().split(/\r\n?|\n/).map(instructionCardKey).join('\n');
@@ -108,24 +141,22 @@ export function hasSubmissionRejectionDiagnostic(lines: TerminalRow[], instructi
   const start = matchingEnds[0];
   let end = start;
   while (end < lines.length && !lines[end].submitted) end++;
-  const rows = lines.slice(start, end).map(row => instructionCardKey(row.text));
+  const rows = lines.slice(start, end).map(row => ({ ...row, text: instructionCardKey(row.text) }));
   if (code in subagentGuidance) {
-    return consoleGuidanceCount(rows, subagentGuidance[code as keyof typeof subagentGuidance]) === 1;
+    return consoleGuidanceCount(rows.map(row => row.text), subagentGuidance[code as keyof typeof subagentGuidance]) === 1;
   }
   const diagnostics: boolean[] = [];
   for (let index = 0; index < rows.length; index++) {
-    if (!rows[index].startsWith('\u2022')) continue;
-    let end = index + 1;
-    while (rows[end]?.startsWith('\u251c')) end++;
-    const branch = rows.slice(index + 1, end);
-    const reported = branch.find(row => /^\u251c[^:]+:TARGET_(BINDING_MISMATCH|REQUIRED)$/.test(row));
-    if (!reported) continue;
+    if (!rows[index].text.startsWith('\u2022')) continue;
+    const { branches, action } = rejectionTree(rows, index + 1);
+    const reported = branches.filter(row => /^\u251c[^:]+:TARGET_(BINDING_MISMATCH|REQUIRED)$/.test(row));
+    if (!reported.length) continue;
     const operation = code === 'TARGET_REQUIRED' ? 'resolve_prompt_target' : 'validate_target_binding';
-    const action = code === 'TARGET_REQUIRED' ? /^\u2514[^:]+:.*Target.*[.。]$/
-      : /^\u2514[^:]+:.*\/target.*\/clear/;
-    diagnostics.push(reported.endsWith(':' + code)
-      && branch.some(row => /^\u251c[^:]+:/.test(row) && row.endsWith(':' + operation))
-      && action.test(rows[end] ?? ''));
+    const guidance = code === 'TARGET_REQUIRED' ? /^\u2514[^:]+:.*Target.*[.。]$/
+      : /^\u2514[^:]+:.*\/target.*\/clear.*[.。]$/;
+    diagnostics.push(reported.length === 1 && reported[0].endsWith(':' + code)
+      && branches.some(row => /^\u251c[^:]+:/.test(row) && row.endsWith(':' + operation))
+      && guidance.test(action));
   }
   return diagnostics.length === 1 && diagnostics[0];
 }

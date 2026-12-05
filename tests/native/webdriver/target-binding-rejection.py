@@ -19,7 +19,7 @@ from tests.support.issue_run.session_ownership import init_repo
 from prompt_toolkit.history import InMemoryHistory
 from prompt_toolkit.input.defaults import create_pipe_input
 
-language, request_number, instruction, code = json.loads(sys.stdin.read())
+language, request_number, instruction, code, columns = json.loads(sys.stdin.read())
 guidance = {
     "TARGET_BINDING_MISMATCH": ("validate_target_binding", "/target", "/clear"),
     "TARGET_REQUIRED": ("resolve_prompt_target", "Target"),
@@ -37,7 +37,7 @@ with TemporaryDirectory(prefix="hub-target-binding-", dir=scratch) as temporary,
     output = io.StringIO()
     backend = build_retained_interactive_backend(
         is_tty=True, stdout=output, prompt_input=pipe, input_history=InMemoryHistory(),
-        terminal_size_provider=lambda: (100, 180),
+        terminal_size_provider=lambda: (100, columns),
         terminal_platform=create_terminal_platform(resolve_host_identity(system="Linux", machine="x86_64")),
         terminal_control_owner=TerminalControl(TerminalCapabilities(
             styled_color=True, cursor_movement=True, cursor_save_restore=True, line_erase=True,
@@ -109,7 +109,7 @@ with TemporaryDirectory(prefix="hub-target-binding-", dir=scratch) as temporary,
         print(json.dumps(dict(instruction=instruction, receipt=receipt, work=work, terminal=terminal,
                               card_end=card_end, guidance=list(facts),
                               attachment_preserved=attachment_preserved, retained_instruction=retained_instruction,
-                              entered_task_preparation=False, language=language)))
+                              entered_task_preparation=False, language=language, columns=columns)))
     finally:
         fixture.close()
         runner._auto_resume_service.stop_and_join("warning_fixture_cleanup")

@@ -34,8 +34,8 @@ async function settleTargetRejection(page, session, producerWork) {
 }
 
 export function registerComposerSubmission({ test, expect, transport, configure, create }) {
-  for (const [code, language] of [
-    ['TARGET_BINDING_MISMATCH', 'ko'], ['TARGET_REQUIRED', 'ko'],
+  for (const [code, language, columns = 180] of [
+    ['TARGET_BINDING_MISMATCH', 'ko', 80], ['TARGET_REQUIRED', 'ko'],
     ['TARGET_BINDING_REQUIRED', 'ko'], ['TARGET_BINDING_REQUIRED', 'en'],
     ['SUBAGENT_RUN_REPORT_REQUIRED', 'ko'], ['SUBAGENT_RUN_REPORT_REQUIRED', 'en'],
     ['SUBAGENT_RUN_SELECT_ROLE_OR_NEW_SESSION', 'en'],
@@ -74,7 +74,7 @@ export function registerComposerSubmission({ test, expect, transport, configure,
     expect(request.instruction).toBe(instruction);
     const script = fileURLToPath(new URL('../native/webdriver/target-binding-rejection.py', import.meta.url));
     const result = spawnSync(RUNNER_PYTHON, ['-B', script], {
-      input: JSON.stringify([language, request.work.submission_request_id, request.instruction, code]),
+      input: JSON.stringify([language, request.work.submission_request_id, request.instruction, code, columns]),
       encoding: 'utf8', timeout: 60_000, windowsHide: true,
       env: { ...process.env, PYTHONIOENCODING: 'utf-8',
         PYTHONPATH: [RUNNER_SOURCE_ROOT, resolve(RUNNER_SOURCE_ROOT, '..')].join(delimiter) },
@@ -98,7 +98,27 @@ export function registerComposerSubmission({ test, expect, transport, configure,
     await emit(trace.terminal.slice(0, trace.card_end));
     await expect.poll(async () => compact(await terminal())).toContain(compact(instruction));
     await expect(header).toContainText(code);
-    await emit(trace.terminal.slice(trace.card_end));
+    let diagnostic = trace.terminal.slice(trace.card_end);
+    if (mismatch) {
+      const physical = diagnostic.split('\r\n');
+      const plain = physical.map(row => row.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').trim());
+      const title = plain.findIndex(row => row.startsWith('• '));
+      const codeRow = plain.findIndex(row => row.startsWith('├ 코드:'));
+      const operation = plain.findIndex(row => row.includes('validate_target_binding'));
+      const action = plain.findIndex(row => row.startsWith('└ 조치:'));
+      expect(title).toBeGreaterThanOrEqual(0);
+      expect(codeRow).toBeGreaterThan(title + 2);
+      expect(plain[codeRow - 1]).toMatch(/^[^├└].+/);
+      expect(plain.slice(operation + 1, action)).toContainEqual(expect.stringMatching(/^[^├└].+/));
+      expect(plain[action]).toContain('/target');
+      expect(plain[action]).not.toContain('/clear');
+      expect(plain[action + 1]).toContain('/clear');
+      await emit(physical.slice(0, action + 1).join('\r\n') + '\r\n');
+      await expect.poll(async () => compact(await terminal())).toContain(compact(plain[action]));
+      await expect(header).toContainText(code);
+      diagnostic = physical.slice(action + 1).join('\r\n');
+    }
+    await emit(diagnostic);
     for (const fact of trace.guidance)
       await expect.poll(async () => compact(await terminal())).toContain(compact(fact));
     await expect(header).toHaveCount(0);
