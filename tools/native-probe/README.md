@@ -170,11 +170,11 @@ For consecutive Task Run admission, select `runner-task-target-release` with
 `--task-target` and `--task-next-target` set to distinct Targets. Use `workspace`
 for the installed Workspace or the exact key of a registered Project. Choose
 Targets where normal report-only Task Run settlement is authorized, including
-the Runner's ordinary report publication. The case uses the configured Windows
-user home for the installed SCM identity and a fresh Hub profile. Run with Task
-Run session reuse and Telegram settlement delivery disabled. The case observes
-both workloads and their Target releases on the same Hub tab and checks for
-automatic Hub configuration writes.
+the Runner's ordinary report publication and any configured Telegram settlement
+notifications. The case uses the configured Windows user home for the installed
+SCM identity and a fresh Hub profile. Disable Task Run session reuse. The case
+checks that Runner reports the Target as cleared after each workload, the same
+Hub tab displays it as unset, and Hub makes no automatic configuration writes.
 
 For IssueRun composer acceptance, select `runner-issue-discussion` and
 `runner-issue-brief` with this installed Runner. The Discussion case submits

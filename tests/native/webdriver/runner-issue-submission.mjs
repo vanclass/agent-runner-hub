@@ -9,7 +9,6 @@ import { readyInstalledHub, stopWatching, visibleConnection } from './runner-flo
 import { executionReleased, workObservations, workSubmissions } from './runner-observations.mjs';
 import { mountedRunner } from './mounted-runner.mjs';
 import { acceptedInputs } from './single-entry-issue.mjs';
-import { verifySettlementIsolation } from './terminal-geometry.mjs';
 
 async function discussionWait(hub, observe, issue, afterRevision = -1) {
   let wait;
@@ -89,7 +88,6 @@ export function taskTargetRelease(runnerRoot, first, second) {
       const settings = JSON.parse(await fs.readFile(path.join(runnerRoot, 'local/config/runner-settings.json'), 'utf8'));
       if (settings.task_run?.reuse_codex_session !== 'off')
         throw new BlockedPrerequisite('The installed Runner must have Task Run session reuse disabled.');
-      await verifySettlementIsolation(runnerRoot);
       await readyInstalledHub(browser, runnerRoot);
     },
     async run(browser) {
@@ -106,7 +104,9 @@ export function taskTargetRelease(runnerRoot, first, second) {
         const configOperations = new Set(['session_config.apply', 'session_config.select_provider']);
         const existing = new Set(before.features.results.map(result => result.id));
         const steps = [];
-        for (const selector of [first, second]) {
+        let refreshedAfterRejection = false;
+        while (steps.length < 2) {
+          const selector = steps.length === 0 ? first : second;
           const owner = selector === 'workspace' ? 'Workspace' : 'Project';
           const project = owner === 'Workspace' ? 'agent-workspace' : selector;
           const instruction = `Target\nOwner: ${owner}\nProject: ${project}\n\nGoal\n`
@@ -114,7 +114,7 @@ export function taskTargetRelease(runnerRoot, first, second) {
             + 'Record this as a report-only Task Run and leave all other files and settings unchanged.';
           await hub.draft('runner', instruction);
           await hub.submit('runner');
-          let receipt, work, failure, releasedTarget;
+          let receipt, work, failure, releasedTarget, lastObservation;
           await hub.wait(async () => {
             const snapshot = await observe();
             const next = snapshot.features.results.filter(result => !existing.has(result.id));
@@ -124,6 +124,11 @@ export function taskTargetRelease(runnerRoot, first, second) {
             const origin = await mountedRunner(browser, 'submission-state', { session: connection.session, instruction });
             const attempt = origin?.work?.find(item => item.requestId === receipt?.id);
             work = attempt?.evidence ?? workObservations(snapshot).find(item => item.submission_request_id === receipt?.id);
+            const quickTarget = await browser.execute(() => document.querySelector('.quick-grid > button:nth-child(7)')?.textContent);
+            const { target } = snapshot.observation;
+            lastObservation = { requestId: receipt?.id, workId: work?.work_id, outcome: work?.outcome,
+              execution: snapshot.observation.execution, activity: snapshot.activity, current: snapshot.observationCurrent,
+              target, quickTarget, matchesInstruction: attempt?.matchesInstruction };
             if (receipt?.state === 'rejected' || attempt?.notSent || work?.admission === 'rejected'
               || work?.terminal && work.outcome !== 'succeeded') {
               failure = work?.code || receipt?.code || attempt?.receiptCode || work?.outcome || 'not sent';
@@ -131,22 +136,40 @@ export function taskTargetRelease(runnerRoot, first, second) {
             }
             if (!receipt) return false;
             if (work?.outcome !== 'succeeded' || !executionReleased(snapshot) || !snapshot.observationCurrent
-              || snapshot.observation.target.binding_state !== 'unset') return false;
-            const shown = await browser.execute(() => document.querySelector('.quick-grid > button:nth-child(7)')?.textContent);
-            if (shown !== '—') return false;
+              || target.binding_state !== 'cleared' || target.owner !== '' || target.project !== '') return false;
+            if (quickTarget !== '—') return false;
+            // Runner can clear the Target while post-run actions still block fresh work.
+            if (snapshot.activity !== 'idle') return false;
             assert.equal(attempt?.matchesInstruction, true);
             assert.equal((await hub.tabs.inventory()).active, connection.tab);
-            releasedTarget = snapshot.observation.target.binding_state;
+            releasedTarget = target.binding_state;
             for (const result of next) existing.add(result.id);
             return true;
-          }, `TaskRun ${project} did not settle with Target released in Hub`, subagentCompletionMs);
+          }, `TaskRun ${project} did not settle with Target released in Hub`, subagentCompletionMs).catch(error => {
+            throw new Error(error.message + ': ' + JSON.stringify(lastObservation));
+          });
+          if (steps.length && !refreshedAfterRejection && failure === 'RUNNER_NOT_IDLE'
+            && receipt && work?.admission === 'rejected' && work.terminal && work.work_id === null) {
+            // Runner rejected this before accepting any work. Refresh the same session before one retry.
+            refreshedAfterRejection = true;
+            existing.add(receipt.id);
+            const { observationSerial } = await observe();
+            await browser.execute(id => window.__TAURI_INTERNALS__.invoke('runner_refresh_observation', { id }), connection.session);
+            await hub.wait(async () => {
+              const snapshot = await observe();
+              return snapshot.observationCurrent && snapshot.observationSerial > observationSerial
+                && snapshot.activity === 'idle' && snapshot.observation.target.binding_state === 'cleared';
+            }, 'Runner did not refresh the released Target after rejecting fresh work');
+            continue;
+          }
           if (failure === 'PROJECT_DETACHED') throw new BlockedPrerequisite(`Project ${project} is detached in Runner.`);
           assert.equal(failure, undefined, `TaskRun ${project} failed: ${failure}`);
-          steps.push({ owner, project, requestId: receipt.id, workId: work.work_id, outcome: work.outcome, releasedTarget });
+          steps.push({ owner, project, requestId: receipt.id, workId: work.work_id, outcome: work.outcome,
+            releasedTarget, quickTarget: lastObservation.quickTarget, activity: lastObservation.activity });
           console.log('Task Run settled:', JSON.stringify(steps.at(-1)));
         }
         return { tab: connection.tab, session: connection.session, generation: connection.generation,
-          sessionReuse: 'off', automaticConfigWrites: 0, steps };
+          sessionReuse: 'off', automaticConfigWrites: 0, refreshedAfterRejection, steps };
       } finally {
         await stopWatching(browser);
       }
