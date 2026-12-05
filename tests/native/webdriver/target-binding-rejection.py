@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 from pathlib import Path
 import io
 import json
@@ -5,6 +6,7 @@ import re
 import sys
 from tempfile import TemporaryDirectory
 import time
+from unittest.mock import patch
 
 from runner.commands.availability import CommandContext
 from runner.interactive.retained_backend import build_retained_interactive_backend
@@ -12,6 +14,8 @@ from runner.interactive.terminal_control import TerminalCapabilities, TerminalCo
 from runner.platform.host import resolve_host_identity
 from runner.platform.terminal import create_terminal_platform
 from runner.presentation.console import Console
+from runner.scm.backends.git.capabilities import GitCapabilities
+from runner.scm.core.capabilities import AccessReadiness, AccessReadinessResult
 from runner.session.local_control.extensions import FeatureDispatch
 from runner.session.local_control.work import WorkAPI, WorkRequest
 from tests.support.live_input import LiveWorkFixture
@@ -28,9 +32,19 @@ guidance = {
     "SUBAGENT_RUN_REPORT_REQUIRED": ("/handoff",),
     "SUBAGENT_RUN_SELECT_ROLE_OR_NEW_SESSION": ("/run",),
     "RESEARCH_INPUT_INVALID": ("RESEARCH_INPUT_INVALID",),
+    "ISSUE_RUN_SCM_CLIENT_UNAVAILABLE": (
+        "ISSUE_RUN_SCM_CLIENT_UNAVAILABLE", "fixture_client_unavailable",
+        "admit_configured_scm_client", "run_start_scm_admission", "Repair the configured SCM backend or source",
+    ),
 }[code]
 research = code == "RESEARCH_INPUT_INVALID"
-mode = "task-run" if code in {"TARGET_REQUIRED", "TARGET_BINDING_MISMATCH"} else "subagent-run"
+issue_admission = code == "ISSUE_RUN_SCM_CLIENT_UNAVAILABLE"
+if issue_admission:
+    mode = "issue-run"
+elif code in {"TARGET_REQUIRED", "TARGET_BINDING_MISMATCH"}:
+    mode = "task-run"
+else:
+    mode = "subagent-run"
 subagent = mode == "subagent-run"
 scratch = Path.cwd() / "temp"
 scratch.mkdir(exist_ok=True)
@@ -75,17 +89,42 @@ with TemporaryDirectory(prefix="hub-target-binding-", dir=scratch) as temporary,
         # Seed readiness without starting a provider or claiming a real session.
         context = CommandContext(run_mode=mode, lifecycle_state="INTERACTIVE_READY",
                                  account_setup_required=False, target_bound=bool(state.target.target))
-        api = WorkAPI(runner._local_work_evidence, runner._submit_api_prompt_instruction,
+        command_results = []
+
+        def submit(*args, **kwargs):
+            result = runner._submit_api_prompt_instruction(*args, **kwargs)
+            command_results.append(result)
+            return result
+
+        api = WorkAPI(runner._local_work_evidence, submit,
                       admit=lambda *_: context.instruction_work)
         request_id = int(request_number)
         dispatch = api.handle(WorkRequest("submit", instruction), state, None, request_id=request_id)
         assert isinstance(dispatch, FeatureDispatch), dispatch
         receipt = dispatch.receipt
-        dispatch.execute()
+        # Keep the real source-admission, command presentation and Work settlement paths.
+        readiness = patch.object(GitCapabilities, "access_readiness", return_value=AccessReadinessResult(
+            GitCapabilities.backend, AccessReadiness.UNAVAILABLE, error_reason="fixture_client_unavailable",
+        )) if issue_admission else nullcontext()
+        with readiness as check_readiness:
+            dispatch.execute()
         work = runner._local_work_evidence.snapshot(request_id)
         assert receipt["receipt"] == "dispatch_received", receipt
-        assert work["owner"] == "input_admission" and work["code"] == ("" if research else code), work
-        assert work["state"] == "rejected" and work["terminal"] and not work["work_id"] and not work["started_event_id"], work
+        assert work["code"] == ("" if research else code), work
+        assert not work["work_id"] and not work["started_event_id"], work
+        if issue_admission:
+            check_readiness.assert_called_once_with()
+            result, = command_results
+            assert result["status"] == "FAILURE" and result["failure_code"] == code, result
+            assert result.get("execution_outcome") != "not_started", result
+            assert work["owner"] == "submission_result" and not work["terminal"], work
+            assert work["state"] == work["admission"] == work["outcome"] == "unknown", work
+            result = {key: result.get(key) for key in (
+                "status", "failure_code", "failure_reason", "step", "operation", "execution_outcome",
+            )}
+        else:
+            result = None
+            assert work["owner"] == "input_admission" and work["state"] == "rejected" and work["terminal"], work
         assert not fixture.entered.is_set()
         attachment_preserved = any(ref.display_name == "draft.txt" for ref in runner.pending_references.references)
         assert attachment_preserved == (code == "TARGET_BINDING_MISMATCH")
@@ -101,6 +140,8 @@ with TemporaryDirectory(prefix="hub-target-binding-", dir=scratch) as temporary,
             else:
                 message = runner.localization.tr("subagent.rejected", code=code)
             facts = (message, *guidance)
+        elif issue_admission:
+            facts = guidance
         else:
             facts = (runner.localization.tr("input_rejected.title"), code, *guidance)
         cursor_shown = "\x1b[?25h"
@@ -119,6 +160,7 @@ with TemporaryDirectory(prefix="hub-target-binding-", dir=scratch) as temporary,
         card_end = len(card + boundary)
         print(json.dumps(dict(instruction=instruction, receipt=receipt, work=work, terminal=terminal,
                               card_end=card_end, guidance=list(facts),
+                              command_result=result,
                               attachment_preserved=attachment_preserved, retained_instruction=retained_instruction,
                               entered_task_preparation=False, language=language, columns=columns)))
     finally:
