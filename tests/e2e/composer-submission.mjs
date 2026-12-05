@@ -3,7 +3,140 @@ import { mountedRunner } from '../native/webdriver/mounted-runner.mjs';
 import { testBrowser } from './test-browser.mjs';
 import { HubActions } from '../native/webdriver/hub-actions.mjs';
 import { PNG } from 'pngjs';
+import { spawnSync } from 'node:child_process';
+import { delimiter, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+async function settleTargetRejection(page, session, producerWork) {
+  await page.waitForFunction(session => {
+    const f = window.__nativeFixture.sessions.get(session)?.feature;
+    return f?.work && f.work.state === 'dispatching';
+  }, session);
+  await page.evaluate(({ session, producerWork }) => {
+    const f = window.__nativeFixture;
+    const feature = f.sessions.get(session).feature;
+    const work = producerWork ?? { ...feature.work, event_id: feature.work.event_id + 1, state: 'rejected',
+      admission: 'rejected', outcome: 'rejected', terminal: true, owner: 'input_admission',
+      code: 'TARGET_BINDING_MISMATCH' };
+    if (producerWork && producerWork.observation_id !== feature.work.observation_id)
+      throw new Error('Runner trace request does not match Hub dispatch');
+    feature.work = work;
+    feature.observations.set(work.observation_id, work);
+    f.notify(session, 'work.changed', { change: 'updated', work });
+  }, { session, producerWork });
+}
+
 export function registerComposerSubmission({ test, expect, transport, configure, create }) {
+  test('Candidate renders the isolated Runner mismatch trace and restores the draft', async ({ page }, info) => {
+    const { RUNNER_SOURCE_ROOT, RUNNER_PYTHON } = process.env;
+    test.skip(!RUNNER_SOURCE_ROOT || !RUNNER_PYTHON, 'Requires the local Runner source and Python environment');
+    test.setTimeout(90_000);
+    await transport(page, undefined, { work: true, auto: true, workMode: 'dispatch', clipboard: true });
+    await configure(page); await create(page);
+    await chooseQuick(page, 'Run Mode', 'Task Run');
+    const browser = testBrowser(page, expect);
+    const { session } = await mountedRunner(browser, 'identity');
+    const input = page.locator('.runner-composer textarea');
+    await new HubActions(browser).attachments.dropPaths('runner', ['/fixture/draft.txt']);
+    const instruction = 'Target\nOwner: Project\nProject: Fixture\n\nReject this exact draft';
+    await input.fill(instruction);
+    await input.press('Enter');
+    const pending = await page.waitForFunction(session => {
+      const feature = window.__nativeFixture.sessions.get(session)?.feature;
+      return feature?.work?.state === 'dispatching' && {
+        work: feature.work, instruction: feature.requests.findLast(r => r.operation === 'work.submit').instruction,
+      };
+    }, session);
+    const request = await pending.jsonValue();
+    expect(request.instruction).toBe(instruction);
+    const script = fileURLToPath(new URL('../native/webdriver/target-binding-rejection.py', import.meta.url));
+    const result = spawnSync(RUNNER_PYTHON, ['-B', script], {
+      input: JSON.stringify(['ko', request.work.submission_request_id, request.instruction]),
+      encoding: 'utf8', timeout: 60_000, windowsHide: true,
+      env: { ...process.env, PYTHONIOENCODING: 'utf-8',
+        PYTHONPATH: [RUNNER_SOURCE_ROOT, resolve(RUNNER_SOURCE_ROOT, '..')].join(delimiter) },
+    });
+    expect(result.error, result.stderr).toBeUndefined();
+    expect(result.status, result.stderr).toBe(0);
+    const trace = JSON.parse(result.stdout);
+    expect(trace.receipt.work).toEqual(expect.objectContaining({
+      observation_id: request.work.observation_id, state: 'dispatching', work_id: null,
+    }));
+    expect(trace.work).toEqual(expect.objectContaining({ state: 'rejected', started_event_id: 0, work_id: null }));
+    expect(trace.attachment_preserved).toBe(true);
+    await info.attach('runner-submission.json', { body: result.stdout, contentType: 'application/json' });
+    await settleTargetRejection(page, session, { ...trace.work, event_id: request.work.event_id + 1 });
+    await expect(page.locator('.runner-output-diagnostic')).toContainText('TARGET_BINDING_MISMATCH');
+    await page.evaluate(({ session, text }) => window.__nativeFixture.emit(session, text),
+      { session, text: trace.terminal });
+    const terminal = async () => (await mountedRunner(browser, 'buffer')).full;
+    for (const fact of ['TARGET_BINDING_MISMATCH', 'validate_target_binding', '/target', '/clear'])
+      await expect.poll(terminal).toContain(fact);
+    await expect(page.locator('.runner-output-diagnostic')).toHaveCount(0);
+    await page.getByRole('button', { name: 'Restore failed draft', exact: true }).click();
+    await expect(input).toHaveValue(trace.instruction);
+    await expect(page.locator('.attachment-chip')).toContainText('draft.txt');
+    await info.attach('runner-terminal.txt', { body: await terminal(), contentType: 'text/plain' });
+  });
+
+  test('Runner shows a mismatch warning until the same submission has terminal guidance', async ({ page }) => {
+    await transport(page, undefined, { work: true, auto: true, workMode: 'dispatch', clipboard: true });
+    await configure(page); await create(page);
+    await chooseQuick(page, 'Run Mode', 'Task Run');
+    const browser = testBrowser(page, expect);
+    const { session } = await mountedRunner(browser, 'identity');
+    const input = page.locator('.runner-composer textarea');
+    const header = page.locator('.runner-output-diagnostic');
+    const instruction = 'Target\nOwner: Project\nProject: Fixture\n\nReject this exact draft';
+    const body = '\r\n• Input rejected\r\n  ├ Code: TARGET_BINDING_MISMATCH\r\n'
+      + '  ├ Operation: validate_target_binding\r\n  └ Action: Use /target or /clear.\r\n';
+    const showOutput = text => page.evaluate(({ session, text }) =>
+      window.__nativeFixture.emit(session, text), { session, text });
+    const card = '\r\n' + instruction.replaceAll('\n', '\r\n') + '\r\n';
+    await showOutput(card + body);
+    await expect.poll(async () => (await mountedRunner(browser, 'buffer')).full).toContain('/clear');
+    await new HubActions(browser).attachments.dropPaths('runner', ['/fixture/draft.txt']);
+    await input.fill(instruction);
+    await input.press('Enter');
+    await settleTargetRejection(page, session);
+    await expect(header).toContainText('TARGET_BINDING_MISMATCH');
+    await showOutput(body);
+    await expect(header).toContainText('TARGET_BINDING_MISMATCH');
+    await showOutput(card + body);
+    await expect(header).toHaveCount(0);
+    await page.getByRole('button', { name: 'Restore failed draft', exact: true }).click();
+    await expect(input).toHaveValue(instruction);
+    await expect(page.locator('.attachment-chip')).toContainText('draft.txt');
+  });
+
+  test('Repeated Task Run mismatch can use fresh output before the rejection arrives', async ({ page }) => {
+    await transport(page, undefined, { work: true, auto: true, workMode: 'dispatch' });
+    await configure(page); await create(page);
+    await chooseQuick(page, 'Run Mode', 'Task Run');
+    const browser = testBrowser(page, expect);
+    const { session } = await mountedRunner(browser, 'identity');
+    const input = page.locator('.runner-composer textarea');
+    const instruction = 'Target\nOwner: Project\nProject: Fixture\n\nRepeat the same draft';
+    const restore = page.getByRole('button', { name: 'Restore failed draft', exact: true });
+    for (const attempt of [1, 2]) {
+      await input.fill(instruction);
+      await input.press('Enter');
+      await page.waitForFunction(session =>
+        window.__nativeFixture.sessions.get(session)?.feature.work?.state === 'dispatching', session);
+      const output = '\r\n' + instruction.replaceAll('\n', '\r\n') + '\r\n'
+        + '\r\n• Input rejected\r\n  ├ Code: TARGET_BINDING_MISMATCH\r\n'
+        + '  ├ Operation: validate_target_binding\r\n  └ Action: Use /target or /clear.\r\n';
+      await page.evaluate(({ session, output }) => window.__nativeFixture.emit(session, output), { session, output });
+      await expect.poll(async () => (await mountedRunner(browser, 'buffer')).full.match(/\/clear/g)?.length)
+        .toBe(attempt);
+      await settleTargetRejection(page, session);
+      await expect(restore).toBeVisible();
+      await expect(page.locator('.runner-output-diagnostic')).toHaveCount(0);
+      await restore.click();
+      await expect(input).toHaveValue(instruction);
+    }
+  });
+
   for (const mode of ['Pure Direct Run', 'Direct Run', 'Issue Run', 'Subagent Run']) {
     test(`Runner tab forwards ${mode} text and shows a rejection before Work exists`, async ({ page }) => {
       await transport(page, undefined, { work: true, auto: true, workMode: 'rejected-before-work' });

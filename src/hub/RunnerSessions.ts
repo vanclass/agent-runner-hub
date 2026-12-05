@@ -11,7 +11,8 @@ import { RunnerControl, commandNamed, isRunnerCommand, typedRunArguments, type C
 import { RunnerReferenceSelection } from './referenceSelection';
 import type { RunnerRemovalRisk, RunnerRemovalTarget, RunnerView } from './model';
 import { SingleEntry, idleReason, type EntryDefaults } from './singleEntry';
-import { FailedSubmissionDrafts, SubmissionQueue, submissionOutcome, type SubmissionReceipt } from './runnerSubmission';
+import { FailedSubmissionDrafts, hasTargetBindingDiagnostic, isTargetBindingRejection,
+  SubmissionQueue, submissionOutcome, type SubmissionReceipt } from './runnerSubmission';
 import { RunnerWorkspace, type RunnerTabRecord } from './RunnerWorkspace';
 import type { RecoveryOutcome } from './RunnerRecovery';
 import { RunnerNavigation, type DomainDisplay, type RunnerDrop, type RunMode } from './RunnerNavigation';
@@ -67,7 +68,10 @@ export class RunnerSession {
   private readonly submissions = new SubmissionQueue();
   readonly failedDrafts = new FailedSubmissionDrafts();
   private readonly receipts = new Map<SubmissionReceipt, { selection?: RunnerReferenceSelection;
-    restore: (staged?: boolean) => void; detail: RunnerView['detail'] }>();
+    restore: (staged?: boolean, retainText?: boolean) => void; detail: RunnerView['detail'] }>();
+  private submissionOutput?: { marker?: IMarker; instruction: string; receipt?: WorkAttempt;
+    detail?: RunnerView['detail']; confirmed?: boolean };
+  private submissionOutputAmbiguous = false;
   private draftRevision = 0;
 
   readonly input: RunnerInput;
@@ -175,7 +179,10 @@ export class RunnerSession {
       && [...this.receipts].find(([receipt, submission]) => submission.detail === detail && 'notSent' in receipt);
     const messages: RunnerHeaderMessage[] = [];
     const add = (text: HubText | undefined, source: object) => { if (text) messages.push({ source, text }); };
-    if (rejectedWork) add(msg('lifecycle.submissionRejected', { code: detail.values?.code }), detail);
+    if (rejectedWork) {
+      if (!this.submissionOutput?.confirmed || this.submissionOutput.detail !== detail)
+        add(msg('lifecycle.submissionRejected', { code: detail.values?.code }), detail);
+    }
     else if (typeof detail === 'object' && ['lifecycle.submissionBlocked', 'lifecycle.submissionResult',
       'work.inputRejected', 'runtime.session.deliveryFailure'].includes(detail.key)) add(detail, detail);
     else if (detail && ['failed', 'exited'].includes(this.view.status))
@@ -317,7 +324,10 @@ export class RunnerSession {
       (cols, rows) => this.presentation.resize(cols, rows));
     this.input = new RunnerInput(this.terminal, text => this.queue(new TextEncoder().encode(text)),
       () => this.protocolChanged(), this.logViewport.handleKey);
-    this.parsed = this.terminal.onWriteParsed(() => this.protocolChanged());
+    this.parsed = this.terminal.onWriteParsed(() => {
+      this.protocolChanged();
+      if (this.confirmTargetDiagnostic()) this.changed();
+    });
   }
   private update(change: Partial<RunnerView>) { this.view = { ...this.view, ...change }; this.changed(); }
   private observeRestoration() {
@@ -575,6 +585,8 @@ export class RunnerSession {
     if (this.disposed || this.tabRecord) throw new HubError(msg('spare.unavailable', { reason: msg('spare.changed') }));
     if (this.presentationRetired) {
       this.presentation.beginNewTab();
+      this.submissionOutput?.marker?.dispose();
+      this.submissionOutput = undefined;
       this.presentationRetired = false;
       this.control.work.beginPresentation();
       this.control.config.beginPresentation();
@@ -608,6 +620,40 @@ export class RunnerSession {
     this.draftRevision++;
     this.view = { ...this.view, draft: '' };
   }
+  private beginSubmissionOutput(instruction: string) {
+    if (this.submissionOutputAmbiguous) return;
+    const previous = this.submissionOutput;
+    // An unapplied diagnostic from an earlier dispatch cannot prove a later rejection.
+    if (previous?.receipt && (previous.receipt.uncertain
+      || isTargetBindingRejection(previous.receipt) && !previous.confirmed)) {
+      this.submissionOutputAmbiguous = true;
+      previous.marker?.dispose();
+      this.submissionOutput = undefined;
+      return;
+    }
+    previous?.marker?.dispose();
+    const output: NonNullable<RunnerSession['submissionOutput']> = {
+      instruction, marker: this.terminal.registerMarker(),
+    };
+    this.submissionOutput = output;
+    return output;
+  }
+  private confirmTargetDiagnostic() {
+    const output = this.submissionOutput;
+    if (!output?.receipt || output.confirmed || !isTargetBindingRejection(output.receipt)
+      || output.marker?.isDisposed || !output.marker) return false;
+    const buffer = this.terminal.buffer.normal;
+    if (this.terminal.buffer.active.type !== 'normal') return false;
+    const lines = [];
+    for (let index = output.marker.line; index <= buffer.baseY + buffer.cursorY; index++) {
+      const line = buffer.getLine(index);
+      if (line) lines.push(line.translateToString(true));
+    }
+    if (!hasTargetBindingDiagnostic(lines.join('\n'), output.instruction)) return false;
+    output.confirmed = true;
+    output.marker.dispose();
+    return true;
+  }
   private observeSubmission() {
     for (const [receipt, submission] of this.receipts) {
       const { selection, restore } = submission;
@@ -621,8 +667,12 @@ export class RunnerSession {
       }
       this.receipts.delete(receipt);
       this.view = { ...this.view, detail };
+      if (this.submissionOutput?.receipt === receipt) {
+        this.submissionOutput.detail = detail;
+        this.confirmTargetDiagnostic();
+      }
       selection?.finishSubmission(state === 'delivered');
-      if (state === 'rejected') restore('brief' in receipt && receipt.staged);
+      if (state === 'rejected') restore('brief' in receipt && receipt.staged, isTargetBindingRejection(receipt));
       else selection?.dispose();
     }
   }
@@ -697,7 +747,8 @@ export class RunnerSession {
   }
 
   private async deliverSubmission(text: string, run: string | undefined, brief: boolean,
-    destination: SubmissionDestination | undefined, selection: RunnerReferenceSelection | undefined, restore: (staged?: boolean) => void) {
+    destination: SubmissionDestination | undefined, selection: RunnerReferenceSelection | undefined,
+    restore: (staged?: boolean, retainText?: boolean) => void) {
     const { control } = this;
     let receipt: SubmissionReceipt;
     if (!selection) {
@@ -709,7 +760,10 @@ export class RunnerSession {
     } else {
       await this.prepareInstruction(brief, destination, selection);
       const lease = selection.deliveryLease;
+      const output = !brief && control.snapshot.observation?.run_mode === 'task-run'
+        ? this.beginSubmissionOutput(text) : undefined;
       receipt = brief ? await control.brief.submit(text, lease) : await control.work.submit(text, lease);
+      if (output && 'notSent' in receipt) output.receipt = receipt;
       if (!selection.ownsPendingReferences) selection.finishSubmission(false);
     }
     const { detail } = this.submissionResult(receipt);
@@ -878,6 +932,7 @@ export class RunnerSession {
     this.geometry?.dispose();
     this.parsed.dispose();
     this.processOutputStart?.dispose();
+    this.submissionOutput?.marker?.dispose();
   }
   dispose() {
     if (this.disposed) return this.cleanup ?? Promise.resolve();
