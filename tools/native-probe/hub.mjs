@@ -56,7 +56,8 @@ export async function runProbe(args, { smoke = false } = {}) {
   if (process.platform === 'win32') {
     cases.push(runnerTabMenu(runnerRoot), instanceStorage(runnerRoot), desktopWorkToastsCase, desktopWorkToastClickCase,
       workloadExportToastCase, workloadManagementCase(runnerRoot),
-      workloadActionsCase(runnerRoot), workloadActionsCase(runnerRoot, 'workload-reissue'), workloadActionsCase(runnerRoot, 'workload-recovery'),
+      workloadActionsCase(runnerRoot), workloadActionsCase(runnerRoot, 'workload-reissue'),
+      workloadActionsCase(runnerRoot, 'workload-recovery'), workloadActionsCase(runnerRoot, 'workload-issue-recovery'),
       projectManagementCase(runnerRoot), projectManagementCase(runnerRoot, false),
       projectManagementCase(runnerRoot, true, true), projectManagementCase(runnerRoot, true, false, true),
       projectManagementCase(runnerRoot, true, false, false, { rename: true }));

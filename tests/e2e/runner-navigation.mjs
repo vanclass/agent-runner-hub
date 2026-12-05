@@ -14,6 +14,109 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     await chooseAppPreference(page, 'view', 'domain', value);
     await page.keyboard.press('Escape');
   }
+  async function workloadPlacementFixture(page, promoted) {
+    await page.evaluate(async promoted => {
+      const native = window.__TAURI_INTERNALS__, invoke = native.invoke, fixture = window.__nativeFixture;
+      const state = window.__workloadPlacement = { updates: [], standby: 'pty-' + fixture.count() };
+      const enable = id => {
+        const { features } = fixture.sessions.get(id).control;
+        features.recovery = { version: 1, operations: ['recovery.adopt'], families: ['issue-run'] };
+        features.workloadActions = { version: 1, operations: ['workload.reissue', 'workload.settle'] };
+      };
+      if (promoted) {
+        enable(state.standby);
+        await fixture.publish(state.standby);
+      }
+      native.invoke = async (command, args) => {
+        if (command === 'plugin:event|emit_to' && args.event === 'workload-action-update')
+          state.updates.push(args.payload);
+        if (command === 'runner_feature' && ['recovery.adopt', 'workload.reissue', 'workload.settle'].includes(args.request.request.operation)) {
+          state.dispatched = structuredClone(args);
+          return { state: 'submitted', id: 7900, generation: fixture.sessions.get(args.id).control.features.generation };
+        }
+        const result = await invoke(command, args);
+        if (command === 'pty_open') enable(result);
+        return result;
+      };
+    }, promoted);
+  }
+  async function startWorkloadPlacement(page, action) {
+    const reference = { version: 1, family: 'issue-run', issue_run_id: 'ir-41',
+      created_by_runner_session_id: 'origin', creation_provenance_digest: 'a'.repeat(64) };
+    const selection = action === 'settle' ? { candidate_id: 'task-fixture', evidence: 'b'.repeat(64) }
+      : { issue_run_id: 'ir-41', evidence: 'b'.repeat(64) };
+    const operation = { recover: 'recovery.adopt', reissue: 'workload.reissue', settle: 'workload.settle' }[action];
+    const fields = { api_version: 1, ...(action === 'recover' ? { reference } : { selection }) };
+    await page.evaluate(({ action, operation, fields }) => {
+      window.__nativeFixture.nativeEvent('workload-action-start', {
+        id: 'workload-placement', action, candidate: { eligible: true, delivery: { operation, fields } },
+      });
+    }, { action, operation, fields });
+    await expect.poll(() => page.evaluate(() => window.__workloadPlacement.dispatched))
+      .toMatchObject({ request: { request: { ...fields, operation } } });
+    return { reference, selection };
+  }
+  async function finishWorkloadPlacement(page, scenario, action, proof, promoted) {
+    await page.evaluate(async ({ scenario, action, proof, promoted }) => {
+      const { dispatched, standby } = window.__workloadPlacement, fixture = window.__nativeFixture;
+      if ((dispatched.id === standby) !== promoted) throw new Error('Unexpected standby ownership');
+      const { operation } = dispatched.request.request;
+      const result = { id: 7900, feature: dispatched.request.feature, operation, phase: 'completed',
+        state: scenario === 'failed' ? 'failure' : scenario === 'unverified' ? 'outcome-unknown' : 'accepted',
+        admission: 'queued', reply: { outcome_unknown: scenario === 'unverified' } };
+      if (action === 'recover') Object.assign(result.reply, { reference: proof.reference, run_mode: 'issue-run',
+        recovery_status: { cancelled: 'cancelled', failed: 'blocked', unverified: 'unverified' }[scenario] ?? 'recovered' });
+      if (action === 'reissue') Object.assign(result.reply, { selection: proof.selection, original_issue_run_id: 'ir-41',
+        new_issue_run_id: 'ir-42', execution_outcome: 'not_started', run_mode: 'issue-run' });
+      if (action === 'settle') Object.assign(result.reply, { selection: proof.selection, outcome: 'success', worktree_absent: true });
+      fixture.sessions.get('pty-1').control.features.results.push(result);
+      await fixture.publish('pty-1');
+      const { control } = fixture.sessions.get(dispatched.id);
+      if (scenario === 'superseded') control.runnerSessionId = 'competing-runner';
+      control.features.results.push(result);
+      await fixture.publish(dispatched.id);
+    }, { scenario, action, proof, promoted });
+  }
+  for (const scenario of ['fresh', 'promoted', 'cancelled', 'failed', 'unverified', 'superseded', 'reissue', 'settle']) {
+    test(`navigation places the exact Workload Management destination (${scenario})`, async ({ page }) => {
+      const action = scenario === 'reissue' || scenario === 'settle' ? scenario : 'recover';
+      await transport(page, undefined, { auto: true, work: true, tray: true });
+      await configure(page);
+      await create(page);
+      const peer = await page.locator('.runner-row.active').getAttribute('data-runner-id');
+      await expect.poll(() => page.evaluate(() => window.__nativeFixture.count())).toBe(2);
+      await expect.poll(() => page.evaluate(() => window.__nativeFixture.acknowledgements.some(a => a.id === 'pty-2'))).toBe(true);
+      await display(page, 'run-mode');
+      const promoted = scenario !== 'fresh';
+      await workloadPlacementFixture(page, promoted);
+      const proof = await startWorkloadPlacement(page, action);
+      const destination = await page.locator('.runner-row').evaluateAll(
+        (rows, peer) => rows.find(r => r.dataset.runnerId !== peer)?.dataset.runnerId, peer);
+      expect(destination).toBeTruthy();
+      const tab = page.locator(`.runner-row[data-runner-id="${destination}"]`);
+      const present = () => page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).presentation);
+      await expect(domain(page, action === 'settle' ? 'task-run' : 'issue-run').locator(tab)).toBeVisible();
+      expect((await present()).affinities[destination]).not.toBe('issue-run');
+      expect((await present()).executedModes).toEqual([]);
+
+      await finishWorkloadPlacement(page, scenario, action, proof, promoted);
+      const expected = { fresh: 'recovered', promoted: 'recovered', failed: 'blocked',
+        cancelled: 'cancelled', unverified: 'unverified', superseded: 'outcome_unknown', reissue: 'allocated', settle: 'settled' }[scenario];
+      const finished = () => page.evaluate(() => window.__workloadPlacement.updates.find(r => r.stage === 'finished'));
+      await expect.poll(finished).toMatchObject({ id: 'workload-placement', outcome: expected });
+      const confirmed = ['recovered', 'allocated'].includes(expected);
+      await expect(domain(page, confirmed ? 'issue-run' : 'task-run').locator(tab)).toBeVisible();
+      expect((await present()).affinities[destination]).toBe(confirmed ? 'issue-run' : 'task-run');
+      expect((await present()).affinities[peer]).toBe('task-run');
+      expect((await present()).executedModes).toEqual([]);
+      await expect(page.locator('.runner-row.active')).toHaveAttribute('data-runner-id', expected === 'recovered' ? destination : peer);
+      expect(await page.evaluate(() => [...window.__nativeFixture.sessions.values()]
+        .flatMap(session => session.feature.requests).filter(request => request.operation === 'work.submit'))).toEqual([]);
+      if (scenario === 'reissue') expect((await finished()).result).toMatchObject({
+        original_issue_run_id: 'ir-41', new_issue_run_id: 'ir-42', execution_outcome: 'not_started',
+      });
+    });
+  }
   async function publish(page, pty, mode, started = true, outcome = 'succeeded') {
     await page.evaluate(async ({ pty, mode, started, outcome }) => {
       const { terminalWork } = await import('/tests/fixtures/work.ts');

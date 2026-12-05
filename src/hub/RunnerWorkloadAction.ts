@@ -3,10 +3,12 @@ import { errorText, HubError, msg, tr } from './i18n';
 import type { Json } from './projectManagement';
 import { controlTiming, type RunnerControl } from './runnerControl';
 import {
-  record, type ConfigDesired, type FeatureAdmission, type FeatureResult, type StructuredInteraction,
+  record, same, type ConfigDesired, type FeatureAdmission, type FeatureResult, type StructuredInteraction,
 } from './runnerConfigContract';
 import { configuredTarget } from './runnerConfigDefaults';
-import { actionDelivery, type WorkloadActionInput, type WorkloadActionStart, type WorkloadActionUpdate } from './workloadManagement';
+import { actionDelivery, type WorkloadActionInput, type WorkloadActionStart, type WorkloadActionUpdate,
+  type WorkloadDelivery } from './workloadManagement';
+import type { RunMode } from './RunnerNavigation';
 
 const terminal = (receipt: FeatureResult) =>
   receipt.phase === 'completed' || ['accepted', 'rejected', 'failure', 'not-sent', 'outcome-unknown'].includes(receipt.state);
@@ -16,6 +18,33 @@ const projection = (reply: unknown): StructuredInteraction | undefined =>
     ? reply.interaction as StructuredInteraction : undefined;
 const unsupportedInteraction = (reply: unknown) =>
   record(reply) && record(reply.interaction) && reply.interaction.state === 'unsupported';
+
+function requestedMode({ operation, fields }: WorkloadDelivery): RunMode | undefined {
+  if (operation === 'workload.reissue' && record(fields.selection)
+    && typeof fields.selection.issue_run_id === 'string' && /^ir-[1-9][0-9]*$/.test(fields.selection.issue_run_id))
+    return 'issue-run';
+  if (operation !== 'recovery.adopt' || !record(fields.reference)) return;
+  const { family } = fields.reference;
+  if (family === 'task-run' || family === 'issue-run' || family === 'subagent-run') return family;
+}
+
+function confirmedMode(receipt: FeatureResult, delivery: WorkloadDelivery): RunMode | undefined {
+  const { reply } = receipt;
+  if (receipt.phase !== 'completed' || !record(reply) || reply.outcome_unknown !== false) return;
+  const { fields, operation } = delivery;
+  const mode = requestedMode(delivery);
+  if (operation === 'recovery.adopt' && receipt.state === 'accepted' && reply.recovery_status === 'recovered'
+    && record(fields.reference) && same(fields.reference, reply.reference)) {
+    if (mode && (reply.run_mode == null || reply.run_mode === mode)) return mode;
+    if (fields.reference.family === 'direct-run' && (reply.run_mode === 'direct-run' || reply.run_mode === 'pure-direct-run'))
+      return reply.run_mode;
+  }
+  if (operation === 'workload.reissue' && mode === 'issue-run' && record(fields.selection)
+    && same(fields.selection, reply.selection) && reply.original_issue_run_id === fields.selection.issue_run_id
+    && typeof reply.new_issue_run_id === 'string' && /^ir-[1-9][0-9]*$/.test(reply.new_issue_run_id)
+    && reply.new_issue_run_id !== reply.original_issue_run_id && reply.outcome !== 'cancelled'
+    && (reply.run_mode == null || reply.run_mode === mode)) return mode;
+}
 
 function resultOf(receipt: FeatureResult, action: WorkloadActionStart['action']) {
   const reply = record(receipt.reply) ? receipt.reply : {};
@@ -55,6 +84,11 @@ export class RunnerWorkloadAction {
     if (input.id === this.start.id) this.handleInput?.(input);
   }
 
+  get placementMode() {
+    const delivery = actionDelivery(this.start.action, this.start.candidate);
+    return delivery && requestedMode(delivery);
+  }
+
   supportedBy(control: RunnerControl) {
     const { action, candidate } = this.start;
     const delivery = actionDelivery(action, candidate);
@@ -66,7 +100,7 @@ export class RunnerWorkloadAction {
       && typeof reference.family === 'string' && features.recovery.families?.includes(reference.family) === true;
   }
 
-  async execute(control: RunnerControl) {
+  async execute(control: RunnerControl, ownsTab: () => boolean, place: (mode: RunMode) => void) {
     const { action, candidate } = this.start;
     const delivery = actionDelivery(action, candidate);
     if (!delivery) return { outcome: 'not_sent', diagnostic: { failure_code: 'WORKLOAD_CANDIDATE_UNAVAILABLE' } };
@@ -74,8 +108,15 @@ export class RunnerWorkloadAction {
     const initial = await control.fresh(true);
     const id = control.sessionId, generation = initial.features?.generation;
     const feature = action === 'recover' ? 'recovery' : 'workload_actions';
-    const current = () => !!id && control.sessionId === id && control.snapshot.features?.generation === generation
-      && !control.tabClosing && control.snapshot.state !== 'disconnected';
+    const reference = delivery.fields.reference;
+    const successor = action === 'recover' && record(reference) && reference.family === 'direct-run'
+      ? reference.session_id : undefined;
+    const current = () => {
+      const { runnerSessionId, state, features } = control.snapshot;
+      return ownsTab() && !!id && control.sessionId === id && features?.generation === generation
+        && !control.tabClosing && state !== 'disconnected'
+        && (runnerSessionId === initial.runnerSessionId || !!successor && runnerSessionId === successor);
+    };
     if (!current() || !this.supportedBy(control))
       return { outcome: 'not_sent', diagnostic: { failure_code: 'WORKLOAD_ACTION_UNSUPPORTED' } };
 
@@ -112,15 +153,22 @@ export class RunnerWorkloadAction {
     const receipt = () => control.snapshot.features?.results.find(result =>
       result.id === requestId && result.feature === feature && result.operation === delivery.operation);
     const settled = () => {
+      if (!current()) return false;
       const result = receipt();
-      return result && terminal(result) ? result : !current() ? false : undefined;
+      return result && terminal(result) ? result : undefined;
+    };
+    const finish = (result: FeatureResult) => {
+      if (!current()) return unknown;
+      const mode = confirmedMode(result, delivery);
+      if (mode) place(mode);
+      return resultOf(result, action);
     };
 
     try {
       const finalResult = control.when(settled);
       const pending = await control.when(() => settled() ?? (receipt()?.state === 'pending-interaction' ? true : undefined));
       if (!pending) return unknown;
-      if (pending !== true) return resultOf(pending, action);
+      if (pending !== true) return finish(pending);
       if (!control.snapshot.features?.interaction)
         return { ...unknown, diagnostic: { failure_code: 'WORKLOAD_INTERACTION_UNAVAILABLE' } };
       const response = await control.interaction({ operation: 'interaction.observe' });
@@ -140,7 +188,7 @@ export class RunnerWorkloadAction {
         });
         const next = await Promise.race([input, finalResult]);
         if (!next) return unknown;
-        if (!('input' in next)) return resultOf(next, action);
+        if (!('input' in next)) return finish(next);
         if (settled() !== undefined) break;
         this.publish({ stage: 'running', requestId });
         const reply = await control.interaction({
@@ -159,7 +207,7 @@ export class RunnerWorkloadAction {
         return { ...unknown, diagnostic: { failure_code: response.code ?? unknown.diagnostic.failure_code } };
       }
       const final = await finalResult;
-      return final ? resultOf(final, action) : unknown;
+      return final ? finish(final) : unknown;
     } finally {
       this.handleInput = undefined;
     }

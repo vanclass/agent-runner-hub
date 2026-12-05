@@ -133,7 +133,10 @@ test('typed workload delivery uses the operation receipt without a slash-command
     };
     const action = new RunnerWorkloadAction({ action: 'settle',
       candidate: { eligible: true, delivery: { operation: 'workload.settle', fields } } }, () => {});
-    return { fields, requests, accepted: await action.execute(control), rejected: await action.execute(control) };
+    const execute = () => action.execute(control, () => true, () => {
+      throw new Error('Settle should not confirm navigation placement');
+    });
+    return { fields, requests, accepted: await execute(), rejected: await execute() };
   });
   expect(evidence.requests).toEqual(Array(2).fill({ id: 'owned-pty',
     request: { feature: 'workload_actions', request: { ...evidence.fields, operation: 'workload.settle' } } }));

@@ -28,12 +28,16 @@ async function openManager(hub, compact = false) {
   assert.equal(await browser.execute(() => document.querySelector('#application-menu-panel') === null), true);
   await hub.wait(async () => (await browser.getWindowHandles()).includes(label), 'Workload Management did not open');
   await browser.switchToWindow(label);
+  await hub.wait(() => hub.dom.state('.workload-pages button'), 'Workload Management controls did not render');
 }
 
 async function press(browser, parent, text) {
   return browser.execute((parent, text) => {
     const button = Array.from(document.querySelectorAll(parent + ' button')).find(node => node.textContent.trim() === text);
-    if (!button || button.disabled) throw new Error('Unavailable control: ' + text);
+    if (!button || button.disabled) {
+      const buttons = Array.from(document.querySelectorAll(parent + ' button'), node => node.textContent.trim());
+      throw new Error('Unavailable control ' + text + ' in ' + parent + ' with buttons ' + JSON.stringify(buttons));
+    }
     button.click();
   }, parent, text);
 }
@@ -225,6 +229,9 @@ export const workloadManagementCase = root => defineNativeCase({
     if (!root) throw new BlockedPrerequisite('Pass --runner-root for the existing Runner.');
     await readyHub(browser);
     const hub = new HubActions(browser);
+    await hub.settings.edit('language', 'en');
+    await hub.wait(async () => (await hub.settings.appearance()).language === 'en',
+      'English labels did not settle in the isolated Hub profile');
     await hub.installationPath(root);
     const result = await hub.verifyInstallation();
     assert.equal(result.rejection, null, JSON.stringify(result));
@@ -348,18 +355,18 @@ export const workloadManagementCase = root => defineNativeCase({
   },
 });
 
-async function prepareActionDestination(hub, root) {
+async function prepareActionDestination(hub, root, mode = 'issue-run') {
   const tab = await hub.tabs.add('runner');
   let active;
   await hub.wait(async () => (active = await hub.observations.active())?.fresh,
     'Disposable destination Runner was not ready');
   const connection = await ownedConnection(hub.browser, root, active.identity.session);
   let before;
-  await hub.edit('mode', 'issue-run');
+  await hub.edit('mode', mode);
   await hub.wait(async () => {
     before = (await hub.observations.snapshot(connection)).observation;
-    return before.run_mode === 'issue-run';
-  }, 'Disposable destination did not enter Issue Run mode');
+    return before.run_mode === mode;
+  }, 'Disposable destination did not enter ' + mode);
   if (before.target.owner !== 'Workspace') {
     await hub.edit('target', { binding_state: 'bound', owner: 'Workspace', project: '' });
     await hub.wait(async () => {
@@ -376,6 +383,7 @@ async function prepareActionDestination(hub, root) {
 
 async function selectActionCandidate(hub, open, record, action, identity) {
   await open(action);
+  if (action === 'recover') await press(hub.browser, '.workload-scopes', 'Issue Run');
   if (action === 'settle') {
     const selector = 'select[aria-label="Project"]';
     let project;
@@ -418,6 +426,8 @@ async function selectedAction({ hub, root, open, record, action, identity, onRec
   await browser.switchToWindow('main');
   const { connection, before } = await prepareActionDestination(hub, root);
   const reissue = action === 'reissue';
+  const priorTabs = (await hub.tabs.inventory()).domains.flatMap(domain => domain.tabs).map(item => item.id);
+  if (reissue) await hub.settings.edit('domainDisplay', 'run-mode');
   const row = await selectActionCandidate(hub, open, record, action, identity);
   const status = '.workload-action-status[aria-label="' + (reissue ? 'Reissue' : 'Settle') + '"]';
   const rendering = await waitForAction(hub, status);
@@ -433,7 +443,15 @@ async function selectedAction({ hub, root, open, record, action, identity, onRec
   const { reply } = receipts[0];
   onReceipt?.(reply);
   assert.ok(shown, JSON.stringify({ ...rendering, receipt: receipts[0] }));
-  if (reissue) verifyReissueResult(record, reply, native.observation, rendering.banner);
+  if (reissue) {
+    verifyReissueResult(record, reply, native.observation, rendering.banner);
+    const placed = (await hub.tabs.inventory()).domains.find(domain => domain.id === 'issue-run')
+      ?.tabs.filter(tab => !priorTabs.includes(tab.id)) ?? [];
+    assert.equal(placed.length, 1, 'Reissue did not appear under Issue Run');
+    await hub.tabs.select(placed[0].id);
+    assert.equal((await hub.observations.active())?.identity.session, connection.session);
+    await hub.settings.edit('domainDisplay', 'unified');
+  }
   else {
     assert.equal(reply.task_number, record.task);
     assert.ok(rendering.banner.includes('Task ' + record.task), rendering.banner);
@@ -448,6 +466,33 @@ async function selectedAction({ hub, root, open, record, action, identity, onRec
     before: { target: before.target, mode: before.run_mode },
     after: { target: native.observation.target, mode: native.observation.run_mode, model, reasoning_effort },
     receipt: receipts[0], rendering, screenshot };
+}
+
+async function selectedIssueRecovery({ hub, root, open, record }) {
+  const { browser } = hub;
+  await browser.switchToWindow('main');
+  await prepareActionDestination(hub, root, 'task-run');
+  await hub.settings.edit('domainDisplay', 'run-mode');
+  await selectActionCandidate(hub, open, record, 'recover', record.original);
+  const status = '.workload-action-status[aria-label="Recover"]';
+  const rendering = await waitForAction(hub, status);
+  assert.ok(await hub.dom.state(status + ' [data-status="recovered"]'), JSON.stringify(rendering));
+  await browser.switchToWindow('main');
+  let active, placed;
+  await hub.wait(async () => {
+    active = await hub.observations.active();
+    const { active: id, domains } = await hub.tabs.inventory();
+    placed = domains.find(domain => domain.id === 'issue-run')?.tabs.find(tab => tab.id === id);
+    return !!placed && active?.fresh && active.observation.run_mode === 'issue-run';
+  }, 'The active recovered tab did not appear under Issue Run');
+  const connection = await ownedConnection(browser, root, active.identity.session);
+  const native = await hub.observations.snapshot(connection);
+  const receipt = native.features.results.find(result => result.operation === 'recovery.adopt'
+    && result.state === 'accepted' && result.reply?.reference?.issue_run_id === record.original);
+  assert.equal(receipt?.reply?.recovery_status, 'recovered');
+  assert.equal(workSubmissions(native).length, 0);
+  assert.equal(native.observation.execution.owned_execution_alive, false);
+  return { tab: placed.id, mode: native.observation.run_mode, receipt, rendering };
 }
 
 function verifyReissueResult(record, reply, observation, banner) {
@@ -502,6 +547,7 @@ export const workloadActionsCase = (root, id = 'workload-actions') => {
     }
     seedStarted = true;
     const record = await fixtureOperation('selected-actions', id);
+    if (id === 'workload-issue-recovery') return selectedIssueRecovery({ hub, root, open, record });
     const observations = {};
     const failures = {};
     try {

@@ -39,7 +39,7 @@ type AllocationRequest = {
   token?: symbol;
   provider?: string;
   eligible?: (session: RunnerSession) => boolean;
-  placement?: { kind: 'manual' | 'entry'; mode: RunMode };
+  placement?: { kind: 'manual' | 'provisional'; mode: RunMode };
 };
 function submissionDestination({ run_mode, target, context_location }: RunnerObservation) {
   return { run_mode, target, root: context_location?.kind === 'direct_root' ? context_location.path : undefined };
@@ -990,7 +990,7 @@ export class RunnerSessions {
     this.savedSelections = { ...savedSelections };
     this.entry = new SingleEntry(() => [...this.sessions.values()],
       (location, token, provider, mode) => {
-        const allocated = this.allocate({ location, token, provider, placement: mode ? { kind: 'entry', mode } : undefined });
+        const allocated = this.allocate({ location, token, provider, placement: mode ? { kind: 'provisional', mode } : undefined });
         const { session } = allocated;
         const id = session.view.id;
         return { ...allocated, settlePlacement: (verifiedMode?: string) => {
@@ -1373,7 +1373,7 @@ export class RunnerSessions {
   }
   private addSession(session: RunnerSession, placement?: AllocationRequest['placement']) {
     const id = session.view.id;
-    if (placement?.kind === 'entry') this.navigation.beginPlacement(id, placement.mode);
+    if (placement?.kind === 'provisional') this.navigation.beginPlacement(id, placement.mode);
     if (placement?.kind === 'manual') {
       this.navigation.requestPlacement(id, placement.mode);
       prepareNewTabMode(session, placement.mode);
@@ -1412,17 +1412,24 @@ export class RunnerSessions {
     if (!installation || !actionDelivery(start.action, start.candidate))
       return actionError(new HubError(msg('workloads.actionUnavailable')));
     const token = Symbol(start.action);
+    const mode = flow.placementMode;
     const { session, launched } = this.allocate({
       location: installation.root, token, eligible: session => flow.supportedBy(session.control),
+      placement: mode ? { kind: 'provisional', mode } : undefined,
     });
+    const id = session.view.id;
+    const ownsTab = () => !this.disposed && this.get(id) === session && session.ownsAssignment(token);
     try {
       publish({ stage: 'allocating', runner: session.view.name });
       await launched;
       await waitForActionDestination(session.control);
-      const result = await flow.execute(session.control);
-      const tab = this.get(session.view.id) === session ? session.view.id : undefined;
-      return { ...result, tab };
+      const result = await flow.execute(session.control, ownsTab, verifiedMode => {
+        if (mode) this.navigation.settlePlacement(id, session.control.work, verifiedMode);
+        else this.navigation.confirmMode(id, session.control.work, verifiedMode);
+      });
+      return { ...result, tab: ownsTab() ? id : undefined };
     } finally {
+      if (mode) this.navigation.settlePlacement(id, session.control.work);
       session.release(token);
     }
   }

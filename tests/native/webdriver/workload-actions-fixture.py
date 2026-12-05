@@ -136,7 +136,7 @@ def retire_reissue(storage, record, fresh):
     issue = storage.canonical_issue_run_root(fresh)
     allocation = IssueRunPaths(issue.parent).process_lock_path("allocation")
     with workload_lock(allocation, session=False):
-        evidence, selection = capture_reference(issue, storage, validate_git=True)
+        evidence, selection = capture_reference(issue, storage)
         container = discussion_source_container(evidence, storage.discussion_sources_root)
         descriptor = load_json(Path(evidence["path"]))
         # This repository and its Git pins have the same disposable fixture owner.
