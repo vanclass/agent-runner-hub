@@ -870,7 +870,14 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
   });
 
   test('global restart success preserves the selected tab and requested settings without replay', async ({ page }) => {
-    await transport(page, undefined, { auto: true, work: true }); await configure(page); await create(page);
+    await transport(page, undefined, { auto: true, work: true, accountUsage: true });
+    await configure(page); await create(page);
+    await page.evaluate(() => window.__nativeFixture.notify('pty-1', 'account.usage.changed', {
+      agent_id: 'codex', profile_name: 'retained', account_label: 'Retained account',
+      observed_at_unix_us: 25, observations: { weekly_remaining_percent: '42' },
+    }));
+    const weekly = page.getByRole('region', { name: 'Account Usage' }).getByRole('meter', { name: 'Weekly' });
+    await expect(weekly).toHaveAttribute('aria-valuetext', '42%');
     const id = await page.locator('.runner-row').getAttribute('data-runner-id');
     const before = await quickField(page, 'Run Mode').textContent();
     await page.getByRole('textbox', { name: 'Runner instructions', exact: true }).fill('keep unsent');
@@ -884,6 +891,7 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
     await expect(quickField(page, 'Run Mode')).toHaveText(before);
     await page.locator('.single-entry').click();
     await expect(restartGroup(page)).toHaveCount(0);
+    await expect(weekly).toHaveAttribute('aria-valuetext', '42%');
     await openAppMenu(page, 'runner');
     await expect(appItem(page, 'restart-all')).toBeEnabled();
     expect(await page.evaluate(() => [...window.__nativeFixture.sessions.values()].flatMap(s => s.feature?.requests ?? []).filter(r => r.operation === 'work.submit').length)).toBe(0);

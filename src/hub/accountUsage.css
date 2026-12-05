@@ -28,4 +28,4 @@
 .account-usage-quota[data-color='red'] { --usage-fill: var(--usage-low); }
 .account-usage-quota .account-usage-value > :last-child { color: var(--usage-fill); }
 .account-usage-meter[data-awaiting='true'] > div { background: repeating-linear-gradient(120deg, var(--usage-fill) 0 3px, transparent 3px 5px); }
-.account-usage-awaiting, .account-usage-error { margin: 0; font-size: 11px; color: var(--attention); overflow-wrap: anywhere; }
+.account-usage-awaiting { margin: 0; font-size: 11px; color: var(--attention); overflow-wrap: anywhere; }

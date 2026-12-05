@@ -9,22 +9,30 @@ const precision = '29.12345678901234567890123456789';
 export function registerAccountUsage({ test, expect, transport, configure, create }) {
   const send = (page, id, payload) => page.evaluate(({ id, topic, payload }) =>
     window.__nativeFixture.notify(id, topic, payload), { id, topic, payload });
-  const restored = page => page.evaluate(async () => {
-    const { HubAccountUsage } = await import('/src/hub/HubAccountUsage.ts');
-    return new HubAccountUsage().getSnapshot();
-  });
+  const usageKey = 'agent-runner-hub.account-usage.v1';
+  const savedUsage = page => page.evaluate(key => localStorage.getItem(key), usageKey);
 
-  test('account usage follows the hidden spare and inactive Runners across account switches and Hub reload', async ({ page }) => {
+  test('account usage follows pooled and inactive Runners within one Hub lifetime', async ({ page }) => {
     await transport(page, undefined, { auto: true, work: true, accountUsage: true });
+    await page.addInitScript(({ key, legacy }) => {
+      if (sessionStorage.getItem(key)) return;
+      sessionStorage.setItem(key, 'seeded');
+      localStorage.setItem(key, JSON.stringify(legacy));
+    }, { key: usageKey, legacy: [{
+      agent_id: 'codex', profile_name: 'Case', account_label: 'Persisted Label',
+      observations: { weekly_remaining_percent: field('99', 100) },
+    }] });
     await configure(page);
+    const usage = page.getByRole('region', { name: 'Account Usage' });
+    await expect(usage).toHaveCount(0);
+    expect(await savedUsage(page)).toBeNull();
     await expect(page.locator('.runner-row')).toHaveCount(0);
     await send(page, 'pty-1', sample('codex', 'Case', 10, {
       five_hour_remaining_percent: precision, five_hour_resets_at: 1234.25,
     }, 'Original Label'));
-    await expect.poll(() => restored(page)).toEqual([{
-      agent_id: 'codex', profile_name: 'Case', account_label: 'Original Label',
-      observations: { five_hour_remaining_percent: field(precision, 10), five_hour_resets_at: field(1234.25, 10) },
-    }]);
+    await expect(usage.getByText('Original Label')).toBeVisible();
+    await expect(usage.getByRole('meter', { name: '5-hour' }))
+      .toHaveAttribute('aria-valuetext', `${precision}% · Awaiting update`);
 
     await create(page);
     await create(page);
@@ -41,35 +49,35 @@ export function registerAccountUsage({ test, expect, transport, configure, creat
       five_hour_remaining_percent: null, weekly_remaining_percent: '65', account_credit_balance: '1.000000000000000007E-20',
     }, 'Older Label'));
     await send(page, 'pty-2', sample('codex', 'case', 21, { weekly_resets_at: 2000.5 }));
-    const expected = [
-      { agent_id: 'codex', profile_name: 'Case', account_label: 'New Label', observations: {
-        five_hour_remaining_percent: field(null, 20), weekly_remaining_percent: field('0', 30),
-        five_hour_resets_at: field(1234.25, 10), available_reset_credits: field(0, 30),
-        account_credit_balance: field('1.000000000000000007E-20', 20),
-      } },
-      { agent_id: 'claude', profile_name: 'Case', account_label: 'Case', observations: {
-        five_hour_remaining_percent: field('0', 25),
-      } },
-      { agent_id: 'codex', profile_name: 'case', account_label: 'case', observations: {
-        weekly_resets_at: field(2000.5, 21),
-      } },
-    ];
-    await expect.poll(() => restored(page)).toEqual(expected);
+    const codex = usage.locator('.account-usage-provider').filter({ has: page.getByRole('heading', { name: 'Codex' }) });
+    const claude = usage.locator('.account-usage-provider').filter({ has: page.getByRole('heading', { name: 'Claude' }) });
+    const merged = codex.getByRole('listitem').filter({ hasText: 'New Label' });
+    await expect(codex.getByRole('listitem')).toHaveCount(2);
+    await expect(claude.getByText('Case', { exact: true })).toBeVisible();
+    await expect(claude.getByRole('meter', { name: '5-hour' })).toHaveAttribute('aria-valuetext', '0%');
+    await expect(merged.getByRole('meter', { name: '5-hour' })).toHaveCount(0);
+    await expect(merged.getByRole('meter', { name: 'Weekly' })).toHaveAttribute('aria-valuetext', '0%');
+    await expect(merged).toContainText('1.000000000000000007E-20');
+    expect(await savedUsage(page)).toBeNull();
 
     await inactive.click({ button: 'middle' });
     await page.getByRole('dialog').locator('.tab-close-confirm').click();
     await expect(page.locator('.runner-row')).toHaveCount(1);
+    await expect(usage.getByRole('listitem')).toHaveCount(3);
+    await expect(merged.getByRole('meter', { name: 'Weekly' })).toHaveAttribute('aria-valuetext', '0%');
     await page.reload();
     await expect(page.locator('.runner-row')).toHaveCount(1);
     await expect.poll(() => page.evaluate(() => window.__nativeFixture.observed.has('pty-1'))).toBe(true);
+    await expect(usage).toHaveCount(0);
     await send(page, 'pty-1', sample('codex', 'Case', 19, {
       five_hour_remaining_percent: '75', weekly_resets_at: null,
-    }, 'Stale Label'));
-    expected[0].observations.weekly_resets_at = field(null, 19);
-    await expect.poll(() => restored(page)).toEqual(expected);
+    }, 'Fresh Label'));
+    await expect(usage.getByText('Fresh Label')).toBeVisible();
+    await expect(usage.getByRole('listitem')).toHaveCount(1);
+    await expect(usage.getByRole('meter', { name: '5-hour' })).toHaveAttribute('aria-valuetext', '75%');
   });
 
-  test('account usage store publishes read-only updates, persists removal and accepts registration again', async ({ page }) => {
+  test('account usage store publishes immutable snapshots and accepts registration after removal', async ({ page }) => {
     await page.goto('/');
     const result = await page.evaluate(async ({ initial, invalid, later }) => {
       const { HubAccountUsage } = await import('/src/hub/HubAccountUsage.ts');
@@ -83,11 +91,12 @@ export function registerAccountUsage({ test, expect, transport, configure, creat
       store.receive({ ...initial, observations: { weekly_remaining_percent: '90' } });
       const tieRetained = store.getSnapshot() === first;
       const removed = store.remove(initial.agent_id, initial.profile_name);
-      const afterRemoval = new HubAccountUsage().getSnapshot();
+      const afterRemoval = store.getSnapshot();
       store.receive(later);
       unsubscribe();
       const frozen = [first, first[0], first[0].observations, first[0].observations.weekly_remaining_percent].every(Object.isFrozen);
-      return { sizes, invalidIgnored, tieRetained, removed, afterRemoval, frozen, restored: new HubAccountUsage().getSnapshot() };
+      return { sizes, invalidIgnored, tieRetained, removed, afterRemoval, frozen,
+        registered: store.getSnapshot(), fresh: new HubAccountUsage().getSnapshot() };
     }, {
       initial: sample('codex', 'Profile', 25, { weekly_remaining_percent: precision }),
       invalid: sample('codex', 'Profile', 26, { weekly_remaining_percent: '100.000000000000000000001' }),
@@ -95,7 +104,8 @@ export function registerAccountUsage({ test, expect, transport, configure, creat
     });
     expect(result).toEqual({
       sizes: [1, 0, 1], invalidIgnored: true, tieRetained: true, removed: true, afterRemoval: [], frozen: true,
-      restored: [{ agent_id: 'codex', profile_name: 'Profile', account_label: 'Profile',
+      fresh: [],
+      registered: [{ agent_id: 'codex', profile_name: 'Profile', account_label: 'Profile',
         observations: { five_hour_remaining_percent: field('0', 24) } }],
     });
   });
@@ -105,13 +115,20 @@ export function registerAccountUsage({ test, expect, transport, configure, creat
     await configure(page);
     await create(page);
     await send(page, 'pty-1', sample('codex', 'Profile', 25, { weekly_remaining_percent: '0' }));
-    expect(await restored(page)).toEqual([]);
     await expect(page.getByRole('region', { name: 'Account Usage' })).toHaveCount(0);
     await expect(page.locator('.sidebar-groups')).toHaveCount(0);
     await expect(page.locator('textarea[data-instruction]')).toBeEnabled();
   });
   test('account usage frees its sidebar space after the last removal and re-registers on observation', async ({ page }) => {
     await transport(page, undefined, { auto: true, work: true, accountUsage: true });
+    await page.addInitScript(key => {
+      localStorage.setItem(key, 'legacy usage');
+      const remove = Storage.prototype.removeItem;
+      Storage.prototype.removeItem = function (entry) {
+        if (entry === key) throw new DOMException('Fixture cleanup failure', 'SecurityError');
+        return remove.call(this, entry);
+      };
+    }, usageKey);
     await configure(page);
     await create(page);
     const usage = page.getByRole('region', { name: 'Account Usage' });
@@ -131,7 +148,7 @@ export function registerAccountUsage({ test, expect, transport, configure, creat
     await expect(container).toHaveCount(0);
     expect(await sidebarGap()).toBe(0);
     await expect(page.getByRole('button', { name: 'Single Entry', exact: true })).toBeFocused();
-    expect(await restored(page)).toEqual([]);
+    expect(await savedUsage(page)).toBe('legacy usage');
 
     await send(page, 'pty-1', observation);
     await expect(usage.getByRole('button', { name: 'Account Usage', exact: true }))
@@ -281,30 +298,18 @@ export function registerAccountUsage({ test, expect, transport, configure, creat
     await expect(remove).toHaveCSS('opacity', '0');
     await usage.getByText('Account 1', { exact: true }).hover();
     await expect(remove).toHaveCSS('opacity', '1');
-    await page.evaluate(() => {
-      const save = Storage.prototype.setItem;
-      Storage.prototype.setItem = function (key, value) {
-        if (key === 'agent-runner-hub.account-usage.v1') {
-          Storage.prototype.setItem = save;
-          throw new DOMException('Fixture write failure', 'QuotaExceededError');
-        }
-        return save.call(this, key, value);
-      };
-    });
+    const preferences = () => page.evaluate(() => localStorage.getItem('agent-runner-hub.preferences.v1'));
+    const beforeRemoval = await preferences();
     await toggle.focus();
     await page.keyboard.press('Tab');
     await expect(remove).toBeFocused();
     await expect(remove).toHaveCSS('opacity', '1');
     await page.keyboard.press('Enter');
-    await expect(usage.getByRole('alert')).toContainText('Could not remove');
-    await expect(usage.getByRole('listitem')).toHaveCount(5);
-    await page.keyboard.press('Enter');
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await expect(usage.getByRole('listitem')).toHaveCount(4);
     await expect(toggle).toBeFocused();
-    await page.reload();
-    await expect(usage.getByRole('listitem')).toHaveCount(4);
-    await expect.poll(() => page.evaluate(() => window.__nativeFixture.observed.has('pty-1'))).toBe(true);
+    expect(await preferences()).toBe(beforeRemoval);
+    expect(await savedUsage(page)).toBeNull();
     await send(page, 'pty-1', data(1));
     await expect(usage.getByRole('listitem')).toHaveCount(5);
     await expect(usage.getByText('Account 1', { exact: true })).toBeAttached();

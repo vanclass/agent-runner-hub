@@ -15,3 +15,10 @@ export const hubStorage: HubStorage = transientHub ? memoryStorage() : {
   getItem: key => localStorage.getItem(key),
   setItem: (key, value) => localStorage.setItem(key, value),
 };
+
+export function discardLegacyAccountUsage() {
+  if (transientHub) return;
+  try {
+    localStorage.removeItem('agent-runner-hub.account-usage.v1');
+  } catch { /* Live usage is independent of legacy storage cleanup. */ }
+}

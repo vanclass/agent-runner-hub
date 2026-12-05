@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { transientHub } from './hubStorage';
+import { discardLegacyAccountUsage, transientHub } from './hubStorage';
 import { RunnerSessions } from './RunnerSessions';
 import { useHubWindowLifecycle } from './useHubWindowLifecycle';
 import { Sidebar } from './Sidebar';
@@ -38,6 +38,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
   });
   const { t, tr } = useHubTranslation();
   const [accountUsage] = useState(() => new HubAccountUsage());
+  useEffect(discardLegacyAccountUsage, []);
   const usageGroup = useAccountUsageGroup(accountUsage);
   const [sessions] = useState(() => {
     const owner = new RunnerSessions(preferences.value.singleEntry,

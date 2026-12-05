@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useReducer, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useReducer, useSyncExternalStore } from 'react';
 import type { HubAccountUsage, TrackedAccount } from './HubAccountUsage';
 import type { SidebarGroupRegistration } from './SidebarGroup';
 import { i18n, t, useHubTranslation } from './i18n';
@@ -70,7 +70,6 @@ function AccountQuota({ quota, observations, now }: {
 function AccountRow({ account, store, now, onRemoved }: {
   account: TrackedAccount; store: UsageStore; now: number; onRemoved: () => void;
 }) {
-  const [failed, setFailed] = useState(false);
   const { observations } = account;
   const credits = observations.available_reset_credits;
   const balance = observations.account_credit_balance;
@@ -81,8 +80,7 @@ function AccountRow({ account, store, now, onRemoved }: {
         aria-label={t('accountUsage.removeNamed', { name: account.account_label })}
         onClick={event => {
           const focused = event.currentTarget === document.activeElement;
-          if (!store.remove(account.agent_id, account.profile_name)) setFailed(true);
-          else if (focused) onRemoved();
+          if (store.remove(account.agent_id, account.profile_name) && focused) onRemoved();
         }}>
         <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7">
           <path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7" />
@@ -98,7 +96,6 @@ function AccountRow({ account, store, now, onRemoved }: {
       <div className="account-usage-value" title={observedTooltip(balance)}>
         <span>{t('accountUsage.balance')}</span><span>{balance.value}</span>
       </div>}
-    {failed && <p className="account-usage-error" role="alert">{t('accountUsage.removeFailed')}</p>}
   </li>;
 }
 

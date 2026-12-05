@@ -848,8 +848,7 @@
     "resetObserved": "Reset schedule last observed: {{time}}",
     "awaitingUpdate": "Awaiting update",
     "remove": "Remove from Account Usage",
-    "removeNamed": "Remove {{name}} from Account Usage",
-    "removeFailed": "Could not remove this account. Try again."
+    "removeNamed": "Remove {{name}} from Account Usage"
   },
   "sidebar": {
     "runnerName": "Runner name",

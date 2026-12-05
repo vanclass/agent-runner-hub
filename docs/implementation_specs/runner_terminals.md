@@ -377,7 +377,7 @@ disconnect path.
 
 Terminal scrolling stays inside xterm. `ComposerPresentation.tsx` owns both composers' three-row initial height, upward growth and measured workspace limit, reserving about three log rows plus output chrome, generated previews and the activity footer. Attachment metadata and text scroll in separate bounded regions; outer composer containers do not scroll. Resize, content changes and remounting recalculate geometry. Submission compacts the editor; retained draft edits expand it again. Draft, submission and reference state remain with their respective entry owners. Focused checks are `tests/e2e/log-viewport.mjs`, `composer-submission.mjs` and `composer-attachments.mjs`; browser wheel simulation and native programmatic scrolling do not establish physical wheel behavior.
 
-Account usage notifications use the same authenticated channel and have a separate [Hub-wide state and persistence owner](account_usage.md).
+Account usage notifications use the same authenticated channel and feed a separate [Hub-wide in-memory store](account_usage.md).
 
 Both composers share the Runner Python-whitespace classifier. Windows `Client.command` validates the slash envelope, single-line text and 4096-byte limit. Runner resolves command and alias identity, eligibility and arguments. The original text travels once through authenticated command control. Hub consumes the correlated result and its observation when present, and displays Runner output through the original terminal stream. Hub-side dispatch and communication failures appear in Activity.
 

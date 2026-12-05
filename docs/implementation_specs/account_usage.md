@@ -6,11 +6,11 @@ The Windows native Local Control client includes `account.usage.changed` from so
 
 `Hub.tsx` creates one `HubAccountUsage` store and supplies its receiver to all Runner sessions, including inactive tabs, pooled Runners, restored sessions and restart replacements. The event's account identifies the observation even if the Runner's current selection has changed.
 
-## Merge, restoration and removal
+## Merge and removal
 
 The store keys each account by the exact, case-sensitive `agent_id` and `profile_name` pair and retains a separate `account_label` from the newest sample. Each supplied field carries its own `observed_at_unix_us`. A newer sample replaces only the fields it supplies. An older sample can fill a field with older or missing evidence, and the first retained value wins a timestamp tie. Explicit null records unavailability at that time. Zero remains a value, reset timestamps are independent of percentages, and decimal strings retain the exact received text.
 
-The store restores tracked accounts and field timestamps from the dedicated `agent-runner-hub.account-usage.v1` key in [the instance's Hub storage](hub_preferences.md#independent-preference-storage). A transient process begins with empty history and keeps new observations in memory. Runner process shutdown, tab removal and selection changes do not remove tracked accounts. `subscribe` and `getSnapshot` expose immutable, reactive account snapshots. `remove(agentId, profileName)` removes the local record after successfully saving the remaining accounts. A later valid observation can register the account again.
+Every Hub starts with an empty snapshot and retains observations in memory for its lifetime. Hub startup attempts to delete the obsolete `agent-runner-hub.account-usage.v1` entry from persistent Hub storage without reading it. Live observations are accepted even if deletion fails. Transient Hubs have no persistent usage entry to clean up. Runner shutdown, restart, replacement, tab removal and selection changes leave the snapshot intact. `subscribe` and `getSnapshot` expose immutable, reactive account snapshots. `remove(agentId, profileName)` removes the account from memory. A later valid observation can register it again.
 
 ## Sidebar presentation
 
@@ -22,7 +22,7 @@ Five-hour and weekly quota rows show only available percentages, including zero 
 
 Once a known reset time passes, a percentage observed before that reset stays visible with an awaiting-update label until the retained observations establish a fresh value, remove the value, or supersede the reset schedule. The transition is driven by the Hub clock and requires no Provider request.
 
-The account removal button is revealed on hover or keyboard focus and calls the store immediately. If local persistence fails, the account remains visible and the row shows the failure. Removing the last account hides the group. A valid later observation registers the account and shows the group again.
+The account removal button is revealed on hover or keyboard focus and calls the store immediately. Removing a focused account moves focus to the group heading while accounts remain. Removing the last account hides the group and returns focus to navigation if the removal button was focused. A valid later observation registers the account and shows the group again.
 
 ## Source and checks
 
