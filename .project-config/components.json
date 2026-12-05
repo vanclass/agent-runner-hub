@@ -97,21 +97,21 @@
                   "buildweave",
                   "distribution_sha256"
                 ],
-                "value": "903e69cb17bdc16d34569600ac34dafcdc93815744b3647fcae09dd7d455978a"
+                "value": "c1acdae136f1c3974b5ee1db3463a27abe2295f5a98b99585243db27cb7516b9"
               },
               {
                 "path": [
                   "buildweave",
                   "executable_sha256"
                 ],
-                "value": "ed3e936c4763dfd1ab8397090fa055303b5f7de107e718731e5b1d897125e27d"
+                "value": "36e633d43088237bf0d70786895636ddfe5c8276c7d2b9f9170d2968c4a15389"
               },
               {
                 "path": [
                   "buildweave",
                   "gui_executable_sha256"
                 ],
-                "value": "524ff8fe652ee998a1be11a7b239761d4f1affcf0d919ba00580c188694e1107"
+                "value": "2e535052f37ac447cedb34d76923cb8cac322f47fc186737f863314156132168"
               },
               {
                 "path": [
@@ -146,14 +146,14 @@
                   "buildweave",
                   "review_sha256"
                 ],
-                "value": "4cd42e26c6d036a15e67f127e6837e3dbd7018b9e87b83139f219ba24e12a9d1"
+                "value": "57a2b8ba3cdd2041817d313518547dd3ef1ef454ac8ab78abb6d8c331d39c50b"
               },
               {
                 "path": [
                   "buildweave",
                   "revision"
                 ],
-                "value": "d22e20872ab34e041c0f58baaaad2913a259f141"
+                "value": "09766b4bce236018eeb8890593dd1b4e9ef7d227"
               },
               {
                 "path": [
@@ -174,63 +174,70 @@
                   "buildweave.content_identity",
                   "sha256"
                 ],
-                "value": "4390e57b98729f4882d4eb0620504ece836eed1509f3aa5efa9aa1f38a673324"
+                "value": "cfcf14643e3d5d578dc3c10f7ecac9ed6453c197f47742a75214d89b758a327b"
               },
               {
                 "path": [
                   "buildweave.files",
-                  "0587fb6e7b4af3f9d0cc2d31324fefd01fbf4fb00eb065327dbb81bb5eea665d"
-                ],
-                "value": "cf311369ac5d2f79f621b6a910b535a7987ed1e38b42c5ab92fe51a3150a639b"
-              },
-              {
-                "path": [
-                  "buildweave.files",
-                  "0792c20bd372a06816bbb96ac678dda1768a7c8ffa153e9827d4725ef039e378"
-                ],
-                "value": "383327c9af1ca9709f4985612d3593c9ec268932fc3d3a4330ca5a3d7a958130"
-              },
-              {
-                "path": [
-                  "buildweave.files",
-                  "13e53776681ca2e63c0496e70bb30779577806e6a96404ad29b090f236b4e4eb"
-                ],
-                "value": "c37313b0969ede00ffaa75816d84dee262feea5d54b7c04b533c72d42cd94866"
-              },
-              {
-                "path": [
-                  "buildweave.files",
-                  "199c3edbf4bf2115f494a4d985cea9577c1c6fa5e7b95cd8de2dbfea0746a3d3"
-                ],
-                "value": "af1691492af2eb36eae862a6cc6b18bb904cc28b4250007a62738b35a40f0427"
-              },
-              {
-                "path": [
-                  "buildweave.files",
-                  "19aa8a693322526f6363c49fd87c140476dc44e91cf327c771a107c3e217964f"
-                ],
-                "value": "e54cd07fc5751e4edce2499fc227a20959868014fe7b577421fd43679e9562ba"
-              },
-              {
-                "path": [
-                  "buildweave.files",
-                  "1f33a725ce75e62991e8784384846dcac71b56930f4335da03cf9637aa2acf21"
-                ],
-                "value": "0ec6795e10631a97eb2cd19b124a39290976158c362fedfbe3c3f6b36005de70"
-              },
-              {
-                "path": [
-                  "buildweave.files",
-                  "2b5e83795c0c148d3fc5c8ce7ecb3eca6887a73139e9856795a9bbb324b67d92"
+                  "00943edc415044374770738797474cdcaa59a24d312f6f98018663a58e761788"
                 ],
                 "value": "cb2557cef1c4a16b2926c7d2f9a60934bfae1170de057ff97ec7cbacbfa5a707"
               },
               {
                 "path": [
                   "buildweave.files",
-                  "2cdb7d3c202d01352d7f4ea4b667b3927eb97ebd87690201f3d7cf548c5ab885"
+                  "0587fb6e7b4af3f9d0cc2d31324fefd01fbf4fb00eb065327dbb81bb5eea665d"
                 ],
-                "value": "bfd173739a60f51ac6680e7d6444e98e8e07d96f3f6f2dfde4f740714d07f89c"
+                "value": "fb5c2d60b513086edaa12ba8d4e408922a89212d6711208ac5143afc4b0f587b"
+              },
+              {
+                "path": [
+                  "buildweave.files",
+                  "06b4455ba730a735a79b7f4acd1e66f8479b46f651e9e71dd946f4fe49317845"
+                ],
+                "value": "ac7688bcf4e0639eee6415453a86aab4b9f03820003d0cdb9eb51e836019c235"
+              },
+              {
+                "path": [
+                  "buildweave.files",
+                  "08534e37ff2af26eb9f3aaff3c029ae7cc5a06859f38e1a533661236e0b853a7"
+                ],
+                "value": "0ec6795e10631a97eb2cd19b124a39290976158c362fedfbe3c3f6b36005de70"
+              },
+              {
+                "path": [
+                  "buildweave.files",
+                  "0c0fb618c5cccaa3a905400eae85340dc55c30ed1f7f3c44731fbf5edadd9254"
+                ],
+                "value": "0d9b49e7887f0bae5846517d8c6b0e2fe8ca1d9dc4f42b4e8496319d6ed958fa"
+              },
+              {
+                "path": [
+                  "buildweave.files",
+                  "14cddcc52058775936f684079e669e85202c81cd40b92ea39bef77c5f63620af"
+                ],
+                "value": "d0ab55bc3123a86ee33bd7023b46460d4849596bdb507fdfaf3bc1f26626aaa0"
+              },
+              {
+                "path": [
+                  "buildweave.files",
+                  "1c3266f89b56241be7930ce568ea7982b32db384565ae0696bb482f06dd484ec"
+                ],
+                "value": "2bae93ad17e4bb28b418efd3ae9ae8b9e7061442874acd572df5797a55cb360e"
+              },
+              {
+                "path": [
+                  "buildweave.files",
+                  "1cf04134c35fdc2091b90810bd2f2a2ba05e08e2aa7e06d0251ea687c91baafa"
+                ],
+                "value": "8f55b9813b8040f71f7bcfdbeb84b91e2880df7f053f2d11015568131ebcbb1f"
+              },
+              {
+                "path": [
+                  "buildweave.files",
+                  "1ebec832741da438daba03eea43128c6914bd98c86f38ed938ab6f9502ed8248"
+                ],
+                "value": "5a4eed56af1d5a01d06b34d91e42999b4edaa44d89162c840b7981867f35cb0c"
               },
               {
                 "path": [
@@ -244,63 +251,70 @@
                   "buildweave.files",
                   "2ff1d45711d2dbe30b547aa9763537f3105764c02ce351ea171f31482fdbbe2a"
                 ],
-                "value": "524ff8fe652ee998a1be11a7b239761d4f1affcf0d919ba00580c188694e1107"
+                "value": "2e535052f37ac447cedb34d76923cb8cac322f47fc186737f863314156132168"
               },
               {
                 "path": [
                   "buildweave.files",
-                  "340fd4f21e26d9f6c6b2733c2f1d8674e1f8b2d429ea048b0b4ec2932dd215c1"
-                ],
-                "value": "b61629ae3bacde3167805170cfeb40c3e24a5110e712197d701705d1c5fea9c9"
-              },
-              {
-                "path": [
-                  "buildweave.files",
-                  "3ce73abc2ac18b8ae764d8a6e8ef105bf1fe8e8632409ff553a0f2e07f415d07"
+                  "383a2767c5b784ecc1f64b46c927dbd674c862121cfd21122f8092a13c73bd91"
                 ],
                 "value": "d6c2ce2c8a6bdcba7522d4474e549ac70e6a513fdde128b8c42734d2efdb2ec6"
               },
               {
                 "path": [
                   "buildweave.files",
-                  "43c049932bbed64490e234eaf249731ab13f1feae726b4e0be57a54575ba0db4"
+                  "3dc42b75267833e9ba553db1c613be126f8d56ca4bf69cac808d2b49e68a9058"
                 ],
-                "value": "6af5143ae78da133f0dd1510b1d0ec11a54f728c1f3bdbe34cc7d815c5192cc3"
+                "value": "9ec15387316a643b90ba2eabf89ea0b02d265859975913364986ddfd1899cb06"
               },
               {
                 "path": [
                   "buildweave.files",
-                  "45f9f79d1a72adeb2902f58567890326ee44222cb6dc86d49d59ab22ff1c957d"
+                  "3fe96622841a6a4f96cc3ab59e1c00e3e2fda39ab1bda6f53fd7e04f21cc86e7"
                 ],
-                "value": "4f6ddb57947ac7e767609819c735f8abd903d6e8d5cd0ad6d03065539d317522"
+                "value": "7a61692a4a48b83fcbe41dd663bbc4a8bd73a2e6d5f2ad1fb1452860474b13b9"
               },
               {
                 "path": [
                   "buildweave.files",
-                  "4748d6b784d7f5ceedfad918696cab61d1a78d4af0dd3af98c9c631287bec852"
+                  "45bcb4e5853421b40582899afc7498a8b51fad6875722b101bb359821c94b073"
+                ],
+                "value": "56aa2a923ef2ae18b554fbb0eb70b858a3eedda47ed2f72fc3f9c88bf15b2460"
+              },
+              {
+                "path": [
+                  "buildweave.files",
+                  "45eb96d1d2bbe8c2f64b81a5a51848c875f99ec1743089888123cc496b881a2a"
+                ],
+                "value": "482c36a1598f2336f8cf2387dffc0c0f664a4c672274f40e4496d48ad674f547"
+              },
+              {
+                "path": [
+                  "buildweave.files",
+                  "482325bdaca442c96965873889e7acfa21a3cccf8d1ac631840c68ec9c7ffb42"
                 ],
                 "value": "f754d7b5c0e7fd4d2dee8de842d17d6ef21317620d7fd9910f98079a758052d3"
               },
               {
                 "path": [
                   "buildweave.files",
+                  "5702c7f74a38f03d79f2ec8949aa77a5ff6a66949cba52d7992276f934be53e8"
+                ],
+                "value": "8942e0c9f36e2300f7ee2918b8238b8269466332821085ec29df888bca16406f"
+              },
+              {
+                "path": [
+                  "buildweave.files",
                   "5be447e105c50d15014dceaee6ff15b4ef2635c64c7ba93c22247a75e3426787"
                 ],
-                "value": "ed3e936c4763dfd1ab8397090fa055303b5f7de107e718731e5b1d897125e27d"
+                "value": "36e633d43088237bf0d70786895636ddfe5c8276c7d2b9f9170d2968c4a15389"
               },
               {
                 "path": [
                   "buildweave.files",
-                  "61f08b8f5a60778cb2d3e75daf2705d1da688034ae784ba507e5d63e03035bbd"
+                  "638cd214870ecf2e7bb5240b8dd0b67bd4a4d097d1fdf9eb447a6e0a9549d4ff"
                 ],
-                "value": "3437fa04e13093dbe4a9de05569414e36912dd447455aca6cd5be29f630a3aaf"
-              },
-              {
-                "path": [
-                  "buildweave.files",
-                  "6511e89e49afcc24cbe67627dcede2cf14a26758eaafab8975a074748986c145"
-                ],
-                "value": "caae67078f7918ebe898d0eaca77d78565cd2eacf55f00a43453c84645c41138"
+                "value": "d9493a0ae78814f00903d1555570adda966fcc508a999d9d2b39463ff8b56d33"
               },
               {
                 "path": [
@@ -312,93 +326,79 @@
               {
                 "path": [
                   "buildweave.files",
-                  "68baa25104433f6c79a36079273aaaba31a8dde13e6bb74b0a7506fed092411d"
-                ],
-                "value": "9ec15387316a643b90ba2eabf89ea0b02d265859975913364986ddfd1899cb06"
-              },
-              {
-                "path": [
-                  "buildweave.files",
-                  "6adddbb7ce4553c3fbe904b4baba1e102d7111a69221fab665bcdc474f2e5cda"
-                ],
-                "value": "d0ab55bc3123a86ee33bd7023b46460d4849596bdb507fdfaf3bc1f26626aaa0"
-              },
-              {
-                "path": [
-                  "buildweave.files",
-                  "6b6145fb7d92e1d7dd5ce97ddb5e9a73af44e5490aa338923630fcd9fb7e6eb1"
-                ],
-                "value": "42e7ce33cc932c638ace23193d4be9513ece2559ac5428a8b9222f6eea60eb2a"
-              },
-              {
-                "path": [
-                  "buildweave.files",
-                  "75ed7702ea31796254b34bb23e4b4692bed1f00b4a00afac191e3d66205ef2d3"
-                ],
-                "value": "482c36a1598f2336f8cf2387dffc0c0f664a4c672274f40e4496d48ad674f547"
-              },
-              {
-                "path": [
-                  "buildweave.files",
-                  "7e2f0789ab860bf3882814af28a15e43c6222f0ef06d92d92117c3149518dd67"
-                ],
-                "value": "9cce0b022395f524daac2796ebe195a83945bdc9cb72e2ebfcd331cc8bee2ce9"
-              },
-              {
-                "path": [
-                  "buildweave.files",
-                  "9032e9a0c0938cbe1cf51392702cf76cf2f4bb72e623b6ffa2ab22f3d037caf8"
-                ],
-                "value": "17f158031666d09cb06b054182d9067ef896973a62319d8690e0a6cc278b2f28"
-              },
-              {
-                "path": [
-                  "buildweave.files",
-                  "92a900af32370540e8819f1d839e2e248a3c1f335f02e9973924c4498df5495e"
-                ],
-                "value": "d0e6e803ea4a077caaf224edac1c44a8ba5eb4dd47828dc6f8a77251cd671429"
-              },
-              {
-                "path": [
-                  "buildweave.files",
-                  "93bfaff59ad1a1ba81a780147fb6b4d500589433fc485dc4dff52f9bdf3bcb54"
-                ],
-                "value": "44f6a6b38508e463f9c78b59bc93b20fa15b9f98ab5b674b9d689b9245ac36a4"
-              },
-              {
-                "path": [
-                  "buildweave.files",
-                  "9a6add9c53042fc8a3f1d46e66b2773a33617bf34bcf6c8f426f908e448e1759"
+                  "7332f639a4178b42cf20b1042da954966a2d9e715da0144c5478dd4c342d01b0"
                 ],
                 "value": "27f447e37f4646691eec2a85d71a9aae47fab7bf1352786188c9be1d7878f2d7"
               },
               {
                 "path": [
                   "buildweave.files",
-                  "9d2386682d3ce1dc0cb34b0076825a44c31555e0cfaf7014fda51c9ec2da4879"
+                  "7eaffc872b76948581627b5b1ddcbe37407d5f64a1003dc6ff2fd02b20c0cc10"
                 ],
-                "value": "f25798d9026478d97c7c9ea2b5134b101c0cead84eea35f2ed952eae960280d4"
+                "value": "abb5c4d40d8ae0eacb7495d193346ff4512edcc3ff7db6724b7ef57a4f58f2ff"
               },
               {
                 "path": [
                   "buildweave.files",
-                  "9ebed781953738d52f0097ecfc6ac12c0734cde7e6acef9fda0d437392364b5d"
+                  "8009cc7d787a11155e52e8a18568deee8f13498b8c8242c2819ce677abb6dc26"
                 ],
-                "value": "fa181506266dfcda9ad50f09c97d9ee3a68af2e3fa43e0e3f3b932756a0251af"
+                "value": "5bf720477f0bab5a08d2d412efc682ce3d731a679aff13c9c9e016d2f25fe2bf"
               },
               {
                 "path": [
                   "buildweave.files",
-                  "9f1d639c06a6bfc5fb65cd9ab8d6ab2a789ce91614769166706ac30a4dcdb1b1"
+                  "88e928ac7da30e5f0fa7840102eb82cddd8ed47f9d38332013323997da55a344"
                 ],
-                "value": "56aa2a923ef2ae18b554fbb0eb70b858a3eedda47ed2f72fc3f9c88bf15b2460"
+                "value": "e54cd07fc5751e4edce2499fc227a20959868014fe7b577421fd43679e9562ba"
               },
               {
                 "path": [
                   "buildweave.files",
-                  "a9bb75326d9c9b22b301036b2c5ca476efff5dc135865912488e9b20257a7e31"
+                  "8ea2b65e71f3ed56d7ce5bfcabdbb14e54e6dec490d9372efb1fa64b1b20ea11"
                 ],
-                "value": "0d9b49e7887f0bae5846517d8c6b0e2fe8ca1d9dc4f42b4e8496319d6ed958fa"
+                "value": "bc85b42bbd5945bb2938d0b1238519c5905465d36543143da6b7e28a1de67dcc"
+              },
+              {
+                "path": [
+                  "buildweave.files",
+                  "910cd016966091b98124c9e84fd07bdb26aaf11b0b9c77f5a5572551dcbc62ad"
+                ],
+                "value": "af1691492af2eb36eae862a6cc6b18bb904cc28b4250007a62738b35a40f0427"
+              },
+              {
+                "path": [
+                  "buildweave.files",
+                  "92a900af32370540e8819f1d839e2e248a3c1f335f02e9973924c4498df5495e"
+                ],
+                "value": "35d06c1711b52f8893da6e3095a0a745b9ec51271704926246a78d654028b786"
+              },
+              {
+                "path": [
+                  "buildweave.files",
+                  "9e59a0eddebd8328f416b343506473146d6337a2031d731179f523dd0d6490e1"
+                ],
+                "value": "c37313b0969ede00ffaa75816d84dee262feea5d54b7c04b533c72d42cd94866"
+              },
+              {
+                "path": [
+                  "buildweave.files",
+                  "a70903c6f5bc54f697dfd2a9d9ed172f98df846f0b0e75bf96e58c1593a47056"
+                ],
+                "value": "bfd173739a60f51ac6680e7d6444e98e8e07d96f3f6f2dfde4f740714d07f89c"
+              },
+              {
+                "path": [
+                  "buildweave.files",
+                  "a7a3df70ad0aaac165db948e4c7618171809e14c23d28831a9f8b3d66cd54d9b"
+                ],
+                "value": "b61629ae3bacde3167805170cfeb40c3e24a5110e712197d701705d1c5fea9c9"
+              },
+              {
+                "path": [
+                  "buildweave.files",
+                  "a8d186eccbfcb752cb4603db2d05ad7360fd939427ead3a6184c64b365f0bdaf"
+                ],
+                "value": "caae67078f7918ebe898d0eaca77d78565cd2eacf55f00a43453c84645c41138"
               },
               {
                 "path": [
@@ -410,51 +410,58 @@
               {
                 "path": [
                   "buildweave.files",
-                  "b948b1f77d71f43a13b47e95e15b4d65c664dd35f4f4382ac4ea030867be9329"
+                  "bf14563a1432c0163178f20e30f46e8e7bc36e3bd5cec76f8aa62473254c8bf5"
+                ],
+                "value": "383327c9af1ca9709f4985612d3593c9ec268932fc3d3a4330ca5a3d7a958130"
+              },
+              {
+                "path": [
+                  "buildweave.files",
+                  "ce89a99ccde8d6b549617ffba25f8cdf46b580bb66550d2e6adcd136013fe2c2"
                 ],
                 "value": "b2f7658a12a2d509876084a49da0027d2faa763d41fbc62d0c2a4014b31ba6bb"
               },
               {
                 "path": [
                   "buildweave.files",
-                  "c0aed08001030e4d0dea5e01532c8b5864947db4a1b6a524b822895277ae3007"
+                  "cf38185f23253e02380eb32a5b737a488efebf72818e4582fa76c0411bec2320"
                 ],
-                "value": "7a61692a4a48b83fcbe41dd663bbc4a8bd73a2e6d5f2ad1fb1452860474b13b9"
+                "value": "fa181506266dfcda9ad50f09c97d9ee3a68af2e3fa43e0e3f3b932756a0251af"
               },
               {
                 "path": [
                   "buildweave.files",
-                  "c79edff0311cb85ebb92bae0525992286ffa74285e7ff31037f8742947e28910"
+                  "dc78255fe9a0e65ec5073529566b3e0553a80ccce0f991f980e2a2217965bc58"
                 ],
-                "value": "d9493a0ae78814f00903d1555570adda966fcc508a999d9d2b39463ff8b56d33"
+                "value": "4f6ddb57947ac7e767609819c735f8abd903d6e8d5cd0ad6d03065539d317522"
               },
               {
                 "path": [
                   "buildweave.files",
-                  "d209dbe5aee46fa7f99cfdc4af1b1fee929c25915ee768de0bbe0c03c2ee9ed0"
+                  "df4c91315fff7cadd6c8fbfe9d57c34a0670a94641c6189b4a181e12a266b79f"
                 ],
-                "value": "5a4eed56af1d5a01d06b34d91e42999b4edaa44d89162c840b7981867f35cb0c"
+                "value": "9cce0b022395f524daac2796ebe195a83945bdc9cb72e2ebfcd331cc8bee2ce9"
               },
               {
                 "path": [
                   "buildweave.files",
-                  "d443fb7538b2fd9819aef1efa2c90b64e72ac29c7a7e5308ae51092e4424803a"
+                  "e37ef3c4a7bdeab8a4ce1d4b743a514396c7848e083b43deac2b1789c49c093d"
+                ],
+                "value": "3437fa04e13093dbe4a9de05569414e36912dd447455aca6cd5be29f630a3aaf"
+              },
+              {
+                "path": [
+                  "buildweave.files",
+                  "e84c3ba7718b05cc745f08eb958c06414aaddac0a7a8ded4a746c77d0c237bc7"
                 ],
                 "value": "5deb1b21385755dfac2384b284481eeecfdde159e071f57d7e7320da482ce3e9"
               },
               {
                 "path": [
-                  "buildweave.files",
-                  "d7506f23a2eb79922bfe02cdf5fc257d1392519254153f7dc8ca029d68ce2c58"
+                  "buildweave.modes",
+                  "00943edc415044374770738797474cdcaa59a24d312f6f98018663a58e761788"
                 ],
-                "value": "2bae93ad17e4bb28b418efd3ae9ae8b9e7061442874acd572df5797a55cb360e"
-              },
-              {
-                "path": [
-                  "buildweave.files",
-                  "e218c2ad375dc5413e209ba404de6062aac17cb87ad87a6e62c8e9aa86e16834"
-                ],
-                "value": "5bf720477f0bab5a08d2d412efc682ce3d731a679aff13c9c9e016d2f25fe2bf"
+                "value": 420
               },
               {
                 "path": [
@@ -466,49 +473,49 @@
               {
                 "path": [
                   "buildweave.modes",
-                  "0792c20bd372a06816bbb96ac678dda1768a7c8ffa153e9827d4725ef039e378"
+                  "06b4455ba730a735a79b7f4acd1e66f8479b46f651e9e71dd946f4fe49317845"
                 ],
                 "value": 420
               },
               {
                 "path": [
                   "buildweave.modes",
-                  "13e53776681ca2e63c0496e70bb30779577806e6a96404ad29b090f236b4e4eb"
+                  "08534e37ff2af26eb9f3aaff3c029ae7cc5a06859f38e1a533661236e0b853a7"
                 ],
                 "value": 420
               },
               {
                 "path": [
                   "buildweave.modes",
-                  "199c3edbf4bf2115f494a4d985cea9577c1c6fa5e7b95cd8de2dbfea0746a3d3"
+                  "0c0fb618c5cccaa3a905400eae85340dc55c30ed1f7f3c44731fbf5edadd9254"
                 ],
                 "value": 420
               },
               {
                 "path": [
                   "buildweave.modes",
-                  "19aa8a693322526f6363c49fd87c140476dc44e91cf327c771a107c3e217964f"
+                  "14cddcc52058775936f684079e669e85202c81cd40b92ea39bef77c5f63620af"
                 ],
                 "value": 420
               },
               {
                 "path": [
                   "buildweave.modes",
-                  "1f33a725ce75e62991e8784384846dcac71b56930f4335da03cf9637aa2acf21"
+                  "1c3266f89b56241be7930ce568ea7982b32db384565ae0696bb482f06dd484ec"
                 ],
                 "value": 420
               },
               {
                 "path": [
                   "buildweave.modes",
-                  "2b5e83795c0c148d3fc5c8ce7ecb3eca6887a73139e9856795a9bbb324b67d92"
+                  "1cf04134c35fdc2091b90810bd2f2a2ba05e08e2aa7e06d0251ea687c91baafa"
                 ],
                 "value": 420
               },
               {
                 "path": [
                   "buildweave.modes",
-                  "2cdb7d3c202d01352d7f4ea4b667b3927eb97ebd87690201f3d7cf548c5ab885"
+                  "1ebec832741da438daba03eea43128c6914bd98c86f38ed938ab6f9502ed8248"
                 ],
                 "value": 420
               },
@@ -529,35 +536,49 @@
               {
                 "path": [
                   "buildweave.modes",
-                  "340fd4f21e26d9f6c6b2733c2f1d8674e1f8b2d429ea048b0b4ec2932dd215c1"
+                  "383a2767c5b784ecc1f64b46c927dbd674c862121cfd21122f8092a13c73bd91"
                 ],
                 "value": 420
               },
               {
                 "path": [
                   "buildweave.modes",
-                  "3ce73abc2ac18b8ae764d8a6e8ef105bf1fe8e8632409ff553a0f2e07f415d07"
+                  "3dc42b75267833e9ba553db1c613be126f8d56ca4bf69cac808d2b49e68a9058"
                 ],
                 "value": 420
               },
               {
                 "path": [
                   "buildweave.modes",
-                  "43c049932bbed64490e234eaf249731ab13f1feae726b4e0be57a54575ba0db4"
+                  "3fe96622841a6a4f96cc3ab59e1c00e3e2fda39ab1bda6f53fd7e04f21cc86e7"
                 ],
                 "value": 420
               },
               {
                 "path": [
                   "buildweave.modes",
-                  "45f9f79d1a72adeb2902f58567890326ee44222cb6dc86d49d59ab22ff1c957d"
+                  "45bcb4e5853421b40582899afc7498a8b51fad6875722b101bb359821c94b073"
                 ],
                 "value": 420
               },
               {
                 "path": [
                   "buildweave.modes",
-                  "4748d6b784d7f5ceedfad918696cab61d1a78d4af0dd3af98c9c631287bec852"
+                  "45eb96d1d2bbe8c2f64b81a5a51848c875f99ec1743089888123cc496b881a2a"
+                ],
+                "value": 420
+              },
+              {
+                "path": [
+                  "buildweave.modes",
+                  "482325bdaca442c96965873889e7acfa21a3cccf8d1ac631840c68ec9c7ffb42"
+                ],
+                "value": 420
+              },
+              {
+                "path": [
+                  "buildweave.modes",
+                  "5702c7f74a38f03d79f2ec8949aa77a5ff6a66949cba52d7992276f934be53e8"
                 ],
                 "value": 420
               },
@@ -571,14 +592,7 @@
               {
                 "path": [
                   "buildweave.modes",
-                  "61f08b8f5a60778cb2d3e75daf2705d1da688034ae784ba507e5d63e03035bbd"
-                ],
-                "value": 420
-              },
-              {
-                "path": [
-                  "buildweave.modes",
-                  "6511e89e49afcc24cbe67627dcede2cf14a26758eaafab8975a074748986c145"
+                  "638cd214870ecf2e7bb5240b8dd0b67bd4a4d097d1fdf9eb447a6e0a9549d4ff"
                 ],
                 "value": 420
               },
@@ -592,42 +606,42 @@
               {
                 "path": [
                   "buildweave.modes",
-                  "68baa25104433f6c79a36079273aaaba31a8dde13e6bb74b0a7506fed092411d"
+                  "7332f639a4178b42cf20b1042da954966a2d9e715da0144c5478dd4c342d01b0"
                 ],
                 "value": 420
               },
               {
                 "path": [
                   "buildweave.modes",
-                  "6adddbb7ce4553c3fbe904b4baba1e102d7111a69221fab665bcdc474f2e5cda"
+                  "7eaffc872b76948581627b5b1ddcbe37407d5f64a1003dc6ff2fd02b20c0cc10"
                 ],
                 "value": 420
               },
               {
                 "path": [
                   "buildweave.modes",
-                  "6b6145fb7d92e1d7dd5ce97ddb5e9a73af44e5490aa338923630fcd9fb7e6eb1"
+                  "8009cc7d787a11155e52e8a18568deee8f13498b8c8242c2819ce677abb6dc26"
                 ],
                 "value": 420
               },
               {
                 "path": [
                   "buildweave.modes",
-                  "75ed7702ea31796254b34bb23e4b4692bed1f00b4a00afac191e3d66205ef2d3"
+                  "88e928ac7da30e5f0fa7840102eb82cddd8ed47f9d38332013323997da55a344"
                 ],
                 "value": 420
               },
               {
                 "path": [
                   "buildweave.modes",
-                  "7e2f0789ab860bf3882814af28a15e43c6222f0ef06d92d92117c3149518dd67"
+                  "8ea2b65e71f3ed56d7ce5bfcabdbb14e54e6dec490d9372efb1fa64b1b20ea11"
                 ],
                 "value": 420
               },
               {
                 "path": [
                   "buildweave.modes",
-                  "9032e9a0c0938cbe1cf51392702cf76cf2f4bb72e623b6ffa2ab22f3d037caf8"
+                  "910cd016966091b98124c9e84fd07bdb26aaf11b0b9c77f5a5572551dcbc62ad"
                 ],
                 "value": 420
               },
@@ -641,42 +655,28 @@
               {
                 "path": [
                   "buildweave.modes",
-                  "93bfaff59ad1a1ba81a780147fb6b4d500589433fc485dc4dff52f9bdf3bcb54"
+                  "9e59a0eddebd8328f416b343506473146d6337a2031d731179f523dd0d6490e1"
                 ],
                 "value": 420
               },
               {
                 "path": [
                   "buildweave.modes",
-                  "9a6add9c53042fc8a3f1d46e66b2773a33617bf34bcf6c8f426f908e448e1759"
+                  "a70903c6f5bc54f697dfd2a9d9ed172f98df846f0b0e75bf96e58c1593a47056"
                 ],
                 "value": 420
               },
               {
                 "path": [
                   "buildweave.modes",
-                  "9d2386682d3ce1dc0cb34b0076825a44c31555e0cfaf7014fda51c9ec2da4879"
+                  "a7a3df70ad0aaac165db948e4c7618171809e14c23d28831a9f8b3d66cd54d9b"
                 ],
                 "value": 420
               },
               {
                 "path": [
                   "buildweave.modes",
-                  "9ebed781953738d52f0097ecfc6ac12c0734cde7e6acef9fda0d437392364b5d"
-                ],
-                "value": 420
-              },
-              {
-                "path": [
-                  "buildweave.modes",
-                  "9f1d639c06a6bfc5fb65cd9ab8d6ab2a789ce91614769166706ac30a4dcdb1b1"
-                ],
-                "value": 420
-              },
-              {
-                "path": [
-                  "buildweave.modes",
-                  "a9bb75326d9c9b22b301036b2c5ca476efff5dc135865912488e9b20257a7e31"
+                  "a8d186eccbfcb752cb4603db2d05ad7360fd939427ead3a6184c64b365f0bdaf"
                 ],
                 "value": 420
               },
@@ -690,49 +690,49 @@
               {
                 "path": [
                   "buildweave.modes",
-                  "b948b1f77d71f43a13b47e95e15b4d65c664dd35f4f4382ac4ea030867be9329"
+                  "bf14563a1432c0163178f20e30f46e8e7bc36e3bd5cec76f8aa62473254c8bf5"
                 ],
                 "value": 420
               },
               {
                 "path": [
                   "buildweave.modes",
-                  "c0aed08001030e4d0dea5e01532c8b5864947db4a1b6a524b822895277ae3007"
+                  "ce89a99ccde8d6b549617ffba25f8cdf46b580bb66550d2e6adcd136013fe2c2"
                 ],
                 "value": 420
               },
               {
                 "path": [
                   "buildweave.modes",
-                  "c79edff0311cb85ebb92bae0525992286ffa74285e7ff31037f8742947e28910"
+                  "cf38185f23253e02380eb32a5b737a488efebf72818e4582fa76c0411bec2320"
                 ],
                 "value": 420
               },
               {
                 "path": [
                   "buildweave.modes",
-                  "d209dbe5aee46fa7f99cfdc4af1b1fee929c25915ee768de0bbe0c03c2ee9ed0"
+                  "dc78255fe9a0e65ec5073529566b3e0553a80ccce0f991f980e2a2217965bc58"
                 ],
                 "value": 420
               },
               {
                 "path": [
                   "buildweave.modes",
-                  "d443fb7538b2fd9819aef1efa2c90b64e72ac29c7a7e5308ae51092e4424803a"
+                  "df4c91315fff7cadd6c8fbfe9d57c34a0670a94641c6189b4a181e12a266b79f"
                 ],
                 "value": 420
               },
               {
                 "path": [
                   "buildweave.modes",
-                  "d7506f23a2eb79922bfe02cdf5fc257d1392519254153f7dc8ca029d68ce2c58"
+                  "e37ef3c4a7bdeab8a4ce1d4b743a514396c7848e083b43deac2b1789c49c093d"
                 ],
                 "value": 420
               },
               {
                 "path": [
                   "buildweave.modes",
-                  "e218c2ad375dc5413e209ba404de6062aac17cb87ad87a6e62c8e9aa86e16834"
+                  "e84c3ba7718b05cc745f08eb958c06414aaddac0a7a8ded4a746c77d0c237bc7"
                 ],
                 "value": 420
               }
@@ -776,7 +776,7 @@
                 "kind": "exclusive_path",
                 "scope": "file",
                 "target": {
-                  "path": ".project-config/tools/web_app_build_system/config.json",
+                  "path": ".project-config/tools/buildweave/modules/web_app_build_system/config.json",
                   "root": "project"
                 }
               },
@@ -784,7 +784,7 @@
                 "kind": "exclusive_path",
                 "scope": "file",
                 "target": {
-                  "path": ".project-config/tools/web_app_build_system/package.json",
+                  "path": ".project-config/tools/buildweave/modules/web_app_build_system/package.json",
                   "root": "project"
                 }
               },
@@ -792,7 +792,7 @@
                 "kind": "exclusive_path",
                 "scope": "file",
                 "target": {
-                  "path": ".project-config/tools/web_app_build_system/release-binding.json",
+                  "path": ".project-config/tools/buildweave/modules/web_app_build_system/release-binding.json",
                   "root": "project"
                 }
               },
@@ -800,7 +800,7 @@
                 "kind": "exclusive_path",
                 "scope": "file",
                 "target": {
-                  "path": ".project-config/tools/web_app_build_system/src/entry.mjs",
+                  "path": ".project-config/tools/buildweave/modules/web_app_build_system/src/entry.mjs",
                   "root": "project"
                 }
               },
@@ -808,7 +808,7 @@
                 "kind": "exclusive_path",
                 "scope": "file",
                 "target": {
-                  "path": ".project-config/tools/web_app_build_system/src/environment.mjs",
+                  "path": ".project-config/tools/buildweave/modules/web_app_build_system/src/environment.mjs",
                   "root": "project"
                 }
               },
@@ -816,7 +816,7 @@
                 "kind": "exclusive_path",
                 "scope": "file",
                 "target": {
-                  "path": ".project-config/tools/web_app_build_system/src/execution.mjs",
+                  "path": ".project-config/tools/buildweave/modules/web_app_build_system/src/execution.mjs",
                   "root": "project"
                 }
               },
@@ -824,7 +824,7 @@
                 "kind": "exclusive_path",
                 "scope": "file",
                 "target": {
-                  "path": ".project-config/tools/web_app_build_system/src/foundation.mjs",
+                  "path": ".project-config/tools/buildweave/modules/web_app_build_system/src/foundation.mjs",
                   "root": "project"
                 }
               },
@@ -832,7 +832,7 @@
                 "kind": "exclusive_path",
                 "scope": "file",
                 "target": {
-                  "path": ".project-config/tools/web_app_build_system/src/lease.mjs",
+                  "path": ".project-config/tools/buildweave/modules/web_app_build_system/src/lease.mjs",
                   "root": "project"
                 }
               },
@@ -840,7 +840,7 @@
                 "kind": "exclusive_path",
                 "scope": "file",
                 "target": {
-                  "path": ".project-config/tools/web_app_build_system/src/local-settings.mjs",
+                  "path": ".project-config/tools/buildweave/modules/web_app_build_system/src/local-settings.mjs",
                   "root": "project"
                 }
               },
@@ -848,7 +848,7 @@
                 "kind": "exclusive_path",
                 "scope": "file",
                 "target": {
-                  "path": ".project-config/tools/web_app_build_system/src/menu.mjs",
+                  "path": ".project-config/tools/buildweave/modules/web_app_build_system/src/menu.mjs",
                   "root": "project"
                 }
               },
@@ -856,7 +856,7 @@
                 "kind": "exclusive_path",
                 "scope": "file",
                 "target": {
-                  "path": ".project-config/tools/web_app_build_system/src/native/desktop.mjs",
+                  "path": ".project-config/tools/buildweave/modules/web_app_build_system/src/native/desktop.mjs",
                   "root": "project"
                 }
               },
@@ -864,7 +864,7 @@
                 "kind": "exclusive_path",
                 "scope": "file",
                 "target": {
-                  "path": ".project-config/tools/web_app_build_system/src/native/environment.mjs",
+                  "path": ".project-config/tools/buildweave/modules/web_app_build_system/src/native/environment.mjs",
                   "root": "project"
                 }
               },
@@ -872,7 +872,7 @@
                 "kind": "exclusive_path",
                 "scope": "file",
                 "target": {
-                  "path": ".project-config/tools/web_app_build_system/src/native/nsis.mjs",
+                  "path": ".project-config/tools/buildweave/modules/web_app_build_system/src/native/nsis.mjs",
                   "root": "project"
                 }
               },
@@ -880,7 +880,7 @@
                 "kind": "exclusive_path",
                 "scope": "file",
                 "target": {
-                  "path": ".project-config/tools/web_app_build_system/src/native/process.mjs",
+                  "path": ".project-config/tools/buildweave/modules/web_app_build_system/src/native/process.mjs",
                   "root": "project"
                 }
               },
@@ -888,7 +888,7 @@
                 "kind": "exclusive_path",
                 "scope": "file",
                 "target": {
-                  "path": ".project-config/tools/web_app_build_system/src/native/products.mjs",
+                  "path": ".project-config/tools/buildweave/modules/web_app_build_system/src/native/products.mjs",
                   "root": "project"
                 }
               },
@@ -896,7 +896,7 @@
                 "kind": "exclusive_path",
                 "scope": "file",
                 "target": {
-                  "path": ".project-config/tools/web_app_build_system/src/native/staging.mjs",
+                  "path": ".project-config/tools/buildweave/modules/web_app_build_system/src/native/staging.mjs",
                   "root": "project"
                 }
               },
@@ -904,7 +904,7 @@
                 "kind": "exclusive_path",
                 "scope": "file",
                 "target": {
-                  "path": ".project-config/tools/web_app_build_system/src/native/windows-tauri.mjs",
+                  "path": ".project-config/tools/buildweave/modules/web_app_build_system/src/native/windows-tauri.mjs",
                   "root": "project"
                 }
               },
@@ -912,7 +912,7 @@
                 "kind": "exclusive_path",
                 "scope": "file",
                 "target": {
-                  "path": ".project-config/tools/web_app_build_system/src/output.mjs",
+                  "path": ".project-config/tools/buildweave/modules/web_app_build_system/src/output.mjs",
                   "root": "project"
                 }
               },
@@ -920,7 +920,7 @@
                 "kind": "exclusive_path",
                 "scope": "file",
                 "target": {
-                  "path": ".project-config/tools/web_app_build_system/src/ownership.mjs",
+                  "path": ".project-config/tools/buildweave/modules/web_app_build_system/src/ownership.mjs",
                   "root": "project"
                 }
               },
@@ -928,7 +928,7 @@
                 "kind": "exclusive_path",
                 "scope": "file",
                 "target": {
-                  "path": ".project-config/tools/web_app_build_system/src/project.mjs",
+                  "path": ".project-config/tools/buildweave/modules/web_app_build_system/src/project.mjs",
                   "root": "project"
                 }
               },
@@ -936,7 +936,7 @@
                 "kind": "exclusive_path",
                 "scope": "file",
                 "target": {
-                  "path": ".project-config/tools/web_app_build_system/src/release-evidence.mjs",
+                  "path": ".project-config/tools/buildweave/modules/web_app_build_system/src/release-evidence.mjs",
                   "root": "project"
                 }
               },
@@ -944,7 +944,7 @@
                 "kind": "exclusive_path",
                 "scope": "file",
                 "target": {
-                  "path": ".project-config/tools/web_app_build_system/src/runtime-selection.mjs",
+                  "path": ".project-config/tools/buildweave/modules/web_app_build_system/src/runtime-selection.mjs",
                   "root": "project"
                 }
               },
@@ -952,7 +952,7 @@
                 "kind": "exclusive_path",
                 "scope": "file",
                 "target": {
-                  "path": ".project-config/tools/web_app_build_system/src/signing/Authenticode.cs",
+                  "path": ".project-config/tools/buildweave/modules/web_app_build_system/src/signing/Authenticode.cs",
                   "root": "project"
                 }
               },
@@ -960,7 +960,7 @@
                 "kind": "exclusive_path",
                 "scope": "file",
                 "target": {
-                  "path": ".project-config/tools/web_app_build_system/src/signing/build.mjs",
+                  "path": ".project-config/tools/buildweave/modules/web_app_build_system/src/signing/build.mjs",
                   "root": "project"
                 }
               },
@@ -968,7 +968,7 @@
                 "kind": "exclusive_path",
                 "scope": "file",
                 "target": {
-                  "path": ".project-config/tools/web_app_build_system/src/signing/certificates.mjs",
+                  "path": ".project-config/tools/buildweave/modules/web_app_build_system/src/signing/certificates.mjs",
                   "root": "project"
                 }
               },
@@ -976,7 +976,7 @@
                 "kind": "exclusive_path",
                 "scope": "file",
                 "target": {
-                  "path": ".project-config/tools/web_app_build_system/src/signing/menu.mjs",
+                  "path": ".project-config/tools/buildweave/modules/web_app_build_system/src/signing/menu.mjs",
                   "root": "project"
                 }
               },
@@ -984,7 +984,7 @@
                 "kind": "exclusive_path",
                 "scope": "file",
                 "target": {
-                  "path": ".project-config/tools/web_app_build_system/src/signing/windows.ps1",
+                  "path": ".project-config/tools/buildweave/modules/web_app_build_system/src/signing/windows.ps1",
                   "root": "project"
                 }
               },
@@ -992,7 +992,7 @@
                 "kind": "exclusive_path",
                 "scope": "file",
                 "target": {
-                  "path": ".project-config/tools/web_app_build_system/src/snapshot-files.mjs",
+                  "path": ".project-config/tools/buildweave/modules/web_app_build_system/src/snapshot-files.mjs",
                   "root": "project"
                 }
               },
@@ -1000,7 +1000,7 @@
                 "kind": "exclusive_path",
                 "scope": "file",
                 "target": {
-                  "path": ".project-config/tools/web_app_build_system/src/snapshot.mjs",
+                  "path": ".project-config/tools/buildweave/modules/web_app_build_system/src/snapshot.mjs",
                   "root": "project"
                 }
               },
@@ -1008,7 +1008,7 @@
                 "kind": "exclusive_path",
                 "scope": "file",
                 "target": {
-                  "path": ".project-config/tools/web_app_build_system/src/targets.mjs",
+                  "path": ".project-config/tools/buildweave/modules/web_app_build_system/src/targets.mjs",
                   "root": "project"
                 }
               },
@@ -1016,7 +1016,7 @@
                 "kind": "exclusive_path",
                 "scope": "file",
                 "target": {
-                  "path": ".project-config/tools/web_app_build_system/src/tauri.mjs",
+                  "path": ".project-config/tools/buildweave/modules/web_app_build_system/src/tauri.mjs",
                   "root": "project"
                 }
               },
@@ -1024,7 +1024,7 @@
                 "kind": "exclusive_path",
                 "scope": "file",
                 "target": {
-                  "path": ".project-config/tools/web_app_build_system/src/web-snapshot.mjs",
+                  "path": ".project-config/tools/buildweave/modules/web_app_build_system/src/web-snapshot.mjs",
                   "root": "project"
                 }
               },
@@ -1032,7 +1032,7 @@
                 "kind": "exclusive_path",
                 "scope": "file",
                 "target": {
-                  "path": ".project-config/tools/web_app_build_system/targets.json",
+                  "path": ".project-config/tools/buildweave/modules/web_app_build_system/targets.json",
                   "root": "project"
                 }
               },
@@ -1086,7 +1086,7 @@
             "receipts": [],
             "requires": [],
             "resource": {
-              "digest": "69a6bf5a0359d852b0ad450bcdbc42c647f4a092047a176ae169a5008c6307b4",
+              "digest": "131ae5ac62d17b510ddb910025d20349d3d6916df824af453581db8233f488e5",
               "identity": "WebApp.ViteVanillaTS"
             }
           },
@@ -1231,7 +1231,7 @@
                 "path": [
                   "resource_version"
                 ],
-                "value": "f94805aba1852df1ce668f51aee438a77023b5ca9a6ccda7a3ae840475a5c74b"
+                "value": "553589caacc9a5b51661c830251fb1e3cc31dabc22ae79b189bd113a3ce485e8"
               },
               {
                 "path": [
@@ -1329,7 +1329,7 @@
                   "tauri_sha256",
                   "905098d3db8a9b72aa1af00153ed959f655d5ab29da8edd5873e07521bb014e8"
                 ],
-                "value": "8f96968a8226fa081be7a0738d0775852d5fca5621704d07d629319a12727ac9"
+                "value": "8bb77f865e8696d3b6663b81c21a7ee422de833dca58c818412814ad501ca7e6"
               },
               {
                 "path": [
@@ -1537,7 +1537,7 @@
             ],
             "requires": [],
             "resource": {
-              "digest": "50f40660fae07007973f78e8257fc7cd38d32af744577b94df52043b0e6ae08f",
+              "digest": "839e7439568de10ad078c5049d0680c0d218dd57c7d966e025b5b398ea45628a",
               "identity": "WebApp.Tauri2"
             }
           },
@@ -1801,18 +1801,6 @@
               "digest": "e2effb73ed531450963d591fefaab0939e53844f64aa4a17676fdbb713ae717c",
               "identity": "WebApp.TauriNativeIO"
             }
-          },
-          {
-            "configuration": [],
-            "evidence": [],
-            "group_id": "Tools",
-            "option_id": "WebAppBuildSystem",
-            "receipts": [],
-            "requires": [],
-            "resource": {
-              "digest": "5e8690bee2f1b3458813ad19f0a469d4d7db8689ff17f31f4b872f9cb83ee31d",
-              "identity": "BuildWeave.web-app"
-            }
           }
         ],
         "component_id": "WebApp",
@@ -1854,7 +1842,7 @@
             }
           },
           {
-            "after": "8f96968a8226fa081be7a0738d0775852d5fca5621704d07d629319a12727ac9",
+            "after": "8bb77f865e8696d3b6663b81c21a7ee422de833dca58c818412814ad501ca7e6",
             "before": "",
             "key": "launcher.sha256",
             "target": {
@@ -2277,7 +2265,7 @@
           }
         ],
         "resource": {
-          "digest": "4f99ad9ce1ae59ef0e13b51f2930019752fa4b1e750dcee43886f1c5bb09a825",
+          "digest": "bf6611e5d5291d2fdfcb412fb20d30f39a618155bb0766a1c9766b18a95a31b5",
           "identity": "WebApp"
         }
       }
@@ -2390,10 +2378,6 @@
               },
               {
                 "option_id": "TauriNativeIO",
-                "overrides": []
-              },
-              {
-                "option_id": "WebAppBuildSystem",
                 "overrides": []
               }
             ]

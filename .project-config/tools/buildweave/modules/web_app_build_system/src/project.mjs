@@ -1,9 +1,10 @@
 import e from"node:fs/promises";import t from"node:path";import{createHash as o}from"node:crypto"
 ;import{spawn as i,spawnSync as r}from"node:child_process";import{createRequire as n}from"node:module"
 ;import{pathToFileURL as s}from"node:url";import{buildEnvironment as c,buildWriter as a}from"./ownership.mjs"
-;import{foundation as d}from"./foundation.mjs";export async function treeHash(i,r=()=>!1,n=new Set){const s=o("sha256")
-;return await async function o(i,n,c){const a=await e.realpath(i)
-;if(c.has(a))throw new Error("Cyclic filesystem input: "+i);const d=new Set([...c,a])
+;import{foundation as d}from"./foundation.mjs"
+;export const buildTool=".project-config/tools/buildweave/modules/web_app_build_system"
+;export async function treeHash(i,r=()=>!1,n=new Set){const s=o("sha256");return await async function o(i,n,c){
+const a=await e.realpath(i);if(c.has(a))throw new Error("Cyclic filesystem input: "+i);const d=new Set([...c,a])
 ;for(const c of(await e.readdir(i)).sort()){const a=n?n+"/"+c:c;if(r(a))continue;const l=t.join(i,c),p=await e.stat(l)
 ;if(p.isDirectory())await o(l,a,d);else{if(!p.isFile())throw new Error("Unsupported build input: "+l);{
 const t=await e.readFile(l);s.update(JSON.stringify([a,t.length])),s.update(t)}}}}(i,"",n),s.digest("hex")}
