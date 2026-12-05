@@ -691,6 +691,14 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
       await page.setViewportSize({ width: 680, height: 580 });
       await expectPlacement(target, 'below');
       await expect(popup).toBeFocused();
+
+      await page.keyboard.press('Escape');
+      await expect(popup).toHaveCount(0);
+      await expect(target).toBeFocused();
+      await target.click();
+      await expect(popup).toBeFocused();
+      await expectPlacement(target, 'below');
+
       const last = popup.getByRole('button', { name: 'Fixture project 24', exact: true });
       await expect(last).toBeAttached();
       await expect(last).not.toBeInViewport();
