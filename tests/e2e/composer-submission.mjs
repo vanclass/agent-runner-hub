@@ -21,15 +21,14 @@ export function registerComposerSubmission({ test, expect, transport, configure,
 
   test('Runner startup queues commands and instructions with their original attachments', async ({ page }) => {
     await transport(page, undefined, { work: true, auto: true, clipboard: true, workMode: 'started',
-      pendingStartups: ['pty-2'] });
+      pendingStartups: ['pty-1', 'pty-2'] });
     await configure(page);
     const input = await holdStartup(page);
     await expect(input).toBeEditable();
     const hub = new HubActions(testBrowser(page, expect));
     await input.fill('/help?'); await input.press('End'); await input.press('Backspace'); await input.press('Enter');
     await expect(input).toHaveValue('');
-    await page.getByRole('button', { name: 'Attach files', exact: true }).click();
-    await hub.attachments.dropPaths('runner', ['/fixture/dropped.txt']);
+    await hub.attachments.dropPaths('runner', ['/fixture/image.png', '/fixture/dropped.txt']);
     const bytes = PNG.sync.write({ width: 1, height: 1, data: Buffer.from([31, 87, 201, 255]) });
     await hub.attachments.pasteImage('runner', { bytes: [...bytes], name: 'startup.png', type: 'image/png' });
     await expect(page.locator('.attachment-chip')).toHaveCount(3);
@@ -39,21 +38,24 @@ export function registerComposerSubmission({ test, expect, transport, configure,
     await input.press('Enter');
     await input.fill('next draft while startup is pending');
     await page.evaluate(() => window.__releaseTabStartup());
-    const trace = () => page.evaluate(() => {
-      const f = window.__nativeFixture, tab = f.sessions.get('pty-2');
+    const active = () => mountedRunner(testBrowser(page, expect), 'identity');
+    await expect.poll(async () => (await active())?.session).toMatch(/^pty-[12]$/);
+    const { session } = await active();
+    const trace = () => page.evaluate(session => {
+      const f = window.__nativeFixture, tab = f.sessions.get(session);
       return { commands: f.commands, work: tab?.feature.requests.filter(r => r.operation === 'work.submit')
         .map(r => r.instruction), references: f.referenceRequests.filter(r => r.request.operation === 'references.register')
         .map(r => ({ id: r.id, path: r.request.path })) };
-    });
+    }, session);
     await expect.poll(trace).toEqual({ commands: [], work: [], references: [] });
-    await page.evaluate(() => {
+    await page.evaluate(session => {
       const f = window.__nativeFixture;
-      f.sessions.get('pty-2').control.state = 'ready';
-      return f.publish('pty-2');
-    });
-    await expect.poll(trace).toEqual({ commands: [{ id: 'pty-2', command: '/help' }], work: [instruction],
+      f.sessions.get(session).control.state = 'ready';
+      return f.publish(session);
+    }, session);
+    await expect.poll(trace).toEqual({ commands: [{ id: session, command: '/help' }], work: [instruction],
       references: ['/fixture/image.png', '/fixture/dropped.txt', expect.stringContaining('.png')]
-        .map(path => ({ id: 'pty-2', path })) });
+        .map(path => ({ id: session, path })) });
     await expect(input).toHaveValue('next draft while startup is pending');
   });
 

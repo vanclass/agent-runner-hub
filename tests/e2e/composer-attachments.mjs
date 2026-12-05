@@ -255,10 +255,15 @@ export function registerComposerAttachments({ test, expect, transport, configure
   });
   test('composer attachments submit only remaining paths and frozen paste bytes to exact Runner', async ({ page }) => {
     await ready(page);
+    const composer = page.locator('.runner-composer');
+    await expect(composer).toBeVisible();
+    await expect(composer.locator('.attachment-pick')).toHaveCount(0);
     await drop(page, ['/fixture/image.png']);
     await paste(page);
-    await drop(page, ['/fixture/folder']);
+    await drop(page, ['/fixture/dropped.txt']);
+    await expect(composer.locator('.attachment-open > span')).toHaveText(['image.png', 'Clipboard image 2', 'dropped.txt']);
     await actions(page).attachments.remove('runner', 0);
+    await expect(composer.locator('.attachment-open > span')).toHaveText(['Clipboard image 2', 'dropped.txt']);
     await page.evaluate(() => window.__nativeFixture.missingImage(true));
     await page.evaluate(() => {
       const decode = window.createImageBitmap.bind(window);
@@ -273,7 +278,7 @@ export function registerComposerAttachments({ test, expect, transport, configure
       deliveries: window.__nativeFixture.deliveredSets }));
     expect(result.staged[0].png).toEqual(png); expect(result.reads).toEqual([]);
     expect(result.bitmapReads).toBe(0);
-    expect(result.refs.map(r => [r.id, r.request.path])).toEqual([['pty-1', result.staged[0].path], ['pty-1', '/fixture/folder']]);
+    expect(result.refs.map(r => [r.id, r.request.path])).toEqual([['pty-1', result.staged[0].path], ['pty-1', '/fixture/dropped.txt']]);
     expect(result.deliveries).toHaveLength(1); expect(result.deliveries[0].ids).toHaveLength(2);
     await expect(page.locator('.attachment-chip')).toHaveCount(0);
     await expect(page.getByRole('textbox', { name: 'Runner instructions', exact: true })).toHaveValue('');

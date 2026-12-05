@@ -12,7 +12,7 @@ export function RunnerComposer({ session }: { session: RunnerSession }) {
     catch { /* The session publishes delivery failures to the Hub log. */ }
   }
   return <ComposerPresentation text={text} compact={session.composerCompact} className="runner-composer">
-    <ComposerAttachments selection={session.references} disabled={!session.canCompose} draftEmpty={!text} chooseFiles
+    <ComposerAttachments selection={session.references} disabled={!session.canCompose} draftEmpty={!text}
       restoreDraft={session.failedDrafts.pending ? () => session.restoreFailedDraft() : undefined}>
       <InstructionTextarea key={session.view.id} aria-label={t(session.requestedRunMode === 'issue-run' ? 'brief.input' : 'composer.runnerInstructions')} value={text} rows={3}
         disabled={!session.canCompose}
