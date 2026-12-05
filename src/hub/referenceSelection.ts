@@ -3,8 +3,11 @@ import { selectFiles, selectFolder } from '../../.project-config/managed/web-app
 import { controlTiming, clipboardMaxBytes, type RunnerControl } from './runnerControl';
 import { LocalPreviews } from './localPreviews';
 import { previewFormat } from './previewCatalog';
+import { record, type InteractionAction, type StructuredInteraction } from './runnerConfigContract';
 
-export type ReferenceRequest = { operation: 'references.register'; path: string }
+type MediaSelection = 'full' | 'interactive';
+type AttachmentIntent = 'file' | MediaSelection;
+export type ReferenceRequest = { operation: 'references.register'; path: string; media_selection?: MediaSelection }
   | { operation: 'references.list'; offset: number }
   | { operation: 'references.remove'; reference_id: string };
 export type ReferenceAdmission = { state: 'admitted'; id: number } | { state: 'failure' | 'outcome-unknown'; detail: HubText };
@@ -16,15 +19,18 @@ export type ReferenceResult = { id: number; operation: string; offset: number;
   code?: string | null; registrationStatus?: string | null; reference?: Reference | null; inventory?: Inventory | null;
   referenceId?: string | null; removalStatus?: string | null };
 export type ReferenceSnapshot = { capability: { version: number; inventory_page_size: number; image_details: string[] } | null;
+  mediaCapability?: { version: number; operations: string[]; media_selections: string[] } | null;
   removalCapability?: { version: number } | null; results: ReferenceResult[] };
 type CandidateState = 'capturing' | 'staged' | 'registering' | 'queued' | 'pending-interaction'
   | 'registered' | 'removing' | 'removed' | 'rejected' | 'failed' | 'cancelled' | 'outcome-unknown';
 export type Candidate = { key: number; path: string; sessionId?: string; source?: 'clipboard';
+  intent?: AttachmentIntent;
   phase: CandidateState; requestId?: number; removalId?: number; cancelRequested?: boolean; removalBlocked?: boolean;
   reconciled?: boolean; submitted?: boolean; retryRequired?: boolean; thumbnail?: string; image?: Blob; detail?: HubText };
 const pending = (state: string) => ['sending', 'queued', 'pending-interaction'].includes(state);
 const identity = (items: Reference[]) => items.map(item => item.reference_id).join(',');
 const inactive = (state: string) => ['removed', 'cancelled'].includes(state);
+const videoHint = /\.(?:mp4|m4v|mov|mkv|webm|avi|mpg|mpeg|wmv|mts|m2ts|ogv)$/i;
 
 // Selection, previews and receipt correlation are process-local. Runner owns committed references.
 export class RunnerReferenceSelection {
@@ -39,6 +45,9 @@ export class RunnerReferenceSelection {
   private sequence = 0;
   private picking = 0;
   private disposed = false;
+  interactionBusy = false;
+  private interactionView?: { id: number; view: StructuredInteraction };
+  private interactionError?: { id: number; detail: HubText };
   private submission?: { lease: symbol; candidates: Candidate[]; verified: boolean };
   readonly previews: LocalPreviews;
   constructor(private owner: RunnerControl | undefined, private readonly changed: () => void) {
@@ -109,8 +118,22 @@ export class RunnerReferenceSelection {
   get removable() { return !!this.control.snapshot.references?.removalCapability; }
   get locked() { return !!this.submission; }
   get deliveryLease() { return this.submission?.verified ? this.submission.lease : undefined; }
-  get paths() { return this.candidates.map(item => item.path); }
+  supportsMedia(mode: MediaSelection) {
+    const capability = this.owner?.snapshot.references?.mediaCapability;
+    return this.owner?.snapshot.state !== 'ready' || !!capability?.operations.includes('references.register')
+      && capability.media_selections.includes(mode);
+  }
   get results() { return this.owner?.snapshot.references?.results ?? []; }
+  get interactiveRequest() {
+    if (this.disposed || !this.owner?.attachmentLocked) return;
+    return this.results.find(result => result.operation === 'references.register' && result.state === 'pending-interaction')?.id;
+  }
+  get interaction() {
+    return this.interactionView?.id === this.interactiveRequest ? this.interactionView?.view : undefined;
+  }
+  get interactionDetail() {
+    return this.interactionError?.id === this.interactiveRequest ? this.interactionError?.detail : undefined;
+  }
   get inventoryResult() { return [...this.results].reverse().find(result => !!result.inventory); }
   get inventory() { return this.inventoryResult?.inventory; }
   get available() {
@@ -141,7 +164,13 @@ export class RunnerReferenceSelection {
     if (candidate.thumbnail) URL.revokeObjectURL(candidate.thumbnail);
     candidate.thumbnail = undefined;
   }
-  select(paths: string[]) {
+  setIntent(candidate: Candidate, intent: AttachmentIntent) {
+    if (this.available && candidate.intent && this.state(candidate) === 'staged') {
+      candidate.intent = intent;
+      this.changed();
+    }
+  }
+  select(paths: string[], folder = false) {
     if (this.locked || this.disposed) {
       this.error = msg('runtime.references.locked'); this.changed(); return;
     }
@@ -149,6 +178,10 @@ export class RunnerReferenceSelection {
     const room = Math.max(0, 128 - this.candidates.length);
     for (const path of paths.slice(0, room)) {
       const candidate: Candidate = { key: ++this.sequence, path, sessionId: this.owner?.sessionId, phase: 'staged' };
+      if (!folder) {
+        if (videoHint.test(path)) candidate.intent = 'interactive';
+        else if (/\.ts$/i.test(path)) candidate.intent = 'file';
+      }
       this.candidates.push(candidate);
       if (previewFormat(path)?.category === 'image') this.previews.load(candidate.key, path);
     }
@@ -160,7 +193,7 @@ export class RunnerReferenceSelection {
     this.picking++; this.changed();
     try {
       const result = await (folder ? selectFolder() : selectFiles(true));
-      if (result && !this.disposed) this.select(Array.isArray(result) ? result : [result]);
+      if (result && !this.disposed) this.select(Array.isArray(result) ? result : [result], folder);
     } catch (reason) {
       this.error = errorText(reason);
     } finally {
@@ -189,6 +222,32 @@ export class RunnerReferenceSelection {
       this.error = candidate.detail;
     } finally { this.staging = false; this.changed(); }
   }
+  async continueInteraction(action?: InteractionAction) {
+    const id = this.interactiveRequest, interaction = this.interaction;
+    if (id === undefined || this.interactionBusy || action && !interaction?.actions.includes(action.action)) return;
+    this.interactionBusy = true; this.interactionView = undefined; this.interactionError = undefined; this.changed();
+    try {
+      if (action && interaction) {
+        const reply = await this.control.interaction({
+          operation: 'interaction.respond', interaction_id: interaction.interaction_id, ...action,
+        });
+        if (reply.state === 'outcome-unknown' || record(reply.reply) && reply.reply.outcome_unknown === true)
+          throw new HubError(msg('config.receiptUnknown'));
+        if (reply.state !== 'accepted')
+          throw new HubError(msg('config.requestFailed', { code: reply.code ?? '' }));
+      }
+      if (this.interactiveRequest !== id) return;
+      const receipt = await this.control.interaction({ operation: 'interaction.observe' });
+      if (this.interactiveRequest !== id) return;
+      const view = record(receipt.reply) ? receipt.reply.interaction : undefined;
+      if (receipt.state === 'accepted' && record(view) && view.state === 'active')
+        this.interactionView = { id, view: view as StructuredInteraction };
+      else this.interactionError = { id, detail: msg(receipt.state !== 'accepted' || record(view) && view.state === 'unsupported'
+        ? 'quick.unsupportedInteraction' : 'quick.interactionPending') };
+    } catch (reason) {
+      this.interactionError = { id, detail: errorText(reason) };
+    } finally { this.interactionBusy = false; this.changed(); }
+  }
   private async settled(id: number) {
     const resultWhen = (includeInteraction: boolean) => () => {
       if (this.disposed || this.control.snapshot.state === 'disconnected') return false as const;
@@ -204,13 +263,16 @@ export class RunnerReferenceSelection {
     if (candidate.cancelRequested || this.state(candidate) !== 'staged') return;
     candidate.phase = 'registering'; this.changed();
     try {
-      const admission = await this.control.reference({ operation: 'references.register', path: candidate.path }, candidate.sessionId, lease);
+      const media = candidate.intent && candidate.intent !== 'file' ? { media_selection: candidate.intent } : {};
+      const admission = await this.control.reference(
+        { operation: 'references.register', path: candidate.path, ...media }, candidate.sessionId, lease);
       if (admission.state !== 'admitted') {
         candidate.phase = admission.state === 'failure' ? 'failed' : 'outcome-unknown';
         candidate.detail = admission.detail; return;
       }
       candidate.requestId = admission.id;
-      await this.settled(admission.id);
+      const result = await this.settled(admission.id);
+      if (result.code && ['rejected', 'failure'].includes(result.state)) candidate.detail = result.code;
       if (candidate.cancelRequested) {
         if (this.result(candidate)?.state === 'registered') await this.remove(candidate, lease);
         else if (['rejected', 'failure'].includes(this.result(candidate)?.state ?? '')) candidate.phase = 'cancelled';
@@ -371,6 +433,8 @@ export class RunnerReferenceSelection {
     if (new Set(intended).size !== intended.length || intended.some(id => !after.some(item => item.reference_id === id))
       || identity(after) !== expected.join(',') || after.some(item => excluded.includes(item.reference_id)))
       throw new HubError(msg('runtime.references.finalMismatch'));
+    if (selected.length && this.control.snapshot.observation?.attention.foreground_interaction_active)
+      await this.control.fresh();
     this.submission.verified = true;
   }
   assertReadyForDelivery() {

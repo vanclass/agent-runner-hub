@@ -347,6 +347,11 @@ impl Protocol {
         if matches!(request, ReferenceRequest::Remove { .. }) && self.snapshot.references.removal_capability.is_none() {
             return Err("This Runner requires manual /files removal");
         }
+        if let ReferenceRequest::Register { media_selection: Some(mode), .. } = &request {
+            if !self.snapshot.references.media_capability.as_ref().is_some_and(|cap| cap.supports(*mode)) {
+                return Err("This Runner does not offer the selected attachment media operation");
+            }
+        }
         self.request_inner(None, Some(request), key)
     }
     fn request_inner(&mut self, command: Option<String>, reference: Option<ReferenceRequest>, key: &str) -> Result<Vec<u8>, &'static str> {
@@ -588,6 +593,7 @@ impl Protocol {
     fn discover_capabilities(&mut self, capabilities: &Value) {
         self.snapshot.references.capability = references::Capability::read(&capabilities["references"]);
         self.snapshot.references.removal_capability = references::RemovalCapability::read(&capabilities["reference_removal"]);
+        self.snapshot.references.media_capability = references::MediaCapability::read(&capabilities["reference_media_selection"]);
         self.snapshot.features.discover(capabilities);
         self.snapshot.presentation_supported = presentation::supported(&capabilities["presentation"]);
         #[cfg(windows)] {

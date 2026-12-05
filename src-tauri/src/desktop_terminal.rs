@@ -94,9 +94,18 @@ async fn runner_terminal_geometry<R: Runtime>(window: Window<R>, state: State<'_
 
 #[tauri::command]
 async fn runner_reference<R: Runtime>(window: Window<R>, state: State<'_, Arc<Sessions>>, id: String,
-    request: control::references::ReferenceRequest) -> Result<control::references::ReferenceAdmission, String> {
+    mut request: control::references::ReferenceRequest) -> Result<control::references::ReferenceAdmission, String> {
     let session = state.owned(&id, window.label())?;
-    tauri::async_runtime::spawn_blocking(move || session.control_reference(request)).await.map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        if let control::references::ReferenceRequest::Register { path, media_selection } = &mut request {
+            // A dropped directory can have a video suffix. Keep it on the ordinary path.
+            let source = std::path::Path::new(path);
+            if media_selection.is_some() && source.is_absolute() && source.is_dir() {
+                *media_selection = None;
+            }
+        }
+        session.control_reference(request)
+    }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

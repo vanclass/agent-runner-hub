@@ -17,7 +17,7 @@ fn installed_images_and_reference_requests_share_the_authenticated_owner() {
     }
     assert!(session.control_snapshot().unwrap().generated_images_supported);
     assert!(session.images_list().unwrap().images.is_empty());
-    let ReferenceAdmission::Admitted { id: request } = session.control_reference(ReferenceRequest::Register { path }).unwrap() else {
+    let ReferenceAdmission::Admitted { id: request } = session.control_reference(ReferenceRequest::Register { path, media_selection: None }).unwrap() else {
         panic!("Native reference was not admitted");
     };
     loop {

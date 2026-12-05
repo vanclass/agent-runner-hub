@@ -289,7 +289,7 @@ export function registerComposerAttachments({ test, expect, transport, configure
     const previousListeners = await page.evaluate(() => window.__nativeFixture.dragListeners());
     await drop(page, ['/fixture/folder']);
     await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
-    await chooseQuick(page, 'Run Mode', 'Task Run');
+    await actions(page).selectEntrySetting('mode', 'task-run');
     await expect.poll(() => page.evaluate(() => window.__nativeFixture.dragListeners().length)).toBe(4);
     expect(await page.evaluate(ids => window.__nativeFixture.dragListeners().filter(id => ids.includes(id)), previousListeners)).toEqual(previousListeners);
     await drop(page, ['/fixture/image.png']); await paste(page, 'single-entry');
@@ -349,6 +349,35 @@ export function registerComposerAttachments({ test, expect, transport, configure
     await page.evaluate(() => { const f = window.__nativeFixture, r = f.referenceRequests.find(r => r.request.operation === 'references.remove'); f.finishReference(r.id, r.requestId); });
     await expect(page.locator('.attachment-chip').first().locator('[role=status]')).toHaveCount(0);
     expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
+  });
+  test('composer waits for one media registration before delivering mixed attachments', async ({ page }) => {
+    await ready(page, { auto: false });
+    await page.evaluate(async () => {
+      const fixture = window.__nativeFixture;
+      fixture.sessions.get('pty-1').control.references.mediaCapability = {
+        version: 2, operations: ['references.register'], media_selections: ['full', 'interactive'],
+      };
+      await fixture.publish('pty-1');
+    });
+    await drop(page, ['/fixture/video.mp4', '/fixture/source.ts']);
+    await send(page);
+    await expect.poll(async () => (await requests(page)).map(item => item.request)).toEqual([
+      { operation: 'references.register', path: '/fixture/video.mp4', media_selection: 'interactive' },
+    ]);
+    const finish = (index, state) => page.evaluate(({ index, state }) => {
+      const fixture = window.__nativeFixture;
+      const item = fixture.referenceRequests.filter(item => item.request.operation === 'references.register')[index];
+      fixture.finishReference(item.id, item.requestId, state);
+    }, { index, state });
+    await finish(0, 'pending-interaction');
+    await expect(page.getByRole('button', { name: 'Continue attachment in Runner' })).toBeVisible();
+    expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
+    expect(await requests(page)).toHaveLength(1);
+    await finish(0, 'registered');
+    await expect.poll(async () => (await requests(page)).length).toBe(2);
+    expect((await requests(page))[1].request).toEqual({ operation: 'references.register', path: '/fixture/source.ts' });
+    await finish(1, 'registered');
+    await expect.poll(() => page.evaluate(() => window.__nativeFixture.deliveredSets.map(item => item.ids.length))).toEqual([2]);
   });
   test('composer attachments inventory mismatch blocks work and keeps final selections', async ({ page }) => {
     await ready(page); await drop(page, ['/fixture/image.png']);

@@ -705,6 +705,11 @@
     "verified": "Verified installation. Use New Runner to open an independent process."
   },
   "attachments": {
+    "intent": "Attachment type for {{name}}",
+    "asFile": "Attach as file",
+    "asMedia": "Choose Full or Trim in Runner",
+    "asFullMedia": "Attach full media",
+    "runnerChoice": "Continue attachment in Runner",
     "chooseFiles": "Attach files",
     "dropRunner": "Drop to add files or folders to this Runner",
     "dropEntry": "Drop to add files or folders to Single Entry",

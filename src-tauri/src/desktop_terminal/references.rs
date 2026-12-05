@@ -6,11 +6,24 @@ use serde_json::Value;
 #[serde(tag = "operation", deny_unknown_fields)]
 pub enum ReferenceRequest {
     #[serde(rename = "references.register")]
-    Register { path: String },
+    Register {
+        path: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        media_selection: Option<MediaSelection>,
+    },
     #[serde(rename = "references.list")]
     List { offset: u64 },
     #[serde(rename = "references.remove")]
     Remove { reference_id: String },
+}
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaSelection { Full, Interactive }
+
+impl MediaSelection {
+    fn name(self) -> &'static str {
+        match self { Self::Full => "full", Self::Interactive => "interactive" }
+    }
 }
 #[derive(Serialize)]
 #[serde(tag = "state")]
@@ -31,7 +44,7 @@ impl ReferenceRequest {
         }
     }
     pub fn validate(&self) -> Result<(), &'static str> {
-        if let Self::Register { path } = self {
+        if let Self::Register { path, .. } = self {
             if path.is_empty() || path.contains('\0') || !std::path::Path::new(path).is_absolute() {
                 return Err("Choose an absolute native file or folder path");
             }
@@ -57,6 +70,20 @@ impl Capability {
             && item.interaction_owner == "runner_terminal"
             && item.image_details.iter().all(|s| matches!(s.as_str(), "auto" | "low" | "high" | "original")))
             .then_some(item)
+    }
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct MediaCapability {
+    pub version: u64, pub operations: Vec<String>, pub media_selections: Vec<String>,
+}
+impl MediaCapability {
+    pub fn read(value: &Value) -> Option<Self> {
+        let item: Self = serde_json::from_value(value.clone()).ok()?;
+        (item.version > 0).then_some(item)
+    }
+    pub fn supports(&self, mode: MediaSelection) -> bool {
+        self.operations.iter().any(|op| op == "references.register")
+            && self.media_selections.iter().any(|value| value == mode.name())
     }
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -121,6 +148,7 @@ pub struct ReferenceResult {
 #[serde(rename_all = "camelCase")]
 pub struct References {
     pub capability: Option<Capability>, pub removal_capability: Option<RemovalCapability>, pub results: Vec<ReferenceResult>,
+    pub media_capability: Option<MediaCapability>,
 }
 impl References {
     pub fn begin(&mut self, id: u64, request: &ReferenceRequest) {

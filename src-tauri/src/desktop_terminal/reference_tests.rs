@@ -15,7 +15,7 @@ fn capable() -> Protocol {
 }
 fn register(protocol: &mut Protocol) -> u64 {
     let path = std::env::current_dir().unwrap().join("Unicode reference.txt").to_string_lossy().into_owned();
-    protocol.reference_request(ReferenceRequest::Register { path }, "private-key").unwrap(); protocol.next
+    protocol.reference_request(ReferenceRequest::Register { path, media_selection: None }, "private-key").unwrap(); protocol.next
 }
 fn metadata(index: u64, id: &str) -> Value {
     json!({"reference_id":id,"display_index":index,"display_name":"reference.txt","kind":"file",
@@ -41,6 +41,25 @@ fn reference_capability_requires_completed_authenticated_observation() {
     let supported = capable();
     assert_eq!(supported.snapshot.references.capability.unwrap().inventory_page_size, 16);
 }
+#[test]
+fn media_registration_uses_advertised_modes_without_affecting_ordinary_requests() {
+    use super::super::references::{MediaCapability, MediaSelection};
+    let mut protocol = capable();
+    let path = std::env::current_dir().unwrap().join("video.ts").to_string_lossy().into_owned();
+    let request = |media_selection| ReferenceRequest::Register { path: path.clone(), media_selection };
+    assert!(protocol.reference_request(request(Some(MediaSelection::Interactive)), "key").is_err());
+    protocol.snapshot.references.media_capability = MediaCapability::read(&json!({
+        "version": 2, "operations": ["references.register", "future"], "media_selections": ["interactive"]
+    }));
+    assert!(protocol.reference_request(request(Some(MediaSelection::Full)), "key").is_err());
+    for (selection, expected) in [(None, None), (Some(MediaSelection::Interactive), Some("interactive"))] {
+        let bytes = protocol.reference_request(request(selection), "key").unwrap();
+        let packet: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(packet.get("media_selection").and_then(Value::as_str), expected);
+        assert_eq!(packet.get("media_selection").is_some(), expected.is_some());
+    }
+}
+
 #[test]
 fn registration_correlation_never_promotes_admission_or_foreground_interaction() {
     let mut protocol = capable(); let id = register(&mut protocol);

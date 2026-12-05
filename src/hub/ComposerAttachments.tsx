@@ -3,6 +3,7 @@ import type { RunnerReferenceSelection, Candidate } from './referenceSelection';
 import { t, tr } from './i18n';
 import { LocalPreviewViewer } from './LocalPreviewViewer';
 import { attachmentName, previewFormat } from './previewCatalog';
+import { WorkloadConfirmation } from './WorkloadActionPresentation';
 
 function referenceState(state: Candidate['phase']) {
   switch (state) {
@@ -48,6 +49,14 @@ export function ComposerAttachments({ selection, disabled, restoreDraft, draftEm
       void selection.captureImage(image);
     }}>
     <div className="composer-reference-content">
+    {selection.interactiveRequest !== undefined && <section aria-label={t('attachments.runnerChoice')}>
+      {selection.interaction
+        ? <WorkloadConfirmation key={selection.interaction.interaction_id} interaction={selection.interaction}
+          pending={selection.interactionBusy} respond={action => void selection.continueInteraction(action)} />
+        : <button type="button" disabled={selection.interactionBusy}
+          onClick={() => void selection.continueInteraction()}>{t('attachments.runnerChoice')}</button>}
+      {selection.interactionDetail && <p role="status">{tr(selection.interactionDetail)}</p>}
+    </section>}
     {chooseFiles && <button type="button" className="attachment-pick" disabled={!available}
       onClick={() => void selection.choose(false)}>{t('attachments.chooseFiles')}</button>}
     {restoreDraft && <button type="button" disabled={!available || !draftEmpty || selection.hasDraft}
@@ -65,6 +74,16 @@ export function ComposerAttachments({ selection, disabled, restoreDraft, draftEm
           {thumbnail && <img src={thumbnail} alt={item.image ? t('references.clipboardPreview', { index: item.key }) : name} />}
           <span>{name}</span>
         </button>
+        {item.intent && state === 'staged' && <select value={item.intent} disabled={!available}
+          aria-label={t('attachments.intent', { name })}
+          onChange={event => {
+            const value = event.currentTarget.value;
+            if (value === 'file' || value === 'interactive' || value === 'full') selection.setIntent(item, value);
+          }}>
+          <option value="file">{t('attachments.asFile')}</option>
+          <option value="interactive" disabled={!selection.supportsMedia('interactive')}>{t('attachments.asMedia')}</option>
+          <option value="full" disabled={!selection.supportsMedia('full')}>{t('attachments.asFullMedia')}</option>
+        </select>}
         {(state !== 'staged' || item.detail) && <span role="status">{referenceState(state)} {item.detail && tr(item.detail)}</span>}
         <button type="button" className="attachment-remove" disabled={!available || !!item.cancelRequested} aria-label={t('attachments.remove', { name: item.path || item.key })}
           onClick={() => void selection.cancel(item.key)}>×</button>
