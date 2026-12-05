@@ -1,42 +1,63 @@
 from pathlib import Path
 import io
 import json
+import re
 import sys
 from tempfile import TemporaryDirectory
 import time
 
 from runner.commands.availability import CommandContext
+from runner.interactive.retained_backend import build_retained_interactive_backend
+from runner.interactive.terminal_control import TerminalCapabilities, TerminalControl
+from runner.platform.host import resolve_host_identity
+from runner.platform.terminal import create_terminal_platform
 from runner.presentation.console import Console
 from runner.session.local_control.extensions import FeatureDispatch
 from runner.session.local_control.work import WorkAPI, WorkRequest
 from tests.support.live_input import LiveWorkFixture
 from tests.support.issue_run.session_ownership import init_repo
-from tests.support.selector_surface import selector_surface
+from prompt_toolkit.history import InMemoryHistory
+from prompt_toolkit.input.defaults import create_pipe_input
 
 language, request_number, instruction, code = json.loads(sys.stdin.read())
 guidance = {
     "TARGET_BINDING_MISMATCH": ("validate_target_binding", "/target", "/clear"),
     "TARGET_REQUIRED": ("resolve_prompt_target", "Target"),
     "TARGET_BINDING_REQUIRED": ("/target",),
+    "SUBAGENT_RUN_REPORT_REQUIRED": ("/handoff",),
+    "SUBAGENT_RUN_SELECT_ROLE_OR_NEW_SESSION": ("/run",),
 }[code]
-mode = "subagent-run" if code == "TARGET_BINDING_REQUIRED" else "task-run"
+mode = "subagent-run" if code.startswith("SUBAGENT_RUN_") or code == "TARGET_BINDING_REQUIRED" else "task-run"
 subagent = mode == "subagent-run"
 scratch = Path.cwd() / "temp"
 scratch.mkdir(exist_ok=True)
-with TemporaryDirectory(prefix="hub-target-binding-", dir=scratch) as temporary, selector_surface(start=False) as (backend, _, output):
+with TemporaryDirectory(prefix="hub-target-binding-", dir=scratch) as temporary, create_pipe_input() as pipe:
     root = Path(temporary)
     init_repo(root)
+    output = io.StringIO()
+    backend = build_retained_interactive_backend(
+        is_tty=True, stdout=output, prompt_input=pipe, input_history=InMemoryHistory(),
+        terminal_size_provider=lambda: (100, 180),
+        terminal_platform=create_terminal_platform(resolve_host_identity(system="Linux", machine="x86_64")),
+        terminal_control_owner=TerminalControl(TerminalCapabilities(
+            styled_color=True, cursor_movement=True, cursor_save_restore=True, line_erase=True,
+            bracketed_paste=True,
+        )),
+    )
     console = Console(stdout=io.StringIO(), stderr=io.StringIO())
     fixture = LiveWorkFixture(root, mode, backend=backend, console=console)
     runner, state = fixture.runner, fixture.state
     try:
-        if code != "TARGET_BINDING_MISMATCH":
+        if code in {"TARGET_REQUIRED", "TARGET_BINDING_REQUIRED"}:
             state.target.target_binding_state = "unset"
             state.target.target = {}
             runner._persist_runner_state(state)
         runner.localization.locale = language
         runner._start_interactive_backend(backend, announce_selection=False)
         runner._interactive_controller.retain_context(state, None, None)
+        if code == "SUBAGENT_RUN_REPORT_REQUIRED":
+            session = runner._subagent_run_session
+            session.role, session.state = "versioning", "awaiting_input"
         if code == "TARGET_BINDING_MISMATCH":
             attachment = root / "draft.txt"
             attachment.write_bytes(b"isolated attachment")
@@ -62,18 +83,35 @@ with TemporaryDirectory(prefix="hub-target-binding-", dir=scratch) as temporary,
         retained_instruction = runner._interactive_controller.instruction_buffer_text()
         if subagent:
             assert retained_instruction == instruction
-            facts = (runner.localization.tr("subagent.target_required"), *guidance)
+            if code == "TARGET_BINDING_REQUIRED":
+                message = runner.localization.tr("subagent.target_required")
+            elif code == "SUBAGENT_RUN_REPORT_REQUIRED":
+                message = runner.localization.tr("subagent.versioning.report_required")
+            else:
+                message = runner.localization.tr("subagent.rejected", code=code)
+            facts = (message, *guidance)
         else:
             facts = (runner.localization.tr("input_rejected.title"), code, *guidance)
+        cursor_shown = "\x1b[?25h"
+        def compact(text):
+            return "".join(re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", text).split())
+
         for _ in range(60):
             terminal = output.getvalue()[before:]
-            if all(value in terminal for value in facts):
+            card, boundary, diagnostic = terminal.partition(cursor_shown)
+            if boundary and all(compact(value) in compact(diagnostic) for value in facts):
                 break
             time.sleep(.05)
-        assert all(value in terminal for value in facts), repr(terminal)
+        else:
+            raise AssertionError(repr(terminal))
+        assert "\x1b[38;2;255;255;255;48;2;48;48;48m" in card
+        card_end = len(card + boundary)
         print(json.dumps(dict(instruction=instruction, receipt=receipt, work=work, terminal=terminal,
+                              card_end=card_end, guidance=list(facts),
                               attachment_preserved=attachment_preserved, retained_instruction=retained_instruction,
                               entered_task_preparation=False, language=language)))
     finally:
         fixture.close()
         runner._auto_resume_service.stop_and_join("warning_fixture_cleanup")
+        shutdown = backend.shutdown(timeout_seconds=2.0)
+        assert shutdown["status"] == "STOPPED", shutdown

@@ -4,12 +4,13 @@ import type { RunnerControl, RunnerObservation, CommandAttempt } from './runnerC
 import type { BriefResult } from './RunnerBrief';
 import type { RunnerTypedRun } from './RunnerTypedRun';
 import type { RunnerReferenceSelection } from './referenceSelection';
+import type { IBuffer, IBufferCell, IBufferLine } from '@xterm/xterm';
 
 
 export type SubmissionReceipt = WorkAttempt | BriefResult | CommandAttempt
   | Awaited<ReturnType<RunnerTypedRun['submit']>>;
 
-export function targetRejectionCode(receipt: SubmissionReceipt) {
+export function submissionRejectionCode(receipt: SubmissionReceipt) {
   if (!('notSent' in receipt) || receipt.notSent || receipt.uncertain) return;
   const { submission, work } = receipt;
   if (submission?.phase === 'completed' && submission.state === 'accepted'
@@ -19,29 +20,100 @@ export function targetRejectionCode(receipt: SubmissionReceipt) {
     && work.work_id === null && work.started_event_id === 0) {
     if (work.run_mode === 'task-run'
       && (work.code === 'TARGET_BINDING_MISMATCH' || work.code === 'TARGET_REQUIRED')) return work.code;
-    if (work.run_mode === 'subagent-run' && work.code === 'TARGET_BINDING_REQUIRED') return work.code;
+    if (work.run_mode === 'subagent-run' && (work.code === 'TARGET_BINDING_REQUIRED'
+      || work.code === 'SUBAGENT_RUN_REPORT_REQUIRED'
+      || work.code === 'SUBAGENT_RUN_SELECT_ROLE_OR_NEW_SESSION')) return work.code;
   }
 }
 
 export const instructionCardKey = (instruction: string) => instruction.replace(/\s/g, '');
 
-// This Runner route publishes a localized console line without the structured rejection tree.
-const subagentTargetGuidance = new Set([
-  'No Target selected. Use /target, then submit your instruction again. Your input is retained.',
-  'Target이 선택되지 않았습니다. /target으로 선택한 뒤 지시를 다시 제출하세요. 입력은 보존됩니다.',
-].map(instructionCardKey));
+type TerminalRow = { text: string; submitted: boolean };
 
-export function hasTargetRejectionDiagnostic(lines: string[], instruction: string,
-  code: NonNullable<ReturnType<typeof targetRejectionCode>>) {
-  const card = instruction.trim().split(/\r\n?|\n/).map(instructionCardKey);
-  const rows = lines.map(instructionCardKey);
-  const diagnostics: { start: number; matches: boolean }[] = [];
-  const cardRows: (string | undefined)[] = [...rows];
-  for (let index = 0; index < rows.length; index++) {
-    if (code === 'TARGET_BINDING_REQUIRED') {
-      if (subagentTargetGuidance.has(rows[index])) diagnostics.push({ start: index, matches: true });
+// Runner's submitted-input frame uses the runner-submitted-card semantic style.
+function submittedCell(cell: IBufferCell | undefined) {
+  return cell?.isBgRGB() && cell.getBgColor() === 0x303030
+    && cell.isFgRGB() && cell.getFgColor() === 0xffffff;
+}
+
+function submittedRow(line: IBufferLine, cell: IBufferCell, text: string) {
+  if (!text.trim()) return false;
+  for (let column = 0; column < line.length; column++) {
+    const current = line.getCell(column, cell);
+    if (current?.getChars().trim() && !submittedCell(current)) return false;
+  }
+  return true;
+}
+
+export function submissionOutputRows(buffer: IBuffer, start: number): TerminalRow[] {
+  const rows: TerminalRow[] = [];
+  const cell = buffer.getNullCell();
+  for (let index = start; index <= buffer.baseY + buffer.cursorY; index++) {
+    const line = buffer.getLine(index);
+    if (!line) continue;
+    const text = line.translateToString(true);
+    const submitted = submittedRow(line, cell, text);
+    const prior = rows.at(-1);
+    if (line.isWrapped && prior) {
+      prior.text += text;
+      if (text.trim()) prior.submitted &&= submitted;
+    } else rows.push({ text, submitted: submitted && !line.isWrapped });
+  }
+  return rows;
+}
+
+// These Runner routes publish complete localized console lines outside the submitted card.
+const subagentGuidance = {
+  TARGET_BINDING_REQUIRED: [
+    'No Target selected. Use /target, then submit your instruction again. Your input is retained.',
+    'Target이 선택되지 않았습니다. /target으로 선택한 뒤 지시를 다시 제출하세요. 입력은 보존됩니다.',
+  ],
+  SUBAGENT_RUN_REPORT_REQUIRED: [
+    'Select a Project report with /handoff.',
+    '/handoff로 프로젝트 보고서를 선택하세요.',
+  ],
+  SUBAGENT_RUN_SELECT_ROLE_OR_NEW_SESSION: [
+    'Subagent Run could not proceed (SUBAGENT_RUN_SELECT_ROLE_OR_NEW_SESSION). Your input is retained. Use /run for a new session after a settled failure; an unverified session requires evidence inspection.',
+    'Subagent Run을 진행할 수 없습니다(SUBAGENT_RUN_SELECT_ROLE_OR_NEW_SESSION). 입력은 보존됩니다. 실패가 확정된 뒤 /run으로 새 세션을 시작하세요. 미검증 세션은 증거 확인이 필요합니다.',
+  ],
+};
+
+function consoleGuidanceCount(rows: string[], expected: string[]) {
+  const messages = expected.map(instructionCardKey);
+  return rows.filter((first, start) => first && messages.some(message => {
+    // Runner may physically wrap the console message before xterm receives it.
+    let text = first;
+    for (let index = start + 1; text.length < message.length && message.startsWith(text)
+      && rows[index]; index++) text += rows[index];
+    return text === message;
+  })).length;
+}
+
+export function hasSubmissionRejectionDiagnostic(lines: TerminalRow[], instruction: string,
+  code: NonNullable<ReturnType<typeof submissionRejectionCode>>) {
+  const card = instruction.trim().split(/\r\n?|\n/).map(instructionCardKey).join('\n');
+  const matchingEnds: number[] = [];
+  for (let start = 0; start < lines.length;) {
+    if (!lines[start].submitted) {
+      start++;
       continue;
     }
+    let end = start + 1;
+    while (end < lines.length && (lines[end].submitted || !lines[end].text.trim())) end++;
+    const text = lines.slice(start, end).map(row => instructionCardKey(row.text)).join('\n');
+    if (text.trim() === card) matchingEnds.push(end);
+    start = end;
+  }
+  if (matchingEnds.length !== 1) return false;
+  const start = matchingEnds[0];
+  let end = start;
+  while (end < lines.length && !lines[end].submitted) end++;
+  const rows = lines.slice(start, end).map(row => instructionCardKey(row.text));
+  if (code in subagentGuidance) {
+    return consoleGuidanceCount(rows, subagentGuidance[code as keyof typeof subagentGuidance]) === 1;
+  }
+  const diagnostics: boolean[] = [];
+  for (let index = 0; index < rows.length; index++) {
     if (!rows[index].startsWith('\u2022')) continue;
     let end = index + 1;
     while (rows[end]?.startsWith('\u251c')) end++;
@@ -51,17 +123,11 @@ export function hasTargetRejectionDiagnostic(lines: string[], instruction: strin
     const operation = code === 'TARGET_REQUIRED' ? 'resolve_prompt_target' : 'validate_target_binding';
     const action = code === 'TARGET_REQUIRED' ? /^\u2514[^:]+:.*Target.*[.。]$/
       : /^\u2514[^:]+:.*\/target.*\/clear/;
-    diagnostics.push({ start: index, matches: reported.endsWith(':' + code)
+    diagnostics.push(reported.endsWith(':' + code)
       && branch.some(row => /^\u251c[^:]+:/.test(row) && row.endsWith(':' + operation))
-      && action.test(rows[end] ?? '') });
-    // The rejection tree can quote the instruction. Only separate card rows can prove an echo.
-    cardRows.fill(undefined, index, rows[end]?.startsWith('\u2514') ? end + 1 : end);
+      && action.test(rows[end] ?? ''));
   }
-  const cards = cardRows.flatMap((_, index) =>
-    card.every((row, offset) => row === cardRows[index + offset]) ? [index + card.length] : []);
-  if (cards.length !== 1) return false;
-  const following = diagnostics.filter(diagnostic => diagnostic.start >= cards[0]);
-  return following.length === 1 && following[0].matches;
+  return diagnostics.length === 1 && diagnostics[0];
 }
 
 export function submissionOutcome(control: RunnerControl, receipt: SubmissionReceipt, name: string) {

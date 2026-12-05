@@ -11,8 +11,9 @@ import { RunnerControl, commandNamed, isRunnerCommand, typedRunArguments, type C
 import { RunnerReferenceSelection } from './referenceSelection';
 import type { RunnerRemovalRisk, RunnerRemovalTarget, RunnerView } from './model';
 import { SingleEntry, idleReason, type EntryDefaults } from './singleEntry';
-import { FailedSubmissionDrafts, hasTargetRejectionDiagnostic, instructionCardKey,
-  SubmissionQueue, submissionOutcome, targetRejectionCode, type SubmissionReceipt } from './runnerSubmission';
+import { FailedSubmissionDrafts, hasSubmissionRejectionDiagnostic, instructionCardKey,
+  SubmissionQueue, submissionOutcome, submissionOutputRows, submissionRejectionCode,
+  type SubmissionReceipt } from './runnerSubmission';
 import { RunnerWorkspace, type RunnerTabRecord } from './RunnerWorkspace';
 import type { RecoveryOutcome } from './RunnerRecovery';
 import { RunnerNavigation, type DomainDisplay, type RunnerDrop, type RunMode } from './RunnerNavigation';
@@ -326,7 +327,7 @@ export class RunnerSession {
       () => this.protocolChanged(), this.logViewport.handleKey);
     this.parsed = this.terminal.onWriteParsed(() => {
       this.protocolChanged();
-      if (this.confirmTargetDiagnostic()) this.changed();
+      if (this.confirmSubmissionDiagnostic()) this.changed();
     });
   }
   private update(change: Partial<RunnerView>) { this.view = { ...this.view, ...change }; this.changed(); }
@@ -628,11 +629,11 @@ export class RunnerSession {
     this.submissionOutput = output;
     return output;
   }
-  private confirmTargetDiagnostic() {
+  private confirmSubmissionDiagnostic() {
     const output = this.submissionOutput;
     if (!output?.receipt || !output.marker || output.marker.isDisposed) return false;
     const receipt = output.receipt;
-    const code = targetRejectionCode(receipt);
+    const code = submissionRejectionCode(receipt);
     if (!code) return false;
     const card = instructionCardKey(output.instruction);
     // Work history is scoped to the current tab presentation. A late diagnostic can
@@ -641,21 +642,13 @@ export class RunnerSession {
       if (prior === receipt || prior.notSent || !prior.instruction || this.confirmedSubmissionOutput.has(prior))
         return false;
       const priorCard = instructionCardKey(prior.instruction);
-      return (prior.uncertain || targetRejectionCode(prior) === code)
+      return (prior.uncertain || submissionRejectionCode(prior) === code)
         && (priorCard.includes(card) || card.includes(priorCard));
     });
     if (ambiguous) return false;
-    const buffer = this.terminal.buffer.normal;
     if (this.terminal.buffer.active.type !== 'normal') return false;
-    const lines: string[] = [];
-    for (let index = output.marker.line; index <= buffer.baseY + buffer.cursorY; index++) {
-      const line = buffer.getLine(index);
-      if (!line) continue;
-      const text = line.translateToString(true);
-      if (line.isWrapped && lines.length) lines[lines.length - 1] += text;
-      else lines.push(text);
-    }
-    if (!hasTargetRejectionDiagnostic(lines, output.instruction, code)) return false;
+    const lines = submissionOutputRows(this.terminal.buffer.normal, output.marker.line);
+    if (!hasSubmissionRejectionDiagnostic(lines, output.instruction, code)) return false;
     this.confirmedSubmissionOutput.add(receipt);
     output.marker.dispose();
     return true;
@@ -675,11 +668,11 @@ export class RunnerSession {
       this.view = { ...this.view, detail };
       if (this.submissionOutput?.receipt === receipt) {
         this.submissionOutput.detail = detail;
-        this.confirmTargetDiagnostic();
+        this.confirmSubmissionDiagnostic();
       }
       selection?.finishSubmission(state === 'delivered');
       if (state === 'rejected') restore('brief' in receipt && receipt.staged,
-        targetRejectionCode(receipt) === 'TARGET_BINDING_MISMATCH');
+        submissionRejectionCode(receipt) === 'TARGET_BINDING_MISMATCH');
       else selection?.dispose();
     }
   }
