@@ -18,15 +18,23 @@ from runner.presentation.console import Console
 from runner.scm.backends.git.capabilities import GitCapabilities
 from runner.scm.core.capabilities import AccessReadiness, AccessReadinessResult
 from runner.session.local_control.extensions import FeatureDispatch
+from runner.session.local_control.protocol import LocalControlRequest
 from runner.session.local_control.work import WorkAPI, WorkRequest
 from tests.support.live_input import LiveWorkFixture
 from tests.support.issue_run.session_ownership import init_repo
 from prompt_toolkit.history import InMemoryHistory
 from prompt_toolkit.input.defaults import create_pipe_input
 
+
+def compact(text):
+    return "".join(re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", text).split())
+
+
 language, request_number, instruction, code, columns, *options = json.loads(sys.stdin.read())
 bound_target = bool(options and options[0])
+unknown_slash = code == "UNKNOWN_SLASH_BLOCKED_BY_STATE"
 guidance = {
+    "UNKNOWN_SLASH_BLOCKED_BY_STATE": ("route_unknown_slash", "/help"),
     "TARGET_BINDING_MISMATCH": ("validate_target_binding", "/target", "/clear"),
     "TARGET_REQUIRED": ("resolve_prompt_target", "Target"),
     "CODEX_PROFILE_MISSING": (
@@ -53,7 +61,7 @@ research = code == "RESEARCH_INPUT_INVALID"
 issue_admission = code == "ISSUE_RUN_SCM_CLIENT_UNAVAILABLE"
 if issue_admission:
     mode = "issue-run"
-elif code in {"TARGET_REQUIRED", "TARGET_BINDING_MISMATCH"} or code.startswith("CODEX_PROFILE_"):
+elif unknown_slash or code in {"TARGET_REQUIRED", "TARGET_BINDING_MISMATCH"} or code.startswith("CODEX_PROFILE_"):
     mode = "task-run"
 else:
     mode = "subagent-run"
@@ -111,6 +119,27 @@ with TemporaryDirectory(prefix="hub-target-binding-", dir=scratch) as temporary,
             attachment.write_bytes(b"isolated attachment")
             runner.pending_references.register(attachment)
         before = len(output.getvalue())
+        if unknown_slash:
+            request = LocalControlRequest(int(request_number), "command", command=instruction)
+            runner._interactive_controller._consume_local_control(request, state, None)
+            acknowledgement = request.completion.result(timeout=3)
+            assert acknowledgement["status"] == "rejected" and acknowledgement.get("error_code") == code, {
+                key: acknowledgement.get(key) for key in ("status", "owner_status", "failure_code", "error_code")
+            }
+            facts = (runner.localization.tr("input_rejected.title"), code, instruction, *guidance)
+            for _ in range(60):
+                terminal = output.getvalue()[before:]
+                if all(compact(value) in compact(terminal) for value in facts):
+                    break
+                time.sleep(.05)
+            else:
+                raise AssertionError(repr(terminal))
+            assert not fixture.entered.is_set()
+            print(json.dumps(dict(request_id=request.request_id, command=request.command, terminal=terminal,
+                                  guidance=list(facts), acknowledgement={
+                                      key: acknowledgement[key] for key in ("status", "error_code")
+                                  })))
+            sys.exit(0)
         # Seed readiness without starting a provider or claiming a real session.
         context = CommandContext(run_mode=mode, lifecycle_state="INTERACTIVE_READY",
                                  account_setup_required=False, target_bound=bool(state.target.target))
@@ -170,9 +199,6 @@ with TemporaryDirectory(prefix="hub-target-binding-", dir=scratch) as temporary,
         else:
             facts = (runner.localization.tr("input_rejected.title"), code, *guidance)
         cursor_shown = "\x1b[?25h"
-        def compact(text):
-            return "".join(re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", text).split())
-
         for _ in range(60):
             terminal = output.getvalue()[before:]
             card, boundary, diagnostic = terminal.partition(cursor_shown)

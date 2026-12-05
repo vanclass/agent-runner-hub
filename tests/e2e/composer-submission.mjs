@@ -14,6 +14,21 @@ const noTargetGuidance = {
 const submittedCard = instruction => '\r\n' + instruction.split('\n').map(line =>
   '\x1b[38;2;255;255;255;48;2;48;48;48m' + line + '\x1b[K\x1b[0m\r\n').join('') + '\r\n';
 
+async function isolatedRunnerTrace(expect, info, args) {
+  const { RUNNER_SOURCE_ROOT, RUNNER_PYTHON } = process.env;
+  const script = fileURLToPath(new URL('../native/webdriver/target-binding-rejection.py', import.meta.url));
+  const result = spawnSync(RUNNER_PYTHON, ['-B', script], {
+    input: JSON.stringify(args), encoding: 'utf8', timeout: 60_000, windowsHide: true,
+    env: { ...process.env, PYTHONIOENCODING: 'utf-8',
+      PYTHONPATH: [RUNNER_SOURCE_ROOT, resolve(RUNNER_SOURCE_ROOT, '..')].join(delimiter) },
+  });
+  expect(result.error, result.stderr).toBeUndefined();
+  expect(result.status, result.stderr).toBe(0);
+  const trace = JSON.parse(result.stdout);
+  await info.attach('runner-submission.json', { body: result.stdout, contentType: 'application/json' });
+  return trace;
+}
+
 async function publishSubmissionOutcome(page, session, producerWork, fixtureCode = 'TARGET_BINDING_MISMATCH') {
   await page.waitForFunction(session => {
     const f = window.__nativeFixture.sessions.get(session)?.feature;
@@ -34,6 +49,42 @@ async function publishSubmissionOutcome(page, session, producerWork, fixtureCode
 }
 
 export function registerComposerSubmission({ test, expect, transport, configure, create }) {
+  test('unknown Runner-tab slash command retains feedback beside the same Runner rejection', async ({ page }, info) => {
+    test.skip(!process.env.RUNNER_SOURCE_ROOT || !process.env.RUNNER_PYTHON, 'Requires local Runner source and Python');
+    await transport(page, undefined, { work: true, auto: true });
+    await configure(page); await create(page);
+    const browser = testBrowser(page, expect);
+    const { session } = await mountedRunner(browser, 'identity');
+    const code = 'UNKNOWN_SLASH_BLOCKED_BY_STATE';
+    const command = '/hub-warning-probe-unknown';
+    const trace = await isolatedRunnerTrace(expect, info, ['en', 731, command, code, 80]);
+    expect(trace.acknowledgement).toEqual({ status: 'rejected', error_code: code });
+    await page.evaluate(({ trace }) => {
+      const fixture = window.__nativeFixture, bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
+      bridge.invoke = async (operation, args) => {
+        if (operation !== 'runner_command') return invoke(operation, args);
+        if (args.command !== trace.command) throw new Error('Runner trace command does not match Hub dispatch');
+        fixture.commands.push(args);
+        const control = fixture.sessions.get(args.id).control;
+        control.results.push({ id: trace.request_id, command: args.command, state: trace.acknowledgement.status,
+          code: trace.acknowledgement.error_code, phase: 'completed' });
+        await fixture.publish(args.id);
+        return { state: 'submitted', id: trace.request_id, generation: control.features.generation };
+      };
+    }, { trace });
+    const input = page.locator('.runner-composer textarea');
+    await input.fill(command); await input.press('Enter');
+    const header = page.locator('.runner-output-diagnostic');
+    await expect(header).toContainText(code);
+    await page.evaluate(({ session, terminal }) => window.__nativeFixture.emit(session, terminal),
+      { session, terminal: trace.terminal });
+    const compact = value => value.replace(/\s/g, '');
+    for (const fact of trace.guidance)
+      await expect.poll(async () => compact((await mountedRunner(browser, 'buffer')).full)).toContain(compact(fact));
+    await expect(header).toContainText(code);
+    expect(await page.evaluate(() => window.__nativeFixture.commands)).toEqual([{ id: session, command }]);
+  });
+
   for (const [code, language, columns = 180, boundTarget = false] of [
     ['TARGET_BINDING_MISMATCH', 'ko', 80], ['TARGET_REQUIRED', 'ko'],
     ['TARGET_REQUIRED', 'en', 180, true],
@@ -83,16 +134,8 @@ export function registerComposerSubmission({ test, expect, transport, configure,
     }, session);
     const request = await pending.jsonValue();
     expect(request.instruction).toBe(instruction);
-    const script = fileURLToPath(new URL('../native/webdriver/target-binding-rejection.py', import.meta.url));
-    const result = spawnSync(RUNNER_PYTHON, ['-B', script], {
-      input: JSON.stringify([language, request.work.submission_request_id, request.instruction, code, columns, boundTarget]),
-      encoding: 'utf8', timeout: 60_000, windowsHide: true,
-      env: { ...process.env, PYTHONIOENCODING: 'utf-8',
-        PYTHONPATH: [RUNNER_SOURCE_ROOT, resolve(RUNNER_SOURCE_ROOT, '..')].join(delimiter) },
-    });
-    expect(result.error, result.stderr).toBeUndefined();
-    expect(result.status, result.stderr).toBe(0);
-    const trace = JSON.parse(result.stdout);
+    const trace = await isolatedRunnerTrace(expect, info,
+      [language, request.work.submission_request_id, request.instruction, code, columns, boundTarget]);
     expect(trace.receipt.work).toEqual(expect.objectContaining({
       observation_id: request.work.observation_id, state: 'dispatching', work_id: null,
     }));
@@ -102,7 +145,6 @@ export function registerComposerSubmission({ test, expect, transport, configure,
     }));
     expect(trace.attachment_preserved).toBe(mismatch);
     if (subagent) expect(trace.retained_instruction).toBe(instruction);
-    await info.attach('runner-submission.json', { body: result.stdout, contentType: 'application/json' });
     await publishSubmissionOutcome(page, session, { ...trace.work, event_id: request.work.event_id + 1 });
     const terminal = async () => (await mountedRunner(browser, 'buffer')).full;
     const header = page.locator('.runner-output-diagnostic');
