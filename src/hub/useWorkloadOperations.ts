@@ -6,7 +6,7 @@ import {
   actionDelivery, announceWorkloadResult, identityKey, mainWindow, workloadActionInput, workloadActionStart,
   workloadActionUpdate, workloadActionWindow, workloadDiagnostic, workloadRequest, workloadResult, WorkloadRequestError,
   type Action, type Candidate, type WorkloadActionStart, type WorkloadActionUpdate,
-  type Connection, type Effect, type Operation, type Reservation, type Selector,
+  type Effect, type Operation, type Reservation, type Selector, type WorkloadLink,
 } from './workloadManagement';
 
 type Request = { method: string; params: object; target?: Selector; identity: string;
@@ -30,8 +30,9 @@ function settledOutcome(operation: Operation) {
   return 'partial';
 }
 
-export function useWorkloadOperations(connection: Connection | undefined,
-  onEffects: (request: Request, outcome: string) => void) {
+export function useWorkloadOperations(connection: WorkloadLink | undefined,
+  onEffects?: (request: Request, outcome: string) => void) {
+  const management = !!onEffects;
   const [log, setLog] = useState<Activity[]>([]);
   const [reservations, setReservations] = useState<Map<string, Reservation>>(new Map());
   const active = useRef(new Map<number, Activity>());
@@ -49,9 +50,12 @@ export function useWorkloadOperations(connection: Connection | undefined,
   }
 
   function record(item: Activity, notify = false) {
-    setLog(previous => previous.some(entry => entry.id === item.id)
-      ? previous.map(entry => entry.id === item.id ? item : entry)
-      : [item, ...previous]);
+    setLog(previous => {
+      if (!management) return [item, ...previous.filter(entry => entry.method !== item.method)];
+      return previous.some(entry => entry.id === item.id)
+        ? previous.map(entry => entry.id === item.id ? item : entry)
+        : [item, ...previous];
+    });
     if (notify) {
       const effect = item.operation?.result ?? item.operation?.results?.find(result => result.failure_code);
       const archive = item.method === 'export.start' && item.operation?.state === 'settled'
@@ -63,6 +67,7 @@ export function useWorkloadOperations(connection: Connection | undefined,
   }
 
   useEffect(() => {
+    if (!management) return;
     let live = true;
     const subscription = listen<WorkloadActionUpdate>(workloadActionUpdate, ({ payload }) => {
       const current = selected.current;
@@ -74,13 +79,13 @@ export function useWorkloadOperations(connection: Connection | undefined,
       record({ ...current.item, outcome: finished ? next.outcome ?? 'outcome_unknown'
         : next.stage === 'confirmation' ? 'decision_required' : next.stage === 'running' ? 'running' : 'pending',
         diagnostic: next.diagnostic, data: next.result }, finished);
-      if (finished && next.refresh) settled.current(current.item, next.outcome ?? 'outcome_unknown');
+      if (finished && next.refresh) settled.current?.(current.item, next.outcome ?? 'outcome_unknown');
     }, { target: workloadActionWindow });
     void subscription.then(() => { if (live) setActionReady(true); }).catch(() => {});
     return () => { live = false; void subscription.then(stop => stop()).catch(() => {}); };
-  }, []);
+  }, [management]);
 
-  async function run<T extends object>(link: Connection, request: Request, mutating = false) {
+  async function run<T extends object>(link: WorkloadLink, request: Request, mutating = false) {
     const item: Activity = { ...request, connectionId: link.id, id: ++sequence.current, time: Date.now(), outcome: 'pending' };
     record(item);
     try {
@@ -98,7 +103,7 @@ export function useWorkloadOperations(connection: Connection | undefined,
           cancellation?.cancelled === false || cancellation?.cancellation_requested === false ? 'skipped' : 'success';
         record({ ...item, outcome, data: request.method === 'actions.resolve' ? undefined : response.result as Json },
           mutating && response.outcome !== 'decision_required');
-        if (mutating && response.outcome === 'success') settled.current(request, outcome);
+        if (mutating && response.outcome === 'success') settled.current?.(request, outcome);
       } else if (response.outcome === 'accepted') {
         throw new Error('Runner accepted the operation without returning an operation ID.');
       } else {
@@ -108,7 +113,8 @@ export function useWorkloadOperations(connection: Connection | undefined,
     } catch (error) {
       const outcome = error instanceof WorkloadRequestError ? error.outcome :
         mutating && uncertain(error) ? 'outcome_unknown' : 'not_sent';
-      record({ ...item, outcome, diagnostic: workloadDiagnostic(error) }, mutating);
+      record({ ...item, outcome, diagnostic: workloadDiagnostic(error) },
+        mutating || (!management && request.method === 'export.prepare'));
       throw error;
     }
   }
@@ -118,7 +124,7 @@ export function useWorkloadOperations(connection: Connection | undefined,
       outcome: error ? 'failure' : 'success', diagnostic: error ? workloadDiagnostic(error) : undefined }, !!error);
   }
 
-  function startAction(link: Connection, action: Action, candidate: Candidate, target: Selector) {
+  function startAction(link: WorkloadLink, action: Action, candidate: Candidate, target: Selector) {
     const delivery = actionDelivery(action, candidate);
     if (!actionReady || !delivery || !candidate.workload || (selected.current && selected.current.update.stage !== 'finished')) return;
     const id = crypto.randomUUID();
@@ -164,7 +170,7 @@ export function useWorkloadOperations(connection: Connection | undefined,
         if (terminal) active.current.delete(item.id);
         else active.current.set(item.id, item);
         record(item, terminal);
-        if (terminal) settled.current(item, item.outcome);
+        if (terminal) settled.current?.(item, item.outcome);
       }
       if (active.current.size) timer = window.setTimeout(() => void observe(), observationIntervalMs);
       else { setReservations(new Map()); setObserving(false); }
@@ -184,9 +190,8 @@ export function useWorkloadOperations(connection: Connection | undefined,
     });
   }
 
-  const operationBusy = () => active.current.size > 0
-    || !!selected.current && selected.current.update.stage !== 'finished';
-  return { log, reservations, run, local, selectedAction, actionReady, startAction, respondAction, operationBusy };
+  const exportBusy = () => [...active.current.values()].some(item => item.method === 'export.start');
+  return { log, reservations, run, local, selectedAction, actionReady, startAction, respondAction, exportBusy };
 }
 
 export function effectDetails(effect: Effect) {

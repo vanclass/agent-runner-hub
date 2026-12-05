@@ -233,11 +233,16 @@ export class RunnerWork {
     return !attempt.notSent && this.confirmedStarts.has(attempt);
   }
   hasLiveIssueStart(attempt: WorkAttempt, observation: RunnerObservation) {
-    const { work, submissionId, identity } = attempt;
-    if (this.closed || attempt.notSent || attempt.uncertain || !positive(submissionId)
+    const { work, submissionId } = attempt;
+    return !!work && work.origin === 'api' && positive(submissionId) && work.observation_id === `api:${submissionId}`
+      && work.submission_request_id === submissionId && this.hasIssueExecutionStart(attempt, observation);
+  }
+
+  hasIssueExecutionStart(attempt: WorkAttempt, observation: RunnerObservation) {
+    const { work, identity } = attempt;
+    if (this.closed || attempt.notSent || attempt.uncertain
       || !same(identity, this.identity) || !same(identity, this.transport.identity())
-      || !work || work.origin !== 'api' || work.observation_id !== `api:${submissionId}`
-      || work.submission_request_id !== submissionId || work.run_mode !== 'issue-run'
+      || !work || work.run_mode !== 'issue-run'
       || work.terminal || work.admission !== 'admitted' || work.started_event_id !== 0
       || work.work_id?.kind !== 'issue' || observation.run_mode !== 'issue-run') return false;
     const live = observation.issue_run_execution;

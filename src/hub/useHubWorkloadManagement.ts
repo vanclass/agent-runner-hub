@@ -9,9 +9,9 @@ import type { HubWorkNotifications } from './HubWorkNotifications';
 import { projectManagementAvailable, type Appearance } from './projectManagement';
 import { actionError, RunnerWorkloadAction } from './RunnerWorkloadAction';
 import type { RunnerSessions } from './RunnerSessions';
-import { methodLabels, mainWindow, showWorkloadManagement, syncWorkloadAppearance, workloadActionInput, workloadActionStart,
+import { methodLabels, mainWindow, syncWorkloadAppearance, workloadActionInput, workloadActionStart,
   workloadActionUpdate, workloadActionWindow, workloadResultEvent, type WorkloadActionInput,
-  type WorkloadActionStart, type WorkloadActionUpdate, type WorkloadResultNotice, type ExportRequest } from './workloadManagement';
+  type WorkloadActionStart, type WorkloadActionUpdate, type WorkloadResultNotice } from './workloadManagement';
 
 export function useHubWorkloadManagement(log: HubLog, sound: HubWorkNotifications,
   { show }: DesktopNotificationQueue, { language, theme }: Appearance,
@@ -82,11 +82,5 @@ export function useHubWorkloadManagement(log: HubLog, sound: HubWorkNotification
     if (stopped === false) await log.record({ component: 'workload', operation: 'shutdown', runner: '',
       target: '', expected: 'confirmed-outcome', actual: 'outcome_unknown', code: '', nextAction: 'inspect-workload-management-log' });
   }, [log]);
-  function exportRecent(root: string, exportRequest: ExportRequest) {
-    void showWorkloadManagement({ root }, { language, theme }, { page: 'export', exportRequest }).catch(error =>
-      log.record({ component: 'workload', operation: 'export.prepare', runner: exportRequest.sourceTabName, target: '',
-        expected: 'confirmed-outcome', actual: tr(errorText(error)), code: 'WORKLOAD_EXPORT_DESTINATION_UNAVAILABLE',
-        nextAction: 'inspect-workload-management-log' }));
-  }
-  return { settle, exportRecent };
+  return settle;
 }

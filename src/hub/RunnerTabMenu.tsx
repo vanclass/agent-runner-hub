@@ -74,12 +74,10 @@ export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename,
     if (work.cancel) workItems.push(item('cancel', 'tabMenu.cancelAutoResume', () => void runTabWork(session, 'cancel')));
   }
   const recent = projectManagementAvailable() && controls.recentWork.eligible(id);
-  if (session && recent) workItems.push(item('export', 'tabMenu.exportRecentWorkload', () => {
+  if (recent) workItems.push(item('export', 'tabMenu.exportRecentWorkload', () => {
     const current = controls.recentWork.eligible(id);
-    const source = controls.get(id);
-    if (!source || !current?.selection || current.key !== recent.key || current.start !== recent.start
-      || current.session !== recent.session || current.generation !== recent.generation) return;
-    onExport(source.installationRoot, { id: crypto.randomUUID(), selection: current.selection, sourceTabName: source.view.name });
+    if (!current?.selection) return;
+    onExport(current.root, { id: crypto.randomUUID(), selection: current.selection, sourceTabName: name });
   }));
   if (restart === 'ready') lifecycle.push(item('ready', 'tabMenu.restart', () => controls.restartRunner(id)));
   if (restart === 'deferred') lifecycle.push(item('deferred', 'tabMenu.scheduleRestart', () => controls.restartRunner(id)));

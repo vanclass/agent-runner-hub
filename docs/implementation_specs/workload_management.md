@@ -2,9 +2,9 @@
 
 ## Window and process
 
-Workloads opens the single Windows management WebView directly on click or keyboard activation in both application menu layouts. The first open from the application menu starts at Workload List. A recent Workload export opens or reuses this window on Export Artifacts. Closing the window hides it, and reopening preserves the current page, filters, selection, decisions, management log, and active operation observers. Workload List, Recover, Reissue, Settle, Export Artifacts, and Clean Workloads are available inside the window. Hub appearance and language apply live.
+Workloads opens the single Windows management WebView directly on click or keyboard activation in both application menu layouts. The first open from the application menu starts at Workload List. Closing the window hides it, and reopening preserves the current page, filters, selection, decisions, management log, and active operation observers. Workload List, Recover, Reissue, Settle, Export Artifacts, and Clean Workloads are available inside the window. Hub appearance and language apply live.
 
-[Workload Management's native entry points](../../src-tauri/src/workload_management.rs) use the [shared native management host](../../src-tauri/src/management_desktop.rs) with the verified installed Runner's `workloads manage` entry and `runner.workload-management.v1` handshake. Inventory and artifact calls stay on that management connection. The management process owns observation and cancellation of its accepted operation IDs.
+[Workload Management's native entry points](../../src-tauri/src/workload_management.rs) use the [shared native management host](../../src-tauri/src/management_desktop.rs) with the verified installed Runner's `workloads manage` entry and `runner.workload-management.v1` handshake. The Hub can connect to the same native process for an export without creating, activating or navigating the management WebView. Runner owns busy admission, archive publication and the accepted operation IDs.
 
 ## Inventory and artifact decisions
 
@@ -14,7 +14,9 @@ Runner's advertised methods, row actions, and scope controls govern which artifa
 
 Open Export Folder remains available in the management toolbar and with applicable export results. Opening either an export or workload folder successfully leaves the management log unchanged. Native opener errors remain visible and are recorded in the log.
 
-The [Runner tab action](runner_terminals.md#recent-workload-export) supplies a one-shot request ID, the originating tab name, and either an exact selector or a frozen Task Target and task number. The management window processes each ID once after its own connection is ready and uses its existing diagnostic path when busy. For Task Run it takes the canonical identity, including `target_folder`, from the exact row of the Target-scoped export inventory. The exact row can be used from an incomplete inventory when `export.prepare` validates it. Other modes pass the supplied identity directly to preparation. The shared prepare/start path starts an automatic request immediately when there is no collision and uses the existing explicit replace or numbered-copy decision when required.
+The [Runner tab action](runner_terminals.md#recent-workload-export) sends a captured identity to the [shared export workflow](../../src/hub/useWorkloadExport.ts). Task Run resolves its frozen Target and task number to a unique canonical export inventory row, including `target_folder`. Other modes pass the exact selector directly. Manual export passes its selected inventory row and still asks for confirmation before starting.
+
+Tab export starts immediately when preparation finds no collision. A collision at preparation or start opens the [shared export dialog](../../src/hub/WorkloadExportDialog.tsx) in the initiating WebView. Overwrite and numbered copy apply to the original selector and connection. Closing the dialog abandons the decision without publishing an archive.
 
 ## Selected actions
 
@@ -28,13 +30,15 @@ When the submitted action reaches a foreground interaction, the management windo
 
 ## Progress, results, and connection loss
 
-The [observer](../../src/hub/useWorkloadOperations.ts) requests operation state and live cleanup reservations while accepted work is active. A cancellation acknowledgment and the final operation outcome are shown independently. The collapsible management log shows result details, available cancellation, and diagnostics. The main Hub receives result summaries through Hub Log and notification sounds using existing preferences. Successful manual and destination-driven exports send the final archive path and operation identity, with the request ID and tab name when present, to [Desktop Notifications](hub_preferences.md#desktop-notifications).
+The [observer](../../src/hub/useWorkloadOperations.ts) tracks accepted operation IDs on their originating connection and handles cleanup reservations where applicable. Cancellation acknowledgment and the final operation outcome are independent. Workload Management shows activity in its log. Tab export shows progress, cancellation and failures in the Hub. Both entry points route final results through Hub Log and notification sounds. Successful exports send the actual published ZIP path and operation identity, with the request ID and tab name when present, to [Desktop Notifications](hub_preferences.md#desktop-notifications).
 
 Cleanup history shows the overall outcome. The selected result uses Runner's `primary_removed` to show successful primary removal independently, and lists each Discussion and Git source entry from `secondary_outcomes`. Already absent is a normal completion. Retained resources have existing references, while resources marked not evaluated have unverified reference status. Secondary warnings or failures remain visible beside successful primary removal. If primary removal was not confirmed, its reported status remains visible. Failure codes, paths, details, and recommended actions are available under Result details.
 
 A selected action displays destination preparation, Runner progress, the authoritative outcome and retained diagnostics. Applicable results invalidate the affected inventory scope. A lost connection leaves unresolved effects with an unknown outcome. Refresh reuses ordinary inventory discovery and does not move original operation IDs to a replacement connection. Hub Exit settles both native management hosts under the existing Hub lifecycle.
 
 ## Evidence
+
+The [active Issue Run probe](../../tests/native/webdriver/runner-issue-submission.mjs) uses the normal Hub composer and tab menu to check the installed Runner's ZIP result while Workload Management is absent.
 
 The [Windows native probe](../../tests/native/webdriver/workload-management.mjs) uses the installed Runner with disposable workload paths. The `workload-actions` case checks historical IssueRun Reissue and native Task Settle through the main Hub, including the exact destination Runner and the final result in Workload Management. The `workload-recovery` case covers Direct confirmation, cancellation and tab adoption. The `workload-issue-recovery` case checks the selected IssueRun and its sidebar domain. [Renderer checks](../../tests/e2e/workload-management.spec.mjs) exercise exact candidate delivery, incomplete inventory, waiting cleanup cancellation, and unknown outcomes across reconnection. [Native receipt checks](../../src-tauri/src/desktop_terminal/recovery_tests.rs) exercise the authenticated action envelope and crossed selection rejection.
 

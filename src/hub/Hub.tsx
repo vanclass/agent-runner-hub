@@ -22,6 +22,7 @@ import { ApplicationMenu, type ApplicationPreferences } from './ApplicationMenu'
 import { projectManagementAvailable, showProjectManagement, syncProjectManagementAppearance } from './projectManagement';
 import { useHubProjectManagement } from './useHubProjectManagement';
 import { useHubWorkloadManagement } from './useHubWorkloadManagement';
+import { useHubWorkloadExport } from './useHubWorkloadExport';
 import { InstallationDialog } from './InstallationDialog';
 import { defaultShortcuts, useHubShortcuts } from './shortcuts';
 import type { RunnerView } from './model';
@@ -80,8 +81,9 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
       showProjectManagement(installation, { language, theme }, destination, true) :
       Promise.reject(new Error(t('project.connectionProblem'))));
   useEffect(() => sessions.retain(), [sessions]);
-  const { settle: settleWorkloads, exportRecent } = useHubWorkloadManagement(hubLog, workNotifications,
+  const settleWorkloads = useHubWorkloadManagement(hubLog, workNotifications,
     desktopNotifications, { language, theme }, sessions, setSelectedId);
+  const { exportRecent, presentation: workloadExport } = useHubWorkloadExport();
   const settleManagement = useCallback(async () => {
     await Promise.all([projectStatus.settle(), settleWorkloads()]);
   }, [projectStatus.settle, settleWorkloads]);
@@ -171,6 +173,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
     {sessions.workspace.issue && <p role="alert" className="runner-error">{tr(sessions.workspace.issue)}</p>}
     {windowIssue && <p role="alert" className="runner-error">{tr(windowIssue)}</p>}
     {exitDialog}
+    {workloadExport}
     <div ref={workspace} className="shell-body">
       <Sidebar domains={domains} runners={allRunners} tabControls={sessions}
         managementGroups={[usageGroup, restart.group]}

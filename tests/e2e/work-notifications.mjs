@@ -2,19 +2,17 @@ import { activeFixtureSession, openTabMenu, tabAction } from './runner-tab-actio
 import { openAppEntry, appItem, chooseAppPreference } from './application-menu.mjs';
 import { fixtureWav } from '../fixtures/notification-audio.mjs';
 
-async function publishExportWork(page, id, event, state) {
-  await page.evaluate(async ({ id, event, state }) => {
+async function publishExportWork(page, id, event, state, fields = {}) {
+  await page.evaluate(async ({ id, event, state, fields }) => {
     const { terminalWork } = await import('/tests/fixtures/work.ts');
     const work = terminalWork(1, event, { started_event_id: 1, state, terminal: state === 'failed',
       outcome: state === 'failed' ? 'failed' : 'pending',
-      work_id: { kind: 'direct_turn', id: 'exact-work', original_session_id: 'original-session' } });
+      work_id: { kind: 'direct_turn', id: 'exact-work', original_session_id: 'original-session' }, ...fields });
     window.__nativeFixture.notify(id, 'work.changed', { change: 'updated', work });
-  }, { id, event, state });
+  }, { id, event, state, fields });
 }
 
-async function checkExportNotification(page, row, request, expect) {
-  const notice = { method: 'export.start', operationId: 'exact-operation', requestId: request.id,
-    sourceTabName: request.sourceTabName, archive: 'C:\\exports\\exact (2).zip', outcome: 'success' };
+async function checkExportNotification(page, row, notice, expect) {
   const send = payload => page.evaluate(payload => window.exportEvent('workload-management-result', payload), payload);
   const cards = () => page.evaluate(() => window.exportFixture.cards);
   await send(notice);
@@ -23,7 +21,7 @@ async function checkExportNotification(page, row, request, expect) {
   await appItem(page, 'notification-popups').click();
   await appItem(page, 'work-display-2').click();
   await appItem(page, 'work-copy-revision').click();
-  await page.locator('.application-menu-shield').click({ position: { x: 800, y: 300 } });
+  await page.locator('.application-menu-shield').click({ position: { x: 1200, y: 620 } });
   for (const outcome of ['failure', 'cancelled', 'rejected', 'outcome_unknown']) await send({ ...notice, outcome });
   await send({ ...notice, archive: ' ' });
   await send(notice);
@@ -43,33 +41,58 @@ async function checkExportNotification(page, row, request, expect) {
   await expect.poll(cards).toEqual([]);
 }
 
-export function registerWorkNotifications({ test, expect, transport, configure, create }) {
-  test('recent workload export opens the exact destination and archive notification survives tab removal', async ({ page }) => {
-    await transport(page, undefined, { work: true, auto: true, captureHubLog: true });
-    await page.addInitScript(() => {
-      Object.defineProperty(navigator, 'userAgent', { value: 'Windows desktop fixture' });
-      const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
-      window.exportFixture = { actions: [], cards: [] };
-      window.exportEvent = (event, payload) => invoke('plugin:event|emit_to', {
-        target: { kind: 'WebviewWindow', label: 'main' }, event, payload,
-      });
-      native.invoke = async (command, args) => {
-        const fixture = window.exportFixture;
-        if (command === 'workload_management_open') { fixture.destination = args.destination; return; }
-        if (command === 'desktop_notification_displays') return [{ number: 2, primary: false, name: 'DISPLAY6' }];
-        if (command === 'desktop_notifications_settings') { fixture.settings = args.settings; return; }
-        if (command === 'desktop_notifications_open') return window.exportEvent('desktop-notifications-ready');
-        if (command === 'plugin:event|emit_to' && args.event === 'desktop-notifications-state') {
+async function exportTransport(page, transport) {
+  await transport(page, undefined, { work: true, auto: true, captureHubLog: true, recoveryContexts: true });
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'userAgent', { value: 'Windows desktop fixture' });
+    const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
+    const fixture = window.exportFixture = { actions: [], cards: [], requests: [], windowCalls: [] };
+    window.exportEvent = (event, payload) => invoke('plugin:event|emit_to', {
+      target: { kind: 'WebviewWindow', label: 'main' }, event, payload,
+    });
+    native.invoke = async (command, args) => {
+      if (command === 'workload_management_open') { fixture.windowCalls.push(args); return; }
+      if (command === 'workload_management_connect') return [1, ['inventory', 'export.prepare', 'export.start', 'operations.get']];
+      if (command === 'workload_management_request') {
+        const { method, params } = args;
+        fixture.requests.push(args);
+        if (method === 'inventory') return { outcome: 'success', result: { rows: fixture.inventory } };
+        const plan = { base_archive: 'C:\\exports\\base.zip', collision: true, strategies: ['overwrite', 'numbered'] };
+        if (method === 'export.prepare') {
+          if (fixture.holdPrepare) await new Promise(resolve => { fixture.releasePrepare = resolve; });
+          return { outcome: 'success', result: { ...plan, collision: !!fixture.collision } };
+        }
+        if (method === 'export.start') {
+          if (fixture.lateCollision && !params.strategy) return { outcome: 'decision_required', result: plan };
+          return { outcome: 'accepted', result: { operation_id: 'exact-operation' } };
+        }
+        if (method === 'operations.get') return { outcome: 'success', result: {
+          operation_id: 'exact-operation', kind: 'export', state: fixture.archive ? 'settled' : 'running',
+          ...(fixture.archive && { result: { status: 'success', archive: fixture.archive } }),
+        } };
+      }
+      if (command === 'desktop_notification_displays') return [{ number: 2, primary: false, name: 'DISPLAY6' }];
+      if (command === 'desktop_notifications_settings') { fixture.settings = args.settings; return; }
+      if (command === 'desktop_notifications_open') return window.exportEvent('desktop-notifications-ready');
+      if (command === 'plugin:event|emit_to') {
+        if (args.event === 'desktop-notifications-state') {
           fixture.cards = args.payload.cards;
           return;
         }
-        if (['workload_management_select_archive', 'activate_hub', 'plugin:clipboard-manager|write_text'].includes(command)) {
-          fixture.actions.push([command, args]);
-          return;
-        }
-        return invoke(command, args);
-      };
-    });
+        if (args.event === 'workload-management-result') fixture.result = args.payload;
+      }
+      if (['workload_management_select_archive', 'activate_hub', 'plugin:clipboard-manager|write_text'].includes(command)) {
+        fixture.actions.push([command, args]);
+        return;
+      }
+      return invoke(command, args);
+    };
+  });
+}
+
+export function registerWorkNotifications({ test, expect, transport, configure, create }) {
+  test('active Issue Run can export without management and the ZIP notification survives tab removal', async ({ page }) => {
+    await exportTransport(page, transport);
     await configure(page);
     await create(page);
     const id = await activeFixtureSession(page);
@@ -78,22 +101,86 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     const exportItem = menu.getByRole('menuitem', { name: 'Export Recent Workload' });
     await expect(exportItem).toHaveCount(0);
     await page.keyboard.press('Escape');
-    await publishExportWork(page, id, 1, 'active');
-    await openTabMenu(row);
-    await expect(exportItem).toHaveCount(0);
-    await page.keyboard.press('Escape');
-    await publishExportWork(page, id, 2, 'suspended');
+    await publishExportWork(page, id, 1, 'active', {
+      run_mode: 'issue-run', work_id: { kind: 'issue', id: 'ir-17' },
+    });
     await openTabMenu(row);
     await expect(exportItem).toBeVisible();
-    await page.keyboard.press('Escape');
-    await publishExportWork(page, id, 3, 'failed');
-    await page.evaluate(id => window.__nativeFixture.exit(id, 0), id);
-    await tabAction(row, 'export');
-    const destination = await page.evaluate(() => window.exportFixture.destination);
-    expect(destination).toMatchObject({ page: 'export', exportRequest: { id: expect.any(String), sourceTabName: 'Runner 1',
-      selection: { selector: { scope: { kind: 'direct-run' }, workload: { identity: 'original-session' } } } } });
-    await checkExportNotification(page, row, destination.exportRequest, expect);
+    await page.evaluate(() => { window.exportFixture.holdPrepare = true; });
+    await exportItem.click();
+    await expect.poll(() => page.evaluate(() => !!window.exportFixture.releasePrepare)).toBe(true);
+    await page.locator('.nav-row.single-entry').click();
+    const archive = 'C:\\exports\\exact (2).zip';
+    await page.evaluate(path => {
+      window.exportFixture.archive = path;
+      window.exportFixture.releasePrepare();
+    }, archive);
+    const result = () => page.evaluate(() => window.exportFixture.result);
+    await expect.poll(result).toMatchObject({ archive, outcome: 'success', operationId: 'exact-operation',
+      requestId: expect.any(String), sourceTabName: 'Runner 1' });
+    expect(await page.evaluate(() => window.exportFixture.requests.filter(item => item.method.startsWith('export.'))))
+      .toMatchObject(['export.prepare', 'export.start'].map(method => ({ method, params: {
+        scope: { kind: 'issue_runs' }, workload: { kind: 'issue_runs', identity: 'ir-17' },
+      } })));
+    expect(await page.evaluate(() => window.exportFixture.windowCalls)).toEqual([]);
+    await checkExportNotification(page, row, await result(), expect);
   });
+
+  test('active Task Run export resolves the exact row in its frozen Target', async ({ page }) => {
+    await exportTransport(page, transport);
+    await configure(page);
+    await create(page);
+    const id = await activeFixtureSession(page);
+    const scope = { kind: 'task-run', project: { owner: 'Project', project: 'Exact' } };
+    const workload = { kind: 'task-run', identity: '17', target_folder: 'canonical-target', role_id: '', run_id: '' };
+    await page.evaluate(async ({ id, scope, workload }) => {
+      const fixture = window.__nativeFixture, runner = fixture.sessions.get(id);
+      window.exportFixture.inventory = [{ workload: { ...workload, identity: '16' } }, { workload }];
+      runner.feature.config.current.run_mode = 'task-run';
+      runner.feature.config.current.target = 'project:Exact';
+      runner.connectedRecovery = { runMode: 'task-run', disposition: 'in_use',
+        reference: { version: 1, family: 'task-run', repository_namespace: 'project-original',
+          task_number: '17', task_workload_id: 'task-workload' } };
+      await fixture.publish(id);
+      const reply = fixture.connectedRecovery(runner);
+      fixture.notify(id, 'recovery.changed', { ...reply,
+        lifecycle: { ...reply.lifecycle, ownership: 'in_use', terminal: false } });
+    }, { id, scope, workload });
+    await publishExportWork(page, id, 1, 'active', { run_mode: 'task-run', work_id: { kind: 'task', id: 'task-workload' } });
+    await tabAction(page.locator('.runner-row').first(), 'export');
+    const requests = () => page.evaluate(() => window.exportFixture.requests.slice(0, 3));
+    await expect.poll(requests).toMatchObject([{ method: 'inventory', params: { scope, view: 'export' } },
+      ...['export.prepare', 'export.start'].map(method => ({ method, params: { scope, workload } }))]);
+  });
+
+  for (const choice of ['numbered', 'overwrite', 'cancel']) {
+    test(`Hub export keeps its captured selector through the ${choice} decision`, async ({ page }) => {
+      await exportTransport(page, transport);
+      await configure(page);
+      await create(page);
+      const id = await activeFixtureSession(page);
+      const row = page.locator('.runner-row').first();
+      await page.getByRole('button', { name: 'Workloads', exact: true }).click();
+      await page.evaluate(late => {
+        window.exportFixture.lateCollision = late;
+        window.exportFixture.collision = !late;
+      }, choice === 'overwrite');
+      await publishExportWork(page, id, 1, 'active');
+      await tabAction(row, 'export');
+      const dialog = page.getByRole('dialog', { name: 'Export ZIP' });
+      await expect(dialog).toBeVisible();
+      await publishExportWork(page, id, 2, 'active', { observation_id: 'terminal:2', started_event_id: 2,
+        work_id: { kind: 'direct_turn', id: 'new-work', original_session_id: 'new-session' } });
+      const label = { numbered: 'Create Numbered Copy', overwrite: 'Replace Existing ZIP', cancel: 'Cancel' };
+      await dialog.getByRole('button', { name: label[choice], exact: true }).click();
+      const starts = () => page.evaluate(() => window.exportFixture.requests.filter(item => item.method === 'export.start')
+        .map(({ params }) => ({ identity: params.workload.identity, strategy: params.strategy ?? null })));
+      const expected = choice === 'cancel' ? [] : [{ identity: 'original-session', strategy: choice }];
+      if (choice === 'overwrite') expected.unshift({ identity: 'original-session', strategy: null });
+      await expect.poll(starts).toEqual(expected);
+      expect(await page.evaluate(() => window.exportFixture.windowCalls)).toMatchObject([{ root: expect.any(String) }]);
+    });
+  }
 
   test('Project attention uses the desktop popup and exact operation destination', async ({ page }) => {
     await transport(page, undefined, { work: true, auto: true, captureHubLog: true });

@@ -27,7 +27,7 @@ export type Page = 'manage' | 'export' | 'cleanup' | Action;
 export type ExportSelection = { selector: Selector & { workload: Identity } }
   | { scope: { kind: 'task-run'; project: Target }; taskNumber: string };
 export type ExportRequest = { id: string; selection: ExportSelection; sourceTabName: string };
-export type Destination = { page: Exclude<Page, 'export'> } | { page: 'export'; exportRequest?: ExportRequest };
+export type Destination = { page: Page };
 export type Target = { owner: 'Workspace' | 'Project'; project: string | null };
 export type Scope = { kind: Kind; project?: Target; role_id?: string };
 export type Identity = { kind: Kind; identity: string; [field: string]: Json };
@@ -59,7 +59,8 @@ export type Operation = { operation_id: string; kind: string; state: string; can
   total?: number; completed?: number; result?: Effect; results?: Effect[]; discovery_complete?: boolean };
 export type WorkloadResultNotice = { method: string; outcome: string; code?: string; archive?: string;
   operationId?: string; requestId?: string; sourceTabName?: string };
-export type Connection = { id: number; methods: string[]; catalog: Catalog };
+export type WorkloadLink = { id: number; methods: string[] };
+export type Connection = WorkloadLink & { catalog: Catalog };
 
 export const pageLabels: Record<Destination['page'], MessageKey> = {
   manage: 'workloads.title', export: 'workloads.export', cleanup: 'workloads.cleanup',
@@ -142,6 +143,11 @@ export async function workloadResult<T>(connectionId: number, method: string, pa
     throw new WorkloadRequestError(response.outcome, response.diagnostic ?? { actual_result: response.outcome });
   }
   return response.result;
+}
+
+export async function connectWorkloadExport(root: string): Promise<WorkloadLink> {
+  const [id, methods] = await invoke<[number, string[]]>('workload_management_connect', { root });
+  return { id, methods };
 }
 
 let opening: Promise<Connection> | undefined;

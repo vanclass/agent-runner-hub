@@ -21,6 +21,14 @@ export class RunnerTypedRun {
   private readonly observations = new Map<number, RunObservation>();
   private connection?: number;
   observation(id: number) { return this.observations.get(id); }
+  startedIssue(issueId: string) {
+    let latest: RunObservation | undefined;
+    for (const run of this.observations.values()) {
+      if (run.initiation_status === 'started' && run.issue_run_id === issueId
+        && (!latest || run.invocation_request_id > latest.invocation_request_id)) latest = run;
+    }
+    return latest;
+  }
   receive(value: unknown, pushed = true) {
     if (!record(value) || !isRunObservation(value, Number(value.invocation_request_id))
       || pushed && value.revision === undefined) return;

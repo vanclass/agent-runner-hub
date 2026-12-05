@@ -959,7 +959,7 @@ export class RunnerSessions {
     private readonly saveSelections: (id: string, value: EntryDefaults) => void = () => {},
     private readonly forgetSelection: (id: string) => void = () => {},
     private readonly observeAccountUsage?: (payload: unknown) => void) {
-    this.subscribeWork((session, attempt) => this.recentWork.observe(session.view.id, attempt, session.control));
+    this.subscribeWork((session, attempt) => this.recentWork.observe(session.view.id, attempt, session.control, session.installationRoot));
     this.savedSelections = { ...savedSelections };
     this.entry = new SingleEntry(() => [...this.sessions.values()],
       (location, token, provider, mode, executionMode) => {
@@ -1027,7 +1027,7 @@ export class RunnerSessions {
     this.entry?.observe();
     this.restarts.observe();
     for (const [id, session] of this.sessions) {
-      this.recentWork.reconcile(id, session.control);
+      this.recentWork.reconcile(id, session.control, session.installationRoot);
       this.navigation.observe(id, session.control.work, session.tab.lastVerified?.runMode);
     }
     this.pool.forEachSession(session => this.navigation.observe(undefined, session.control.work));

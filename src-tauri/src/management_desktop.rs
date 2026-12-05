@@ -50,11 +50,11 @@ pub struct Failure {
 }
 fn is_false(value: &bool) -> bool { !*value }
 impl Failure {
-    fn new(kind: FailureKind, detail: impl Into<String>) -> Self {
+    pub(super) fn new(kind: FailureKind, detail: impl Into<String>) -> Self {
         Self { kind, detail: detail.into(), request_id: None, unsent: false }
     }
 
-    fn unsent(mut self) -> Self {
+    pub(super) fn unsent(mut self) -> Self {
         self.unsent = true;
         self.request_id = None;
         self
@@ -302,6 +302,15 @@ pub struct Management<D> {
 }
 
 impl<D> Management<D> {
+    fn bind_root(&self, root: String, feature: Feature) -> Result<(), String> {
+        let mut bound = self.root.lock().unwrap();
+        if bound.as_ref().is_some_and(|current| current != &root) {
+            return Err(format!("Exit Hub before switching the active {} installation", feature.title));
+        }
+        *bound = Some(root);
+        Ok(())
+    }
+
     fn closing(&self) -> bool {
         self.shutting_down.load(std::sync::atomic::Ordering::Acquire)
     }
@@ -365,13 +374,7 @@ impl<D: Send + 'static> Management<D> {
         let state = app.state::<Arc<Self>>();
         let _opening = state.window_open.lock().await;
         if state.closing() { return Err("Hub is exiting".into()); }
-        {
-            let mut bound = state.root.lock().unwrap();
-            if bound.as_ref().is_some_and(|current| current != &root) {
-                return Err(format!("Exit Hub before switching the active {} installation", feature.title));
-            }
-            *bound = Some(root);
-        }
+        state.bind_root(root, feature)?;
         Self::appearance(&window, feature, Some(appearance.clone()))?;
         let activate = activate || window.is_focused().map_err(|e| e.to_string())?;
         if !feature.single_destination {
@@ -435,9 +438,17 @@ impl<D: Send + 'static> Management<D> {
 
     pub async fn connect_window<R: Runtime>(window: Window<R>, feature: Feature) -> Result<(u32, Vec<String>), Failure> {
         feature.check(&window).map_err(|e| Failure::new(FailureKind::Request, e))?;
+        Self::connect_transport(window, feature, None).await
+    }
+
+    pub(super) async fn connect_transport<R: Runtime>(window: Window<R>, feature: Feature, root: Option<String>)
+        -> Result<(u32, Vec<String>), Failure> {
         let owner = window.state::<Arc<Self>>().inner().clone();
         let app = window.app_handle().clone();
         tauri::async_runtime::spawn_blocking(move || {
+            if let Some(root) = root {
+                owner.bind_root(root, feature).map_err(|e| Failure::new(FailureKind::Startup, e))?;
+            }
             let root = owner.root.lock().unwrap().clone()
                 .ok_or_else(|| Failure::new(FailureKind::Startup, "No verified Runner installation is selected"))?;
             owner.connect(root, feature, move |notice| {
@@ -449,6 +460,11 @@ impl<D: Send + 'static> Management<D> {
     pub async fn request<R: Runtime>(window: Window<R>, feature: Feature, connection_id: Option<u32>,
         method: String, params: Value) -> Result<Value, Failure> {
         feature.check(&window).map_err(|e| Failure::new(FailureKind::Request, e).unsent())?;
+        Self::request_on_connection(window, connection_id, method, params).await
+    }
+
+    pub(super) async fn request_on_connection<R: Runtime>(window: Window<R>, connection_id: Option<u32>,
+        method: String, params: Value) -> Result<Value, Failure> {
         let owner = window.state::<Arc<Self>>().inner().clone();
         tauri::async_runtime::spawn_blocking(move || {
             let connection = owner.process.lock().unwrap().as_ref()

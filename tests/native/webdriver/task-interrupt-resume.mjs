@@ -149,10 +149,10 @@ async function verifyReplacementExport(browser, hub, original, runnerRoot, proje
   await hub.wait(async () => {
     const state = await exact();
     if (state?.execution.lifecycle_state !== 'TASK_RUNNING' || !state.execution.owned_execution_alive
-      || await exportVisible()) return false;
-    record('resumed', { ...state, exportVisible: false });
+      || !await exportVisible()) return false;
+    record('resumed', { ...state, exportVisible: true });
     return true;
-  }, 'Resumed replacement Task Run did not hide Recent Workload export', subagentCompletionMs);
+  }, 'Resumed replacement Task Run did not expose Recent Workload export', subagentCompletionMs);
   await interruptTask(hub, observe);
   await suspended('resuspended');
   return { original: original.session, replacement: replacement.session, tab: original.tab, target: project, reference, stages };

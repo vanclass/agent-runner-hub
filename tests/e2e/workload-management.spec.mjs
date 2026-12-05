@@ -12,8 +12,8 @@ async function boot(page) {
       for (const [id, args] of listeners) if (args.event === event) callbacks.get(args.handler)({ id, payload });
     };
     const fixture = window.fixture = { requests, connection: 1, cancel: false, rows: [row], updates: emit, actions: [],
-      navigate(page, exportRequest) {
-        fixture.destination = { page, exportRequest };
+      navigate(page) {
+        fixture.destination = { page };
         emit('workload-management-destination', null);
       },
       disconnect() {
@@ -87,32 +87,6 @@ async function boot(page) {
   await expect(page.getByRole('button', { name: 'Saved Direct workload', exact: false })).toBeVisible();
 }
 
-test('destination export resolves the exact Task row and deduplicates while busy', async ({ page }) => {
-  await boot(page);
-  const scope = { kind: 'task-run', project: { owner: 'Project', project: 'Original' } };
-  const workload = { kind: 'task-run', identity: '17', target_folder: 'canonical-target', role_id: '', run_id: '' };
-  const request = { id: 'task-export', selection: { scope, taskNumber: '17' }, sourceTabName: 'Original Runner' };
-  await page.evaluate(({ request, workload }) => {
-    window.fixture.rows.push({ ...window.fixture.rows[0], workload });
-    window.fixture.navigate('export', request);
-  }, { request, workload });
-  const exports = () => page.evaluate(() => window.fixture.requests.filter(item => item.method.startsWith('export.')));
-  await expect.poll(exports).toMatchObject(['export.prepare', 'export.start'].map(method => ({
-    method, connectionId: 1, params: { scope, workload },
-  })));
-  await page.evaluate(request => window.fixture.navigate('export', request), request);
-  await page.evaluate(request => window.fixture.navigate('export', { ...request, id: 'second-export' }), request);
-  await expect(page.getByText('WORKLOAD_EXPORT_BUSY').first()).toBeVisible();
-  expect(await exports()).toHaveLength(2);
-  expect(await page.evaluate(() => window.fixture.requests.filter(item => item.method === 'inventory'
-    && item.params.scope.kind === 'task-run'))).toMatchObject([{ params: { scope, view: 'export' } }]);
-  const archive = 'C:\\exports\\saved (2).zip';
-  await page.evaluate(archive => { window.fixture.exportResult = { status: 'success', archive }; }, archive);
-  await expect.poll(() => page.evaluate(() => window.fixture.results?.find(item => item.method === 'export.start')))
-    .toMatchObject({ archive, outcome: 'success', operationId: 'export-in-original-process',
-      requestId: request.id, sourceTabName: request.sourceTabName });
-});
-
 test('typed workload delivery uses the operation receipt without a slash-command or interaction projection', async ({ page }) => {
   await boot(page);
   const evidence = await page.evaluate(async () => {
@@ -157,22 +131,6 @@ test('applies a new menu destination to the existing management window', async (
   const requests = await page.evaluate(() => window.fixture.requests);
   expect(requests.filter(request => request.method === 'inventory').map(request => request.params.view))
     .toEqual(['export', 'cleanup']);
-});
-
-for (const strategy of ['numbered', 'overwrite']) test(`destination export waits for explicit ${strategy}`, async ({ page }) => {
-  await boot(page);
-  await page.evaluate(() => {
-    const fixture = window.fixture;
-    fixture.collision = true;
-    fixture.navigate('export', { id: 'existing-file', sourceTabName: 'Direct Runner',
-      selection: { selector: { scope: { kind: 'direct-run' }, workload: fixture.rows[0].workload } } });
-  });
-  const dialog = page.getByRole('dialog');
-  const starts = () => page.evaluate(() => window.fixture.requests.filter(item => item.method === 'export.start'));
-  await expect(dialog).toBeVisible();
-  expect(await starts()).toEqual([]);
-  await dialog.getByRole('button', { name: strategy === 'overwrite' ? 'Replace Existing ZIP' : 'Create Numbered Copy' }).click();
-  await expect.poll(starts).toMatchObject([{ params: { strategy, workload: { identity: 'saved-direct-workload' } } }]);
 });
 
 test('manual export publishes the same exact archive result', async ({ page }) => {

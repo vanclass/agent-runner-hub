@@ -177,17 +177,53 @@ export function taskTargetRelease(runnerRoot, first, second) {
   });
 }
 
-export function runnerIssueSubmission(runnerRoot, brief, unbound = false, project) {
+async function verifyActiveIssueExport(browser, hub, connection, observe) {
+  const menu = '.hub-context-menu';
+  const action = menu + ' [data-context-item="export"]';
+  assert.ok(!(await browser.getWindowHandles()).includes('workload-management'));
+  let issue;
+  await hub.wait(async () => {
+    const live = (await observe()).observation.issue_run_execution;
+    if (live?.status !== 'running' || !live.issue_run_id) return false;
+    await hub.tabs.openMenu(connection.tab);
+    if (await hub.dom.state(action)) { issue = live.issue_run_id; return true; }
+    await hub.dom.key(menu, 'Escape');
+    return false;
+  }, 'Active Issue Run did not expose Recent Workload export', subagentCompletionMs);
+  await hub.dom.click(action);
+  let result;
+  await hub.wait(async () => {
+    result = await browser.execute(() => window.recentExportResult);
+    return !!result;
+  }, 'No authoritative export result was presented');
+  assert.equal(result.outcome, 'success', JSON.stringify(result));
+  assert.equal(path.basename(result.archive), 'issue_runs-' + issue + '.zip');
+  const zip = await fs.open(result.archive, 'r');
+  try {
+    const prefix = Buffer.alloc(2);
+    await zip.read(prefix);
+    assert.equal(prefix.toString(), 'PK');
+  } finally { await zip.close(); }
+  assert.ok(!(await browser.getWindowHandles()).includes('workload-management'));
+  const snapshot = await observe();
+  assert.equal(snapshot.observation.issue_run_execution?.issue_run_id, issue);
+  assert.equal(snapshot.features.generation, connection.generation);
+  return { issue, archive: result.archive, activeAtSelection: true, managementWindowAbsent: true,
+    originalRunnerObservedAfterExport: true };
+}
+
+export function runnerIssueSubmission(runnerRoot, brief, unbound = false, project, recentExport = false) {
   let attachment;
   const task = unbound === 'task-run';
   const references = unbound === 'references';
   return defineNativeCase({
-    id: task ? 'runner-task-unbound' : references ? 'runner-issue-unbound-references'
+    id: recentExport ? 'runner-issue-recent-export' : task ? 'runner-task-unbound' : references ? 'runner-issue-unbound-references'
       : unbound ? 'runner-issue-unbound' : brief ? 'runner-issue-brief' : 'runner-issue-discussion',
     presentation: 'background',
+    configuredRunnerProfile: recentExport,
     async ready(browser, { profile }) {
       await readyInstalledHub(browser, runnerRoot);
-      if (brief || unbound && !references) return;
+      if (recentExport || brief || unbound && !references) return;
       attachment = path.join(profile, 'discussion-blue.png');
       const bytes = PNG.sync.write({ width: 32, height: 32,
         data: Buffer.alloc(32 * 32 * 4, Buffer.from([0, 0, 255, 255])) });
@@ -279,8 +315,16 @@ export function runnerIssueSubmission(runnerRoot, brief, unbound = false, projec
           assert.equal(include, true);
           await hub.draft('runner', draft);
         }
+        if (recentExport) await browser.execute(async () => {
+          const native = window.__TAURI_INTERNALS__;
+          await native.invoke('plugin:event|listen', {
+            event: 'workload-management-result', target: { kind: 'WebviewWindow', label: 'main' },
+            handler: native.transformCallback(({ payload }) => { window.recentExportResult = payload; }),
+          });
+        });
         let evidence;
         assert.equal(await hub.submit('runner', { brief }), false, 'Hub must consume the submission key');
+        if (recentExport) return await verifyActiveIssueExport(browser, hub, connection, observe);
         await waitFor(async snapshot => {
           const receipts = snapshot.features.results.filter(r => !previous.has(r.id));
           const matching = receipts.filter(r => r.operation === operation);

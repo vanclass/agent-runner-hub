@@ -1,22 +1,23 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { initializeHubLanguage, useHubTranslation } from './i18n';
 import { DiagnosticDetails, Review } from './ProjectDiagnostic';
 import type { Appearance, Diagnostic } from './projectManagement';
 import { WorkloadManagementLog, WorkloadStatus, activeActivity } from './WorkloadManagementLog';
 import { useWorkloadOperations, type Activity } from './useWorkloadOperations';
 import { WorkloadActionStatus, WorkloadConfirmation } from './WorkloadActionPresentation';
+import { WorkloadDecisionDialog as DecisionDialog, WorkloadExportDialog } from './WorkloadExportDialog';
+import { useWorkloadExport } from './useWorkloadExport';
 import {
   actionDelivery, candidateAction, candidateKey, candidateStatus, connectWorkloads, identityKey, kindLabels, kinds, listenWorkload, openWorkloadFolder,
   pageLabels, readWorkloadAppearance, readWorkloadDestination, statusLabels, supportsScope, workloadDiagnostic,
-  workloadResult, WorkloadRequestError, type Action, type Candidate, type Candidates, type Connection, type Destination, type ExportPlan,
-  type ExportRequest, type Inventory, type InventoryRow, type Kind, type Page, type Selector, type Target,
+  workloadResult, type Action, type Candidate, type Candidates, type Connection, type Destination,
+  type Inventory, type InventoryRow, type Kind, type Page, type Selector, type Target,
 } from './workloadManagement';
 import './projectManagement.css';
 import './workloadManagement.css';
 
 type Observation = Inventory | Candidates;
 type Decision =
-  | { kind: 'export'; plan: ExportPlan; target: Selector; label: string; connectionId: number; request?: ExportRequest }
   | { kind: 'cleanup'; target: Selector; label: string; row?: InventoryRow; policy?: string }
   | { kind: 'tag'; target: Selector; label: string; tag: string }
   | { kind: 'resolve'; label: string; action: Action; scope: Selector['scope']; connectionId: number; result: Candidates };
@@ -25,18 +26,6 @@ const rowKey = (row: InventoryRow | Candidate) => 'eligible' in row ? candidateK
 const recordedStatus = (row: InventoryRow | Candidate) => 'eligible' in row
   ? candidateStatus(row) : row.reservation ?? row.classification;
 
-function DecisionDialog({ title, close, children }: { title: string; close: () => void; children: ReactNode }) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    const element = dialog.current!;
-    element.showModal();
-    return () => element.close();
-  }, []);
-  return <dialog ref={dialog} className="workload-dialog" onCancel={event => { event.preventDefault(); close(); }}
-    aria-labelledby="workload-dialog-title">
-    <h2 id="workload-dialog-title">{title}</h2>{children}
-  </dialog>;
-}
 
 export function WorkloadManagement() {
   const { t } = useHubTranslation();
@@ -61,9 +50,6 @@ export function WorkloadManagement() {
   const [effectIssue, setEffectIssue] = useState<Diagnostic>();
   const [busy, setBusy] = useState(false);
   const busyGuard = useRef(false);
-  const pendingExport = useRef<ExportRequest>();
-  const [exportRequest, setExportRequest] = useState<ExportRequest>();
-  const seenExports = useRef(new Set<string>());
   const projectsRequest = useRef<{ id: number; result: Promise<{ projects: Target[] }> }>();
   const inFlight = useRef(new Map<string, Promise<Observation>>());
   const scopeRevision = useRef(new Map<string, number>());
@@ -93,8 +79,9 @@ export function WorkloadManagement() {
     setCache(previous => new Map([...previous].filter(([key]) => JSON.parse(key)[0] !== scope)));
     setIssue(current => current && JSON.parse(current.key)[0] === scope ? undefined : current);
   }
-  const { log, reservations, run, local, selectedAction, actionReady, startAction, respondAction, operationBusy } =
-    useWorkloadOperations(connection, invalidate);
+  const operations = useWorkloadOperations(connection, invalidate);
+  const { log, reservations, run, local, selectedAction, actionReady, startAction, respondAction } = operations;
+  const exports = useWorkloadExport(operations, () => link.current);
   const actionBusy = !!selectedAction && selectedAction.update.stage !== 'finished';
   const confirmation = selectedAction?.update.interaction;
 
@@ -137,15 +124,6 @@ export function WorkloadManagement() {
       const destination = await readWorkloadDestination();
       if (!live || !destination) return;
       navigate(destination);
-      const request = destination.page === 'export' ? destination.exportRequest : undefined;
-      if (!request || seenExports.current.has(request.id)) return;
-      seenExports.current.add(request.id);
-      if (pendingExport.current) {
-        exportFailure(request, 'WORKLOAD_EXPORT_BUSY');
-        return;
-      }
-      pendingExport.current = request;
-      setExportRequest(request);
     }
     const appearance = listenWorkload<Appearance>('appearance', appearanceChanged);
     const dest = listenWorkload('destination', () => { void destinationChanged().catch(() => {}); });
@@ -154,6 +132,7 @@ export function WorkloadManagement() {
       link.current = undefined;
       setConnection(undefined);
       setDecision(undefined);
+      exports.dismiss();
       setConnectionIssue(workloadDiagnostic(notice.failure));
     });
     void appearance.then(readWorkloadAppearance).then(appearanceChanged).catch(() => {});
@@ -247,75 +226,9 @@ export function WorkloadManagement() {
     setEffectIssue(undefined);
   }
 
-  async function startExport(link: Connection, item: Extract<Decision, { kind: 'export' }>, strategy?: string) {
-    const response = await run<ExportPlan>(link, { method: 'export.start', target: item.target, identity: item.label,
-      requestId: item.request?.id, sourceTabName: item.request?.sourceTabName,
-      params: { ...item.target, ...(strategy ? { strategy } : {}) } }, true);
-    if (response.outcome === 'decision_required' && response.result && item.connectionId === currentLinkId())
-      setDecision({ ...item, plan: response.result });
-    else { setActivity(undefined); setLogShown(true); }
-  }
-
-  function exportStart(item: Extract<Decision, { kind: 'export' }>, strategy?: string) {
-    setDecision(undefined);
-    if (item.connectionId === currentLinkId()) void perform(link => startExport(link, item, strategy));
-  }
-
-  const currentLinkId = () => link.current?.id;
-  async function prepareExport(origin: Connection, target: Selector, label: string, request?: ExportRequest) {
-    if (origin.id !== currentLinkId() || !target.workload) return;
-    const response = await run<ExportPlan>(origin, { method: 'export.prepare', identity: target.workload.identity, params: target });
-    if (!response.result || origin.id !== currentLinkId()) return;
-    const item = { kind: 'export' as const, plan: response.result, target, label, request, connectionId: origin.id };
-    if (request && !item.plan.collision) await startExport(origin, item);
-    else setDecision(item);
-  }
-
-  function exportFailure(request: ExportRequest, code: string) {
-    const error = new WorkloadRequestError('not_sent', { failure_code: code });
-    local('export.prepare', request.sourceTabName, error);
-    setEffectIssue(workloadDiagnostic(error));
-    setLogShown(true);
-  }
-
-  async function taskExportSelector(link: Connection, { scope, taskNumber }: Extract<ExportRequest['selection'], { taskNumber: string }>) {
-    const scopeKey = JSON.stringify(scope);
-    const key = JSON.stringify([scopeKey, 'export']);
-    const matching = (observation?: Observation) => observation && 'bulk_cleanup' in observation
-      ? observation.rows.filter(({ workload }) => workload.kind === 'task-run' && workload.identity === taskNumber
-        && typeof workload.target_folder === 'string' && workload.target_folder.trim()) : [];
-    let rows = matching(cache.get(key));
-    if (!rows.length) {
-      const requestKey = JSON.stringify([link.id, key, scopeRevision.current.get(scopeKey) ?? 0]);
-      rows = matching(await (inFlight.current.get(requestKey) ??
-        workloadResult<Inventory>(link.id, 'inventory', { scope, view: 'export' })));
-    }
-    if (rows.length === 1) return { scope, workload: rows[0].workload };
-  }
-
-  useEffect(() => {
-    if (!exportRequest || pendingExport.current !== exportRequest || (!connection && connecting)) return;
-    pendingExport.current = undefined;
-    setExportRequest(undefined);
-    if (!connection) { exportFailure(exportRequest, 'WORKLOAD_EXPORT_CONNECTION_UNAVAILABLE'); return; }
-    if (busyGuard.current || operationBusy() || decision) { exportFailure(exportRequest, 'WORKLOAD_EXPORT_BUSY'); return; }
-    const { selection } = exportRequest;
-    void perform(async link => {
-      if (!link.methods.includes('export.prepare') || !link.methods.includes('export.start')) {
-        exportFailure(exportRequest, 'WORKLOAD_EXPORT_UNAVAILABLE');
-        return;
-      }
-      const selector = 'selector' in selection ? selection.selector : await taskExportSelector(link, selection);
-      if (selector) await prepareExport(link, selector, selector.workload.identity, exportRequest);
-      else exportFailure(exportRequest, 'WORKLOAD_SELECTION_UNAVAILABLE');
-    });
-  }, [exportRequest, connection, connecting]);
-
   function cancelActivity(item: Activity) {
     if (item.connectionId !== connection?.id || !item.operation) return;
-    if (item.method === 'export.start') void perform(async link => {
-      await run(link, { method: 'export.cancel', identity: item.identity, params: { operation_id: item.operation!.operation_id } }, true);
-    });
+    if (item.method === 'export.start') void perform(() => exports.cancel(item));
     else if (item.target) cancelWaiting(item.target, item.identity);
   }
 
@@ -451,7 +364,8 @@ export function WorkloadManagement() {
           <div className="management-buttons">
             {has('export.prepare') && allows('export.start') && <button type="button" className="workload-primary"
               disabled={cannotAct || isExporting} onClick={() => void perform(link =>
-                prepareExport(link, target, chosen.title || chosen.workload.identity))}>{t('workloads.exportZip')}</button>}
+                exports.prepare({ selection: { selector: target }, label: chosen.title || chosen.workload.identity },
+                  () => link).then(() => {}))}>{t('workloads.exportZip')}</button>}
             {has('tag.write') && has('tag.read') && <button type="button" disabled={cannotAct} onClick={() => void perform(async link => {
               const response = await run<{ tag: string }>(link, { method: 'tag.read', identity: chosen.workload.identity, params: target });
               if (response.result) setDecision({ kind: 'tag', tag: response.result.tag, target, label: chosen.title || chosen.workload.identity });
@@ -497,21 +411,17 @@ export function WorkloadManagement() {
       <WorkloadConfirmation key={confirmation.interaction_id} interaction={confirmation}
         runner={selectedAction.update.runner} pending={selectedAction.inputPending === true} respond={respondAction} />
     </DecisionDialog>}
+    {exports.decision && !confirmation && <WorkloadExportDialog decision={exports.decision} close={exports.dismiss}
+      choose={strategy => {
+        const item = exports.decision!;
+        void perform(async () => {
+          if (await exports.choose(item, strategy)) { setActivity(undefined); setLogShown(true); }
+        });
+      }} />}
     {decision && !confirmation && <DecisionDialog title={decision.kind === 'resolve' ? t(pageLabels[decision.action])
-      : t(decision.kind === 'export' ? 'workloads.exportZip' : decision.kind === 'cleanup' ? 'workloads.cleanup' : 'workloads.editTag')}
+      : t(decision.kind === 'cleanup' ? 'workloads.cleanup' : 'workloads.editTag')}
       close={() => setDecision(undefined)}>
       <p className="workload-decision-label">{decision.label}</p>
-      {decision.kind === 'export' && <>
-        <p>{t(decision.plan.collision ? 'workloads.collision' : 'workloads.exportConsequence')}</p>
-        <p className="workload-path">{decision.plan.base_archive}</p>
-        <div className="workload-dialog-buttons">
-          <button onClick={() => setDecision(undefined)}>{t('workloads.cancel')}</button>
-          {decision.plan.collision ? decision.plan.strategies.filter(value => value === 'overwrite' || value === 'numbered')
-            .map(value => <button key={value} className={value === 'numbered' ? 'workload-primary' : 'workload-danger'}
-              onClick={() => exportStart(decision, value)}>{t(value === 'numbered' ? 'workloads.numbered' : 'workloads.overwrite')}</button>)
-            : <button className="workload-primary" onClick={() => exportStart(decision)}>{t('workloads.exportZip')}</button>}
-        </div>
-      </>}
       {decision.kind === 'cleanup' && <>
         <p>{t(decision.policy === 'extended' ? 'workloads.extendedConsequence' :
           decision.policy === 'default' ? 'workloads.bulkConsequence' : 'workloads.cleanupConsequence')}</p>
