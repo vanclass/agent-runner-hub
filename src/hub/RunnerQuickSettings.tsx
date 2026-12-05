@@ -124,6 +124,7 @@ function QuickSettings({ scope, providerRevision, provider, current, shown, mode
   const [modelDraft, setModelDraft] = useState<{ model: ConfigModelOption; effort: string; tier: string }>();
   const anchor = useRef<HTMLButtonElement>();
   const panel = useRef<HTMLDivElement>(null);
+  const row = useRef<HTMLElement>(null);
   const advertised = same(current?.account, catalog?.inspection.model_options_account)
     ? catalog?.options.models.find(m => m.id === shown?.model) : undefined;
   const nextTier = shown?.tier === 'fast' ? 'default' : 'fast';
@@ -151,14 +152,19 @@ function QuickSettings({ scope, providerRevision, provider, current, shown, mode
   useLayoutEffect(() => { if (fieldLocked) close(); }, [fieldLocked]);
 
   useLayoutEffect(() => {
-    const popup = panel.current, trigger = anchor.current;
-    if (!field || !popup || !trigger) return;
+    const popup = panel.current, trigger = anchor.current, settings = row.current;
+    if (!field || !popup || !trigger || !settings) return;
     const place = () => {
-      const { left, top } = trigger.getBoundingClientRect();
+      const { left, top, bottom } = trigger.getBoundingClientRect();
+      const viewportHeight = window.innerHeight;
+      const below = (top + bottom) / 2 < viewportHeight / 2;
+      const edge = 8, gap = 5;
+      const offset = Math.max(edge, below ? bottom + gap : viewportHeight - top + gap);
       const width = popup.offsetWidth;
-      popup.style.left = Math.max(8, Math.min(left, window.innerWidth - width - 8)) + 'px';
-      popup.style.bottom = Math.max(8, window.innerHeight - top + 5) + 'px';
-      popup.style.maxHeight = Math.max(44, top - 14) + 'px';
+      popup.style.left = Math.max(edge, Math.min(left, window.innerWidth - width - edge)) + 'px';
+      popup.style.top = below ? offset + 'px' : '';
+      popup.style.bottom = below ? '' : offset + 'px';
+      popup.style.maxHeight = Math.max(0, viewportHeight - offset - edge) + 'px';
     };
     const dismiss = (event: PointerEvent) => {
       if (event.target instanceof Node && !popup.contains(event.target) && !trigger.contains(event.target)) close();
@@ -168,11 +174,17 @@ function QuickSettings({ scope, providerRevision, provider, current, shown, mode
     };
     place();
     popup.focus();
+    const resize = new ResizeObserver(place);
+    resize.observe(settings);
+    for (let sibling = settings.previousElementSibling; sibling; sibling = sibling.previousElementSibling) {
+      resize.observe(sibling);
+    }
     window.addEventListener('resize', place);
     window.addEventListener('scroll', place, true);
     document.addEventListener('pointerdown', dismiss);
     popup.addEventListener('keydown', escape);
     return () => {
+      resize.disconnect();
       window.removeEventListener('resize', place);
       window.removeEventListener('scroll', place, true);
       document.removeEventListener('pointerdown', dismiss);
@@ -305,7 +317,7 @@ function QuickSettings({ scope, providerRevision, provider, current, shown, mode
     : !!(catalog && (needsModels ? optionsFor(account)?.inspection.model_catalog_status === 'available'
       : field !== 'account' || catalog.accountsAvailable));
   const optionError = field && !loaded && error(field);
-  return <section className="runner-quick-settings" aria-label={t('quick.label')} aria-busy={pending}>
+  return <section ref={row} className="runner-quick-settings" aria-label={t('quick.label')} aria-busy={pending}>
     <div className="quick-scroll">
       <div className="quick-grid">
         {button('provider', providerLabel)}{button('account', shown?.account)}

@@ -657,6 +657,63 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
     }
   });
 
+  for (const view of ['Single Entry', 'Runner']) {
+    test(`${view} Quick Settings popovers follow the row across the viewport midpoint`, async ({ page }) => {
+      const extraTargetProjects = Array.from({ length: 24 }, (_, i) => 'Fixture project ' + (i + 1));
+      await setup(page, false, { extraTargetProjects });
+      if (view === 'Single Entry') await page.getByRole('button', { name: view, exact: true }).click();
+      await page.setViewportSize({ width: 680, height: 580 });
+      const composer = page.locator('textarea[data-instruction]');
+      const target = quickField(page, 'Project / Target');
+      const model = quickField(page, 'Model');
+      const popup = quickMenu(page);
+      async function expectPlacement(trigger, side) {
+        await expect.poll(() => trigger.evaluate((button, side) => {
+          const anchor = button.getBoundingClientRect();
+          const panel = document.querySelector('.quick-popover')?.getBoundingClientRect();
+          if (!panel) return false;
+          const upper = (anchor.top + anchor.bottom) / 2 < innerHeight / 2;
+          return (side === 'below' ? upper && panel.top > anchor.bottom : !upper && panel.bottom < anchor.top)
+            && panel.left >= 8 && panel.right <= innerWidth - 8 && panel.top >= 8
+            && panel.bottom <= innerHeight - 8 && panel.height > 44;
+        }, side)).toBe(true);
+      }
+
+      await target.click();
+      await expect(popup).toBeFocused();
+      await expectPlacement(target, 'above');
+      await composer.fill('Draft line\n'.repeat(19));
+      await expectPlacement(target, 'below');
+      await popup.focus();
+      await page.setViewportSize({ width: 680, height: 1200 });
+      await expectPlacement(target, 'above');
+      await expect(popup).toBeFocused();
+      await page.setViewportSize({ width: 680, height: 580 });
+      await expectPlacement(target, 'below');
+      await expect(popup).toBeFocused();
+      const last = popup.getByRole('button', { name: 'Fixture project 24', exact: true });
+      await expect(last).toBeAttached();
+      await expect(last).not.toBeInViewport();
+      await popup.hover();
+      await page.mouse.wheel(0, 2400);
+      await expect(last).toBeInViewport();
+      await popup.focus();
+      await page.keyboard.press('Escape');
+      await expect(target).toBeFocused();
+      await expect(popup).toHaveCount(0);
+
+      await model.click();
+      await expectPlacement(model, 'below');
+      await expect(popup).toBeFocused();
+      await page.locator('.hub-activity').click({ position: { x: 2, y: 2 } });
+      await expect(popup).toHaveCount(0);
+      await model.click();
+      await popup.getByRole('button', { name: 'm2', exact: true }).click();
+      await expect(model).toHaveText('m2');
+      await expect(model).toBeFocused();
+    });
+  }
+
   test('Runner quick settings reuse startup options across elapsed time, tab changes and menu openings', async ({ page }) => {
     await page.clock.install();
     const bar = await setup(page);

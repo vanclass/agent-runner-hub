@@ -205,6 +205,9 @@ async function transport(page, freshTarget, referenceOptions) {
           if (referenceOptions?.work) {
             const { WorkFixture } = await import('/tests/fixtures/work.ts');
             const fixture = new WorkFixture(id, opening);
+            for (const project of referenceOptions.extraTargetProjects ?? []) {
+              fixture.config.targets.push({ id: 'project:' + project, owner: 'Project', project });
+            }
             if (referenceOptions.workOperations) fixture.features.work.operations = [...referenceOptions.workOperations];
             fixture.mode = referenceOptions.workMode ?? 'started';
             for (const work of referenceOptions.workHistory ?? []) fixture.observations.set(work.observation_id, work);

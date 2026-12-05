@@ -9,6 +9,8 @@ export class ConfigFixture {
   readonly session: string;
   readonly features: FeatureSnapshot;
   readonly requests: ConfigRequest[] = [];
+  readonly targets = [{ id: 'workspace', owner: 'Workspace', project: '' },
+    { id: 'project:Exact', owner: 'Project', project: 'Exact' }];
   readonly accounts = [{ agent_id: 'codex', profile_name: 'first' }, { agent_id: 'codex', profile_name: 'second' },
     { agent_id: 'claude', profile_name: 'first' }];
   current = { target: 'workspace', account: this.accounts[0], model: { id: 'm0', reasoning_effort: 'medium' },
@@ -47,7 +49,7 @@ export class ConfigFixture {
   inspection(account = this.current.account, offset = 0): ConfigInspect {
     const models = Array.from({ length: 5 }, (_, i) => ({ id: `${account.profile_name === 'second' ? 's' : 'm'}${i}`,
       reasoning_efforts: ['medium', 'high'], service_tiers: i % 2 ? ['default'] : ['default', 'fast'] }));
-    const targets = [{ id: 'workspace', owner: 'Workspace', project: '' }, { id: 'project:Exact', owner: 'Project', project: 'Exact' }];
+    const targets = this.targets;
     const options = { targets: targets.slice(offset, offset + 2), accounts: this.accounts.slice(offset, offset + 2),
       models: models.slice(offset, offset + 2), run_modes: ['pure-direct-run', 'direct-run', 'task-run', 'issue-run', 'subagent-run'] };
     return { api_version: 1, revision: this.revision, options_revision: 'b'.repeat(64), current: copy(this.current),
@@ -59,7 +61,8 @@ export class ConfigFixture {
       account_reservation_available: this.reservationAvailable,
       root_requirements: { 'direct-run': 'readable_absolute_directory' }, model_catalog_status: 'available',
       model_options_account: copy(account), options, options_page: { offset, totals: { targets: targets.length,
-        accounts: this.accounts.length, models: models.length }, next_offset: offset + 2 < models.length ? offset + 2 : null } };
+        accounts: this.accounts.length, models: models.length },
+        next_offset: offset + 2 < Math.max(targets.length, this.accounts.length, models.length) ? offset + 2 : null } };
   }
   plan(desired: ConfigDesired): ConfigPlan {
     const changes = Object.fromEntries(Object.entries(desired).filter(([key, value]) => !same(this.current[key as keyof typeof this.current], value))
