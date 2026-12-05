@@ -142,7 +142,7 @@ async function semanticWork(browser, hub, connection, workRoot, route, presentat
     assert.ok(await mountedRunner(browser, 'retain-work-session', identity), 'Must bind the submitted Work session');
     await hub.selectSingleEntry();
   }
-  let submitted, completed, instructionPublication;
+  let submitted, completed, instructionPublication, live;
   const admissionDeadline = performance.now() + startupMs;
   await browser.waitUntil(async () => {
     const snapshot = await hub.observations.snapshot(connection);
@@ -166,6 +166,14 @@ async function semanticWork(browser, hub, connection, workRoot, route, presentat
       const buffer = await terminal.buffer();
       if (buffer.full.replace(/\s/g, '').includes(instruction.replace(/\s/g, '')))
         instructionPublication = { buffer, workTerminal: !!completed };
+    }
+    if (presentation && single && !completed && snapshot.activity === 'running') {
+      const mounted = await mountedRunner(browser, 'state');
+      if (mounted?.identity.session === connection.session && mounted.generation === snapshot.presentationGeneration
+        && mounted.serial === snapshot.observationSerial) {
+        const activityVisible = /(?:\bActivity\b|• Agent: Main)/.test((await terminal.buffer()).visible);
+        if (!live || activityVisible) live = { native: snapshot.activity, sidebar: mounted.sidebar, activityVisible };
+      }
     }
     return !!completed;
   }, { timeout: subagentCompletionMs, timeoutMsg: 'Original work completion unverified; do not resubmit' }).catch(error => {
@@ -264,8 +272,8 @@ async function semanticWork(browser, hub, connection, workRoot, route, presentat
       const dot = row?.querySelector('.status-dot');
       return dot && { activity: dot.className, label: dot.getAttribute('aria-label'), color: getComputedStyle(dot).color };
     }, connection.tab);
-    released = { observation, marker, age: snapshot.observationAgeMs };
-    return executionReleased(snapshot) && marker?.activity === 'status-dot idle';
+    released = { observation, activity: snapshot.activity, marker, age: snapshot.observationAgeMs };
+    return executionReleased(snapshot) && snapshot.activity === 'idle' && marker?.activity === 'status-dot idle';
   }, { timeout: startupMs, timeoutMsg: 'Completed work did not produce verified released Idle sidebar authority' });
   assert.equal(released.marker.color, 'rgb(34, 197, 94)');
   assert.equal(released.marker.label, 'Verified idle');
@@ -282,6 +290,7 @@ async function semanticWork(browser, hub, connection, workRoot, route, presentat
       matchingRows: output.split('\n').filter(line => /Reply|HUB_SINGLE|tools|changes/.test(line)) }));
   return { originalRequestId: submitted.id, started: completed.started_event_id > 0, outcome: completed.outcome,
     terminalReplyObserved: true, instructionCount: count, buffer, canonical, released,
+    ...(single ? { live: live ?? null } : {}),
     originalInstructionBufferCount,
     identity: { tab: connection.tab, session: connection.session, generation: connection.generation },
     geometry: { compact, editing, entered, confirmed }, instructionPublication,
@@ -343,6 +352,7 @@ export function semanticWorkCase(runnerRoot, workRoot, route = 'runner', present
   return defineNativeCase({
     id: presentation ? id + '-presentation' : id,
     presentation: presentation ? 'nonactivating' : 'background',
+    configuredRunnerProfile: route === 'single-entry' && presentation,
     ready: browser => readyInstalledHub(browser, runnerRoot),
     async run(browser) {
       const hub = new HubActions(browser);

@@ -39,8 +39,7 @@ async function exerciseCoordinatedFits(page, expect) {
           fixture.retried = true;
           return { status: 'rejected', code: 'TERMINAL_GEOMETRY_NOT_READY' };
         }
-        const native_resize = fixture.mode === 'rejected' ? 'not_started'
-          : fixture.mode === 'expiry' ? 'uncertain' : 'submitted';
+        const native_resize = fixture.mode === 'rejected' ? 'not_started' : 'submitted';
         return accepted('applying', { native_resize, remaining_ms: fixture.mode === 'expiry' ? 200 : 4000 });
       }
       if (op === 'status') {
@@ -59,7 +58,8 @@ async function exerciseCoordinatedFits(page, expect) {
           emit('Durable while suspended\r\n');
           return { status: 'rejected', code: 'TERMINAL_GEOMETRY_TRANSITION_INACTIVE' };
         }
-        emit('Queued publication\r\n' + (fixture.mode === 'fit' ? 'Activity\r\n' + paused : ''));
+        emit((fixture.mode === 'burst' ? 'After resize burst' : 'Queued publication') + '\r\n'
+          + (fixture.mode === 'fit' ? 'Activity\r\n' + paused : ''));
         return accepted('finished');
       }
       if (op === 'recover') {
@@ -76,11 +76,12 @@ async function exerciseCoordinatedFits(page, expect) {
     fixture.host.style.width = '460px';
   }, paused);
   const trace = () => page.evaluate(() => window.__geometry.trace);
-  await expect.poll(async () => (await trace()).filter(entry => entry.op === 'prepare').length).toBe(1);
+  const measured = await page.evaluate(() => window.__geometry.session.presentation.measuredGeometry());
+  await expect.poll(async () => (await trace()).some(entry => entry.op === 'prepare'
+    && entry.request.columns === measured.cols && entry.request.rows === measured.rows)).toBe(true);
   const deferred = (await trace()).filter(entry => entry.op !== 'ack');
-  expect(deferred.map(entry => entry.op)).toEqual(['prepare']);
-  expect(deferred[0].cols).toBe(deferred[0].request.old_columns);
-  expect(await page.evaluate(() => window.__geometry.session.terminal.cols)).toBe(deferred[0].cols);
+  expect(deferred.every(entry => entry.op === 'prepare' && entry.cols === entry.request.old_columns)).toBe(true);
+  expect(await page.evaluate(() => window.__geometry.session.terminal.cols)).toBe(deferred.at(-1).cols);
   await page.evaluate(async paused => {
     const fixture = window.__geometry;
     const bridge = window.__nativeFixture;
@@ -98,13 +99,15 @@ async function exerciseCoordinatedFits(page, expect) {
     bridge.sessions.get('pty-1').control.observationSerial++;
     await bridge.publish('pty-1');
   }, paused);
-  await expect.poll(async () => (await trace()).map(item => item.op)).toEqual([
-    'prepare', 'ack', 'apply', 'apply', 'status', 'status', 'finish', 'ack',
-  ]);
+  await expect.poll(async () => (await trace()).find(item => item.op === 'finish')?.op).toBe('finish');
   const ordered = await trace();
-  expect(ordered.slice(1, 6).every(entry => entry.cols === ordered[0].cols)).toBe(true);
-  expect(ordered[6].cols).toBe(ordered[0].request.columns);
-  expect(ordered[6].request.transition).toBe(ordered[2].request.transition);
+  const finish = ordered.findIndex(entry => entry.op === 'finish');
+  const apply = ordered.findIndex(entry => entry.op === 'apply');
+  expect(ordered.findIndex(entry => entry.op === 'ack')).toBeLessThan(apply);
+  expect(ordered.slice(0, finish).every(entry => entry.cols === ordered[0].cols)).toBe(true);
+  expect(ordered[finish].cols).toBe(ordered[0].request.columns);
+  expect(ordered[finish].request.transition).toBe(ordered[apply].request.transition);
+  expect(ordered.filter(entry => entry.op === 'status').length).toBeLessThanOrEqual(4);
   const rows = page.locator('.xterm-rows');
   await expect(rows).toContainText('Activity');
   await expect(rows).toContainText(paused);
@@ -129,8 +132,8 @@ async function exerciseCoordinatedFits(page, expect) {
   await expect.poll(async () => (await trace()).find(item => item.op === 'finish')?.cols).toBe(40);
   await expect.poll(async () => (await trace()).at(-1)?.op).toBe('ack');
   await width(500, 'rejected');
-  await expect.poll(async () => (await trace()).map(item => item.op))
-    .toEqual(['prepare', 'ack', 'apply', 'apply', 'cancel', 'ack']);
+  await expect.poll(async () => (await trace()).filter(item => item.op === 'cancel')).toHaveLength(1);
+  expect((await trace()).some(item => item.op === 'finish')).toBe(false);
   expect((await trace()).at(-1).cols).toBe(40);
   await expect(rows).toContainText(paused);
 
@@ -146,7 +149,14 @@ async function exerciseCoordinatedFits(page, expect) {
   await expect(rows).toContainText('Durable while suspended');
   await expect.poll(async () => (await trace()).filter(item => item.op === 'status').length).toBeGreaterThan(2);
   expect((await trace()).filter(item => item.op === 'recover')).toHaveLength(0);
-  await page.evaluate(() => { window.__geometry.allowRecovery = true; });
+  await expect.poll(() => page.evaluate(() => window.__geometry.session.fitting)).toBe(false);
+  await page.evaluate(() => {
+    const fixture = window.__geometry;
+    fixture.allowRecovery = true;
+    // A new observation is unnecessary. Resize the host by a fraction of
+    // one cell without changing the current terminal dimensions.
+    fixture.host.style.width = '520.25px';
+  });
   await expect(rows).toContainText(paused);
   const recovered = await trace();
   const receipt = recovered.find(item => item.op === 'recover');
@@ -154,24 +164,52 @@ async function exerciseCoordinatedFits(page, expect) {
   expect(receipt.cols).toBe(receipt.request.columns);
   expect(recovered.filter(item => item.op === 'prepare')).toHaveLength(1);
 
+  const selected = await page.evaluate(async () => {
+    const fixture = window.__geometry;
+    const { terminal } = fixture.session;
+    const buffer = terminal.buffer.active;
+    const row = Array.from({ length: buffer.length }, (_, i) => i)
+      .find(i => buffer.getLine(i)?.translateToString(true).startsWith('history-0'));
+    terminal.select(0, row, 'history-0'.length);
+    const selection = terminal.getSelection();
+    fixture.mode = 'burst';
+    fixture.retirement = '\r\x1b[2K\x1b[1A\x1b[2K';
+    fixture.trace.length = 0;
+    for (const width of [540, 560, 580]) {
+      fixture.host.style.width = width + 'px';
+      fixture.host.style.height = (width - 160) + 'px';
+      await new Promise(requestAnimationFrame);
+    }
+    return selection;
+  });
+  await expect.poll(async () => (await trace()).some(item => item.op === 'finish')).toBe(true);
+  const burst = (await trace()).filter(item => item.op !== 'ack');
+  expect(burst.filter(item => item.op === 'prepare')).toHaveLength(1);
+  expect(burst.filter(item => item.op === 'apply').length).toBeLessThanOrEqual(2);
+  expect(burst.filter(item => item.op === 'status').length).toBeLessThanOrEqual(4);
+  expect(selected).not.toBe('');
+  expect(await page.evaluate(() => window.__geometry.session.terminal.getSelection())).toBe(selected);
+  await page.waitForTimeout(300);
+  expect((await trace()).filter(item => item.op !== 'ack')).toEqual(burst);
+
   await page.evaluate(async () => {
     const { __geometry: fixture, __nativeFixture: bridge } = window;
     fixture.trace.length = 0;
     fixture.mode = 'expiry';
-    fixture.retirement = '\r\x1b[2K\x1b[1A\x1b[2K';
     fixture.host.style.width = '600px';
     bridge.sessions.get('pty-1').control.terminalGeometryRecoverySupported = false;
     await bridge.publish('pty-1');
   });
-  const recoveredColumns = receipt.cols;
+  const recoveredColumns = burst.find(item => item.op === 'finish').cols;
   await expect.poll(() => page.evaluate(async () => {
     const { tr } = await import('/src/hub/i18n.ts');
     return window.__geometry.session.diagnostics.map(message => tr(message.text));
   })).toContain('Terminal resizing is paused. Some live output may be out of view.\nnative-readback');
   const uncertain = await trace();
-  expect(uncertain.slice(0, 4).map(item => item.op)).toEqual(['prepare', 'ack', 'apply', 'apply']);
-  expect(uncertain.slice(4).every(item => item.op === 'status' && item.cols === recoveredColumns)).toBe(true);
-  expect(uncertain.length).toBeGreaterThan(4);
+  const readbacks = uncertain.filter(item => item.op === 'status');
+  expect(readbacks.every(item => item.cols === recoveredColumns)).toBe(true);
+  expect(readbacks.length).toBeGreaterThan(0);
+  expect(readbacks.length).toBeLessThanOrEqual(4);
   await expect(rows).not.toContainText(paused);
   await width(650, 'fit');
   await page.evaluate(() => window.__nativeFixture.emit('pty-1', 'Output after expiry\r\n'));
@@ -183,7 +221,8 @@ async function exerciseCoordinatedFits(page, expect) {
   });
   expect(baseY).toBeGreaterThan(0);
   expect(lines.split('\n').filter(line => line === 'prior scrollback row 0')).toHaveLength(1);
-  for (const text of ['history-0', 'history-1', 'history-2', 'margin-history', 'Cancelled publication', 'Output after expiry'])
+  for (const text of ['history-0', 'history-1', 'history-2', 'margin-history', 'Cancelled publication',
+    'After resize burst', 'Output after expiry'])
     expect(lines.split(text)).toHaveLength(2);
   expect(lines.split('Queued publication')).toHaveLength(3);
   expect(lines).not.toContain(paused);
@@ -341,7 +380,8 @@ export function registerPtyViewport({ test, expect, transport, configure, create
       host.style.cssText = 'position:fixed; width:800px; height:400px;';
       document.body.append(host);
       session.attach(host);
-      const fixture = window.__geometry = { host, session, trace: [], mode: 'unavailable', count: 0 };
+      const fixture = window.__geometry = { host, session, trace: [], mode: 'unavailable', count: 0,
+        respond: () => ({ status: 'rejected', code: 'TERMINAL_GEOMETRY_PRECONDITION' }) };
       const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
       const accepted = (transition_phase, fields) => ({ status: 'accepted', transition_phase, ...fields });
       const emit = text => window.__nativeFixture.emit('pty-1', text);

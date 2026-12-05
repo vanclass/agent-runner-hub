@@ -5,6 +5,8 @@ type Size = { cols: number; rows: number };
 type Exchange = (operation: string, fields: Record<string, number | string>) => Promise<Reply>;
 type Transition = {
   token: string;
+  generation: number;
+  expires: number;
   previous: Size;
   target: Size;
   exchange: Exchange;
@@ -34,6 +36,7 @@ type Retirement = {
 const leaseMs = 5000;
 const isToken = (text: string) => /^[0-9a-f]{32}$/.test(text);
 const matches = (reply: Reply, size: Size) => reply.native_rows === size.rows && reply.native_columns === size.cols;
+const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 
 function beforeDeadline<T>(deadline: number, subscribe: (resolve: (value: T) => void) => void) {
   return new Promise<T | undefined>(resolve => {
@@ -50,10 +53,9 @@ export class RunnerGeometry {
   private retirement?: Retirement;
   private readonly marker;
   private suspended?: { stage: GeometrySuspension; transition?: Transition };
-  get suspendedAt() { return this.suspended?.stage; }
   get suspension() { return this.suspended; }
 
-  constructor(private readonly terminal: Terminal) {
+  constructor(private readonly terminal: Terminal, private readonly resize: (cols: number, rows: number) => void) {
     this.marker = terminal.parser.registerOscHandler(6973, text => {
       if (isToken(text)) this.retirement?.batch.add(text);
       return true;
@@ -75,7 +77,17 @@ export class RunnerGeometry {
 
   async fit(id: string, generation: number, target: Size, live: () => boolean,
     recoverySupported: boolean, changed: () => void): Promise<Result> {
-    if (this.suspended) return 'suspended';
+    if (this.suspended) {
+      const { transition, stage } = this.suspended;
+      if (stage === 'native-resize' || !recoverySupported || transition?.generation !== generation
+        || !await this.recover(transition, live))
+        return 'suspended';
+      this.suspended = undefined;
+      changed();
+      return 'fitted';
+    }
+    if (target.rows === this.terminal.rows && target.cols === this.terminal.cols)
+      return 'fitted';
     if (this.terminal.buffer.active.type !== 'normal') return 'deferred';
     const exchange: Exchange = (operation, fields) => invoke<Reply>('runner_terminal_geometry', {
       id, generation, request: { operation: 'terminal_geometry.' + operation, ...fields },
@@ -89,16 +101,16 @@ export class RunnerGeometry {
     });
     const token = prepared.transition;
     const transition = prepared.status === 'accepted' && prepared.transition_phase === 'preparing' && token && isToken(token)
-      ? { token, previous, target, exchange, live } : undefined;
+      ? { token, generation, expires: performance.now() + leaseMs, previous, target, exchange, live } : undefined;
     const result = prepared.code === 'TERMINAL_GEOMETRY_UNCONFIRMED' ? 'prepare'
       : transition && live() ? await this.apply(transition, retirement, deadline) : 'deferred';
     if (this.retirement !== retirement) return 'deferred';
     this.retirement = undefined;
     if (result === 'fitted' || result === 'deferred') return result;
 
-    const suspended = this.suspended = { stage: result, transition };
+    this.suspended = { stage: result, transition };
     changed();
-    if (recoverySupported && transition && await this.recover(transition) && this.suspended === suspended && live()) {
+    if (result !== 'native-resize' && recoverySupported && transition && await this.recover(transition, live)) {
       this.suspended = undefined;
       changed();
       return 'fitted';
@@ -109,48 +121,53 @@ export class RunnerGeometry {
   private async apply(attempt: Transition, retirement: Retirement, deadline: number): Promise<AttemptResult> {
     const { token, target, exchange, live } = attempt;
     const dimensions = { rows: target.rows, columns: target.cols };
-    let cancelSafe = true;
-    try {
-      const retired = () => retirement.parsed.has(token);
-      if (!retired()) {
-        await beforeDeadline<boolean>(deadline, resolve => {
-          retirement.check = () => { if (retired()) resolve(true); };
-        });
-      }
-      while (retired() && live() && performance.now() < deadline) {
-        const sent = performance.now();
-        // Loss of this response may mean apply and the native resize both ran.
-        cancelSafe = false;
-        const applied = await beforeDeadline<Reply | undefined>(deadline, resolve => {
-          void exchange('apply', { transition: token, ...dimensions }).then(resolve);
-        });
-        if (!applied) return 'apply';
-        if (applied.status === 'rejected') {
-          cancelSafe = true;
-          if (applied.code === 'TERMINAL_GEOMETRY_NOT_READY') continue;
-          return applied.code === 'TERMINAL_GEOMETRY_UNCONFIRMED' ? 'apply' : 'deferred';
-        }
-        if (applied.status !== 'accepted' || applied.transition_phase !== 'applying') return 'apply';
-        if (applied.native_resize === 'not_started') {
-          // Authorization is already live. Confirm cancellation before allowing another fit.
-          if (!live()) return 'cancel';
-          const cancelled = await exchange('cancel', { transition: token });
-          return cancelled.status === 'accepted' && cancelled.transition_phase === 'cancelled' ? 'deferred' : 'cancel';
-        }
-        const remaining = applied.remaining_ms;
-        if ((applied.native_resize !== 'submitted' && applied.native_resize !== 'uncertain') || !Number.isInteger(remaining)
-          || !remaining || remaining < 0 || remaining > leaseMs) return 'native-resize';
-        return await this.finish(attempt, sent + remaining);
-      }
-      return 'deferred';
-    } finally {
-      if (cancelSafe && live()) await exchange('cancel', { transition: token });
+    const retired = () => retirement.parsed.has(token);
+    if (!retired()) {
+      await beforeDeadline<boolean>(deadline, resolve => {
+        retirement.check = () => { if (retired()) resolve(true); };
+      });
     }
+    const active = () => live() && performance.now() < deadline && this.terminal.buffer.active.type === 'normal';
+    if (!retired() || !active()) return this.cancel(attempt);
+
+    const sent = performance.now();
+    // Loss of this response may mean apply and the native resize both ran.
+    let applied = await exchange('apply', { transition: token, ...dimensions });
+    if (applied.code === 'TERMINAL_GEOMETRY_NOT_READY') {
+      // Parsing can win the race with the writer recording retirement.
+      await wait(32);
+      if (active()) applied = await exchange('apply', { transition: token, ...dimensions });
+    }
+    if (applied.status === 'rejected') {
+      if (applied.code === 'TERMINAL_GEOMETRY_UNCONFIRMED') return 'apply';
+      return this.cancel(attempt);
+    }
+    if (applied.status !== 'accepted' || applied.transition_phase !== 'applying') return 'apply';
+    // The Runner authorized apply, even if native did not submit a resize.
+    if (applied.native_resize === 'not_started') return this.cancel(attempt, true);
+    // V1 cannot qualify settlement when the native submission itself is uncertain.
+    if (applied.native_resize === 'uncertain') return 'native-resize';
+    const remaining = applied.remaining_ms;
+    if (applied.native_resize !== 'submitted' || !Number.isInteger(remaining)
+      || !remaining || remaining < 0 || remaining > leaseMs) return 'apply';
+    return this.finish(attempt, sent + remaining);
+  }
+
+  private async cancel({ token, exchange, live }: Transition, applied = false): Promise<AttemptResult> {
+    if (!live()) return 'cancel';
+    const reply = await exchange('cancel', { transition: token });
+    return (reply.status === 'accepted' && reply.transition_phase === 'cancelled')
+      || (!applied && reply.code === 'TERMINAL_GEOMETRY_TRANSITION_INACTIVE') ? 'deferred' : 'cancel';
   }
 
   private async finish({ exchange, token, target, live }: Transition, deadline: number): Promise<AttemptResult> {
     const active = () => live() && performance.now() < deadline;
-    while (active()) {
+    // A successful ConPTY submission can precede the size change. Observe
+    // only this submission, with a small bounded set of spaced readbacks.
+    for (const delay of [0, 32, 128, 512]) {
+      if (performance.now() + delay >= deadline) break;
+      if (delay) await wait(delay);
+      if (!active()) break;
       const status = await exchange('status', { transition: token });
       if (status.status !== 'accepted' || status.transition_phase !== 'applying') break;
       if (!status.native_resize_settled || !matches(status, target)) continue;
@@ -163,33 +180,30 @@ export class RunnerGeometry {
     return 'native-readback';
   }
 
-  private async recover({ exchange, token, previous, target, live }: Transition) {
-    // Observe only the unsettled operation, including the short interval while
-    // Runner's writer moves an expired apply to unconfirmed.
+  private async recover({ exchange, token, previous, target, expires }: Transition, live: () => boolean) {
+    // The prepare receipt bounds the writer's hold from above. Observe once
+    // after that hold instead of querying while recovery cannot be admitted.
+    if (performance.now() < expires) await wait(expires - performance.now());
+    if (!live() || !this.suspended) return false;
+    const status = await exchange('status', { transition: token });
+    if (status.status !== 'accepted' || status.transition_phase !== 'unconfirmed'
+      || !status.native_resize_settled) return false;
+    const size = matches(status, target) ? target : matches(status, previous) ? previous : undefined;
     const deadline = performance.now() + leaseMs;
     const active = () => live() && performance.now() < deadline;
-    while (active()) {
-      const status = await exchange('status', { transition: token });
-      if (status.status === 'accepted' && status.transition_phase === 'unconfirmed' && status.native_resize_settled) {
-        const size = matches(status, target) ? target : matches(status, previous) ? previous : undefined;
-        if (size && active() && await this.fitParsed(size, deadline, active) && active()) {
-          const recovered = await exchange('recover', { transition: token, rows: size.rows, columns: size.cols });
-          return recovered.status === 'accepted' && recovered.transition_phase === 'recovered';
-        }
-        return false;
-      }
-      if (status.status !== 'accepted' && status.code !== 'TERMINAL_GEOMETRY_TRANSITION_INACTIVE') break;
-      await new Promise(resolve => setTimeout(resolve, 50));
-    }
-    return false;
+    if (!size || !active() || !await this.fitParsed(size, deadline, active) || !active()) return false;
+    const recovered = await exchange('recover', { transition: token, rows: size.rows, columns: size.cols });
+    return recovered.status === 'accepted' && recovered.transition_phase === 'recovered' && live();
   }
 
   private fitParsed(size: Size, deadline: number, active: () => boolean) {
+    if (size.cols === this.terminal.cols && size.rows === this.terminal.rows)
+      return Promise.resolve(active() && this.terminal.buffer.active.type === 'normal');
     return beforeDeadline<boolean>(deadline, resolve => {
       this.terminal.write('', () => {
         if (!active() || this.terminal.buffer.active.type !== 'normal') { resolve(false); return; }
         try {
-          this.terminal.resize(size.cols, size.rows);
+          this.resize(size.cols, size.rows);
           resolve(this.terminal.cols === size.cols && this.terminal.rows === size.rows);
         } catch { resolve(false); }
       });

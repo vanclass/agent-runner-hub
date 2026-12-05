@@ -1,10 +1,11 @@
-import { Terminal } from '@xterm/xterm';
+import { Terminal, type IBufferCellPosition } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import type { PtyProvenance } from '../../.project-config/managed/web-app-desktop/terminal/bridge';
 import { RunnerLogViewportState } from './runnerLogViewportState';
 import { RunnerPtyProvenance } from './runnerPtyProvenance';
 import { terminalPalettes, type TerminalTheme } from './terminalTheme';
 import '@xterm/xterm/css/xterm.css';
+import { RunnerHeaderDismissals } from './RunnerHeaderMessages';
 
 // A logical tab keeps this presentation when its RunnerProcess is replaced.
 export class RunnerTerminalPresentation {
@@ -67,6 +68,7 @@ export class RunnerTerminalPresentation {
 
   beginNewTab() {
     this.headerDismissals = new RunnerHeaderDismissals();
+    this.terminal.clearSelection();
     // Only a released pool session can reach this boundary. Keep the live
     // process's parser modes and cursor while separating the closed tab's cells.
     this.terminal.write('\x1b[2J\x1b[3J', () => this.provenance.clear());
@@ -78,9 +80,54 @@ export class RunnerTerminalPresentation {
     const host = this.host;
     if (!host?.clientWidth || !host.clientHeight || !host.isConnected) return;
     const size = this.fit.proposeDimensions();
-    if (!size || !Number.isInteger(size.cols) || !Number.isInteger(size.rows)
-      || size.cols === this.terminal.cols && size.rows === this.terminal.rows) return;
+    if (!size || !Number.isInteger(size.cols) || !Number.isInteger(size.rows)) return;
     return size;
+  }
+
+  resize(cols: number, rows: number) {
+    const { terminal } = this;
+    if (terminal.cols === cols && terminal.rows === rows) return;
+    const selection = terminal.getSelectionPosition();
+    const start = selection && this.selectionAnchor(selection.start);
+    const end = selection && this.selectionAnchor(selection.end);
+    try {
+      terminal.resize(cols, rows);
+      const first = start?.position(), last = end?.position();
+      if (first && last) {
+        const length = (last.y - first.y) * cols + last.x - first.x;
+        if (length > 0) terminal.select(first.x, first.y, length);
+      }
+    } finally {
+      start?.dispose();
+      end?.dispose();
+    }
+  }
+
+  // Follow the start of the wrapped line through xterm's reflow. Xterm 6
+  // clears its selection on row changes and does not remap it on column changes.
+  private selectionAnchor({ x, y }: IBufferCellPosition) {
+    const { terminal } = this;
+    const buffer = terminal.buffer.active;
+    const width = (row: number) => {
+      const last = buffer.getLine(row)?.getCell(terminal.cols - 1);
+      const next = buffer.getLine(row + 1);
+      // A wide character wrapped to the next row can leave a padding cell.
+      return next?.isWrapped && next.getCell(0)?.getWidth() === 2 && last?.getCode() === 0
+        && last.getWidth() === 1 ? terminal.cols - 1 : terminal.cols;
+    };
+    let offset = x;
+    while (y > 0 && buffer.getLine(y)?.isWrapped) offset += width(--y);
+    const marker = terminal.registerMarker(y - buffer.baseY - buffer.cursorY);
+    if (!marker) return;
+    return {
+      position() {
+        if (marker.isDisposed) return;
+        let row = marker.line, col = offset;
+        while (col >= width(row) && buffer.getLine(row + 1)?.isWrapped) col -= width(row++);
+        return { x: Math.min(col, terminal.cols), y: row };
+      },
+      dispose: () => marker.dispose(),
+    };
   }
 
   attach(container: HTMLElement, measure: () => void) {
@@ -111,4 +158,3 @@ export class RunnerTerminalPresentation {
     this.terminal.dispose();
   }
 }
-import { RunnerHeaderDismissals } from './RunnerHeaderMessages';

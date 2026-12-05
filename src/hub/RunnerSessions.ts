@@ -108,10 +108,12 @@ export class RunnerSession {
   private presentationTransferred = false;
   private openingGeometry = false;
   private fitting = false;
+  private fitTimer?: ReturnType<typeof setTimeout>;
+  private fitPending = false;
   private geometry?: RunnerGeometry;
   private deferredGeometry = false;
-  private get geometrySuspended() { return this.geometry?.suspendedAt ?? false; }
-  private geometryObservation?: string;
+  private geometryObservation?: number;
+  private geometryReadiness?: string;
   private disposed = false;
   recoveringCrash = false;
   private crashRecoveryFailure?: RunnerHeaderMessage;
@@ -213,7 +215,7 @@ export class RunnerSession {
     const termination = this.terminationIssue;
     if (termination) add(termination, typeof termination === 'object' ? termination : this.process);
     if (this.modeAssignment) add(this.assignmentDiagnostic, this.modeAssignment);
-    const suspension = this.geometry?.suspension;
+    const suspension = this.view.status === 'running' && this.geometry?.suspension;
     if (suspension) add(msg('lifecycle.geometrySuspended', { stage: suspension.stage }), suspension);
     return messages;
   }
@@ -301,12 +303,14 @@ export class RunnerSession {
         this.connected ||= this.control.observationFresh;
         this.observeRestoration();
         this.captureVerified(); this.observeSubmission();
-        const { state, terminalGeometrySupported, presentationGeneration, observationSerial } = this.control.snapshot;
-        const geometryObservation = `${state}:${terminalGeometrySupported}:${presentationGeneration}:${observationSerial}`;
-        if (this.geometryObservation !== geometryObservation) {
-          this.geometryObservation = geometryObservation;
-          if (this.deferredGeometry) this.fitAttached();
-        }
+        const { state, terminalGeometrySupported, terminalGeometryRecoverySupported, presentationGeneration,
+          observationSerial } = this.control.snapshot;
+        const readiness = `${state}:${terminalGeometrySupported}:${terminalGeometryRecoverySupported}:${presentationGeneration}`;
+        const observationChanged = this.geometryObservation !== observationSerial;
+        if (this.fitTimer === undefined
+          && (readiness !== this.geometryReadiness || this.deferredGeometry && observationChanged)) this.scheduleFit();
+        this.geometryReadiness = readiness;
+        this.geometryObservation = observationSerial;
         return this.changed();
       }
     }, catalogs, observeAccountUsage, observationApplied);
@@ -333,7 +337,8 @@ export class RunnerSession {
       }, () => this.canRestoreSelections());
     this.restoration.initialize(this.control.recovery, this.tabRecord);
     this.references = new RunnerReferenceSelection(this.control, () => { if (!this.disposed) this.changed(); });
-    if (this.presentation.usesConPty) this.geometry = new RunnerGeometry(this.terminal);
+    if (this.presentation.usesConPty) this.geometry = new RunnerGeometry(this.terminal,
+      (cols, rows) => this.presentation.resize(cols, rows));
     this.input = new RunnerInput(this.terminal, text => this.queue(new TextEncoder().encode(text)),
       () => this.protocolChanged(), this.logViewport.handleKey);
     this.parsed = this.terminal.onWriteParsed(() => this.protocolChanged());
@@ -563,7 +568,7 @@ export class RunnerSession {
       await this.process.open({ runnerLocation: location, cols: this.terminal.cols, rows: this.terminal.rows });
     } finally {
       this.openingGeometry = false;
-      this.fitAttached();
+      this.scheduleFit();
     }
   }
   private processLaunchFailed(detail: HubText) {
@@ -822,17 +827,33 @@ export class RunnerSession {
     };
     this.changed();
   }
-  private fitAttached(attemptedSize?: ReturnType<RunnerTerminalPresentation['measuredGeometry']>) {
+  private scheduleFit() {
+    if (this.disposed || this.view.closing || this.openingGeometry) return;
+    clearTimeout(this.fitTimer);
+    this.fitTimer = setTimeout(() => {
+      this.fitTimer = undefined;
+      if (this.fitting) this.fitPending = true;
+      else this.fitAttached();
+    }, 60);
+  }
+  private fitAttached() {
     if (this.disposed || this.view.closing || this.openingGeometry || this.fitting) return;
     const size = this.presentation.measuredGeometry();
-    if (!size || size.cols === attemptedSize?.cols && size.rows === attemptedSize.rows) return;
+    if (!size) return;
+    const sameSize = size.cols === this.terminal.cols && size.rows === this.terminal.rows;
     const pty = this.view.status === 'running' ? this.pty : undefined;
-    if (!pty) { this.terminal.resize(size.cols, size.rows); return; }
+    if (!pty) {
+      if (!sameSize) this.presentation.resize(size.cols, size.rows);
+      return;
+    }
+    if (sameSize && !this.geometry?.suspension) { this.deferredGeometry = false; return; }
     if (this.geometry) {
-      if (this.geometrySuspended) return;
       const { state, terminalGeometrySupported, presentationGeneration } = this.control.snapshot;
-      this.deferredGeometry = true;
-      if (state !== 'ready' || !terminalGeometrySupported || !presentationGeneration) return;
+      if (state !== 'ready' || !terminalGeometrySupported || !presentationGeneration) {
+        this.deferredGeometry = true;
+        return;
+      }
+      this.deferredGeometry = false;
       this.fitting = true;
       void this.resizeCoordinated(pty, presentationGeneration, size);
       return;
@@ -845,19 +866,27 @@ export class RunnerSession {
     const observation = this.geometryObservation;
     const live = () => !this.disposed && !this.view.closing && this.pty === pty && this.view.status === 'running'
       && this.control.snapshot.state === 'ready' && this.control.snapshot.presentationGeneration === generation;
-    const result = await this.geometry!.fit(pty.id, generation, size, live,
-      !!this.control.snapshot.terminalGeometryRecoverySupported, () => { if (!this.disposed) this.changed(); });
+    try {
+      const result = await this.geometry!.fit(pty.id, generation, size, live,
+        !!this.control.snapshot.terminalGeometryRecoverySupported, () => { if (!this.disposed) this.changed(); });
+      this.deferredGeometry = result === 'deferred';
+      this.fitPending ||= result === 'fitted' && (size.cols !== this.terminal.cols || size.rows !== this.terminal.rows)
+        || this.deferredGeometry && observation !== this.geometryObservation;
+    } finally {
+      this.fitFinished();
+    }
+  }
+  private fitFinished() {
     this.fitting = false;
-    this.deferredGeometry = result === 'deferred';
-    if (result !== 'suspended')
-      this.fitAttached(this.deferredGeometry && observation === this.geometryObservation ? size : undefined);
+    if (this.fitPending && this.fitTimer === undefined) this.scheduleFit();
+    this.fitPending = false;
   }
   private async resizeAttached(pty: Pty) {
     let size: ReturnType<RunnerTerminalPresentation['measuredGeometry']>;
     try {
       if (this.disposed || this.view.closing || this.view.status !== 'running' || this.pty !== pty) return;
       size = this.presentation.measuredGeometry();
-      if (!size) return;
+      if (!size || size.cols === this.terminal.cols && size.rows === this.terminal.rows) return;
       await pty.resize(size.cols, size.rows);
       if (this.disposed || this.view.closing || this.pty !== pty) return;
       const { cols, rows } = size;
@@ -865,21 +894,21 @@ export class RunnerSession {
       await new Promise<void>((resolve, reject) => this.terminal.write('', () => {
         try {
           if (!this.disposed && !this.view.closing && this.pty === pty)
-            this.terminal.resize(cols, rows);
+            this.presentation.resize(cols, rows);
           resolve();
         } catch (reason) { reject(reason); }
       }));
     } catch (reason) {
       this.error(reason);
     } finally {
-      this.fitting = false;
-      this.fitAttached(size);
+      this.fitFinished();
     }
   }
   attach(container: HTMLElement) {
-    const detach = this.presentation.attach(container, () => this.fitAttached());
+    const detach = this.presentation.attach(container, () => this.scheduleFit());
     this.input.bindTextarea();
-    this.fitAttached();
+    if (this.pty) this.scheduleFit();
+    else this.fitAttached();
     return detach;
   }
   setTheme(theme: TerminalTheme) { this.presentation.setTheme(theme); }
@@ -891,6 +920,7 @@ export class RunnerSession {
     return this.presentation;
   }
   private releaseTerminalBindings() {
+    clearTimeout(this.fitTimer);
     this.input.dispose();
     this.geometry?.dispose();
     this.parsed.dispose();

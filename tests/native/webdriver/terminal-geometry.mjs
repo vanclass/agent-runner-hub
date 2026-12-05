@@ -20,24 +20,49 @@ async function taskRuns(browser, hub, connection, project, fit) {
       'Target', 'Owner: Project', 'Project: ' + project, '', 'Goal', opening, ...lines, '',
       'Fill in the required TaskRun report using this disposable project. Keep the task report-only and allow normal publication.',
     ].join('\n');
-    await hub.draft('runner', instruction);
-    await hub.wait(async () => (await hub.terminal.buffer()).rows < start.rows, 'Draft did not reduce the terminal height');
+    const single = number === 1;
+    const surface = single ? 'single-entry' : 'runner';
+    if (single) {
+      await hub.selectSingleEntry();
+      await hub.edit('mode', 'task-run');
+      const target = (await hub.field('target'))?.options.find(({ value, disabled }) =>
+        !disabled && value?.binding_state === 'bound' && value.owner === 'Project' && value.project === project)?.value;
+      if (!target) throw new BlockedPrerequisite('Disposable TaskRun target is absent from the Single Entry catalog');
+      await hub.edit('target', target);
+    }
+    await hub.draft(surface, instruction);
+    if (!single) await hub.wait(async () => (await hub.terminal.buffer()).rows < start.rows,
+      'Draft did not reduce the terminal height');
     const previous = workSubmissions(await observeSession(browser, connection.session)).at(-1)?.id ?? 0;
-    await hub.submit('runner');
+    await hub.submit(surface);
+    const submittedTo = single ? await visibleConnection(browser) : connection;
     let admission;
     await hub.wait(async () => {
-      admission = workSubmissions(await observeSession(browser, connection.session)).find(result => result.id > previous);
+      admission = workSubmissions(await observeConnection(browser, submittedTo))
+        .find(result => result.id > (submittedTo.session === connection.session ? previous : 0));
       if (['rejected', 'failure', 'outcome-unknown'].includes(admission?.state))
         throw new Error('TaskRun submission did not settle: ' + admission.code);
       return admission?.id;
     }, 'TaskRun submission receipt missing');
     await hub.wait(async () => (await hub.terminal.buffer()).rows >= start.rows, 'Submission did not restore terminal height');
     console.log('TaskRun geometry fixture admitted', number, admission.id);
-    const active = await waitForTask(browser, hub, connection, false, admission.id);
+    const active = await waitForTask(browser, hub, submittedTo, false, admission.id);
+    const live = {};
+    await hub.wait(async () => {
+      const native = await observeConnection(browser, submittedTo);
+      const mounted = await mountedRunner(browser, 'state');
+      const buffer = await hub.terminal.buffer();
+      if (mounted.identity.session !== submittedTo.session || mounted.generation !== native.presentationGeneration
+        || mounted.serial !== native.observationSerial) return false;
+      Object.assign(live, { native: native.activity, sidebar: mounted.sidebar, view: mounted.activity,
+        activityVisible: /(?:\bActivity\b|• Agent: Main)/.test(buffer.visible),
+        instructionVisible: buffer.full.replace(/\s/g, '').includes(prefix) });
+      return live.native === 'running' && live.sidebar === live.native && live.activityVisible && live.instructionVisible;
+    }, 'Live Activity and matching Sidebar status not observed').catch(error => { live.error = error.message; });
     const activeFits = number === 2 ? [
       await fit({ width: '525px' }, 'cols'), await fit({ flex: 'none', height: '180px' }, 'rows'),
     ] : [];
-    const completed = await waitForTask(browser, hub, connection, true, active.submission_request_id);
+    const completed = await waitForTask(browser, hub, submittedTo, true, active.submission_request_id);
     const contents = await mountedRunner(browser, 'buffer', prefix);
     const compact = text => text.replace(/\s+/g, '');
     for (const line of [opening, ...lines]) assert.equal(compact(contents.full).split(compact(line)).length, 2);
@@ -49,11 +74,17 @@ async function taskRuns(browser, hub, connection, project, fit) {
     const retirement = { preparationRows: contents.visible.match(/Task Preparation/gi)?.length ?? 0,
       synchronizationRows: contents.visible.match(/SCM Sync/gi)?.length ?? 0 };
     const earlier = results.at(-1);
-    if (earlier) assert.ok(earlier.lines.every(line => compact(contents.full).split(compact(line)).length === 2));
-    results.push({ request: completed.submission_request_id, lines, activeFits,
+    if (earlier?.tab === submittedTo.tab)
+      assert.ok(earlier.lines.every(line => compact(contents.full).split(compact(line)).length === 2));
+    const settled = await observeConnection(browser, submittedTo);
+    await hub.wait(async () => (await mountedRunner(browser, 'state')).sidebar === settled.activity,
+      'Settled Sidebar status did not match the Runner observation');
+    results.push({ tab: submittedTo.tab, request: completed.submission_request_id, lines, activeFits, live,
+      settledActivity: settled.activity,
       background: contents.background, revisionFields, durationFields, retirement });
     console.log('TaskRun geometry fixture settled', JSON.stringify({ number, request: completed.submission_request_id,
       revisionFields, durationFields, retirement }));
+    if (single && submittedTo.tab !== connection.tab) await hub.selectRunner(connection.tab);
   }
   const scroll = await hub.terminal.scroll('top');
   assert.equal(scroll.viewportY, 0);
@@ -76,9 +107,11 @@ async function recoverExpiredFit(browser, hub, connection, trace) {
     (await entries()).some(entry => entry.transition_phase === 'unconfirmed' && entry.native_resize_settled),
   'Expired applied resize did not retain settlement evidence');
   await browser.execute(() => { document.querySelector('.terminal-host').style.width = '580px'; });
+  const previousHelp = (await hub.terminal.buffer()).full.split('/troubleshoot').length;
   await hub.draft('runner', '/help');
   await hub.submit('runner');
-  await hub.wait(async () => await hub.terminal.find('/troubleshoot') >= 0, 'Durable help did not drain during suspension');
+  await hub.wait(async () => (await hub.terminal.buffer()).full.split('/troubleshoot').length > previousHelp,
+    'Durable help did not drain during suspension');
   const suspended = await mountedRunner(browser, 'geometry-state');
   const warning = await browser.execute(() => Array.from(document.querySelectorAll('.runner-output-diagnostic'))
     .find(node => node.getClientRects().length && node.textContent.includes('xterm-fit'))?.textContent);
@@ -86,11 +119,14 @@ async function recoverExpiredFit(browser, hub, connection, trace) {
   assert.equal((await entries()).filter(entry => entry.transition_phase === 'preparing').length, 1);
   assert.equal((await entries()).filter(entry => entry.native_resize === 'submitted').length, 1);
   assert.equal((await entries()).some(entry => entry.transition_phase === 'recovered'), false);
+  await hub.wait(async () => !(await mountedRunner(browser, 'geometry-state')).fitting,
+    'First recovery attempt did not settle');
   await browser.execute(() => {
     const held = window.__holdGeometryFit;
     delete window.__holdGeometryFit;
     for (const callback of held) callback();
   });
+  await browser.execute(() => { document.querySelector('.terminal-host').style.width = '579px'; });
   await hub.wait(async () => !(await mountedRunner(browser, 'geometry-state')).suspended &&
     (await entries()).some(entry => entry.transition_phase === 'recovered'), 'Hub did not confirm recovery');
   const exchanges = await entries();
@@ -99,6 +135,61 @@ async function recoverExpiredFit(browser, hub, connection, trace) {
   assert.deepEqual([recovered.rows, recovered.cols], [latest.native_rows, latest.native_columns]);
   assert.deepEqual(await mountedRunner(browser, 'identity'), { tab: connection.tab, session: connection.session });
   return { suspended, warning, entries: exchanges };
+}
+
+async function maximizeAndRestore(browser, hub, trace) {
+  const geometry = () => mountedRunner(browser, 'geometry-state');
+  const fitted = state => state && !state.fitting && !state.suspended &&
+    state.cols === state.fit?.cols && state.rows === state.fit?.rows;
+  await hub.wait(async () => fitted(await geometry()), 'Original window fit did not settle');
+  let selected;
+  for (const text of ['HubGeometryCheck1', 'Runner', '/help']) {
+    selected = await mountedRunner(browser, 'select-text', text);
+    if (selected) break;
+  }
+  assert.ok(selected, 'No historical selection could be made');
+  const before = await hub.terminal.buffer();
+  const copied = () => mountedRunner(browser, 'copy-selection');
+  assert.equal(await copied(), selected);
+  const rect = await browser.getWindowRect();
+  const cursor = (await trace()).length;
+  async function verify(stage, check) {
+    await hub.wait(async () => {
+      const state = await geometry();
+      return fitted(state) && check(state);
+    }, stage + ' window fit did not settle').catch(async error => {
+      error.message += ' ' + JSON.stringify({ before: [before.cols, before.rows], actual: await geometry(),
+        rect: await browser.getWindowRect(), exchanges: (await trace()).slice(cursor) });
+      throw error;
+    });
+    assert.equal(await copied(), selected);
+    const current = await hub.terminal.buffer();
+    assert.ok(current.baseY > current.viewportY, 'Historical viewport moved to latest');
+    assert.deepEqual(current.identity, before.identity);
+    assert.ok(current.full.includes('/troubleshoot'), 'Window resize lost the retained help history');
+    return [current.cols, current.rows];
+  }
+  const maximized = await browser.maximizeWindow();
+  const maximizedFit = maximized.width !== rect.width || maximized.height !== rect.height;
+  if (!maximizedFit) {
+    // Some nonactivating probe windows report maximized without changing
+    // dimensions. Exercise a real window resize through the same driver.
+    const area = await browser.execute(() => ({
+      left: screen.availLeft ?? 0, top: screen.availTop ?? 0,
+      width: screen.availWidth, height: screen.availHeight,
+    }));
+    await browser.setWindowRect(area.left, area.top, area.width, area.height);
+  }
+  const enlarged = await verify(maximizedFit ? 'Maximized' : 'Enlarged',
+    state => state.rows !== before.rows || state.cols !== before.cols);
+  await browser.setWindowRect(rect.x, rect.y, rect.width, rect.height);
+  // The outer rectangle may restore with a slightly different WebView
+  // client size. The authenticated fit must match that client geometry.
+  const restored = await verify('Restored', state => state.cols < enlarged[0] || state.rows < enlarged[1]);
+  const restoredRect = await browser.getWindowRect();
+  assert.deepEqual([restoredRect.width, restoredRect.height], [rect.width, rect.height]);
+  return { selected, maximizedFit, before: [before.cols, before.rows], enlarged, restored,
+    exchanges: (await trace()).slice(cursor) };
 }
 
 export function terminalGeometryCase(runnerRoot, project, paused = false) {
@@ -119,16 +210,27 @@ export function terminalGeometryCase(runnerRoot, project, paused = false) {
         if (paused && !suspended) return await startPausedTask(browser, hub, connection, project);
         assert.ok(await mountedRunner(browser, 'trace-geometry-marker'));
         const trace = () => browser.execute(() => window.__geometryTrace);
+        if (!paused) {
+          await hub.draft('runner', '/help');
+          await hub.submit('runner');
+          await hub.wait(async () => await hub.terminal.find('/troubleshoot') >= 0, 'Original help did not reach xterm');
+        }
         const initial = await hub.terminal.buffer();
         assert.deepEqual(initial.identity, { tab, session: connection.session });
-        const fit = async (style, axis) => {
+        const fit = async (style, axis, widthBurst = []) => {
           await hub.wait(async () => (await mountedRunner(browser, 'geometry-state'))?.fitting === false,
             'Previous terminal fit did not settle');
           const from = await hub.terminal.buffer();
           const cursor = (await trace()).length;
-          await browser.execute(style => {
-            Object.assign(document.querySelector('.terminal-host').style, { flex: 'none' }, style);
-          }, style);
+          await browser.execute(async ({ style, widthBurst }) => {
+            const host = document.querySelector('.terminal-host');
+            host.style.flex = 'none';
+            for (const width of widthBurst) {
+              host.style.width = width + 'px';
+              await new Promise(resolve => setTimeout(resolve, 10));
+            }
+            Object.assign(host.style, style);
+          }, { style, widthBurst });
           await hub.wait(async () => {
             const entries = (await trace()).slice(cursor);
             if (entries.some(entry => entry.code === 'TERMINAL_GEOMETRY_UNCONFIRMED'))
@@ -155,6 +257,11 @@ export function terminalGeometryCase(runnerRoot, project, paused = false) {
           assert.ok(parsed >= 0 && applied > parsed, 'Marker must parse at the old fit: ' + JSON.stringify(entries));
           assert.equal(entries[applied].matchingMarker, true);
           assert.equal(entries.filter(entry => entry.native_resize === 'submitted').length, 1);
+          if (widthBurst.length) {
+            assert.equal(entries.filter(entry => entry.transition_phase === 'preparing').length, 1);
+            await delay(250);
+            assert.equal((await trace()).length, cursor + entries.length, 'Settled burst issued more geometry operations');
+          }
           assert.equal((await observeSession(browser, connection.session)).presentationGeneration,
             connection.snapshot.presentationGeneration);
           console.log('Terminal geometry trace', JSON.stringify({ from: [from.cols, from.rows], entries }));
@@ -162,10 +269,15 @@ export function terminalGeometryCase(runnerRoot, project, paused = false) {
         };
         if (paused && suspended) return await checkPausedFits(browser, hub, () => observeConnection(browser, connection), fit, suspended);
         const stages = [];
-        stages.push(await fit({ width: '500px' }, 'cols'));
+        // Startup progress and the prompt are transient Runner output. Use
+        // retained command rows as the history witness across reflow.
+        const retained = initial.full.split('\n').filter(row => /\/help\b|\/troubleshoot\b/.test(row))
+          .map(row => row.replace(/\s+/g, ''));
+        assert.ok(retained.length);
+        stages.push(await fit({ width: '500px' }, 'cols', [560, 540, 520]));
         stages.push(await fit({ flex: 'none', height: '200px' }, 'rows'));
         const text = (await hub.terminal.buffer()).full.replace(/\s+/g, '');
-        assert.ok(text.includes(initial.full.replace(/\s+/g, '').trim()), 'Earlier terminal output survives both fits');
+        assert.ok(retained.every(row => text.includes(row)), 'Durable terminal output survives both fits');
         await hub.selectSingleEntry();
         await hub.selectRunner(tab);
         assert.deepEqual(await mountedRunner(browser, 'identity'), initial.identity);
@@ -181,12 +293,18 @@ export function terminalGeometryCase(runnerRoot, project, paused = false) {
           error.message += ' ' + JSON.stringify(await mountedRunner(browser, 'geometry-state'));
           throw error;
         });
-        assert.ok((await hub.terminal.buffer()).full.replace(/\s+/g, '').includes(initial.full.replace(/\s+/g, '').trim()));
+        const reattached = (await hub.terminal.buffer()).full.replace(/\s+/g, '');
+        assert.ok(retained.every(row => reattached.includes(row)), 'Durable terminal output survives reattachment');
         const recovery = await recoverExpiredFit(browser, hub, connection, trace);
         stages.push(await fit({ width: '530px' }, 'cols'));
+        await browser.execute(() => {
+          Object.assign(document.querySelector('.terminal-host').style, { width: '', height: '', flex: '' });
+        });
         const tasks = project ? await taskRuns(browser, hub, connection, project, fit) : [];
+        if (await hub.tabs.active() !== connection.tab) await hub.selectRunner(connection.tab);
+        const windowResize = await maximizeAndRestore(browser, hub, trace);
         return { session: connection.session, generation: connection.snapshot.presentationGeneration,
-          initial: { cols: initial.cols, rows: initial.rows }, stages, recovery, tasks };
+          initial: { cols: initial.cols, rows: initial.rows }, stages, recovery, tasks, windowResize };
       } finally {
         await stopWatching(browser);
       }

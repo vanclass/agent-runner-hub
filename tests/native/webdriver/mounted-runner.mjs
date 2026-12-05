@@ -76,7 +76,8 @@ export function mountedRunner(browser, operation, argument) {
           return true;
         case 'geometry-state': return { usesConPty: session.presentation.usesConPty,
           fit: session.presentation.fit.proposeDimensions(),
-          fitting: session.fitting, suspended: session.geometrySuspended, width: host.clientWidth,
+          fitting: session.fitting || session.fitTimer !== undefined, suspended: session.geometry?.suspension?.stage ?? false,
+          width: host.clientWidth,
           height: host.clientHeight, state: session.control.snapshot.state, rows: terminal.rows, cols: terminal.cols };
         case 'trace-geometry-marker': {
           const trace = window.__geometryTrace = [];
@@ -159,6 +160,8 @@ export function mountedRunner(browser, operation, argument) {
         case 'state': {
           const view = session.tabView;
           return { identity, process: view.status, activity: view.activity, assignmentAvailable: session.assignmentAvailable,
+            generation: session.control.snapshot.presentationGeneration, serial: session.control.snapshot.observationSerial,
+            sidebar: document.querySelector('.runner-row.active .status-dot')?.classList[1],
             connection: session.control.snapshot.state, fresh: session.control.observationFresh, controlBusy: session.control.busy,
             observation: session.control.snapshot.observation ?? null,
             connectedLifecycle: session.control.recovery.connectedLifecycle ?? null,
@@ -169,6 +172,22 @@ export function mountedRunner(browser, operation, argument) {
           else if (argument === 'bottom') terminal.scrollToBottom();
           else terminal.scrollLines(argument);
           return { viewportY: terminal.buffer.active.viewportY, baseY: terminal.buffer.active.baseY };
+        }
+        case 'select-text': {
+          const buffer = terminal.buffer.active;
+          for (let row = 0; row < buffer.baseY; row++) {
+            const col = buffer.getLine(row)?.translateToString(true).indexOf(argument) ?? -1;
+            if (col < 0) continue;
+            terminal.scrollToLine(row);
+            terminal.select(col, row, argument.length);
+            return terminal.getSelection();
+          }
+          return null;
+        }
+        case 'copy-selection': {
+          const clipboardData = new DataTransfer();
+          terminal.textarea.dispatchEvent(new ClipboardEvent('copy', { bubbles: true, clipboardData }));
+          return clipboardData.getData('text/plain');
         }
         case 'cell-style':
         case 'displayed-rows': {
