@@ -102,7 +102,7 @@ export async function runProbe(args, { smoke = false } = {}) {
     for (const spec of cases) console.log('  ' + spec.id + ' (' + spec.presentation + ')');
     console.log('  provider-work (both Quick Settings work cases)');
     console.log('  --task-target <registered disposable Project> is required for task-interrupt-resume, task-tab-interrupt-resume, task-restart-recent-export and terminal-geometry-paused');
-    console.log('  runner-task-target-release requires --task-target and --task-next-target with distinct registered disposable Projects.');
+    console.log('  runner-task-target-release requires two distinct Targets via --task-target and --task-next-target (workspace or a registered Project key eligible for a report-only Task Run).');
     console.log('  terminal-geometry uses the configured Runner profile. --task-target adds two TaskRun publications.');
     console.log('  --direct-root <absolute directory> optionally selects the candidate Root for desktop-work-toast-claude.');
     console.log('See tools/native-probe/README.md for case prerequisites and Provider work effects.');

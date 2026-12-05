@@ -167,10 +167,14 @@ If startup authentication or inspection is unavailable, retain the exact blocked
 reason and complete independent installation/UI, fixture and headless checks.
 
 For consecutive Task Run admission, select `runner-task-target-release` with
-`--task-target` and `--task-next-target` set to distinct registered disposable
-Projects. Use the installed Runner with Task Run session reuse disabled. The
-case checks both report-only workloads on one native session and observes Target
-release in Hub after each workload.
+`--task-target` and `--task-next-target` set to distinct Targets. Use `workspace`
+for the installed Workspace or the exact key of a registered Project. Choose
+Targets where normal report-only Task Run settlement is authorized, including
+the Runner's ordinary report publication. The case uses the configured Windows
+user home for the installed SCM identity and a fresh Hub profile. Run with Task
+Run session reuse and Telegram settlement delivery disabled. The case observes
+both workloads and their Target releases on the same Hub tab and checks for
+automatic Hub configuration writes.
 
 For IssueRun composer acceptance, select `runner-issue-discussion` and
 `runner-issue-brief` with this installed Runner. The Discussion case submits

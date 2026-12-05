@@ -9,7 +9,7 @@ import { readyInstalledHub, stopWatching, visibleConnection } from './runner-flo
 import { executionReleased, workObservations, workSubmissions } from './runner-observations.mjs';
 import { mountedRunner } from './mounted-runner.mjs';
 import { acceptedInputs } from './single-entry-issue.mjs';
-import { reportOnly } from './task-interrupt-resume.mjs';
+import { verifySettlementIsolation } from './terminal-geometry.mjs';
 
 async function discussionWait(hub, observe, issue, afterRevision = -1) {
   let wait;
@@ -82,12 +82,14 @@ export function taskTargetRelease(runnerRoot, first, second) {
   return defineNativeCase({
     id: 'runner-task-target-release',
     presentation: 'background',
+    configuredRunnerProfile: true,
     async ready(browser) {
       if (!runnerRoot || !first || !second || first === second)
-        throw new BlockedPrerequisite('Select the installed Runner and two distinct registered disposable TaskRun projects.');
+        throw new BlockedPrerequisite('Select the installed Runner and two distinct Task Run Targets (workspace or an eligible Project key).');
       const settings = JSON.parse(await fs.readFile(path.join(runnerRoot, 'local/config/runner-settings.json'), 'utf8'));
       if (settings.task_run?.reuse_codex_session !== 'off')
         throw new BlockedPrerequisite('The installed Runner must have Task Run session reuse disabled.');
+      await verifySettlementIsolation(runnerRoot);
       await readyInstalledHub(browser, runnerRoot);
     },
     async run(browser) {
@@ -104,11 +106,15 @@ export function taskTargetRelease(runnerRoot, first, second) {
         const configOperations = new Set(['session_config.apply', 'session_config.select_provider']);
         const existing = new Set(before.features.results.map(result => result.id));
         const steps = [];
-        for (const project of [first, second]) {
-          const instruction = `Target\nOwner: Project\nProject: ${project}\n\nGoal\n${reportOnly}`;
+        for (const selector of [first, second]) {
+          const owner = selector === 'workspace' ? 'Workspace' : 'Project';
+          const project = owner === 'Workspace' ? 'agent-workspace' : selector;
+          const instruction = `Target\nOwner: ${owner}\nProject: ${project}\n\nGoal\n`
+            + 'Complete the required Runner task report for this native Target admission check. '
+            + 'Record this as a report-only Task Run and leave all other files and settings unchanged.';
           await hub.draft('runner', instruction);
           await hub.submit('runner');
-          let receipt, work, failure;
+          let receipt, work, failure, releasedTarget;
           await hub.wait(async () => {
             const snapshot = await observe();
             const next = snapshot.features.results.filter(result => !existing.has(result.id));
@@ -129,14 +135,18 @@ export function taskTargetRelease(runnerRoot, first, second) {
             const shown = await browser.execute(() => document.querySelector('.quick-grid > button:nth-child(7)')?.textContent);
             if (shown !== '—') return false;
             assert.equal(attempt?.matchesInstruction, true);
+            assert.equal((await hub.tabs.inventory()).active, connection.tab);
+            releasedTarget = snapshot.observation.target.binding_state;
             for (const result of next) existing.add(result.id);
             return true;
           }, `TaskRun ${project} did not settle with Target released in Hub`, subagentCompletionMs);
-          if (failure === 'PROJECT_DETACHED') throw new BlockedPrerequisite(`Disposable Project ${project} is detached in Runner.`);
+          if (failure === 'PROJECT_DETACHED') throw new BlockedPrerequisite(`Project ${project} is detached in Runner.`);
           assert.equal(failure, undefined, `TaskRun ${project} failed: ${failure}`);
-          steps.push({ project, requestId: receipt.id, workId: work.work_id, outcome: work.outcome, released: true });
+          steps.push({ owner, project, requestId: receipt.id, workId: work.work_id, outcome: work.outcome, releasedTarget });
+          console.log('Task Run settled:', JSON.stringify(steps.at(-1)));
         }
-        return { tab: connection.tab, generation: connection.generation, sessionReuse: 'off', steps };
+        return { tab: connection.tab, session: connection.session, generation: connection.generation,
+          sessionReuse: 'off', automaticConfigWrites: 0, steps };
       } finally {
         await stopWatching(browser);
       }

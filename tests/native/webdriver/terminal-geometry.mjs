@@ -13,7 +13,7 @@ import { executionReleased, observeConnection, observeSession, workObservations,
 import { bindFixture, interruptTask, reportOnly } from './task-interrupt-resume.mjs';
 import { commandMs, startupMs, subagentCompletionMs } from '../../../tools/native-probe/limits.mjs';
 
-async function verifySettlementIsolation(runnerRoot) {
+export async function verifySettlementIsolation(runnerRoot) {
   const python = path.join(runnerRoot, 'local/runtime/python-env/Scripts/python.exe');
   const fixture = fileURLToPath(new URL('./workload-management-fixture.py', import.meta.url));
   const identity = 'hub-probe-' + randomUUID().replaceAll('-', '') + '-long-workload-identity';
