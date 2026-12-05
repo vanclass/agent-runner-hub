@@ -11,8 +11,8 @@ import { RunnerControl, commandNamed, isRunnerCommand, typedRunArguments, type C
 import { RunnerReferenceSelection } from './referenceSelection';
 import type { RunnerRemovalRisk, RunnerRemovalTarget, RunnerView } from './model';
 import { SingleEntry, idleReason, type EntryDefaults } from './singleEntry';
-import { FailedSubmissionDrafts, hasTargetBindingDiagnostic, isTargetBindingRejection,
-  SubmissionQueue, submissionOutcome, type SubmissionReceipt } from './runnerSubmission';
+import { FailedSubmissionDrafts, hasTargetRejectionDiagnostic, instructionCardKey,
+  SubmissionQueue, submissionOutcome, targetRejectionCode, type SubmissionReceipt } from './runnerSubmission';
 import { RunnerWorkspace, type RunnerTabRecord } from './RunnerWorkspace';
 import type { RecoveryOutcome } from './RunnerRecovery';
 import { RunnerNavigation, type DomainDisplay, type RunnerDrop, type RunMode } from './RunnerNavigation';
@@ -69,9 +69,8 @@ export class RunnerSession {
   readonly failedDrafts = new FailedSubmissionDrafts();
   private readonly receipts = new Map<SubmissionReceipt, { selection?: RunnerReferenceSelection;
     restore: (staged?: boolean, retainText?: boolean) => void; detail: RunnerView['detail'] }>();
-  private submissionOutput?: { marker?: IMarker; instruction: string; receipt?: WorkAttempt;
-    detail?: RunnerView['detail']; confirmed?: boolean };
-  private submissionOutputAmbiguous = false;
+  private submissionOutput?: { marker?: IMarker; card: string; receipt?: WorkAttempt; detail?: RunnerView['detail'] };
+  private readonly confirmedSubmissionOutput = new WeakSet<WorkAttempt>();
   private draftRevision = 0;
 
   readonly input: RunnerInput;
@@ -180,7 +179,8 @@ export class RunnerSession {
     const messages: RunnerHeaderMessage[] = [];
     const add = (text: HubText | undefined, source: object) => { if (text) messages.push({ source, text }); };
     if (rejectedWork) {
-      if (!this.submissionOutput?.confirmed || this.submissionOutput.detail !== detail)
+      const output = this.submissionOutput;
+      if (output?.detail !== detail || !output.receipt || !this.confirmedSubmissionOutput.has(output.receipt))
         add(msg('lifecycle.submissionRejected', { code: detail.values?.code }), detail);
     }
     else if (typeof detail === 'object' && ['lifecycle.submissionBlocked', 'lifecycle.submissionResult',
@@ -621,27 +621,29 @@ export class RunnerSession {
     this.view = { ...this.view, draft: '' };
   }
   private beginSubmissionOutput(instruction: string) {
-    if (this.submissionOutputAmbiguous) return;
-    const previous = this.submissionOutput;
-    // An unapplied diagnostic from an earlier dispatch cannot prove a later rejection.
-    if (previous?.receipt && (previous.receipt.uncertain
-      || isTargetBindingRejection(previous.receipt) && !previous.confirmed)) {
-      this.submissionOutputAmbiguous = true;
-      previous.marker?.dispose();
-      this.submissionOutput = undefined;
-      return;
-    }
-    previous?.marker?.dispose();
+    this.submissionOutput?.marker?.dispose();
     const output: NonNullable<RunnerSession['submissionOutput']> = {
-      instruction, marker: this.terminal.registerMarker(),
+      card: instructionCardKey(instruction), marker: this.terminal.registerMarker(),
     };
     this.submissionOutput = output;
     return output;
   }
   private confirmTargetDiagnostic() {
     const output = this.submissionOutput;
-    if (!output?.receipt || output.confirmed || !isTargetBindingRejection(output.receipt)
-      || output.marker?.isDisposed || !output.marker) return false;
+    if (!output?.receipt || !output.marker || output.marker.isDisposed) return false;
+    const receipt = output.receipt;
+    const code = targetRejectionCode(receipt);
+    if (!code) return false;
+    // Work history is scoped to the current tab presentation. A late diagnostic can
+    // match a repeat of the same card and code, even after intervening submissions.
+    const ambiguous = this.control.work.presentedAttempts.some(prior => {
+      if (prior === receipt || prior.notSent || !prior.instruction || this.confirmedSubmissionOutput.has(prior))
+        return false;
+      const priorCard = instructionCardKey(prior.instruction);
+      return (prior.uncertain || targetRejectionCode(prior) === code)
+        && (priorCard.includes(output.card) || output.card.includes(priorCard));
+    });
+    if (ambiguous) return false;
     const buffer = this.terminal.buffer.normal;
     if (this.terminal.buffer.active.type !== 'normal') return false;
     const lines = [];
@@ -649,8 +651,8 @@ export class RunnerSession {
       const line = buffer.getLine(index);
       if (line) lines.push(line.translateToString(true));
     }
-    if (!hasTargetBindingDiagnostic(lines.join('\n'), output.instruction)) return false;
-    output.confirmed = true;
+    if (!hasTargetRejectionDiagnostic(lines.join('\n'), output.card, code)) return false;
+    this.confirmedSubmissionOutput.add(receipt);
     output.marker.dispose();
     return true;
   }
@@ -672,7 +674,8 @@ export class RunnerSession {
         this.confirmTargetDiagnostic();
       }
       selection?.finishSubmission(state === 'delivered');
-      if (state === 'rejected') restore('brief' in receipt && receipt.staged, isTargetBindingRejection(receipt));
+      if (state === 'rejected') restore('brief' in receipt && receipt.staged,
+        targetRejectionCode(receipt) === 'TARGET_BINDING_MISMATCH');
       else selection?.dispose();
     }
   }

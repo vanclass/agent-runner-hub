@@ -9,26 +9,33 @@ import type { RunnerReferenceSelection } from './referenceSelection';
 export type SubmissionReceipt = WorkAttempt | BriefResult | CommandAttempt
   | Awaited<ReturnType<RunnerTypedRun['submit']>>;
 
-export function isTargetBindingRejection(receipt: SubmissionReceipt) {
-  if (!('notSent' in receipt) || receipt.notSent || receipt.uncertain) return false;
+export function targetRejectionCode(receipt: SubmissionReceipt) {
+  if (!('notSent' in receipt) || receipt.notSent || receipt.uncertain) return;
   const { submission, work } = receipt;
-  return submission?.phase === 'completed' && submission.state === 'accepted'
+  if (submission?.phase === 'completed' && submission.state === 'accepted'
     && work?.origin === 'api' && work.submission_request_id === submission.id
     && work.run_mode === 'task-run' && work.owner === 'input_admission'
     && work.admission === 'rejected' && work.state === 'rejected' && work.terminal
-    && work.work_id === null && work.started_event_id === 0 && work.code === 'TARGET_BINDING_MISMATCH';
+    && work.work_id === null && work.started_event_id === 0
+    && (work.code === 'TARGET_BINDING_MISMATCH' || work.code === 'TARGET_REQUIRED')) return work.code;
 }
 
-export function hasTargetBindingDiagnostic(output: string, instruction: string) {
-  const compact = (value: string) => value.replace(/\s/g, '');
-  const card = compact(instruction);
-  const normalized = compact(output);
+export const instructionCardKey = (instruction: string) => instruction.replace(/\s/g, '');
+
+export function hasTargetRejectionDiagnostic(output: string, card: string, code: NonNullable<ReturnType<typeof targetRejectionCode>>) {
+  const normalized = instructionCardKey(output);
   const cardStart = normalized.indexOf(card);
-  if (cardStart < 0 || normalized.indexOf(card, cardStart + card.length) >= 0) return false;
+  if (!card || cardStart < 0 || normalized.indexOf(card, cardStart + 1) >= 0) return false;
   const blocks = normalized.slice(cardStart + card.length).split('\u2022').slice(1);
-  return blocks.some(rejection => /\u251c[^:\u251c\u2514]+:TARGET_BINDING_MISMATCH\u251c/.test(rejection)
+  const rejection = blocks.find(block => /\u251c[^:\u251c\u2514]+:TARGET_(?:BINDING_MISMATCH|REQUIRED)\u251c/.test(block));
+  if (!rejection) return false;
+  return code === 'TARGET_REQUIRED'
+    ? /\u251c[^:\u251c\u2514]+:TARGET_REQUIRED\u251c/.test(rejection)
+      && /\u251c[^:\u251c\u2514]+:resolve_prompt_target[\u251c\u2514]/.test(rejection)
+      && /\u2514[^:\u251c\u2514]+:[^\u251c\u2514]*Target[^\u251c\u2514]*[.。]/.test(rejection)
+    : /\u251c[^:\u251c\u2514]+:TARGET_BINDING_MISMATCH\u251c/.test(rejection)
     && /\u251c[^:\u251c\u2514]+:validate_target_binding[\u251c\u2514]/.test(rejection)
-    && /\u2514[^:\u251c\u2514]+:[^\u251c\u2514]*\/target[^\u251c\u2514]*\/clear/.test(rejection));
+    && /\u2514[^:\u251c\u2514]+:[^\u251c\u2514]*\/target[^\u251c\u2514]*\/clear/.test(rejection);
 }
 
 export function submissionOutcome(control: RunnerControl, receipt: SubmissionReceipt, name: string) {

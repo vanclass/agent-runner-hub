@@ -27,7 +27,7 @@ async function settleTargetRejection(page, session, producerWork) {
 }
 
 export function registerComposerSubmission({ test, expect, transport, configure, create }) {
-  test('Candidate renders the isolated Runner mismatch trace and restores the draft', async ({ page }, info) => {
+  for (const code of ['TARGET_BINDING_MISMATCH', 'TARGET_REQUIRED']) test(`Candidate renders the isolated Runner ${code} trace`, async ({ page }, info) => {
     const { RUNNER_SOURCE_ROOT, RUNNER_PYTHON } = process.env;
     test.skip(!RUNNER_SOURCE_ROOT || !RUNNER_PYTHON, 'Requires the local Runner source and Python environment');
     test.setTimeout(90_000);
@@ -37,8 +37,15 @@ export function registerComposerSubmission({ test, expect, transport, configure,
     const browser = testBrowser(page, expect);
     const { session } = await mountedRunner(browser, 'identity');
     const input = page.locator('.runner-composer textarea');
-    await new HubActions(browser).attachments.dropPaths('runner', ['/fixture/draft.txt']);
-    const instruction = 'Target\nOwner: Project\nProject: Fixture\n\nReject this exact draft';
+    const mismatch = code === 'TARGET_BINDING_MISMATCH';
+    if (mismatch) await new HubActions(browser).attachments.dropPaths('runner', ['/fixture/draft.txt']);
+    else await page.evaluate(async session => {
+      const fixture = window.__nativeFixture;
+      fixture.sessions.get(session).feature.config.current.target = '';
+      await fixture.publish(session);
+    }, session);
+    const instruction = mismatch ? 'Target\nOwner: Project\nProject: Fixture\n\nReject this exact draft'
+      : 'Reject this draft without a leading Target block';
     await input.fill(instruction);
     await input.press('Enter');
     const pending = await page.waitForFunction(session => {
@@ -51,7 +58,7 @@ export function registerComposerSubmission({ test, expect, transport, configure,
     expect(request.instruction).toBe(instruction);
     const script = fileURLToPath(new URL('../native/webdriver/target-binding-rejection.py', import.meta.url));
     const result = spawnSync(RUNNER_PYTHON, ['-B', script], {
-      input: JSON.stringify(['ko', request.work.submission_request_id, request.instruction]),
+      input: JSON.stringify(['ko', request.work.submission_request_id, request.instruction, code]),
       encoding: 'utf8', timeout: 60_000, windowsHide: true,
       env: { ...process.env, PYTHONIOENCODING: 'utf-8',
         PYTHONPATH: [RUNNER_SOURCE_ROOT, resolve(RUNNER_SOURCE_ROOT, '..')].join(delimiter) },
@@ -62,20 +69,23 @@ export function registerComposerSubmission({ test, expect, transport, configure,
     expect(trace.receipt.work).toEqual(expect.objectContaining({
       observation_id: request.work.observation_id, state: 'dispatching', work_id: null,
     }));
-    expect(trace.work).toEqual(expect.objectContaining({ state: 'rejected', started_event_id: 0, work_id: null }));
+    expect(trace.work).toEqual(expect.objectContaining({ code, state: 'rejected', started_event_id: 0, work_id: null }));
     expect(trace.attachment_preserved).toBe(true);
     await info.attach('runner-submission.json', { body: result.stdout, contentType: 'application/json' });
     await settleTargetRejection(page, session, { ...trace.work, event_id: request.work.event_id + 1 });
-    await expect(page.locator('.runner-output-diagnostic')).toContainText('TARGET_BINDING_MISMATCH');
+    await expect(page.locator('.runner-output-diagnostic')).toContainText(code);
     await page.evaluate(({ session, text }) => window.__nativeFixture.emit(session, text),
       { session, text: trace.terminal });
     const terminal = async () => (await mountedRunner(browser, 'buffer')).full;
-    for (const fact of ['TARGET_BINDING_MISMATCH', 'validate_target_binding', '/target', '/clear'])
+    const guidance = mismatch ? ['validate_target_binding', '/target', '/clear'] : ['resolve_prompt_target', 'Target'];
+    for (const fact of ['입력 거부됨', code, ...guidance])
       await expect.poll(terminal).toContain(fact);
     await expect(page.locator('.runner-output-diagnostic')).toHaveCount(0);
-    await page.getByRole('button', { name: 'Restore failed draft', exact: true }).click();
-    await expect(input).toHaveValue(trace.instruction);
-    await expect(page.locator('.attachment-chip')).toContainText('draft.txt');
+    if (mismatch) {
+      await page.getByRole('button', { name: 'Restore failed draft', exact: true }).click();
+      await expect(input).toHaveValue(trace.instruction);
+      await expect(page.locator('.attachment-chip')).toContainText('draft.txt');
+    }
     await info.attach('runner-terminal.txt', { body: await terminal(), contentType: 'text/plain' });
   });
 
@@ -135,6 +145,36 @@ export function registerComposerSubmission({ test, expect, transport, configure,
       await restore.click();
       await expect(input).toHaveValue(instruction);
     }
+  });
+
+  test('Missing mismatch output keeps only overlapping submissions ambiguous', async ({ page }) => {
+    await transport(page, undefined, { work: true, auto: true, workMode: 'dispatch' });
+    await configure(page); await create(page);
+    await chooseQuick(page, 'Run Mode', 'Task Run');
+    const browser = testBrowser(page, expect);
+    const { session } = await mountedRunner(browser, 'identity');
+    const input = page.locator('.runner-composer textarea');
+    const header = page.locator('.runner-output-diagnostic');
+    const submit = async draft => {
+      const instruction = 'Target\nOwner: Project\nProject: Fixture\n\n' + draft;
+      await input.fill(instruction);
+      await input.press('Enter');
+      await settleTargetRejection(page, session);
+      await expect(header).toContainText('TARGET_BINDING_MISMATCH');
+      return instruction;
+    };
+    const print = async (instruction, count) => {
+      const output = '\r\n' + instruction.replaceAll('\n', '\r\n') + '\r\n'
+        + '\r\n• Input rejected\r\n  ├ Code: TARGET_BINDING_MISMATCH\r\n'
+        + '  ├ Operation: validate_target_binding\r\n  └ Action: Use /target or /clear.\r\n';
+      await page.evaluate(({ session, output }) => window.__nativeFixture.emit(session, output), { session, output });
+      await expect.poll(async () => (await mountedRunner(browser, 'buffer')).full.match(/\/clear/g)?.length).toBe(count);
+    };
+    await submit('Earlier draft with missing output');
+    await print(await submit('Earlier draft with missing output'), 1);
+    await expect(header).toContainText('TARGET_BINDING_MISMATCH');
+    await print(await submit('A different draft with attributable output'), 2);
+    await expect(header).toHaveCount(0);
   });
 
   for (const mode of ['Pure Direct Run', 'Direct Run', 'Issue Run', 'Subagent Run']) {
