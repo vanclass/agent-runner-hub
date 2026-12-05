@@ -148,11 +148,24 @@ pub struct Observation {
     pub issue_run_user_action: Option<IssueRunUserAction>,
     #[serde(default, deserialize_with = "issue_execution", skip_serializing_if = "Option::is_none")]
     pub issue_run_execution: Option<IssueRunExecution>,
+    #[serde(default, deserialize_with = "activity_groups", skip_serializing_if = "Option::is_none")]
+    pub issue_run_activity_groups: Option<IssueRunActivityGroups>,
     pub run_mode: String, pub target: Target, pub selection: Selection,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_location: Option<ContextLocation>,
     pub execution: Execution, pub attention: Attention, pub commands: Vec<CommandView>,
 }
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct IssueRunActivityGroups {
+    pub active: u64,
+    pub suspended: u64,
+}
+
+fn activity_groups<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Option<IssueRunActivityGroups>, D::Error> {
+    // Keep malformed optional counts from invalidating the authenticated observation.
+    Ok(serde_json::from_value(Value::deserialize(decoder)?).ok())
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct AutoResume {
     pub enabled: Option<bool>,
@@ -175,7 +188,7 @@ pub struct ObservationFailure {
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub enum Activity { Idle, Running, Attention, Suspended, #[default] Unknown }
+pub enum Activity { Idle, Running, Attention, Suspended, Mixed, #[default] Unknown }
 
 impl Activity {
     fn read(observation: &Value) -> Self {
@@ -184,6 +197,7 @@ impl Activity {
             Some("running") => Self::Running,
             Some("attention") => Self::Attention,
             Some("suspended") => Self::Suspended,
+            Some("mixed") => Self::Mixed,
             _ => Self::Unknown,
         }
     }

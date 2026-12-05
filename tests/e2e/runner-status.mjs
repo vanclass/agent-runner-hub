@@ -4,11 +4,13 @@ export function registerRunnerStatus({ test, expect, transport, configure, creat
     await transport(page, undefined, { auto: true, work: true });
     await configure(page); await create(page);
     const marker = page.locator('.runner-row .status-dot');
-    const set = (activity, partial = false) => page.evaluate(async ({ activity, partial }) => {
+    const set = (activity, { partial = false, groups } = {}) => page.evaluate(async ({ activity, partial, groups }) => {
       const fixture = window.__nativeFixture;
       const { control, feature } = fixture.sessions.get('pty-1');
       control.activity = activity;
       const full = control.observation ?? window.__savedStatusObservation;
+      if (groups === undefined) delete full.issue_run_activity_groups;
+      else full.issue_run_activity_groups = groups;
       feature.config.current.run_mode = 'issue-run';
       full.issue_run_user_action = { schema_version: 'issue-run-user-action-v1', status: 'required',
         issue_run_id: 'ir-status', state_revision: 4,
@@ -16,7 +18,7 @@ export function registerRunnerStatus({ test, expect, transport, configure, creat
       window.__savedStatusObservation = full;
       control.observation = partial ? null : full;
       await fixture.publish('pty-1');
-    }, { activity, partial });
+    }, { activity, partial, groups });
     await expect(marker).toHaveAccessibleName('Verified idle');
     await set('running'); // Preparation, before Work or an Interpreter starts.
     await expect(marker).toHaveAccessibleName('Running');
@@ -33,12 +35,35 @@ export function registerRunnerStatus({ test, expect, transport, configure, creat
     // A newer Work revision and a committed action do not classify the marker.
     await set('attention');
     await expect(marker).toHaveAccessibleName('IssueRun needs your response or approval');
-    await set('attention', true);
+    await set('attention', { partial: true });
     await expect(marker).toHaveAccessibleName('Needs attention');
     await set('suspended');
     await expect(marker).toHaveAccessibleName('Suspended');
     await set('running');
     await expect(marker).toHaveAccessibleName('Running');
+    await set('mixed', { groups: { active: 2, suspended: 1 } });
+    await expect(marker).toHaveClass('status-dot mixed');
+    await expect(marker).toHaveAccessibleName('Mixed · Running 2 · Suspended 1');
+    await expect(marker).toHaveAttribute('title', 'Mixed · Running 2 · Suspended 1');
+    await chooseAppPreference(page, 'settings', 'language', 'ko');
+    await page.keyboard.press('Escape');
+    await expect(marker).toHaveAccessibleName('혼합 상태 · 실행 중 2 · 일시 중단 1');
+    await expect(marker).toHaveAttribute('title', '혼합 상태 · 실행 중 2 · 일시 중단 1');
+    await chooseAppPreference(page, 'settings', 'language', 'en');
+    await page.keyboard.press('Escape');
+    await set('mixed', { partial: true, groups: { active: 2, suspended: 1 } });
+    await expect(marker).toHaveAccessibleName('Status unknown');
+    await set('mixed', { groups: { active: 1, suspended: 2 } });
+    await expect(marker).toHaveAccessibleName('Mixed · Running 1 · Suspended 2');
+    await set('idle', { groups: { active: 2, suspended: 1 } });
+    await expect(marker).toHaveClass('status-dot idle');
+    await expect(marker).not.toHaveAttribute('title', /Mixed/);
+    for (const groups of [undefined, null, { active: 0, suspended: 1 }, { active: 1, suspended: -1 },
+      { active: '2', suspended: 1 }, { active: 1, suspended: 1.5 }, { active: 2 ** 53, suspended: 1 }]) {
+      await set('mixed', { groups });
+      await expect(marker).toHaveClass('status-dot unknown');
+      await expect(marker).toHaveAccessibleName('Status unknown');
+    }
     await set('idle');
     await expect(marker).toHaveAccessibleName('Verified idle');
     for (const value of ['future', { status: 'running' }, undefined]) {
@@ -85,23 +110,27 @@ export function registerRunnerStatus({ test, expect, transport, configure, creat
     const baseline = await coordinates();
     expect(baseline[0]).toEqual(baseline[1]);
     const colors = { idle: 'rgb(34, 197, 94)', running: 'rgb(59, 130, 246)', attention: 'rgb(255, 214, 0)',
-      suspended: 'rgb(245, 158, 11)', unknown: 'rgb(156, 163, 175)', starting: 'rgb(59, 130, 246)', failed: 'rgb(239, 68, 68)' };
+      suspended: 'rgb(245, 158, 11)', mixed: 'rgb(168, 85, 247)', unknown: 'rgb(156, 163, 175)',
+      starting: 'rgb(59, 130, 246)', failed: 'rgb(239, 68, 68)' };
     const paths = { running: 'm10 8 6 4-6 4Z', attention: 'M12 7v6m0 4h.01', suspended: 'M10 8v8m4-8v8',
-      failed: 'm9 9 6 6m0-6-6 6', unknown: 'M9.5 9a2.5 2.5 0 0 1 5 0c0 2-2.5 2-2.5 4m0 4h.01' };
-    for (const state of ['starting', 'idle', 'running', 'attention', 'suspended', 'unknown', 'failed']) {
+      mixed: 'm7 9 5 3-5 3Z M14.5 9v6m2.5-6v6', failed: 'm9 9 6 6m0-6-6 6',
+      unknown: 'M9.5 9a2.5 2.5 0 0 1 5 0c0 2-2.5 2-2.5 4m0 4h.01' };
+    for (const state of ['starting', 'idle', 'running', 'attention', 'suspended', 'mixed', 'unknown', 'failed']) {
       await page.evaluate(state => {
         const fixture = window.__nativeFixture;
         if (state === 'failed') return fixture.exit('pty-1', 1);
         const c = fixture.sessions.get('pty-1').control;
         c.state = state === 'starting' ? 'connecting' : 'ready';
         c.activity = state;
+        c.observation.issue_run_activity_groups = state === 'mixed' ? { active: 1, suspended: 1 } : undefined;
         return fixture.publish('pty-1');
       }, state);
       const marker = rows.first().locator('.status-dot');
       await expect(marker).toHaveClass(`status-dot ${state}`);
       expect(await coordinates()).toEqual(baseline);
       await expect(marker).toHaveAttribute('aria-label', /.+/);
-      await expect(marker).toHaveAttribute('title', await marker.getAttribute('aria-label'));
+      if (state === 'mixed') await expect(marker).toHaveAttribute('title', 'Mixed · Running 1 · Suspended 1');
+      else await expect(marker).not.toHaveAttribute('title', /.+/);
       const svg = marker.locator('svg');
       await expect(svg).toHaveAttribute('stroke-width', '2');
       await expect(svg).toHaveAttribute('fill', 'none');
@@ -127,9 +156,17 @@ export function registerRunnerStatus({ test, expect, transport, configure, creat
       }
       await info.attach(`${theme}-${state}`, { body: await page.screenshot(), contentType: 'image/png' });
     }
+    await page.evaluate(async () => {
+      const fixture = window.__nativeFixture, { control } = fixture.sessions.get('pty-2');
+      control.activity = 'mixed';
+      control.observation.issue_run_activity_groups = { active: 1, suspended: 1 };
+      await fixture.publish('pty-2');
+    });
     await rows.nth(1).hover(); await rows.nth(1).locator('.nav-row').focus();
     expect(await coordinates()).toEqual(baseline);
     await rows.nth(1).locator('.nav-row').press('F2');
+    await expect(rows.nth(1).locator('.rename-row .status-dot'))
+      .toHaveAccessibleName('Mixed · Running 1 · Suspended 1');
     expect(await coordinates()).toEqual(baseline);
     await page.locator('.rename-row input').fill('Runner 2 with an exceptionally long name for truncation');
     await page.locator('.rename-row input').press('Enter');

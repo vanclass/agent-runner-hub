@@ -3,7 +3,7 @@ import type { ControlSnapshot, RunnerActivity } from './runnerControl';
 
 function activity(value: unknown): RunnerActivity {
   switch (value) {
-    case 'idle': case 'running': case 'attention': case 'suspended': return value;
+    case 'idle': case 'running': case 'attention': case 'suspended': case 'mixed': return value;
     default: return 'unknown';
   }
 }

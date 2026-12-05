@@ -236,13 +236,17 @@ export function registerRunnerTabs({ test, expect, transport, configure, create,
     await page.evaluate(() => window.__nativeFixture.exit('pty-1', 1));
     await expect(marker).toHaveClass('status-dot failed');
   });
-  for (const [outcome, state] of [['suspended', 'suspended'], ['incomplete', 'attention'], ['unknown', 'unknown']]) {
-    test(`runner tabs retains nonterminal ${outcome} without completion`, async ({ page }) => {
+  for (const [outcome, state] of [['suspended', 'suspended'], ['suspended', 'mixed'],
+    ['incomplete', 'attention'], ['unknown', 'unknown']]) {
+    test(`runner tabs retains nonterminal ${outcome} with ${state} activity without completion`, async ({ page }) => {
       await ready(page, { tray: true }); await assign(page); await home(page);
       await disableConfirmation(page);
       await page.evaluate(async ({ outcome, state }) => {
         const fixture = window.__nativeFixture, s = fixture.sessions.get('pty-1');
         s.control.activity = state;
+        if (state === 'mixed') {
+          s.control.observation.issue_run_activity_groups = { active: 1, suspended: 1 };
+        }
         s.feature.mode = outcome;
         await fixture.publish('pty-1');
       }, { outcome, state });

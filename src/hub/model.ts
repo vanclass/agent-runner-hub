@@ -1,5 +1,5 @@
 import type { HubText } from './i18n';
-import type { RunnerActivity } from './runnerControl';
+import type { IssueRunActivityGroups, RunnerActivity } from './runnerControl';
 
 export type SidebarActivity = RunnerActivity | 'starting' | 'failed';
 export type RunnerRemovalRisk = 'settled' | 'active' | 'unknown';
@@ -16,6 +16,7 @@ export type RunnerView = {
   readonly draft?: string;
   readonly submitting?: boolean;
   readonly activity?: SidebarActivity;
+  readonly issueRunActivityGroups?: IssueRunActivityGroups;
   readonly removalRisk?: RunnerRemovalRisk;
   readonly unreadCompletion?: boolean;
   readonly issueUserActionRequired?: boolean;

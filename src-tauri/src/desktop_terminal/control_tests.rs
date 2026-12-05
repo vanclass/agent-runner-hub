@@ -206,9 +206,14 @@ fn observation_events_publish_each_new_snapshot_and_keep_explicit_observe() {
     p.request(None, "private-key").unwrap();
     let mut initial = packet(1, "accepted", "completed");
     initial["observation"] = observation();
+    initial["observation"]["activity"] = json!("mixed");
+    initial["observation"]["issue_run_activity_groups"] = json!({"active":1,"suspended":2});
     initial["capabilities"]["event_delivery"] = json!({"version":1,
         "event_types":{"runner.observation.changed":{"kind":"runner","owner":"observation"}}});
     p.response(initial).unwrap();
+    let initial = serde_json::to_value(&p.snapshot).unwrap();
+    assert_eq!(initial["activity"], "mixed");
+    assert_eq!(initial["observation"]["issue_run_activity_groups"], json!({"active":1,"suspended":2}));
     p.follow_up("private-key").unwrap().unwrap();
     let mut subscribed = packet(2, "accepted", "completed");
     subscribed["api_version"] = json!(1);
@@ -233,10 +238,27 @@ fn observation_events_publish_each_new_snapshot_and_keep_explicit_observe() {
     assert_eq!(p.snapshot.activity, Activity::Running);
     assert!(p.snapshot.observation_current);
     assert!(p.follow_up("private-key").unwrap().is_none());
-    event["sequence"] = json!(2);
+    for (sequence, state, groups) in [
+        (2, "suspended", Value::Null),
+        (3, "running", Value::Null),
+        (4, "mixed", json!({"active":2,"suspended":1})),
+        (5, "idle", Value::Null),
+    ] {
+        event["sequence"] = json!(sequence);
+        event["payload"]["observation"] = observation();
+        event["payload"]["observation"]["activity"] = json!(state);
+        if !groups.is_null() {
+            event["payload"]["observation"]["issue_run_activity_groups"] = groups.clone();
+        }
+        p.notification(event.clone()).unwrap();
+        let published = serde_json::to_value(&p.snapshot).unwrap();
+        assert_eq!(published["activity"], state);
+        assert_eq!(published["observation"]["issue_run_activity_groups"], groups);
+    }
+    event["sequence"] = json!(6);
     event["payload"]["observation"] = json!({"observation_unavailable":true,"activity":"attention"});
     p.notification(event).unwrap();
-    assert_eq!(p.snapshot.observation_serial, serial + 1);
+    assert_eq!(p.snapshot.observation_serial, serial + 5);
     assert_eq!(p.snapshot.activity, Activity::Attention);
     assert!(!p.snapshot.observation_current && p.snapshot.observation.is_none() && p.observed_at.is_none());
     assert!(p.follow_up("private-key").unwrap().is_none());
@@ -245,10 +267,24 @@ fn observation_events_publish_each_new_snapshot_and_keep_explicit_observe() {
     explicit["observation"] = observation();
     explicit["observation"]["activity"] = json!("suspended");
     p.response(explicit).unwrap();
-    assert_eq!(p.snapshot.observation_serial, serial + 2);
+    assert_eq!(p.snapshot.observation_serial, serial + 6);
     assert_eq!(p.snapshot.activity, Activity::Suspended);
     assert!(p.snapshot.observation_current && p.observed_at.is_some());
 }
+#[test]
+fn malformed_optional_mixed_groups_keep_the_full_observation() {
+    let mut value = observation();
+    value["activity"] = json!("mixed");
+    for groups in [Value::Null, json!({"active":1}), json!({"active":"1","suspended":1}),
+        json!({"active":-1,"suspended":1}), json!({"active":1,"suspended":1.5})] {
+        value["issue_run_activity_groups"] = groups;
+        let mut p = ready();
+        Protocol::apply_observation(&mut p.snapshot, &mut p.observed_at, &value, false).unwrap();
+        assert_eq!(p.snapshot.activity, Activity::Mixed);
+        assert!(p.snapshot.observation.unwrap().issue_run_activity_groups.is_none());
+    }
+}
+
 #[test]
 fn authenticated_observation_updates_providers_independently() {
     let mut protocol = ready();
@@ -437,6 +473,10 @@ fn rejected_observations_retain_only_authenticated_sanitized_failure_evidence() 
         ("failure", Some("completed"), "DISPATCH_FAILED"), ("failure", Some("completed"), "SESSION_CLOSED"),
         ("rejected", None, "CONTROL_QUEUE_FULL")] {
         let mut p = ready();
+        let mut previous = observation();
+        previous["activity"] = json!("mixed");
+        previous["issue_run_activity_groups"] = json!({"active":1,"suspended":2});
+        Protocol::apply_observation(&mut p.snapshot, &mut p.observed_at, &previous, false).unwrap();
         let generation = p.snapshot.features.generation;
         p.request(None, "private").unwrap();
         let mut reply = packet(2, status, "completed");
@@ -450,7 +490,9 @@ fn rejected_observations_retain_only_authenticated_sanitized_failure_evidence() 
         assert_eq!((failure.request_id, failure.status.as_str(), failure.phase.as_deref(), failure.code.as_deref()),
             (2, status, phase, Some(code)));
         assert_eq!(snapshot.state, "ready");
-        assert!(snapshot.observation.is_some());
+        assert_eq!(snapshot.activity, Activity::Mixed);
+        let groups = snapshot.observation.as_ref().unwrap().issue_run_activity_groups.as_ref().unwrap();
+        assert_eq!((groups.active, groups.suspended), (1, 2));
         assert!(!snapshot.observation_current);
         assert_eq!(snapshot.observation_serial, 1);
         assert_eq!(snapshot.features.generation, generation);

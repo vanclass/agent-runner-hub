@@ -525,6 +525,7 @@
       "running": "Running",
       "attention": "Needs attention",
       "suspended": "Suspended",
+      "mixed": "Mixed · Running {{active}} · Suspended {{suspended}}",
       "userAction": "IssueRun needs your response or approval",
       "failed": "Failed",
       "unknown": "Status unknown"

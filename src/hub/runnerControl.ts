@@ -41,6 +41,7 @@ export type IssueRunUserAction = {
   issue_run_id: string; state_revision: number | null;
   requirements: { kind: 'clarification' | 'approval' | 'discussion' | 'dialogue' | 'human_request'; request_key: string; request_version: string }[];
 };
+export type IssueRunActivityGroups = { active: number; suspended: number };
 export type RunnerObservation = {
   account_exhaustion?: boolean | null;
   auto_resume?: { enabled?: boolean | null; phase?: string | null; mode?: string | null } | null;
@@ -48,6 +49,7 @@ export type RunnerObservation = {
   brief_staging?: { revision: number; count: number };
   configured_startup_agent_id?: 'codex' | 'claude' | 'none' | null;
   issue_run_user_action?: IssueRunUserAction | null;
+  issue_run_activity_groups?: IssueRunActivityGroups;
   issue_run_execution?: {
     schema_version: 'issue-run-execution-v1'; status: 'running' | 'idle' | 'unknown' | 'unsupported';
     issue_run_id: string; state_revision: number | null;
@@ -70,7 +72,7 @@ export type ControlResult = { id: number; command: string;
   phase?: string | null;
   state: 'sending' | 'queued' | 'pending-interaction' | 'accepted' | 'rejected' | 'failure' | 'outcome-unknown'; code?: string;
   ownerStatus?: string | null; changed?: boolean | number | null; settingsChangeCount?: boolean | number | null };
-export type RunnerActivity = 'idle' | 'running' | 'attention' | 'suspended' | 'unknown';
+export type RunnerActivity = 'idle' | 'running' | 'attention' | 'suspended' | 'mixed' | 'unknown';
 
 export type ControlSnapshot = { state: 'connecting' | 'ready' | 'disconnected';
   activity?: RunnerActivity;

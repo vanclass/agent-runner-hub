@@ -474,7 +474,7 @@ export class RunnerSession {
       || activity === 'unknown' || !activity || work === 'unknown') return 'unknown';
     if (this.view.submitting || this.submissionUncertain || control.config.uncertain || this.references.hasUncertainMutation
       || results.some(result => result.state === 'outcome-unknown')) return 'unknown';
-    if (activity === 'running' || activity === 'attention' || activity === 'suspended') return 'active';
+    if (activity !== 'idle') return 'active';
     const connected = control.recovery.connectedLifecycle;
     if (connected && !connected.terminal)
       return control.recovery.saved?.runMode === observation.run_mode ? 'active' : 'unknown';
@@ -499,9 +499,12 @@ export class RunnerSession {
     else if (this.control.connectionFailed) activity = 'failed';
     else if (this.view.status === 'starting' || state === 'connecting' || this.control.recovery.busy) activity = 'starting';
     else activity = observedActivity ?? 'unknown';
+    const groups = activity === 'mixed' ? observation?.issue_run_activity_groups : undefined;
+    const issueRunActivityGroups = groups && Number.isSafeInteger(groups.active) && groups.active > 0
+      && Number.isSafeInteger(groups.suspended) && groups.suspended > 0 ? groups : undefined;
     const issueUserActionRequired = activity === 'attention' && !!observation
       && issueUserAction(undefined, observation) === 'required';
-    return { ...this.view, activity, issueUserActionRequired, removalRisk: this.removalRisk,
+    return { ...this.view, activity, issueRunActivityGroups, issueUserActionRequired, removalRisk: this.removalRisk,
       unreadCompletion: this.control.work.unread };
   }
   reserve(token: symbol) {

@@ -115,11 +115,23 @@ export function runnerReadOnly(runnerRoot) {
         const createdSnapshot = await hub.observations.snapshot(created);
         assert.equal(createdSnapshot.observation.run_mode, sameMode.value);
         assert.equal(createdSnapshot.features.results.some(r => ['session_config.plan', 'session_config.apply'].includes(r.operation)), false);
+        const marker = await hub.wait(async () => {
+          const snapshot = await hub.observations.snapshot(created);
+          if (!snapshot.observationCurrent || snapshot.activity !== 'idle') return false;
+          const ui = await browser.execute(tab => {
+            const node = document.querySelector(`[data-runner-id="${tab}"] .status-dot`);
+            return { activity: node?.classList[1], label: node?.getAttribute('aria-label'),
+              width: node?.getBoundingClientRect().width, height: node?.getBoundingClientRect().height };
+          }, created.tab);
+          return ui.activity === snapshot.activity && { ...ui, observationSerial: snapshot.observationSerial };
+        }, 'Mounted Runner tab did not display the authenticated idle observation');
+        assert.deepEqual(marker, { activity: 'idle', label: 'Verified idle', width: 18, height: 18,
+          observationSerial: marker.observationSerial });
         return { method: 'actual Hub / authenticated native Runner; read-only',
           identity: { session: connection.session, generation: connection.generation },
           inspection: receiptEvidence(after), uiBound: { account: !!ui.account, model: !!ui.model },
           uiAgreesWithNative: true, revisionUnchanged: true, observationSerial: observed.observationSerial, accountUsage: usage,
-          freshRunner: { mode: sameMode.value, noGenericWarning: true, noModeMutation: true },
+          freshRunner: { mode: sameMode.value, noGenericWarning: true, noModeMutation: true, marker },
           ownedShutdown: { jobEmptied: true, ptyRemoved: true },
           workAdmission: 'not exercised', workStart: 'not exercised' };
       } finally { await stopWatching(browser); }
