@@ -715,6 +715,48 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     await expect(page.locator('.runner-row[style*="translateY"]')).toHaveCount(0);
     await expect(page.locator('.sidebar')).not.toHaveAttribute('data-tab-drag', /./);
   }
+  async function observeRelease(page, list) {
+    await list.evaluate(list => {
+      window.__navigationRelease = new Promise(resolve => {
+        window.addEventListener('pointerup', () => {
+          const start = performance.now();
+          const sample = () => ({
+            ms: performance.now() - start,
+            rows: [...list.querySelectorAll('.runner-row')].map(row => ({
+              id: row.dataset.runnerId, y: row.getBoundingClientRect().top,
+              layout: row.offsetTop, transform: getComputedStyle(row).transform,
+            })),
+          });
+          const before = sample();
+          const anchor = list.querySelector('.runner-drop-space')?.dataset.before;
+          const frames = [];
+          const tick = () => {
+            frames.push(sample());
+            if (frames.at(-1).ms < 350) requestAnimationFrame(tick);
+            else resolve({ before, anchor, frames });
+          };
+          requestAnimationFrame(tick);
+        }, { capture: true, once: true });
+      });
+    });
+  }
+  function expectPeerSettlement({ before, frames }, initial, expected, dragged) {
+    for (const [index, id] of expected.entries()) {
+      if (id === dragged) continue;
+      const start = initial.find(row => row.id === id).y, destination = initial[index].y;
+      const samples = [before, ...frames].map(frame => frame.rows.find(row => row.id === id).y);
+      const direction = Math.sign(destination - start);
+      for (const [frame, y] of samples.entries()) {
+        expect(y).toBeGreaterThanOrEqual(Math.min(start, destination) - 1);
+        expect(y).toBeLessThanOrEqual(Math.max(start, destination) + 1);
+        if (frame && direction) expect((y - samples[frame - 1]) * direction).toBeGreaterThanOrEqual(-1);
+      }
+      expect(Math.abs(samples.at(-1) - destination)).toBeLessThan(1);
+      if (Math.abs(samples[0] - destination) > 5) {
+        expect(samples.slice(1).some(y => Math.abs(y - destination) > 1)).toBe(true);
+      }
+    }
+  }
   async function sweepDown(page, rows, order, info) {
     const boxes = await rows.evaluateAll(items => items.map(row => row.getBoundingClientRect().toJSON()));
     const [first, second, last] = boxes;
@@ -781,6 +823,32 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     if (sameList) await expect.poll(() => page.locator(`[data-runner-id="${id}"]`).boundingBox())
       .toMatchObject({ y: slotY });
   }
+  async function observeSameListMove(page, list, from, to, label, info, settleBeforeRelease = false) {
+    const rows = list.locator('.runner-row');
+    const initial = await rows.evaluateAll(rows => rows.map(row => ({
+      id: row.dataset.runnerId, y: row.getBoundingClientRect().top,
+    })));
+    const expected = initial.map(row => row.id);
+    const [dragged] = expected.splice(from, 1);
+    expected.splice(to, 0, dragged);
+    const anchor = expected[to + 1] ?? '';
+    await observeRelease(page, list);
+    const a = await rows.nth(from).boundingBox(), b = await rows.nth(to).boundingBox();
+    await page.mouse.move(a.x + 45, a.y + a.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(b.x + 45, to > from ? b.y + b.height - 2 : b.y + 2);
+    if (settleBeforeRelease) {
+      await expect.poll(() => rows.nth(to).evaluate(row => row.getAnimations().length)).toBe(0);
+    }
+    await page.mouse.up();
+    const observed = await page.evaluate(() => window.__navigationRelease);
+    await info.attach(label, { body: JSON.stringify({ initial, expected, dragged, ...observed }),
+      contentType: 'application/json' });
+    expect(observed.anchor).toBe(anchor);
+    expect(await ids(list)).toEqual(expected);
+    await expectDragCleared(page);
+    return { observed, initial, expected, dragged };
+  }
   async function setOwnedExecution(page, pty, active) {
     await page.evaluate(async ({ pty, active }) => {
       const fixture = window.__nativeFixture;
@@ -792,6 +860,58 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     const field = quickField(page, 'Run Mode');
     await expect(field).toBeEnabled();
   }
+  test('navigation same-list peers settle through pointer release', async ({ page }, info) => {
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await transport(page, undefined, { auto: true, work: true });
+    await configure(page);
+    await create(page);
+    await publish(page, await selectedPty(page), 'task-run');
+    await display(page, 'run-mode');
+    const task = domain(page, 'task-run'), rows = task.locator('.runner-row');
+    for (let count = 2; count <= 5; count++) {
+      await task.locator('.add-runner').click();
+      await expect(rows).toHaveCount(count);
+    }
+    const original = await ids(task);
+    const initial = await presentation(page);
+    const long = await observeSameListMove(page, task, 0, 4, 'five-tab-downward', info, true);
+    expect(long.expected).toEqual([...original.slice(1), original[0]]);
+    const short = await observeSameListMove(page, task, 2, 3, 'short-task-run-downward', info);
+    const upward = await observeSameListMove(page, task, 4, 0, 'upward', info);
+    for (const move of [long, short, upward]) {
+      expectPeerSettlement(move.observed, move.initial, move.expected, move.dragged);
+    }
+    const noOp = await observeSameListMove(page, task, 2, 2, 'same-list-no-op', info);
+    expect(noOp.expected).toEqual(upward.expected);
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const reduced = await observeSameListMove(page, task, 0, 4, 'reduced-motion-downward', info);
+    expectPeerSettlement(reduced.observed, reduced.initial, reduced.expected, reduced.dragged);
+    expect(reduced.observed.frames.every(frame => frame.rows.every(row => row.transform === 'none'))).toBe(true);
+    const settled = await presentation(page);
+    expect(settled.order).toEqual(reduced.expected);
+    expect(settled.executedModes).toEqual(initial.executedModes);
+    expect(settled.affinities).toEqual(initial.affinities);
+  });
+  test('navigation eligible cross-list pointer drop still changes only the dragged tab', async ({ page }) => {
+    await transport(page, undefined, { auto: true, work: true, quick: true });
+    await configure(page);
+    await create(page);
+    await publish(page, await selectedPty(page), 'task-run');
+    await create(page);
+    await publish(page, await selectedPty(page), 'issue-run');
+    await display(page, 'run-mode');
+    const task = domain(page, 'task-run'), issue = domain(page, 'issue-run');
+    const [dragged] = await ids(task), [peer] = await ids(issue);
+    const selected = page.locator('.runner-row.active');
+    await expect(selected).toHaveAttribute('data-runner-id', peer);
+    await hoverDrop(page, task.locator('.runner-row'), issue.locator('.runner-row'), false);
+    await expect(page.locator('.runner-drop-space')).toHaveAttribute('data-before', peer);
+    await page.mouse.up();
+    await expectDragCleared(page);
+    await expect.poll(() => ids(issue)).toEqual([dragged, peer]);
+    await expect(task).toHaveCount(0);
+    await expect(selected).toHaveAttribute('data-runner-id', peer);
+  });
   test('navigation production domains observe starts, persist, add and reorder without changing ownership', async ({ page }, info) => {
     await transport(page, undefined, { auto: true, work: true }); await configure(page);
     await expect(domain(page, 'runner')).toBeVisible(); await expect(domain(page, 'runner').locator('.runner-row')).toHaveCount(0);
