@@ -131,6 +131,76 @@ for (const { group, entry, taller } of [
   });
 }
 
+test('application menu follows the active trigger during pointer and keyboard navigation', async ({ page }) => {
+  await page.goto('/tests/fixtures/hub.html');
+  const parent = page.locator('#application-menu-panel');
+  const view = appTrigger(page, 'view');
+  const settings = appTrigger(page, 'settings');
+  await view.click();
+  await expect(appItem(page, 'theme')).toBeFocused();
+  expect((await parent.boundingBox()).x).toBeCloseTo((await view.boundingBox()).x, 0);
+  await settings.hover();
+  await expect(appItem(page, 'language')).toBeFocused();
+  expect((await parent.boundingBox()).x).toBeCloseTo((await settings.boundingBox()).x, 0);
+  await page.keyboard.press('ArrowLeft');
+  await expect(appItem(page, 'theme')).toBeFocused();
+  expect((await parent.boundingBox()).x).toBeCloseTo((await view.boundingBox()).x, 0);
+  await page.keyboard.press('Escape');
+  await expect(parent).toHaveCount(0);
+  await expect(view).toBeFocused();
+});
+
+test('application menu fits an open flyout after resize', async ({ page }) => {
+  await page.goto('/tests/fixtures/hub.html');
+  await openAppEntry(page, 'settings', 'notification-sounds');
+  await page.setViewportSize({ width: 560, height: 220 });
+  const parent = page.locator('#application-menu-panel');
+  const flyout = page.locator('#application-menu-flyout');
+  await expect.poll(async () => (await flyout.boundingBox()).x + (await flyout.boundingBox()).width)
+    .toBeLessThanOrEqual(561);
+  const parentBox = await parent.boundingBox();
+  const flyoutBox = await flyout.boundingBox();
+  expect(parentBox.x).toBeGreaterThanOrEqual(0);
+  expect(parentBox.x).toBeLessThan((await appTrigger(page, 'settings').boundingBox()).x);
+  expect(parentBox.x + parentBox.width).toBeCloseTo(flyoutBox.x, 0);
+  expect(parentBox.y).toBeCloseTo(flyoutBox.y, 0);
+  for (const panel of [parent, flyout]) {
+    const { y, height } = await panel.boundingBox();
+    expect(y + height).toBeLessThanOrEqual(220);
+    await expect(panel).toHaveCSS('overflow-y', 'auto');
+  }
+  expect(await flyout.evaluate(panel => { panel.scrollTop = panel.scrollHeight; return panel.scrollTop; })).toBeGreaterThan(0);
+  await page.locator('.application-menu-shield').click({ position: { x: 5, y: 210 } });
+  await expect(flyout).toHaveCount(0);
+});
+
+test('application menu retains compact pointer and keyboard navigation', async ({ page }) => {
+  await page.setViewportSize({ width: 400, height: 550 });
+  await page.goto('/tests/fixtures/hub.html');
+  const compact = appTrigger(page, 'compact');
+  const parent = page.locator('#application-menu-panel');
+  await expect(appTrigger(page, 'view')).toBeHidden();
+  await compact.click();
+  await appItem(page, 'view').click();
+  await appItem(page, 'theme').click();
+  await expect(appItem(page, 'light')).toBeFocused();
+  await expect(page.locator('#application-menu-flyout')).toHaveCount(0);
+  const box = await parent.boundingBox();
+  expect(box.x).toBeCloseTo(8, 0);
+  expect(box.x + box.width).toBeLessThanOrEqual(400);
+  for (let depth = 0; depth < 3; depth++) await page.keyboard.press('Escape');
+  await expect(compact).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(appItem(page, 'runner')).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(appItem(page, 'back')).toBeFocused();
+  await page.keyboard.press('ArrowLeft');
+  await expect(appItem(page, 'runner')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(parent).toHaveCount(0);
+  await expect(compact).toBeFocused();
+});
+
 for (const language of ['en', 'ko']) for (const theme of ['light', 'black']) {
   test(language + '/' + theme + ' language changes preserve selection, draft, keyboard access and layout', async ({ page }, testInfo) => {
     await seed(page, JSON.stringify({ ...defaults, language, theme }));

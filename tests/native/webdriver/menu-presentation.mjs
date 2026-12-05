@@ -14,7 +14,7 @@ async function observePanelHeights(browser, { settings, dom }) {
     { group: 'settings', entry: 'language', taller: 'parent' },
   ]) {
     await settings.openMenu(group);
-    // A click with zero detail opens the single-panel keyboard submenu.
+    // Mouse-click detail opens the adjacent flyout in the nonactivating WebView.
     await dom.dispatch(`#application-menu-panel [data-menu-item="${entry}"]`,
       'click', { detail: 1, button: 0 }, 'MouseEvent');
     const panels = await browser.execute(() => {
@@ -25,7 +25,7 @@ async function observePanelHeights(browser, { settings, dom }) {
         const { display, visibility, opacity, maxHeight, overflowY } = getComputedStyle(panel);
         const visible = width > 0 && height > 0 && display !== 'none' && visibility === 'visible' &&
           Number(opacity) > 0 && bottom > 0 && top < innerHeight && right > 0 && left < innerWidth;
-        return { visible, top, height, maxHeight, overflowY };
+        return { visible, top, height, left, right, maxHeight, overflowY };
       }
       return { parent: measure('application-menu-panel'), flyout: measure('application-menu-flyout'),
         viewport: { width: innerWidth, height: innerHeight } };
@@ -67,11 +67,32 @@ export const menuPresentation = runnerRoot => defineNativeCase({
     assert.ok(menu.shownPath && menu.active && menu.fits, JSON.stringify(menu));
     assert.ok(menu.itemHeight >= 32 && menu.itemHeight <= 36);
     await dom.click('.application-menu-shield');
+    const placements = [];
+    await dom.dispatch('[data-menu-trigger="view"]', 'click', { detail: 1, button: 0 }, 'MouseEvent');
+    for (const group of ['view', 'settings']) {
+      if (group === 'settings') {
+        await dom.dispatch('[data-menu-trigger="settings"]', 'pointermove', { pointerType: 'mouse' }, 'PointerEvent');
+      }
+      const placement = await browser.execute(group => {
+        const trigger = document.querySelector(`[data-menu-trigger="${group}"]`);
+        const parent = document.getElementById('application-menu-panel').getBoundingClientRect();
+        return { group, expanded: trigger.getAttribute('aria-expanded'), triggerLeft: trigger.getBoundingClientRect().left,
+          parentLeft: parent.left, parentRight: parent.right, viewportWidth: document.documentElement.clientWidth };
+      }, group);
+      assert.equal(placement.expanded, 'true');
+      assert.ok(placement.parentRight + placement.triggerLeft - placement.parentLeft <= placement.viewportWidth + 1,
+        'The native alignment sample must have room to the right of the trigger. ' + JSON.stringify(placement));
+      assert.ok(Math.abs(placement.parentLeft - placement.triggerLeft) <= 1, JSON.stringify(placement));
+      placements.push(placement);
+    }
+    await dom.click('.application-menu-shield');
     const panelHeights = await observePanelHeights(browser, hub);
     const detail = JSON.stringify(panelHeights);
     for (const { parent, flyout, taller, viewport } of panelHeights) {
       assert.ok(parent?.visible && flyout?.visible, 'Both panels must be visible. ' + detail);
       assert.ok(Math.abs(parent.top - flyout.top) <= 1, 'Panel top edges must align. ' + detail);
+      assert.ok(Math.abs(parent.right - flyout.left) <= 1, 'Flyout must adjoin the parent panel. ' + detail);
+      assert.ok(parent.left >= -1 && flyout.right <= viewport.width + 1, 'Both panels must fit. ' + detail);
       assert.ok(taller === 'flyout' ? flyout.height > parent.height : parent.height > flyout.height,
         'The expected panel must be taller. ' + detail);
       for (const panel of [parent, flyout]) {
@@ -98,6 +119,6 @@ export const menuPresentation = runnerRoot => defineNativeCase({
     assert.ok(guide.fits && guide.width >= 460 && guide.width <= 520);
     assert.deepEqual(guide.tags, ['image', 'text', 'pdf', 'archive'].map(category => formats.filter(format => format.category === category)
       .flatMap(({ extensions, filenames }) => [...(extensions ?? []).map(ext => '.' + ext), ...(filenames ?? [])])));
-    return { menu, panelHeights, guide };
+    return { menu, placements, panelHeights, guide };
   }
 });

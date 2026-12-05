@@ -73,6 +73,8 @@ export function ApplicationMenu({ workspace, projectStatus, onRestart, ...props 
   const restore = useRef<Trigger>();
   const group = path?.group;
   const submenu = path?.submenu;
+  const activeTrigger = path?.trigger;
+  const activeFlyout = path?.flyout;
   const menuOpen = !!path;
 
   useLayoutEffect(() => {
@@ -85,6 +87,31 @@ export function ApplicationMenu({ workspace, projectStatus, onRestart, ...props 
   function triggerButton(trigger: Trigger) {
     return root.current?.querySelector<HTMLButtonElement>(`[data-menu-trigger="${trigger}"]`);
   }
+  useLayoutEffect(() => {
+    const menu = root.current;
+    if (!menu || !activeTrigger || activeTrigger === 'compact') return;
+    const buttons = menu.querySelectorAll<HTMLButtonElement>('[data-menu-trigger]');
+    const trigger = menu.querySelector<HTMLButtonElement>(`[data-menu-trigger="${activeTrigger}"]`);
+    const panel = menu.querySelector<HTMLElement>(':scope > .application-menu-panels, :scope > #application-menu-panel');
+    if (!trigger || !panel) return;
+
+    const position = () => {
+      const origin = menu.getBoundingClientRect().left + menu.clientLeft;
+      const rightLimit = document.documentElement.clientWidth - panel.getBoundingClientRect().width;
+      const left = Math.max(0, Math.min(trigger.getBoundingClientRect().left, rightLimit));
+      menu.style.setProperty('--active-menu-offset', `${left - origin}px`);
+    };
+    position();
+    const observer = new ResizeObserver(position);
+    observer.observe(panel);
+    buttons.forEach(button => observer.observe(button));
+    window.addEventListener('resize', position);
+    return () => {
+      window.removeEventListener('resize', position);
+      observer.disconnect();
+      menu.style.removeProperty('--active-menu-offset');
+    };
+  }, [activeTrigger, activeFlyout, submenu]);
   function focusTrigger(trigger: Trigger) {
     const button = triggerButton(trigger);
     (button?.offsetWidth ? button : triggerButton(trigger === 'compact' ? 'runner' : 'compact'))?.focus();

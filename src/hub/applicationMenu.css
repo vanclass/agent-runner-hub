@@ -27,8 +27,11 @@
   box-shadow: 0 8px 24px rgb(0 0 0 / 23%);
 }
 .application-menu-panels {
-  position: absolute; z-index: 2; inset-inline-start: 0; top: calc(100% + 5px); display: flex;
-  align-items: flex-start;
+  position: absolute; z-index: 2; top: calc(100% + 5px); display: flex;
+  align-items: flex-start; width: max-content;
+}
+.application-menu-panels, .application-menu > #application-menu-panel {
+  inset-inline-start: var(--active-menu-offset, 0px);
 }
 .application-menu-panels > .application-menu-panel { position: static; flex: none; width: var(--parent-width); }
 .application-menu-panels > #application-menu-flyout { width: var(--flyout-width); }
@@ -79,7 +82,8 @@
   .application-menu-trigger[data-menu-trigger] { display: none; }
   .application-menu-trigger[data-menu-trigger='compact'] { display: block; }
   .application-menu-panel { top: calc(100% - 4px); inset-inline-start: 8px; width: min(390px, calc(100vw - 16px)); }
-  .application-menu-panels { top: calc(100% - 4px); inset-inline-start: 8px; }
+  .application-menu-panels { top: calc(100% - 4px); }
+  .application-menu-panels, .application-menu > #application-menu-panel { inset-inline-start: 8px; }
   .application-menu-panels:has(> #application-menu-flyout) {
     --flyout-width: calc((100vw - 16px) * .42);
     --parent-width: calc(100vw - 16px - var(--flyout-width));
