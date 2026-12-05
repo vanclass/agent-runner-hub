@@ -16,6 +16,7 @@ public static class ProbeWindows {
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint p);
   [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr l);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out Rect rect);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder text, int count);
   [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h, uint command);
@@ -64,6 +65,7 @@ function Snapshot {
   if ($owned.HasExited) { throw "Owned Hub exited: $($owned.ExitCode)" }
   $window = [ProbeWindows]::Window($owned.Id)
   return @{ pid=$owned.Id; hwnd=$window.ToInt64(); title=[ProbeWindows]::Title($window); visible=[ProbeWindows]::IsWindowVisible($window);
+    maximized=[ProbeWindows]::IsZoomed($window);
     foreground=[ProbeWindows]::GetForegroundWindow().ToInt64(); initialForeground=$initialForeground;
     foregroundAbove=[ProbeWindows]::ForegroundAbove($window);
     activationObserved=([ProbeWindows]::ForegroundPids.ToArray() -contains [uint32]$owned.Id) }

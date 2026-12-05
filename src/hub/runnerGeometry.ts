@@ -34,6 +34,8 @@ type Retirement = {
 
 // Runner Local Control v1 bounds the hold to five seconds from preparation.
 const leaseMs = 5000;
+const fitAndFinishReserveMs = 100;
+const nextReadbackDelay = (delay: number) => delay ? Math.min(delay * 4, 512) : 32;
 const isToken = (text: string) => /^[0-9a-f]{32}$/.test(text);
 const matches = (reply: Reply, size: Size) => reply.native_rows === size.rows && reply.native_columns === size.cols;
 const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
@@ -130,13 +132,17 @@ export class RunnerGeometry {
     const active = () => live() && performance.now() < deadline && this.terminal.buffer.active.type === 'normal';
     if (!retired() || !active()) return this.cancel(attempt);
 
-    const sent = performance.now();
+    let sent = performance.now();
     // Loss of this response may mean apply and the native resize both ran.
     let applied = await exchange('apply', { transition: token, ...dimensions });
-    if (applied.code === 'TERMINAL_GEOMETRY_NOT_READY') {
+    for (let delay = 32; applied.status === 'rejected' && applied.code === 'TERMINAL_GEOMETRY_NOT_READY';
+      delay = nextReadbackDelay(delay)) {
       // Parsing can win the race with the writer recording retirement.
-      await wait(32);
-      if (active()) applied = await exchange('apply', { transition: token, ...dimensions });
+      if (!active() || performance.now() + delay >= deadline) break;
+      await wait(delay);
+      if (!active()) break;
+      sent = performance.now();
+      applied = await exchange('apply', { transition: token, ...dimensions });
     }
     if (applied.status === 'rejected') {
       if (applied.code === 'TERMINAL_GEOMETRY_UNCONFIRMED') return 'apply';
@@ -162,20 +168,22 @@ export class RunnerGeometry {
 
   private async finish({ exchange, token, target, live }: Transition, deadline: number): Promise<AttemptResult> {
     const active = () => live() && performance.now() < deadline;
-    // A successful ConPTY submission can precede the size change. Observe
-    // only this submission, with a small bounded set of spaced readbacks.
-    for (const delay of [0, 32, 128, 512]) {
-      if (performance.now() + delay >= deadline) break;
-      if (delay) await wait(delay);
+    // ConPTY can apply the submitted size asynchronously. Back off within
+    // the lease, reserving time for the ordered xterm write and finish.
+    for (let delay = 0; active(); delay = nextReadbackDelay(delay)) {
+      const budget = deadline - performance.now() - fitAndFinishReserveMs;
+      if (budget <= 0 || budget < Math.min(delay, 32)) break;
+      if (delay) await wait(Math.min(delay, budget));
       if (!active()) break;
       const status = await exchange('status', { transition: token });
+      if (!active()) break;
+      if (status.status === 'unknown') continue;
       if (status.status !== 'accepted' || status.transition_phase !== 'applying') break;
       if (!status.native_resize_settled || !matches(status, target)) continue;
-      if (!active()) break;
       if (!await this.fitParsed(target, deadline, active)) return 'xterm-fit';
       if (!active()) return 'finish';
       const finished = await exchange('finish', { transition: token, rows: target.rows, columns: target.cols });
-      return finished.status === 'accepted' && finished.transition_phase === 'finished' ? 'fitted' : 'finish';
+      return live() && finished.status === 'accepted' && finished.transition_phase === 'finished' ? 'fitted' : 'finish';
     }
     return 'native-readback';
   }
@@ -183,6 +191,7 @@ export class RunnerGeometry {
   private async recover({ exchange, token, previous, target, expires }: Transition, live: () => boolean) {
     // The prepare receipt bounds the writer's hold from above. Observe once
     // after that hold instead of querying while recovery cannot be admitted.
+    if (!live()) return false;
     if (performance.now() < expires) await wait(expires - performance.now());
     if (!live() || !this.suspended) return false;
     const status = await exchange('status', { transition: token });

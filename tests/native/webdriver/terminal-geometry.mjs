@@ -1,15 +1,32 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { defineNativeCase, BlockedPrerequisite } from '../../../tools/native-probe/case.mjs';
 import { HubActions } from './hub-actions.mjs';
 import { mountedRunner } from './mounted-runner.mjs';
 import { readyInstalledHub, stopWatching, visibleConnection } from './runner-flow.mjs';
 import { executionReleased, observeConnection, observeSession, workObservations, workSubmissions } from './runner-observations.mjs';
 import { bindFixture, interruptTask, reportOnly } from './task-interrupt-resume.mjs';
-import { commandMs, subagentCompletionMs } from '../../../tools/native-probe/limits.mjs';
+import { commandMs, startupMs, subagentCompletionMs } from '../../../tools/native-probe/limits.mjs';
+
+async function verifySettlementIsolation(runnerRoot) {
+  const python = path.join(runnerRoot, 'local/runtime/python-env/Scripts/python.exe');
+  const fixture = fileURLToPath(new URL('./workload-management-fixture.py', import.meta.url));
+  const identity = 'hub-probe-' + randomUUID().replaceAll('-', '') + '-long-workload-identity';
+  const { stdout } = await promisify(execFile)(python,
+    ['-I', '-B', fixture, runnerRoot, identity, 'check-settlement-notifications'],
+    { timeout: startupMs, windowsHide: true });
+  if (JSON.parse(stdout).configured !== false)
+    throw new BlockedPrerequisite('TaskRun settlement could send through the installed Runner Telegram integration.');
+}
 
 async function taskRuns(browser, hub, connection, project, fit) {
   await bindFixture(browser, connection, project);
+  const compact = text => text.replace(/\s+/g, '');
   const results = [];
   for (const number of [1, 2]) {
     const start = await hub.terminal.buffer();
@@ -21,6 +38,7 @@ async function taskRuns(browser, hub, connection, project, fit) {
       'Fill in the required TaskRun report using this disposable project. Keep the task report-only and allow normal publication.',
     ].join('\n');
     const single = number === 1;
+    const windowRect = single ? await browser.getWindowRect() : undefined;
     const surface = single ? 'single-entry' : 'runner';
     if (single) {
       await hub.selectSingleEntry();
@@ -48,23 +66,26 @@ async function taskRuns(browser, hub, connection, project, fit) {
     console.log('TaskRun geometry fixture admitted', number, admission.id);
     const active = await waitForTask(browser, hub, submittedTo, false, admission.id);
     const live = {};
-    await hub.wait(async () => {
+    const liveFailure = await hub.wait(async () => {
       const native = await observeConnection(browser, submittedTo);
       const mounted = await mountedRunner(browser, 'state');
       const buffer = await hub.terminal.buffer();
-      if (mounted.identity.session !== submittedTo.session || mounted.generation !== native.presentationGeneration
+      if (workObservations(native).some(work => work.submission_request_id === admission.id && work.terminal))
+        throw new Error('TaskRun settled before live Activity and original PTY output were observed');
+      if (!mounted?.fresh || !native.observationCurrent || mounted.identity.session !== submittedTo.session
+        || mounted.generation !== native.presentationGeneration
         || mounted.serial !== native.observationSerial) return false;
+      assert.equal((await mountedRunner(browser, 'geometry-state')).suspended, false);
       Object.assign(live, { native: native.activity, sidebar: mounted.sidebar, view: mounted.activity,
         activityVisible: /(?:\bActivity\b|• Agent: Main)/.test(buffer.visible),
-        instructionVisible: buffer.full.replace(/\s/g, '').includes(prefix) });
+        instructionVisible: [opening, ...lines].every(line => compact(buffer.full).includes(compact(line))) });
       return live.native === 'running' && live.sidebar === live.native && live.activityVisible && live.instructionVisible;
-    }, 'Live Activity and matching Sidebar status not observed').catch(error => { live.error = error.message; });
-    const activeFits = number === 2 ? [
+    }, 'Live Activity, original PTY output and matching Sidebar status not observed').then(() => undefined, error => error);
+    const activeFits = !liveFailure && number === 2 ? [
       await fit({ width: '525px' }, 'cols'), await fit({ flex: 'none', height: '180px' }, 'rows'),
     ] : [];
     const completed = await waitForTask(browser, hub, submittedTo, true, active.submission_request_id);
     const contents = await mountedRunner(browser, 'buffer', prefix);
-    const compact = text => text.replace(/\s+/g, '');
     for (const line of [opening, ...lines]) assert.equal(compact(contents.full).split(compact(line)).length, 2);
     assert.equal(contents.background, 0x303030);
     const printed = contents.full.split('\n');
@@ -76,9 +97,17 @@ async function taskRuns(browser, hub, connection, project, fit) {
     const earlier = results.at(-1);
     if (earlier?.tab === submittedTo.tab)
       assert.ok(earlier.lines.every(line => compact(contents.full).split(compact(line)).length === 2));
-    const settled = await observeConnection(browser, submittedTo);
-    await hub.wait(async () => (await mountedRunner(browser, 'state')).sidebar === settled.activity,
-      'Settled Sidebar status did not match the Runner observation');
+    let settled;
+    await hub.wait(async () => {
+      settled = await observeConnection(browser, submittedTo);
+      const mounted = await mountedRunner(browser, 'state');
+      return settled.observationCurrent && settled.activity === 'idle' && mounted?.fresh
+        && mounted.identity.session === submittedTo.session && mounted.generation === settled.presentationGeneration
+        && mounted.serial === settled.observationSerial && mounted.sidebar === settled.activity;
+    }, 'Settled Sidebar status did not match the Runner observation');
+    assert.equal((await mountedRunner(browser, 'geometry-state')).suspended, false);
+    if (single) assert.deepEqual(await browser.getWindowRect(), windowRect);
+    if (liveFailure) throw liveFailure;
     results.push({ tab: submittedTo.tab, request: completed.submission_request_id, lines, activeFits, live,
       settledActivity: settled.activity,
       background: contents.background, revisionFields, durationFields, retirement });
@@ -137,7 +166,7 @@ async function recoverExpiredFit(browser, hub, connection, trace) {
   return { suspended, warning, entries: exchanges };
 }
 
-async function maximizeAndRestore(browser, hub, trace) {
+async function maximizeAndRestore(browser, hub, trace, snapshot) {
   const geometry = () => mountedRunner(browser, 'geometry-state');
   const fitted = state => state && !state.fitting && !state.suspended &&
     state.cols === state.fit?.cols && state.rows === state.fit?.rows;
@@ -152,6 +181,14 @@ async function maximizeAndRestore(browser, hub, trace) {
   const copied = () => mountedRunner(browser, 'copy-selection');
   assert.equal(await copied(), selected);
   const rect = await browser.getWindowRect();
+  const original = await snapshot();
+  assert.equal(original.maximized, false);
+  const windowState = async maximized => {
+    const state = await snapshot();
+    assert.equal(state.hwnd, original.hwnd);
+    assert.equal(state.pid, original.pid);
+    return state.visible && state.maximized === maximized;
+  };
   const cursor = (await trace()).length;
   async function verify(stage, check) {
     await hub.wait(async () => {
@@ -169,26 +206,21 @@ async function maximizeAndRestore(browser, hub, trace) {
     assert.ok(current.full.includes('/troubleshoot'), 'Window resize lost the retained help history');
     return [current.cols, current.rows];
   }
-  const maximized = await browser.maximizeWindow();
-  const maximizedFit = maximized.width !== rect.width || maximized.height !== rect.height;
-  if (!maximizedFit) {
-    // Some nonactivating probe windows report maximized without changing
-    // dimensions. Exercise a real window resize through the same driver.
-    const area = await browser.execute(() => ({
-      left: screen.availLeft ?? 0, top: screen.availTop ?? 0,
-      width: screen.availWidth, height: screen.availHeight,
-    }));
-    await browser.setWindowRect(area.left, area.top, area.width, area.height);
-  }
-  const enlarged = await verify(maximizedFit ? 'Maximized' : 'Enlarged',
+  // The owner places the HWND without activating it. Synchronize Tauri's
+  // visibility too so its native maximize applies to the displayed window.
+  await browser.execute(() => window.__TAURI_INTERNALS__.invoke('plugin:window|show', { label: 'main' }));
+  await browser.maximizeWindow();
+  await hub.wait(() => windowState(true), 'Windows did not report the owned Hub as maximized');
+  const enlarged = await verify('Maximized',
     state => state.rows !== before.rows || state.cols !== before.cols);
   await browser.setWindowRect(rect.x, rect.y, rect.width, rect.height);
+  await hub.wait(() => windowState(false), 'Windows did not report the owned Hub as restored');
   // The outer rectangle may restore with a slightly different WebView
   // client size. The authenticated fit must match that client geometry.
   const restored = await verify('Restored', state => state.cols < enlarged[0] || state.rows < enlarged[1]);
   const restoredRect = await browser.getWindowRect();
   assert.deepEqual([restoredRect.width, restoredRect.height], [rect.width, rect.height]);
-  return { selected, maximizedFit, before: [before.cols, before.rows], enlarged, restored,
+  return { selected, osMaximizedAndRestored: true, before: [before.cols, before.rows], enlarged, restored,
     exchanges: (await trace()).slice(cursor) };
 }
 
@@ -196,11 +228,12 @@ export function terminalGeometryCase(runnerRoot, project, paused = false) {
   const spec = {
     id: paused ? 'terminal-geometry-paused' : 'terminal-geometry',
     presentation: 'nonactivating', configuredRunnerProfile: true,
-    ready(browser) {
+    async ready(browser) {
       if (paused && !project) throw new BlockedPrerequisite('Select an exact registered disposable Project with --task-target');
-      return readyInstalledHub(browser, runnerRoot);
+      await readyInstalledHub(browser, runnerRoot);
+      if (project) await verifySettlementIsolation(runnerRoot);
     },
-    async run(browser, suspended) {
+    async run(browser, suspended, snapshot) {
       const hub = new HubActions(browser);
       try {
         const tab = suspended?.connection.tab ?? await hub.addRunner();
@@ -302,7 +335,7 @@ export function terminalGeometryCase(runnerRoot, project, paused = false) {
         });
         const tasks = project ? await taskRuns(browser, hub, connection, project, fit) : [];
         if (await hub.tabs.active() !== connection.tab) await hub.selectRunner(connection.tab);
-        const windowResize = await maximizeAndRestore(browser, hub, trace);
+        const windowResize = await maximizeAndRestore(browser, hub, trace, snapshot);
         return { session: connection.session, generation: connection.snapshot.presentationGeneration,
           initial: { cols: initial.cols, rows: initial.rows }, stages, recovery, tasks, windowResize };
       } finally {
@@ -322,7 +355,7 @@ export function terminalGeometryCase(runnerRoot, project, paused = false) {
       prepared = { connection: await visibleConnection(browser, runnerRoot) };
       return { tab: prepared.connection.tab, session: prepared.connection.session };
     },
-    observe: browser => spec.run(browser, prepared),
+    observe: (browser, snapshot) => spec.run(browser, prepared, snapshot),
   });
 }
 

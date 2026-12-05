@@ -188,7 +188,7 @@ export async function executeCase(spec, environment, resources) {
       evidence.stages.placed = await owner.request('show');
       displayed(evidence.stages.initial, evidence.stages.placed);
       evidence.stage = 'displayed-assertions';
-      evidence.displayedObservations = await testCase.observe(browser);
+      evidence.displayedObservations = await testCase.observe(browser, () => owner.request('snapshot'));
       await resources.capture(browser);
       evidence.stages.observed = await owner.request('snapshot');
       noActivation(evidence.stages.observed);

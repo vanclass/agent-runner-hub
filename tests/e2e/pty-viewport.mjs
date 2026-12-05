@@ -21,8 +21,8 @@ async function exerciseCoordinatedFits(page, expect) {
       if (op === 'prepare') {
         if (fixture.mode === 'unavailable') return { status: 'rejected', code: 'TERMINAL_GEOMETRY_PRECONDITION' };
         fixture.target = request;
-        fixture.retried = false;
-        fixture.readback = false;
+        fixture.applyCalls = 0;
+        fixture.readbacks = 0;
         const transition = (++fixture.count).toString(16).padStart(32, '0');
         await new Promise(resolve => {
           fixture.markerParsed = () => {
@@ -35,16 +35,17 @@ async function exerciseCoordinatedFits(page, expect) {
         return accepted('preparing', { transition });
       }
       if (op === 'apply') {
-        if (!fixture.retried) {
-          fixture.retried = true;
+        if (++fixture.applyCalls <= (fixture.mode === 'burst' ? 2 : 1)) {
           return { status: 'rejected', code: 'TERMINAL_GEOMETRY_NOT_READY' };
         }
+        fixture.submittedAt = performance.now();
         const native_resize = fixture.mode === 'rejected' ? 'not_started' : 'submitted';
         return accepted('applying', { native_resize, remaining_ms: fixture.mode === 'expiry' ? 200 : 4000 });
       }
       if (op === 'status') {
-        if (fixture.mode === 'expiry' || !fixture.readback) {
-          fixture.readback = true;
+        fixture.readbacks++;
+        if (fixture.mode === 'expiry' || fixture.readbacks === 1
+          || (fixture.mode === 'fit' && performance.now() - fixture.submittedAt < 1250)) {
           return accepted('applying', { native_columns: null, native_rows: null });
         }
         const dimensions = { native_columns: fixture.target.columns, native_rows: fixture.target.rows };
@@ -107,7 +108,11 @@ async function exerciseCoordinatedFits(page, expect) {
   expect(ordered.slice(0, finish).every(entry => entry.cols === ordered[0].cols)).toBe(true);
   expect(ordered[finish].cols).toBe(ordered[0].request.columns);
   expect(ordered[finish].request.transition).toBe(ordered[apply].request.transition);
-  expect(ordered.filter(entry => entry.op === 'status').length).toBeLessThanOrEqual(4);
+  expect(ordered.filter(entry => entry.op === 'prepare')).toHaveLength(1);
+  expect(ordered.filter(entry => entry.op === 'apply')).toHaveLength(2);
+  expect(ordered.filter(entry => entry.op === 'status').length).toBeGreaterThan(4);
+  expect(ordered.filter(entry => ['cancel', 'recover'].includes(entry.op))).toHaveLength(0);
+  expect(await page.evaluate(() => window.__geometry.session.geometry.suspension)).toBeUndefined();
   const rows = page.locator('.xterm-rows');
   await expect(rows).toContainText('Activity');
   await expect(rows).toContainText(paused);
@@ -185,8 +190,8 @@ async function exerciseCoordinatedFits(page, expect) {
   await expect.poll(async () => (await trace()).some(item => item.op === 'finish')).toBe(true);
   const burst = (await trace()).filter(item => item.op !== 'ack');
   expect(burst.filter(item => item.op === 'prepare')).toHaveLength(1);
-  expect(burst.filter(item => item.op === 'apply').length).toBeLessThanOrEqual(2);
-  expect(burst.filter(item => item.op === 'status').length).toBeLessThanOrEqual(4);
+  expect(burst.filter(item => item.op === 'apply')).toHaveLength(3);
+  expect(burst.filter(item => item.op === 'status')).toHaveLength(2);
   expect(selected).not.toBe('');
   expect(await page.evaluate(() => window.__geometry.session.terminal.getSelection())).toBe(selected);
   await page.waitForTimeout(300);
@@ -209,7 +214,7 @@ async function exerciseCoordinatedFits(page, expect) {
   const readbacks = uncertain.filter(item => item.op === 'status');
   expect(readbacks.every(item => item.cols === recoveredColumns)).toBe(true);
   expect(readbacks.length).toBeGreaterThan(0);
-  expect(readbacks.length).toBeLessThanOrEqual(4);
+  expect(uncertain.some(item => item.op === 'finish')).toBe(false);
   await expect(rows).not.toContainText(paused);
   await width(650, 'fit');
   await page.evaluate(() => window.__nativeFixture.emit('pty-1', 'Output after expiry\r\n'));
