@@ -852,7 +852,9 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
     await choose('Provider · Codex', 'Claude');
     await expect(bar.getByRole('button', { name: 'Provider · Claude' })).toBeVisible();
     await bar.getByRole('button', { name: 'Account · first' }).click();
-    await expect(bar.getByRole('dialog').getByRole('button', { name: 'second', exact: true })).toHaveCount(0);
+    const accounts = bar.getByRole('dialog', { name: 'Account', exact: true });
+    await expect(accounts.locator('.quick-heading')).toHaveText('Account');
+    await expect(accounts.getByRole('button', { name: 'second', exact: true })).toHaveCount(0);
     await page.keyboard.press('Escape');
 
     await page.getByRole('button', { name: 'New Runner', exact: true }).click();

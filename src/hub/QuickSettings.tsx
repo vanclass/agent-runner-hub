@@ -2,6 +2,20 @@ import { useCallback, useLayoutEffect, useRef, useState, type ButtonHTMLAttribut
 import { t } from './i18n';
 import './runnerQuickSettings.css';
 
+const fieldLabels = {
+  provider: 'quick.provider',
+  account: 'fields.account',
+  model: 'fields.model',
+  reasoning: 'config.reasoning',
+  mode: 'fields.runMode',
+  root: 'config.root',
+  target: 'fields.target',
+} as const;
+
+export function quickFieldLabel(field: keyof typeof fieldLabels) {
+  return t(fieldLabels[field]);
+}
+
 export function useQuickPopover<Field extends string>(onClose?: () => void) {
   const [open, setOpen] = useState<{ field: Field; anchor: HTMLButtonElement }>();
   const active = useRef<typeof open>();
@@ -73,8 +87,8 @@ export function QuickOption({ label, value, graphic, selected, unavailable, reas
   </button>;
 }
 
-export function QuickPopover({ anchor, label, heading = label, onDismiss, children }: {
-  anchor: HTMLButtonElement; label: string; heading?: string;
+export function QuickPopover({ anchor, label, onDismiss, children }: {
+  anchor: HTMLButtonElement; label: string;
   onDismiss: (restoreFocus: boolean) => void; children: ReactNode;
 }) {
   const panel = useRef<HTMLDivElement>(null);
@@ -147,7 +161,7 @@ export function QuickPopover({ anchor, label, heading = label, onDismiss, childr
 
   return <div className="quick-popover" role="dialog" aria-label={label} tabIndex={-1} ref={panel}
     onFocusCapture={event => { focused.current = event.target; }} onKeyDown={handleKey}>
-    <div className="quick-heading">{heading}</div>
+    <div className="quick-heading">{label}</div>
     {children}
   </div>;
 }

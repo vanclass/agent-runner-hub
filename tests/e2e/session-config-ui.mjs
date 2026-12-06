@@ -1,4 +1,5 @@
 import { chooseQuick, expectQuickChoice, quickField, quickMenu, setQuickRoot } from './quick-settings-actions.mjs';
+import { chooseAppPreference } from './application-menu.mjs';
 import { drop } from './composer-attachments.mjs';
 import { mountedRunner } from '../native/webdriver/mounted-runner.mjs';
 import { testBrowser } from './test-browser.mjs';
@@ -88,6 +89,43 @@ export function registerSessionConfigUI({ test, expect, transport, configure }) 
     const frozen = await page.evaluate(owner => window.__nativeFixture.sessions.get(owner).control.observation.selection, owner);
     expect(frozen).toMatchObject({ model: 'm0', reasoning_effort: 'medium', service_tier: 'default' });
   });
+  for (const published of [true, false]) test(`Quick Settings ${published ? 'leaves a published setting failure in the log' : 'shows a silent setting failure'}`, async ({ page }) => {
+    await open(page, { quick: true });
+    const code = published ? 'FIXTURE_MODEL_FAILED' : 'CONFIG_REVALIDATION_INCOMPLETE';
+    await page.evaluate(({ published, code }) => {
+      const fixture = window.__nativeFixture, config = fixture.sessions.get('pty-1').feature.config;
+      config.applyOutcome = 'failed';
+      const changed = config.changed;
+      config.changed = () => {
+        const result = config.features.results.findLast(r => r.operation === 'session_config.apply' && r.phase === 'completed');
+        const step = result?.reply?.results[0];
+        if (step && !step.code) {
+          step.code = code;
+          if (published) {
+            step.owner_status = 'FAILED';
+            fixture.emit('pty-1', 'Model change failed: ' + code + '\r\n');
+          }
+        }
+        changed();
+      };
+    }, { published, code });
+    await chooseQuick(page, 'Model', 'm2');
+    await expect(page.locator('.hub-activity')).toContainText('Settings processing failed.');
+    if (published) {
+      await expect(page.locator('.xterm-rows')).toContainText(code);
+      await expect(page.locator('.quick-feedback')).toHaveCount(0);
+    } else await expect(page.locator('.quick-feedback')).toContainText(code);
+  });
+  test('Quick Settings retains the aggregate result of a partial apply', async ({ page }) => {
+    await open(page, { quick: true, startupConfig: { 'pty-1': { current: { service_tier: 'fast' }, applyOutcome: 'partial' } } });
+    await chooseQuick(page, 'Model', 'm1');
+    const menu = quickMenu(page);
+    await menu.getByLabel('Service tier').selectOption('default');
+    await menu.getByRole('button', { name: 'Apply', exact: true }).click();
+    await expect(quickField(page, 'Model')).toHaveText('m1');
+    await expect(page.locator('.quick-feedback')).toContainText('Some settings committed.');
+    await expect(page.locator('.hub-activity')).toContainText('Only some settings were applied.');
+  });
   test('Account reservation retains the current account until Runner switches it', async ({ page }) => {
     await open(page, { quick: true, startupConfig: { 'pty-1': { extraAccount: 'third' } } });
     await page.evaluate(async () => {
@@ -101,6 +139,7 @@ export function registerSessionConfigUI({ test, expect, transport, configure }) 
     const menu = page.getByRole('dialog', { name: 'Account' });
     const pick = async name => { await trigger.click(); await menu.getByRole('button', { name, exact: true }).click(); };
     await trigger.click();
+    await expect(menu.locator('.quick-heading')).toHaveText('Account');
     await expect(menu.getByRole('button', { name: 'first', exact: true })).toHaveAttribute('aria-current', 'true');
     await menu.getByRole('button', { name: 'second Reserved', exact: true }).click();
     await pick('third');
@@ -121,12 +160,18 @@ export function registerSessionConfigUI({ test, expect, transport, configure }) 
     });
     await expect(trigger).toHaveText('second');
     await trigger.click();
+    await expect(menu.locator('.quick-heading')).toHaveText('Account');
     await expect(menu.getByRole('button', { name: 'second', exact: true })).toHaveAttribute('aria-current', 'true');
     await expect(menu.getByText('Reserved', { exact: true })).toHaveCount(0);
     const receipts = await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.features.results
       .filter(r => r.operation === 'session_config.apply').map(r => r.reply.results[0]));
     expect(receipts.map(r => [r.reserved_account?.profile_name ?? null, r.reservation_changed]))
       .toEqual([['second', false], ['third', true], [null, true], ['second', true]]);
+    await page.keyboard.press('Escape');
+    await chooseAppPreference(page, 'settings', 'language', 'ko');
+    await page.keyboard.press('Escape');
+    await quickField(page, '계정').click();
+    await expect(page.getByRole('dialog', { name: '계정', exact: true }).locator('.quick-heading')).toHaveText('계정');
   });
   test('Quick Settings reserve a Provider and its Account while keeping the effective session', async ({ page }) => {
     await open(page, { quick: true });
@@ -165,6 +210,7 @@ export function registerSessionConfigUI({ test, expect, transport, configure }) 
       await quickMenu(page).getByRole('button', { name, exact: true }).click();
       await expect(trigger).toHaveAttribute('aria-expanded', 'false');
       await expect(quickField(page, 'Provider')).toBeEnabled();
+      await expect(page.locator('.quick-feedback')).toHaveCount(0);
     };
     await pick('Provider', 'Claude');
     await expect(quickField(page, 'Provider')).toHaveText('Codex');
@@ -172,7 +218,8 @@ export function registerSessionConfigUI({ test, expect, transport, configure }) 
     await expect(quickMenu(page).getByRole('button', { name: 'Codex', exact: true })).toHaveAttribute('aria-current', 'true');
     await quickMenu(page).getByRole('button', { name: 'Claude Reserved', exact: true }).click();
     await quickField(page, 'Account').click();
-    await expect(quickMenu(page)).toContainText('Account · Claude');
+    await expect(page.locator('.quick-feedback')).toHaveCount(0);
+    await expect(quickMenu(page).locator('.quick-heading')).toHaveText('Account');
     await expect(quickMenu(page).getByRole('button', { name: 'second', exact: true })).toHaveCount(0);
     await quickMenu(page).getByRole('button', { name: 'destination', exact: true }).click();
     await expect(quickField(page, 'Account')).toHaveAttribute('aria-expanded', 'false');
@@ -188,6 +235,7 @@ export function registerSessionConfigUI({ test, expect, transport, configure }) 
     await expect(quickField(page, 'Account')).toBeDisabled();
     await pick('Provider', 'Codex');
     await quickField(page, 'Account').click();
+    await expect(quickMenu(page).locator('.quick-heading')).toHaveText('Account');
     await expect(quickMenu(page).getByRole('button', { name: 'second', exact: true })).toBeVisible();
     await expect(quickMenu(page).getByText('Reserved', { exact: true })).toHaveCount(0);
     await page.keyboard.press('Escape');

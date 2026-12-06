@@ -1,4 +1,4 @@
-import { controlTiming, type CommandAttempt, type RunnerControl } from './runnerControl';
+import { controlTiming, type CommandAttempt, type ControlResult, type RunnerControl } from './runnerControl';
 import { errorText, HubError, msg, type HubText } from './i18n';
 import { isSessionProvider, record, same, type ConfigAccount, type ConfigDesired,
   type InteractionAction } from './runnerConfigContract';
@@ -13,6 +13,13 @@ type Control = Pick<RunnerControl, 'snapshot' | 'config' | 'work' | 'assignmentL
   | 'observationFresh' | 'commandUnresolved' | 'fresh' | 'command' | 'tabCommand' | 'interaction' | 'when'>;
 const applyOutcomes = { partial: 'quick.partial', rejected: 'quick.rejected', cancelled: 'quick.cancelled',
   failed: 'quick.failed', unknown: 'quick.unknown' } as const;
+
+export function publishedAutoResumeResult(result: ControlResult | undefined) {
+  return result?.ownerStatus === 'CANCELLED'
+    || result?.code === 'AUTO_RESUME_INTERVAL_INVALID'
+    || result?.code === 'AUTO_RESUME_MODE_UNSUPPORTED'
+    || result?.code === 'AUTO_RESUME_WORKER_CLEANUP_INCOMPLETE';
+}
 
 export const modeAssignmentMessages = {
   unavailable: 'assignment.unavailable',
@@ -238,13 +245,21 @@ export class RunnerQuickConfig {
           owner?.synchronizeConfirmed(config, committed, confirmedSettings(application));
       });
       const result = application?.result;
+      const stopped = result?.results.find(step => step.outcome !== 'success');
+      // Owner failures and cancellations are presented by Runner. Revalidation
+      // has no owner result, and a partial apply still needs its aggregate outcome.
+      const published = application?.verification === 'verified' && (
+        result?.apply_status === 'cancelled' && stopped?.owner_status === 'CANCELLED'
+        || result?.apply_status === 'failed' && ['FAILED', 'FAILURE'].includes(stopped?.owner_status ?? '')
+      );
       if (result) {
         if (result.apply_status === 'applied') config.resetDraft();
         this.confirmations = result.plan?.required_confirmations ?? [];
         this.accountReservationConfirmation = (result.plan ?? plan).impact.account_selection === 'reservation';
-        if (result.apply_status !== 'applied') this.detail = msg('quick.outcome', {
-          status: msg(applyOutcomes[result.apply_status]), code: result.code ?? result.results.find(r => r.code)?.code ?? '',
+        if (!published && result.apply_status !== 'applied') this.detail = msg('quick.outcome', {
+          status: msg(applyOutcomes[result.apply_status]), code: result.code ?? stopped?.code ?? stopped?.codes?.join(', ') ?? '',
         });
+        else if (application?.verification === 'unknown') this.detail = msg('config.receiptUnknown');
       } else if (!application) this.detail = config.error || msg('config.stalePlan');
       if (!this.confirmations.length) {
         if (config.error && !this.detail) this.detail = config.error;
@@ -252,7 +267,7 @@ export class RunnerQuickConfig {
       if (desired.run_mode) {
         const failure = modeFailure(application, desired.run_mode);
         if (failure) {
-          if (!this.detail) this.detail = msg(modeAssignmentMessages[failure.status]);
+          if (!this.detail && !published) this.detail = msg(modeAssignmentMessages[failure.status]);
           return { failure };
         }
       }
@@ -303,12 +318,7 @@ export class RunnerQuickConfig {
         this.detail = result.reason || msg('config.requestFailed', { code: result.code ?? 'CONFIG_PROVIDER_REJECTED' });
         return;
       }
-      if (result.reservation) {
-        const messages = { registered: 'quick.providerReserved', replaced: 'quick.providerReservationReplaced',
-          cancelled: 'quick.providerReservationCancelled', unchanged: 'quick.providerReservationUnchanged' } as const;
-        this.detail = msg(messages[result.reservation]);
-        return true;
-      }
+      if (result.reservation) return true;
       const observed = await this.control.fresh(config.observedAgentId === agentId);
       if (observed.observation?.selection.agent_id !== agentId) throw new HubError(msg('config.identityChanged'));
       if (explicit) this.adoptProvider(owner);
@@ -440,7 +450,10 @@ export class RunnerQuickConfig {
     if (continuation.attempt.state === 'unknown') throw new HubError(msg('config.receiptUnknown'));
     const result = continuation.attempt.result;
     if (result?.state !== 'accepted' || result.ownerStatus === 'CANCELLED') {
-      this.detail = msg('config.requestFailed', { code: result?.code ?? result?.ownerStatus ?? 'INTERACTION_CANCELLED' });
+      const command = continuation.command;
+      const published = command === '/auto-resume' && publishedAutoResumeResult(result)
+        || result?.ownerStatus === 'FAILED' && (command === '/queue' || command === '/provider' || command === '/run-mode');
+      this.detail = published ? '' : msg('config.requestFailed', { code: result?.code ?? result?.ownerStatus ?? 'INTERACTION_CANCELLED' });
       return;
     }
     if (!this.control.snapshot.observation || continuation.command === '/clear' && !this.control.observationFresh)

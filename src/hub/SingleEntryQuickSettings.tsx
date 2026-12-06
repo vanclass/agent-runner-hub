@@ -1,6 +1,6 @@
 import { t, useHubTranslation } from './i18n';
 import { ProviderIcon, providerName } from './ProviderIcon';
-import { QuickOption, QuickPopover, QuickSettingsBar, QuickTrigger, useQuickPopover } from './QuickSettings';
+import { QuickOption, QuickPopover, QuickSettingsBar, QuickTrigger, quickFieldLabel, useQuickPopover } from './QuickSettings';
 import { isSessionProvider } from './runnerConfigContract';
 import { runModeLabel } from './runModeLabel';
 import { runModes } from './runnerWork';
@@ -12,10 +12,9 @@ export function SingleEntryQuickSettings({ entry }: { entry: SingleEntry }) {
   const { provider, runMode } = entry.defaults;
   const providers = (entry.providerOptions ?? []).flatMap(choice => isSessionProvider(choice.agent_id)
     ? [{ ...choice, agent_id: choice.agent_id }] : []);
-  const labels = { provider: t('quick.provider'), mode: t('fields.runMode') };
   const providerLabel = providers.find(choice => choice.agent_id === provider)?.label ?? providerName(provider);
 
-  const popover = open && <QuickPopover anchor={open.anchor} label={labels[open.field]} onDismiss={close}>
+  const popover = open && <QuickPopover anchor={open.anchor} label={quickFieldLabel(open.field)} onDismiss={close}>
     <QuickOption label={t('quick.unset')} value="" selected={open.field === 'provider' ? !provider : !runMode}
       onSelect={() => {
         close(true);
@@ -44,9 +43,9 @@ export function SingleEntryQuickSettings({ entry }: { entry: SingleEntry }) {
   </QuickPopover>;
 
   return <QuickSettingsBar compact popover={popover}>
-    <QuickTrigger name="provider" label={labels.provider} value={providerLabel} labelWhenUnset open={open?.field === 'provider'}
+    <QuickTrigger name="provider" label={quickFieldLabel('provider')} value={providerLabel} labelWhenUnset open={open?.field === 'provider'}
       onActivate={button => toggle('provider', button)} />
-    <QuickTrigger name="mode" label={labels.mode} value={runMode && runModeLabel(runMode)} labelWhenUnset open={open?.field === 'mode'}
+    <QuickTrigger name="mode" label={quickFieldLabel('mode')} value={runMode && runModeLabel(runMode)} labelWhenUnset open={open?.field === 'mode'}
       onActivate={button => toggle('mode', button)} />
   </QuickSettingsBar>;
 }

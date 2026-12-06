@@ -598,7 +598,6 @@
     "interruptDetail": "Interrupting active work may suspend it. Whether you can resume afterward depends on the Runner state.",
     "no": "No",
     "yes": "Yes",
-    "autoResumeCancelled": "Auto Resume cancelled.",
     "autoResumeUnconfirmed": "Runner has not confirmed that Auto Resume is off."
   },
   "tabs": {
@@ -911,10 +910,6 @@
     "reviewAgain": "Runner finished the interaction. Review settings before making another change.",
     "reserved": "Reserved",
     "clearReservedAccount": "Clear reserved account",
-    "providerReserved": "Provider reserved",
-    "providerReservationReplaced": "Provider reservation changed",
-    "providerReservationCancelled": "Provider reservation cancelled",
-    "providerReservationUnchanged": "Provider reservation unchanged",
     "openReservation": "Open Account reservation",
     "respond": "Send response",
     "back": "Back",

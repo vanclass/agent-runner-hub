@@ -147,14 +147,16 @@ export function registerRunnerTabMenu({ test, expect, transport, configure, crea
     await target.locator('.nav-row').click();
     if (expired) await expect(page.locator('.quick-feedback')).toContainText('CONTROL_COMPLETION_TIMEOUT');
     await state(page, { command: '/interrupt', receipt: 'SUCCESS' });
-    await expect(page.locator('.quick-feedback')).toContainText('Command submitted through authenticated control.');
+    await expect(page.locator('.quick-feedback')).toHaveCount(0);
     await state(page, { interrupt: false, auto: { enabled: true, phase: 'waiting', mode: 'custom_interval' } });
     await tabAction(target, 'cancel');
     await expect.poll(() => commandLog(page)).toEqual([
       { id, command: '/resume' }, { id, command: '/interrupt' }, { id, command: '/auto-resume off' },
     ]);
+    await page.evaluate(id => window.__nativeFixture.emit(id, 'Auto Resume is off.\r\n'), id);
     await state(page, { command: '/auto-resume off', receipt: 'SUCCESS', auto: { enabled: false, phase: 'off', mode: null } });
-    await expect(page.locator('.quick-feedback')).toContainText('Auto Resume cancelled.');
+    await expect(page.locator('.xterm-rows')).toContainText('Auto Resume is off.');
+    await expect(page.locator('.quick-feedback')).toHaveCount(0);
     const reopened = await openTabMenu(target);
     const resume = reopened.locator('[data-context-item="resume"]');
     await expect(resume).toHaveCount(0);
@@ -216,9 +218,7 @@ export function registerRunnerTabMenu({ test, expect, transport, configure, crea
       { id, command: '/auto-resume off' }, { id, command: '/auto-resume off' },
     ]);
     await state(page, { receipt: 'SUCCESS' });
-    await expect(page.getByText('Auto Resume cancelled.', { exact: true })).toHaveCount(0);
-    await state(page, { auto: { enabled: false, phase: 'off', mode: null } });
-    await expect(page.getByText('Auto Resume cancelled.', { exact: true })).toBeVisible();
+    await expect(page.locator('.quick-feedback')).toContainText('Runner has not confirmed that Auto Resume is off.');
   });
 
   test('Runner tab menu schedules and cancels a deferred restart without confirmation', async ({ page }) => {

@@ -598,7 +598,6 @@
     "interruptDetail": "작업을 중단하면 일시 중지될 수 있습니다. 이후 재개 가능 여부는 Runner 상태에 따라 달라집니다.",
     "no": "아니요",
     "yes": "예",
-    "autoResumeCancelled": "자동 재개를 취소했습니다.",
     "autoResumeUnconfirmed": "Runner에서 자동 재개가 꺼졌는지 확인하지 못했습니다."
   },
   "tabs": {
@@ -911,10 +910,6 @@
     "reviewAgain": "Runner 상호작용이 끝났습니다. 다시 변경하기 전에 설정을 확인하세요.",
     "reserved": "예약됨",
     "clearReservedAccount": "예약 계정 해제",
-    "providerReserved": "Provider가 예약되었습니다",
-    "providerReservationReplaced": "Provider 예약이 변경되었습니다",
-    "providerReservationCancelled": "Provider 예약이 취소되었습니다",
-    "providerReservationUnchanged": "Provider 예약이 유지되었습니다",
     "openReservation": "계정 예약 열기",
     "respond": "응답 보내기",
     "back": "뒤로",

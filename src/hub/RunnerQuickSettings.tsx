@@ -10,7 +10,7 @@ import { flattenCommands } from './runnerControl';
 import { EditAccountAvatarButton } from './AccountAvatar';
 import { accountAvatarKey, isAccountAvatarKey } from './accountAvatars';
 import { ProviderIcon, providerName } from './ProviderIcon';
-import { QuickButton, QuickOption, QuickPopover, QuickSettingsBar, QuickTrigger, useQuickPopover } from './QuickSettings';
+import { QuickButton, QuickOption, QuickPopover, QuickSettingsBar, QuickTrigger, quickFieldLabel, useQuickPopover } from './QuickSettings';
 
 type Field = 'provider' | 'account' | 'model' | 'reasoning' | 'mode' | 'location';
 
@@ -100,11 +100,7 @@ export function RunnerQuickSettings({ session }: { session: RunnerSession }) {
   function selectField(key: Field, button: HTMLButtonElement) {
     if (toggle(key, button) && key === 'location' && activeContext) setDirectory({ value: root });
   }
-  const label = (key: Field) => ({
-    provider: t('quick.provider'), account: t('fields.account'), model: t('fields.model'),
-    reasoning: t('config.reasoning'), mode: t('fields.runMode'),
-    location: activeContext ? t('config.root') : t('fields.target'),
-  })[key];
+  const label = (key: Field) => quickFieldLabel(key === 'location' ? (activeContext ? 'root' : 'target') : key);
 
   function button(key: Field, value?: string) {
     const canOpenField = canOpen(key) || (isTargetField(key) && canReleaseTarget);
@@ -235,9 +231,7 @@ export function RunnerQuickSettings({ session }: { session: RunnerSession }) {
     : dependentAccountField ? config.dependentAccountsError : config.optionsError);
   const loading = field === 'provider' ? config.providersRefreshing
     : dependentAccountField ? config.dependentAccountsRefreshing : config.optionsRefreshing;
-  const accountHeading = dependent ? providerLabel(reservedProvider) : account?.profile_name;
   const popover = open && !fieldLocked && <QuickPopover anchor={open.anchor} label={label(open.field)}
-    heading={field === 'account' && accountHeading ? label('account') + ' ? ' + accountHeading : undefined}
     onDismiss={close}>
     {options}
     {optionError && <p role="status">{tr(optionError)}</p>}

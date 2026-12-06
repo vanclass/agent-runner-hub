@@ -73,6 +73,7 @@ export function quickSettings(runnerRoot) {
         assert.deepEqual(singleEntryLayout, { fields: 2, aligned: true, panel: false });
         const entryMode = '.quick-grid-compact > button[name="mode"]';
         await hub.dom.click(entryMode);
+        assert.equal((await hub.dom.state('.quick-heading')).text, 'Run Mode');
         assert.deepEqual((await choices()).map(option => option.value),
           ['—', 'Pure Direct Run', 'Direct Run', 'Task Run', 'Issue Run', 'Subagent Run']);
         await hub.dom.key('.quick-popover', 'Escape');
@@ -95,6 +96,7 @@ export function quickSettings(runnerRoot) {
         assert.equal(await browser.execute(() => document.querySelector('.quick-feedback[role="status"]')?.textContent ?? ''), '');
         await click(2);
         const accounts = await choices();
+        assert.equal((await hub.dom.state('.quick-heading')).text, 'Account');
         assert.ok(accounts.some(account => account.selected && account.value === before.effective.account));
         await close();
         await click(3);

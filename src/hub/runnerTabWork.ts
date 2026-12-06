@@ -1,5 +1,6 @@
 import { errorText, msg } from './i18n';
 import { autoResumeOff, controlTiming } from './runnerControl';
+import { publishedAutoResumeResult } from './RunnerQuickConfig';
 import type { RunnerSession } from './RunnerSessions';
 import { submissionOutcome } from './runnerSubmission';
 
@@ -47,7 +48,11 @@ export async function runTabWork(session: RunnerSession, action: TabWorkAction) 
     }
     if (attempt.state === 'pending') return quick.showCommandDetail(msg('config.receiptUnknown'));
     const outcome = submissionOutcome(control, attempt, session.view.name);
-    if (action !== 'cancel' || outcome.state !== 'delivered') return quick.showCommandDetail(outcome.detail);
+    if (outcome.state !== 'delivered') {
+      const published = action === 'cancel' && attempt.state === 'completed' && publishedAutoResumeResult(attempt.result);
+      return quick.showCommandDetail(published ? '' : outcome.detail);
+    }
+    if (action !== 'cancel') return quick.showCommandDetail('');
     if (attempt.result?.ownerStatus !== 'SUCCESS') {
       const code = attempt.result?.code || attempt.result?.ownerStatus;
       return quick.showCommandDetail(code ? msg('config.requestFailed', { code }) : msg('config.receiptUnknown'));
@@ -55,6 +60,6 @@ export async function runTabWork(session: RunnerSession, action: TabWorkAction) 
     const confirmed = await control.when(() => control.snapshot.state === 'disconnected'
       || control.snapshot.features?.generation !== generation ? false
       : control.observationFresh && autoResumeOff(control.snapshot.observation) ? true : undefined, controlTiming.refreshMs);
-    quick.showCommandDetail(msg(confirmed ? 'tabMenu.autoResumeCancelled' : 'tabMenu.autoResumeUnconfirmed'));
+    quick.showCommandDetail(confirmed ? '' : msg('tabMenu.autoResumeUnconfirmed'));
   } catch (reason) { quick.showCommandDetail(errorText(reason)); }
 }

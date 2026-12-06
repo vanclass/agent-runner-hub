@@ -1,4 +1,4 @@
-import { quickField, chooseQuick, expectQuickChoice } from './quick-settings-actions.mjs';
+import { quickField, quickMenu, chooseQuick, expectQuickChoice } from './quick-settings-actions.mjs';
 import { openAppEntry, chooseAppPreference } from './application-menu.mjs';
 import { test, expect } from '../../.project-config/managed/web-app-testing/fixture.mjs';
 import { PNG } from 'pngjs';
@@ -1216,7 +1216,11 @@ test('Single Entry persists allocation choices independently of instructions', a
   await configure(page);
   const mode = quickField(page, 'Run Mode');
   const provider = quickField(page, 'Provider');
+  await provider.click();
+  await expect(quickMenu(page).locator('.quick-heading')).toHaveText('Provider');
   await chooseQuick(page, 'Provider', 'Codex');
+  await mode.click();
+  await expect(quickMenu(page).locator('.quick-heading')).toHaveText('Run Mode');
   await chooseQuick(page, 'Run Mode', 'Task Run');
   const editor = page.locator('textarea[data-instruction]');
   await editor.fill('private instruction never saved');
