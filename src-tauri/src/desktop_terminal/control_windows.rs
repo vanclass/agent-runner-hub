@@ -265,8 +265,7 @@ fn serve(read: &OwnedHandle, write: &OwnedHandle, protocol: &mut Protocol, key: 
                     && protocol.has_unsettled_requests() { break; }
                 let (request, admitted) = deferred.remove(index).unwrap();
                 if matches!(request, Request::Observe) {
-                    if let Some((&id, _)) = protocol.pending.iter()
-                        .find(|(_, p)| p.kind == super::RequestKind::Observe && !p.completion_expired) {
+                    if let Some(id) = protocol.pending_observation() {
                         let _ = admitted.send(Ok(id));
                         continue;
                     }
@@ -291,7 +290,8 @@ fn serve(read: &OwnedHandle, write: &OwnedHandle, protocol: &mut Protocol, key: 
                 let _ = admitted.send(receipt);
             }
         }
-        if let Some(bytes) = protocol.follow_up(key)? {
+        if stopped.load(Ordering::Acquire) { break; }
+        if let Some(bytes) = protocol.follow_up(key, Instant::now())? {
             outgoing.extend(bytes);
             snapshot(protocol);
         }

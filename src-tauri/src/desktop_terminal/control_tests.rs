@@ -49,6 +49,100 @@ fn ready() -> Protocol {
     protocol.response(observed).unwrap();
     protocol
 }
+
+fn follow_up(p: &mut Protocol, now: Instant) -> Option<Value> {
+    p.follow_up("private-key", now).unwrap().map(|bytes| serde_json::from_slice(&bytes).unwrap())
+}
+
+fn next_retry(p: &mut Protocol) -> Value {
+    follow_up(p, Instant::now() + Duration::from_secs(9)).unwrap()
+}
+
+fn event_control() -> Protocol {
+    let mut p = Protocol::new(42, "expected".into());
+    p.hello(&hello()).unwrap();
+    p.request(None, "private-key").unwrap();
+    let mut initial = packet(1, "accepted", "completed");
+    initial["observation"] = observation();
+    initial["observation"]["activity"] = json!("idle");
+    initial["capabilities"]["event_delivery"] = json!({"version":1, "event_types":{
+        "runner.observation.changed":{"kind":"runner","owner":"observation"},
+        "work.changed":{"kind":"runner","owner":"work"}
+    }});
+    p.response(initial).unwrap();
+    p
+}
+
+fn subscription_accepted(request: &Value) -> Value {
+    let id = request["request_id"].as_u64().unwrap();
+    let mut reply = packet(id, "accepted", "completed");
+    reply["api_version"] = json!(1);
+    reply["subscription_id"] = json!(id);
+    reply["event_types"] = request["event_types"].clone();
+    reply
+}
+
+fn observed(id: u64, activity: &str) -> Value {
+    let mut reply = packet(id, "accepted", "completed");
+    reply["observation"] = observation();
+    reply["observation"]["activity"] = json!(activity);
+    reply
+}
+
+fn expire_read(p: &mut Protocol, id: u64) {
+    p.written_bytes = p.queued_bytes;
+    p.pending.get_mut(&id).unwrap().started = Instant::now() - COMPLETION_TIMEOUT - Duration::from_secs(1);
+    assert!(p.expire_completion());
+    assert!(!p.pending.contains_key(&id));
+}
+#[test]
+fn unknown_activity_reobserves_once_then_coalesces_valid_work_triggers() {
+    let mut p = event_control();
+    let subscribe = follow_up(&mut p, Instant::now()).unwrap();
+    p.response(subscription_accepted(&subscribe)).unwrap();
+    let baseline = follow_up(&mut p, Instant::now()).unwrap()["request_id"].as_u64().unwrap();
+    p.response(observed(baseline, "unknown")).unwrap();
+    let before_cooldown = Instant::now() + Duration::from_millis(100);
+    let one_shot = next_retry(&mut p)["request_id"].as_u64().unwrap();
+    p.response(observed(one_shot, "unknown")).unwrap();
+    assert!(follow_up(&mut p, Instant::now() + Duration::from_secs(9)).is_none());
+
+    let mut event = hello();
+    event["subscription_id"] = subscribe["request_id"].clone();
+    event["source"] = json!({"kind":"runner","owner":"work"});
+    event["event_type"] = json!("work.changed");
+    event["payload"] = json!({"change":"updated","work":{
+        "observation_id":"api:1","origin":"api","submission_request_id":1,"run_mode":"task-run",
+        "state":"active","admission":"admitted","work_id":{"kind":"task","id":"fixture"},
+        "execution_id":"","event_id":2,"started_event_id":1,"terminal":false,"outcome":"pending",
+        "code":"","owner":"input_consumer","owner_revision":0
+    }});
+    let serial = p.snapshot.observation_serial;
+    for sequence in 1..=3 {
+        event["sequence"] = json!(sequence);
+        assert!(p.notification(event.clone()).unwrap().is_some());
+    }
+    assert!(follow_up(&mut p, before_cooldown).is_none());
+    assert_eq!(p.snapshot.activity, Activity::Unknown);
+    assert_eq!(p.snapshot.observation_serial, serial);
+    let refresh = next_retry(&mut p)["request_id"].as_u64().unwrap();
+    event["sequence"] = json!(4);
+    assert!(p.notification(event.clone()).unwrap().is_some());
+    assert!(follow_up(&mut p, Instant::now() + Duration::from_secs(9)).is_none());
+    p.response(observed(refresh, "running")).unwrap();
+    assert_eq!(p.snapshot.activity, Activity::Running);
+    event["sequence"] = json!(5);
+    assert!(p.notification(event.clone()).unwrap().is_some());
+    assert!(follow_up(&mut p, Instant::now() + Duration::from_secs(9)).is_none());
+
+    event["sequence"] = json!(6);
+    event["payload"]["work"] = Value::Null;
+    assert!(p.notification(event).unwrap().is_none());
+    assert_eq!(p.snapshot.activity, Activity::Unknown);
+    assert!(p.snapshot.delivery_incomplete);
+    assert_eq!(next_retry(&mut p)["operation"], "events.subscribe");
+}
+
 #[test]
 fn geometry_v1_uses_the_hello_identity_and_keeps_apply_dimensions_native() {
     let mut advertised = hello();
@@ -136,14 +230,14 @@ fn event_coverage_precedes_baseline_and_gap_restarts_delivery() {
         "event_types":{"runner.observation.changed":{"kind":"runner","owner":"observation"}}});
     p.response(initial.clone()).unwrap();
     assert_eq!(p.snapshot.state, "connecting");
-    let subscribe: Value = serde_json::from_slice(&p.follow_up("private-key").unwrap().unwrap()).unwrap();
+    let subscribe = follow_up(&mut p, Instant::now()).unwrap();
     assert_eq!(subscribe["operation"], "events.subscribe");
     let mut reply = packet(2, "accepted", "completed");
     reply["api_version"] = json!(1);
     reply["subscription_id"] = json!(2);
     reply["event_types"] = subscribe["event_types"].clone();
     p.response(reply.clone()).unwrap();
-    p.follow_up("private-key").unwrap().unwrap();
+    follow_up(&mut p, Instant::now()).unwrap();
     p.written_bytes = p.queued_bytes;
     let mut event = hello();
     event.as_object_mut().unwrap().extend(json!({"event":"notification","subscription_id":2,"sequence":1,
@@ -176,7 +270,7 @@ fn event_coverage_precedes_baseline_and_gap_restarts_delivery() {
     assert!(unknown.account_exhaustion.is_none());
     let auto_resume = unknown.auto_resume.as_ref().unwrap();
     assert!(auto_resume.enabled.is_none() && auto_resume.phase.is_none() && auto_resume.mode.is_none());
-    assert!(p.follow_up("private-key").unwrap().is_none());
+    assert!(follow_up(&mut p, Instant::now()).is_none());
     p.request(None, "private-key").unwrap();
     let mut failure = packet(p.next, "failure", "completed");
     failure["code"] = json!("DISPATCH_FAILED");
@@ -199,7 +293,7 @@ fn event_coverage_precedes_baseline_and_gap_restarts_delivery() {
     assert_eq!(p.snapshot.observation_serial, serial);
     assert_eq!(p.snapshot.activity, Activity::Unknown);
     assert!(p.notification(event.clone()).unwrap().is_none());
-    let replacement: Value = serde_json::from_slice(&p.follow_up("private-key").unwrap().unwrap()).unwrap();
+    let replacement = next_retry(&mut p);
     assert_eq!(replacement["operation"], "events.subscribe");
     let id = replacement["request_id"].as_u64().unwrap();
     p.request(None, "private-key").unwrap();
@@ -210,7 +304,7 @@ fn event_coverage_precedes_baseline_and_gap_restarts_delivery() {
     p.response(initial.clone()).unwrap();
     assert!(p.snapshot.delivery_incomplete && !p.snapshot.observation_current);
     assert_eq!(p.snapshot.activity, Activity::Unknown);
-    let baseline: Value = serde_json::from_slice(&p.follow_up("private-key").unwrap().unwrap()).unwrap();
+    let baseline = follow_up(&mut p, Instant::now()).unwrap();
     assert_eq!(baseline["operation"], "observe");
     let mut partial = packet(baseline["request_id"].as_u64().unwrap(), "accepted", "completed");
     partial["observation"] = json!({"observation_unavailable":true,"activity":"attention"});
@@ -229,9 +323,98 @@ fn event_coverage_precedes_baseline_and_gap_restarts_delivery() {
     assert!(p.notification(event).unwrap().is_none());
     assert!(p.snapshot.delivery_incomplete && p.snapshot.coverage.is_empty());
     assert_eq!(p.snapshot.activity, Activity::Unknown);
-    let retry: Value = serde_json::from_slice(&p.follow_up("private-key").unwrap().unwrap()).unwrap();
+    let retry = next_retry(&mut p);
     assert_eq!(retry["operation"], "events.subscribe");
+    p.response(subscription_accepted(&retry)).unwrap();
+    let fresh = follow_up(&mut p, Instant::now()).unwrap();
+    p.response(observed(fresh["request_id"].as_u64().unwrap(), "running")).unwrap();
+    assert_eq!(p.snapshot.activity, Activity::Running);
+    assert!(p.snapshot.observation_current && !p.snapshot.delivery_incomplete);
 }
+
+#[test]
+fn subscription_retries_recover_and_ignore_expired_attempt_replies() {
+    let mut p = event_control();
+    let failed = follow_up(&mut p, Instant::now()).unwrap();
+    let failure_time = Instant::now();
+    p.response(packet(failed["request_id"].as_u64().unwrap(), "failure", "completed")).unwrap();
+    assert!(p.snapshot.delivery_incomplete);
+    assert!(follow_up(&mut p, failure_time + Duration::from_millis(100)).is_none());
+    let mut timed_out = next_retry(&mut p);
+    for _ in 0..35 {
+        assert!(follow_up(&mut p, Instant::now() + Duration::from_secs(9)).is_none());
+        expire_read(&mut p, timed_out["request_id"].as_u64().unwrap());
+        timed_out = next_retry(&mut p);
+    }
+    expire_read(&mut p, timed_out["request_id"].as_u64().unwrap());
+    let newer = next_retry(&mut p);
+    p.response(subscription_accepted(&timed_out)).unwrap();
+    assert!(p.snapshot.subscription.is_none());
+    assert!(follow_up(&mut p, Instant::now() + Duration::from_secs(9)).is_none());
+    p.response(subscription_accepted(&newer)).unwrap();
+    assert_eq!(p.snapshot.subscription, newer["request_id"].as_u64());
+    assert!(p.snapshot.delivery_incomplete);
+    assert_eq!(p.snapshot.activity, Activity::Unknown);
+    let fresh = follow_up(&mut p, Instant::now()).unwrap();
+    p.response(observed(fresh["request_id"].as_u64().unwrap(), "running")).unwrap();
+    assert_eq!(p.snapshot.activity, Activity::Running);
+    assert!(!p.snapshot.delivery_incomplete);
+}
+#[test]
+fn baseline_failure_and_timeout_retry_without_accepting_a_late_sample() {
+    let mut p = event_control();
+    let subscribe = follow_up(&mut p, Instant::now()).unwrap();
+    expire_read(&mut p, subscribe["request_id"].as_u64().unwrap());
+    let subscribe = next_retry(&mut p);
+    p.response(subscription_accepted(&subscribe)).unwrap();
+    assert!(p.snapshot.delivery_incomplete);
+    let first = follow_up(&mut p, Instant::now()).unwrap()["request_id"].as_u64().unwrap();
+    let failed_at = Instant::now();
+    p.response(packet(first, "failure", "completed")).unwrap();
+    assert!(follow_up(&mut p, failed_at + Duration::from_millis(100)).is_none());
+    let second = next_retry(&mut p)["request_id"].as_u64().unwrap();
+    expire_read(&mut p, second);
+    assert_eq!(p.snapshot.observation_failure.as_ref().unwrap().request_id, second);
+    let third = next_retry(&mut p)["request_id"].as_u64().unwrap();
+    assert!(follow_up(&mut p, Instant::now() + Duration::from_secs(9)).is_none());
+    p.response(observed(second, "idle")).unwrap();
+    assert_eq!(p.snapshot.activity, Activity::Unknown);
+    assert!(p.snapshot.delivery_incomplete && !p.snapshot.observation_current);
+    p.response(observed(third, "attention")).unwrap();
+    assert_eq!(p.snapshot.activity, Activity::Attention);
+    assert!(!p.snapshot.delivery_incomplete && p.snapshot.observation_current);
+    assert!(follow_up(&mut p, Instant::now() + Duration::from_secs(9)).is_none());
+}
+
+#[test]
+fn partial_ordered_event_can_supersede_a_baseline_without_stalling_recovery() {
+    let mut p = event_control();
+    let subscribe = follow_up(&mut p, Instant::now()).unwrap();
+    expire_read(&mut p, subscribe["request_id"].as_u64().unwrap());
+    let subscribe = next_retry(&mut p);
+    p.response(subscription_accepted(&subscribe)).unwrap();
+    let mut event = hello();
+    event["subscription_id"] = subscribe["request_id"].clone();
+    event["source"] = json!({"kind":"runner","owner":"observation"});
+    event["event_type"] = json!("runner.observation.changed");
+    event["sequence"] = json!(1);
+    event["payload"]["observation"] = observation();
+    p.notification(event.clone()).unwrap();
+    assert!(p.snapshot.delivery_incomplete);
+    let baseline = follow_up(&mut p, Instant::now()).unwrap()["request_id"].as_u64().unwrap();
+    p.written_bytes = p.queued_bytes;
+    event["sequence"] = json!(2);
+    event["payload"]["observation"] = json!({"observation_unavailable":true,"activity":"attention"});
+    p.notification(event).unwrap();
+    p.response(observed(baseline, "idle")).unwrap();
+    assert_eq!(p.snapshot.activity, Activity::Attention);
+    assert!(p.snapshot.delivery_incomplete && !p.snapshot.observation_current);
+    let retry = next_retry(&mut p)["request_id"].as_u64().unwrap();
+    p.response(observed(retry, "running")).unwrap();
+    assert_eq!(p.snapshot.activity, Activity::Running);
+    assert!(p.snapshot.observation_current && !p.snapshot.delivery_incomplete);
+}
+
 #[test]
 fn observation_events_publish_each_new_snapshot_and_keep_explicit_observe() {
     let mut p = Protocol::new(42, "expected".into());
@@ -247,13 +430,13 @@ fn observation_events_publish_each_new_snapshot_and_keep_explicit_observe() {
     let initial = serde_json::to_value(&p.snapshot).unwrap();
     assert_eq!(initial["activity"], "mixed");
     assert_eq!(initial["observation"]["issue_run_activity_groups"], json!({"active":1,"suspended":2}));
-    p.follow_up("private-key").unwrap().unwrap();
+    follow_up(&mut p, Instant::now()).unwrap();
     let mut subscribed = packet(2, "accepted", "completed");
     subscribed["api_version"] = json!(1);
     subscribed["subscription_id"] = json!(2);
     subscribed["event_types"] = json!(["runner.observation.changed"]);
     p.response(subscribed).unwrap();
-    p.follow_up("private-key").unwrap().unwrap();
+    follow_up(&mut p, Instant::now()).unwrap();
     p.written_bytes = p.queued_bytes;
     let mut event = hello();
     event.as_object_mut().unwrap().extend(json!({"subscription_id":2,"sequence":1,
@@ -270,7 +453,7 @@ fn observation_events_publish_each_new_snapshot_and_keep_explicit_observe() {
     p.response(full).unwrap();
     assert_eq!(p.snapshot.activity, Activity::Running);
     assert!(p.snapshot.observation_current);
-    assert!(p.follow_up("private-key").unwrap().is_none());
+    assert!(follow_up(&mut p, Instant::now()).is_none());
     for (sequence, state, groups) in [
         (2, "suspended", Value::Null),
         (3, "running", Value::Null),
@@ -294,7 +477,7 @@ fn observation_events_publish_each_new_snapshot_and_keep_explicit_observe() {
     assert_eq!(p.snapshot.observation_serial, serial + 5);
     assert_eq!(p.snapshot.activity, Activity::Attention);
     assert!(!p.snapshot.observation_current && p.snapshot.observation.is_none() && p.observed_at.is_none());
-    assert!(p.follow_up("private-key").unwrap().is_none());
+    assert!(follow_up(&mut p, Instant::now()).is_none());
     p.request(None, "private-key").unwrap();
     let mut explicit = packet(4, "accepted", "completed");
     explicit["observation"] = observation();
@@ -304,6 +487,43 @@ fn observation_events_publish_each_new_snapshot_and_keep_explicit_observe() {
     assert_eq!(p.snapshot.activity, Activity::Suspended);
     assert!(p.snapshot.observation_current && p.observed_at.is_some());
 }
+#[test]
+fn fatal_event_read_failures_stop_recovery() {
+    for code in ["AUTHENTICATION_FAILED", "SESSION_IDENTITY_MISMATCH", "UNSUPPORTED_VERSION", "INVALID_REQUEST"] {
+        let mut p = event_control();
+        let subscribe = follow_up(&mut p, Instant::now()).unwrap();
+        let mut rejected = packet(subscribe["request_id"].as_u64().unwrap(), "rejected", "completed");
+        rejected["code"] = json!(code);
+        let error = p.response(rejected).unwrap_err();
+        p.disconnect(error);
+        assert!(follow_up(&mut p, Instant::now() + Duration::from_secs(9)).is_none());
+    }
+    let mut p = event_control();
+    let request = follow_up(&mut p, Instant::now()).unwrap();
+    let mut invalid = subscription_accepted(&request);
+    invalid["subscription_id"] = json!(99);
+    assert!(p.response(invalid).is_err());
+
+    let mut p = event_control();
+    let subscribe = follow_up(&mut p, Instant::now()).unwrap();
+    p.response(subscription_accepted(&subscribe)).unwrap();
+    let baseline = follow_up(&mut p, Instant::now()).unwrap()["request_id"].as_u64().unwrap();
+    let mut rejected = packet(baseline, "rejected", "completed");
+    rejected["code"] = json!("INVALID_REQUEST");
+    let error = p.response(rejected).unwrap_err();
+    p.disconnect(error);
+    assert!(follow_up(&mut p, Instant::now() + Duration::from_secs(9)).is_none());
+}
+
+#[test]
+fn session_closure_cancels_scheduled_subscription_recovery() {
+    let mut p = event_control();
+    let subscribe = follow_up(&mut p, Instant::now()).unwrap();
+    expire_read(&mut p, subscribe["request_id"].as_u64().unwrap());
+    p.disconnect("Runner control closed");
+    assert!(follow_up(&mut p, Instant::now() + Duration::from_secs(9)).is_none());
+}
+
 #[test]
 fn malformed_optional_mixed_groups_keep_the_full_observation() {
     let mut value = observation();

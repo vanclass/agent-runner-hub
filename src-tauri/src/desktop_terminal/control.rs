@@ -327,10 +327,9 @@ impl Protocol {
         self.snapshot.observation = None;
         self.snapshot.activity = Activity::Unknown;
         self.observed_at = None;
-        self.retire_delivery();
+        self.close_event_delivery();
         #[cfg(windows)]
         self.images.clear();
-        self.events = events::Delivery::default();
         Ok(())
     }
     fn request(&mut self, command: Option<String>, key: &str) -> Result<Vec<u8>, &'static str> {
@@ -447,12 +446,11 @@ impl Protocol {
             return Err("Runner control response identity mismatch");
         }
         let id = packet["request_id"].as_u64().ok_or("Malformed control response")?;
-        let pending = self.pending.get(&id).ok_or("Unexpected control response")?;
-        let pending_expired = pending.completion_expired;
-        let observing = pending.kind == RequestKind::Observe;
-        let status = packet["status"].as_str().ok_or("Malformed control result")?;
         let phase = packet["phase"].as_str();
-        let finished = phase == Some("completed") || (phase.is_none() && matches!(status, "failure" | "rejected"));
+        let finished = phase == Some("completed") || (phase.is_none()
+            && matches!(packet["status"].as_str(), Some("failure" | "rejected")));
+        if self.discard_retired_read_reply(id, finished) { return Ok(()); }
+        let status = packet["status"].as_str().ok_or("Malformed control result")?;
         let state = match (phase, status) {
             (Some("queued"), "accepted") => "queued",
             (Some("awaiting_interaction"), "pending-interaction") => "pending-interaction",
@@ -462,6 +460,9 @@ impl Protocol {
             (None, "rejected" | "failure") => status,
             _ => return Err("Malformed control result phase"),
         };
+        let pending = self.pending.get(&id).ok_or("Unexpected control response")?;
+        let pending_expired = pending.completion_expired;
+        let observing = pending.kind == RequestKind::Observe;
         if pending_expired && !finished { return Ok(()); }
         if pending.kind == RequestKind::Geometry {
             if finished {
@@ -482,13 +483,14 @@ impl Protocol {
             let was_front = self.completion_head().map(|(id, _)| id) == Some(id);
             self.pending.remove(&id);
             if was_front { self.restart_completion_clock(); }
-            self.subscription_reply(id, &packet);
-            return Ok(());
+            return self.subscription_reply(id, state, &packet);
         }
-        let superseded = id <= self.observation_request_cutoff;
+        if pending.kind == RequestKind::Subscribe && state == "pending-interaction" {
+            return Err("Unexpected Runner event subscription interaction");
+        }
+        let superseded = id <= self.observation_request_cutoff || self.awaiting_event_coverage();
         let observation_code = (observing && finished && state != "accepted").then(|| result_code(&packet)).flatten();
-        if matches!(observation_code.as_deref(), Some("AUTHENTICATION_FAILED" | "SESSION_IDENTITY_MISMATCH"
-            | "UNSUPPORTED_VERSION" | "INVALID_REQUEST" | "REQUEST_ID_NOT_INCREASING")) {
+        if observing && finished && state != "accepted" && events::fatal_read_failure(&packet) {
             return Err("Runner rejected the observation protocol");
         }
         if observing && finished && !superseded {
@@ -567,14 +569,14 @@ impl Protocol {
                 }
             }
         }
-        if observing && finished && state == "accepted" && !(pending_expired && superseded) {
-            self.discover_capabilities(&packet["capabilities"]);
-            if !superseded { self.complete_observation(); }
-            self.discover_events(&packet["capabilities"]);
+        if observing && finished {
+            self.observation_finished(id, state == "accepted", superseded);
+            if state == "accepted" && !(pending_expired && superseded) {
+                self.discover_capabilities(&packet["capabilities"]);
+                self.discover_events(&packet["capabilities"]);
+            }
         }
-        if self.awaiting_event_coverage() {
-            self.snapshot.activity = Activity::Unknown;
-        }
+        self.cancel_unknown_refresh();
         Ok(())
     }
     fn apply_observation(snapshot: &mut Snapshot, observed_at: &mut Option<Instant>, value: &Value,
@@ -619,8 +621,9 @@ impl Protocol {
     }
     fn expired(&self) -> bool {
         // The queued acknowledgement does not indicate when Runner starts processing.
-        self.completion_head().is_some_and(|(_, pending)| !pending.awaiting_interaction
-            && !(pending.kind == RequestKind::Observe && self.snapshot.state == "connecting")
+        self.completion_head().is_some_and(|(id, pending)| !pending.awaiting_interaction
+            && !(pending.kind == RequestKind::Observe && self.snapshot.state == "connecting"
+                && !self.timed_event_observation(id))
             && pending.started.elapsed() > pending.feature.as_ref().map_or(COMPLETION_TIMEOUT, |r| r.wait_limit()))
     }
     fn expire_completion(&mut self) -> bool {
@@ -631,6 +634,11 @@ impl Protocol {
             self.snapshot.observation_failure = Some(ObservationFailure {
                 request_id: id, status: "timeout".into(), phase: None, code: Some(CODE.into()),
             });
+        }
+        if self.retire_timed_event_read(id) {
+            self.pending.remove(&id);
+            self.restart_completion_clock();
+            return true;
         }
         for (state, code) in self.snapshot.results.iter_mut().filter(|r| r.id == id).map(|r| (&mut r.state, &mut r.code))
             .chain(self.snapshot.references.results.iter_mut().filter(|r| r.id == id).map(|r| (&mut r.state, &mut r.code)))
@@ -650,7 +658,7 @@ impl Protocol {
     }
     fn disconnect(&mut self, detail: &str) {
         let unverified = self.snapshot.observation.is_none();
-        self.retire_delivery();
+        self.close_event_delivery();
         self.snapshot.state = "disconnected".into();
         self.snapshot.detail = Some(if unverified {
             format!("{detail}. The installed Runner launch entry must retain the inherited control pipes in the created process before Hub can connect.")
