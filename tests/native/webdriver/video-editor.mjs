@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { defineNativeCase, BlockedPrerequisite } from '../../../tools/native-probe/case.mjs';
+import { defineNativeCase, BlockedPrerequisite, UnverifiedObservation } from '../../../tools/native-probe/case.mjs';
 import { HubActions } from './hub-actions.mjs';
 import { readyInstalledHub, stopWatching, visibleConnection } from './runner-flow.mjs';
 import { providerWorkCase } from './provider-switch.mjs';
@@ -210,6 +210,116 @@ const format = editor + ' .video-editor-export select';
       await stopWatching(browser);
       return settle();
     },
+  });
+}
+
+async function watchPresentedFrames(browser) {
+  await browser.execute(selector => {
+    const state = window.videoEditorFrames = { frames: [], seeks: 0 };
+    const observer = new MutationObserver(() => {
+      const media = document.querySelector(selector);
+      if (!media) return;
+      observer.disconnect();
+      state.supported = typeof media.requestVideoFrameCallback === 'function';
+      if (!state.supported) return;
+      media.addEventListener('seeking', () => { state.seeks += 1; });
+      const record = (_, { mediaTime, presentedFrames }) => {
+        state.frames.push({ mediaTime, presentedFrames });
+        media.requestVideoFrameCallback(record);
+      };
+      media.requestVideoFrameCallback(record);
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+  }, video);
+}
+
+async function presentedFrames(browser) {
+  const observation = await browser.execute(selector => {
+    const media = document.querySelector(selector);
+    return { ...window.videoEditorFrames, seeking: media.seeking, paused: media.paused, clock: media.currentTime };
+  }, video);
+  if (!observation.supported) throw new UnverifiedObservation('WebView2 frame presentation callbacks are unavailable');
+  return observation;
+}
+
+async function frameStep(hub, key, expected, offset, boundary = false) {
+  const { browser } = hub;
+  const before = await presentedFrames(browser);
+  const handled = await browser.execute((selector, key) => !document.querySelector(selector).dispatchEvent(
+    new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })), editor + ' .video-editor-workspace', key);
+  assert.ok(handled, 'The editor did not handle ' + key);
+  if (!boundary) await hub.wait(async () => {
+    const current = await presentedFrames(browser);
+    return !current.seeking && current.frames.length > before.frames.length;
+  }, 'No new presented frame for ' + key + ' at source PTS ' + expected).catch(async error => {
+    throw new UnverifiedObservation(error.message + ': ' + JSON.stringify(await presentedFrames(browser)));
+  });
+  const after = await presentedFrames(browser);
+  assert.ok(after.paused && !after.seeking, JSON.stringify(after));
+  if (boundary) assert.equal(after.seeks, before.seeks, 'A boundary shortcut initiated a seek');
+  const frames = after.frames.slice(boundary ? before.frames.length - 1 : before.frames.length);
+  for (const { mediaTime } of frames) assert.ok(Math.abs(mediaTime + offset - expected) < .001,
+    JSON.stringify({ key, expected, actual: mediaTime + offset, clock: after.clock }));
+  return { key, expected, mediaTimes: frames.map(frame => frame.mediaTime), boundary };
+}
+
+async function checkFrameSequence(hub, points, offset) {
+  const steps = [];
+  const step = async (key, index, boundary) => steps.push(await frameStep(hub, key, points[index], offset, boundary));
+  await step(',', 0, true);
+  await step('.', 1);
+  await step('.', 2);
+  await step(',', 1);
+  await step(',', 0);
+
+  await hub.dom.click(editor + ' .video-editor-modes button:last-child');
+  for (const index of [3, 6]) {
+    await seek(hub, points[index] - points[0], points[index] - offset);
+    await hub.dom.click(split);
+  }
+  const clickSegment = index => hub.browser.execute((selector, index) => {
+    document.querySelectorAll(selector)[index].click();
+  }, segment, index);
+  await clickSegment(1);
+  await hub.dom.click(remove);
+  const count = () => hub.browser.execute(selector => document.querySelectorAll(selector).length, segment);
+  assert.equal(await count(), 2, 'The middle segment was not removed');
+  await step(',', 2);
+  await step('.', 6);
+  for (let index = 7; index < points.length; index += 1) await step('.', index);
+  await step('.', points.length - 1, true);
+  return steps;
+}
+
+export function videoEditorFrameNavigation({ runnerRoot, source, probe, choose, settle }) {
+  return defineNativeCase({
+    id: 'video-editor-frame-navigation', presentation: 'focus-required',
+    async ready(browser) {
+      if (!choose || !settle) throw new BlockedPrerequisite('A dedicated Computer Use chooser is required.');
+      await readyInstalledHub(browser, runnerRoot);
+    },
+    async run(browser, target) {
+      const hub = new HubActions(browser);
+      const points = probe.video_frame_pts;
+      assert.equal(probe.metadata.sha256, await digest(source));
+      assert.ok(points.length >= 8 && points[0] > 0 && points[0] === probe.source_range.start);
+      assert.ok(points[1] > points[0] && points[2] > points[1]);
+      assert.ok(Math.abs((points[2] - points[1]) - (points[1] - points[0])) > .01);
+      await enter(hub);
+      await watchPresentedFrames(browser);
+      await choose({ target, file: source, kind: 'open', trigger: () => hub.dom.click(openButton) });
+      await hub.wait(async () => (await hub.dom.state(transport))?.disabled === false,
+        'The selected VFR video did not become playable in WebView2');
+      const loaded = await playback(browser);
+      assert.match(loaded.source, /^https?:\/\/asset\.localhost\//);
+      await hub.wait(async () => (await presentedFrames(browser)).frames.length > 0,
+        'WebView2 did not report the initially presented frame').catch(error => { throw new UnverifiedObservation(error.message); });
+      const offset = points[0] - loaded.time;
+      const steps = await checkFrameSequence(hub, points, offset);
+      await hub.dom.click(close);
+      return { sourceFramePts: points, offset, removed: { start: points[3], end: points[6] }, steps };
+    },
+    async settle(browser) { await stopWatching(browser); return settle(); },
   });
 }
 
