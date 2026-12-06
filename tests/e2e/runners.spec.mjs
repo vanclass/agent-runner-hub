@@ -1087,7 +1087,7 @@ async function configure(page) {
   await expect.poll(() => page.evaluate(() => window.__nativeFixture.acknowledgements.length)).toBeGreaterThan(0);
 }
 
-test('opens Workloads directly by click and keyboard in both menu layouts', async ({ page }) => {
+test('opens Work History from Work by click and keyboard in both menu layouts', async ({ page }) => {
   await transport(page);
   await configure(page);
   await page.evaluate(() => {
@@ -1099,20 +1099,30 @@ test('opens Workloads directly by click and keyboard in both menu layouts', asyn
       return window.workloadOpens.length === 3 ? Promise.reject('Management window unavailable') : Promise.resolve();
     };
   });
-  const work = page.getByRole('button', { name: 'Workloads', exact: true });
+  const work = page.getByRole('button', { name: 'Work', exact: true });
+  const panel = page.locator('#application-menu-panel');
+  const history = panel.getByRole('menuitem', { name: 'Work History' });
   await page.locator('[data-menu-trigger="runner"]').click();
   await work.hover();
-  await expect(page.locator('#application-menu-panel')).toBeVisible();
+  const entries = panel.getByRole('menuitem');
+  await expect(entries).toHaveCount(2);
+  await expect(entries.nth(0)).toHaveAccessibleName('Notifications');
+  await expect(entries.nth(1)).toHaveAccessibleName('Work History');
   expect(await page.evaluate(() => window.workloadOpens)).toEqual([]);
-  await expect(work).not.toHaveAttribute('aria-haspopup');
-  await work.click();
-  await expect(page.locator('#application-menu-panel')).toHaveCount(0);
-  await work.press('Enter');
+  await history.click();
+  await expect(panel).toHaveCount(0);
+  await expect(work).toBeFocused();
+  await work.press('ArrowDown');
+  await page.keyboard.press('End');
+  await expect(history).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(work).toBeFocused();
   await page.setViewportSize({ width: 440, height: 740 });
-  await page.locator('[data-menu-trigger="compact"]').click();
-  const item = page.getByRole('menuitem', { name: 'Workloads' });
-  await expect(item).not.toHaveAttribute('aria-haspopup');
-  await item.press('Space');
+  const compact = page.locator('[data-menu-trigger="compact"]');
+  await compact.click();
+  await panel.getByRole('menuitem', { name: 'Work', exact: true }).press('ArrowRight');
+  await history.press('Space');
+  await expect(compact).toBeFocused();
   await expect(page.locator('.application-menu [role="alert"]')).toHaveText('Management window unavailable');
   expect(await page.evaluate(() => window.workloadOpens.map(args => Object.keys(args).sort())))
     .toEqual(Array.from({ length: 3 }, () => ['appearance', 'root']));

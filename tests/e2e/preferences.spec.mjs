@@ -261,7 +261,7 @@ test('saved Korean is ready for the first rendered shell and survives a new page
   await next.close();
 });
 for (const { group, entry, taller } of [
-  { group: 'settings', entry: 'notification-sounds', taller: 'flyout' },
+  { group: 'work', entry: 'notification-sounds', taller: 'flyout' },
   { group: 'view', entry: 'terminal-theme', taller: 'flyout' },
   { group: 'settings', entry: 'language', taller: 'parent' },
 ]) {
@@ -303,7 +303,7 @@ test('application menu follows the active trigger during pointer and keyboard na
 
 test('application menu fits an open flyout after resize', async ({ page }) => {
   await page.goto('/tests/fixtures/hub.html');
-  await openAppEntry(page, 'settings', 'notification-sounds');
+  await openAppEntry(page, 'work', 'notification-sounds');
   await page.setViewportSize({ width: 560, height: 220 });
   const parent = page.locator('#application-menu-panel');
   const flyout = page.locator('#application-menu-flyout');
@@ -355,6 +355,14 @@ test('application menu retains compact pointer and keyboard navigation', async (
   await expect(appItem(page, 'back')).toBeFocused();
   await page.keyboard.press('ArrowLeft');
   await expect(appItem(page, 'runner')).toBeFocused();
+  await appItem(page, 'work').click();
+  await expect(appItem(page, 'workloads')).toHaveAttribute('aria-disabled', 'true');
+  await appItem(page, 'notification-sounds').press('ArrowRight');
+  await expect(appItem(page, 'userRequest')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(appItem(page, 'notification-sounds')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(appItem(page, 'work')).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(parent).toHaveCount(0);
   await expect(compact).toBeFocused();
@@ -499,6 +507,9 @@ for (const language of ['en', 'ko']) for (const theme of ['light', 'black']) {
     await moveTo(page, item('retention'));
     await expect(flyout).toHaveCount(0);
     await expect(dialogs).toHaveCount(0);
+    await expect(item('notification-sounds')).toHaveCount(0);
+    await moveTo(page, trigger('work'));
+    await enterPanel('work', 'notification-sounds');
     await moveTo(page, item('notification-sounds'));
     await clickBranch('notification-sounds', 'open-sound-folder');
     await enterFlyout('notification-sounds', 'userRequest');
@@ -512,7 +523,7 @@ for (const language of ['en', 'ko']) for (const theme of ['light', 'black']) {
     await expect(flyout).toBeVisible();
     await page.mouse.click(5, 200);
     await expect(parent).toHaveCount(0);
-    await expect(trigger('settings')).toBeFocused();
+    await expect(trigger('work')).toBeFocused();
     await expect(flyout).toHaveCount(0);
 
     await trigger('runner').click();
@@ -545,14 +556,14 @@ for (const language of ['en', 'ko']) for (const theme of ['light', 'black']) {
     await seed(page, JSON.stringify({ ...defaults, language, theme }));
     await page.goto('/tests/fixtures/hub.html');
     const nav = page.locator('.application-menu');
-    const names = language === 'en' ? ['Runner', 'Project', 'Workloads', 'Tools', 'View', 'Settings', 'Help']
-      : ['러너', '프로젝트', '작업 이력', '도구', '보기', '설정', '도움말'];
+    const names = language === 'en' ? ['Runner', 'Project', 'Work', 'Tools', 'View', 'Settings', 'Help']
+      : ['러너', '프로젝트', '작업', '도구', '보기', '설정', '도움말'];
     await expect(nav.locator('.application-menu-trigger:visible')).toHaveText(names);
     await appTrigger(page, 'runner').focus();
     await page.keyboard.press('ArrowRight');
     await expect(appTrigger(page, 'project')).toBeFocused();
     await page.keyboard.press('ArrowRight');
-    await expect(appTrigger(page, 'workloads')).toBeFocused();
+    await expect(appTrigger(page, 'work')).toBeFocused();
     await page.keyboard.press('ArrowRight');
     await expect(appTrigger(page, 'tools')).toBeFocused();
     await page.keyboard.press('ArrowRight');

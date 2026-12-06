@@ -129,7 +129,7 @@ export async function prepareRunnerToast(browser, hub, mode, completionOnly = fa
     monitor = monitors.find(monitor => monitor.name.split('\\').at(-1) === display.name);
     assert.ok(monitor, 'Hub display option must name an active GDI desktop surface');
   }
-  await hub.settings.openMenu('settings');
+  await hub.settings.openMenu('work');
   await hub.dom.click('[data-menu-item="notification-sounds"]');
   if (mode !== 'disabled') {
     await hub.dom.click('[data-menu-item="notification-popups"]');

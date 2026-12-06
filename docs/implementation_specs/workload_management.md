@@ -2,7 +2,7 @@
 
 ## Window and process
 
-Workloads opens the single Windows management WebView directly on click or keyboard activation in both application menu layouts. The first open starts at All History. Closing the window hides it, and reopening preserves kind, discovery, filters, selection, decisions, management log, and active operation observers. Explicit external destinations select the corresponding discovery filter. The inventory and export destinations both select All History. Hub appearance and language apply live.
+Work → Work History opens the single Windows management WebView on click or keyboard activation in both application menu layouts. The action requires a verified Runner installation and the Windows desktop Hub. The first open starts at All History. Closing the window hides it, and reopening preserves kind, discovery, filters, selection, decisions, management log, and active operation observers. Explicit external destinations select the corresponding discovery filter. The inventory and export destinations both select All History. Hub appearance and language apply live.
 
 [Workload Management's native entry points](../../src-tauri/src/workload_management.rs) use the [shared native management host](../../src-tauri/src/management_desktop.rs) with the verified installed Runner's `workloads manage` entry and `runner.workload-management.v1` handshake. The Hub can connect to the same native process for an export without creating, activating or navigating the management WebView. Runner owns busy admission, archive publication and the accepted operation IDs.
 

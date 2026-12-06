@@ -9,7 +9,7 @@ const formats = JSON.parse(readFileSync(new URL('../../../src-tauri/src/preview_
 async function observePanelHeights(browser, { settings, dom }) {
   const observations = [];
   for (const { group, entry, taller } of [
-    { group: 'settings', entry: 'notification-sounds', taller: 'flyout' },
+    { group: 'work', entry: 'notification-sounds', taller: 'flyout' },
     { group: 'view', entry: 'terminal-theme', taller: 'flyout' },
     { group: 'settings', entry: 'language', taller: 'parent' },
   ]) {

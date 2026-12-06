@@ -85,7 +85,7 @@ async function exerciseHubPlayback(browser, runnerRoot, added, bundled) {
   await browser.execute(observePlayback);
   const playback = index => browser.execute(i => window.notificationProbe.playbacks[i], index);
 
-  await hub.settings.openMenu('settings');
+  await hub.settings.openMenu('work');
   await hub.dom.click('[data-menu-item="notification-sounds"]');
   await hub.dom.click('[data-menu-item="workCompleted"]');
   const dialog = '.notification-sound-selector[open]';

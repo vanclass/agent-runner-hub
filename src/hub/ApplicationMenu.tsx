@@ -36,16 +36,15 @@ export type ApplicationPreferences = {
   notificationSounds: NotificationSoundSettingsProps;
 };
 
-const groupLabels = { runner: 'menu.runner', project: 'project.menu', workloads: 'workloads.menu',
+const groupLabels = { runner: 'menu.runner', project: 'project.menu', work: 'menu.work',
   tools: 'menu.tools', view: 'menu.view', settings: 'menu.settings', help: 'menu.help' } as const;
 type Group = keyof typeof groupLabels;
-type MenuGroup = Exclude<Group, 'workloads'>;
 const groups = Object.keys(groupLabels) as Group[];
 type Trigger = Group | 'compact';
 type Editor = 'installation' | 'shortcuts' | 'preview' | 'video-editor';
 type Submenu = 'allocation' | 'theme' | 'terminal-theme' | 'domain' | 'language' | 'close-behavior' | 'retention' | 'notification-sounds';
 type MenuPath = {
-  trigger: Trigger; group?: MenuGroup; submenu?: Submenu; focusItem?: string;
+  trigger: Trigger; group?: Group; submenu?: Submenu; focusItem?: string;
   mouse?: 'click' | 'hover'; flyout?: Submenu;
 };
 const themes: Choice<Theme> = [{ value: 'light', label: 'preferences.light' }, { value: 'black', label: 'preferences.black' }];
@@ -133,7 +132,7 @@ export function ApplicationMenu({ workspace, projectStatus, onRestart, ...props 
     setPath(undefined);
     setEditor(undefined);
   }
-  function open(trigger: Exclude<Trigger, 'workloads'>, mouse?: MenuPath['mouse']) {
+  function open(trigger: Trigger, mouse?: MenuPath['mouse']) {
     setPath({ trigger, group: trigger === 'compact' ? undefined : trigger, mouse });
   }
   function goBack() {
@@ -160,7 +159,7 @@ export function ApplicationMenu({ workspace, projectStatus, onRestart, ...props 
       setPath(undefined);
       return;
     }
-    if (trigger && trigger !== 'workloads' && (key === 'ArrowDown' || key === 'ArrowUp')) {
+    if (trigger && (key === 'ArrowDown' || key === 'ArrowUp')) {
       event.preventDefault();
       open(trigger);
       return;
@@ -187,7 +186,7 @@ export function ApplicationMenu({ workspace, projectStatus, onRestart, ...props 
     if (!active || active === 'compact' || !['ArrowLeft', 'ArrowRight'].includes(key)) return;
     event.preventDefault();
     const next = groups[(groups.indexOf(active) + (key === 'ArrowRight' ? 1 : -1) + groups.length) % groups.length];
-    if (path && next !== 'workloads') open(next);
+    if (path) open(next);
     else {
       setPath(undefined);
       focusTrigger(next);
@@ -286,6 +285,12 @@ export function ApplicationMenu({ workspace, projectStatus, onRestart, ...props 
         }} />)}
       {projectIssue && <p role="alert">{tr(projectIssue)}</p>}
     </>,
+    work: () => <>
+      <MenuItem id="notification-sounds" label={t('notificationSounds.title')} submenu expanded={path?.flyout === 'notification-sounds'}
+        onSelect={event => openBranch(event, 'notification-sounds')} />
+      <MenuItem id="workloads" label={t('menu.workHistory')} disabled={!workloadsAvailable}
+        title={workloadsTitle} onSelect={openWorkloads} />
+    </>,
     tools: () => editorItem('video-editor', 'videoEditor.title', '▷'),
     view: () => <>
       {choiceItem('theme', 'preferences.theme', '◐', themes, props.theme)}
@@ -300,8 +305,6 @@ export function ApplicationMenu({ workspace, projectStatus, onRestart, ...props 
         value={new Intl.NumberFormat(language).format(props.retentionDays)}
         onSelect={() => setPath({ ...path!, flyout: undefined, submenu: 'retention' })} />
       {editorItem('shortcuts', 'shortcuts.title', '⌨')}
-      <MenuItem id="notification-sounds" label={t('notificationSounds.title')} submenu expanded={path?.flyout === 'notification-sounds'}
-        onSelect={event => openBranch(event, 'notification-sounds')} />
     </>,
     help: () => editorItem('preview', 'preview.help', '?'),
   };
@@ -327,11 +330,8 @@ export function ApplicationMenu({ workspace, projectStatus, onRestart, ...props 
         {group ? <>
           {path?.trigger === 'compact' && <MenuItem id="back" label={t('menu.back')} icon="‹" onSelect={goBack} />}
           {entries[group]()}
-        </> : groups.map(id => id === 'workloads'
-          ? <MenuItem key={id} id={id} label={t(groupLabels[id])} disabled={!workloadsAvailable}
-              title={workloadsTitle} onSelect={openWorkloads} />
-          : <MenuItem key={id} id={id} label={t(groupLabels[id])} submenu
-              onSelect={() => setPath({ trigger: 'compact', group: id })} />)}
+        </> : groups.map(id => <MenuItem key={id} id={id} label={t(groupLabels[id])} submenu
+          onSelect={() => setPath({ trigger: 'compact', group: id })} />)}
       </MenuPanel>
       {path?.flyout && renderSubmenu(path.flyout, true)}
     </div>;
@@ -340,18 +340,15 @@ export function ApplicationMenu({ workspace, projectStatus, onRestart, ...props 
     {path && <div aria-hidden="true" className="application-menu-shield" onClick={close} />}
     <div className="application-menu-triggers">
     {([...groups, 'compact'] as const).map(id => <button key={id} type="button" className="application-menu-trigger"
-      data-menu-trigger={id} aria-haspopup={id === 'workloads' ? undefined : 'menu'}
-      aria-expanded={id === 'workloads' ? undefined : path?.trigger === id}
-      aria-disabled={id === 'workloads' ? !workloadsAvailable : undefined}
-      title={id === 'workloads' ? workloadsTitle : undefined}
+      data-menu-trigger={id} aria-haspopup="menu"
+      aria-expanded={path?.trigger === id}
       aria-controls={path?.trigger === id ? 'application-menu-panel' : undefined}
       onPointerMove={event => {
-        if (path?.mouse && path.trigger !== id && id !== 'compact' && id !== 'workloads' && submenu !== 'retention'
+        if (path?.mouse && path.trigger !== id && id !== 'compact' && submenu !== 'retention'
           && event.pointerType === 'mouse' && !event.buttons) open(id, 'hover');
       }}
       onClick={event => {
-        if (id === 'workloads') openWorkloads();
-        else if (path?.trigger === id && path.mouse !== 'hover') close();
+        if (path?.trigger === id && path.mouse !== 'hover') close();
         else open(id, id !== 'compact' && isMouseClick(event) ? 'click' : undefined);
       }}>
       {id === 'compact' && <span aria-hidden="true">☰ </span>}{t(id === 'compact' ? 'menu.compact' : groupLabels[id])}

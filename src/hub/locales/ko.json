@@ -406,6 +406,8 @@
     "folderFailed": "알림음 폴더를 열 수 없음"
   },
   "menu": {
+    "work": "작업",
+    "workHistory": "작업 이력",
     "tools": "도구",
     "label": "앱 메뉴",
     "compact": "메뉴",

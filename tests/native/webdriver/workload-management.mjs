@@ -35,9 +35,8 @@ async function openManager(hub, compact = false) {
   const { browser } = hub;
   await browser.switchToWindow('main');
   if (compact) await hub.dom.click('[data-menu-trigger="compact"]');
-  const trigger = compact ? '[data-menu-item="workloads"]' : '[data-menu-trigger="workloads"]';
-  assert.equal(await browser.execute(selector => document.querySelector(selector).hasAttribute('aria-haspopup'), trigger), false);
-  await hub.dom.click(trigger);
+  await hub.dom.click(compact ? '[data-menu-item="work"]' : '[data-menu-trigger="work"]');
+  await hub.dom.click('[data-menu-item="workloads"]');
   assert.equal(await browser.execute(() => document.querySelector('#application-menu-panel') === null), true);
   await hub.wait(async () => (await browser.getWindowHandles()).includes(label), 'Workload Management did not open');
   await browser.switchToWindow(label);
@@ -279,7 +278,7 @@ export const workloadManagementCase = root => defineNativeCase({
     try {
       const menuOrder = await browser.execute(() => [...document.querySelectorAll('[data-menu-trigger]:not([data-menu-trigger="compact"])')]
         .map(button => button.dataset.menuTrigger));
-      assert.deepEqual(menuOrder, ['runner', 'project', 'workloads', 'view', 'settings', 'help']);
+      assert.deepEqual(menuOrder, ['runner', 'project', 'work', 'tools', 'view', 'settings', 'help']);
       const tab = await hub.tabs.add('runner');
       const tabs = await browser.execute(() => [...document.querySelectorAll('.runner-row')].map(row => row.dataset.runnerId));
       await openManager(hub);

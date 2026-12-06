@@ -17,7 +17,7 @@ async function checkExportNotification(page, row, notice, expect) {
   const cards = () => page.evaluate(() => window.exportFixture.cards);
   await send(notice);
   expect(await cards()).toEqual([]);
-  await openAppEntry(page, 'settings', 'notification-sounds');
+  await openAppEntry(page, 'work', 'notification-sounds');
   await appItem(page, 'notification-popups').click();
   await appItem(page, 'work-display-2').click();
   await appItem(page, 'work-copy-revision').click();
@@ -186,7 +186,7 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
       await create(page);
       const id = await activeFixtureSession(page);
       const row = page.locator('.runner-row').first();
-      await page.getByRole('button', { name: 'Workloads', exact: true }).click();
+      await openAppEntry(page, 'work', 'workloads');
       await page.evaluate(() => { window.exportFixture.collision = true; });
       await publishExportWork(page, id, 1, 'active');
       await tabAction(row, 'export');
@@ -230,7 +230,7 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
       };
     });
     await configure(page);
-    await openAppEntry(page, 'settings', 'notification-sounds');
+    await openAppEntry(page, 'work', 'notification-sounds');
     await appItem(page, 'notification-popups').click();
     await page.keyboard.press('Tab');
     const draft = page.locator('.composer textarea');
@@ -290,7 +290,7 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     await update([]);
     await expect.poll(cards).toEqual([]);
     await chooseAppPreference(page, 'settings', 'language', 'ko');
-    await openAppEntry(page, 'settings', 'notification-sounds');
+    await openAppEntry(page, 'work', 'notification-sounds');
     await expect(page.getByRole('group', { name: '데스크톱 알림', exact: true })).toBeVisible();
     await expect(appItem(page, 'notification-popups')).toHaveAccessibleName('알림 팝업');
     await appItem(page, 'notification-popups').click();
@@ -367,7 +367,7 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     }, [...fixtureWav()]);
 
     await configure(page);
-    await openAppEntry(page, 'settings', 'notification-sounds');
+    await openAppEntry(page, 'work', 'notification-sounds');
     await expect(page.getByRole('group', { name: 'Desktop Notifications', exact: true })).toBeVisible();
     await expect(appItem(page, 'notification-popups')).toHaveAccessibleName('Notification Popups');
     await expect(appItem(page, 'notification-popups')).toContainText('Do not show');
@@ -427,7 +427,7 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
 
     const save = async (category, sound) => {
       const beforePreview = await started();
-      if (!await appItem(page, category).isVisible()) await openAppEntry(page, 'settings', 'notification-sounds');
+      if (!await appItem(page, category).isVisible()) await openAppEntry(page, 'work', 'notification-sounds');
       await appItem(page, category).click();
       const dialog = page.locator('.notification-sound-selector[open]');
       await dialog.getByRole('option', { name: sound, exact: true }).click();
@@ -632,7 +632,7 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     await firstRow.locator('.nav-row').click();
     await expect(firstUnread).toHaveCount(0);
     await home.click();
-    await openAppEntry(page, 'settings', 'notification-sounds');
+    await openAppEntry(page, 'work', 'notification-sounds');
     await page.evaluate(() => {
       window.displayOptions = [{ number: 1, primary: false, name: 'DISPLAY6' }, { number: 2, primary: true, name: 'DISPLAY1' }];
       return window.toastEvent('desktop-notification-displays-changed');

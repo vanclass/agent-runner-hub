@@ -406,6 +406,8 @@
     "folderFailed": "Could not open the sound folder"
   },
   "menu": {
+    "work": "Work",
+    "workHistory": "Work History",
     "tools": "Tools",
     "label": "Application menus",
     "compact": "Menu",
