@@ -25,7 +25,7 @@ import { runnerPoolCase } from '../../tests/native/webdriver/runner-pool.mjs';
 import { runnerTabMenu } from '../../tests/native/webdriver/runner-tab-menu.mjs';
 import { providerSwitchCase, providerWorkCase } from '../../tests/native/webdriver/provider-switch.mjs';
 import { menuPresentation } from '../../tests/native/webdriver/menu-presentation.mjs';
-import { videoEditorDuringCommand } from '../../tests/native/webdriver/video-editor.mjs';
+import { videoEditorDuringCommand, videoEditorDuringProviderWork } from '../../tests/native/webdriver/video-editor.mjs';
 import { quickSettings } from '../../tests/native/webdriver/quick-settings.mjs';
 import { runnerIssueSubmission, taskTargetRelease } from '../../tests/native/webdriver/runner-issue-submission.mjs';
 import { taskInterruptCase } from '../../tests/native/webdriver/task-interrupt-resume.mjs';
@@ -82,6 +82,7 @@ export async function runProbe(args, { smoke = false } = {}) {
   cases.push(claudeResumptionCase(runnerRoot));
   cases.push(menuPresentation(runnerRoot));
   if (process.platform === 'win32') cases.push(videoEditorDuringCommand(runnerRoot));
+  if (process.platform === 'win32' && process.arch === 'x64') cases.push(videoEditorDuringProviderWork(runnerRoot));
   cases.push(quickSettings(runnerRoot));
   cases.push(taskInterruptCase(runnerRoot, values.get('--task-target')));
   cases.push(taskTargetRelease(runnerRoot, values.get('--task-target'), values.get('--task-next-target')));

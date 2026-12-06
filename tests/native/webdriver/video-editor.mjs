@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { defineNativeCase, BlockedPrerequisite } from '../../../tools/native-probe/case.mjs';
 import { HubActions } from './hub-actions.mjs';
 import { readyInstalledHub, stopWatching, visibleConnection } from './runner-flow.mjs';
+import { providerWorkCase } from './provider-switch.mjs';
 
 const editor = '.video-editor[open]';
 const video = editor + ' video';
@@ -177,4 +178,38 @@ export function videoEditorDuringCommand(runnerRoot) {
       } finally { await stopWatching(browser); }
     },
   });
+}
+
+async function observeProviderWorkWithEditor(hub, observeActive) {
+  const runnerState = () => hub.browser.execute(() => ({
+    tabs: [...document.querySelectorAll('.runner-row')].map(row => row.dataset.runnerId),
+    sessions: Object.keys(window.__wg3Observation.snapshots).sort(),
+  }));
+  const runners = await runnerState();
+  const before = await observeActive('before opening the editor');
+  let ready;
+  try {
+    await enter(hub);
+    ready = await observeActive('after native media status reached ready');
+    assert.deepEqual(await runnerState(), runners, 'Opening the editor changed Runner tabs or sessions');
+  } catch (error) {
+    const install = await hub.dom.state(editor + ' .video-editor-empty button');
+    if (install) throw new BlockedPrerequisite('Installed Runner media tools are required: ' + install.text);
+    const issue = await hub.dom.state(editor + ' .video-editor-issue');
+    if (issue) error.message += ' / ' + issue.text;
+    throw error;
+  } finally {
+    if (ready || await hub.dom.state(editor)) {
+      await hub.dom.click(close);
+      await hub.wait(async () => !await hub.dom.state(editor), 'Editor did not close during Provider work');
+    }
+  }
+  const closed = await observeActive('after closing the editor');
+  assert.deepEqual(await runnerState(), runners, 'Closing the editor changed Runner tabs or sessions');
+  return { before, ready, closed, runnerTabs: runners.tabs, runnerSessions: runners.sessions };
+}
+
+export function videoEditorDuringProviderWork(runnerRoot) {
+  const work = providerWorkCase(runnerRoot, 'runner', { duringWork: observeProviderWorkWithEditor });
+  return defineNativeCase({ ...work, id: 'video-editor-during-provider-work' });
 }

@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { defineNativeCase, BlockedPrerequisite, UnverifiedObservation } from '../../../tools/native-probe/case.mjs';
 import { HubActions } from './hub-actions.mjs';
-import { readyInstalledHub, visibleConnection, ownedConnection, inspectRequest, inspection, planRequest, stopWatching } from './runner-flow.mjs';
+import { readyInstalledHub, visibleConnection, ownedConnection, inspectRequest, inspection, planRequest, receiptEvidence, stopWatching } from './runner-flow.mjs';
 import { executionReleased, workSubmissions } from './runner-observations.mjs';
 import { mountedRunner } from './mounted-runner.mjs';
 import { sameInstallation } from './config-contract.mjs';
@@ -136,7 +136,7 @@ async function readChoices(hub, connection, provider, startup) {
     configuration: features.sessionConfig?.operations };
 }
 
-async function submitProbe(hub, connection, provider, surface, preference) {
+async function submitProbe(hub, connection, provider, surface, preference, duringWork) {
   try {
     await hub.edit('provider', providerLabels[provider]);
     await hub.wait(async () => {
@@ -155,8 +155,11 @@ async function submitProbe(hub, connection, provider, surface, preference) {
   const selected = await inspectRequest(hub.browser, connection, {
     operation: 'session_config.inspect', api_version: 1, execution_context: 'test', agent_id: provider,
   });
-  if (selected.result.state !== 'accepted' || selected.result.reply?.authentication !== 'available')
-    throw new BlockedPrerequisite('Configured test account unavailable: ' + provider + ' ' + selected.result.code);
+  if (selected.result.state !== 'accepted' || selected.result.reply?.authentication !== 'available') {
+    throw new BlockedPrerequisite('Configured test account unavailable: ' + JSON.stringify({
+      provider, ...receiptEvidence(selected).authoritative, authentication: selected.result.reply?.authentication,
+    }));
+  }
   const account = selected.result.reply.account;
   await hub.selectProviderAccount(provider, account);
   await hub.wait(async () => {
@@ -217,8 +220,13 @@ async function submitProbe(hub, connection, provider, surface, preference) {
     === root.replaceAll('\\', '/').toLowerCase(), surface + ': Quick Settings did not confirm the Direct Root');
   await hub.wait(async () => (await mountedRunner(hub.browser, 'quick-state'))?.quick,
     'Runner Quick Settings application did not settle');
-  const { result: configuredInspection } = await inspection(hub.browser, connection);
-  const configured = { inspectionRequest: configuredInspection.id, ...verifyProviderWorkSettings(configuredInspection.reply, desired) };
+  const inspected = await inspection(hub.browser, connection);
+  let configured = { inspectionRequest: inspected.result.id, ...verifyProviderWorkSettings(inspected.result.reply, desired),
+    ...(duringWork && { receipt: receiptEvidence(inspected) }) };
+  if (duringWork) {
+    console.log('HUB_PROVIDER_CONFIGURATION ' + JSON.stringify({ ...configured,
+      session: connection.session, generation: connection.generation, testAccountVerified: true }));
+  }
   assert.deepEqual(await readFile(preference.file), preference.bytes, 'Saved Direct Root changed before submission');
   if (surface === 'single-entry') {
     await hub.settings.edit('allocation', 'reuse-idle');
@@ -235,14 +243,40 @@ async function submitProbe(hub, connection, provider, surface, preference) {
   const destination = await visibleConnection(hub.browser, connection.snapshot.features.runnerRoot);
   assert.equal(destination.session, connection.session, 'Work must use the explicitly configured Runner');
   assert.equal(destination.generation, connection.generation);
-  let result, selection, snapshot, receipt, work, started, state, attempts, rejection;
-  await hub.wait(async () => {
+  let result, selection, snapshot, receipt, work, started, state, attempts, rejection, overlap, overlapError;
+  const composerState = () => mountedRunner(hub.browser, 'submission-state', { session: destination.session, instruction });
+  const running = (item, observed) => item?.admission === 'admitted' && item.terminal === false
+    && ['execution_started', 'active'].includes(item.state) && observed.observation.execution.owned_execution_alive === true;
+  const identity = item => ({
+    session: destination.session, generation: destination.generation,
+    request: item.submission_request_id, started: item.started_event_id,
+    workId: item.work_id, executionId: item.execution_id,
+  });
+  const observeActive = async stage => {
+    const activeSnapshot = await hub.observations.snapshot(destination);
+    const composer = await composerState();
+    assert.equal(composer?.generation, destination.generation);
+    assert.equal(composer.work.length, 1, 'Only the originating Work attempt may exist');
+    const [attempt] = composer.work;
+    assert.equal(attempt.matchesInstruction, true);
+    const active = attempt.evidence;
+    if (attempt.uncertain || attempt.notSent || !running(active, activeSnapshot)) {
+      throw new UnverifiedObservation('Provider execution was not observed active ' + stage);
+    }
+    assert.deepEqual(identity(active), identity(started), 'Provider work identity changed ' + stage);
+    assert.equal(attempt.requestId, started.submission_request_id);
+    const evidence = { ...identity(active), stage, event: active.event_id,
+      admission: active.admission, state: active.state, terminal: active.terminal, ownedExecutionAlive: true };
+    console.log('HUB_PROVIDER_OVERLAP ' + JSON.stringify(evidence));
+    return evidence;
+  };
+  const waitForWork = allowActive => hub.wait(async () => {
     snapshot = await hub.observations.snapshot(destination);
     const submissions = workSubmissions(snapshot).filter(r => destination.session !== connection.session
       || destination.generation !== connection.generation || !before.has(r.id));
     assert.ok(submissions.length <= 1, 'The composer must submit work at most once');
     receipt = submissions[0] ?? receipt;
-    state = await mountedRunner(hub.browser, 'submission-state', { session: destination.session, instruction });
+    state = await composerState();
     if (state?.generation !== destination.generation) return false;
     attempts = state.work.filter(({ identity }) => identity.session === destination.session
       && identity.generation === destination.generation);
@@ -259,7 +293,7 @@ async function submitProbe(hub, connection, provider, surface, preference) {
     assert.equal(work.origin, 'api');
     assert.equal(work.submission_request_id, attempt.requestId);
     assert.equal(work.observation_id, 'api:' + attempt.requestId);
-    if (work.started_event_id <= 0) return false;
+    if (!Number.isSafeInteger(work.started_event_id) || work.started_event_id <= 0) return false;
     assert.equal(work.admission, 'admitted');
     assert.equal(work.run_mode, directMode);
     assert.equal(work.work_id?.kind, 'direct_turn');
@@ -271,10 +305,9 @@ async function submitProbe(hub, connection, provider, surface, preference) {
         workId: work.work_id, executionId: work.execution_id }));
     }
     started ??= work;
-    assert.deepEqual(work.work_id, started.work_id);
-    assert.equal(work.started_event_id, started.started_event_id);
-    assert.equal(work.execution_id, started.execution_id);
+    assert.deepEqual(identity(work), identity(started), 'Original Provider work identity changed');
     selection ??= snapshot.observation?.selection;
+    if (allowActive && running(work, snapshot)) return true;
     if (!work.terminal || !executionReleased(snapshot)) return false;
     result = work;
     return true;
@@ -298,6 +331,18 @@ async function submitProbe(hub, connection, provider, surface, preference) {
     if (error instanceof assert.AssertionError || error instanceof BlockedPrerequisite) throw error;
     throw new UnverifiedObservation(error.message);
   });
+  await waitForWork(Boolean(duringWork));
+  if (duringWork) {
+    if (result) {
+      overlapError = new UnverifiedObservation('Provider work settled before Video Editor could overlap');
+    } else {
+      try { overlap = await duringWork(hub, observeActive); }
+      catch (error) { overlapError = error; }
+      await waitForWork(false);
+    }
+    console.log('HUB_PROVIDER_TERMINAL ' + JSON.stringify({ ...identity(result),
+      state: result.state, outcome: result.outcome, released: true }));
+  }
   if (surface === 'single-entry') {
     console.log('HUB_SINGLE_ENTRY_TERMINAL ' + JSON.stringify({ session: destination.session,
       generation: destination.generation, request: result.submission_request_id, workId: result.work_id,
@@ -324,13 +369,14 @@ async function submitProbe(hub, connection, provider, surface, preference) {
     return editor?.value === '' && editor.disabled === false && editor.readOnly === false;
   }, surface + ': Originating draft did not clear and settle');
   if (surface === 'runner') {
-    const settled = await mountedRunner(hub.browser, 'submission-state', { session: destination.session, instruction });
+    const settled = await composerState();
     assert.equal(settled?.generation, destination.generation);
     assert.equal(settled.submitting, false);
     assert.equal(settled.work.length, 1, 'Only one Work attempt may survive composer settlement');
     assert.equal(settled.work[0].requestId, result.submission_request_id);
     assert.equal(settled.work[0].matchesInstruction, true);
   }
+  if (overlapError) throw overlapError;
   return { provider, testAccountVerified: true, model: selection.model, request: result.submission_request_id,
     receiptState: receipt?.state ?? 'unobserved', runMode: directMode, directRootVerified: true, admitted: 1,
     marker, configured, workAttempts: attempts.length,
@@ -340,7 +386,7 @@ async function submitProbe(hub, connection, provider, surface, preference) {
       ownedExecutionAlive: snapshot.observation.execution.owned_execution_alive,
       workflowKind: snapshot.observation.execution.workflow_kind },
     executionId: result.execution_id, terminal: result.terminal, draftCleared: true, submissionSettled: true,
-    session: destination.session, generation: destination.generation, released: true };
+    session: destination.session, generation: destination.generation, released: true, ...(duringWork && { overlap }) };
 }
 
 export function providerSwitchCase(runnerRoot) {
@@ -400,7 +446,7 @@ export function providerSwitchCase(runnerRoot) {
   });
 }
 
-export function providerWorkCase(runnerRoot, surface) {
+export function providerWorkCase(runnerRoot, surface, { duringWork } = {}) {
   const runner = surface === 'runner';
   return defineNativeCase({
     id: runner ? 'provider-work-runner' : 'provider-work-single-entry', presentation: 'background',
@@ -408,6 +454,12 @@ export function providerWorkCase(runnerRoot, surface) {
     async run(browser) {
       const hub = new HubActions(browser);
       try {
+        const preference = await directPreference(runnerRoot);
+        const directory = await stat(preference.root).catch(error => {
+          throw new BlockedPrerequisite(`Saved Direct Root unavailable (${error.code}): ${preference.root}`);
+        });
+        if (!directory.isDirectory())
+          throw new BlockedPrerequisite('Saved Direct Root is not a directory: ' + preference.root);
         await hub.addRunner();
         const retained = await visibleConnection(browser, runnerRoot);
         const settings = ({ observation }) => ({
@@ -420,9 +472,8 @@ export function providerWorkCase(runnerRoot, surface) {
         try {
           const start = connection.snapshot.observation.selection.agent_id;
           if (!['codex', 'claude'].includes(start)) throw new BlockedPrerequisite('Codex or Claude startup is required');
-          const preference = await directPreference(runnerRoot);
           try {
-            const work = await submitProbe(hub, connection, 'claude', surface, preference);
+            const work = await submitProbe(hub, connection, 'claude', surface, preference, duringWork);
             assert.notEqual(work.session, retained.session);
             if (!runner) console.log('HUB_SINGLE_ENTRY_ACCEPTANCE ' + JSON.stringify(work));
             return { surface, start, ...work, retainedUnchanged: true, directPreferenceUnchanged: true };
