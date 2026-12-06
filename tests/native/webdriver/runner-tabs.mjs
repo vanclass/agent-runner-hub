@@ -134,12 +134,15 @@ export class RunnerTabs {
       if (!panel) return null;
       const bounds = panel.getBoundingClientRect();
       const body = panel.closest('.shell-body').getBoundingClientRect();
+      const rows = Array.from(panel.querySelectorAll('[data-operation-id^="restart:"]'));
       return {
         expanded: panel.dataset.expanded === 'true',
         fits: bounds.top >= body.top && bounds.left >= body.left &&
           bounds.right === body.right && bounds.bottom <= body.bottom,
         bounds: bounds.toJSON(), viewport: [innerWidth, innerHeight],
-        statuses: Array.from(panel.querySelectorAll('[data-operation-id^="restart:"]'), row => row.dataset.status),
+        count: Number(panel.querySelector('.operation-count').textContent),
+        visibleRows: rows.filter(row => row.getClientRects().length > 0).length,
+        statuses: rows.map(row => row.dataset.status),
       };
     });
   }

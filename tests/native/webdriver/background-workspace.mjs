@@ -58,21 +58,51 @@ async function observeRestartPanel(browser, hub) {
     return baseline && !baseline.fitting && !baseline.suspended &&
       baseline.fit?.rows === baseline.rows && baseline.fit?.cols === baseline.cols;
   }, 'Original terminal geometry did not settle');
+  const workspace = () => browser.execute(() => document.querySelector('.workspace').getBoundingClientRect().toJSON());
+  const baselineWorkspace = await workspace();
   const dimensions = ({ width, height, rows, cols }) => ({ width, height, rows, cols });
   await traceRestartRequests(browser);
   await tabs.restartAll();
   const states = [];
-  for (const expanded of [true, false, true]) {
+  for (const expanded of [false, true, false, true]) {
     if (states.length) await dom.click('.operation-toggle');
     const state = await browser.waitUntil(async () => {
       const progress = await tabs.inspectRestartProgress();
       return progress?.expanded === expanded && progress.fits && progress;
     }, { timeoutMsg: 'The restart panel did not expose the requested visible state' });
+    assert.equal(state.bounds.width, expanded ? 240 : 32);
+    assert.equal(state.count, state.statuses.length);
+    assert.equal(state.visibleRows, expanded ? state.count : 0);
     assert.deepEqual(dimensions(await geometry()), dimensions(baseline));
+    assert.deepEqual(await workspace(), baselineWorkspace);
     states.push(state);
   }
   assert.ok(states.some(state => state.statuses.filter(status => status === 'running').length >= 3));
-  return { geometry: dimensions(baseline), states };
+  if (process.env.HUB_RESTART_PANEL_SCREENSHOT) {
+    await browser.saveScreenshot(process.env.HUB_RESTART_PANEL_SCREENSHOT);
+  }
+  await hub.wait(async () => {
+    const statuses = (await tabs.inspectRestartProgress())?.statuses;
+    return statuses?.length === 1 && statuses[0] === 'pending';
+  }, 'Eligible Runners did not finish while the attachment kept its Runner pending');
+  const pending = '.operation-list [data-status="pending"] .operation-row';
+  await dom.click(pending);
+  const detail = await browser.execute(selector => {
+    const row = document.querySelector(selector);
+    const target = row.querySelector('.operation-target').textContent;
+    return { target, expanded: row.getAttribute('aria-expanded'),
+      fullTarget: row.parentElement.querySelector('.operation-full-target').textContent,
+      status: row.parentElement.querySelector('.operation-state').textContent,
+      iconLabel: row.querySelector('.operation-icon').getAttribute('aria-label') };
+  }, pending);
+  assert.equal(detail.expanded, 'true');
+  assert.equal(detail.fullTarget, detail.target);
+  assert.equal(detail.status, detail.iconLabel);
+  await dom.key(pending, 'Escape');
+  assert.equal(await browser.execute(() => document.querySelector('.operation-detail')), null);
+  assert.deepEqual(dimensions(await geometry()), dimensions(baseline));
+  assert.deepEqual(await workspace(), baselineWorkspace);
+  return { geometry: dimensions(baseline), workspace: baselineWorkspace, states, detail };
 }
 
 export function backgroundWorkspace(runnerRoot) {
@@ -173,10 +203,6 @@ export function backgroundWorkspace(runnerRoot) {
       const standby = await waitForStandby(browser, hub, runnerRoot, [...originals, guarded.session]);
       const sequence = (await logs.history()).records.at(-1)?.sequence ?? 0;
       const panel = await observeRestartPanel(browser, hub);
-      await hub.wait(async () => {
-        const statuses = (await tabs.inspectRestartProgress())?.statuses;
-        return statuses?.length === 1 && statuses[0] === 'pending';
-      }, 'Eligible Runners did not finish while the attachment kept its Runner pending');
       const requests = await browser.execute(() => {
         const trace = window.__restartRequests;
         trace.restore();
