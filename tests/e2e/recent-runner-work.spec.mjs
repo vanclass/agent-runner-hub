@@ -1,5 +1,54 @@
 import { test, expect } from '../../.project-config/managed/web-app-testing/fixture.mjs';
 
+test('a late update from older Work cannot withhold the new running Task recovery reference', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { RecentRunnerWork } = await import('/src/hub/RecentRunnerWork.ts');
+    const { RunnerRecovery } = await import('/src/hub/RunnerRecovery.ts');
+    const { RunnerWork } = await import('/src/hub/runnerWork.ts');
+    const { terminalWork } = await import('/tests/fixtures/work.ts');
+    const recent = new RecentRunnerWork(), identity = { session: 'runner', generation: 1 };
+    const snapshot = { features: { generation: 1, results: [] },
+      observation: { run_mode: 'task-run', target: { binding_state: 'bound', owner: 'Project', project: 'Exact' } } };
+    const read = () => recent.eligible('tab')?.selection?.taskNumber ?? null;
+    const reconcile = () => recent.reconcile('tab', control, 'root');
+    const work = new RunnerWork({ identity: () => identity }, reconcile);
+    const recovery = new RunnerRecovery(undefined, false, {
+      matchesAdmittedWork: (mode, reference) => work.matchesAdmittedWork(mode, reference),
+    }, reconcile);
+    const control = { sessionId: identity.session, observationFresh: true, snapshot, work, recovery };
+    work.observe(identity.session, 'ready', snapshot.features, 'task-run');
+    const ref = number => ({ version: 1, family: 'task-run', repository_namespace: 'project-exact',
+      task_workload_id: 'task-' + number, task_number: number });
+    const receive = (reference, disposition) => recovery.receive({ connected_version: 1, run_mode: 'task-run',
+      reference_status: 'present', reference, lifecycle: { lifecycle_version: 1, run_mode: 'task-run',
+        reference, disposition, terminal: disposition === 'completed', authoritative: true,
+        eligibility: disposition === 'completed' ? 'ineligible' : 'eligible',
+        ownership: disposition === 'in_use' ? 'in_use' : 'available' } });
+    const send = (id, event, started_event_id, fields) => work.receive({ change: 'updated',
+      work: terminalWork(id, event, { run_mode: 'task-run', started_event_id, ...fields }) });
+    const task = id => ({ work_id: { kind: 'task', id: 'task-' + id } });
+    const done = { state: 'succeeded', outcome: 'succeeded', terminal: true };
+    send(1, 1, 1, { ...task('16'), state: 'active' });
+    receive(ref('16'), 'in_use');
+    const resolvedA = read();
+    recovery.restore({ reference: ref('16'), state: 'partial' }, false);
+    send(2, 2, 0, { ...task('17'), state: 'instruction_admitted' });
+    const beforeStart = read();
+    send(2, 3, 3, { ...task('17'), state: 'active' });
+    const beforeNumber = read();
+    send(1, 4, 1, { ...task('16'), ...done });
+    receive(ref('17'), 'in_use');
+    const runningB = read();
+    send(2, 5, 3, { ...task('17'), ...done });
+    const completedB = read();
+    send(1, 4, 1, { ...task('16'), ...done });
+    return { resolvedA, beforeStart, beforeNumber, runningB, completedB, afterOlderUpdate: read() };
+  });
+  expect(result).toEqual({ resolvedA: '16', beforeStart: '16', beforeNumber: null,
+    runningB: '17', completedB: '17', afterOlderUpdate: '17' });
+});
+
 test('replacement lifecycle reconciles the exact Task and its frozen Target', async ({ page }) => {
   await page.goto('/');
   const result = await page.evaluate(async () => {

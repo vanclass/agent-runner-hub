@@ -1,7 +1,7 @@
 import type { RunnerControl, RunnerObservation } from './runnerControl';
 import type { RecoveryReference } from './RunnerRecovery';
 import { same } from './runnerConfigContract';
-import { isInputAttempt, workKey, type WorkAttempt, type WorkObservation } from './runnerWork';
+import { isInputAttempt, workKey, workStartOrder, type WorkAttempt, type WorkObservation } from './runnerWork';
 import type { ExportSelection, Target } from './workloadManagement';
 
 type WorkEvidence = Pick<RunnerControl, 'work' | 'snapshot' | 'observationFresh' | 'recovery' | 'sessionId' | 'typedRun'>;
@@ -85,7 +85,7 @@ export class RecentRunnerWork {
       : started && !!previous?.identified && previous.key === key && previous.mode === work.run_mode;
     const retained = sameWork ? previous : undefined;
     if (!retained && !started) return;
-    const start = work.started_event_id || work.event_id;
+    const start = workStartOrder(work);
     if (sameConnection && (sameWork ? work.event_id < previous.event : start <= previous.start)) return;
 
     const mode = retained?.mode ?? work.run_mode;
@@ -111,7 +111,7 @@ export class RecentRunnerWork {
     for (const attempt of control.work.presentedAttempts) {
       const work = attempt.work;
       if (!work || attempt.notSent || attempt.issueFollowup) continue;
-      const start = work.started_event_id || work.event_id;
+      const start = workStartOrder(work);
       if (start > latestStart && (control.work.hasConfirmedStart(attempt)
         || observation && control.work.hasIssueExecutionStart(attempt, observation))) {
         latest = attempt;

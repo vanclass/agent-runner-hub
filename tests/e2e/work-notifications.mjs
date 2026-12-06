@@ -124,7 +124,7 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     await checkExportNotification(page, row, await result(), expect);
   });
 
-  test('active Task Run export resolves the exact row in its frozen Target', async ({ page }) => {
+  test('Runner tab export selects the new Task as soon as its exact number arrives', async ({ page }) => {
     await exportTransport(page, transport);
     await configure(page);
     await create(page);
@@ -136,18 +136,40 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
       window.exportFixture.inventory = [{ workload: { ...workload, identity: '16' } }, { workload }];
       runner.feature.config.current.run_mode = 'task-run';
       runner.feature.config.current.target = 'project:Exact';
-      runner.connectedRecovery = { runMode: 'task-run', disposition: 'in_use',
+      runner.connectedRecovery = { runMode: 'task-run', disposition: 'completed', ineligible: true,
         reference: { version: 1, family: 'task-run', repository_namespace: 'project-original',
-          task_number: '17', task_workload_id: 'task-workload' } };
+          task_number: '16', task_workload_id: 'task-a' } };
       await fixture.publish(id);
       const reply = fixture.connectedRecovery(runner);
       fixture.notify(id, 'recovery.changed', { ...reply,
-        lifecycle: { ...reply.lifecycle, ownership: 'in_use', terminal: false } });
+        lifecycle: { ...reply.lifecycle, terminal: true } });
     }, { id, scope, workload });
-    await publishExportWork(page, id, 1, 'active', { run_mode: 'task-run', work_id: { kind: 'task', id: 'task-workload' } });
+    const taskA = { run_mode: 'task-run', terminal: true, outcome: 'succeeded', work_id: { kind: 'task', id: 'task-a' } };
+    const taskB = { run_mode: 'task-run', observation_id: 'terminal:2', work_id: { kind: 'task', id: 'task-b' } };
+    await publishExportWork(page, id, 2, 'succeeded', taskA);
     const row = page.locator('.runner-row').first();
-    await tabAction(row, 'export');
+    const menu = await openTabMenu(row);
+    const exportItem = menu.getByRole('menuitem', { name: 'Export Recent Workload' });
+    await expect(exportItem).toBeVisible();
+    await publishExportWork(page, id, 3, 'instruction_admitted', { ...taskB, started_event_id: 0 });
+    await expect(exportItem).toBeVisible();
+    await publishExportWork(page, id, 4, 'active', { ...taskB, started_event_id: 4 });
+    await expect(exportItem).toHaveCount(0);
+    await publishExportWork(page, id, 1, 'active', { ...taskA, terminal: false, outcome: 'pending' });
+    await expect(exportItem).toHaveCount(0);
+    await page.evaluate(id => {
+      const fixture = window.__nativeFixture, runner = fixture.sessions.get(id);
+      runner.connectedRecovery = { ...runner.connectedRecovery, disposition: 'in_use', ineligible: false,
+        reference: { ...runner.connectedRecovery.reference, task_number: '17', task_workload_id: 'task-b' } };
+      const reply = fixture.connectedRecovery(runner);
+      fixture.notify(id, 'recovery.changed', { ...reply,
+        lifecycle: { ...reply.lifecycle, ownership: 'in_use', terminal: false } });
+    }, id);
+    await expect(exportItem).toBeVisible();
+    await exportItem.click();
     await expect(page.locator('.workload-export-status [data-status="running"]')).toBeVisible();
+    await publishExportWork(page, id, 5, 'succeeded', { ...taskB, started_event_id: 4, terminal: true, outcome: 'succeeded' });
+    await publishExportWork(page, id, 2, 'succeeded', taskA);
     await page.evaluate(() => { window.exportFixture.rejectStart = true; });
     await tabAction(row, 'export');
     await expect(page.locator('.workload-export-status').filter({ hasText: 'Rejected' })).toContainText('WORKLOAD_EXPORT_BUSY');

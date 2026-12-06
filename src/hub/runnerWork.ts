@@ -37,6 +37,10 @@ export function workKey(attempt: WorkAttempt, work: WorkObservation) {
     : [attempt.identity, work.observation_id]);
 }
 
+export function workStartOrder(work: WorkObservation) {
+  return work.started_event_id || work.event_id;
+}
+
 function successfulWork(work?: WorkObservation) {
   return work?.terminal === true && work.state === 'succeeded' && work.outcome === 'succeeded';
 }
@@ -186,10 +190,10 @@ export class RunnerWork {
   private readonly confirmedStarts = new WeakSet<WorkAttempt>();
   constructor(private readonly transport: WorkTransport, private readonly changed: () => void,
     private readonly observationApplied?: WorkObservationListener) {}
-  private latest(attempts: readonly WorkAttempt[]) {
+  private latest(attempts: readonly WorkAttempt[], order = (work: WorkObservation) => work.event_id) {
     let latest: WorkAttempt | undefined;
     for (const attempt of attempts) {
-      if (!latest || !attempt.work || latest.work && attempt.work.event_id >= latest.work.event_id) latest = attempt;
+      if (!latest || !attempt.work || latest.work && order(attempt.work) >= order(latest.work)) latest = attempt;
     }
     return latest;
   }
@@ -215,8 +219,9 @@ export class RunnerWork {
   }
   matchesAdmittedWork(mode: ConnectedRunMode, reference: RecoveryReference) {
     if (this.closed) return false;
+    // A delayed update to older Work must not displace a more recent start.
     const attempt = this.latest(this.presentedAttempts.filter(a => a.work?.admission === 'admitted'
-      && a.work.work_id && (a.instruction || this.hasLiveObservation(a))));
+      && a.work.work_id && (a.instruction || this.hasLiveObservation(a))), workStartOrder);
     const work = attempt?.work;
     if (!attempt || attempt.notSent || attempt.uncertain || !same(attempt.identity, this.transport.identity())
       || !work?.work_id || work.run_mode !== mode) return false;
