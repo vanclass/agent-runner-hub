@@ -331,11 +331,11 @@ export function registerAutoRecovery({ test, expect, transport }) {
         const f = window.__nativeFixture, session = f.sessions.get(replacement);
         session.feature.config.current.run_mode = context.runMode;
         session.connectedRecovery = context;
-        f.notify(replacement, 'recovery.changed', f.connectedRecovery(session));
+        const current = f.connectedRecovery(session);
+        f.notify(replacement, 'recovery.changed', { ...current, lifecycle: { ...current.lifecycle, terminal: true } });
       }, { replacement, context });
-      expect((await saved(page)).tabs[0]).toMatchObject({
-        launchOnOpen: true, manualRecoveryRequired: true, recovery: record,
-      });
+      expect((await saved(page)).tabs[0]).toMatchObject({ launchOnOpen: true, recovery: record });
+      expect((await saved(page)).tabs[0]).not.toHaveProperty('manualRecoveryRequired');
       await page.evaluate(id => { window.__nativeFixture.sessions.get(id).feature.mode = 'succeeded'; }, replacement);
       await expect(page.locator('.runner-composer textarea')).toHaveValue('');
       await page.evaluate(async ({ replacement, context }) => {
@@ -351,6 +351,8 @@ export function registerAutoRecovery({ test, expect, transport }) {
       await expect.poll(async () => (await saved(page)).tabs[0].recovery).toEqual(released);
       expect((await saved(page)).tabs[0]).toMatchObject({ id, launchOnOpen: true });
       expect((await saved(page)).tabs[0]).not.toHaveProperty('manualRecoveryRequired');
+      await expect(page.locator('.runner-output-diagnostic')).toHaveText(/Terminal history restoration could not be confirmed/);
+      await page.getByRole('button', { name: /Dismiss message: Terminal history restoration could not be confirmed/ }).click();
       await expect(page.locator('.runner-output-diagnostic')).toHaveCount(0);
       await expect(page.locator('.hub-activity')).toHaveText('');
       expect(await page.evaluate(id => window.__nativeFixture.sessions.get(id).feature.config.requests
@@ -575,16 +577,49 @@ export function registerAutoRecovery({ test, expect, transport }) {
       await publishReplacement(page, replacement, referenceField, connectedFirst, unresolved);
     });
   }
-  test('connected recovery recognizes an exact canonical binding without repeating partial adoption', async ({ page }) => {
-    const exact = contexts[2], unresolved = { ...restoreRecords[2], state: 'partial' };
+  for (const eligibility of ['eligible', 'ineligible']) test(
+    `connected recovery reconciles an exact ${eligibility} binding without repeating adoption`, async ({ page }) => {
+    const exact = contexts[2], code = 'RECOVERY_RECEIPT_UNVERIFIED';
+    const unresolved = { ...restoreRecords[2], state: eligibility === 'eligible' ? 'partial' : 'attempting', code };
     await seed(page, [unresolved], { recoveryContexts: [exact], pendingStartups: ['pty-1'] });
-    await page.evaluate(async exact => {
+    await page.evaluate(async ({ exact, eligibility }) => {
       const fixture = window.__nativeFixture, session = fixture.sessions.get('pty-1');
       session.connectedRecovery = exact;
       session.feature.config.current.run_mode = exact.runMode;
+      const invoke = window.__TAURI_INTERNALS__.invoke;
+      window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+        const result = await invoke(command, args);
+        if (command === 'runner_feature' && args.id === 'pty-1' && args.request.request.operation === 'recovery.current') {
+          const current = session.feature.features.results.find(receipt => receipt.id === result.id && receipt.operation === 'recovery.current');
+          Object.assign(current.reply.lifecycle, { terminal: false, eligibility });
+          await fixture.publish('pty-1');
+        }
+        return result;
+      };
       session.control.state = 'ready';
       await fixture.publish('pty-1', true);
-    }, exact);
+    }, { exact, eligibility });
+    if (eligibility === 'ineligible') {
+      const retained = { ...unresolved, state: 'partial' };
+      await page.locator('.runner-row .nav-row').click();
+      await expect(page.locator('.runner-output-diagnostic')).toContainText(code);
+      expect((await saved(page)).tabs[0].recovery).toEqual(retained);
+      const records = await page.evaluate(key => {
+        const fixture = window.__nativeFixture;
+        const current = fixture.connectedRecovery(fixture.sessions.get('pty-1'));
+        const lifecycle = { ...current.lifecycle, terminal: false };
+        const events = [{ ...lifecycle, eligibility: 'ineligible' },
+          { ...lifecycle, disposition: 'in_use', ownership: 'in_use' },
+          { ...lifecycle, ownership: 'in_use' }, { ...lifecycle, terminal: true },
+          { ...lifecycle, authoritative: false }, null, lifecycle];
+        return events.map(evidence => {
+          fixture.notify('pty-1', 'recovery.changed', { ...current, lifecycle: evidence });
+          return JSON.parse(localStorage.getItem(key)).tabs[0].recovery;
+        });
+      }, key);
+      expect(records).toEqual([...Array(6).fill(retained), restoreRecords[2]]);
+      await expect(page.locator('.runner-output-diagnostic')).not.toContainText(code);
+    }
     await expect.poll(async () => (await saved(page)).tabs[0].recovery).toEqual(restoreRecords[2]);
     expect(await operations(page)).toEqual(['recovery.current']);
     expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);

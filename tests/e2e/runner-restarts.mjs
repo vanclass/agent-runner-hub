@@ -69,9 +69,41 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
       expect(replacement).toMatchObject({ replaced: true, status: 'running', canSubmit: true, code, retained: 0 });
       if (scenario === 'incomplete history' || scenario === 'unavailable history')
         expect(replacement.history).toBe(scenario === 'incomplete history' ? 'incomplete' : 'unverified');
+      if (counter === 'contextRestored')
+        expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-2').recoveries.map(r => r.operation)))
+          .toEqual(['recovery.recover']);
       await cleanup(page);
     });
   }
+  test('global restart retains the replacement crash after a successful recovery receipt', async ({ page }) => {
+    await owner(page, 1, { recoveryContexts: [context] });
+    await page.evaluate(context => {
+      const owner = window.__restartOwner, original = window.__originals[0], fixture = window.__nativeFixture;
+      const session = fixture.sessions.get('pty-1');
+      session.feature.config.current.run_mode = context.runMode;
+      session.connectedRecovery = context;
+      fixture.notify('pty-1', 'recovery.changed', fixture.connectedRecovery(session));
+      const unsubscribe = owner.subscribe(() => {
+        const replacement = owner.get(original.view.id);
+        if (replacement === original || replacement.control.recovery.busy
+          || replacement.control.recovery.outcome !== 'recovered') return;
+        unsubscribe();
+        fixture.exit('pty-2', 31, undefined, { error: 'Replacement failed after recovery receipt' });
+      });
+      owner.restartAll();
+    }, context);
+    await expect.poll(async () => (await snapshot(page)).failed).toBe(1);
+    expect((await snapshot(page)).contextRestored).toBe(0);
+    const failure = await page.evaluate(() => {
+      const id = window.__originals[0].view.id, replacement = window.__restartOwner.get(id);
+      const tab = JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).tabs.find(tab => tab.id === id);
+      return { status: replacement.view.status, receipt: replacement.control.recovery.outcome, tab };
+    });
+    expect(failure).toMatchObject({ status: 'failed', receipt: 'recovered', tab: { manualRecoveryRequired: true,
+      recovery: { reference: context.reference, runMode: context.runMode },
+      failure: { exitCode: 31, diagnostic: expect.stringContaining('Replacement failed after recovery receipt') } } });
+    await cleanup(page);
+  });
   test('runner removal verifies connected release when prior capture has not finished', async ({ page }) => {
     await owner(page, 2, { recoveryContexts: [context] });
     const ids = await page.evaluate(exact => {

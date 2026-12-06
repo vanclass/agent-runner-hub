@@ -18,6 +18,8 @@ type ConnectedLifecycle = Readonly<{
   terminal: boolean;
   eligibility: 'eligible' | 'ineligible';
 }>;
+const eligibleForAdoption = (lifecycle?: ConnectedLifecycle) =>
+  lifecycle?.eligibility === 'eligible' && lifecycle.disposition !== 'in_use';
 export const recoveryOutcomes = ['recovered', 'absent', 'blocked', 'identity_conflict', 'interaction_required', 'unverified', 'partial'] as const;
 export type RecoveryOutcome = typeof recoveryOutcomes[number];
 export type RecoveryRecord = { reference?: RecoveryReference; runMode?: ConnectedRunMode;
@@ -273,9 +275,16 @@ export class RunnerRecovery {
     this.verifiedLifecycle = undefined;
     // An unresolved restoration target requires a verified connected reference to replace it.
     if (unresolvedReference && (!context || !('reference' in context))) return;
-    if (unresolvedReference && context?.reference && !same(context.reference, retained)) {
+    if (unresolvedReference && context?.reference) {
       const reference = context.reference;
-      if (!this.transport.matchesAdmittedWork?.(context.runMode, reference)) {
+      if (same(reference, retained)) {
+        if (!eligibleForAdoption(connected.lifecycle)) return;
+        if (priorAttempt) {
+          this.confirmAdoption(context, connected.lifecycle);
+          this.changed();
+          return;
+        }
+      } else if (!this.transport.matchesAdmittedWork?.(context.runMode, reference)) {
         // Work admission and the connected reference can arrive independently.
         this.unmatchedConnected = connected;
         return;
@@ -321,7 +330,7 @@ export class RunnerRecovery {
       const current = await this.reconcileCurrent(snapshot, epoch);
       if (!this.valid(epoch, generation)) return;
       const { context, reply, lifecycle } = current ?? {};
-      if (context && same(context.reference, reference)) {
+      if (context && same(context.reference, reference) && eligibleForAdoption(lifecycle)) {
         this.confirmAdoption(context, lifecycle);
         return;
       }

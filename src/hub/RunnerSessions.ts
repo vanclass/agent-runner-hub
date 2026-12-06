@@ -105,6 +105,9 @@ export class RunnerSession {
   private connected = false;
   readonly installationRoot: string;
   get terminationSettled() { return this.process.settled; }
+  get canConfirmRestoration() {
+    return this.process.running && this.view.status === 'running' && !this.view.closing && !this.control.connectionFailed;
+  }
   get canRetryTermination() { return !!this.pty && !this.terminationSettled; }
   get canRecover() {
     return this.showRecover && (this.terminationSettled || !!this.pty)
@@ -337,10 +340,10 @@ export class RunnerSession {
       this.observedAdmissions.add(attempt);
       admitted ||= work.hasLiveObservation(attempt) || !!attempt.instruction;
     }
-    if (recovery.busy) return;
-    if (recovery.outcome === 'recovered' && this.tabRecord?.failure && !this.view.closing)
+    if (recovery.busy || !this.canConfirmRestoration) return;
+    if (recovery.outcome === 'recovered' && this.tabRecord?.failure)
       this.confirmCrashRecovery();
-    if (this.view.status !== 'running' || this.view.closing || this.recoveringCrash) return;
+    if (this.recoveringCrash) return;
     if (admitted) {
       recovery.acceptSubsequentWork();
       this.crashRecoveryFailure = undefined;
@@ -1178,18 +1181,21 @@ export class RunnerSessions {
       session.showCrashRecoveryFailure(errorText(reason));
     });
   }
+  private replacementFailure(session: RunnerSession) {
+    return new HubError(session.view.detail || session.control.communicationDiagnostic || msg('restart.launchFailed'));
+  }
   private waitForReplacement(session: RunnerSession, owns: () => boolean, restore: boolean, manual: boolean) {
     return new Promise<RestartOutcome>((resolve, reject) => {
       const check = () => {
         if (!owns()) { unsubscribe(); resolve('removed'); return; }
         const { busy, outcome } = session.control.recovery;
-        if (restore && !busy && outcome === 'recovered') {
-          unsubscribe(); resolve('context-restored'); return;
-        }
-        if (session.view.detail || ['failed', 'exited'].includes(session.view.status)
-          || session.control.connectionFailed) {
-          unsubscribe(); reject(new HubError(session.view.detail || session.control.communicationDiagnostic || msg('restart.launchFailed')));
+        const restored = restore && !busy && outcome === 'recovered';
+        if (!session.canConfirmRestoration || (session.view.detail && !restored)) {
+          unsubscribe(); reject(this.replacementFailure(session));
           return;
+        }
+        if (restored) {
+          unsubscribe(); resolve('context-restored'); return;
         }
         if (busy) return;
         if (!restore || !outcome) {
@@ -1244,6 +1250,8 @@ export class RunnerSessions {
     try {
       await replacement.open(root);
       outcome = await this.waitForReplacement(replacement, replacementOwned, !!tab.recovery?.reference, manual);
+      if (replacementOwned() && typeof outcome === 'string' && !replacement.canConfirmRestoration)
+        throw this.replacementFailure(replacement);
     } catch (reason) {
       if (!replacementOwned()) return 'removed';
       if (manual) {
@@ -1255,7 +1263,7 @@ export class RunnerSessions {
         return { state: 'restoration-failed', detail: errorText(reason) };
       }
       this.lifecycle({ operation: 'runner-restart-failed', runner: replacement.view.name, detail: errorText(reason) });
-      replacement.closeFailure(reason);
+      if (replacement.view.status === 'running') replacement.closeFailure(reason);
       throw reason;
     }
     if (!replacementOwned()) return 'removed';
