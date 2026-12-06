@@ -1,5 +1,6 @@
 """Create disposable workload artifacts in the selected existing Runner installation."""
 
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import re
@@ -35,9 +36,12 @@ exports = WorkloadExports(fixture.storage)
 owned = [exports.source_root(unit), fixture.storage.canonical_session_root(identity)]
 if any(path.exists() or path.resolve() != path or not path.is_relative_to(root) for path in owned):
     raise RuntimeError("Probe paths must be new canonical Runner-owned paths")
+result = {}
 if len(sys.argv) == 3:
     fixture.unit("direct-run", identity)
-    fixture.direct_generation(identity, last_used="2026-05-01T12:00:00Z")
+    last_used = datetime.now(timezone.utc).isoformat()
+    fixture.direct_generation(identity, last_used=last_used)
+    result["lastUsed"] = last_used
 else:
     from unittest.mock import patch
     from runner.agents.codex.provider import CodexAgentProvider
@@ -51,4 +55,4 @@ else:
     with patch("tests.support.runner_inputs.make_inputs", return_value=None):
         canonical_session(root, identity, profile_name=profile.name, run_mode="pure-direct-run")
 archive = exports.output_root / exports.archive_name(unit)
-print(json.dumps({"workload": str(owned[0]), "session": str(owned[1]), "archive": str(archive)}))
+print(json.dumps({**result, "workload": str(owned[0]), "session": str(owned[1]), "archive": str(archive)}))

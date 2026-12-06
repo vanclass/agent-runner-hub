@@ -87,6 +87,27 @@ async function removeOwned(root, identity, paths) {
   }
 }
 
+async function managementDecision(hub, name) {
+  const { browser } = hub;
+  const panel = '.hub-operation-panel';
+  const decision = panel + ' [data-operation-id^="workload-management:"][data-status="decision"]';
+  await browser.switchToWindow('main');
+  await hub.wait(() => hub.dom.state(panel), name + ' did not register in the main Hub');
+  if (await hub.dom.state(panel + '[data-expanded="false"]')) await hub.dom.click(panel + ' .operation-toggle');
+  await hub.wait(() => hub.dom.state(decision), name + ' decision did not appear in the main Hub');
+  assert.equal((await hub.dom.state(decision + ' .operation-name')).text, name);
+  const id = await browser.execute(selector => document.querySelector(selector).dataset.operationId, decision);
+  await browser.switchToWindow(label);
+  return id;
+}
+
+async function managementRetirement(hub, id) {
+  await hub.browser.switchToWindow('main');
+  await hub.wait(async () => !await hub.dom.state('[data-operation-id="' + id + '"]'),
+    'Settled operation remained in the main Hub: ' + id);
+  await hub.browser.switchToWindow(label);
+}
+
 async function prepareRecoveryConfirmation(hub, root, independentTab) {
   const destination = await hub.tabs.add('runner');
   await hub.edit('mode', 'issue-run');
@@ -235,8 +256,63 @@ async function selectedRecovery({ hub, root, open, python, tab, snapshots }) {
   }
 }
 
-export const workloadManagementCase = root => defineNativeCase({
-  id: 'workload-management', presentation: 'background', configuredRunnerProfile: true,
+async function verifyManagementCleanup(hub, { row, record, openSelection, settle, exports }) {
+  const { browser } = hub;
+  await hub.dom.changeValue(discovery, 'cleanup');
+  await openSelection();
+  await additional(browser, 'Delete Workload');
+  const dialog = '.workload-dialog[open]';
+  await hub.wait(() => hub.dom.state(dialog), 'Cleanup confirmation missing');
+  assert.equal((await hub.dom.state(dialog + ' .workload-path')).text, record.workload);
+  const id = await managementDecision(hub, 'Delete Workload');
+  await press(browser, dialog, 'Delete Workload');
+  await settle('removed');
+  await hub.wait(() => hub.dom.state('.workload-effect-status [data-status="removed"]'),
+    'Runner did not report primary workload removal');
+  await assert.rejects(fs.stat(record.workload), { code: 'ENOENT' });
+  await hub.wait(async () => !await hub.dom.state(row), 'Removed workload remained in the current inventory');
+  await managementRetirement(hub, id);
+  await hub.dom.changeValue(discovery, 'history');
+  assert.ok(await hub.dom.state('.workload-heading small'), 'Cached export inventory was not available on return');
+  assert.equal(await hub.dom.state(row), null, 'Removed workload remained in cached export inventory');
+  const history = await browser.execute(() => Array.from(document.querySelectorAll('.workload-log-list button'),
+    entry => [entry.querySelector('span').textContent, entry.querySelector('[data-status]').dataset.status]));
+  assert.deepEqual(history, [['Delete Workload', 'removed'], ...Array.from({ length: 4 }, () => ['Export Artifacts', 'success'])]);
+  for (const { archive } of exports) assert.ok((await fs.stat(archive)).size > 0);
+  await browser.closeWindow();
+  await browser.switchToWindow('main');
+  return { exports, cleanup: { id, primaryRemoved: true, cachedInventoriesUpdated: true }, history };
+}
+
+async function verifyManagementSettlement(hub, { row, record, numbered, openSelection, settle, reportManagementLog }) {
+  const { browser } = hub;
+  const dialog = '.workload-dialog[open]';
+  const exports = [];
+  for (const [choice, archive] of [['Export ZIP', record.archive], ['Create Numbered Copy', numbered]]) {
+    await press(browser, '.workload-selection', 'Export ZIP');
+    await hub.wait(() => hub.dom.state(dialog), 'Export decision missing: ' + choice)
+      .catch(reportManagementLog);
+    assert.ok((await hub.dom.state(dialog)).text.includes(record.archive));
+    const id = await managementDecision(hub, 'Export ZIP');
+    await press(browser, dialog, choice);
+    await settle('success');
+    if (!await hub.dom.state('.workload-log-list')) await hub.dom.click('.workload-log-bar button');
+    await hub.wait(async () => (await hub.dom.state('.workload-effect .workload-path'))?.text === archive,
+      'Runner did not report the expected published archive: ' + archive);
+    const zip = await fs.open(archive);
+    try {
+      const header = Buffer.alloc(4);
+      await zip.read(header);
+      assert.equal(header.toString('hex'), '504b0304');
+    } finally { await zip.close(); }
+    await managementRetirement(hub, id);
+    exports.push({ choice, archive, id });
+  }
+  return await verifyManagementCleanup(hub, { row, record, openSelection, settle, exports });
+}
+
+export const workloadManagementCase = (root, id = 'workload-management') => defineNativeCase({
+  id, presentation: 'background', configuredRunnerProfile: true,
   async ready(browser) {
     if (!root) throw new BlockedPrerequisite('Pass --runner-root for the existing Runner.');
     await readyHub(browser);
@@ -284,6 +360,11 @@ export const workloadManagementCase = root => defineNativeCase({
     const snapshots = [];
     const numbered = record.archive.replace(/\.zip$/, '-2.zip');
     try {
+      if (id === 'workload-management-settlement') {
+        await openManager(hub);
+        await openSelection();
+        return await verifyManagementSettlement(hub, { row, record, numbered, openSelection, settle, reportManagementLog });
+      }
       const menuOrder = await browser.execute(() => [...document.querySelectorAll('[data-menu-trigger]:not([data-menu-trigger="compact"])')]
         .map(button => button.dataset.menuTrigger));
       assert.deepEqual(menuOrder, ['runner', 'project', 'work', 'tools', 'view', 'settings', 'help']);
@@ -292,7 +373,8 @@ export const workloadManagementCase = root => defineNativeCase({
       await openManager(hub);
       assert.equal(await browser.execute(selector => document.querySelector(selector).value, discovery), 'history');
       await openSelection();
-      assert.match((await hub.dom.state(row)).text, /May 1, 2026/);
+      const displayedLastUsed = await browser.execute(selector => document.querySelector(selector + ' time')?.dateTime, row);
+      assert.equal(Date.parse(displayedLastUsed), Date.parse(record.lastUsed));
       await additional(browser, 'Edit Tag');
       await hub.wait(() => hub.dom.state('.workload-tag-input input'), 'Tag dialog unavailable');
       const panel = '.hub-operation-panel';
