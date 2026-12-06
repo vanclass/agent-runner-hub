@@ -18,6 +18,14 @@ const fixture = fileURLToPath(new URL('./workload-management-fixture.py', import
 const discovery = '.workload-filters select[aria-label="Discovery"]';
 const warning = 'details.workload-incomplete';
 
+function workloadFixture(root) {
+  const identity = 'hub-probe-' + randomUUID().replaceAll('-', '') + '-long-workload-identity';
+  const python = root && path.join(root, 'local/runtime/python-env/Scripts/python.exe');
+  return async (operation, ...args) => JSON.parse((await exec(
+    python, ['-I', '-B', fixture, root, identity, operation, ...args],
+    { timeout: startupMs, windowsHide: true })).stdout);
+}
+
 async function additional(browser, text) {
   await press(browser, '.workload-selection', 'Additional Actions ▾');
   await press(browser, '.workload-selection .workload-menu-items', text);
@@ -505,7 +513,9 @@ async function warningGeometry(hub) {
     body.scrollTop = body.scrollHeight;
     return { viewport: [innerWidth, innerHeight], open: panel.open,
       summaryVisible: summary.top >= 0 && summary.left >= 0 && summary.right <= innerWidth && summary.bottom <= innerHeight,
-      bodyVisible: box.top >= 0 && box.bottom <= innerHeight && box.bottom <= list.top,
+      bodyVisible: box.top >= 0 && box.left >= 0 && box.right <= innerWidth &&
+        box.bottom <= innerHeight && box.bottom <= list.top,
+      summaryBox: summary.toJSON(), bodyBox: box.toJSON(), listBox: list.toJSON(),
       bodyWidth: body.clientWidth, scrollWidth: body.scrollWidth,
       bodyHeight: body.clientHeight, scrollHeight: body.scrollHeight, scrollTop: body.scrollTop,
       listHeight: Math.min(list.bottom, innerHeight) - list.top };
@@ -521,10 +531,18 @@ async function warningGeometry(hub) {
   return expanded;
 }
 
-export const workloadWarningsCase = root => defineNativeCase({
+export const workloadWarningsCase = root => {
+  const fixtureOperation = workloadFixture(root);
+  let seedStarted = false;
+  return defineNativeCase({
   id: 'workload-warnings', presentation: 'background', configuredRunnerProfile: true,
   ready: workloadManagementCase(root).ready,
+  async afterOwnedExit() {
+    if (seedStarted) return fixtureOperation('cleanup-actions');
+  },
   async run(browser) {
+    seedStarted = true;
+    const record = await fixtureOperation('seed-recover-warning');
     const hub = new HubActions(browser);
     await openManager(hub);
     await hub.wait(async () => (await hub.dom.state(discovery))?.options?.some(option => option.value === 'recover'),
@@ -532,20 +550,27 @@ export const workloadWarningsCase = root => defineNativeCase({
     await press(browser, '.workload-scopes', 'Issue Run');
     const observe = async action => {
       await hub.dom.changeValue(discovery, action);
-      await hub.wait(async () => await hub.dom.state('.workload-row') ||
+      await hub.wait(async () => await hub.dom.state(warning) || await hub.dom.state('.workload-row') ||
         (await hub.dom.state('.workload-empty'))?.text === 'No workloads in this scope.', action + ' discovery did not settle');
       return browser.execute(selector => {
         const panel = document.querySelector(selector);
-        return panel && { body: panel.querySelector('.workload-diagnostic-body').textContent, open: panel.open };
+        return panel && { summary: panel.querySelector('summary').textContent,
+          body: panel.querySelector('.workload-diagnostic-body').textContent, open: panel.open };
       }, warning);
     };
     const reissue = await observe('reissue');
+    assert.equal(reissue?.open ?? false, false, 'Reissue warning was expanded before switching');
     const recovery = await observe('recover');
-    if (!recovery && !reissue) {
-      throw new UnverifiedObservation('Installed Issue Run Recover and Reissue discovery produced no warning. Carryover and clipping remain unverified.');
+    const diagnostic = record.recover.diagnostics.find(item => item.startsWith('JSONDecodeError ') &&
+      item.includes('Expecting property name enclosed in double quotes'));
+    if (!diagnostic) {
+      throw new UnverifiedObservation('Installed Runner Recover discovery did not report the expected index JSON error for ' +
+        record.original + ': ' + JSON.stringify({ runner: record.recover, recovery }));
     }
-    const source = recovery ? 'recover' : 'reissue';
-    if (!recovery) await observe(source);
+    assert.equal(record.recover.complete, false);
+    assert.equal(record.recover.candidate, false);
+    assert.equal(recovery?.summary, 'Incomplete inventory');
+    assert.ok(recovery.body.includes(diagnostic), 'Recover did not render the installed Runner diagnostic: ' + diagnostic);
     const regular = await warningGeometry(hub);
     await hub.dom.click(warning + ' summary');
     const size = await browser.getWindowRect();
@@ -553,20 +578,17 @@ export const workloadWarningsCase = root => defineNativeCase({
     await hub.wait(() => browser.execute(() => innerWidth < 700), 'Warning window did not resize');
     const compact = await warningGeometry(hub);
     const after = await observe('reissue');
-    if (!recovery) throw new UnverifiedObservation('Recover produced no warning. Reissue geometry passed at both sizes: ' +
-      JSON.stringify({ regular, compact }));
-    assert.equal(after?.body === reissue?.body, true, 'Recover changed Reissue warning content');
-    assert.equal(after?.open ?? false, false, 'Recover expansion carried into Reissue');
-    return { source, regular, compact, carryover: 'Reissue warning content and collapsed state matched its baseline' };
+    assert.equal(after?.body.includes(diagnostic) ?? false, false, 'Recover diagnostic leaked into Reissue');
+    assert.deepEqual(after, reissue, 'Reissue diagnostic content or expansion changed after switching from Recover');
+    if (!reissue) throw new UnverifiedObservation('Reissue had no diagnostic content at either observation. ' +
+      JSON.stringify({ original: record.original, diagnostic, regular, compact }));
+    return { original: record.original, diagnostic, reissue, regular, compact, after };
   },
-});
+  });
+};
 
 export const workloadActionsCase = (root, id = 'workload-actions') => {
-  const identity = 'hub-probe-' + randomUUID().replaceAll('-', '') + '-long-workload-identity';
-  const python = root && path.join(root, 'local/runtime/python-env/Scripts/python.exe');
-  const fixtureOperation = async (operation, ...args) => JSON.parse((await exec(
-    python, ['-I', '-B', fixture, root, identity, operation, ...args],
-    { timeout: startupMs, windowsHide: true })).stdout);
+  const fixtureOperation = workloadFixture(root);
   let seedStarted = false;
   let fresh;
   async function verifySettlementIsolation() {

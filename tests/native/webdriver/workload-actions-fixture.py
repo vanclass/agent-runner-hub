@@ -1,4 +1,4 @@
-"""Seed and retire the exact disposable Project used by the native workload-actions case."""
+"""Seed and retire the exact disposable Project used by native workload probes."""
 
 import json
 import subprocess
@@ -113,6 +113,24 @@ def seed(root, identity, *, include_settlement):
     return record
 
 
+def seed_recover_warning(root, identity):
+    from runner.workload_management.actions import WorkloadActionDiscovery
+
+    record = seed(root, identity, include_settlement=False)
+    storage = RunnerStoragePaths(root)
+    original = record["original"]
+    paths = IssueRunPaths(storage.canonical_issue_run_root(original))
+    load_json(paths.index_path)
+    paths.index_path.write_bytes(b"{")
+    rows, diagnostics, complete = WorkloadActionDiscovery(storage).recover("issue_runs", None, None)
+    record["recover"] = {
+        "complete": complete,
+        "candidate": any(row["workload"]["identity"] == original for row in rows),
+        "diagnostics": [item for item in diagnostics if f" {original}:" in item],
+    }
+    return record
+
+
 def verify_reissue(storage, record, fresh):
     paths = IssueRunPaths(storage.canonical_issue_run_root(fresh))
     catalog = load_json(paths.artifacts_root / "reissue_evidence.json")
@@ -171,7 +189,9 @@ def cleanup(root, storage, record, fresh):
         failures = remove_residue(path) if path.exists() else ()
         if failures or path.exists():
             raise ValueError(f"Fixture path remained after cleanup: {path}: {failures}")
-    return {"removed": list(map(str, owned)), "freshIssueRemoved": fresh, "discussionSourceRemoved": discussion}
+    return {"removed": list(map(str, owned)), "originalIssueRemoved": record.get("original"),
+            "projectRegistrationRemoved": record["project"] if record.get("registered") else None,
+            "freshIssueRemoved": fresh, "discussionSourceRemoved": discussion}
 
 
 def run(root, identity, operation, args):
@@ -182,6 +202,9 @@ def run(root, identity, operation, args):
         return
     if operation == "selected-actions":
         print(json.dumps(seed(root, identity, include_settlement=args == ["workload-actions"])))
+        return
+    if operation == "seed-recover-warning":
+        print(json.dumps(seed_recover_warning(root, identity)))
         return
     project = "HubActions" + identity[10:22]
     marker = root / "temp" / project / "fixture.json"

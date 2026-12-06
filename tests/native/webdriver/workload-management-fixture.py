@@ -12,7 +12,7 @@ if not re.fullmatch(r"hub-probe-[a-f0-9]{32}-long-workload-identity", identity):
 sys.path.insert(0, str(root))
 
 if len(sys.argv) > 3 and sys.argv[3] in (
-    "selected-actions", "cleanup-actions", "verify-reissue", "check-settlement-notifications",
+    "selected-actions", "seed-recover-warning", "cleanup-actions", "verify-reissue", "check-settlement-notifications",
 ):
     from runpy import run_path
 
