@@ -1,135 +1,214 @@
 .hub-dialog.video-editor {
-  width: min(1120px, calc(100vw - 32px));
-  height: min(820px, calc(100dvh - 32px));
-  padding: 20px;
+  width: calc(100vw - 24px);
+  height: calc(100dvh - 24px);
+  max-width: none;
+  max-height: none;
+  padding: 14px;
 }
-.video-editor[open] {
+.video-editor[open], .video-editor-workspace {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 8px;
+}
+.video-editor-workspace {
+  flex: 1;
+  min-height: 0;
+  outline: none;
 }
 .video-editor h1 { margin-bottom: 0; }
-.video-editor-header, .video-editor-transport, .video-editor-actions {
+.video-editor-header, .video-editor-transport, .video-editor-toolbar,
+.video-editor-actions, .video-editor-tools, .video-editor-export, .video-editor-modes {
   display: flex;
   align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.video-editor button:not(.settings-close) {
-  min-height: 36px;
-  padding: 5px 12px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--surface);
-  color: var(--text);
-}
-.video-editor button:not(.settings-close):enabled:hover { background: var(--hover); }
-.video-editor button:not(.settings-close):disabled { color: var(--disabled); }
-.video-editor-source {
-  flex: 1;
+  gap: 6px;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
+}
+.video-editor-header { color: var(--muted); justify-content: space-between; }
+.video-editor-source { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.video-editor-length, .video-editor-time {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-.video-editor-length, .video-editor-time {
-  font-size: 13px;
-  font-variant-numeric: tabular-nums;
-}
 .video-editor-length { color: var(--muted); }
-.video-editor-stage {
-  position: relative;
-  flex: 1 0 160px;
-  min-height: 0;
-  overflow: hidden;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: #111;
-}
-.video-editor-stage video {
-  position: absolute;
-  display: block;
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-}
-.video-editor-stage.video-editor-empty {
-  display: grid;
-  place-items: center;
-  padding: 16px;
-  background: var(--inset);
-  color: var(--muted);
-  text-align: center;
-}
-.video-editor-empty p { margin: 0 0 8px; }
-.video-editor-timeline {
-  display: grid;
-  gap: 5px;
-  min-width: 0;
-}
-.video-editor-transport .video-editor-length { margin-inline-start: auto; }
-.video-editor-timeline input {
-  width: 100%;
-  margin: 0;
-  accent-color: var(--accent);
-}
-.video-editor-track {
-  position: relative;
-  display: flex;
-  align-items: stretch;
-  min-height: 36px;
+.video-editor button:not(.settings-close), .video-editor select {
+  min-height: 30px;
+  padding: 4px 9px;
+  background: var(--toolbar);
+  color: var(--text);
   border: 1px solid var(--border);
   border-radius: 6px;
-  background: var(--inset);
+  font: inherit;
+  font-size: 12px;
 }
-.video-editor-track > span:not(.video-editor-cursor) {
-  align-self: center;
-  padding: 0 8px;
+.video-editor button:not(.settings-close):enabled:hover { background: var(--hover); }
+.video-editor button:not(.settings-close):disabled, .video-editor select:disabled { color: var(--disabled); }
+.video-editor button:focus-visible, .video-editor input:focus-visible, .video-editor select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.video-editor-stage {
+  flex: 1;
+  min-height: 48px;
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  background: #000;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.video-editor-stage video { width: 100%; height: 100%; object-fit: contain; }
+.video-editor-stage video[hidden] { display: none; }
+.video-editor-stage.video-editor-empty {
+  place-content: center;
+  text-align: center;
+  background: var(--inset);
+  padding: 12px;
+}
+.video-editor input[type="range"] { accent-color: var(--accent); }
+.video-editor-seek { flex: 1; min-width: 40px; }
+.video-editor-volume { width: clamp(32px, 8vw, 92px); }
+.video-editor-ruler {
+  display: flex;
+  justify-content: space-between;
   color: var(--muted);
+  font: 10px ui-monospace, monospace;
+  cursor: crosshair;
+}
+.video-editor-ruler span::after {
+  content: '';
+  display: block;
+  width: 1px;
+  height: 5px;
+  margin: 2px auto 0;
+  background: var(--muted);
+}
+.video-editor-track {
+  display: flex;
+  position: relative;
+  min-height: 52px;
+  background: var(--hover);
+  border-radius: 5px;
+  touch-action: none;
+  user-select: none;
 }
 .video-editor .video-editor-track > button {
   flex-basis: 0;
   min-width: 0;
+  border: 0;
+  border-right: 1px solid var(--border);
+  border-radius: 0;
   padding: 0;
-  border-radius: 3px;
-  border-color: var(--surface);
-  background: color-mix(in srgb, var(--accent) 28%, var(--inset));
+  position: relative;
+  display: flex;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--accent) 15%, var(--inset));
 }
-.video-editor .video-editor-track > button[aria-pressed="true"],
-.video-editor .video-editor-track > button[aria-pressed="true"]:enabled:hover {
-  background: var(--accent);
-}
-.video-editor-cursor {
-  position: absolute;
-  z-index: 1;
-  inset-block: -4px;
-  width: 2px;
-  transform: translateX(-50%);
+.video-editor-track button > :is(img, span:not(.video-editor-segment-caption)) {
+  flex: 1 1 0;
+  width: 0;
+  object-fit: cover;
   pointer-events: none;
-  background: var(--text);
-  box-shadow: 0 0 0 1px var(--surface);
 }
-.video-editor-actions .video-editor-save { margin-inline-start: auto; }
-.video-editor button.video-editor-save:enabled {
-  color: var(--surface);
-  background: var(--accent);
-  border-color: transparent;
+.video-editor .video-editor-track > button[aria-pressed="true"] {
+  box-shadow: inset 0 0 0 2px var(--accent);
+  background: color-mix(in srgb, var(--accent) 29%, var(--inset));
 }
-.video-editor button.video-editor-save:enabled:hover { background: color-mix(in srgb, var(--accent) 88%, var(--text)); }
-.video-editor-status, .video-editor-issue {
-  font-size: 13px;
-  overflow-wrap: anywhere;
+.video-editor-track button[aria-pressed="true"]::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: 2px solid var(--accent);
+  pointer-events: none;
 }
+.video-editor-segment-caption {
+  position: absolute;
+  bottom: 4px;
+  left: 4px;
+  padding: 1px 3px;
+  color: white;
+  background: #141414bf;
+  border-radius: 2px;
+  pointer-events: none;
+}
+.video-editor-cursor, .video-editor-cut {
+  position: absolute;
+  inset-block: -3px 0;
+  border-left: 2px solid #ff714d;
+  pointer-events: none;
+}
+.video-editor-cursor::before {
+  position: absolute;
+  content: '';
+  width: 8px;
+  height: 6px;
+  background: #ff714d;
+  translate: -5px -2px;
+}
+.video-editor-cut { border-left: 2px dashed var(--accent); }
+.video-editor-cut-label {
+  position: absolute;
+  top: 1px;
+  left: 2px;
+  padding: 1px 3px;
+  background: var(--surface);
+  border-radius: 3px;
+  color: var(--accent);
+  font: 10px ui-monospace, monospace;
+}
+.video-editor-cut-label.align-end { left: auto; right: 3px; }
+.video-editor-toolbar { flex-wrap: wrap; }
+.video-editor-export { margin-inline-start: auto; }
+.video-editor-export select { max-width: clamp(100px, 24vw, 175px); }
+.video-editor-modes { gap: 0; }
+.video-editor .video-editor-modes button:first-child { border-radius: 6px 0 0 6px; }
+.video-editor .video-editor-modes button:last-child { border-radius: 0 6px 6px 0; }
+.video-editor .video-editor-modes button[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, var(--surface));
+}
+.video-editor button.video-editor-save:enabled { background: var(--accent); color: white; }
+.video-editor button.video-editor-save:enabled:hover { background: color-mix(in srgb, var(--accent) 87%, var(--text)); }
+.video-editor-open-label { margin-inline-start: 5px; }
+.video-editor-shortcuts { position: relative; }
+.video-editor-shortcut-list {
+  position: absolute;
+  z-index: 2;
+  inset: auto auto calc(100% + 6px) 0;
+  width: min(295px, 70vw);
+  max-height: 60dvh;
+  overflow: auto;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px;
+  box-shadow: 0 4px 16px #0003;
+}
+.video-editor-shortcut-list dl, .video-editor-shortcut-list dd { margin: 0; }
+.video-editor-shortcut-list dl > div { display: flex; gap: 10px; justify-content: space-between; padding: 3px; }
+.video-editor-status, .video-editor-note, .video-editor-issue, .video-editor-proposal { font-size: 12px; }
 .video-editor-status:empty { display: none; }
-.video-editor-saved { margin: 0; color: var(--text); font-weight: 600; }
+.video-editor-saved { margin: 0; color: var(--text); font-weight: 600; overflow-wrap: anywhere; }
+.video-editor-note { margin: 0; color: var(--muted); }
 .video-editor .video-editor-issue { margin: 0; color: var(--attention); }
-.video-editor-issue details { margin-top: 4px; color: var(--text); }
+.video-editor-issue details, .video-editor-result details { margin-top: 4px; color: var(--text); }
 .video-editor-issue ul { margin-block: 6px; padding-inline-start: 20px; }
-@media (max-width: 540px) {
-  .hub-dialog.video-editor {
-    width: calc(100vw - 16px);
-    height: calc(100dvh - 16px);
-    padding: 14px;
-  }
-  .video-editor-header .video-editor-length { flex-basis: 100%; }
+.video-editor-proposal { max-height: 20dvh; overflow: auto; }
+.video-editor-proposal button { margin-inline-start: 6px; }
+.video-editor-status, .video-editor-issue { max-height: 20dvh; overflow: auto; }
+
+.hub-dialog.video-editor-fullscreen {
+  width: 100vw;
+  height: 100dvh;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
 }
+.video-editor-fullscreen > :is(h1, .settings-close, .video-editor-header),
+.video-editor-fullscreen .video-editor-open-label { display: none; }
+.video-editor-fullscreen .video-editor-stage { border: 0; border-radius: 0; }
+.video-editor-fullscreen :is(.video-editor-transport, .video-editor-toolbar, .video-editor-timeline,
+  .video-editor-note, .video-editor-proposal, .video-editor-status, .video-editor-issue) { padding-inline: 8px; }
+.video-editor-fullscreen .video-editor-toolbar { padding-bottom: 6px; }

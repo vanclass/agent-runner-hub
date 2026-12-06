@@ -9,10 +9,10 @@ import { providerWorkCase } from './provider-switch.mjs';
 
 const editor = '.video-editor[open]';
 const video = editor + ' video';
-const openButton = editor + ' .video-editor-header button';
-const transport = editor + ' .video-editor-transport button';
-const split = editor + ' .video-editor-actions button:first-child';
-const remove = editor + ' .video-editor-actions button:nth-child(2)';
+const openButton = editor + ' .video-editor-tools > button';
+const transport = editor + ' .video-editor-transport button:first-child';
+const split = editor + ' .video-editor-split';
+const remove = editor + ' .video-editor-remove';
 const save = editor + ' .video-editor-save';
 const close = editor + ' .settings-close';
 const segment = editor + ' .video-editor-track button';
@@ -43,7 +43,7 @@ async function seek(hub, elapsed, expectedSourceTime) {
     const slider = document.querySelector(selector);
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(slider, String(elapsed));
     slider.dispatchEvent(new Event('input', { bubbles: true }));
-  }, editor + ' input[type=range]', elapsed);
+  }, editor + ' .video-editor-seek', elapsed);
   await hub.wait(async () => {
     const current = await playback(hub.browser);
     return !current.seeking && Math.abs(current.time - expectedSourceTime) < 0.04;
@@ -76,10 +76,11 @@ export function videoEditorAcceptance({ runnerRoot, source, destination, choose,
       }, editor);
       assert.ok(panel.focused && panel.width > 0.8 * panel.viewport[0] && panel.height > 0.8 * panel.viewport[1]);
       await choose({ target, file: source, kind: 'open', trigger: () => hub.dom.click(openButton) });
-      await hub.wait(async () => (await playback(browser))?.width > 0, 'The selected local video did not decode in WebView2');
+      await hub.wait(async () => (await playback(browser))?.width > 0
+        && (await hub.dom.state(transport))?.disabled === false, 'The selected local video did not become playable in WebView2');
       const loaded = await playback(browser);
       assert.match(loaded.source, /^https?:\/\/asset\.localhost\//);
-      assert.ok(Math.abs(loaded.time - 7) < .04, JSON.stringify(loaded));
+      assert.ok(Math.abs(loaded.time) < .04, JSON.stringify(loaded));
       const audio = await browser.executeAsync(async (videoSelector, playSelector, done) => {
         const media = document.querySelector(videoSelector);
         const context = new AudioContext();
@@ -89,38 +90,106 @@ export function videoEditorAcceptance({ runnerRoot, source, destination, choose,
         analyser.connect(context.destination);
         document.querySelector(playSelector).click();
         await context.resume();
-        await new Promise(resolve => setTimeout(resolve, 350));
         const pcm = new Float32Array(analyser.fftSize);
-        analyser.getFloatTimeDomainData(pcm);
+        const deadline = performance.now() + 3000;
+        let amplitude = 0;
+        while (performance.now() < deadline && (media.currentTime < .2 || amplitude <= .01)) {
+          await new Promise(resolve => setTimeout(resolve, 50));
+          analyser.getFloatTimeDomainData(pcm);
+          amplitude = Math.max(amplitude, ...pcm.map(Math.abs));
+        }
         document.querySelector(playSelector).click();
-        const observation = { time: media.currentTime, paused: media.paused, amplitude: Math.max(...pcm.map(Math.abs)) };
+        const observation = { time: media.currentTime, paused: media.paused, amplitude };
         done(observation);
       }, video, transport);
-      assert.ok(audio.time > 7.2 && audio.paused && audio.amplitude > .01, JSON.stringify(audio));
+      assert.ok(audio.time > .2 && audio.paused && audio.amplitude > .01, JSON.stringify(audio));
 
-      for (const elapsed of [1, 2, 4, 5]) {
-        await seek(hub, elapsed, 7 + elapsed);
+const format = editor + ' .video-editor-export select';
+      const mode = name => editor + ' .video-editor-modes button:' + (name === 'fast' ? 'first-child' : 'last-child');
+      const value = selector => browser.execute(selector => document.querySelector(selector).value, selector);
+      const text = async selector => (await hub.dom.state(selector))?.text ?? '';
+      const publish = async file => {
+        await choose({ target, file, kind: 'save', trigger: () => hub.dom.click(save) });
+        await hub.wait(async () => (await text(editor + ' .video-editor-saved')).includes(path.basename(file)),
+          'Native one-shot export did not report publication of ' + path.basename(file));
+      };
+      assert.equal(await value(format), 'mp4');
+      assert.equal(await browser.execute(selector => document.querySelector(selector).ariaPressed, mode('fast')), 'true');
+      const unchanged = destination.replace(/\.mp4$/i, '-unchanged.mp4');
+      await publish(unchanged);
+      assert.equal(await digest(unchanged), before);
+
+      for (const [requested, snapped] of [[1.8, 2], [6.1, 6], [11.9, 12], [18.1, 18]]) {
+        await seek(hub, requested, requested);
         await hub.dom.click(split);
+        await hub.wait(async () => Math.abs((await playback(browser)).time - snapped) < .04,
+          'Fast split did not commit ' + snapped);
       }
-      for (const index of [3, 1, 3]) {
-        await hub.dom.click(segment + ':nth-child(' + index + ')');
-        await hub.dom.click(remove);
-      }
-      await hub.wait(async () => (await hub.dom.state(editor + ' .video-editor-transport .video-editor-length')).text.endsWith('00:02.000'),
-        'Leading, middle and trailing removal did not leave two seconds');
-      await seek(hub, .8, 8.8);
+      await browser.execute(selector => {
+        const buttons = document.querySelectorAll(selector);
+        for (const index of [0, 2, 4]) buttons[index].dispatchEvent(new MouseEvent('click', {
+          bubbles: true, ctrlKey: index > 0,
+        }));
+      }, segment);
+      await hub.dom.click(remove);
+      await hub.wait(async () => (await text(editor + ' .video-editor-transport .video-editor-length')).endsWith('00:10.000'),
+        'Batch removal did not leave 10 seconds');
+      await seek(hub, 3.8, 5.8);
       await hub.dom.click(transport);
-      try {
-        await hub.wait(async () => (await playback(browser)).time >= 11, 'Preview did not skip the removed middle');
-      } catch (error) {
-        throw new Error(error.message + ': ' + JSON.stringify(await playback(browser)));
-      }
+      await hub.wait(async () => (await playback(browser)).time >= 12, 'Preview did not skip the removed middle');
       if (!(await playback(browser)).paused) await hub.dom.click(transport);
       const editedPreviewTime = (await playback(browser)).time;
 
-      await choose({ target, file: destination, kind: 'save', trigger: () => hub.dom.click(save) });
-      await hub.wait(async () => (await hub.dom.state(editor + ' .video-editor-saved'))?.text.includes(path.basename(destination)),
-        'Native one-shot export did not report a published result');
+      const layout = () => browser.execute(selector => {
+        const dialog = document.querySelector(selector);
+        const stage = dialog.querySelector('.video-editor-stage').getBoundingClientRect();
+        const visible = child => !!dialog.querySelector(child)?.getClientRects().length;
+        return { stageTop: stage.top, stageWidth: stage.width, stageHeight: stage.height,
+          width: innerWidth, height: innerHeight, screenWidth: screen.width, screenHeight: screen.height,
+          title: visible('h1'), source: visible('.video-editor-header'), close: visible('.settings-close'),
+          toolbar: visible('.video-editor-toolbar'), track: visible('.video-editor-track'),
+          selected: [...dialog.querySelectorAll('.video-editor-track [aria-pressed=true]')].map(item => item.ariaLabel) };
+      }, editor);
+      const press = key => browser.execute((selector, key) => {
+        document.querySelector(selector).dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+      }, editor + ' .video-editor-workspace', key);
+      const windowed = await layout();
+      await press('f');
+      await hub.wait(async () => {
+        const state = await layout();
+        return !state.title && state.width === state.screenWidth && state.height === state.screenHeight;
+      }, 'Native borderless fullscreen did not fill the monitor');
+      const fullscreen = await layout();
+      assert.ok(!fullscreen.close && !fullscreen.source && fullscreen.track && fullscreen.toolbar);
+      assert.equal(fullscreen.stageTop, 0);
+      assert.equal(fullscreen.stageWidth, fullscreen.width);
+      assert.ok(fullscreen.stageHeight > fullscreen.height * .7);
+      await press('Escape');
+      await hub.wait(async () => {
+        const state = await layout();
+        return state.title && state.width === windowed.width && state.height === windowed.height;
+      }, 'Escape did not restore the windowed editor');
+      assert.deepEqual((await layout()).selected, windowed.selected);
+      assert.ok(Math.abs((await playback(browser)).time - editedPreviewTime) < .04);
+
+      await browser.execute(selector => {
+        const select = document.querySelector(selector);
+        select.value = 'mov';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+      }, format);
+      assert.equal(await value(format), 'mov');
+      const trimmed = destination.replace(/\.mp4$/i, '-trimmed.mov');
+      await publish(trimmed);
+      await hub.dom.click(editor + ' .video-editor-result summary');
+      const timing = await text(editor + ' .video-editor-result details');
+      assert.match(timing, /00:10\.000/);
+      assert.match(timing, /Video source PTS 2–6/);
+      assert.match(timing, /Video source PTS 12–18/);
+      assert.match(timing, /AAC source 2\.00533/);
+      const fastOutput = await inspectOutput(trimmed);
+      await hub.dom.click(mode('exact'));
+      assert.equal(await value(format), 'mp4');
+      await publish(destination);
       const output = await inspectOutput(destination);
       assert.equal(await digest(source), before);
       assert.equal(await runnerTabs(), 0);
@@ -133,7 +202,7 @@ export function videoEditorAcceptance({ runnerRoot, source, destination, choose,
         return { status: response.status, focused: document.activeElement?.dataset.menuTrigger };
       }, loaded.source);
       assert.deepEqual(released, { status: 404, focused: 'tools' });
-      return { panel, loaded, audio, editedPreviewTime, output, sourcePreserved: true,
+      return { panel, loaded, audio, editedPreviewTime, windowed, fullscreen, fastOutput, output, sourcePreserved: true,
         requestDirectoriesAfterExport: 0, activeRunnerTabs: 0, released };
     },
     async settle(browser) {

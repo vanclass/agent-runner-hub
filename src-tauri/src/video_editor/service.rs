@@ -17,6 +17,13 @@ pub struct Range {
     pub end: f64,
 }
 
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExportMode {
+    Fast,
+    Exact,
+}
+
 #[derive(Serialize)]
 #[serde(tag = "operation", rename_all = "snake_case")]
 pub enum Operation<'a> {
@@ -28,6 +35,8 @@ pub enum Operation<'a> {
         destination: &'a Path,
         ranges: &'a [Range],
         source_sha256: &'a str,
+        mode: ExportMode,
+        output_format: &'a str,
     },
 }
 
@@ -183,6 +192,8 @@ mod tests {
             destination: Path::new("C:\\edit.mp4"),
             ranges: &[],
             source_sha256: "",
+            mode: ExportMode::Exact,
+            output_format: "mp4",
         }
     }
 

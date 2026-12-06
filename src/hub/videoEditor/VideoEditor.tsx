@@ -3,7 +3,9 @@ import { HubDialog } from '../HubDialog';
 import { msg, useHubTranslation, type HubText, type MessageKey } from '../i18n';
 import type { RunnerInstallation } from '../runnerInstallation';
 import { EditedVideo, type SelectedVideo } from './EditedVideo';
-import { VideoMedia, videoEditorAvailable, type MediaDiagnostic, type MediaRange, type MediaReply } from './mediaService';
+import { ExportResult } from './ExportControls';
+import { ShortcutList } from './shortcuts';
+import { VideoMedia, videoEditorAvailable, type ExportSelection, type MediaDiagnostic, type MediaExport, type MediaReply } from './mediaService';
 import { duration, timeLabel } from './timeline';
 import './videoEditor.css';
 
@@ -17,6 +19,7 @@ const stageText = {
 const messages: Record<string, MessageKey> = {
   DESTINATION_EXISTS: 'videoEditor.destinationExists',
   DESTINATION_INVALID: 'videoEditor.destinationInvalid',
+  DESTINATION_FORMAT_MISMATCH: 'videoEditor.destinationInvalid',
   SOURCE_DESTINATION_CONFLICT: 'videoEditor.destinationInvalid',
   SOURCE_CHANGED: 'videoEditor.sourceChanged',
   SOURCE_INVALID: 'videoEditor.sourceInvalid',
@@ -24,7 +27,12 @@ const messages: Record<string, MessageKey> = {
   STREAMS_UNSUPPORTED: 'videoEditor.sourceInvalid',
   TIMING_UNPROVEN: 'videoEditor.timingUnsupported',
   MEDIA_SERVICE_MISSING: 'videoEditor.unavailable',
+  MEDIA_INSPECTION_UNSUPPORTED: 'videoEditor.inspectionUnsupported',
   VIDEO_EDIT_UNQUALIFIED: 'videoEditor.unsupported',
+  FAST_FORMAT_UNSUPPORTED: 'videoEditor.fastUnavailable',
+  FAST_BOUNDARY_UNSUPPORTED: 'videoEditor.fastBoundary',
+  FAST_JOIN_UNSUPPORTED: 'videoEditor.fastJoin',
+  EDITOR_FULLSCREEN_FAILED: 'videoEditor.fullscreenFailed',
 };
 
 function mediaIssue(reply: MediaReply<unknown>, readiness?: MediaDiagnostic): Issue | undefined {
@@ -59,7 +67,9 @@ export function VideoEditor({ installation, onClose }: { installation: RunnerIns
   const [readiness, setReadiness] = useState<string>();
   const [source, setSource] = useState<SelectedVideo>();
   const [issue, setIssue] = useState<Issue>();
-  const [destination, setDestination] = useState<string>();
+  const [result, setResult] = useState<MediaExport>();
+  const [fullscreen, setFullscreen] = useState(false);
+  const transitioning = useRef(false);
 
   function perform(next: Stage, action: () => Promise<void>) {
     if (pending.current || closing.current) return;
@@ -99,19 +109,32 @@ export function VideoEditor({ installation, onClose }: { installation: RunnerIns
       setIssue(mediaIssue(reply));
       if (preview && reply.result) {
         setSource({ ...preview, probe: reply.result });
-        setDestination(undefined);
+        setResult(undefined);
       }
     });
   }
 
-  function save(assetKey: string, ranges: MediaRange[]) {
+  function save(assetKey: string, selection: ExportSelection) {
     perform('saving', async () => {
-      setDestination(undefined);
-      const reply = await media.save(t('videoEditor.saveTitle'), assetKey, ranges);
+      setResult(undefined);
+      const reply = await media.save(t('videoEditor.saveTitle'), assetKey, selection);
       if (!reply) return;
-      setDestination(reply.result?.published ? reply.result.output_path : undefined);
+      setResult(reply.result?.published ? reply.result : undefined);
       setIssue(mediaIssue(reply));
     });
+  }
+
+  async function toggleFullscreen() {
+    if (transitioning.current || closing.current || (!fullscreen && (!source || pending.current))) return;
+    transitioning.current = true;
+    try {
+      await media.fullscreen(!fullscreen);
+      setFullscreen(!fullscreen);
+    } catch (error) {
+      setIssue(nativeIssue(error));
+    } finally {
+      transitioning.current = false;
+    }
   }
 
   async function close() {
@@ -141,27 +164,19 @@ export function VideoEditor({ installation, onClose }: { installation: RunnerIns
   }
 
   const busy = !!stage || !!closeState;
-  return <HubDialog className="video-editor" title={t('videoEditor.title')} onClose={() => void close()}>
-    <div className="video-editor-header">
-      <button type="button" disabled={readiness !== 'ready' || busy} onClick={open}>{t('videoEditor.open')}</button>
-      {source && <>
-        <span className="video-editor-source" title={source.name}>{source.name}</span>
-        <span className="video-editor-length">{t('videoEditor.sourceDuration', { duration: timeLabel(duration(source.probe.source_range)) })}</span>
-      </>}
-    </div>
-    {source ? <EditedVideo key={source.assetKey} source={source} busy={busy} save={save} />
-      : <div className="video-editor-stage video-editor-empty">
-        {!available ? <p>{t(videoEditorAvailable() ? 'videoEditor.unavailable' : 'videoEditor.unsupported')}</p>
-          : readiness === 'installation_required' ? <div>
-            <p>{t('videoEditor.installRequired')}</p>
-            <button type="button" onClick={install} disabled={busy}>{t('videoEditor.install')}</button>
-          </div> : readiness === 'ready' && <p>{t('videoEditor.empty')}</p>}
-      </div>}
+  const tools = <div className="video-editor-tools">
+    <button type="button" aria-label={t('videoEditor.open')} title={t('videoEditor.open')}
+      disabled={readiness !== 'ready' || busy} onClick={open}>
+      <span aria-hidden="true">📂</span><span className="video-editor-open-label">{t('videoEditor.open')}</span>
+    </button>
+    <ShortcutList />
+  </div>;
+  const feedback = <>
     <div className="video-editor-status" role="status">
       {closeState === 'waiting' || closeState === 'closing' ? t('videoEditor.closing')
         : closeState === 'review' ? t('videoEditor.settleResult')
         : stage ? t(stageText[stage]) : ''}
-      {destination && <p className="video-editor-saved">{t('videoEditor.saved', { path: destination })}</p>}
+      {result && <ExportResult result={result} />}
     </div>
     {issue && <div className="video-editor-issue" role="alert">
       {tr(issue.text)}
@@ -175,5 +190,32 @@ export function VideoEditor({ installation, onClose }: { installation: RunnerIns
         </li>)}</ul>
       </details>}
     </div>}
+  </>;
+  return <HubDialog className={'video-editor' + (fullscreen ? ' video-editor-fullscreen' : '')}
+    title={t('videoEditor.title')} onClose={() => void (fullscreen ? toggleFullscreen() : close())}
+    onKeyDown={event => {
+      if (event.defaultPrevented || event.nativeEvent.isComposing) return;
+      const escape = fullscreen && event.key === 'Escape';
+      const shortcut = event.key.toLowerCase() === 'f' && !event.ctrlKey && !event.metaKey && !event.altKey;
+      if (escape || shortcut && source) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat) void toggleFullscreen();
+      }
+    }}>
+    {source && <div className="video-editor-header">
+      <span className="video-editor-source" title={source.name}>{source.name}</span>
+      <span className="video-editor-length">{t('videoEditor.sourceDuration', { duration: timeLabel(duration(source.probe.source_range)) })}</span>
+    </div>}
+    {source ? <EditedVideo key={source.assetKey} source={source} busy={busy} save={save}
+      tools={tools} feedback={feedback} fullscreen={fullscreen} toggleFullscreen={() => void toggleFullscreen()} />
+      : <div className="video-editor-stage video-editor-empty">
+        {!available ? <p>{t(videoEditorAvailable() ? 'videoEditor.unavailable' : 'videoEditor.unsupported')}</p>
+          : readiness === 'installation_required' ? <div>
+            <p>{t('videoEditor.installRequired')}</p>
+            <button type="button" onClick={install} disabled={busy}>{t('videoEditor.install')}</button>
+          </div> : readiness === 'ready' && <p>{t('videoEditor.empty')}</p>}
+      </div>}
+    {!source && <>{feedback}{tools}</>}
   </HubDialog>;
 }

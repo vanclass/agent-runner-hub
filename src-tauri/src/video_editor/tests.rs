@@ -1,15 +1,6 @@
-use super::{absolute_ranges, Operation, Probe, Range, Service};
+use super::{ExportMode, Operation, Probe, Range, Service};
 use serde::Deserialize;
 use std::{env, fs, path::PathBuf};
-
-#[test]
-fn retains_exact_source_end_and_offsets_interior_selections() {
-    let source = Range { start: 7.0, end: 13.021 };
-    let ranges = [Range { start: 1.0, end: 2.0 }, Range { start: 4.0, end: source.end - source.start }];
-    let absolute = absolute_ranges(source, &ranges);
-    assert_eq!(absolute.iter().map(|range| (range.start, range.end)).collect::<Vec<_>>(),
-        vec![(8.0, 9.0), (11.0, 13.021)]);
-}
 
 #[test]
 #[ignore = "requires an installed Runner and a task-owned non-zero A/V fixture"]
@@ -24,13 +15,10 @@ fn installed_runner_export_and_existing_destination() {
     let probed = service.run(Operation::Probe { source: &source }).unwrap();
     let probe = Probe::deserialize(probed.result.as_ref().unwrap()).unwrap();
     assert_eq!(probe.source_range.start, 7.0);
-    let ranges = absolute_ranges(probe.source_range, &[
-        Range { start: 1.0, end: 2.0 },
-        Range { start: 4.0, end: 5.0 },
-    ]);
+    let ranges = [Range { start: 8.0, end: 9.0 }, Range { start: 11.0, end: 12.0 }];
     let destination = output.path().join("edited.mp4");
     let edit = || service.run(Operation::Edit { source: &source, destination: &destination, ranges: &ranges,
-        source_sha256: &probe.metadata.sha256 }).unwrap();
+        source_sha256: &probe.metadata.sha256, mode: ExportMode::Exact, output_format: "mp4" }).unwrap();
     let published = edit();
     assert!(published.ok, "{}", serde_json::to_string(&published).unwrap());
     let result = published.result.unwrap();

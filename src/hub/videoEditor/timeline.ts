@@ -1,4 +1,4 @@
-import type { MediaRange } from './mediaService';
+import type { ExportMode, MediaProbe, MediaRange } from './mediaService';
 
 export function duration(range: MediaRange) {
   return range.end - range.start;
@@ -17,11 +17,89 @@ export function sourceTime(ranges: readonly MediaRange[], elapsed: number) {
   return ranges.at(-1)?.end ?? 0;
 }
 
-export function timeLabel(seconds: number) {
+export function timeLabel(seconds: number, precise = false): string {
+  if (precise) {
+    const micros = Math.round(Math.max(0, seconds) * 1_000_000);
+    const tail = micros % 1_000;
+    return timeLabel((micros - tail) / 1_000_000) + (tail ? String(tail).padStart(3, '0') : '');
+  }
   const ms = Math.round(Math.max(0, seconds) * 1000);
   const minutes = Math.floor(ms / 60_000);
   return [
     String(minutes).padStart(2, '0'),
     String(Math.floor(ms / 1000) % 60).padStart(2, '0'),
   ].join(':') + '.' + String(ms % 1000).padStart(3, '0');
+}
+
+export function lowerBound(points: readonly number[], target: number) {
+  let left = 0, right = points.length;
+  while (left < right) {
+    const middle = Math.floor((left + right) / 2);
+    if (points[middle] < target) left = middle + 1;
+    else right = middle;
+  }
+  return left;
+}
+
+export function splitPoint(points: readonly number[], range: MediaRange, position: number) {
+  const index = lowerBound(points, position);
+  const first = lowerBound(points, range.start + .0000005);
+  const candidates = [Math.max(index, first), index - 1]
+    .map(index => points[index]).filter(point => range.start < point && point < range.end);
+  return candidates.sort((a, b) => Math.abs(a - position) - Math.abs(b - position) || a - b)[0];
+}
+
+export function joinedRanges(segments: readonly MediaRange[], tick: (value: number) => number = value => value) {
+  const joined: MediaRange[] = [];
+  for (const segment of segments) {
+    const last = joined.at(-1);
+    if (last && tick(last.end) === tick(segment.start)) last.end = segment.end;
+    else joined.push({ ...segment });
+  }
+  return joined;
+}
+
+export function sameRanges(left: readonly MediaRange[], right: readonly MediaRange[]) {
+  return left.length === right.length && left.every((range, i) =>
+    range.start === right[i].start && range.end === right[i].end);
+}
+
+export function formatsFor(mode: ExportMode, probe: MediaProbe, segments: readonly MediaRange[]) {
+  if (mode === 'exact') return [{ format: 'mp4', byte_copy: false, stream_copy: false }];
+  const whole = sameRanges(joinedRanges(segments), [probe.source_range]);
+  return probe.fast.formats.filter(option => option.stream_copy || (whole && option.byte_copy))
+    .map(option => ({ ...option, byte_copy: whole && option.byte_copy }));
+}
+
+export function contiguousSelection(segments: readonly MediaRange[], selected: ReadonlySet<number>) {
+  const ranges = segments.filter(segment => selected.has(segment.start));
+  return ranges.length > 1 && joinedRanges(ranges).length === 1 ? ranges : undefined;
+}
+
+export function fastProjection(probe: MediaProbe, segments: readonly MediaRange[]) {
+  const { boundaries, boundary_precision_seconds: precision, decode_join_min_gap_seconds: gap } = probe.fast;
+  const tick = (value: number) => Math.round(value / precision);
+  const points = boundaries.map(boundary => tick(boundary.time));
+  const safePoints = new Set(boundaries.map(boundary => boundary.time));
+  const effective: MediaRange[] = [];
+  const windows = joinedRanges(segments, tick);
+  const whole = sameRanges(windows, [probe.source_range]);
+  let previousDts: number | null = null;
+  for (const range of windows) {
+    if (whole) { effective.push(range); break; }
+    const first = boundaries[lowerBound(points, tick(range.start))];
+    const last = boundaries[lowerBound(points, tick(range.end) + 1) - 1];
+    if (!first || !last || first.time >= last.time) return { error: 'fastBoundary' } as const;
+    if (effective.length && (previousDts === null || first.next_video_dts_offset === null
+      || first.next_video_dts_offset - previousDts <= gap)) return { error: 'fastJoin' } as const;
+    effective.push({ start: first.time, end: last.time });
+    previousDts = last.previous_video_dts_offset;
+  }
+  const marks = segments.slice(1).map(segment => segment.start).filter(point => safePoints.has(point));
+  const projected = effective.flatMap(range => {
+    const edges = [range.start, ...marks.slice(lowerBound(marks, range.start + precision / 2),
+      lowerBound(marks, range.end)), range.end];
+    return edges.slice(0, -1).map((start, i) => ({ start, end: edges[i + 1] }));
+  });
+  return { segments: projected };
 }

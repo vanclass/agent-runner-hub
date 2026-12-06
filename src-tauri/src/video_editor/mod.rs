@@ -6,7 +6,7 @@ mod tests;
 use asset::PlaybackAsset;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use service::{Failure, Operation, Range, Service};
+use service::{ExportMode, Failure, Operation, Range, Service};
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, atomic::{AtomicBool, AtomicU64, Ordering}},
@@ -26,13 +26,13 @@ struct Session {
     id: String,
     service: Service,
     source: Option<Source>,
+    previous_fullscreen: Option<bool>,
 }
 
 struct Source {
     path: PathBuf,
     asset_key: String,
     sha256: String,
-    pts: Range,
 }
 
 #[derive(Deserialize)]
@@ -60,7 +60,8 @@ pub enum Action {
     Status { location: String },
     Install { authorized: bool },
     Open { title: String, filter: String },
-    Save { title: String, asset_key: String, ranges: Vec<Range> },
+    Save { title: String, asset_key: String, ranges: Vec<Range>, mode: ExportMode, output_format: String },
+    Fullscreen { enabled: bool },
     Close,
 }
 
@@ -95,7 +96,7 @@ impl Editor {
                     return Err(Failure::new("EDITOR_ALREADY_OPEN", "Close the other video editor before opening a new one."));
                 }
                 if session.is_none() {
-                    *session = Some(Session { id, service: Service::resolve(&location)?, source: None });
+                    *session = Some(Session { id, service: Service::resolve(&location)?, source: None, previous_fullscreen: None });
                 }
                 serialize(session.as_ref().unwrap().service.run(Operation::Status)?)
             }
@@ -113,10 +114,17 @@ impl Editor {
                 let mut session = self.active(&id)?;
                 self.open(session.as_mut().unwrap(), path)
             }
-            Action::Save { title, asset_key, ranges } => self.save(window, &id, title, &asset_key, &ranges),
+            Action::Save { title, asset_key, ranges, mode, output_format } =>
+                self.save(window, &id, title, &asset_key, &ranges, mode, &output_format),
+            Action::Fullscreen { enabled } => {
+                let mut session = self.active(&id)?;
+                session.as_mut().unwrap().fullscreen(window, enabled)?;
+                Ok(Value::Null)
+            }
             Action::Close => {
                 let mut session = self.session.lock().unwrap();
                 if session.as_ref().is_some_and(|current| current.id == id) {
+                    session.as_mut().unwrap().fullscreen(window, false)?;
                     self.clear(&mut session);
                 }
                 Ok(Value::Null)
@@ -130,6 +138,10 @@ impl Editor {
             .map_err(|error| Failure::new("SOURCE_INVALID", error.to_string()))?;
         let reply = session.service.run(Operation::Probe { source: &path })?;
         let preview = if let Some(result) = &reply.result {
+            if !result.get("video_frame_pts").is_some_and(Value::is_array)
+                || !result.get("fast").is_some_and(Value::is_object) {
+                return Err(Failure::new("MEDIA_INSPECTION_UNSUPPORTED", "The Runner media service lacks frame and Fast inspection fields."));
+            }
             let probe = Probe::deserialize(result)
                 .map_err(|error| Failure::new("MEDIA_RESPONSE_UNVERIFIED", error.to_string()))?;
             if probe.range_coordinates != "absolute_source_pts_seconds" || probe.source_range.end <= probe.source_range.start {
@@ -137,7 +149,7 @@ impl Editor {
             }
             let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
             let preview = Preview { asset_key: asset.key.clone(), name };
-            session.source = Some(Source { path, asset_key: asset.key.clone(), sha256: probe.metadata.sha256, pts: probe.source_range });
+            session.source = Some(Source { path, asset_key: asset.key.clone(), sha256: probe.metadata.sha256 });
             *self.asset.lock().unwrap() = Some(asset);
             Some(preview)
         } else {
@@ -146,15 +158,20 @@ impl Editor {
         Ok(json!({ "media": reply, "preview": preview }))
     }
 
-    fn save<R: Runtime>(&self, window: &WebviewWindow<R>, id: &str, title: String, asset_key: &str, ranges: &[Range]) -> Result<Value, Failure> {
+    fn save<R: Runtime>(&self, window: &WebviewWindow<R>, id: &str, title: String, asset_key: &str,
+        ranges: &[Range], mode: ExportMode, output_format: &str) -> Result<Value, Failure> {
+        if output_format.is_empty() || !output_format.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+            || matches!(mode, ExportMode::Exact) && output_format != "mp4" {
+            return Err(Failure::new("DESTINATION_INVALID", "Invalid output extension."));
+        }
         let default_name = {
             let session = self.active(id)?;
             let source = session.as_ref().unwrap().source(asset_key)?;
             let stem = source.path.file_stem().unwrap_or_default().to_string_lossy();
-            format!("{stem}-edited.mp4")
+            format!("{stem}-edited.{output_format}")
         };
         let destination = window.app_handle().dialog().file().set_parent(window).set_title(title)
-            .add_filter("MP4", &["mp4"]).set_file_name(default_name).blocking_save_file();
+            .add_filter(output_format.to_ascii_uppercase(), &[output_format]).set_file_name(default_name).blocking_save_file();
         let Some(destination) = destination else { return Ok(Value::Null) };
         let destination = destination.into_path()
             .map_err(|error| Failure::new("DESTINATION_INVALID", error.to_string()))?;
@@ -162,9 +179,9 @@ impl Editor {
         let session = self.active(id)?;
         let session = session.as_ref().unwrap();
         let source = session.source(asset_key)?;
-        let ranges = absolute_ranges(source.pts, ranges);
         serialize(session.service.run(Operation::Edit {
-            source: &source.path, destination: &destination, ranges: &ranges, source_sha256: &source.sha256,
+            source: &source.path, destination: &destination, ranges, source_sha256: &source.sha256,
+            mode, output_format,
         })?)
     }
 
@@ -175,16 +192,27 @@ impl Editor {
 }
 
 impl Session {
+    fn fullscreen<R: Runtime>(&mut self, window: &WebviewWindow<R>, enabled: bool) -> Result<(), Failure> {
+        let failure = |error: tauri::Error| Failure::new("EDITOR_FULLSCREEN_FAILED", error.to_string());
+        match (enabled, self.previous_fullscreen) {
+            (true, None) => {
+                let previous = window.is_fullscreen().map_err(failure)?;
+                window.set_fullscreen(true).map_err(failure)?;
+                self.previous_fullscreen = Some(previous);
+            }
+            (false, Some(previous)) => {
+                window.set_fullscreen(previous).map_err(failure)?;
+                self.previous_fullscreen = None;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     fn source(&self, asset_key: &str) -> Result<&Source, Failure> {
         self.source.as_ref().filter(|source| source.asset_key == asset_key)
             .ok_or_else(|| Failure::new("SOURCE_CHANGED", "The selection is no longer the current video."))
     }
-}
-
-fn absolute_ranges(source: Range, ranges: &[Range]) -> Vec<Range> {
-    let span = source.end - source.start;
-    let to_pts = |relative| if relative == span { source.end } else { source.start + relative };
-    ranges.iter().map(|range| Range { start: to_pts(range.start), end: to_pts(range.end) }).collect()
 }
 
 fn serialize(reply: service::Reply) -> Result<Value, Failure> {

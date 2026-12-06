@@ -1,10 +1,12 @@
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useRef, type KeyboardEventHandler, type ReactNode } from 'react';
 import { t } from './i18n';
 import { useDialogBackdropDismiss } from './useDialogBackdropDismiss';
 
-export function HubDialog({ className, title, description, headingVisual, required = false, dismissible = true, children, onClose }: {
+export function HubDialog({ className, title, description, headingVisual, required = false, dismissible = true,
+  children, onClose, onKeyDown }: {
   className: string; title: string; description?: string; headingVisual?: ReactNode;
   required?: boolean; dismissible?: boolean; children: ReactNode; onClose: () => void;
+  onKeyDown?: KeyboardEventHandler<HTMLDialogElement>;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   useDialogBackdropDismiss(dialog, onClose, !required && dismissible);
@@ -23,9 +25,12 @@ export function HubDialog({ className, title, description, headingVisual, requir
     aria-describedby={description ? 'hub-dialog-description' : undefined}
     onCancel={event => { event.preventDefault(); if (!required && dismissible) onClose(); }}
     onKeyDown={event => {
+      onKeyDown?.(event);
+      if (event.defaultPrevented) return;
       if (required && event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); return; }
       if (event.key !== 'Tab') return;
-      const controls = [...event.currentTarget.querySelectorAll<HTMLElement>('input:not(:disabled), button:not(:disabled), select:not(:disabled)')];
+      const controls = [...event.currentTarget.querySelectorAll<HTMLElement>('input:not(:disabled), button:not(:disabled), select:not(:disabled)')]
+        .filter(control => control.getClientRects().length > 0);
       const first = controls[0], last = controls.at(-1);
       if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
       else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }

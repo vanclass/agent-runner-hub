@@ -1,7 +1,7 @@
 import { test, expect } from '../../.project-config/managed/web-app-testing/fixture.mjs';
 import { appItem, appTrigger, chooseAppPreference, openAppEntry } from './application-menu.mjs';
 
-async function simulateMedia(page, status = 'ready') {
+async function simulateMedia(page, status = 'ready', originalStreamCopy = false) {
   await page.addInitScript(() => {
     // Playback events are controlled here. Windows WebView2 and the service have separate checks.
     Object.defineProperty(navigator, 'userAgent', { value: 'Windows Hub renderer fixture' });
@@ -29,7 +29,7 @@ async function simulateMedia(page, status = 'ready') {
   });
   await page.goto('/tests/fixtures/hub.html');
   await expect(appTrigger(page, 'tools')).toBeVisible();
-  await page.evaluate(initialStatus => {
+  await page.evaluate(({ initialStatus, originalStreamCopy }) => {
     const bridge = window.__TAURI_INTERNALS__;
     const invoke = bridge.invoke;
     bridge.convertFileSrc = key => 'asset-fixture:' + key;
@@ -43,25 +43,39 @@ async function simulateMedia(page, status = 'ready') {
       case 'status': return reply({ status: initialStatus });
       case 'install': return reply({ status: 'ready' });
       case 'open': return {
-        preview: { assetKey: 'video-fixture.mkv', name: 'clip.mkv' },
+        preview: { assetKey: 'video-fixture-' + window.mediaCalls.filter(call => call.kind === 'open').length, name: 'clip.mkv' },
         media: reply({ metadata: { start: 6.979, duration: 6.021, sha256: 'a'.repeat(64) },
-          range_coordinates: 'absolute_source_pts_seconds', source_range: { start: 7, end: 13 } }),
+          range_coordinates: 'absolute_source_pts_seconds', source_range: { start: 7, end: 13 },
+          video_frame_pts: [7, 7.05, 7.18, 8, 8.12, 8.84, 9, 9.2, 10, 10.9, 11, 12, 12.8],
+          fast: {
+            formats: [{ format: 'mkv', byte_copy: true, stream_copy: originalStreamCopy },
+              { format: 'mov', byte_copy: false, stream_copy: true }],
+            preferred_format: 'mkv', boundary_error: null,
+            boundary_precision_seconds: .000001, decode_join_min_gap_seconds: .000002,
+            boundaries: [7, 8, 9, 10, 11, 12, 13].map(time =>
+              ({ time, previous_video_dts_offset: -.1, next_video_dts_offset: -.05 })),
+            audio: { sample_rate: 48000, max_packet_duration_seconds: .021334, source_range: { start: 6.979, end: 13 } },
+          } }),
       };
       case 'save': {
         const attempt = window.mediaCalls.filter(call => call.kind === 'save').length;
         if (attempt === 1) return reply(null, { ok: false, error: { code: 'DESTINATION_EXISTS', phase: 'publish' } });
         return new Promise(resolve => {
-          window.finishSave = () => resolve(reply({ published: true, output_path: 'C:/Selected/final.mp4' }, {
+          window.finishSave = () => resolve(reply({ published: true, output_path: 'C:/Selected/final.mov',
+            effective_ranges: action.ranges, effective_duration: 2,
+            effective_audio_ranges: [{ range_index: 0, source_range: { start: 8.005333, end: 9.002667 },
+              output_range: { start: 0, end: 1 } }] }, {
             ok: false, response_error: { code: 'RESPONSE_FAILED', phase: 'response' },
             error: { code: 'OPERATION_CLEANUP_FAILED', phase: 'release' },
           }));
         });
       }
+      case 'fullscreen':
       case 'close': return null;
       default: throw Error('Unrecognized fixture command');
       }
     };
-  }, status);
+  }, { initialStatus: status, originalStreamCopy });
 }
 
 async function position(video, time) {
@@ -89,23 +103,30 @@ test('Video Editor uses its own timeline, retains source order and preserves a p
 
   const video = dialog.locator('video');
   const segments = dialog.locator('.video-editor-track button');
-  const split = dialog.getByRole('button', { name: 'Split at playhead' });
-  for (const point of [8, 9, 11, 12]) {
+  const split = dialog.getByRole('button', { name: 'Split', exact: true });
+  const format = dialog.getByRole('combobox', { name: 'Output extension' });
+  await expect(format).toHaveValue('mkv');
+  await expect(format.locator('option').first()).toHaveText('.mkv · Byte copy');
+  for (const point of [7.8, 9.2, 10.95, 11.95]) {
     await position(video, point);
     await split.click();
   }
   await expect(segments).toHaveCount(5);
-  await segments.nth(2).click();
-  await page.keyboard.press('Delete');
-  await expect(segments.nth(2)).toBeFocused();
+  await expect(segments.nth(1)).toHaveAccessibleName('Segment 2, 00:01.000 to 00:02.000');
   await segments.first().click();
-  await dialog.getByRole('button', { name: 'Delete segment' }).click();
-  await segments.last().click();
-  await dialog.getByRole('button', { name: 'Delete segment' }).click();
+  await segments.nth(2).click({ modifiers: ['Control'] });
+  await segments.last().click({ modifiers: ['Control'] });
+  await page.keyboard.press('Delete');
   await expect(segments).toHaveCount(2);
+  await expect(format).toHaveValue('mov');
+  await expect(format.locator('option')).toHaveCount(1);
   await expect(dialog.getByText('Edited duration 00:02.000')).toBeVisible();
 
   const seek = dialog.getByRole('slider', { name: 'Seek in the edited video' });
+  await dialog.locator('.video-editor-workspace').focus();
+  await page.keyboard.press('End');
+  await expect(seek).toHaveValue('2');
+  await expect.poll(() => video.evaluate(element => element.currentTime)).toBe(11);
   await seek.evaluate(element => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(element, '0.5');
     element.dispatchEvent(new Event('input', { bubbles: true }));
@@ -116,15 +137,17 @@ test('Video Editor uses its own timeline, retains source order and preserves a p
   await expect.poll(() => video.evaluate(element => element.currentTime)).toBe(11);
   await dialog.getByRole('button', { name: 'Pause', exact: true }).click();
 
-  const save = dialog.getByRole('button', { name: 'Save as MP4…' });
+  const save = dialog.getByRole('button', { name: 'Save', exact: true });
   await save.click();
   await expect(dialog.getByRole('alert')).toContainText('That file already exists');
   await save.click();
-  await expect(dialog.getByRole('status')).toContainText('Saving the edited MP4');
+  await expect(dialog.getByRole('status')).toContainText('Saving the edited video');
   await dialog.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(dialog.getByRole('status')).toContainText('Waiting for the current action');
   await page.evaluate(() => window.finishSave());
-  await expect(dialog.getByRole('status')).toContainText('Saved to C:/Selected/final.mp4');
+  await expect(dialog.getByRole('status')).toContainText('Saved to C:/Selected/final.mov');
+  await dialog.getByText('Exported timing · 00:02.000').click();
+  await expect(dialog.getByText('AAC source 8.005333–9.002667 s · Output 0–1 s')).toBeVisible();
   await expect(dialog.getByRole('alert')).toContainText('problem delivering');
   await dialog.getByText('Details', { exact: true }).click();
   await expect(dialog.getByText('OPERATION_CLEANUP_FAILED')).toBeVisible();
@@ -133,8 +156,8 @@ test('Video Editor uses its own timeline, retains source order and preserves a p
   await expect(appTrigger(page, 'tools')).toBeFocused();
   expect(await page.evaluate(() => window.mediaCalls.map(call => call.kind)))
     .toEqual(['status', 'open', 'save', 'save', 'close']);
-  expect(await page.evaluate(() => window.mediaCalls.find(call => call.kind === 'save').ranges))
-    .toEqual([{ start: 1, end: 2 }, { start: 4, end: 5 }]);
+  expect(await page.evaluate(() => window.mediaCalls.find(call => call.kind === 'save')))
+    .toMatchObject({ mode: 'fast', output_format: 'mov', ranges: [{ start: 8, end: 9 }, { start: 11, end: 12 }] });
   await expect(page.locator('.runner-row')).toHaveCount(runnerRows);
 });
 
@@ -157,4 +180,90 @@ test('compact Tools opens the localized editor and install requires an explicit 
   expect(await page.evaluate(() => window.mediaCalls.find(call => call.kind === 'install').authorized)).toBe(true);
   await page.keyboard.press('Escape');
   await expect(appTrigger(page, 'compact')).toBeFocused();
+});
+test('Video Editor previews inward Fast adjustments and preserves edited state across fullscreen and shortcuts', async ({ page }) => {
+  await simulateMedia(page, 'ready', true);
+  await openAppEntry(page, 'tools', 'video-editor');
+  const dialog = page.getByRole('dialog', { name: 'Video Editor' });
+  const workspace = dialog.locator('.video-editor-workspace');
+  await dialog.getByRole('button', { name: 'Open video…' }).click();
+  const video = dialog.locator('video');
+  const segments = dialog.locator('.video-editor-track button');
+  const format = dialog.getByRole('combobox', { name: 'Output extension' });
+  await dialog.getByRole('button', { name: 'Exact', exact: true }).click();
+  await expect(format).toHaveValue('mp4');
+  await workspace.focus();
+  const clock = () => video.evaluate(element => element.currentTime);
+  for (const [key, expected] of [['End', 13], ['Home', 7], ['ArrowRight', 12], ['ArrowLeft', 7],
+    ['L', 13], ['J', 7], ['5', 10], ['0', 7], ['.', 7.05], ['.', 7.18], [',', 7.05]]) {
+    await page.keyboard.press(key);
+    await expect.poll(clock).toBeCloseTo(expected, 6);
+  }
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowUp');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('M');
+  await page.keyboard.press('Shift+Comma');
+  await page.keyboard.press('Shift+Period');
+  await page.keyboard.press('Shift+Period');
+  await expect.poll(() => video.evaluate(element => [element.playbackRate, element.volume, element.muted]))
+    .toEqual([1.25, .95, true]);
+  await page.keyboard.press('K');
+  await expect(dialog.getByRole('button', { name: 'Pause', exact: true })).toBeVisible();
+  await page.keyboard.press('Space');
+  await expect(dialog.getByRole('button', { name: 'Play', exact: true })).toBeVisible();
+
+  const split = dialog.getByRole('button', { name: 'Split', exact: true });
+  for (const point of [8.13, 8.85, 10.91, 12.02]) {
+    await position(video, point);
+    await split.click();
+  }
+  await segments.nth(1).click();
+  await segments.nth(2).click({ modifiers: ['Shift'] });
+  await dialog.getByRole('button', { name: 'Merge', exact: true }).click();
+  await expect(segments).toHaveCount(4);
+  const first = await segments.first().boundingBox();
+  const second = await segments.nth(1).boundingBox();
+  await page.mouse.move(first.x + first.width / 2, first.y + first.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(second.x + second.width / 2, second.y + second.height / 2, { steps: 6 });
+  await page.mouse.up();
+  await expect(dialog.locator('.video-editor-track [aria-pressed=true]')).toHaveCount(2);
+  await dialog.getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect(segments).toHaveCount(2);
+  await dialog.getByRole('button', { name: 'Fast', exact: true }).click();
+  await expect(dialog.getByText(/Fast adjustment · 00:02.000 retained/)).toBeVisible();
+  await expect(dialog.getByText('Edited duration 00:02.100')).toBeVisible();
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(format).toHaveValue('mp4');
+  await dialog.getByRole('button', { name: 'Fast', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Apply', exact: true }).click();
+  await expect(format).toHaveValue('mkv');
+  await expect(format.locator('option').first()).toHaveText('.mkv · Stream copy');
+  await expect(dialog.getByText('Edited duration 00:02.000')).toBeVisible();
+  await workspace.focus();
+  await page.keyboard.press('Home');
+  await page.keyboard.press('Control+ArrowRight');
+  await expect.poll(clock).toBeCloseTo(12, 6);
+  await page.keyboard.press('Control+ArrowLeft');
+  await expect.poll(clock).toBeCloseTo(11, 6);
+  await segments.last().click();
+  await page.keyboard.press('F');
+  await expect(dialog).toHaveClass(/video-editor-fullscreen/);
+  await expect(dialog.locator('h1')).toBeHidden();
+  await expect(dialog.getByRole('button', { name: 'Close', exact: true })).toBeHidden();
+  await dialog.getByRole('button', { name: 'Keyboard shortcuts' }).click();
+  await expect(dialog.getByText('Previous or next frame while paused')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(dialog).not.toHaveClass(/video-editor-fullscreen/);
+  await expect(segments.last()).toHaveAttribute('aria-pressed', 'true');
+  await expect.poll(clock).toBeCloseTo(11, 6);
+
+  await dialog.getByRole('button', { name: 'Open video…' }).click();
+  await expect(segments).toHaveCount(1);
+  await expect(format).toHaveValue('mkv');
+  await expect(format.locator('option').first()).toHaveText('.mkv · Byte / stream copy');
+  await expect.poll(clock).toBeCloseTo(7, 6);
+  expect(await page.evaluate(() => window.mediaCalls.map(action => action.kind)))
+    .toEqual(['status', 'open', 'fullscreen', 'fullscreen', 'open']);
 });

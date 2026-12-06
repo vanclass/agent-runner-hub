@@ -1,6 +1,13 @@
 import { convertFileSrc, invoke, isTauri } from '@tauri-apps/api/core';
 
 export type MediaRange = { start: number; end: number };
+export type ExportMode = 'fast' | 'exact';
+export type ExportFormat = { format: string; byte_copy: boolean; stream_copy: boolean };
+export type FastBoundary = {
+  time: number;
+  previous_video_dts_offset: number | null;
+  next_video_dts_offset: number | null;
+};
 export type MediaDiagnostic = { code: string; phase: string; path?: string; next_action?: string; detail?: string };
 export type MediaReply<T> = {
   ok: boolean;
@@ -14,12 +21,30 @@ export type MediaProbe = {
   range_coordinates: 'absolute_source_pts_seconds';
   source_range: MediaRange;
   metadata: { start: number | null; duration: number | null; sha256: string };
+  video_frame_pts: number[];
+  video_frame_pts_error: string | null;
+  fast: {
+    formats: ExportFormat[];
+    preferred_format: string | null;
+    boundaries: FastBoundary[];
+    boundary_error: string | null;
+    boundary_precision_seconds: number;
+    decode_join_min_gap_seconds: number;
+    audio: { sample_rate: number; source_range: MediaRange; max_packet_duration_seconds: number } | null;
+  };
 };
 export type MediaOpen = {
   media: MediaReply<MediaProbe>;
   preview: { assetKey: string; name: string } | null;
 };
-export type MediaExport = { published: boolean; output_path: string };
+export type MediaExport = {
+  published: boolean;
+  output_path: string;
+  effective_ranges: MediaRange[];
+  effective_duration: number;
+  effective_audio_ranges?: { range_index: number; source_range: MediaRange; output_range: MediaRange }[];
+};
+export type ExportSelection = { ranges: MediaRange[]; mode: ExportMode; outputFormat: string };
 
 export const videoEditorAvailable = () => isTauri() && navigator.userAgent.includes('Windows');
 export const videoAssetUrl = (assetKey: string) => convertFileSrc(assetKey);
@@ -40,8 +65,14 @@ export class VideoMedia {
   open(title: string, filter: string) {
     return this.request<MediaOpen | null>({ kind: 'open', title, filter });
   }
-  save(title: string, assetKey: string, ranges: MediaRange[]) {
-    return this.request<MediaReply<MediaExport> | null>({ kind: 'save', title, asset_key: assetKey, ranges });
+  save(title: string, assetKey: string, selection: ExportSelection) {
+    return this.request<MediaReply<MediaExport> | null>({
+      kind: 'save', title, asset_key: assetKey, ranges: selection.ranges,
+      mode: selection.mode, output_format: selection.outputFormat,
+    });
+  }
+  fullscreen(enabled: boolean) {
+    return this.request<void>({ kind: 'fullscreen', enabled });
   }
   close() {
     return this.request<void>({ kind: 'close' });
