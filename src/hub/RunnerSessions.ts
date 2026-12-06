@@ -89,6 +89,7 @@ export class RunnerSession {
   private get pty() { return this.process.pty; }
   private cleanup?: Promise<void>;
   private replacementOutputPending: boolean;
+  private pendingPtyProvenance?: PtyProvenance;
   private processOutputStart?: IMarker;
   private presentationTransferred = false;
   private openingGeometry = false;
@@ -305,12 +306,8 @@ export class RunnerSession {
       else this.processLaunchFailed(event.detail);
     }, (bytes, consumed, provenance) => {
       if (this.disposed) { consumed(); return; }
-      if (provenance) {
-        const pending = this.startupOutput.observeMarked(bytes);
-        if (pending.length) this.writeProcessOutput(pending);
-        this.writeProcessOutput(bytes, consumed, provenance);
-        return;
-      }
+      // Native binds the stream on the first chunk, even if the parser consumes it.
+      if (provenance) this.pendingPtyProvenance = provenance;
       const { output, wait } = this.startupOutput.push(bytes);
       if (output.length) this.writeProcessOutput(output, consumed);
       // The native reader waits for this acknowledgment before sending the next chunk.
@@ -337,13 +334,15 @@ export class RunnerSession {
       if (this.confirmSubmissionDiagnostic()) this.changed();
     });
   }
-  private writeProcessOutput(bytes: Uint8Array, consumed?: () => void, provenance?: PtyProvenance) {
+  private writeProcessOutput(bytes: Uint8Array, consumed?: () => void) {
     if (this.replacementOutputPending) {
       this.replacementOutputPending = false;
       this.presentation.beginReplacementOutput(() => {
         if (!this.disposed) this.processOutputStart = this.terminal.registerMarker(0);
       });
     }
+    const provenance = this.pendingPtyProvenance;
+    this.pendingPtyProvenance = undefined;
     this.presentation.write(bytes, () => { this.geometry?.parsedBatch(); consumed?.(); }, provenance);
   }
   private retireStartupWait(flush = false) {

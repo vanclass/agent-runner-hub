@@ -17,13 +17,10 @@ export function registerStartupWaiting({ test, expect, transport, configure, cre
       const failures = [];
       const check = (name, chunks, expected, elapsed = []) => {
         const parser = new RunnerStartupOutput(), output = [], waits = [];
-        for (const [bytes, marked] of chunks) {
-          if (marked) output.push(...parser.observeMarked(bytes), ...bytes);
-          else {
-            const result = parser.push(bytes);
-            output.push(...result.output);
-            if (result.wait) waits.push(result.wait.elapsedMs);
-          }
+        for (const [bytes] of chunks) {
+          const result = parser.push(bytes);
+          output.push(...result.output);
+          if (result.wait) waits.push(result.wait.elapsedMs);
         }
         output.push(...parser.flush());
         if (String(output) !== String(encode(expected)) || String(waits) !== String(elapsed)
@@ -33,15 +30,18 @@ export function registerStartupWaiting({ test, expect, transport, configure, cre
       for (let split = 0; split <= encoded.length; split++) {
         check('split ' + split, [[encoded.slice(0, split)], [encoded.slice(split)]], '안녕 🌍\r\nafter\n', [1250.5]);
       }
+      const controls = '\x1b[1t\x1b[c\x1b[?1004h\x1b[?9001h\x1b[1;1H';
+      const native = encode(controls + valid + 'after\n');
+      for (let split = 0; split <= native.length; split++) {
+        check('ConPTY split ' + split, [[native.slice(0, split)], [native.slice(split)]], controls + 'after\n', [1250.5]);
+      }
+      check('ConPTY controls after text', [[encode('text' + controls + valid)]], 'text' + controls + valid);
       const invalid = ['{bad json}', '{"event":"elsewhere","operation":"acquire cache lock"}',
         JSON.stringify({ ...event, operation: 'other' }), 'prefix ' + valid.trim(), '{incomplete'];
       const oversized = JSON.stringify({ ...event, extra: 'a'.repeat(8192) }) + '\n';
       const fallback = invalid.slice(0, -1).join('\n') + '\n' + oversized + valid + invalid.at(-1);
       check('fallback', [...encode(fallback)].map(byte => [new Uint8Array([byte])]),
         invalid.slice(0, -1).join('\n') + '\n' + oversized + invalid.at(-1), [1250.5]);
-      check('marked bytes', [[encode(valid), true]], valid);
-      const middle = valid.length >> 1;
-      check('marked continuation', [[encode(valid.slice(0, middle))], [encode(valid.slice(middle)), true]], valid);
       const frame = '\x1b]6975;{}\x1b\\';
       check('multiline provenance', [[encode(frame.slice(0, 4))], [encode(frame.slice(4) + '\r\n' + valid)]],
         frame + '\r\n' + valid);
@@ -56,18 +56,24 @@ export function registerStartupWaiting({ test, expect, transport, configure, cre
   });
 
   test('startup cache waiting replaces connection progress and retires at readiness', async ({ page }, info) => {
-    await transport(page, undefined, { pendingStartups: ['pty-1', 'pty-2'], captureHubLog: true });
+    await transport(page, undefined, {
+      pendingStartups: ['pty-1', 'pty-2'], deferInitialOutput: ['pty-2'], captureHubLog: true,
+    });
     await configure(page);
     await create(page);
-    const id = await activePty(page);
+    const id = 'pty-2';
     const progress = page.locator('.runner-output-status');
     await expect(progress).toContainText('Waiting for Runner to connect');
     await page.evaluate(({ id, text }) => {
       const n = window.__nativeFixture;
-      n.emit(id, 'before wait\r\n' + text.slice(0, 17));
-      n.emit(id, text.slice(17, -1));
-      n.emit(id, '\nafter wait\r\n');
+      n.emit(id, '\x1b[1;1H' + text.slice(0, 17), { streamId: '1'.repeat(32), workspace: '/verified/workspace' });
     }, { id, text: line(1250) });
+    await expect.poll(() => page.evaluate(id => window.__nativeFixture.acknowledgements
+      .filter(ack => ack.id === id).map(ack => ack.sequence), id)).toEqual([1]);
+    await page.evaluate(({ id, text }) => {
+      window.__nativeFixture.emit(id, text.slice(17) + id + ': after wait\r\n');
+    }, { id, text: line(1250) });
+    expect(await activePty(page)).toBe(id);
     await expect(progress.getByRole('status')).toContainText('Runner startup waiting');
     await expect(progress).toContainText('Runner will continue automatically when the lock becomes available.');
     await expect(progress).toContainText('Elapsed wait 1.25 s');
@@ -90,7 +96,7 @@ export function registerStartupWaiting({ test, expect, transport, configure, cre
     await page.evaluate(({ id, text }) => window.__nativeFixture.emit(id, text), { id, text: line(-1000) });
     await expect(progress).not.toContainText('대기 시간');
     const rows = page.locator('.xterm-rows');
-    await expect(rows).toContainText(/before wait.*after wait/s);
+    await expect(rows).toContainText('after wait');
     await expect(rows).not.toContainText('runner_generation_cache_waiting');
     await expect(progress).not.toContainText(/cache\.lock|fixture-private-owner/);
 

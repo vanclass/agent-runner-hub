@@ -1,5 +1,7 @@
 const newline = 0x0a;
 const objectStart = 0x7b;
+const escape = 0x1b;
+const csiStart = 0x5b;
 const candidateLimit = 8192;
 const provenancePrefix = new TextEncoder().encode('\x1b]6975;');
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
@@ -21,8 +23,25 @@ export class RunnerStartupOutput {
   private readonly candidate = new Uint8Array(candidateLimit);
   private length = 0;
   private lineStart = true;
+  private controlPrefix: 'text' | 'escape' | 'csi' = 'text';
   private provenanceOffset = 0;
   private framed = false;
+
+  private leadingControls(bytes: Uint8Array) {
+    // ConPTY can send startup queries and cursor positioning before the first
+    // printed line. Forward those controls without losing the text boundary.
+    let offset = 0;
+    for (const byte of bytes) {
+      if (this.controlPrefix === 'text' && byte === escape) this.controlPrefix = 'escape';
+      else if (this.controlPrefix === 'escape' && byte === csiStart) this.controlPrefix = 'csi';
+      else if (this.controlPrefix === 'csi' && byte >= 0x20 && byte <= 0x3f) {
+        // CSI parameter or intermediate byte.
+      } else if (this.controlPrefix === 'csi' && byte >= 0x40 && byte <= 0x7e) this.controlPrefix = 'text';
+      else break;
+      offset++;
+    }
+    return offset;
+  }
 
   private observeForwarded(bytes: Uint8Array) {
     if (bytes.length) this.lineStart = bytes[bytes.length - 1] === newline;
@@ -46,12 +65,6 @@ export class RunnerStartupOutput {
     return pending;
   }
 
-  observeMarked(bytes: Uint8Array) {
-    const pending = this.flush();
-    this.observeForwarded(bytes);
-    return pending;
-  }
-
   push(bytes: Uint8Array): { output: Uint8Array; wait?: CacheWait } {
     if (this.framed) return { output: bytes };
     const retained = this.length;
@@ -64,9 +77,19 @@ export class RunnerStartupOutput {
     for (let start = 0; start < bytes.length;) {
       const lf = bytes.indexOf(newline, start);
       const end = lf === -1 ? bytes.length : lf + 1;
-      const part = bytes.subarray(start, end);
+      let part = bytes.subarray(start, end);
       start = end;
-      if (!this.framed && (this.length > 0 || this.lineStart && part[0] === objectStart)
+      if (!this.framed && !this.length && this.lineStart) {
+        const controls = this.leadingControls(part);
+        if (controls) {
+          forward(part.subarray(0, controls));
+          this.lineStart = true;
+          part = part.subarray(controls);
+          if (!part.length) continue;
+        }
+      }
+      if (!this.framed && (this.length > 0
+        || this.lineStart && this.controlPrefix === 'text' && part[0] === objectStart)
         && this.length + part.length <= candidateLimit) {
         this.candidate.set(part, this.length);
         this.length += part.length;
@@ -81,6 +104,7 @@ export class RunnerStartupOutput {
           output.push(pending);
         }
       } else {
+        this.controlPrefix = 'text';
         const pending = this.flush();
         if (pending.length) output.push(pending);
         forward(part);

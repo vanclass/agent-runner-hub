@@ -1,6 +1,6 @@
 export function registerPtyProvenance({ test, expect, transport }) {
-  async function setup(page) {
-    await transport(page, undefined, { auto: true, work: true, tray: true });
+  async function setup(page, deferInitialOutput) {
+    await transport(page, undefined, { auto: true, work: true, tray: true, deferInitialOutput });
     await page.goto('/');
     await page.evaluate(async () => {
       const { RunnerSessions } = await import('/src/hub/RunnerSessions.ts');
@@ -53,7 +53,7 @@ export function registerPtyProvenance({ test, expect, transport }) {
   }
 
   test('ordered PTY provenance reconciles settled replay after replacing the same tab', async ({ page }) => {
-    await setup(page);
+    await setup(page, ['pty-2']);
     const before = await page.evaluate(async () => {
       const { owner, session, original, send, packet, view } = window.__provenance;
       const style = '\x1b[1;38;2;11;22;33m';
@@ -71,10 +71,16 @@ export function registerPtyProvenance({ test, expect, transport }) {
     const result = await page.evaluate(async () => {
       const { owner, session, successor, send, packet, frame, view, flush } = window.__provenance;
       const next = owner.get(session.view.id);
+      const native = window.__nativeFixture;
+      native.emit(next.pty.id, JSON.stringify({
+        event: 'runner_generation_cache_waiting', operation: 'acquire cache lock',
+      }) + '\r\n', successor);
+      const firstOutputAcknowledged = native.acknowledgements
+        .some(ack => ack.id === next.pty.id && ack.sequence === 1);
       await send(next, frame(successor, 'writer', 'coverage', { status: 'incomplete' })
         + packet(successor, { batch: 1, origin: 'replay', identity: 'one', text: '🐣one\r\ntwo\r\n', end: 9, keyOrder: true })
         + packet(successor, { batch: 2, origin: 'replay', identity: 'different', text: '🐣one\r\ntwo\r\n', end: 9 })
-        + 'historical-only\r\n' + flush + '\x1b[1;31m\x1b7\x1b[A\x1b8next', successor);
+        + 'historical-only\r\n' + flush + '\x1b[1;31m\x1b7\x1b[A\x1b8next');
       const last = view(next);
       const { session: other, launched } = owner.create('/fixture/install');
       await launched;
@@ -83,9 +89,11 @@ export function registerPtyProvenance({ test, expect, transport }) {
       const isolated = view(other).lines;
       const sameTerminal = next.terminal === session.terminal;
       await owner.dispose();
-      return { last, isolated, sameTerminal };
+      return { last, isolated, sameTerminal, firstOutputAcknowledged };
     });
     expect(result.sameTerminal).toBe(true);
+    expect(result.firstOutputAcknowledged).toBe(true);
+    expect(result.last.lines.join('')).not.toContain('runner_generation_cache_waiting');
     expect(result.last.lines.filter(line => line === '🐣one')).toHaveLength(2);
     expect(result.last.lines.filter(line => line === 'two')).toHaveLength(2);
     expect(result.last.lines.filter(line => line === 'historical-only')).toHaveLength(1);
