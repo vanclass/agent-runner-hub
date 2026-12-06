@@ -2,29 +2,29 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { initializeHubLanguage, useHubTranslation } from './i18n';
 import { DiagnosticDetails, Review } from './ProjectDiagnostic';
 import type { Appearance, Diagnostic } from './projectManagement';
-import { WorkloadManagementLog, WorkloadStatus, activeActivity } from './WorkloadManagementLog';
+import { WorkloadManagementLog, WorkloadStatus } from './WorkloadManagementLog';
 import { useWorkloadOperations, type Activity } from './useWorkloadOperations';
 import { WorkloadActionStatus, WorkloadConfirmation } from './WorkloadActionPresentation';
 import { WorkloadDecisionDialog as DecisionDialog, WorkloadExportDialog } from './WorkloadExportDialog';
 import { useWorkloadExport } from './useWorkloadExport';
+import { useWorkloadInventory } from './useWorkloadInventory';
 import {
-  actionDelivery, candidateAction, candidateKey, candidateStatus, connectWorkloads, identityKey, kindLabels, kinds, listenWorkload, openWorkloadFolder,
+  actionDelivery, candidateKey, candidateStatus, connectWorkloads, identityKey, kindLabels, kinds, listenWorkload, openWorkloadFolder,
   pageLabels, readWorkloadAppearance, readWorkloadDestination, statusLabels, supportsScope, workloadDiagnostic,
-  workloadResult, type Action, type Candidate, type Candidates, type Connection, type Destination,
-  type Inventory, type InventoryRow, type Kind, type Page, type Selector, type Target,
+  type Action, type Candidate, type Candidates, type Connection, type Destination,
+  type InventoryRow, type Kind, type Page, type Selector, type Target,
 } from './workloadManagement';
 import './projectManagement.css';
 import './workloadManagement.css';
 
-type Observation = Inventory | Candidates;
-type Decision =
+type Decision = { origin: Connection } & (
   | { kind: 'cleanup'; target: Selector; label: string; row?: InventoryRow; policy?: string }
   | { kind: 'tag'; target: Selector; label: string; tag: string }
-  | { kind: 'resolve'; label: string; action: Action; scope: Selector['scope']; connectionId: number; result: Candidates };
+  | { kind: 'resolve'; label: string; action: Action; scope: Selector['scope']; result: Candidates });
 const pages: Page[] = ['manage', 'recover', 'reissue', 'settle', 'export', 'cleanup'];
 const rowKey = (row: InventoryRow | Candidate) => 'eligible' in row ? candidateKey(row) : identityKey(row.workload);
 const recordedStatus = (row: InventoryRow | Candidate) => 'eligible' in row
-  ? candidateStatus(row) : row.reservation ?? row.classification;
+  ? candidateStatus(row) : row.classification;
 
 
 export function WorkloadManagement() {
@@ -38,66 +38,39 @@ export function WorkloadManagement() {
   const [kind, setKind] = useState<Kind>('direct-run');
   const [projectIndex, setProjectIndex] = useState(0);
   const [roleIndex, setRoleIndex] = useState(0);
-  const [projects, setProjects] = useState<Target[]>();
-  const [projectsIssue, setProjectsIssue] = useState<Diagnostic>();
   const [status, setStatus] = useState('');
   const [selected, setSelected] = useState<Record<string, string>>({});
-  const [cache, setCache] = useState(new Map<string, Observation>());
-  const [issue, setIssue] = useState<{ key: string; detail: Diagnostic }>();
   const [logShown, setLogShown] = useState(false);
   const [activity, setActivity] = useState<number>();
-  const [decision, setDecision] = useState<Decision>();
-  const [effectIssue, setEffectIssue] = useState<Diagnostic>();
-  const [busy, setBusy] = useState(false);
-  const busyGuard = useRef(false);
-  const projectsRequest = useRef<{ id: number; result: Promise<{ projects: Target[] }> }>();
-  const inFlight = useRef(new Map<string, Promise<Observation>>());
-  const scopeRevision = useRef(new Map<string, number>());
+  const [decisions, setDecisions] = useState<Decision[]>([]);
+  const decision = decisions[0];
+  const offerDecision = (item: Decision) => setDecisions(previous => [...previous, item]);
+  const closeDecision = () => setDecisions(previous => previous.filter(item => item !== decision));
+  const [folderIssue, setFolderIssue] = useState<{ key?: string; path: string; detail: Diagnostic }>();
   const list = useRef<HTMLDivElement>(null);
   const scrollPositions = useRef(new Map<string, number>());
   const link = useRef<Connection>();
-  const action = candidateAction(page);
-  const view = page === 'cleanup' ? 'cleanup' : 'export';
-  const scope = kind === 'task-run' ? projects?.[projectIndex] && { kind, project: projects[projectIndex] }
-    : kind === 'subagent-run' ? connection?.catalog.roles[roleIndex] && { kind, role_id: connection.catalog.roles[roleIndex].role_id }
-    : { kind };
-  const scopeKey = scope && JSON.stringify(scope);
-  const revision = scopeKey ? scopeRevision.current.get(scopeKey) ?? 0 : 0;
-  const key = scopeKey && JSON.stringify([scopeKey, action ?? view]);
-  const observation = key ? cache.get(key) : undefined;
-  const inventory = observation && 'bulk_cleanup' in observation ? observation : undefined;
-  const candidates = observation && 'diagnostics' in observation ? observation : undefined;
+  const inventoryState = useWorkloadInventory(connection, page, kind, projectIndex, roleIndex);
+  const { action, view, scope, key, projects, issue, observation, inventory, candidates } = inventoryState;
 
   useLayoutEffect(() => {
     if (key && observation && list.current) list.current.scrollTop = scrollPositions.current.get(key) ?? 0;
   }, [key, observation]);
 
-  function invalidate(request: { method: string; target?: Selector }, outcome: string) {
-    if (!request.target || outcome === 'outcome_unknown' || request.method.startsWith('export.')) return;
-    const scope = JSON.stringify(request.target.scope);
-    scopeRevision.current.set(scope, (scopeRevision.current.get(scope) ?? 0) + 1);
-    setCache(previous => new Map([...previous].filter(([key]) => JSON.parse(key)[0] !== scope)));
-    setIssue(current => current && JSON.parse(current.key)[0] === scope ? undefined : current);
-  }
-  const operations = useWorkloadOperations(connection, invalidate);
-  const { log, reservations, run, local, selectedAction, actionReady, startAction, respondAction } = operations;
-  const exports = useWorkloadExport(operations, () => link.current);
-  const actionBusy = !!selectedAction && selectedAction.update.stage !== 'finished';
-  const confirmation = selectedAction?.update.interaction;
+  const operations = useWorkloadOperations(connection, inventoryState.apply);
+  const { log, reservations, run, local, actions, actionReady, startAction, respondAction } = operations;
+  const exports = useWorkloadExport(operations);
+  const confirming = actions.find(item => item.update.interaction);
+  const confirmation = confirming?.update.interaction;
 
   async function connect() {
     setConnecting(true);
     setConnectionIssue(undefined);
     try {
       const next = await connectWorkloads();
-      if (link.current?.id !== next.id) {
-        setCache(new Map());
-        setIssue(undefined);
-        setProjects(undefined);
-        setProjectsIssue(undefined);
-      }
       link.current = next;
       setConnection(next);
+      return next;
     } catch (error) { setConnectionIssue(workloadDiagnostic(error)); }
     finally { setConnecting(false); }
   }
@@ -109,7 +82,6 @@ export function WorkloadManagement() {
     setKind(previous => supportsScope(next, previous) ? previous
       : next === 'reissue' ? 'issue_runs' : next === 'settle' ? 'task-run' : 'direct-run');
     setStatus('');
-    setEffectIssue(undefined);
   }
 
   useEffect(() => {
@@ -127,12 +99,10 @@ export function WorkloadManagement() {
     }
     const appearance = listenWorkload<Appearance>('appearance', appearanceChanged);
     const dest = listenWorkload('destination', () => { void destinationChanged().catch(() => {}); });
-    const events = listenWorkload<{ kind: string; failure?: unknown }>('event', notice => {
-      if (!live || notice.kind !== 'failure') return;
+    const events = listenWorkload<{ kind: string; connectionId?: number; failure?: unknown }>('event', notice => {
+      if (!live || notice.kind !== 'failure' || notice.connectionId !== link.current?.id) return;
       link.current = undefined;
       setConnection(undefined);
-      setDecision(undefined);
-      exports.dismiss();
       setConnectionIssue(workloadDiagnostic(notice.failure));
     });
     void appearance.then(readWorkloadAppearance).then(appearanceChanged).catch(() => {});
@@ -146,41 +116,16 @@ export function WorkloadManagement() {
     };
   }, []);
 
-  useEffect(() => {
-    if (!connection || kind !== 'task-run' || projects || projectsIssue) return;
-    let live = true;
-    if (projectsRequest.current?.id !== connection.id) {
-      projectsRequest.current = { id: connection.id, result: workloadResult(connection.id, 'projects') };
-    }
-    void projectsRequest.current.result.then(result => {
-      if (live) {
-        setProjects(result.projects);
-        setProjectIndex(previous => previous < result.projects.length ? previous : 0);
-      }
-    }, error => { if (live) setProjectsIssue(workloadDiagnostic(error)); });
-    return () => { live = false; };
-  }, [connection, kind, projects, projectsIssue]);
-
-  useEffect(() => {
-    if (!connection || !scope || !scopeKey || !key || observation || issue?.key === key) return;
-    let live = true;
-    const requestKey = JSON.stringify([connection.id, key, revision]);
-    let request = inFlight.current.get(requestKey);
-    if (!request) {
-      request = workloadResult<Observation>(connection.id, action ? 'actions.discover' : 'inventory',
-        action ? { scope, action } : { scope, view }).finally(() => inFlight.current.delete(requestKey));
-      inFlight.current.set(requestKey, request);
-    }
-    void request.then(result => {
-      if (link.current?.id === connection.id && (scopeRevision.current.get(scopeKey) ?? 0) === revision)
-        setCache(previous => new Map(previous).set(key, result));
-    }, error => { if (live) setIssue({ key, detail: workloadDiagnostic(error) }); });
-    return () => { live = false; };
-  }, [connection, key, observation, issue, revision]);
 
   async function folder(path: string) {
-    try { await openWorkloadFolder(path); }
-    catch (error) { setEffectIssue(workloadDiagnostic(error)); local('folder', path, error); setLogShown(true); }
+    try {
+      await openWorkloadFolder(path);
+      setFolderIssue(issue => issue?.key === key && issue?.path === path ? undefined : issue);
+    } catch (error) {
+      setFolderIssue({ key, path, detail: workloadDiagnostic(error) });
+      local('folder', path, error);
+      setLogShown(true);
+    }
   }
 
   const rows = observation?.rows ?? [];
@@ -198,56 +143,44 @@ export function WorkloadManagement() {
     ? connection?.catalog.roles[roleIndex]?.name ?? scope.role_id : t(kindLabels[kind]);
   const methods = connection?.methods ?? [];
   const allows = (method: string) => methods.includes(method);
-  const has = (action: string) => chosen?.actions.includes(action) && (action === 'open_folder' || allows(action));
   const selectedReservation = chosen && reservations.get(identityKey(chosen.workload));
-  const isExporting = log.some(item => item.method === 'export.start' && activeActivity(item));
-  const scopeCleaning = log.some(item => item.method.startsWith('cleanup.') && item.target &&
-    JSON.stringify(item.target.scope) === scopeKey && activeActivity(item));
-  const cannotAct = busy || !connection || !observation;
-  const canClean = view === 'cleanup' || page === 'manage';
-  const manageActions = !action && !!scope && !!connection && !!observation;
+  const capability = connection?.catalog.kinds.find(entry => entry.kind === kind);
+  const canClean = (view === 'cleanup' || page === 'manage') && capability?.cleanup;
+  const bulkPolicies = view === 'cleanup' && capability?.bulk_cleanup && allows('cleanup.bulk') ? ['default', 'extended'] : [];
+  const canCancelProject = view === 'cleanup' && !!scope?.project && allows('cleanup.cancel');
+  const visibleFolderIssue = folderIssue?.key === key &&
+    (folderIssue?.path === chosen?.folder || folderIssue?.path === connection?.catalog.export_folder) ? folderIssue : undefined;
 
-  async function perform(work: (link: Connection) => Promise<void>) {
-    if (!connection || busyGuard.current) return;
-    busyGuard.current = true;
-    setBusy(true);
-    setEffectIssue(undefined);
-    try { await work(connection); }
-    catch (error) { setEffectIssue(workloadDiagnostic(error)); setLogShown(true); }
-    finally { busyGuard.current = false; setBusy(false); }
+  async function perform(work: () => Promise<unknown>) {
+    try { await work(); }
+    catch { setActivity(undefined); setLogShown(true); }
   }
 
-  function refresh() {
-    if (!connection) { void connect(); return; }
-    if (projectsIssue) { projectsRequest.current = undefined; setProjectsIssue(undefined); }
-    if (!key) return;
-    setCache(previous => { const next = new Map(previous); next.delete(key); return next; });
-    setIssue(undefined);
-    setEffectIssue(undefined);
+  async function refresh() {
+    const origin = connection ?? await connect();
+    if (origin) inventoryState.refresh(origin);
   }
 
   function cancelActivity(item: Activity) {
-    if (item.connectionId !== connection?.id || !item.operation) return;
+    if (!item.origin || !item.operation) return;
     if (item.method === 'export.start') void perform(() => exports.cancel(item));
-    else if (item.target) cancelWaiting(item.target, item.identity);
+    else if (item.target) cancelWaiting(item.origin, item.target, item.identity);
   }
 
-  function cancelWaiting(target: Selector, identity: string) {
-    void perform(async link => { await run(link, { method: 'cleanup.cancel', target, identity, params: target }, true); });
+  function cancelWaiting(origin: NonNullable<Activity['origin']>, target: Selector, identity: string) {
+    void perform(() => run(origin, { method: 'cleanup.cancel', target, identity, params: target }, true));
   }
 
-  function resolve(action: Action, selector: Selector, label: string) {
-    void perform(async origin => {
-      const response = await run<Candidates>(origin, { method: 'actions.resolve', identity: label, params: { ...selector, action } });
-      if (response.result && origin.id === link.current?.id)
-        setDecision({ kind: 'resolve', action, label, result: response.result, scope: selector.scope, connectionId: origin.id });
+  function resolve(origin: Connection, action: Action, selector: Selector, label: string) {
+    void perform(async () => {
+      const response = await run<Candidates>(origin, { method: 'actions.resolve', target: selector, identity: label, params: { ...selector, action } });
+      if (response.result) offerDecision({ kind: 'resolve', origin, action, label, result: response.result, scope: selector.scope });
     });
   }
 
-  function execute(action: Action, candidate: Candidate, scope: Selector['scope'], connectionId?: number) {
-    if (!link.current || link.current.id !== connectionId || !candidate.workload || !actionDelivery(action, candidate)) return;
-    setDecision(undefined);
-    startAction(link.current, action, candidate, { scope, workload: candidate.workload });
+  function execute(origin: Connection, action: Action, candidate: Candidate, scope: Selector['scope']) {
+    if (link.current?.id !== origin.id || !candidate.workload) return;
+    startAction(origin, action, candidate, { scope, workload: candidate.workload });
   }
 
   const documentDate = (value: string) => {
@@ -268,7 +201,7 @@ export function WorkloadManagement() {
       <nav className="workload-scopes" aria-label={t('workloads.scopes')}>
         {kinds.filter(item => !connection || connection.catalog.kinds.some(entry => entry.kind === item))
           .map(item => <button key={item} type="button" disabled={!supportsScope(page, item)} aria-current={item === kind}
-            onClick={() => { setKind(item); setStatus(''); setEffectIssue(undefined); }}>{t(kindLabels[item])}</button>)}
+            onClick={() => { setKind(item); setStatus(''); }}>{t(kindLabels[item])}</button>)}
       </nav>
       <div className="workload-main">
         <div className="workload-toolbar">
@@ -306,25 +239,26 @@ export function WorkloadManagement() {
           <details className="workload-incomplete"><summary>{t('project.diagnostics')}</summary>
             <Review value={candidates.diagnostics} />
           </details>}
-        {effectIssue && <div className="workload-problem"><DiagnosticDetails diagnostic={effectIssue} /></div>}
-        {busy && <div className="workload-progress" role="status">{t('workloads.requesting')}</div>}
-        {inventory && (inventory.bulk_cleanup.length > 0 || inventory.cancel_project_waiting) && scope &&
+        {visibleFolderIssue && <div className="workload-problem"><DiagnosticDetails diagnostic={visibleFolderIssue.detail} /></div>}
+        {log.some(item => item.outcome === 'pending' && !item.operation) &&
+          <div className="workload-progress" role="status">{t('workloads.requesting')}</div>}
+        {issue && observation && <div className="workload-problem"><DiagnosticDetails diagnostic={issue} /></div>}
+        {connection && scope && (bulkPolicies.length > 0 || canCancelProject) &&
           <div className="workload-bulk">
-            {inventory.bulk_cleanup.filter(policy => policy === 'default' || policy === 'extended').map(policy =>
-              <button type="button" key={policy} disabled={cannotAct || scopeCleaning || !allows('cleanup.bulk')}
-                onClick={() => setDecision({ kind: 'cleanup', target: { scope }, label: scopeName, policy })}>
+            {bulkPolicies.map(policy =>
+              <button type="button" key={policy}
+                onClick={() => offerDecision({ kind: 'cleanup', origin: connection, target: { scope }, label: scopeName, policy })}>
                 {t(policy === 'extended' ? 'workloads.cleanExtended' : 'workloads.cleanScope')}
               </button>)}
-            {inventory.cancel_project_waiting && <button type="button" disabled={cannotAct || !allows('cleanup.cancel')}
-              onClick={() => cancelWaiting({ scope }, scopeName)}>{t('workloads.cancelProject')}</button>}
+            {canCancelProject && <button type="button"
+              onClick={() => cancelWaiting(connection, { scope }, scopeName)}>{t('workloads.cancelProject')}</button>}
           </div>}
         <div ref={list} className="workload-list" aria-label={t('workloads.inventory')}
           onScroll={event => { if (key && observation) scrollPositions.current.set(key, event.currentTarget.scrollTop); }}>
           {connecting ? <div className="workload-empty" role="status">{t('workloads.connecting')}</div>
-            : !connection || projectsIssue || issue?.key === key && issue ?
+            : !connection || (issue && !observation) ?
               <div className="workload-empty"><strong>{t('workloads.unavailable')}</strong>
-                {(connectionIssue ?? projectsIssue ?? issue?.detail) &&
-                  <DiagnosticDetails diagnostic={(connectionIssue ?? projectsIssue ?? issue?.detail)!} />}
+                {(connectionIssue ?? issue) && <DiagnosticDetails diagnostic={(connectionIssue ?? issue)!} />}
               </div>
             : !observation ? <div className="workload-empty" role="status">{t('workloads.loading')}</div>
             : !visible.length ? <div className="workload-empty">
@@ -354,7 +288,7 @@ export function WorkloadManagement() {
               </button>;
             })}
         </div>
-        {chosen && target && manageActions && <section className="workload-selection" aria-label={t('workloads.selection')}>
+        {chosen && target && connection && <section className="workload-selection" aria-label={t('workloads.selection')}>
           <div className="workload-selected-title"><strong title={chosen.title}>{chosen.title || chosen.workload.identity}</strong>
             {chosen.classification && <WorkloadStatus status={chosen.classification} />}
             {selectedReservation?.position != null && <small>{t('workloads.position', { position: selectedReservation.position })}</small>}
@@ -362,27 +296,25 @@ export function WorkloadManagement() {
           {chosen.title !== chosen.workload.identity &&
             <div className="workload-identity workload-selection-id" title={chosen.workload.identity}>{chosen.workload.identity}</div>}
           <div className="management-buttons">
-            {has('export.prepare') && allows('export.start') && <button type="button" className="workload-primary"
-              disabled={cannotAct || isExporting} onClick={() => void perform(link =>
+            {view === 'export' && allows('export.prepare') && allows('export.start') && <button type="button" className="workload-primary"
+              onClick={() => void perform(() =>
                 exports.prepare({ selection: { selector: target }, label: chosen.title || chosen.workload.identity },
-                  () => link).then(() => {}))}>{t('workloads.exportZip')}</button>}
-            {has('tag.write') && has('tag.read') && <button type="button" disabled={cannotAct} onClick={() => void perform(async link => {
-              const response = await run<{ tag: string }>(link, { method: 'tag.read', identity: chosen.workload.identity, params: target });
-              if (response.result) setDecision({ kind: 'tag', tag: response.result.tag, target, label: chosen.title || chosen.workload.identity });
-            })}>{t('workloads.editTag')}</button>}
-            {has('open_folder') && <button type="button" disabled={cannotAct} onClick={() => void folder(chosen.folder)}>{t('workloads.openFolder')}</button>}
-            {canClean && !selectedReservation && has('cleanup.start') && <button type="button" disabled={cannotAct || log.some(item =>
-              item.method === 'cleanup.start' && activeActivity(item) && item.target?.workload &&
-              identityKey(item.target.workload) === identityKey(chosen.workload))}
-              onClick={() => setDecision({ kind: 'cleanup', target, row: chosen, label: chosen.title || chosen.workload.identity })}>
+                  () => connection))}>{t('workloads.exportZip')}</button>}
+            {view === 'export' && kind === 'direct-run' && allows('tag.write') && <button type="button" onClick={() =>
+              offerDecision({ kind: 'tag', origin: connection, tag: chosen.tag ?? '', target,
+                label: chosen.title || chosen.workload.identity })}>{t('workloads.editTag')}</button>}
+            {chosen.folder && <button type="button" onClick={() => void folder(chosen.folder)}>{t('workloads.openFolder')}</button>}
+            {canClean && allows('cleanup.start') && <button type="button"
+              onClick={() => offerDecision({ kind: 'cleanup', origin: connection, target, row: chosen,
+                label: chosen.title || chosen.workload.identity })}>
               {t('workloads.cleanSelected')}</button>}
-            {canClean && (selectedReservation ? selectedReservation.can_cancel && allows('cleanup.cancel') : has('cleanup.cancel')) &&
-              <button type="button" disabled={cannotAct} onClick={() => cancelWaiting(target, chosen.workload.identity)}>
+            {canClean && selectedReservation?.can_cancel && allows('cleanup.cancel') &&
+              <button type="button" onClick={() => cancelWaiting(connection, target, chosen.workload.identity)}>
                 {t('workloads.cancelWaiting')}</button>}
-            {page === 'manage' && supportsScope('recover', kind) && allows('actions.resolve') && <button type="button" disabled={cannotAct}
-              onClick={() => resolve('recover', target, chosen.title || chosen.workload.identity)}>{t('workloads.recover')}</button>}
+            {page === 'manage' && supportsScope('recover', kind) && allows('actions.resolve') && <button type="button"
+              onClick={() => resolve(connection, 'recover', target, chosen.title || chosen.workload.identity)}>{t('workloads.recover')}</button>}
             {page === 'manage' && (kind === 'issue_runs' || kind === 'task-run') && allows('actions.resolve') &&
-              <button type="button" disabled={cannotAct} onClick={() => resolve(kind === 'issue_runs' ? 'reissue' : 'settle',
+              <button type="button" onClick={() => resolve(connection, kind === 'issue_runs' ? 'reissue' : 'settle',
                 target, chosen.title || chosen.workload.identity)}>{t(kind === 'issue_runs' ? 'workloads.reissue' : 'workloads.settle')}</button>}
           </div>
         </section>}
@@ -393,25 +325,27 @@ export function WorkloadManagement() {
           <div className="management-buttons">
             <details><summary>{t('workloads.candidateDetails')}</summary><CandidateEvidence candidate={candidate} /></details>
             {actionDelivery(action, candidate) && <button type="button" className="workload-primary workload-action-button"
-              disabled={cannotAct || connecting || actionBusy || !actionReady}
-              onClick={() => execute(action, candidate, scope, connection?.id)}>{t(pageLabels[action])}</button>}
+              disabled={!connection || !actionReady}
+              onClick={() => { if (connection) execute(connection, action, candidate, scope); }}>{t(pageLabels[action])}</button>}
           </div>
         </section>}
       </div>
     </div>
-    {selectedAction && <WorkloadActionStatus item={selectedAction.item} update={selectedAction.update}
-      showDetails={() => { setActivity(selectedAction.item.id); setLogShown(true); }} />}
+    {actions.map(item => <WorkloadActionStatus key={item.update.id} item={item.item} update={item.update}
+      showDetails={() => { setActivity(item.item.id); setLogShown(true); }} />)}
     <WorkloadManagementLog log={log} shown={logShown} selected={activity} toggle={() => setLogShown(!logShown)}
       select={setActivity} cancel={cancelActivity} openArchiveFolder={archive => {
         const separator = Math.max(archive.lastIndexOf('/'), archive.lastIndexOf('\\'));
         if (separator >= 0) void folder(archive.slice(0, separator + 1));
       }} />
-    {confirmation && selectedAction && <DecisionDialog title={t('workloads.confirmation')}
-      close={() => { if (confirmation.actions.includes('cancel')) respondAction({ action: 'cancel' }); }}>
+    {confirmation && confirming && <DecisionDialog key={confirming.update.id} title={t('workloads.confirmation')}
+      close={() => { if (confirmation.actions.includes('cancel')) respondAction(confirming.update.id, { action: 'cancel' }); }}>
       <WorkloadConfirmation key={confirmation.interaction_id} interaction={confirmation}
-        runner={selectedAction.update.runner} pending={selectedAction.inputPending === true} respond={respondAction} />
+        runner={confirming.update.runner} pending={confirming.inputPending === true}
+        respond={input => respondAction(confirming.update.id, input)} />
     </DecisionDialog>}
-    {exports.decision && !confirmation && <WorkloadExportDialog decision={exports.decision} close={exports.dismiss}
+    {exports.decision && !decision && !confirmation && <WorkloadExportDialog decision={exports.decision}
+      close={() => exports.dismiss(exports.decision!)}
       choose={strategy => {
         const item = exports.decision!;
         void perform(async () => {
@@ -420,18 +354,18 @@ export function WorkloadManagement() {
       }} />}
     {decision && !confirmation && <DecisionDialog title={decision.kind === 'resolve' ? t(pageLabels[decision.action])
       : t(decision.kind === 'cleanup' ? 'workloads.cleanup' : 'workloads.editTag')}
-      close={() => setDecision(undefined)}>
+      close={closeDecision}>
       <p className="workload-decision-label">{decision.label}</p>
       {decision.kind === 'cleanup' && <>
         <p>{t(decision.policy === 'extended' ? 'workloads.extendedConsequence' :
           decision.policy === 'default' ? 'workloads.bulkConsequence' : 'workloads.cleanupConsequence')}</p>
         {decision.target.scope.kind === 'subagent-run' && <p>{t('workloads.referenceImpact')}</p>}
         {decision.row && <p className="workload-path">{decision.row.folder}</p>}
-        <div className="workload-dialog-buttons"><button onClick={() => setDecision(undefined)}>{t('workloads.cancel')}</button>
+        <div className="workload-dialog-buttons"><button onClick={closeDecision}>{t('workloads.cancel')}</button>
           <button className="workload-danger" onClick={() => {
-            setDecision(undefined);
-            void perform(async link => {
-              await run(link, { method: decision.policy ? 'cleanup.bulk' : 'cleanup.start',
+            closeDecision();
+            void perform(async () => {
+              await run(decision.origin, { method: decision.policy ? 'cleanup.bulk' : 'cleanup.start',
                 identity: decision.target.workload?.identity ?? decision.label, target: decision.target,
                 params: { ...decision.target, ...(decision.policy ? { policy: decision.policy } : {}) } }, true);
               setActivity(undefined); setLogShown(true);
@@ -440,14 +374,17 @@ export function WorkloadManagement() {
       </>}
       {decision.kind === 'tag' && <form onSubmit={event => {
         event.preventDefault();
-        setDecision(undefined);
-        void perform(async link => { await run(link, { method: 'tag.write', target: decision.target,
-          identity: decision.target.workload!.identity, params: { ...decision.target, tag: decision.tag } }, true); });
+        closeDecision();
+        void perform(() => run(decision.origin, { method: 'tag.write', target: decision.target,
+          identity: decision.target.workload!.identity, params: { ...decision.target, tag: decision.tag } }, true));
       }}>
         <label className="workload-tag-input">{t('workloads.tag')}
-          <input autoFocus value={decision.tag} onChange={event => setDecision({ ...decision, tag: event.target.value })} /></label>
+          <input autoFocus value={decision.tag} onChange={event => {
+            const tag = event.target.value;
+            setDecisions(previous => previous.map(item => item === decision ? { ...decision, tag } : item));
+          }} /></label>
         <small>{t('workloads.clearTag')}</small>
-        <div className="workload-dialog-buttons"><button type="button" onClick={() => setDecision(undefined)}>{t('workloads.cancel')}</button>
+        <div className="workload-dialog-buttons"><button type="button" onClick={closeDecision}>{t('workloads.cancel')}</button>
           <button className="workload-primary" type="submit">{t('workloads.saveTag')}</button></div>
       </form>}
       {decision.kind === 'resolve' && <>
@@ -463,12 +400,15 @@ export function WorkloadManagement() {
               <CandidateEvidence candidate={item} />
             </details>
             {actionDelivery(decision.action, item) && <button type="button" className="workload-primary"
-              disabled={actionBusy || !actionReady || connecting || decision.connectionId !== connection?.id}
-              onClick={() => execute(decision.action, item, decision.scope, decision.connectionId)}>{t(pageLabels[decision.action])}</button>}
+              disabled={!actionReady || decision.origin.id !== connection?.id}
+              onClick={() => {
+                closeDecision();
+                execute(decision.origin, decision.action, item, decision.scope);
+              }}>{t(pageLabels[decision.action])}</button>}
           </div>)}
         </div>
         {decision.result.diagnostics && <details><summary>{t('project.diagnostics')}</summary><Review value={decision.result.diagnostics} /></details>}
-        <div className="workload-dialog-buttons"><button onClick={() => setDecision(undefined)}>{t('workloads.close')}</button></div>
+        <div className="workload-dialog-buttons"><button onClick={closeDecision}>{t('workloads.close')}</button></div>
       </>}
     </DecisionDialog>}
   </main>;

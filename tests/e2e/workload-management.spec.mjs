@@ -3,7 +3,8 @@ import { test, expect } from '../../.project-config/managed/web-app-testing/fixt
 async function boot(page) {
   await page.addInitScript(() => {
     const methods = ['scopes', 'projects', 'inventory', 'export.prepare', 'export.start', 'export.cancel',
-      'cleanup.cancel', 'cleanup.reservations', 'cleanup.start', 'operations.get', 'actions.discover', 'actions.resolve'];
+      'cleanup.cancel', 'cleanup.reservations', 'cleanup.start', 'cleanup.bulk', 'tag.write',
+      'operations.get', 'actions.discover', 'actions.resolve'];
     const workload = { kind: 'direct-run', identity: 'saved-direct-workload', target_folder: '', role_id: '', run_id: '' };
     const row = { workload, title: 'Saved Direct workload', classification: 'Inactive',
       folder: 'C:\\runs\\sample', actions: ['export.prepare', 'cleanup.start', 'open_folder'] };
@@ -17,12 +18,13 @@ async function boot(page) {
         emit('workload-management-destination', null);
       },
       disconnect() {
-        fixture.connection++;
-        emit('workload-management-event', { kind: 'failure', failure: { detail: 'Originating process exited' } });
+        const connectionId = fixture.connection++;
+        emit('workload-management-event', { kind: 'failure', connectionId, failure: { detail: 'Originating process exited' } });
       } };
     let nextCallback = 0;
     const responses = {
-      scopes: () => ({ kinds: [{ kind: 'direct-run', cleanup: true }], roles: [], export_folder: 'C:\\exports' }),
+      scopes: () => ({ kinds: [{ kind: 'direct-run', cleanup: true }, { kind: 'task-run', cleanup: true, bulk_cleanup: true }],
+        roles: [], export_folder: 'C:\\exports' }),
       projects: () => ({ projects: [{ owner: 'Project', project: 'Original' }] }),
       inventory: () => ({ rows: fixture.rows, complete: false, failures: [['unreadable', 'permission denied']],
         omitted_failures: 1, bulk_cleanup: [], cancel_project_waiting: false }),
@@ -32,6 +34,7 @@ async function boot(page) {
       'export.cancel': () => { fixture.cancel = true; return { cancellation_requested: true }; },
       'cleanup.start': () => ({ operation_id: 'cleanup-in-original-process' }),
       'cleanup.cancel': () => { fixture.cancel = true; return { cancelled: true }; },
+      'tag.write': ({ tag }) => ({ tag }),
       'cleanup.reservations': () => ({ reservations: fixture.cancel ? [] : [{ workload, state: 'queued', position: 2, can_cancel: true }] }),
       'operations.get': ({ operation_id }) => ({
         operation_id, kind: operation_id.split('-')[0],
@@ -75,7 +78,9 @@ async function boot(page) {
             const { method, params, connectionId } = args;
             requests.push(args);
             if (connectionId !== fixture.connection) throw { unsent: true, detail: 'Wrong connection' };
-            return { outcome: ['export.start', 'cleanup.start'].includes(method) ? 'accepted' : 'success',
+            const overridden = await fixture.reply?.(method, params);
+            if (overridden) return overridden;
+            return { outcome: ['export.start', 'cleanup.start', 'cleanup.bulk'].includes(method) ? 'accepted' : 'success',
               result: responses[method](params) };
           }
           default: throw Error(command);
@@ -133,6 +138,28 @@ test('applies a new menu destination to the existing management window', async (
     .toEqual(['export', 'cleanup']);
 });
 
+test('reuses inventory and discovery across view changes and filters until Refresh', async ({ page }) => {
+  await boot(page);
+  const row = page.locator('[data-workload-id="saved-direct-workload"]');
+  const count = () => page.evaluate(() => window.fixture.requests
+    .filter(({ method }) => ['inventory', 'actions.discover'].includes(method)).map(({ method }) => method));
+  const navigate = name => page.locator('.workload-pages').getByRole('button', { name, exact: true }).click();
+  await page.getByRole('combobox', { name: 'Status' }).selectOption('Inactive');
+  await navigate('Export Artifacts');
+  await expect(row).toBeVisible();
+  await navigate('Clean Workloads');
+  await expect(row).toBeVisible();
+  await navigate('Recover');
+  await expect(page.getByText('No workloads in this scope.', { exact: true })).toBeVisible();
+  await navigate('Inventory');
+  await expect(row).toBeVisible();
+  await navigate('Recover');
+  await expect(page.getByText('No workloads in this scope.', { exact: true })).toBeVisible();
+  expect(await count()).toEqual(['inventory', 'inventory', 'actions.discover']);
+  await page.getByRole('button', { name: 'Refresh' }).click();
+  await expect.poll(count).toEqual(['inventory', 'inventory', 'actions.discover', 'actions.discover']);
+});
+
 test('manual export publishes the same exact archive result', async ({ page }) => {
   await boot(page);
   await page.getByRole('button', { name: 'Export ZIP' }).click();
@@ -142,6 +169,7 @@ test('manual export publishes the same exact archive result', async ({ page }) =
   await expect.poll(() => page.evaluate(() => window.fixture.results)).toEqual([
     { method: 'export.start', outcome: 'success', archive, operationId: 'export-in-original-process' },
   ]);
+  expect(await page.evaluate(() => window.fixture.requests.filter(({ method }) => method === 'inventory'))).toHaveLength(1);
 });
 
 test('logs folder opening failures only', async ({ page }) => {
@@ -210,6 +238,8 @@ for (const action of ['reissue', 'settle']) test(`shows the authoritative ${acti
     }];
     window.fixture.navigate(action);
   }, { reissue, action, fields });
+  await expect(page.locator('.workload-heading')).toContainText(reissue ? 'Issue Run' : 'Task Run');
+  if (!reissue) await expect(page.getByRole('combobox', { name: 'Project' })).toBeEnabled();
   await page.locator('.workload-selection').getByRole('button', { name: reissue ? 'Reissue' : 'Settle', exact: true }).click();
   const sent = await page.evaluate(() => window.fixture.actions[0].payload);
   expect(sent.candidate.delivery).toEqual({ operation: 'workload.' + action, fields });
@@ -218,7 +248,7 @@ for (const action of ['reissue', 'settle']) test(`shows the authoritative ${acti
     const result = reissue ? { new_issue_run_id: 'ir-5', execution_outcome: 'not_started' }
       : { task_number: '7', worktree_name: '7', worktree_absent: true };
     window.fixture.updates('workload-action-update', {
-      id, stage: 'finished', outcome: reissue ? 'allocated' : 'settled', result, refresh: true,
+      id, stage: 'finished', outcome: reissue ? 'allocated' : 'settled', result,
     });
   }, { id: sent.id, reissue });
   await expect(page.locator('.workload-action-status')).toContainText(reissue ? 'Execution has not started' : 'Settled');
@@ -226,7 +256,7 @@ for (const action of ['reissue', 'settle']) test(`shows the authoritative ${acti
     await expect(page.locator('.workload-action-status')).toContainText('Task 7');
     await page.evaluate(() => window.fixture.updates('workload-management-appearance', { language: 'ko', theme: 'light' }));
     await expect(page.locator('.workload-pages [aria-pressed="true"]')).toHaveText('강제 게시');
-    await expect(page.locator('.workload-selection').getByRole('button', { name: '강제 게시', exact: true })).toBeVisible();
+    await expect(page.locator('.workload-selection')).toHaveCount(0);
     await expect(page.locator('.workload-latest')).toContainText('강제 게시');
   }
 });
@@ -257,6 +287,142 @@ test('preserves unknown export outcome across explicit reconnect without replay'
     && request.params.operation_id === 'export-in-original-process')).toBe(true);
 });
 
+test('submits independent cleanups and tags while the first cleanup is still active', async ({ page }) => {
+  await boot(page);
+  await page.evaluate(() => {
+    const f = window.fixture;
+    const first = { ...f.rows[0], classification: 'In Use' };
+    f.rows = [first, ...['second', 'third'].map(identity => ({ ...first, title: identity,
+      workload: { ...first.workload, identity } }))];
+    const operations = f.cleanupOperations = {};
+    f.reply = (method, params) => {
+      const identity = params.workload?.identity;
+      if (method === 'cleanup.start' && operations[identity]) {
+        return { outcome: 'rejected', diagnostic: { failure_code: 'WORKLOAD_CLEANUP_RESERVED' } };
+      }
+      if (method === 'cleanup.start') {
+        const queued = identity !== first.workload.identity;
+        operations[identity] = { operation_id: identity, kind: 'cleanup', workload: params.workload,
+          state: queued ? 'queued' : 'running', position: queued ? 2 : undefined, can_cancel: queued };
+        return { outcome: 'accepted', result: { operation_id: identity } };
+      }
+      if (method === 'operations.get') return { outcome: 'success', result: operations[params.operation_id] };
+      if (method === 'cleanup.cancel') {
+        const result = { workload: params.workload, status: 'skipped' };
+        Object.assign(operations[identity], { state: 'settled', can_cancel: false, result });
+        return { outcome: 'success', result: { cancelled: true, result } };
+      }
+    };
+  });
+  await page.getByRole('button', { name: 'Refresh' }).click();
+  await expect(page.locator('[data-workload-id="second"]')).toBeVisible();
+  const submit = async id => {
+    await page.locator(`[data-workload-id="${id}"]`).click();
+    await page.locator('.workload-selection').getByRole('button', { name: 'Delete Workload' }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Delete Workload' }).click();
+  };
+  await submit('saved-direct-workload');
+  await expect(page.locator('[data-workload-id="saved-direct-workload"] [data-status="running"]')).toBeVisible();
+  await submit('saved-direct-workload');
+  await expect(page.locator('.workload-log-detail')).toContainText('WORKLOAD_CLEANUP_RESERVED');
+  await submit('second');
+  await submit('third');
+  await expect(page.locator('[data-workload-id="third"] [data-status="queued"]')).toBeVisible();
+  await page.locator('.workload-active-controls button[title="second"]').click();
+  await expect(page.locator('.workload-log-list button[title="second"] [data-status="skipped"]')).toBeVisible();
+  await page.locator('[data-workload-id="second"]').click();
+  await page.getByRole('button', { name: 'Edit Tag' }).click();
+  await page.locator('.workload-tag-input input').fill('Confirmed tag');
+  await page.getByRole('button', { name: 'Save Tag' }).click();
+  await expect(page.locator('[data-workload-id="second"]')).toContainText('Confirmed tag');
+  await page.evaluate(() => {
+    const ops = window.fixture.cleanupOperations;
+    Object.assign(ops['saved-direct-workload'], { state: 'settled', result: { status: 'failure' } });
+    Object.assign(ops.third, { state: 'running', can_cancel: false });
+  });
+  await expect(page.locator('[data-workload-id="third"] [data-status="running"]')).toBeVisible();
+  await page.evaluate(() => {
+    const third = window.fixture.cleanupOperations.third;
+    Object.assign(third, { state: 'settled', result: { workload: third.workload, status: 'already_absent' } });
+  });
+  await expect(page.locator('[data-workload-id="third"]')).toHaveCount(0);
+  await expect(page.locator('[data-workload-id="saved-direct-workload"]')).toBeVisible();
+  const requests = await page.evaluate(() => window.fixture.requests.map(({ method }) => method));
+  expect(requests.filter(method => method === 'inventory')).toHaveLength(2);
+  expect(requests).not.toContain('cleanup.reservations');
+  expect(requests).not.toContain('tag.read');
+});
+
+test('projects bulk results into each cached view by exact workload identity', async ({ page }) => {
+  await boot(page);
+  await page.evaluate(() => {
+    const f = window.fixture;
+    const rows = ['1', '2', '3', '4'].map(identity => ({
+      ...f.rows[0], title: 'Task ' + identity,
+      workload: { kind: 'task-run', identity, target_folder: 'Original', role_id: '', run_id: '' },
+    }));
+    f.actionRows = rows.map(row => ({ workload: row.workload, title: row.title, eligible: false }));
+    f.reply = (method, params) => {
+      if (method === 'inventory' && params.scope.kind === 'task-run') return { outcome: 'success',
+        result: { rows, complete: true, failures: [], omitted_failures: 0, bulk_cleanup: [], cancel_project_waiting: false } };
+      if (method === 'cleanup.bulk') return { outcome: 'accepted', result: { operation_id: 'bulk-original' } };
+      if (method === 'operations.get') return { outcome: 'success', result: {
+        operation_id: params.operation_id, kind: 'cleanup.bulk', state: 'settled', discovery_complete: false,
+        results: [{ workload: rows[0].workload, status: 'partial', primary_removed: true },
+          { workload: rows[1].workload, status: 'already_absent' },
+          { workload: rows[2].workload, status: 'failure', primary_removed: false },
+          { workload: rows[3].workload, status: 'removed', category: 'discussion' },
+          { workload: { ...rows[3].workload, target_folder: 'Other' }, status: 'removed' }],
+      } };
+    };
+  });
+  const navigate = name => page.locator('.workload-pages').getByRole('button', { name, exact: true }).click();
+  const rows = page.locator('.workload-list [data-workload-id]');
+  await page.locator('.workload-scopes').getByRole('button', { name: 'Task Run' }).click();
+  await expect(rows).toHaveCount(4);
+  await navigate('Settle');
+  await expect(rows).toHaveCount(4);
+  await navigate('Clean Workloads');
+  await expect(rows).toHaveCount(4);
+  await page.locator('.workload-bulk').getByRole('button', { name: 'Clean Scope', exact: true }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Clean Scope' }).click();
+  for (const view of ['Clean Workloads', 'Inventory', 'Settle']) {
+    await navigate(view);
+    await expect(rows).toHaveCount(2);
+    await expect(rows.first()).toHaveAttribute('data-workload-id', '3');
+    await expect(rows.last()).toHaveAttribute('data-workload-id', '4');
+  }
+  expect(await page.evaluate(() => window.fixture.requests.filter(({ method }) =>
+    method === 'inventory' || method === 'actions.discover'))).toHaveLength(4);
+});
+
+test('keeps discovery and connection diagnostics tied to their original scope', async ({ page }) => {
+  await boot(page);
+  await page.evaluate(() => {
+    window.fixture.reply = method => method === 'projects' || method === 'actions.discover'
+      ? { outcome: 'failure', diagnostic: { failure_code: method === 'projects' ? 'PROJECT_FAILURE' : 'CANDIDATE_FAILURE' } }
+      : undefined;
+  });
+  await page.locator('.workload-scopes').getByRole('button', { name: 'Task Run' }).click();
+  await expect(page.locator('.workload-list')).toContainText('PROJECT_FAILURE');
+  await page.locator('.workload-scopes').getByRole('button', { name: 'Direct Run' }).click();
+  await expect(page.locator('[data-workload-id="saved-direct-workload"]')).toBeVisible();
+  const navigate = name => page.locator('.workload-pages').getByRole('button', { name, exact: true }).click();
+  await navigate('Recover');
+  await expect(page.locator('.workload-list')).toContainText('CANDIDATE_FAILURE');
+  await navigate('Inventory');
+  await expect(page.locator('[data-workload-id="saved-direct-workload"]')).toBeVisible();
+  await navigate('Recover');
+  await expect(page.locator('.workload-list')).toContainText('CANDIDATE_FAILURE');
+  expect(await page.evaluate(() => window.fixture.requests.filter(({ method }) => method === 'actions.discover'))).toHaveLength(1);
+  await page.evaluate(() => {
+    const f = window.fixture;
+    f.reply = undefined;
+    f.updates('workload-management-event', { kind: 'failure', connectionId: 0, failure: { detail: 'Stale notice' } });
+  });
+  await page.getByRole('button', { name: 'Refresh' }).click();
+  await expect(page.locator('.workload-list')).toContainText('No workloads in this scope.');
+});
 for (const [status, primary, secondary] of [
   ['removed', 'Removed', ['retained', 'not_evaluated']],
   ['partial', 'Removed', ['removed', 'failure']],
@@ -276,6 +442,9 @@ for (const [status, primary, secondary] of [
   await page.getByRole('button', { name: 'Delete Workload' }).click();
   await page.getByRole('dialog').getByRole('button', { name: 'Delete Workload' }).click();
   await expect(page.locator(`.workload-log-list [data-status="${status}"]`)).toBeVisible();
+  await expect(page.locator('[data-workload-id="saved-direct-workload"]'))
+    .toHaveCount(primary === 'Removed' || primary === 'Already absent' ? 0 : 1);
+  expect(await page.evaluate(() => window.fixture.requests.filter(({ method }) => method === 'inventory'))).toHaveLength(1);
   const effect = page.locator('.workload-effect');
   await expect(effect.locator(':scope > .workload-effect-status')).toHaveText('Primary workload' + primary);
   await expect(effect.locator('.workload-source-results [data-status]')).toHaveCount(secondary.length);

@@ -59,19 +59,19 @@ function resultOf(receipt: FeatureResult, action: WorkloadActionStart['action'])
   if (action === 'recover' && typeof reply.recovery_status === 'string') {
     const outcome = ['interaction_required', 'identity_conflict', 'absent'].includes(reply.recovery_status)
       ? 'blocked' : reply.recovery_status;
-    return { outcome, diagnostic, result, refresh: outcome === 'recovered' || outcome === 'partial' || outcome === 'blocked' };
+    return { outcome, diagnostic, result };
   }
   if (action === 'reissue' && typeof reply.new_issue_run_id === 'string' && reply.new_issue_run_id
     && reply.new_issue_run_id !== reply.original_issue_run_id) {
-    return { outcome: 'allocated', diagnostic, result, refresh: true };
+    return { outcome: 'allocated', diagnostic, result };
   }
   if (action === 'settle' && reply.outcome === 'retained')
-    return { outcome: 'retained', diagnostic, result, refresh: true };
+    return { outcome: 'retained', diagnostic, result };
   if (receipt.state === 'outcome-unknown') return { ...unknown, diagnostic: { ...diagnostic, failure_code: code ?? unknown.diagnostic.failure_code }, result };
   const outcome = receipt.state === 'not-sent' ? 'not_sent' : reply.outcome === 'cancelled' ? 'cancelled'
     : action === 'settle' && receipt.state === 'accepted' && reply.outcome === 'success' && reply.worktree_absent === true
       ? 'settled' : receipt.state === 'rejected' ? 'rejected' : 'failure';
-  return { outcome, diagnostic, result, refresh: outcome === 'settled' || !!code?.endsWith('SELECTION_UNAVAILABLE') };
+  return { outcome, diagnostic, result };
 }
 
 export class RunnerWorkloadAction {
@@ -105,7 +105,7 @@ export class RunnerWorkloadAction {
     const delivery = actionDelivery(action, candidate);
     if (!delivery) return { outcome: 'not_sent', diagnostic: { failure_code: 'WORKLOAD_CANDIDATE_UNAVAILABLE' } };
 
-    const initial = await control.fresh(true);
+    const initial = control.snapshot;
     const id = control.sessionId, generation = initial.features?.generation;
     const feature = action === 'recover' ? 'recovery' : 'workload_actions';
     const reference = delivery.fields.reference;
@@ -117,7 +117,7 @@ export class RunnerWorkloadAction {
         && !control.tabClosing && state !== 'disconnected'
         && (runnerSessionId === initial.runnerSessionId || !!successor && runnerSessionId === successor);
     };
-    if (!current() || !this.supportedBy(control))
+    if (!current())
       return { outcome: 'not_sent', diagnostic: { failure_code: 'WORKLOAD_ACTION_UNSUPPORTED' } };
 
     // Keep the discovered API version and all nested identity/evidence values intact.
@@ -144,10 +144,10 @@ export class RunnerWorkloadAction {
     };
 
     try {
-      const finalResult = control.when(settled);
       const pending = await control.when(() => settled() ?? (receipt()?.state === 'pending-interaction' ? true : undefined));
       if (!pending) return unknown;
       if (pending !== true) return finish(pending);
+      const finalResult = control.when(settled);
       if (!control.snapshot.features?.interaction)
         return { ...unknown, diagnostic: { failure_code: 'WORKLOAD_INTERACTION_UNAVAILABLE' } };
       const response = await control.interaction({ operation: 'interaction.observe' });

@@ -69,6 +69,14 @@ enum Notice {
     Drained,
 }
 
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ConnectionNotice {
+    connection_id: u32,
+    #[serde(flatten)]
+    notice: Notice,
+}
+
 type PendingResponse = mpsc::Sender<Result<Value, Failure>>;
 struct Link {
     writer: Option<mpsc::Sender<Vec<u8>>>,
@@ -315,7 +323,7 @@ impl<D> Management<D> {
         self.shutting_down.load(std::sync::atomic::Ordering::Acquire)
     }
 
-    fn connect(&self, root: String, feature: Feature, notify: impl Fn(Notice) + Send + Sync + 'static) -> Result<(u32, Vec<String>), Failure> {
+    fn connect(&self, root: String, feature: Feature, notify: impl Fn(ConnectionNotice) + Send + Sync + 'static) -> Result<(u32, Vec<String>), Failure> {
         let mut active = self.process.lock().unwrap();
         if self.closing() { return Err(Failure::new(FailureKind::Shutdown, "Hub is exiting")); }
         if let Some((id, process)) = active.as_ref() {
@@ -335,12 +343,14 @@ impl<D> Management<D> {
         installation::clean_environment(&mut command);
         command.env("__PYVENV_LAUNCHER__", verified.python);
         command.env("PYTHONIOENCODING", "utf-8");
-        let process = Process::start(&command, feature.protocol, notify)?;
+        let id = self.sequence.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        let process = Process::start(&command, feature.protocol, move |notice| notify(ConnectionNotice {
+            connection_id: id, notice,
+        }))?;
         let ready = process.connection.methods();
         if let Err(failure) = &ready {
             process.connection.fail(failure.clone());
         }
-        let id = self.sequence.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         *active = Some((id, process));
         ready.map(|methods| (id, methods))
     }

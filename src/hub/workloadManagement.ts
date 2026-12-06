@@ -17,7 +17,7 @@ export type WorkloadActionStart = { id: string; candidate: Candidate; action: Ac
 export type WorkloadActionInput = { id: string; interactionId: string; input: InteractionAction };
 export type WorkloadActionUpdate = { id: string; stage: 'allocating' | 'running' | 'confirmation' | 'finished';
   runner?: string; requestId?: number; interaction?: StructuredInteraction; outcome?: string;
-  diagnostic?: Diagnostic; result?: Json; refresh?: boolean };
+  diagnostic?: Diagnostic; result?: Json };
 export const workloadActionStart = 'workload-action-start';
 export const workloadActionInput = 'workload-action-input';
 export const workloadActionUpdate = 'workload-action-update';
@@ -32,7 +32,7 @@ export type Target = { owner: 'Workspace' | 'Project'; project: string | null };
 export type Scope = { kind: Kind; project?: Target; role_id?: string };
 export type Identity = { kind: Kind; identity: string; [field: string]: Json };
 export type Selector = { scope: Scope; workload?: Identity };
-export type Catalog = { kinds: { kind: Kind; cleanup: boolean }[]; roles: { role_id: string; name: string }[];
+export type Catalog = { kinds: { kind: Kind; cleanup: boolean; bulk_cleanup?: boolean }[]; roles: { role_id: string; name: string }[];
   export_folder: string };
 export type InventoryRow = { workload: Identity; title: string; origin?: Target | null; folder: string;
   last_used?: string | null; classification: string | null; classification_evidence?: Json;
@@ -52,7 +52,7 @@ export type SourceCleanupOutcome = {
   details: [string, string][];
   recommended_action?: string;
 };
-export type Effect = { status: string; archive?: string; failure_code?: string; recommended_action?: string;
+export type Effect = { status: string; workload?: Identity | null; archive?: string; failure_code?: string; recommended_action?: string;
   primary_removed?: boolean; secondary_outcomes?: SourceCleanupOutcome[];
   included_count?: number; skipped_count?: number; [field: string]: Json | undefined };
 export type Operation = { operation_id: string; kind: string; state: string; can_cancel?: boolean; position?: number;
@@ -61,6 +61,10 @@ export type WorkloadResultNotice = { method: string; outcome: string; code?: str
   operationId?: string; requestId?: string; sourceTabName?: string };
 export type WorkloadLink = { id: number; methods: string[] };
 export type Connection = WorkloadLink & { catalog: Catalog };
+export type WorkloadChange =
+  | { kind: 'removed'; identities: ReadonlySet<string> }
+  | { kind: 'tag'; identity: string; tag: string }
+  | { kind: 'candidate'; action: Action; key: string };
 
 export const pageLabels: Record<Destination['page'], MessageKey> = {
   manage: 'workloads.title', export: 'workloads.export', cleanup: 'workloads.cleanup',
@@ -88,7 +92,7 @@ export const methodLabels: Record<string, MessageKey> = {
   'export.start': 'workloads.export', 'export.prepare': 'workloads.export',
   'export.cancel': 'workloads.cancelExport', 'cleanup.start': 'workloads.cleanSelected',
   'cleanup.bulk': 'workloads.cleanScope', 'cleanup.cancel': 'workloads.cancelWaiting',
-  'tag.read': 'workloads.editTag', 'tag.write': 'workloads.saveTag', folder: 'workloads.openFolder',
+  'tag.write': 'workloads.saveTag', folder: 'workloads.openFolder',
   inventory: 'workloads.inventory', 'actions.resolve': 'workloads.inspectCandidates',
   'recovery.adopt': 'workloads.recover', 'workload.reissue': 'workloads.reissue', 'workload.settle': 'workloads.settle',
 };

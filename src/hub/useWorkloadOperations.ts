@@ -3,17 +3,21 @@ import { emitTo, listen } from '@tauri-apps/api/event';
 import type { Diagnostic, Json } from './projectManagement';
 import type { InteractionAction } from './runnerConfigContract';
 import {
-  actionDelivery, announceWorkloadResult, identityKey, mainWindow, workloadActionInput, workloadActionStart,
+  actionDelivery, announceWorkloadResult, candidateKey, identityKey, mainWindow, workloadActionInput, workloadActionStart,
   workloadActionUpdate, workloadActionWindow, workloadDiagnostic, workloadRequest, workloadResult, WorkloadRequestError,
   type Action, type Candidate, type WorkloadActionStart, type WorkloadActionUpdate,
-  type Effect, type Operation, type Reservation, type Selector, type WorkloadLink,
+  type Effect, type Operation, type Reservation, type Selector, type WorkloadChange, type WorkloadLink,
 } from './workloadManagement';
 
 type Request = { method: string; params: object; target?: Selector; identity: string;
   requestId?: string; sourceTabName?: string };
 export type Activity = Request & { id: number; time: number; outcome: string; diagnostic?: Diagnostic;
-  data?: Json; connectionId?: number; operation?: Operation };
-type SelectedAction = { item: Activity; update: WorkloadActionUpdate; inputPending?: boolean };
+  data?: Json; origin?: WorkloadLink; operation?: Operation };
+type SelectedAction = { item: Activity; action: Action; candidate: Candidate;
+  update: WorkloadActionUpdate; inputPending?: boolean };
+
+const activeStates = new Set(['accepted', 'pending', 'queued', 'running']);
+export const activeActivity = (item: Activity) => activeStates.has(item.outcome);
 
 const observationIntervalMs = 500;
 const uncertain = (error: unknown) => !(error instanceof WorkloadRequestError) &&
@@ -30,28 +34,37 @@ function settledOutcome(operation: Operation) {
   return 'partial';
 }
 
-export function useWorkloadOperations(connection: WorkloadLink | undefined,
-  onEffects?: (request: Request, outcome: string) => void) {
-  const management = !!onEffects;
+export function useWorkloadOperations(connection?: WorkloadLink, onChange?: (change: WorkloadChange) => void) {
+  const management = !!onChange;
   const [log, setLog] = useState<Activity[]>([]);
-  const [reservations, setReservations] = useState<Map<string, Reservation>>(new Map());
+  const [bulkReservations, setBulkReservations] = useState<{ connectionId: number; rows: Reservation[] }>();
   const active = useRef(new Map<number, Activity>());
   const sequence = useRef(0);
-  const settled = useRef(onEffects);
-  settled.current = onEffects;
+  const change = useRef(onChange);
+  change.current = onChange;
   const [observing, setObserving] = useState(false);
   const [actionReady, setActionReady] = useState(false);
-  const [selectedAction, setSelectedAction] = useState<SelectedAction>();
-  const selected = useRef<SelectedAction>();
+  const [actions, setActions] = useState<SelectedAction[]>([]);
+  const pendingActions = useRef(new Map<string, SelectedAction>());
 
   function publishAction(next: SelectedAction) {
-    selected.current = next;
-    setSelectedAction(next);
+    const { id, stage } = next.update;
+    if (stage === 'finished') pendingActions.current.delete(id);
+    else pendingActions.current.set(id, next);
+    setActions(previous => {
+      if (stage === 'finished') return [next, ...previous.filter(item => item.update.id !== id && item.update.stage !== 'finished')];
+      if (!previous.some(item => item.update.id === id)) return [...previous, next];
+      return previous.map(item => item.update.id === id ? next : item);
+    });
   }
 
   function record(item: Activity, notify = false) {
     setLog(previous => {
-      if (!management) return [item, ...previous.filter(entry => entry.method !== item.method)];
+      if (!management) {
+        const rest = previous.filter(entry => entry.id !== item.id &&
+          (entry.method !== item.method || entry.requestId !== item.requestId));
+        return activeActivity(item) || item.diagnostic || item.operation?.result?.failure_code ? [item, ...rest] : rest;
+      }
       return previous.some(entry => entry.id === item.id)
         ? previous.map(entry => entry.id === item.id ? item : entry)
         : [item, ...previous];
@@ -70,23 +83,26 @@ export function useWorkloadOperations(connection: WorkloadLink | undefined,
     if (!management) return;
     let live = true;
     const subscription = listen<WorkloadActionUpdate>(workloadActionUpdate, ({ payload }) => {
-      const current = selected.current;
-      if (!live || !current || current.update.id !== payload.id || current.update.stage === 'finished') return;
+      const current = pendingActions.current.get(payload.id);
+      if (!live || !current) return;
       const next = { ...payload, runner: payload.runner ?? current.update.runner,
         requestId: payload.requestId ?? current.update.requestId };
-      publishAction({ item: current.item, update: next });
+      publishAction({ ...current, update: next, inputPending: false });
       const finished = next.stage === 'finished';
       record({ ...current.item, outcome: finished ? next.outcome ?? 'outcome_unknown'
         : next.stage === 'confirmation' ? 'decision_required' : next.stage === 'running' ? 'running' : 'pending',
         diagnostic: next.diagnostic, data: next.result }, finished);
-      if (finished && next.refresh) settled.current?.(current.item, next.outcome ?? 'outcome_unknown');
+      if ((current.action === 'settle' && next.outcome === 'settled') ||
+          (current.action === 'recover' && next.outcome === 'recovered')) {
+        change.current?.({ kind: 'candidate', action: current.action, key: candidateKey(current.candidate) });
+      }
     }, { target: workloadActionWindow });
     void subscription.then(() => { if (live) setActionReady(true); }).catch(() => {});
     return () => { live = false; void subscription.then(stop => stop()).catch(() => {}); };
   }, [management]);
 
   async function run<T extends object>(link: WorkloadLink, request: Request, mutating = false) {
-    const item: Activity = { ...request, connectionId: link.id, id: ++sequence.current, time: Date.now(), outcome: 'pending' };
+    const item: Activity = { ...request, origin: link, id: ++sequence.current, time: Date.now(), outcome: 'pending' };
     record(item);
     try {
       const response = await workloadRequest<T & { operation_id?: string }>(link.id, request.method, request.params);
@@ -103,7 +119,12 @@ export function useWorkloadOperations(connection: WorkloadLink | undefined,
           cancellation?.cancelled === false || cancellation?.cancellation_requested === false ? 'skipped' : 'success';
         record({ ...item, outcome, data: request.method === 'actions.resolve' ? undefined : response.result as Json },
           mutating && response.outcome !== 'decision_required');
-        if (mutating && response.outcome === 'success') settled.current?.(request, outcome);
+        if (request.method === 'tag.write' && request.target?.workload && outcome === 'success') {
+          const tag = (response.result as { tag?: unknown } | undefined)?.tag;
+          if (typeof tag === 'string') change.current?.({
+            kind: 'tag', identity: identityKey(request.target.workload), tag,
+          });
+        }
       } else if (response.outcome === 'accepted') {
         throw new Error('Runner accepted the operation without returning an operation ID.');
       } else {
@@ -119,24 +140,25 @@ export function useWorkloadOperations(connection: WorkloadLink | undefined,
     }
   }
 
-  function local(method: string, identity: string, error?: unknown) {
-    record({ id: ++sequence.current, time: Date.now(), method, identity, params: {},
+  function local(method: string, identity: string, error?: unknown, requestId?: string) {
+    record({ id: ++sequence.current, time: Date.now(), method, identity, params: {}, requestId,
       outcome: error ? 'failure' : 'success', diagnostic: error ? workloadDiagnostic(error) : undefined }, !!error);
   }
 
   function startAction(link: WorkloadLink, action: Action, candidate: Candidate, target: Selector) {
     const delivery = actionDelivery(action, candidate);
-    if (!actionReady || !delivery || !candidate.workload || (selected.current && selected.current.update.stage !== 'finished')) return;
+    if (!actionReady || !delivery || !candidate.workload) return;
     const id = crypto.randomUUID();
     const item = { id: ++sequence.current, time: Date.now(), method: delivery.operation, identity: candidate.workload.identity,
-      target, params: {}, connectionId: link.id, outcome: 'pending' };
+      target, params: {}, origin: link, outcome: 'pending' };
     const start: WorkloadActionStart = { id, action, candidate };
-    publishAction({ item, update: { id, stage: 'allocating' } });
+    publishAction({ item, action, candidate, update: { id, stage: 'allocating' } });
     record(item);
     void emitTo(mainWindow, workloadActionStart, start).catch(error => {
-      if (selected.current?.update.id !== id || selected.current.update.stage !== 'allocating') return;
+      const current = pendingActions.current.get(id);
+      if (current?.update.stage !== 'allocating') return;
       const diagnostic = workloadDiagnostic(error);
-      publishAction({ item, update: { id, stage: 'finished', outcome: 'not_sent', diagnostic } });
+      publishAction({ ...current, update: { id, stage: 'finished', outcome: 'not_sent', diagnostic } });
       record({ ...item, outcome: 'not_sent', diagnostic }, true);
     });
   }
@@ -147,54 +169,82 @@ export function useWorkloadOperations(connection: WorkloadLink | undefined,
     let timer: number;
     async function observe() {
       const items = [...active.current.values()];
-      const pending = items.filter(item => item.connectionId === connection?.id);
-      const queue = connection?.methods.includes('cleanup.reservations') && pending.some(item => item.method.startsWith('cleanup.'));
-      const reservationRequest = queue && connection
-        ? workloadResult<{ reservations: Reservation[] }>(connection.id, 'cleanup.reservations').catch(() => undefined)
-        : Promise.resolve(undefined);
       const updates = await Promise.all(items.map(async item => {
         try {
-          if (!connection || item.connectionId !== connection.id) throw new Error('Originating Runner process disconnected.');
-          const operation = await workloadResult<Operation>(connection.id, 'operations.get', { operation_id: item.operation!.operation_id });
+          const operation = await workloadResult<Operation>(item.origin!.id, 'operations.get', {
+            operation_id: item.operation!.operation_id,
+          });
           if (operation.operation_id !== item.operation!.operation_id) throw new Error('Runner returned a different operation ID.');
           return { ...item, outcome: operation.state === 'settled' ? settledOutcome(operation) : operation.state, operation };
         } catch (error) {
           return { ...item, outcome: 'outcome_unknown', diagnostic: workloadDiagnostic(error) };
         }
       }));
-      const reserved = await reservationRequest;
       if (stopped) return;
-      setReservations(new Map(reserved?.reservations.map(row => [identityKey(row.workload), row])));
       for (const item of updates) {
         const terminal = item.operation?.state === 'settled' || item.outcome === 'outcome_unknown';
         if (terminal) active.current.delete(item.id);
         else active.current.set(item.id, item);
         record(item, terminal);
-        if (terminal) settled.current?.(item, item.outcome);
+        if (item.operation?.state === 'settled' && item.method.startsWith('cleanup.')) {
+          const identities = removedIdentities(item);
+          if (identities.size) change.current?.({ kind: 'removed', identities });
+        }
       }
+      // Individual receipts already carry their reservation. Bulk receipts do not identify waiting members.
+      const bulk = [...active.current.values()].find(item => item.method === 'cleanup.bulk')?.origin;
+      const reserved = bulk?.methods.includes('cleanup.reservations')
+        ? await workloadResult<{ reservations: Reservation[] }>(bulk.id, 'cleanup.reservations').catch(() => undefined)
+        : undefined;
+      if (stopped) return;
+      setBulkReservations(reserved && bulk ? { connectionId: bulk.id, rows: reserved.reservations } : undefined);
       if (active.current.size) timer = window.setTimeout(() => void observe(), observationIntervalMs);
-      else { setReservations(new Map()); setObserving(false); }
+      else setObserving(false);
     }
     void observe();
     return () => { stopped = true; clearTimeout(timer); };
-  }, [connection, observing]);
+  }, [observing]);
 
-  function respondAction(input: InteractionAction) {
-    const item = selected.current;
+  function respondAction(id: string, input: InteractionAction) {
+    const item = pendingActions.current.get(id);
     const interaction = item?.update.interaction;
     if (!item || !interaction || item.inputPending) return;
-    const { id } = item.update;
     publishAction({ ...item, inputPending: true });
     void emitTo(mainWindow, workloadActionInput, { id, interactionId: interaction.interaction_id, input }).catch(() => {
-      if (selected.current?.update === item.update) publishAction(item);
+      if (pendingActions.current.get(id)?.update === item.update) publishAction(item);
     });
   }
 
-  const exportBusy = () => [...active.current.values()].some(item => item.method === 'export.start');
-  return { log, reservations, run, local, selectedAction, actionReady, startAction, respondAction, exportBusy };
+  const reservations = new Map<string, Reservation>();
+  if (bulkReservations && bulkReservations.connectionId === connection?.id) {
+    for (const row of bulkReservations.rows) reservations.set(identityKey(row.workload), row);
+  }
+  for (const item of log) {
+    const { operation } = item;
+    const workload = item.target?.workload;
+    if (item.method !== 'cleanup.start' || item.origin?.id !== connection?.id || !operation || !workload) continue;
+    if (item.outcome === 'queued' || item.outcome === 'running') {
+      reservations.set(identityKey(workload), { workload, state: operation.state, position: operation.position,
+        can_cancel: operation.can_cancel === true });
+    }
+  }
+  const dismiss = (id: number) => setLog(previous => previous.filter(item => item.id !== id));
+  return { log, reservations, run, local, actions, actionReady, startAction, respondAction, dismiss };
 }
 
 export function effectDetails(effect: Effect) {
   const { status, archive, failure_code, recommended_action, ...details } = effect;
   return details as Json;
+}
+
+function removedIdentities(item: Activity) {
+  const identities = new Set<string>();
+  const { result, results } = item.operation!;
+  for (const effect of result ? [result] : results ?? []) {
+    if (!effect.primary_removed && (effect.category != null && effect.category !== 'workload' ||
+        (effect.status !== 'removed' && effect.status !== 'already_absent'))) continue;
+    const workload = effect.workload === undefined && item.method === 'cleanup.start' ? item.target?.workload : effect.workload;
+    if (workload) identities.add(identityKey(workload));
+  }
+  return identities;
 }

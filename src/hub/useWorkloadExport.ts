@@ -12,11 +12,9 @@ export type ExportDecision = {
   origin: WorkloadLink; plan: ExportPlan; target: ExactSelector; label: string; source?: Source;
 };
 export type ExportStrategy = 'numbered' | 'overwrite';
-type Operations = Pick<ReturnType<typeof useWorkloadOperations>, 'run' | 'local' | 'exportBusy'>;
+type Operations = Pick<ReturnType<typeof useWorkloadOperations>, 'run' | 'local'>;
 
-async function resolveSelection(origin: WorkloadLink, selection: ExportSelection): Promise<ExactSelector> {
-  if ('selector' in selection) return selection.selector;
-  const { scope, taskNumber } = selection;
+async function resolveTask(origin: WorkloadLink, { scope, taskNumber }: Extract<ExportSelection, { taskNumber: string }>): Promise<ExactSelector> {
   const inventory = await workloadResult<Inventory>(origin.id, 'inventory', { scope, view: 'export' });
   const matches = inventory.rows.filter(({ workload }) => workload.kind === 'task-run'
     && workload.identity === taskNumber && typeof workload.target_folder === 'string' && workload.target_folder.trim());
@@ -28,23 +26,31 @@ function unavailable(code: string) {
   return new WorkloadRequestError('not_sent', { failure_code: code });
 }
 
-export function useWorkloadExport({ run, local, exportBusy }: Operations, currentLink: () => WorkloadLink | undefined) {
-  const [decision, setDecision] = useState<ExportDecision>();
-  const pendingDecision = useRef<ExportDecision>();
-  const busy = useRef(false);
-  const [preparing, setPreparing] = useState(false);
+export function useWorkloadExport({ run, local }: Operations) {
+  const [decisions, setDecisions] = useState<ExportDecision[]>([]);
+  const pending = useRef(new Set<ExportDecision>());
+  const taskSelectors = useRef(new Map<string, Promise<ExactSelector>>());
 
-  function publishDecision(value?: ExportDecision) {
-    pendingDecision.current = value;
-    setDecision(value);
+  function exactSelection(origin: WorkloadLink, selection: ExportSelection) {
+    if ('selector' in selection) return Promise.resolve(selection.selector);
+    const key = JSON.stringify([selection.scope, selection.taskNumber]);
+    let exact = taskSelectors.current.get(key);
+    if (!exact) {
+      exact = resolveTask(origin, selection).catch(error => {
+        taskSelectors.current.delete(key);
+        throw error;
+      });
+      taskSelectors.current.set(key, exact);
+    }
+    return exact;
   }
 
-  async function start(item: ExportDecision, strategy?: ExportStrategy) {
-    if (item.origin.id !== currentLink()?.id) {
-      const error = unavailable('WORKLOAD_EXPORT_CONNECTION_UNAVAILABLE');
-      local('export.start', item.label, error);
-      throw error;
-    }
+  function publishDecision(value: ExportDecision) {
+    pending.current.add(value);
+    setDecisions(previous => [...previous, value]);
+  }
+
+  async function start(item: Omit<ExportDecision, 'plan'>, strategy?: ExportStrategy) {
     const response = await run<ExportPlan>(item.origin, {
       method: 'export.start', target: item.target, identity: item.label,
       requestId: item.source?.id, sourceTabName: item.source?.sourceTabName,
@@ -53,7 +59,7 @@ export function useWorkloadExport({ run, local, exportBusy }: Operations, curren
     if (response.outcome !== 'decision_required') return true;
     if (!response.result?.collision) {
       const error = unavailable('WORKLOAD_EXPORT_UNAVAILABLE');
-      local('export.start', item.label, error);
+      local('export.start', item.label, error, item.source?.id);
       throw error;
     }
     publishDecision({ ...item, plan: response.result });
@@ -63,52 +69,35 @@ export function useWorkloadExport({ run, local, exportBusy }: Operations, curren
   async function prepare(input: ExportInput, connect: () => WorkloadLink | Promise<WorkloadLink>) {
     const label = input.label ?? input.source?.sourceTabName ?? '';
     function fail(error: unknown): never {
-      local('export.prepare', label, error);
+      local('export.prepare', label, error, input.source?.id);
       throw error;
     }
-    if (busy.current || pendingDecision.current || exportBusy()) fail(unavailable('WORKLOAD_EXPORT_BUSY'));
-    busy.current = true;
-    setPreparing(true);
-    try {
-      const origin = await Promise.resolve().then(connect).catch(fail);
-      if (!origin.methods.includes('export.prepare') || !origin.methods.includes('export.start'))
-        return fail(unavailable('WORKLOAD_EXPORT_UNAVAILABLE'));
-      const target = await resolveSelection(origin, input.selection).catch(fail);
-      const itemLabel = input.label ?? target.workload.identity;
-      const response = await run<ExportPlan>(origin, { method: 'export.prepare', identity: itemLabel, params: target });
-      if (!response.result) return fail(unavailable('WORKLOAD_EXPORT_UNAVAILABLE'));
-      if (origin.id !== currentLink()?.id) return fail(unavailable('WORKLOAD_EXPORT_CONNECTION_UNAVAILABLE'));
-      const item = { origin, plan: response.result, target, label: itemLabel, source: input.source };
-      if (input.source && !item.plan.collision) return await start(item);
-      publishDecision(item);
-      return false;
-    } finally {
-      busy.current = false;
-      setPreparing(false);
-    }
+    const origin = await Promise.resolve().then(connect).catch(fail);
+    const target = await exactSelection(origin, input.selection).catch(fail);
+    const item = { origin, target, label: input.label ?? target.workload.identity, source: input.source };
+    if (input.source) return start(item);
+    const response = await run<ExportPlan>(origin, { method: 'export.prepare', identity: item.label, params: target });
+    if (!response.result) return fail(unavailable('WORKLOAD_EXPORT_UNAVAILABLE'));
+    publishDecision({ ...item, plan: response.result });
+    return false;
   }
 
   async function choose(item: ExportDecision, strategy?: ExportStrategy) {
-    if (pendingDecision.current !== item || busy.current) return false;
-    busy.current = true;
-    publishDecision();
-    setPreparing(true);
-    try {
-      return await start(item, strategy);
-    } finally {
-      busy.current = false;
-      setPreparing(false);
-    }
+    if (!dismiss(item)) return false;
+    return start(item, strategy);
   }
 
-  function dismiss() { publishDecision(); }
+  function dismiss(item: ExportDecision) {
+    if (!pending.current.delete(item)) return false;
+    setDecisions(previous => previous.filter(decision => decision !== item));
+    return true;
+  }
 
   async function cancel(item: Activity) {
-    const link = currentLink();
-    if (!link || link.id !== item.connectionId || !item.operation?.can_cancel) return;
-    await run(link, { method: 'export.cancel', identity: item.identity, requestId: item.requestId,
+    if (!item.origin || !item.operation) return;
+    await run(item.origin, { method: 'export.cancel', identity: item.identity, requestId: item.requestId,
       sourceTabName: item.sourceTabName, params: { operation_id: item.operation.operation_id } }, true);
   }
 
-  return { decision, preparing, prepare, choose, dismiss, cancel };
+  return { decision: decisions[0], prepare, choose, dismiss, cancel };
 }

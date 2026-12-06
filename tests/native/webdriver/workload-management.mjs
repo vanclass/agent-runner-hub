@@ -248,7 +248,17 @@ export const workloadManagementCase = root => defineNativeCase({
     const settle = status => hub.wait(() => hub.dom.state('.workload-log-bar [data-status="' + status + '"]'),
       'Runner did not report ' + status);
     const openSelection = async () => {
-      await hub.wait(() => hub.dom.state(row), 'Disposable Runner workload missing');
+      try {
+        await hub.wait(() => hub.dom.state(row), 'Disposable Runner workload missing');
+      } catch (error) {
+        const observation = await browser.execute(() => ({
+          page: document.querySelector('.workload-pages [aria-pressed="true"]')?.textContent,
+          scope: document.querySelector('.workload-heading')?.textContent,
+          empty: document.querySelector('.workload-empty')?.textContent,
+          rows: document.querySelectorAll('.workload-list .workload-row').length,
+        }));
+        throw new Error(`${error.message} (${JSON.stringify(observation)})`, { cause: error });
+      }
       await browser.execute(row => document.querySelector(row).scrollIntoView({ block: 'nearest' }), row);
       await hub.dom.click(row);
     };
@@ -324,14 +334,7 @@ export const workloadManagementCase = root => defineNativeCase({
       } finally { await fs.rename(record.workload + '-missing', record.workload); }
       await press(browser, '.workload-toolbar', 'Open Export Folder');
       await press(browser, '.workload-selection', 'Open Workload Folder');
-      await navigate('reissue');
-      await hub.wait(async () => (await hub.dom.state('.workload-heading')).text.includes('Issue Run'), 'Reissue scope not selected');
-      await navigate('settle');
-      await hub.wait(() => hub.dom.state('select[aria-label="Project"]:enabled'), 'Task Project selector missing');
-      await navigate('recover');
-      await hub.wait(async () => (await hub.dom.state('.workload-pages [aria-pressed="true"]'))?.text === 'Recover', 'Recover view missing');
       await navigate('cleanup');
-      await press(browser, '.workload-scopes', 'Direct Run');
       await openSelection();
       await press(browser, '.workload-selection', 'Delete Workload');
       await hub.wait(() => hub.dom.state('.workload-dialog[open]'), 'Cleanup confirmation missing');

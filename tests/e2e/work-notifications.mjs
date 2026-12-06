@@ -58,12 +58,10 @@ async function exportTransport(page, transport) {
         fixture.requests.push(args);
         if (method === 'inventory') return { outcome: 'success', result: { rows: fixture.inventory } };
         const plan = { base_archive: 'C:\\exports\\base.zip', collision: true, strategies: ['overwrite', 'numbered'] };
-        if (method === 'export.prepare') {
-          if (fixture.holdPrepare) await new Promise(resolve => { fixture.releasePrepare = resolve; });
-          return { outcome: 'success', result: { ...plan, collision: !!fixture.collision } };
-        }
         if (method === 'export.start') {
-          if (fixture.lateCollision && !params.strategy) return { outcome: 'decision_required', result: plan };
+          if (fixture.holdStart) await new Promise(resolve => { fixture.releaseStart = resolve; });
+          if (fixture.collision && !params.strategy) return { outcome: 'decision_required', result: plan };
+          if (fixture.rejectStart) return { outcome: 'rejected', diagnostic: { failure_code: 'WORKLOAD_EXPORT_BUSY' } };
           return { outcome: 'accepted', result: { operation_id: 'exact-operation' } };
         }
         if (method === 'operations.get') return { outcome: 'success', result: {
@@ -106,22 +104,22 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     });
     await openTabMenu(row);
     await expect(exportItem).toBeVisible();
-    await page.evaluate(() => { window.exportFixture.holdPrepare = true; });
+    await page.evaluate(() => { window.exportFixture.holdStart = true; });
     await exportItem.click();
-    await expect.poll(() => page.evaluate(() => !!window.exportFixture.releasePrepare)).toBe(true);
+    await expect.poll(() => page.evaluate(() => !!window.exportFixture.releaseStart)).toBe(true);
     await page.locator('.nav-row.single-entry').click();
     const archive = 'C:\\exports\\exact (2).zip';
     await page.evaluate(path => {
       window.exportFixture.archive = path;
-      window.exportFixture.releasePrepare();
+      window.exportFixture.releaseStart();
     }, archive);
     const result = () => page.evaluate(() => window.exportFixture.result);
     await expect.poll(result).toMatchObject({ archive, outcome: 'success', operationId: 'exact-operation',
       requestId: expect.any(String), sourceTabName: 'Runner 1' });
     expect(await page.evaluate(() => window.exportFixture.requests.filter(item => item.method.startsWith('export.'))))
-      .toMatchObject(['export.prepare', 'export.start'].map(method => ({ method, params: {
+      .toMatchObject([{ method: 'export.start', params: {
         scope: { kind: 'issue_runs' }, workload: { kind: 'issue_runs', identity: 'ir-17' },
-      } })));
+      } }]);
     expect(await page.evaluate(() => window.exportFixture.windowCalls)).toEqual([]);
     await checkExportNotification(page, row, await result(), expect);
   });
@@ -147,10 +145,16 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
         lifecycle: { ...reply.lifecycle, ownership: 'in_use', terminal: false } });
     }, { id, scope, workload });
     await publishExportWork(page, id, 1, 'active', { run_mode: 'task-run', work_id: { kind: 'task', id: 'task-workload' } });
-    await tabAction(page.locator('.runner-row').first(), 'export');
-    const requests = () => page.evaluate(() => window.exportFixture.requests.slice(0, 3));
+    const row = page.locator('.runner-row').first();
+    await tabAction(row, 'export');
+    await expect(page.locator('.workload-export-status [data-status="running"]')).toBeVisible();
+    await page.evaluate(() => { window.exportFixture.rejectStart = true; });
+    await tabAction(row, 'export');
+    await expect(page.locator('.workload-export-status').filter({ hasText: 'Rejected' })).toContainText('WORKLOAD_EXPORT_BUSY');
+    await expect(page.locator('.workload-export-status [data-status="running"]')).toBeVisible();
+    const requests = () => page.evaluate(() => window.exportFixture.requests.filter(({ method }) => method !== 'operations.get'));
     await expect.poll(requests).toMatchObject([{ method: 'inventory', params: { scope, view: 'export' } },
-      ...['export.prepare', 'export.start'].map(method => ({ method, params: { scope, workload } }))]);
+      ...Array.from({ length: 2 }, () => ({ method: 'export.start', params: { scope, workload } }))]);
   });
 
   for (const choice of ['numbered', 'overwrite', 'cancel']) {
@@ -161,10 +165,7 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
       const id = await activeFixtureSession(page);
       const row = page.locator('.runner-row').first();
       await page.getByRole('button', { name: 'Workloads', exact: true }).click();
-      await page.evaluate(late => {
-        window.exportFixture.lateCollision = late;
-        window.exportFixture.collision = !late;
-      }, choice === 'overwrite');
+      await page.evaluate(() => { window.exportFixture.collision = true; });
       await publishExportWork(page, id, 1, 'active');
       await tabAction(row, 'export');
       const dialog = page.getByRole('dialog', { name: 'Export ZIP' });
@@ -175,8 +176,8 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
       await dialog.getByRole('button', { name: label[choice], exact: true }).click();
       const starts = () => page.evaluate(() => window.exportFixture.requests.filter(item => item.method === 'export.start')
         .map(({ params }) => ({ identity: params.workload.identity, strategy: params.strategy ?? null })));
-      const expected = choice === 'cancel' ? [] : [{ identity: 'original-session', strategy: choice }];
-      if (choice === 'overwrite') expected.unshift({ identity: 'original-session', strategy: null });
+      const expected = [{ identity: 'original-session', strategy: null }];
+      if (choice !== 'cancel') expected.push({ identity: 'original-session', strategy: choice });
       await expect.poll(starts).toEqual(expected);
       expect(await page.evaluate(() => window.exportFixture.windowCalls)).toMatchObject([{ root: expect.any(String) }]);
     });

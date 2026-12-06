@@ -1,7 +1,7 @@
 import { useHubTranslation } from './i18n';
 import { DiagnosticDetails, Review } from './ProjectDiagnostic';
 import { formatHubTimestamp } from './HubLog';
-import { effectDetails, type Activity } from './useWorkloadOperations';
+import { activeActivity, effectDetails, type Activity } from './useWorkloadOperations';
 import { methodLabels, statusLabels, type Effect } from './workloadManagement';
 import type { Json } from './projectManagement';
 
@@ -38,9 +38,6 @@ function EffectResult({ effect }: { effect: Effect }) {
     <details><summary>{t('workloads.resultDetails')}</summary><Review value={details} /></details>
   </div>;
 }
-
-const activeStates = new Set(['accepted', 'pending', 'queued', 'running']);
-export const activeActivity = (item: Activity) => activeStates.has(item.outcome);
 
 export function WorkloadManagementLog({ log, shown, selected, toggle, select, cancel, openArchiveFolder }: {
   log: Activity[]; shown: boolean; selected?: number; toggle: () => void; select: (id: number) => void;

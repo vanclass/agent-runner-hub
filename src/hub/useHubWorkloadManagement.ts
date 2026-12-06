@@ -50,23 +50,19 @@ export function useHubWorkloadManagement(log: HubLog, sound: HubWorkNotification
   }, [log, show, sound]);
   useEffect(() => {
     if (!projectManagementAvailable()) return;
-    let active: RunnerWorkloadAction | undefined;
+    const active = new Map<string, RunnerWorkloadAction>();
     let live = true;
     const input = listen<WorkloadActionInput>(workloadActionInput, ({ payload }) => {
-      if (live) active?.respond(payload);
+      if (live) active.get(payload.id)?.respond(payload);
     }, { target: mainWindow });
     const start = listen<WorkloadActionStart>(workloadActionStart, ({ payload }) => {
       if (!live) return;
       const publish = (update: Omit<WorkloadActionUpdate, 'id'>) =>
         void emitTo(workloadActionWindow, workloadActionUpdate, { ...update, id: payload.id }).catch(() => {});
-      if (active) {
-        publish({ stage: 'finished', outcome: 'not_sent', diagnostic: { failure_code: 'WORKLOAD_ACTION_BUSY' } });
-        return;
-      }
       const flow = new RunnerWorkloadAction(payload, publish);
-      active = flow;
+      active.set(payload.id, flow);
       void sessions.deliverWorkloadAction(payload, flow, publish).catch(actionError).then(result => {
-        if (active === flow) active = undefined;
+        active.delete(payload.id);
         if (live) publish({ stage: 'finished', ...result });
         if (live && 'tab' in result && result.tab && result.outcome === 'recovered') {
           select(result.tab);
