@@ -17,6 +17,7 @@ export function mountedRunner(browser, operation, argument) {
       const identity = { tab, session: session.control.sessionId };
       switch (operation) {
         case 'identity': return identity;
+        case 'removal-risk': return session.removalRisk;
         case 'trace-pty-provenance': {
           if (window.__ptyProvenanceTrace) return false;
           const trace = { frames: [], removedRows: 0 };
@@ -71,9 +72,6 @@ export function mountedRunner(browser, operation, argument) {
           window.__wg3Observation.workSession = session;
           return true;
         }
-        case 'observe-pool-return':
-          window.__returnedRunnerReady = () => session.presentationRetired && session.reusableIdle;
-          return true;
         case 'geometry-state': return { usesConPty: session.presentation.usesConPty,
           fit: session.presentation.fit.proposeDimensions(),
           fitting: session.fitting || session.fitTimer !== undefined, suspended: session.geometry?.suspension?.stage ?? false,

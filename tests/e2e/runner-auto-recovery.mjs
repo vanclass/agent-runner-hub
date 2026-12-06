@@ -517,7 +517,7 @@ export function registerAutoRecovery({ test, expect, transport }) {
     await expect(page.locator('.runner-output-diagnostics')).toHaveCount(0);
     expect((await saved(page)).tabs[0].recovery).toEqual(blocked);
     await tabAction(row, 'close');
-    await expect(page.locator('#tab-close-consequence')).toHaveText('Closing this tab discards any unsaved input in it.');
+    await expect(page.locator('#tab-close-consequence')).toHaveText('Closing this tab stops its Runner and discards any unsaved input.');
     await page.getByRole('dialog').locator('.tab-close-confirm').click();
     await expect(row).toHaveCount(0);
     await expect.poll(() => page.evaluate(() => window.__nativeFixture.closed)).toContain('pty-1');

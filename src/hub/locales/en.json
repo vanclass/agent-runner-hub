@@ -561,9 +561,9 @@
     "confirmTitle": "Close Runner tab",
     "target": "Target tab",
     "consequence": {
-      "settled": "Closing this tab discards any unsaved input in it.",
-      "active": "This tab has unresolved work. Closing it will interrupt the work and discard any unsaved input.",
-      "unknown": "The current work state cannot be confirmed. Work may still be running, and closing this tab may interrupt it. Unsaved input will be discarded."
+      "settled": "Closing this tab stops its Runner and discards any unsaved input.",
+      "active": "Closing this tab stops its Runner, interrupts unresolved work, and discards any unsaved input.",
+      "unknown": "The current work state cannot be confirmed. Closing this tab stops its Runner, may interrupt work, and discards any unsaved input."
     },
     "otherTabs": "Other Runner tabs stay open.",
     "confirmClose": {
@@ -722,7 +722,6 @@
       "discovering": "Discovering generated images",
       "previews": "Verified image previews",
       "empty": "No supported completed images are available",
-      "scopeUnavailable": "Images are hidden because their ownership by this new tab could not be verified. Use a fresh Runner tab to view new images.",
       "waitingRead": "Waiting for another image read to finish.",
       "retrieving": "Retrieving and verifying the complete image",
       "mismatch": "Verified image delivery did not match the selected image",

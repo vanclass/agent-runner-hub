@@ -242,15 +242,6 @@ export class RunnerRecovery {
     });
     return this.capturing = capture;
   }
-  async verifyReleased() {
-    const snapshot = this.snapshot;
-    if (!snapshot || !this.supportsCurrent(snapshot)) return true;
-    if (this.capturing) await this.capturing;
-    const { generation } = snapshot, epoch = this.epoch, revision = this.revision;
-    const { context } = await this.readConnected(generation);
-    return this.epoch === epoch && this.snapshot?.generation === generation
-      && this.revision === revision && !!context && !('reference' in context);
-  }
   private async captureConnected() {
     const snapshot = this.snapshot;
     if (this.closed || this.busy || this.waiting || !snapshot || !this.supportsCurrent(snapshot)) return;

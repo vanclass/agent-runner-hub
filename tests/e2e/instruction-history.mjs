@@ -1,18 +1,10 @@
 import { tabAction } from './runner-tab-actions.mjs';
 import { chooseQuick } from './quick-settings-actions.mjs';
 export function registerInstructionHistory({ test, expect, transport, configure, create }) {
-  test('instruction history starts empty when the same idle session gets a new tab', async ({ page }) => {
+  test('instruction history starts empty after closing a tab and assigning a new Runner', async ({ page }) => {
     await transport(page, undefined, { work: true, auto: true });
     await configure(page);
     await create(page);
-    await page.evaluate(async () => {
-      const { RunnerSession } = await import('/src/hub/RunnerSessions.ts');
-      const hide = RunnerSession.prototype.hide;
-      RunnerSession.prototype.hide = function () {
-        hide.call(this);
-        window.__releasedInstructionSession = this;
-      };
-    });
 
     const row = page.locator('.runner-row');
     const oldId = await row.getAttribute('data-runner-id');
@@ -34,19 +26,15 @@ export function registerInstructionHistory({ test, expect, transport, configure,
     const confirm = page.getByRole('dialog').locator('.tab-close-confirm');
     if (await confirm.isVisible()) await confirm.click();
     await expect(row).toHaveCount(0);
-    await page.waitForFunction(() => window.__releasedInstructionSession?.reusableIdle);
+    await expect.poll(() => page.evaluate(() => window.__nativeFixture.closed)).toEqual(['pty-1']);
     await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
-    await input.fill('Allocate the released Runner');
+    await input.fill('Allocate a new Runner');
     await input.press('Enter');
     await expect(page.locator('.terminal-host .xterm-screen')).toBeAttached();
     await expect(input).toHaveAccessibleName('Runner instructions');
     const newId = await row.getAttribute('data-runner-id');
     expect(newId).toBeTruthy();
     expect(newId).not.toBe(oldId);
-    expect(await page.evaluate(id => {
-      const session = window.__releasedInstructionSession;
-      return session.view.id === id && !!session.terminal.element?.closest('.terminal-host');
-    }, newId)).toBe(true);
     const deliveryCounts = () => page.evaluate(() => {
       const fixture = window.__nativeFixture;
       return {

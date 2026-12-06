@@ -210,7 +210,6 @@ export class RunnerSession {
   view: RunnerView;
   composerCompact = false;
   private tabRecord?: RunnerTabRecord;
-  private presentationRetired = false;
   get tab() {
     if (!this.tabRecord) throw new Error('Hidden Runner has no workspace tab');
     const { recovery: _prior, ...tab } = this.tabRecord;
@@ -241,13 +240,9 @@ export class RunnerSession {
     this.control.work.suspendDiscovery();
     this.hubSelections = undefined;
     this.tabRecord = undefined;
-    this.instructionHistory.reset();
     this.update({ closing: true });
   }
-  async verifyReusable() {
-    if (!await this.verifyIdle(false)) return false;
-    return !this.control.tabClosing || await this.control.recovery.verifyReleased() && this.safeIdle();
-  }
+  verifyReusable() { return this.verifyIdle(false); }
   verifyRestart() { return this.verifyIdle(true); }
   private async verifyIdle(preserveDraft: boolean) {
     await this.control.fresh(true);
@@ -259,14 +254,6 @@ export class RunnerSession {
     if (!retainedWithoutFileAccess) await this.references.verifyAssignment();
     return this.safeIdle(preserveDraft);
   }
-  hide() {
-    this.presentationRetired = true;
-    this.tabRecord = undefined;
-    this.control.recovery.discard();
-    this.control.tabClosing = false;
-    this.update({ closing: false });
-  }
-
   constructor(tab: RunnerTabRecord | Pick<RunnerTabRecord, 'installationRoot'>,
     private changed: () => boolean | void, restored = false, catalogs?: RunnerOptionCatalogs,
     observeAccountUsage?: (payload: unknown) => void, readonly verifiedInstallation?: Readonly<RunnerInstallation>,
@@ -584,15 +571,6 @@ export class RunnerSession {
   }
   promote(tab: RunnerTabRecord, changed: () => void) {
     if (this.disposed || this.tabRecord) throw new HubError(msg('spare.unavailable', { reason: msg('spare.changed') }));
-    if (this.presentationRetired) {
-      this.presentation.beginNewTab();
-      this.submissionOutput?.marker?.dispose();
-      this.submissionOutput = undefined;
-      this.presentationRetired = false;
-      this.control.work.beginPresentation();
-      this.control.config.beginPresentation();
-      this.control.images.beginPresentation();
-    }
     this.tabRecord = tab;
     this.changed = changed;
     this.control.recovery.restore(undefined, false);
@@ -958,7 +936,8 @@ export class RunnerSession {
 }
 
 export type RunnerLifecycleEvent = {
-  operation: PoolEvent['operation'] | 'spare-promoted' | 'runner-recovered' | 'runner-recovery-failed';
+  operation: PoolEvent['operation'] | 'spare-promoted' | 'runner-restarted' | 'runner-restart-failed'
+    | 'runner-recovered' | 'runner-recovery-failed';
   runner?: string;
   detail?: import('./i18n').HubText;
 };
@@ -1156,8 +1135,10 @@ export class RunnerSessions {
       restart: async () => {
         if (!owns()) return 'removed';
         if (unavailable()) throw new HubError(msg('restart.unavailable'));
-        try { if (!await session.verifyRestart() || !session.restartReady) return 'pending'; }
-        catch { return 'pending'; }
+        let verified = false;
+        try { verified = await session.verifyRestart(); } catch { /* Uncertain release defers an owned restart. */ }
+        if (!owns()) return 'removed';
+        if (!verified || !session.restartReady) return 'pending';
         await session.control.recovery.refreshConnected();
         if (!owns()) return 'removed';
         if (!session.restartReady || session.control.recovery.code === 'RECOVERY_SAVE_FAILED') return 'pending';
@@ -1299,14 +1280,13 @@ export class RunnerSessions {
       this.publish();
       return false;
     }
-    const terminate = session.control.recovery.busy || !!session.control.recovery.saved?.reference;
     this.sessions.delete(id);
     this.recentWork.forget(id);
     this.selections.delete(id);
     delete this.savedSelections[id];
     this.forgetSelection(id);
     this.navigation.forget(id, session.control.work);
-    this.pool.returnSession(id, session, terminate);
+    this.pool.terminateSession(id, session);
     this.changed();
     return true;
   }
@@ -1398,22 +1378,21 @@ export class RunnerSessions {
     const { location, token, provider, placement, eligible } = typeof request === 'string'
       ? { location: request, token: reservation } as AllocationRequest : request;
     if (this.disposed) throw new HubError(msg('spare.closed'));
-    const pooled = this.pool.acquire(location, token, provider, eligible);
-    if (!pooled) return this.createSession({ location, token, placement });
-    const { session, returned } = pooled;
+    const session = this.pool.acquire(location, token, provider, eligible);
+    if (!session) return this.createSession({ location, token, placement });
     const order = ++this.order;
     const tab = { id: crypto.randomUUID(), createdOrder: order, name: `Runner ${order}`,
       installationRoot: location, launchOnOpen: true };
     try {
       session.promote(tab, this.changed);
     } catch (reason) {
-      this.pool.returnSession(tab.id, session, true);
+      this.pool.terminateSession(tab.id, session);
       throw reason;
     }
     this.addSession(session, placement);
-    if (!returned) this.lifecycle({ operation: 'spare-promoted', runner: tab.name });
+    this.lifecycle({ operation: 'spare-promoted', runner: tab.name });
     this.changed();
-    return { session, launched: Promise.resolve(), promoted: !returned };
+    return { session, launched: Promise.resolve() };
   }
   intentionalShutdown() {
     if (this.disposed) return;

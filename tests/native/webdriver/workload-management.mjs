@@ -10,7 +10,7 @@ import { startupMs } from '../../../tools/native-probe/limits.mjs';
 import { HubActions } from './hub-actions.mjs';
 import { readyHub } from './probe.mjs';
 import { workSubmissions } from './runner-observations.mjs';
-import { ownedConnection } from './runner-flow.mjs';
+import { ownedConnection, visibleConnection } from './runner-flow.mjs';
 
 const exec = promisify(execFile);
 const label = 'workload-management';
@@ -358,32 +358,6 @@ export const workloadManagementCase = root => defineNativeCase({
   },
 });
 
-async function prepareActionDestination(hub, root, mode = 'issue-run') {
-  const tab = await hub.tabs.add('runner');
-  let active;
-  await hub.wait(async () => (active = await hub.observations.active())?.fresh,
-    'Disposable destination Runner was not ready');
-  const connection = await ownedConnection(hub.browser, root, active.identity.session);
-  let before;
-  await hub.edit('mode', mode);
-  await hub.wait(async () => {
-    before = (await hub.observations.snapshot(connection)).observation;
-    return before.run_mode === mode;
-  }, 'Disposable destination did not enter ' + mode);
-  if (before.target.owner !== 'Workspace') {
-    await hub.edit('target', { binding_state: 'bound', owner: 'Workspace', project: '' });
-    await hub.wait(async () => {
-      before = (await hub.observations.snapshot(connection)).observation;
-      return before.target.binding_state === 'bound' && before.target.owner === 'Workspace';
-    }, 'Disposable destination did not bind the Workspace Target');
-  }
-  await hub.tabs.requestRemoval(tab);
-  if (await hub.tabs.removalPrompt()) await hub.tabs.confirmRemoval();
-  await hub.wait(async () => !(await hub.tabs.inventory()).domains.flatMap(domain => domain.tabs)
-    .some(item => item.id === tab), 'Disposable destination tab did not return to the pool');
-  return { connection, before };
-}
-
 async function selectActionCandidate(hub, open, record, action, identity) {
   await open(action);
   if (action === 'recover') await press(hub.browser, '.workload-scopes', 'Issue Run');
@@ -424,11 +398,17 @@ async function waitForAction(hub, status) {
   return { banner, diagnostics, prompts };
 }
 
-async function selectedAction({ hub, root, open, record, action, identity, onReceipt }) {
+async function selectedAction({ hub, root, open, record, action, identity, startupTab, onReceipt }) {
   const { browser } = hub;
   await browser.switchToWindow('main');
-  const { connection, before } = await prepareActionDestination(hub, root);
   const reissue = action === 'reissue';
+  let before;
+  if (!reissue) {
+    await hub.tabs.select(startupTab);
+    before = (await visibleConnection(browser, root)).snapshot.observation;
+    if (before.run_mode !== 'task-run' || before.target.owner !== 'Workspace' || before.target.binding_state !== 'bound')
+      throw new BlockedPrerequisite('Settle requires the installed Runner to start in Task Run bound to Workspace.');
+  }
   const priorTabs = (await hub.tabs.inventory()).domains.flatMap(domain => domain.tabs).map(item => item.id);
   if (reissue) await hub.settings.edit('domainDisplay', 'run-mode');
   const row = await selectActionCandidate(hub, open, record, action, identity);
@@ -439,10 +419,15 @@ async function selectedAction({ hub, root, open, record, action, identity, onRec
     && !await hub.dom.state(row + ' [data-status="eligible"]'), 'Settled Task remained eligible after the inventory refresh');
   const screenshot = await capture(browser, '408-' + action + '-result');
   await browser.switchToWindow('main');
+  const { domains } = await hub.tabs.inventory();
+  const added = domains.flatMap(domain => domain.tabs).filter(tab => !priorTabs.includes(tab.id));
+  assert.equal(added.length, 1, 'Expected one new destination Runner tab');
+  await hub.tabs.select(added[0].id);
+  const connection = await visibleConnection(browser, root);
   const native = await hub.observations.snapshot(connection);
   const receipts = native.features.results.filter(result =>
     result.operation === 'workload.' + action && result.phase === 'completed');
-  assert.equal(receipts.length, 1, 'Expected a single final receipt on the exact returned Runner\n' + rendering.diagnostics);
+  assert.equal(receipts.length, 1, 'Expected a single final receipt on the allocated Runner\n' + rendering.diagnostics);
   const { reply } = receipts[0];
   onReceipt?.(reply);
   assert.ok(shown, JSON.stringify({ ...rendering, receipt: receipts[0] }));
@@ -451,8 +436,7 @@ async function selectedAction({ hub, root, open, record, action, identity, onRec
     const placed = (await hub.tabs.inventory()).domains.find(domain => domain.id === 'issue-run')
       ?.tabs.filter(tab => !priorTabs.includes(tab.id)) ?? [];
     assert.equal(placed.length, 1, 'Reissue did not appear under Issue Run');
-    await hub.tabs.select(placed[0].id);
-    assert.equal((await hub.observations.active())?.identity.session, connection.session);
+    assert.equal(placed[0].id, connection.tab);
     await hub.settings.edit('domainDisplay', 'unified');
   }
   else {
@@ -466,7 +450,7 @@ async function selectedAction({ hub, root, open, record, action, identity, onRec
   }
   const { model, reasoning_effort } = native.observation.selection;
   return { connection: { session: connection.session, generation: connection.generation },
-    before: { target: before.target, mode: before.run_mode },
+    ...(before && { startup: { target: before.target, mode: before.run_mode } }),
     after: { target: native.observation.target, mode: native.observation.run_mode, model, reasoning_effort },
     receipt: receipts[0], rendering, screenshot };
 }
@@ -474,7 +458,6 @@ async function selectedAction({ hub, root, open, record, action, identity, onRec
 async function selectedIssueRecovery({ hub, root, open, record }) {
   const { browser } = hub;
   await browser.switchToWindow('main');
-  await prepareActionDestination(hub, root, 'task-run');
   await hub.settings.edit('domainDisplay', 'run-mode');
   await selectActionCandidate(hub, open, record, 'recover', record.original);
   const status = '.workload-action-status[aria-label="Recover"]';
@@ -626,8 +609,12 @@ export const workloadActionsCase = (root, id = 'workload-actions') => {
     } catch (error) { failures.reissue = error.message; }
     if (id === 'workload-actions') try {
       await verifySettlementIsolation();
-      observations.settle = await selectedAction({ hub, root, open, record, action: 'settle', identity: record.task });
-    } catch (error) { failures.settle = error.message; }
+      observations.settle = await selectedAction({ hub, root, open, record, action: 'settle', identity: record.task,
+        startupTab: tab });
+    } catch (error) {
+      if (error instanceof BlockedPrerequisite && !failures.reissue) throw error;
+      failures.settle = error.message;
+    }
     assert.deepEqual(failures, {}, JSON.stringify({ project: record.project, original: record.original,
       task: record.task, fresh, failures, observations }));
     return observations;

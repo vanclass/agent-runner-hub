@@ -77,8 +77,9 @@ node --test tests/native/wg3.test.mjs tests/native/lifecycle.test.mjs tests/nati
 `runner-pool` observes startup standby readiness in a fresh Hub profile and
 checks that sidebar Add retains the original PTY and control generation. It
 sends a read-only `/help` command from the promoted tab and observes a distinct
-replacement and its readiness event. Single Entry then exercises safe return
-reuse under a new tab identity.
+standby and its readiness event. The probe closes the verified idle tab, observes
+settlement of its exact native PTY, and checks that Single Entry assigns the
+independently prepared standby to a new tab.
 
 `background-workspace` exercises Runner tab identity, rename, reorder, navigation,
 global restart, removal confirmation and settlement, and application and tab

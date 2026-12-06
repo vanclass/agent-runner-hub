@@ -66,16 +66,6 @@ export class RunnerTerminalPresentation {
     });
   }
 
-  beginNewTab() {
-    this.headerDismissals = new RunnerHeaderDismissals();
-    this.terminal.clearSelection();
-    // Only a released pool session can reach this boundary. Keep the live
-    // process's parser modes and cursor while separating the closed tab's cells.
-    this.terminal.write('\x1b[2J\x1b[3J', () => this.provenance.clear());
-    this.outputReceived = false;
-    this.logViewport.reset();
-  }
-
   measuredGeometry() {
     const host = this.host;
     if (!host?.clientWidth || !host.clientHeight || !host.isConnected) return;

@@ -103,7 +103,7 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
       failure: { exitCode: 31, diagnostic: expect.stringContaining('Replacement failed after recovery receipt') } } });
     await cleanup(page);
   });
-  test('runner removal verifies connected release when prior capture has not finished', async ({ page }) => {
+  test('runner removal terminates its process while connected recovery capture is pending', async ({ page }) => {
     await owner(page, 2, { recoveryContexts: [context] });
     const ids = await page.evaluate(exact => {
       const [original, neighbor] = window.__originals;
@@ -126,22 +126,6 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
       window.__releaseCapture();
       return window.__restartOwner.get(id) === window.__originals[1];
     }, ids[1])).toBe(true);
-    await page.evaluate(async id => {
-      const session = window.__restartOwner.get(id);
-      window.__nativeFixture.emit('pty-2', 'Closed tab history\r\n');
-      await session.presentation.drained();
-      window.__restartOwner.close(id);
-    }, ids[1]);
-    await expect.poll(() => page.evaluate(() => window.__originals[1].reusableIdle)).toBe(true);
-    expect(await page.evaluate(async priorId => {
-      const { session } = window.__restartOwner.allocate('/fixture/install');
-      window.__nativeFixture.emit('pty-2', 'New tab output\r\n');
-      await session.presentation.drained();
-      const buffer = session.terminal.buffer.normal;
-      const output = Array.from({ length: buffer.length }, (_, i) => buffer.getLine(i).translateToString(true)).join('\n');
-      return { reused: session === window.__originals[1], newId: session.view.id !== priorId,
-        oldOutput: output.includes('Closed tab history'), newOutput: output.includes('New tab output') };
-    }, ids[1])).toEqual({ reused: true, newId: true, oldOutput: false, newOutput: true });
     await cleanup(page);
   });
   test('global restart operation overlay preserves workspace geometry and retains ordered problems', async ({ page }) => {
@@ -282,9 +266,6 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
     if (path === 'speculative') {
       await page.evaluate(() => window.__restartOwner.setInstallation({ root: '/fixture/install', python: '/fixture/python' }));
       await expect.poll(() => page.evaluate(() => window.__restartOwner.poolSnapshot.state)).toBe('ready');
-    } else if (path === 'hidden') {
-      await page.evaluate(() => window.__restartOwner.close(window.__originals[0].view.id));
-      await expect.poll(() => page.evaluate(() => window.__originals[0].reusableIdle)).toBe(true);
     }
     await page.evaluate(mode => {
       const native = window.__TAURI_INTERNALS__, invoke = native.invoke, fixture = window.__nativeFixture;
@@ -334,7 +315,7 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
     await cleanup(page);
   });
 
-  for (const path of ['visible', 'hidden', 'speculative']) {
+  for (const path of ['visible', 'speculative']) {
     test(`global restart ${path} replacement awaits authenticated readiness after PTY open`, async ({ page }) => {
       await replacement(page, path);
       await expect.poll(() => replacementObserved(page)).toBe(true);
@@ -417,7 +398,7 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
     });
   }
 
-  for (const path of ['visible', 'hidden', 'speculative']) {
+  for (const path of ['visible', 'speculative']) {
     for (const failure of ['disconnected', 'post-open']) {
       test(`global restart ${path} replacement retains ${failure} failure without success`, async ({ page }) => {
         await replacement(page, path, failure);
@@ -429,7 +410,7 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
         expect(await page.evaluate(path => {
           const o = window.__restartOwner, original = window.__originals[0];
           return path === 'visible' ? o.get(original.view.id)?.terminal === original.terminal
-            : o.failures.some(f => path === 'speculative' || o.getFailure(f.id) === original);
+            : o.failures.length > 0;
         }, path)).toBe(true);
         await cleanup(page);
       });
@@ -583,7 +564,7 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
     await cleanup(page);
   });
 
-  for (const path of ['visible', 'hidden', 'speculative']) {
+  for (const path of ['visible', 'speculative']) {
     test(`global restart ${path} pending replacement is revoked by shutdown`, async ({ page }) => {
       await replacement(page, path);
       await expect.poll(() => replacementObserved(page)).toBe(true);
@@ -607,6 +588,7 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
       await expect.poll(async () => (await snapshot(page)).removed).toBe(1);
       expect((await snapshot(page)).restarted).toBe(0);
       expect(await page.evaluate(() => window.__nativeFixture.count())).toBe(2);
+      expect(await page.evaluate(() => [...window.__nativeFixture.closed])).toEqual(['pty-1', 'pty-2']);
       await cleanup(page);
     });
   }
@@ -643,24 +625,26 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
     await expect.poll(() => page.evaluate(() => window.__restartOwner.poolSnapshot.state)).toBe('ready');
     await cleanup(page);
   });
-  test('global restart captures visible, returned and prepared Runners once and preserves identity and settings', async ({ page }) => {
+  test('global restart excludes closed Runners and replaces visible and prepared Runners', async ({ page }) => {
     await owner(page, 3, {}, true);
-    await expect.poll(() => page.evaluate(() => window.__originals[2].reusableIdle)).toBe(true);
     await page.evaluate(async () => {
-      const o = window.__restartOwner, [a, b, hidden] = window.__originals;
+      const o = window.__restartOwner, [a, , closing] = window.__originals;
       a.rename('Kept name');
       a.setDraft('safe unsent Hub draft');
       await a.quick.change({ model: { id: 'm2', reasoning_effort: 'high' } });
       window.__beforeTabs = o.getSnapshot().map(s => ({ id: s.id, name: s.name, createdOrder: s.createdOrder }));
-      o.close(hidden.view.id);
+      window.__closedRunner = closing.control.sessionId;
+      o.close(closing.view.id);
     });
     await expect.poll(() => page.evaluate(() => window.__restartOwner.poolSnapshot.state)).toBe('ready');
-    await expect.poll(() => page.evaluate(() => window.__originals[2].reusableIdle)).toBe(true);
+    await expect.poll(() => page.evaluate(() =>
+      window.__nativeFixture.closed.includes(window.__closedRunner))).toBe(true);
     await page.evaluate(() => {
       window.__beforeDefaults = structuredClone(window.__restartOwner.getSelections(window.__beforeTabs[0].id).defaults);
     });
     expect(await page.evaluate(() => [window.__restartOwner.restartAll(), window.__restartOwner.restartAll()])).toEqual([true, true]);
-    await expect.poll(async () => (await snapshot(page)).restarted).toBe(4);
+    await expect.poll(async () => (await snapshot(page)).restarted).toBe(3);
+    expect((await snapshot(page)).total).toBe(3);
     const result = await page.evaluate(() => {
       const o = window.__restartOwner, f = window.__nativeFixture;
       return { tabs: o.getSnapshot().map(s => ({ id: s.id, name: s.name, createdOrder: s.createdOrder })),
@@ -673,16 +657,17 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
     expect(result.defaults).toEqual(result.beforeDefaults);
     expect(result.draft).toBe('safe unsent Hub draft');
     expect(result.persisted).toEqual(result.tabs.map(t => t.id));
-    expect(result.count).toBe(8); expect(new Set(result.closed).size).toBe(4);
+    expect(result.count).toBe(7); expect(new Set(result.closed).size).toBe(4);
     expect([...result.closed].sort()).toEqual(['pty-1', 'pty-2', 'pty-3', 'pty-4']);
     await expect.poll(() => page.evaluate(() => window.__restartOwner.poolSnapshot.state)).toBe('ready');
     const reused = await page.evaluate(async () => {
       const o = window.__restartOwner, allocated = o.allocate('/fixture/install');
+      const native = allocated.session.control.sessionId;
       await allocated.launched;
-      return { native: allocated.session.control.sessionId, count: window.__nativeFixture.count(), tabs: o.getSnapshot().length };
+      return { native, count: window.__nativeFixture.count(), tabs: o.getSnapshot().length };
     });
     expect(reused.count).toBe(8); expect(reused.tabs).toBe(3);
-    expect(['pty-1', 'pty-2', 'pty-3', 'pty-4']).not.toContain(reused.native);
+    expect(['pty-5', 'pty-6', 'pty-7']).toContain(reused.native);
     await cleanup(page);
     expect(await page.evaluate(() => [...new Set(window.__nativeFixture.closed)].length)).toBe(8);
   });
@@ -805,6 +790,28 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
       await cleanup(page);
     });
   }
+
+  test('closing an idle tab during restart verification settles the reservation as removed', async ({ page }) => {
+    await owner(page);
+    await page.evaluate(() => {
+      const session = window.__originals[0];
+      const verify = session.verifyRestart.bind(session);
+      session.verifyRestart = async () => {
+        const verified = await verify();
+        await new Promise(resolve => { window.__finishVerification = resolve; });
+        return verified && session.restartReady;
+      };
+      window.__restartOwner.restartAll();
+    });
+    await expect.poll(() => page.evaluate(() => !!window.__finishVerification)).toBe(true);
+    expect((await snapshot(page)).running).toBe(1);
+    await page.evaluate(() => window.__restartOwner.close(window.__originals[0].view.id));
+    await expect.poll(() => page.evaluate(() => window.__nativeFixture.closed)).toEqual(['pty-1']);
+    await page.evaluate(() => window.__finishVerification());
+    await expect.poll(async () => (await snapshot(page)).removed).toBe(1);
+    expect(await page.evaluate(() => window.__nativeFixture.count())).toBe(1);
+    await cleanup(page);
+  });
 
   test('global restart joins exact exit settlement before launch and handles concurrent removal once', async ({ page }) => {
     await owner(page);

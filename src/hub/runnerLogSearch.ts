@@ -36,14 +36,10 @@ export class RunnerLogSearch {
     this.terminal.focus();
   };
 
-  reset() {
-    this.clear('');
-  }
-
-  private clear(query = this.state.query) {
+  private clear() {
     this.addon?.clearDecorations();
     if (this.terminal.element) this.terminal.clearSelection();
-    this.update({ open: false, query, ...emptyResults });
+    this.update({ open: false, ...emptyResults });
   }
 
   setQuery = (query: string) => {

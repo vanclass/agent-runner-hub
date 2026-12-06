@@ -29,10 +29,4 @@ export class InstructionHistory {
     if (value !== undefined) to.push(current);
     return value;
   }
-
-  reset() {
-    this.past.length = 0;
-    this.future.length = 0;
-    this.composition = undefined;
-  }
 }

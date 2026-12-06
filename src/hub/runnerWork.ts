@@ -176,8 +176,6 @@ export class RunnerWork {
   private afterEventId = 0;
   private initialInventoryEnd?: number;
   private readonly liveObservations = new WeakSet<WorkAttempt>();
-  private presentationAfter = -1;
-  private previousAttempts = new Set<WorkAttempt>();
   private more = false;
   private discoveryFailed = false;
   private discoveryDisabled = false;
@@ -255,20 +253,11 @@ export class RunnerWork {
         .every(id => typeof id === 'string' && id.length > 0);
   }
   isPresented(attempt: WorkAttempt) {
-    return !isInputAttempt(attempt) && !this.previousAttempts.has(attempt)
-      && (!attempt.work || attempt.work.event_id > this.presentationAfter);
+    return !isInputAttempt(attempt);
   }
 
   get presentedAttempts() {
     return this.attempts.filter(a => this.isPresented(a));
-  }
-  beginPresentation() {
-    this.previousAttempts = new Set(this.attempts);
-    this.presentationAfter = this.attempts.reduce((latest, attempt) => Math.max(latest, attempt.work?.event_id ?? 0), this.afterEventId);
-    this.unread = false;
-    this.notifiedSuccesses.clear();
-    this.discoveryPaused = false;
-    this.syncInventory();
   }
   suspendDiscovery() {
     this.discoveryPaused = true;

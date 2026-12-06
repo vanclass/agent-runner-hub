@@ -52,18 +52,20 @@ export function runnerPoolCase(runnerRoot) {
         assert.equal(receipt.state, 'accepted');
         assert.equal((await visibleConnection(browser, runnerRoot)).tab, promoted.tab);
         await hub.wait(async () => await hub.terminal.find('/troubleshoot') >= 0, 'Missing help in the original tab');
-        assert.ok(await mountedRunner(browser, 'observe-pool-return'));
+        await hub.wait(async () => await mountedRunner(browser, 'removal-risk') === 'settled',
+          'Promoted Runner did not become verified idle before close');
         await hub.tabs.requestRemoval(promoted.tab);
         await hub.tabs.confirmRemoval();
-        await hub.wait(() => browser.execute(() => window.__returnedRunnerReady()), 'Closed tab did not return its Runner');
+        await hub.wait(() => hub.observations.exited(promoted.session), 'Closed idle Runner PTY did not terminate');
         await hub.draft('single-entry', '/status');
         await hub.submit('single-entry');
-        const returned = await visibleConnection(browser, runnerRoot);
-        const newTab = returned.tab;
-        assert.equal(returned.session, promoted.session);
+        const allocated = await visibleConnection(browser, runnerRoot);
+        const newTab = allocated.tab;
+        assert.equal(allocated.session, replacement.session);
+        assert.equal(allocated.generation, replacement.generation);
         assert.notEqual(newTab, promoted.tab);
-        assert.equal(await hub.terminal.find('/troubleshoot'), -1, 'Returned Runner inherited a closed tab’s history');
-        return { tab: promoted.tab, promotedSession: initial.session, promotedGeneration: initial.generation, newTab,
+        assert.equal(await hub.terminal.find('/troubleshoot'), -1, 'New tab inherited a closed tab’s history');
+        return { tab: promoted.tab, terminatedSession: promoted.session, promotedGeneration: initial.generation, newTab,
           replacementSession: replacement.session, replacementGeneration: replacement.generation,
           replacementReadyLogSequence: prepared.sequence, commandRequest: receipt.id };
       } finally { await stopWatching(browser); }

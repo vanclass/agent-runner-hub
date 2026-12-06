@@ -24,7 +24,7 @@ test('navigation projects restored context and provisional tabs without inventin
   expect(result.unified[0].runners.map(r => r.id)).toEqual(['restored', 'unknown', 'added']);
 });
 
-test('navigation work presentation excludes settings, rejection and delayed prior-UUID updates', async ({ page }) => {
+test('navigation work presentation excludes settings, rejection and older starts', async ({ page }) => {
   await page.goto('/');
   const result = await page.evaluate(async () => {
     const { RunnerNavigation } = await import('/src/hub/RunnerNavigation.ts');
@@ -40,23 +40,19 @@ test('navigation work presentation excludes settings, rejection and delayed prio
       state: 'rejected', admission: 'rejected', terminal: true, outcome: 'rejected' }));
     fixture.changed(); await work.refreshInventory(); nav.observe('old', work); const rejected = nav.snapshot;
     fixture.observations.set('terminal:2', terminalWork(2, 2, { run_mode: 'task-run', terminal: true, state: 'unknown', outcome: 'unknown' }));
-    await work.refreshInventory(); nav.observe('old', work); work.beginPresentation();
-    nav.confirmMode('new', work, 'direct-run'); nav.observe('new', work);
-    fixture.observations.set('terminal:2', terminalWork(2, 3, { run_mode: 'task-run', started_event_id: 2,
-      terminal: true, state: 'unknown', outcome: 'unknown', owner_revision: 1 }));
-    await work.refreshInventory(); nav.observe('new', work); const reused = nav.snapshot;
+    await work.refreshInventory(); nav.observe('old', work); const started = nav.snapshot;
     fixture.observations.set('terminal:3', terminalWork(3, 4, { run_mode: 'pure-direct-run' }));
-    await work.refreshInventory(); nav.observe('new', work); const next = nav.snapshot;
+    await work.refreshInventory(); nav.observe('old', work); const next = nav.snapshot;
     fixture.observations.set('terminal:4', terminalWork(4, 5, { run_mode: 'issue-run', started_event_id: 1 }));
-    await work.refreshInventory(); nav.observe('new', work); const delayed = nav.snapshot;
-    nav.observe('new', work); const duplicate = nav.snapshot;
-    work.close(); return { empty, rejected, reused, next, delayed, duplicate };
+    await work.refreshInventory(); nav.observe('old', work); const delayed = nav.snapshot;
+    nav.observe('old', work); const duplicate = nav.snapshot;
+    work.close(); return { empty, rejected, started, next, delayed, duplicate };
   });
   expect(result.empty).toEqual({ executedModes: [], affinities: {}, order: [] });
   expect(result.rejected).toEqual(result.empty);
-  expect(result.reused).toEqual({ executedModes: ['task-run'], order: [], affinities: { old: 'task-run', new: 'direct-run' } });
-  expect(result.next.affinities.new).toBe('pure-direct-run');
-  expect(result.delayed.affinities.new).toBe('pure-direct-run');
+  expect(result.started).toEqual({ executedModes: ['task-run'], order: [], affinities: { old: 'task-run' } });
+  expect(result.next.affinities.old).toBe('pure-direct-run');
+  expect(result.delayed.affinities.old).toBe('pure-direct-run');
   expect(result.delayed.executedModes).toEqual(['task-run', 'pure-direct-run', 'issue-run']);
   expect(result.duplicate).toEqual(result.delayed);
 });

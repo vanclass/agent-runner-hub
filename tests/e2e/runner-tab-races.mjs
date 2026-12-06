@@ -180,7 +180,7 @@ test('runner removal retires tab before delayed close and isolates neighbor', as
     await expect(page.locator('.termination-failures')).toHaveCount(0);
   });
   for (const reason of reasons) {
-    test(`runner removal excludes unsafe ${reason} from reuse`, async ({ page }) => {
+    test(`runner removal terminates the owned process with ${reason}`, async ({ page }) => {
       await transport(page, undefined, { auto: true, work: true }); await page.goto('/');
       await page.evaluate(async reason => {
         const { RunnerSessions } = await import('/src/hub/RunnerSessions.ts');
@@ -224,64 +224,6 @@ test('runner removal retires tab before delayed close and isolates neighbor', as
       await page.evaluate(() => window.__owner.dispose());
     });
   }
-  test('runner removal hidden idle allocation takes exact released session once and shutdown owns it', async ({ page }) => {
-    await transport(page, undefined, { auto: true, work: true }); await page.goto('/');
-    await page.evaluate(async () => {
-      const { RunnerSessions } = await import('/src/hub/RunnerSessions.ts');
-      const owner = window.__owner = new RunnerSessions();
-      const { session, launched } = owner.create('/fixture/install');
-      await launched; await session.control.fresh(); await session.references.verifyAssignment();
-      await new Promise(resolve => session.terminal.write('HIDDEN_HISTORY\r\n' + 'old line\r\n'.repeat(200), resolve));
-      window.__original = session; window.__oldId = session.view.id;
-      owner.close(session.view.id);
-    });
-    await expect.poll(() => page.evaluate(() => window.__original.reusableIdle)).toBe(true);
-    const result = await page.evaluate(async () => {
-      const owner = window.__owner, session = window.__original, old = window.__oldId;
-      const first = owner.allocate('/fixture/install', Symbol('first'));
-      const second = owner.allocate('/fixture/install', Symbol('second'));
-      await second.launched;
-      await new Promise(resolve => session.terminal.write('', resolve));
-      const result = { exact: first.session === session, different: second.session !== session,
-        noHistory: !Array.from({ length: session.terminal.buffer.active.length }, (_, i) =>
-          session.terminal.buffer.active.getLine(i)?.translateToString()).join('\n').includes('HIDDEN_HISTORY'),
-        newId: session.view.id !== old, orders: owner.getSnapshot().map(s => s.createdOrder),
-        oldSelections: !!owner.getSelections(old), newSelections: !!owner.getSelections(session.view.id),
-        count: window.__nativeFixture.count(), closed: [...window.__nativeFixture.closed],
-        tabs: JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).tabs.length };
-      await owner.dispose(); return result;
-    });
-    expect(result).toEqual({ exact: true, different: true, noHistory: true, newId: true, orders: [2, 3],
-      oldSelections: false, newSelections: true, count: 2, closed: [], tabs: 2 });
-    expect(await page.evaluate(() => [...new Set(window.__nativeFixture.closed)].sort())).toEqual(['pty-1', 'pty-2']);
-  });
-  test('runner removal Single Entry reuse-idle presents hidden session as a new tab', async ({ page }) => {
-    await transport(page, undefined, { auto: true, work: true }); await page.goto('/');
-    await page.evaluate(async () => {
-      const { RunnerSessions } = await import('/src/hub/RunnerSessions.ts');
-      const owner = window.__owner = new RunnerSessions({ allocationPolicy: 'reuse-idle' });
-      const created = owner.create('/fixture/install'); await created.launched;
-      await created.session.control.fresh(); window.__original = created.session;
-      window.__oldId = created.session.view.id;
-    });
-    await expect.poll(() => page.evaluate(() => window.__original.reusableIdle)).toBe(true);
-    await page.evaluate(() => window.__owner.close(window.__oldId));
-    await expect.poll(() => page.evaluate(() => window.__original.reusableIdle)).toBe(true);
-    await page.evaluate(async () => {
-      const owner = window.__owner; owner.entry.setDraft('/status'); await owner.entry.submit('/fixture/install');
-      const result = window.__nativeFixture.sessions.get('pty-1').control.results.find(r => r.command === '/status');
-      Object.assign(result, { state: 'accepted', phase: 'completed' });
-      await window.__nativeFixture.publish('pty-1');
-    });
-    await expect.poll(() => page.evaluate(() => window.__original.control.commandUnresolved)).toBe(false);
-    const result = await page.evaluate(async () => {
-      const owner = window.__owner;
-      const evidence = { same: owner.get(owner.entry.runnerId) === window.__original,
-        newId: owner.entry.runnerId !== window.__oldId, count: window.__nativeFixture.count() };
-      await owner.dispose(); return evidence;
-    });
-    expect(result).toEqual({ same: true, newId: true, count: 1 });
-  });
   test('settled exit with an output failure removes without requesting termination', async ({ page }) => {
     await transport(page, undefined, { auto: true, work: true }); await configure(page); await create(page);
     await own(page).locator('.nav-row').click();

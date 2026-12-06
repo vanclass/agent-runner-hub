@@ -29,11 +29,6 @@ export class RunnerLogViewportState {
 
   jumpToLatest = () => this.terminal.scrollToBottom();
 
-  reset() {
-    this.search.reset();
-    this.copyFailed = false;
-  }
-
   copyError = () => this.copyFailed;
   subscribeCopy = (listener: () => void) => {
     this.copyListeners.add(listener);

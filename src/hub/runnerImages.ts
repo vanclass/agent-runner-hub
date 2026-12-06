@@ -47,23 +47,11 @@ export class RunnerImages {
   private listing?: Promise<void>;
   private dirty = true;
   private inventoryRevision = 0;
-  private scope = 0;
-  private attributionUnavailable = false;
-  beginPresentation() {
-    waitingForRead.delete(this.resumeRead);
-    this.scope++;
-    // The connection-owned image protocol has no tab/work identity or promotion watermark.
-    this.attributionUnavailable = true;
-    this.warning = undefined;
-    this.items = []; this.selectedId = undefined; release(this.owner);
-    this.dirty = true;
-    this.state = 'unavailable'; this.detail = msg('runtime.images.scopeUnavailable');
-  }
   constructor(private readonly changed: () => void) {}
   start(id: string) { this.id = id; }
   invalidate() { this.inventoryRevision++; this.dirty = true; }
   receive(payload: Record<string, unknown>) {
-    if (this.stopped || this.attributionUnavailable || !this.ready || !this.supported
+    if (this.stopped || !this.ready || !this.supported
       || !Array.isArray(payload.images)) return;
     this.inventoryRevision++;
     this.applyInventory(payload as Inventory);
@@ -79,9 +67,9 @@ export class RunnerImages {
   }
   private readonly resumeRead = () => {
     waitingForRead.delete(this.resumeRead);
-    if (this.active && !this.attributionUnavailable) void this.load();
+    if (this.active) void this.load();
   };
-  get canRefresh() { return this.ready && this.supported && !this.attributionUnavailable && !this.working; }
+  get canRefresh() { return this.ready && this.supported && !this.working; }
   observe(supported: boolean, ready: boolean, blocked: boolean) {
     this.supported = supported; this.ready = ready; this.blocked = blocked;
     if (!ready || !supported) {
@@ -92,13 +80,10 @@ export class RunnerImages {
       this.detail = !ready ? msg('runtime.images.connectionUnavailable') : msg('runtime.images.unsupported');
       return;
     }
-    if (this.attributionUnavailable) {
-      this.state = 'unavailable'; this.detail = msg('runtime.images.scopeUnavailable'); return;
-    }
     this.tick();
   }
   private tick() {
-    if (this.stopped || this.attributionUnavailable || !this.active || !this.id || !this.ready || !this.supported || this.blocked || this.working) return;
+    if (this.stopped || !this.active || !this.id || !this.ready || !this.supported || this.blocked || this.working) return;
     if (this.dirty) void this.refresh();
     else if (this.selected && !this.preview && this.state !== 'failed' && this.state !== 'unavailable') void this.load();
   }
@@ -121,11 +106,7 @@ export class RunnerImages {
   }
   private async discover(manual: boolean) {
     const id = this.id;
-    const scope = this.scope;
     const revision = this.inventoryRevision;
-    if (this.attributionUnavailable) {
-      this.state = 'unavailable'; this.detail = msg('runtime.images.scopeUnavailable'); this.changed(); return;
-    }
     if (this.stopped || !id || !this.ready || !this.supported || this.working) return;
     this.dirty = false;
     this.working = true; this.state = 'loading'; this.detail = msg('runtime.images.discovering');
@@ -133,13 +114,13 @@ export class RunnerImages {
     let applied = false;
     try {
       const inventory = await invoke<Inventory>('runner_images_list', { id });
-      if (!this.stopped && this.id === id && scope === this.scope && this.ready && this.supported
+      if (!this.stopped && this.id === id && this.ready && this.supported
         && revision === this.inventoryRevision) {
         this.applyInventory(inventory);
         applied = true;
       }
     } catch (reason) {
-      if (scope === this.scope && revision === this.inventoryRevision) this.failure(reason);
+      if (revision === this.inventoryRevision) this.failure(reason);
     } finally { this.working = false; }
     if (revision !== this.inventoryRevision) this.tick();
     else if (applied && this.active && this.selected && (manual || !this.preview)) void this.load();
@@ -160,7 +141,6 @@ export class RunnerImages {
   }
   private async load() {
     const id = this.id, selected = this.selected;
-    const scope = this.scope;
     if (this.stopped || !id || !selected || !this.ready || !this.supported || this.working) return;
     if (reads >= imagePolicy.concurrentReads) {
       if (this.active && !waitingForRead.has(this.resumeRead)) {
@@ -174,7 +154,7 @@ export class RunnerImages {
     this.state = 'loading'; this.detail = msg('runtime.images.retrieving'); this.changed();
     try {
       const verified = await invoke<Verified>('runner_image_read', { id, imageId: selected.imageId });
-      if (this.stopped || this.id !== id || scope !== this.scope || !this.ready || !this.supported || !this.selected || !same(selected, this.selected)) return;
+      if (this.stopped || this.id !== id || !this.ready || !this.supported || !this.selected || !same(selected, this.selected)) return;
       if (!same(verified.image, selected) || verified.bytes.length !== selected.byteLength
         || !['image/png', 'image/gif'].includes(selected.mimeType))
         throw { state: 'failed', detail: msg('runtime.images.mismatch') };
@@ -182,10 +162,10 @@ export class RunnerImages {
       retain(this.owner, { url, bytes: selected.byteLength, image: selected, changed: this.changed });
       this.state = 'available'; this.detail = msg('runtime.images.verified');
     } catch (reason) {
-      if (scope === this.scope && this.selected && same(selected, this.selected)) this.failure(reason);
+      if (this.selected && same(selected, this.selected)) this.failure(reason);
     } finally {
       this.working = false; reads--; this.changed();
-      if (scope !== this.scope || !this.selected || !same(selected, this.selected)) this.tick();
+      if (!this.selected || !same(selected, this.selected)) this.tick();
       for (const resume of [...waitingForRead]) {
         if (reads >= imagePolicy.concurrentReads) break;
         resume();

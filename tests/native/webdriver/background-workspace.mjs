@@ -269,7 +269,7 @@ export function backgroundWorkspace(runnerRoot) {
       const removedConnection = await visibleConnection(browser, runnerRoot);
       assert.deepEqual((await observations.snapshot(removedConnection)).observation.target, before.secondTarget);
       assert.deepEqual((await settings.saved()).singleEntry.target, before.stale);
-      await hub.draft('runner', 'Keep this unsent draft out of the reuse pool.');
+      await hub.draft('runner', 'Unsent draft for the tab that will close.');
       await tabs.select(first);
       await tabs.requestRemoval(second);
       await tabs.confirmRemoval();

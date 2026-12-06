@@ -302,7 +302,7 @@ export function registerRunnerTabs({ test, expect, transport, configure, create,
         if (method === 'menu') await tabAction(own, 'close');
         else await invoker.click({ button: 'middle' });
         await expect(page.locator('#tab-close-consequence')).toContainText(outcome === 'unknown'
-          ? 'The current work state cannot be confirmed.' : 'This tab has unresolved work.');
+          ? 'The current work state cannot be confirmed.' : 'stops its Runner, interrupts unresolved work');
         await page.keyboard.press('Escape');
         await expect(invoker).toBeFocused();
         await expect(own).toBeVisible();
@@ -358,7 +358,8 @@ export function registerRunnerTabs({ test, expect, transport, configure, create,
       await expect(dialog.getByRole('heading')).toHaveText(language === 'en' ? 'Close Runner tab' : '러너 탭 닫기');
       await expect(dialog.locator('dt')).toHaveText(language === 'en' ? 'Target tab' : '대상 탭');
       await expect(dialog.locator('dd')).toHaveText('Runner 1');
-      await expect(dialog.locator('#tab-close-consequence')).toContainText(language === 'en' ? 'This tab has unresolved work.' : '아직 완료되지 않은 작업이 있습니다.');
+      await expect(dialog.locator('#tab-close-consequence')).toContainText(language === 'en'
+        ? 'stops its Runner, interrupts unresolved work' : '해당 러너가 종료되고 완료되지 않은 작업이 중단');
       await expect(dialog.locator('p + .tab-close-actions').locator('xpath=preceding-sibling::*[1]'))
         .toHaveText(language === 'en' ? 'Other Runner tabs stay open.' : '다른 러너 탭은 유지됩니다.');
       await expect(dialog.getByRole('button', { name: language === 'en' ? 'Keep tab open' : '탭 유지' })).toBeFocused();
@@ -413,7 +414,7 @@ export function registerRunnerTabs({ test, expect, transport, configure, create,
       const own = row(page, 'Runner 1');
       const invoker = own.locator('.nav-row');
       await tabAction(own, 'close');
-      await expect(page.locator('#tab-close-consequence')).toContainText('Work may still be running');
+      await expect(page.locator('#tab-close-consequence')).toContainText('may interrupt work');
       await page.keyboard.press('Escape');
       await expect(invoker).toBeFocused();
       expect(await closeEvidence(page)).toEqual(before);
@@ -431,7 +432,8 @@ export function registerRunnerTabs({ test, expect, transport, configure, create,
     await middle(row(page, 'Runner 3'));
     await expect(page.locator('.runner-row')).toHaveCount(0);
     await expect(page.locator('.workspace-header')).toHaveCount(0);
-    expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual([]);
+    await expect.poll(() => page.evaluate(() => [...window.__nativeFixture.closed].sort()))
+      .toEqual(['pty-1', 'pty-2', 'pty-3']);
     expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-4').control.state)).toBe('ready');
   });
   for (const settled of ['idle with draft and attachment', 'terminal work']) {

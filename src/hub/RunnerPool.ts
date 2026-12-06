@@ -7,13 +7,12 @@ import type { RunnerInstallation } from './runnerInstallation';
 import type { RestartTarget } from './RunnerRestarts';
 
 type Installation = Readonly<RunnerInstallation>;
-type PoolState = 'opening' | 'preparing' | 'pooled' | 'checking-return' | 'acquiring'
+type PoolState = 'opening' | 'preparing' | 'pooled' | 'acquiring'
   | 'restarting' | 'cleaning' | 'cleanup-failed' | 'restart-failed';
 type PreparationResult = 'ready' | 'removed' | { failure: HubText };
 type Member = {
   id: string;
   session: RunnerSession;
-  returned: boolean;
   state: PoolState;
   deadline?: ReturnType<typeof setTimeout>;
   restartPending?: boolean;
@@ -24,7 +23,7 @@ type Member = {
 };
 
 export type PoolEvent = {
-  operation: 'spare-prepared' | 'spare-failed' | 'runner-restarted' | 'runner-restart-failed' | 'runner-shutdown';
+  operation: 'spare-prepared' | 'spare-failed' | 'runner-shutdown';
   runner?: string;
   detail?: HubText;
 };
@@ -48,17 +47,17 @@ function canonicalReason(session: RunnerSession) {
     ? msg('runtime.entry.settingsIncomplete') : '';
 }
 
-function failureReason({ session, returned }: Member) {
-  if (session.view.status === 'failed' || session.view.status === 'exited' || !returned && session.view.detail)
+function failureReason({ session }: Member) {
+  if (session.view.status === 'failed' || session.view.status === 'exited' || session.view.detail)
     return session.view.detail || msg('spare.exited');
   if (session.control.connectionFailed)
     return session.control.communicationDiagnostic || msg('spare.controlUnavailable');
   return '';
 }
 
-function readinessReason({ session, returned }: Member) {
+function readinessReason({ session }: Member) {
   return canonicalReason(session) || (!session.input.canSubmit || !session.assignmentAvailable
-    || session.control.busy || returned && !session.reusableIdle ? msg('spare.inputUnavailable') : '');
+    || session.control.busy ? msg('spare.inputUnavailable') : '');
 }
 
 function installationFailure(reason: HubText) {
@@ -102,7 +101,7 @@ export class RunnerPool {
         ? msg('spare.cleanupFailed', { reason: cleanup.cleanupDetail })
         : reason ? msg('spare.unavailable', { reason }) : msg('spare.verify') } as const;
     const preparing = members.some(member => member.state === 'opening' || member.state === 'preparing'
-      || member.state === 'restarting' || member.state === 'checking-return');
+      || member.state === 'restarting');
     return preparing ? { state: 'preparing', installation, detail: msg('spare.preparing') } as const
       : { state: 'unavailable', installation, detail: msg('spare.inputUnavailable') } as const;
   }
@@ -122,47 +121,32 @@ export class RunnerPool {
 
   acquire(root: string, token?: symbol, provider?: string, eligible?: (session: RunnerSession) => boolean) {
     if (this.disposed) return;
-    // Order within each origin is insertion order. A refused reservation leaves the member owned.
-    for (const returned of [true, false]) {
-      for (const member of this.members.values()) {
-        const { session } = member;
-        if (member.returned !== returned || session.installationRoot !== root || !this.assignable(member)
-          || provider && session.control.config.observedAgentId !== provider || eligible && !eligible(session)) continue;
-        member.state = 'acquiring';
-        const reserved = !token || session.reserve(token);
-        if (!this.owns(member, 'acquiring')) {
-          if (reserved && token) session.release(token);
-          continue;
-        }
-        if (!reserved) {
-          member.state = 'pooled';
-          continue;
-        }
-        this.remove(member);
-        this.schedule();
-        return { session, returned };
+    for (const member of this.members.values()) {
+      const { session } = member;
+      if (session.installationRoot !== root || !this.assignable(member)
+        || provider && session.control.config.observedAgentId !== provider || eligible && !eligible(session)) continue;
+      member.state = 'acquiring';
+      const reserved = !token || session.reserve(token);
+      if (!this.owns(member, 'acquiring')) {
+        if (reserved && token) session.release(token);
+        continue;
       }
+      if (!reserved) {
+        member.state = 'pooled';
+        continue;
+      }
+      this.remove(member);
+      this.schedule();
+      return session;
     }
     this.schedule();
   }
 
-  returnSession(id: string, session: RunnerSession, terminate: boolean) {
-    const member: Member = { id, session, returned: true, state: 'checking-return' };
+  terminateSession(id: string, session: RunnerSession) {
+    const member: Member = { id, session, state: 'cleaning' };
     this.members.set(id, member);
     session.retireTab(this.schedule);
-    if (terminate || !this.matchesInstallation(session)) void this.clean(member);
-    else void this.verifyReturn(member);
-  }
-
-  private async verifyReturn(member: Member) {
-    const { session } = member;
-    let reusable = false;
-    try { reusable = await session.verifyReusable(); } catch { /* Uncertain release needs owned cleanup. */ }
-    if (!this.owns(member, 'checking-return')) return;
-    if (!reusable || canonicalReason(session)) { await this.clean(member); return; }
-    member.state = 'pooled';
-    session.hide();
-    this.schedule();
+    void this.clean(member);
   }
 
   private matchesInstallation(session: RunnerSession) {
@@ -216,9 +200,9 @@ export class RunnerPool {
     return true;
   }
 
-  private launch(root: string, installation: Installation | undefined, returned = false, finish?: Member['finish']) {
+  private launch(root: string, installation: Installation | undefined, finish?: Member['finish']) {
     const session = this.create(root, this.schedule, installation);
-    const member: Member = { id: crypto.randomUUID(), session, returned, state: 'opening', finish, restartPending: !!finish };
+    const member: Member = { id: crypto.randomUUID(), session, state: 'opening', finish, restartPending: !!finish };
     this.members.set(member.id, member);
     this.armDeadline(member, startupMs);
     void session.open(root).then(() => {
@@ -259,7 +243,7 @@ export class RunnerPool {
   }
 
   private prepared(member: Member) {
-    if (member.prepared || member.returned) return;
+    if (member.prepared) return;
     member.prepared = true;
     this.event({ operation: 'spare-prepared' });
   }
@@ -272,7 +256,7 @@ export class RunnerPool {
   private awaitingSetup(member: Member) {
     const control = member.session.control;
     return control.observationFresh && !!canonicalReason(member.session)
-      && (!member.returned && control.snapshot.observation?.attention.account_setup_required || this.catalogOnly(member));
+      && (control.snapshot.observation?.attention.account_setup_required || this.catalogOnly(member));
   }
 
   private armDeadline(member: Member, ms: number) {
@@ -319,7 +303,7 @@ export class RunnerPool {
     } else if (preparationFailure) member.state = 'restart-failed';
     else {
       this.remove(member);
-      if (member.returned) this.event({ operation: 'runner-shutdown', runner: session.view.name });
+      if (session.view.id) this.event({ operation: 'runner-shutdown', runner: session.view.name });
       await session.dispose();
     }
     finish?.(preparationFailure ?? 'removed');
@@ -335,7 +319,7 @@ export class RunnerPool {
   private get catalogMember() {
     return [...this.members.values()].find(member => member.state === 'pooled' && !member.restartPending
       && this.matchesInstallation(member.session) && member.session.control.snapshot.state === 'ready'
-      && (member.prepared || member.returned || this.catalogOnly(member)));
+      && (member.prepared || this.catalogOnly(member)));
   }
 
   restartTargets(): RestartTarget[] {
@@ -351,8 +335,7 @@ export class RunnerPool {
         restart: async () => {
           if (!owns()) return 'removed';
           try {
-            if (!await (member.returned ? session.verifyRestart() : session.verifyReusable())
-              || !session.restartReady || !member.returned && !session.reusableIdle) return 'pending';
+            if (!await session.verifyReusable() || !session.restartReady || !session.reusableIdle) return 'pending';
           } catch { return 'pending'; }
           if (!owns()) return 'removed';
           return this.restart(member);
@@ -373,13 +356,13 @@ export class RunnerPool {
       const detail = session.terminationIssue || msg('restart.cleanupFailed');
       member.state = 'cleanup-failed';
       member.cleanupDetail = detail;
-      this.restartFailure(member, detail);
+      this.event({ operation: 'spare-failed', detail });
       this.schedule();
       throw new HubError(msg('restart.cleanupFailed'));
     }
     let finish!: NonNullable<Member['finish']>;
     const prepared = new Promise<PreparationResult>(resolve => { finish = resolve; });
-    const replacement = this.launch(session.installationRoot, session.verifiedInstallation, member.returned, finish);
+    const replacement = this.launch(session.installationRoot, session.verifiedInstallation, finish);
     const result = await prepared;
     if (!this.owns(member, 'restarting') || result === 'removed') return 'removed' as const;
     if (typeof result === 'object') {
@@ -391,15 +374,10 @@ export class RunnerPool {
     await session.dispose();
     if (!this.owns(replacement)) return 'removed' as const;
     replacement.restartPending = false;
-    if (member.returned) this.event({ operation: 'runner-restarted', runner: session.view.name });
     this.schedule();
     return 'restarted' as const;
   }
 
-  private restartFailure(member: Member, detail: HubText) {
-    this.event(member.returned ? { operation: 'runner-restart-failed', detail, runner: member.session.view.name }
-      : { operation: 'spare-failed', detail });
-  }
 
   getFailure(id: string) {
     const member = this.members.get(id);
