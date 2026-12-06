@@ -11,7 +11,17 @@ export function RunnerLogViewport({ session }: { session: RunnerSession }) {
   const copyFailed = useSyncExternalStore(logViewport.subscribeCopy, logViewport.copyError);
   useLayoutEffect(() => session.attach(host.current!), [session]);
   return <div className="runner-log-viewport">
-    <div className="terminal-host" ref={host} />
+    <div className="terminal-host" ref={host} onPointerDownCapture={event => {
+      const track = event.target;
+      if (!event.isPrimary || event.button !== 0 || !(track instanceof HTMLElement)
+        || !track.matches('.xterm-scrollable-element > .scrollbar.vertical')) return;
+      const thumb = track.querySelector(':scope > .slider')?.getBoundingClientRect();
+      if (!thumb?.height || (event.clientY >= thumb.top && event.clientY < thumb.bottom)) return;
+      // xterm otherwise jumps to the pointer and starts dragging from the track.
+      event.preventDefault();
+      event.stopPropagation();
+      logViewport.scrollPage(event.clientY < thumb.top ? -1 : 1);
+    }} />
     <RunnerLogSearchOverlay search={logViewport.search} />
     {away && <button type="button" className="runner-log-latest" title={t('terminal.jumpToLatest')}
       aria-label={t('terminal.jumpToLatest')} onClick={() => {

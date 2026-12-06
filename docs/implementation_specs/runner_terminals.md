@@ -62,7 +62,9 @@ The displayed case changes Account through authenticated Quick Settings after ch
 
 With the log focused, arrows move one row, PageUp/PageDown move one viewport, and Home/End with or without Ctrl go to the oldest/latest row. Ctrl+A selects all retained content and Ctrl+C copies the xterm selection through the desktop clipboard or browser clipboard. Ctrl+F opens and focuses search, and F3/Shift+F3 navigate matches in log or search focus. Enter/Shift+Enter navigate matches from the search field. Escape closes search and returns focus to xterm, or clears the log selection when search is closed.
 
-Focused Chromium coverage in `tests/e2e/log-viewport.mjs` exercises viewport movement and layout, composer admission, both overlays, off-screen search, selection and clipboard contents, and tab isolation. The `terminal-commands` native case exercises viewport and search handler effects on the installed Runner's rendered log through WebView2. Physical keyboard and system clipboard delivery require native input evidence.
+A primary press on empty xterm scrollbar track above or below the thumb moves one page in that direction, bounded by the oldest and latest rows. Track presses and PageUp/PageDown share the current terminal row count through `RunnerLogViewportState`. The Runner log intercepts empty track presses before xterm's jump-to-pointer action. Thumb presses and dragging stay with xterm.
+
+Focused Chromium coverage in `tests/e2e/log-viewport.mjs` exercises pointer track paging, thumb dragging, viewport movement and layout, composer admission, both overlays, off-screen search, selection and clipboard contents, and tab isolation. The `terminal-commands` native case checks pointer track paging and viewport and search behavior on the installed Runner's rendered log through WebView2. Physical keyboard and system clipboard delivery require native input evidence.
 
 ## Hub keyboard navigation
 

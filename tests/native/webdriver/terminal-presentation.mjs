@@ -268,6 +268,35 @@ async function observeLogViewport(hub) {
   return { historicalViewport: top.viewportY, latestReached: true, retainedMatchVisible: true, layoutPreserved: true };
 }
 
+async function observeTrackPaging(hub) {
+  const { browser, terminal } = hub;
+  const { baseY, rows } = await terminal.buffer();
+  const middle = Math.floor(baseY / 2);
+  assert.ok(middle > 0 && middle < baseY, 'Runner output must leave empty track on both sides');
+  const positions = [];
+  for (const direction of [-1, 1]) {
+    await terminal.scroll('top');
+    await terminal.scroll(middle);
+    const point = await browser.execute(direction => {
+      const track = document.querySelector('.terminal-host .xterm-scrollable-element > .scrollbar.vertical');
+      const bar = track?.getBoundingClientRect(), thumb = track?.querySelector(':scope > .slider')?.getBoundingClientRect();
+      if (!bar?.width || !thumb?.height) return null;
+      const y = Math.round(direction < 0 ? (bar.top + thumb.top) / 2 : (thumb.bottom + bar.bottom) / 2);
+      return { x: Math.round(bar.left + bar.width / 2), y };
+    }, direction);
+    if (!point) throw new UnverifiedObservation('WebView2 scrollbar geometry unavailable');
+    await browser.performActions([{ type: 'pointer', id: 'log-track', parameters: { pointerType: 'mouse' }, actions: [
+      { type: 'pointerMove', origin: 'viewport', ...point },
+      { type: 'pointerDown', button: 0 }, { type: 'pointerUp', button: 0 },
+    ] }]);
+    const expected = Math.max(0, Math.min(baseY, middle + direction * rows));
+    const { viewportY } = await terminal.buffer();
+    assert.equal(viewportY, expected, `WebView2 track press (${direction}) from ${middle} with ${rows} rows`);
+    positions.push(viewportY);
+  }
+  return { middle, rows, baseY, positions };
+}
+
 export function terminalCommands(runnerRoot, displayed = false) {
   let displayedConnection;
   return defineNativeCase({
@@ -336,6 +365,7 @@ export function terminalCommands(runnerRoot, displayed = false) {
       assert.ok(after.full.includes('/troubleshoot'), 'Help remains after subsequent error output');
       assert.ok(normalize(after.full).includes(errorReceipt.code));
       const logViewport = await observeLogViewport(hub);
+      const trackPaging = await observeTrackPaging(hub);
       const scroll = await hub.terminal.scroll('top');
       assert.equal(scroll.viewportY, 0); assert.ok(scroll.baseY > 0);
       const editors = [];
@@ -359,9 +389,9 @@ export function terminalCommands(runnerRoot, displayed = false) {
       }
       await hub.selectRunner(tab);
       if (displayed) return { tab, session: connection.session, generation: connection.generation,
-        help: helpReceipt.state, rejection: errorReceipt.code, logViewport, scroll, editors };
+        help: helpReceipt.state, rejection: errorReceipt.code, logViewport, trackPaging, scroll, editors };
       return { connection, startup, idleChromeRows: 0, beforeHelp, helpReceipt, partialReceipt, disabledReceipt,
-        publication, canonical, errorReceipt, after, logViewport, scroll, editors };
+        publication, canonical, errorReceipt, after, logViewport, trackPaging, scroll, editors };
     },
     async observe(browser) {
       const hub = new HubActions(browser);

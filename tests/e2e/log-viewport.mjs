@@ -96,8 +96,8 @@ export function registerLogViewport({ test, expect, transport, configure, create
     const input = page.locator('textarea[data-instruction]');
     const latest = page.getByRole('button', { name: 'Jump to latest log' });
     const emit = text => page.evaluate(({ owner, text }) => window.__nativeFixture.emit(owner, text), { owner, text });
-    await emit('\r\n' + Array.from({ length: 180 }, (_, i) => `history-${i}\r\n`).join(''));
-    await expect(rows).toContainText('history-179');
+    await emit('\r\n' + Array.from({ length: 420 }, (_, i) => `history-${i}\r\n`).join(''));
+    await expect(rows).toContainText('history-419');
     await expect(latest).toHaveCount(0);
     await terminal.press('Control+Home');
     await expect(rows).toContainText('history-0');
@@ -112,6 +112,43 @@ export function registerLogViewport({ test, expect, transport, configure, create
     await expect(rows).not.toContainText('history-0');
     await terminal.press('PageUp');
     await expect(firstRow).toHaveText(first);
+    const track = page.locator('.terminal-host .xterm-scrollable-element > .scrollbar.vertical');
+    const thumb = track.locator(':scope > .slider');
+    async function trackClick(direction) {
+      const bar = await track.boundingBox(), slider = await thumb.boundingBox();
+      const y = direction < 0 ? (bar.y + slider.y) / 2
+        : (slider.y + slider.height + bar.y + bar.height) / 2;
+      await page.mouse.click(bar.x + bar.width / 2, y);
+    }
+    for (let i = 0; i < 8; i++) await terminal.press('ArrowDown');
+    await expect(firstRow).not.toHaveText(first);
+    await trackClick(-1);
+    await expect(firstRow).toHaveText(first);
+    await terminal.press('PageDown');
+    const secondPage = await firstRow.textContent();
+    await terminal.press('PageDown');
+    const thirdPage = await firstRow.textContent();
+    await trackClick(-1);
+    await expect(firstRow).toHaveText(secondPage);
+    await trackClick(1);
+    await expect(firstRow).toHaveText(thirdPage);
+    const slider = await thumb.boundingBox();
+    const x = slider.x + slider.width / 2, y = slider.y + slider.height / 2;
+    await page.mouse.click(x, y);
+    await expect(firstRow).toHaveText(thirdPage);
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x, y + (await track.boundingBox()).height / 3, { steps: 5 });
+    await page.mouse.up();
+    await expect(firstRow).not.toHaveText(thirdPage);
+    await expect(latest).toBeVisible();
+    await latest.click();
+    await expect(latest).toHaveCount(0);
+    for (let i = 0; i < 8; i++) await terminal.press('ArrowUp');
+    await expect(latest).toBeVisible();
+    await trackClick(1);
+    await expect(latest).toHaveCount(0);
+    await terminal.press('PageUp');
     const historical = await rows.textContent();
     const acknowledgements = () => page.evaluate(owner =>
       window.__nativeFixture.acknowledgements.filter(ack => ack.id === owner).length, owner);

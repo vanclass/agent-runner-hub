@@ -29,6 +29,10 @@ export class RunnerLogViewportState {
 
   jumpToLatest = () => this.terminal.scrollToBottom();
 
+  scrollPage(direction: -1 | 1) {
+    this.terminal.scrollLines(direction * this.terminal.rows);
+  }
+
   copyError = () => this.copyFailed;
   subscribeCopy = (listener: () => void) => {
     this.copyListeners.add(listener);
@@ -54,8 +58,8 @@ export class RunnerLogViewportState {
       case 'latest': this.jumpToLatest(); break;
       case 'lineUp': this.terminal.scrollLines(-1); break;
       case 'lineDown': this.terminal.scrollLines(1); break;
-      case 'pageUp': this.terminal.scrollLines(-this.terminal.rows); break;
-      case 'pageDown': this.terminal.scrollLines(this.terminal.rows); break;
+      case 'pageUp': this.scrollPage(-1); break;
+      case 'pageDown': this.scrollPage(1); break;
       case 'selectAll': this.terminal.selectAll(); break;
       case 'copy': void this.copy(); break;
       case 'openSearch': this.search.open(); break;
