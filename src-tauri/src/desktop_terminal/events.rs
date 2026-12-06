@@ -154,7 +154,12 @@ impl Protocol {
 
     pub(super) fn observation_finished(&mut self, id: u64, accepted: bool, superseded: bool) {
         if self.timed_event_observation(id) { self.events.observation_attempt = None; }
-        if superseded { return; }
+        if superseded {
+            if self.events.baseline_required && self.events.observe_at.is_none() {
+                self.events.observe_at = Some(retry_deadline(&mut self.events.baseline_delay));
+            }
+            return;
+        }
         if accepted {
             self.complete_observation();
         } else if self.events.baseline_required {
@@ -183,9 +188,19 @@ impl Protocol {
         }
         if self.snapshot.activity != Activity::Unknown {
             self.cancel_unknown_refresh();
-        } else if !self.events.unknown_retry_used {
+        } else {
+            self.refresh_unknown_observation();
+        }
+    }
+
+    pub(super) fn refresh_unknown_observation(&mut self) {
+        if self.snapshot.activity == Activity::Unknown
+            && matches!(self.events.subscription, Subscription::Active { .. })
+            && !self.events.baseline_required && !self.events.unknown_retry_used {
             self.events.unknown_retry_used = true;
-            self.schedule_unknown_observation();
+            if self.events.observe_at.is_none() {
+                self.schedule_unknown_observation();
+            }
         }
     }
 

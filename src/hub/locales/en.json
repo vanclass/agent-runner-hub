@@ -539,6 +539,8 @@
     "submissionResult": "{{detail}}",
     "submissionUnverified": "Instruction delivery is unconfirmed. Check the Runner before sending it again.",
     "recovery": "Workload recovery\n{{cause}}\n{{code}}",
+    "recoveryDiscoveryIncomplete": "Recovery target discovery was incomplete, and the recovery result could not be verified.",
+    "recoveryEvidence": "{{code}}\nEvidence code {{evidence}}",
     "recoveryInUse": "The saved workload is in use.",
     "historyIncomplete": "Runner restored only part of the terminal history.",
     "historyUnverified": "Terminal history restoration could not be confirmed.",
@@ -622,7 +624,8 @@
       "mixed": "Mixed · Running {{active}} · Suspended {{suspended}}",
       "userAction": "IssueRun needs your response or approval",
       "failed": "Failed",
-      "unknown": "Status unknown"
+      "unknown": "Status unknown",
+      "synchronizing": "Synchronizing status"
     }
   },
   "work": {

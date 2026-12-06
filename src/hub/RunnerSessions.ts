@@ -20,9 +20,8 @@ import { RunnerNavigation, type DomainDisplay, type RunnerDrop, type RunMode } f
 import { RunnerPool, type PoolEvent } from './RunnerPool';
 import { RunnerRestarts, type RestartTarget, type RestartOutcome } from './RunnerRestarts';
 import type { RunnerInstallation } from './runnerInstallation';
-import { copy, isSessionProvider, same } from './runnerConfigContract';
-import { observedSettings } from './runnerConfigDefaults';
-import { accountAvatarKey, isAccountAvatarKey } from './accountAvatars';
+import { copy, same } from './runnerConfigContract';
+import { RunnerTabIdentity } from './RunnerTabIdentity';
 import { RunnerOptionCatalogs } from './RunnerOptionCatalogs';
 import { issueUserAction, type WorkAttempt, type WorkSuccess,
   type WorkObservationListener } from './runnerWork';
@@ -81,6 +80,7 @@ export class RunnerSession {
   readonly references: RunnerReferenceSelection;
   private readonly process: RunnerProcess;
   private readonly restoration: RunnerTabRestoration;
+  private readonly tabIdentity = new RunnerTabIdentity();
   private get pty() { return this.process.pty; }
   private cleanup?: Promise<void>;
   private replacementOutputPending: boolean;
@@ -152,9 +152,13 @@ export class RunnerSession {
   get recoveryFailureDetail() {
     const failure = this.control.recovery.failure;
     if (!failure) return;
+    const cause = failure.code === 'RECOVERY_DISCOVERY_INCOMPLETE' ? 'lifecycle.recoveryDiscoveryIncomplete'
+      : failure.code === 'RECOVERY_IN_USE' ? 'lifecycle.recoveryInUse' : recoveryMessages[failure.outcome];
     return msg('lifecycle.recovery', {
-      cause: msg(failure.code === 'RECOVERY_IN_USE' ? 'lifecycle.recoveryInUse' : recoveryMessages[failure.outcome]),
-      code: failure.code,
+      cause: msg(cause),
+      code: failure.evidenceCode ? msg('lifecycle.recoveryEvidence', {
+        code: failure.code, evidence: failure.evidenceCode,
+      }) : failure.code,
     });
   }
   get communicationDiagnostic() {
@@ -240,6 +244,7 @@ export class RunnerSession {
     this.control.work.suspendDiscovery();
     this.hubSelections = undefined;
     this.tabRecord = undefined;
+    this.tabIdentity.observe(undefined, this.installationRoot, this.control.snapshot);
     this.update({ closing: true });
   }
   verifyReusable() { return this.verifyIdle(false); }
@@ -271,6 +276,7 @@ export class RunnerSession {
       canSubmit: false, draft: '', submitting: false, exitCode: this.tabRecord?.failure?.exitCode };
     this.control = new RunnerControl(() => {
       if (!this.disposed) {
+        this.tabIdentity.observe(this.tabRecord?.id, this.installationRoot, this.control.snapshot);
         this.connected ||= this.control.observationFresh;
         if (this.connected && this.control.snapshot.state !== 'ready') this.quick.finishRestoration();
         this.observeRestoration();
@@ -465,14 +471,9 @@ export class RunnerSession {
       && Number.isSafeInteger(groups.suspended) && groups.suspended > 0 ? groups : undefined;
     const issueUserActionRequired = activity === 'attention' && !!observation
       && issueUserAction(undefined, observation) === 'required';
-    const observed = this.view.status === 'running' && this.control.observationFresh ? observation : undefined;
-    const agentId = observed?.selection.agent_id;
-    const provider = isSessionProvider(agentId) ? agentId : undefined;
-    const account = observed && !observed.attention.account_setup_required ? observedSettings(observed).account : undefined;
-    const identity = provider && account?.agent_id === provider && account.profile_name
-      ? { ...account, installationRoot: this.installationRoot } : undefined;
-    const accountIdentity = identity && isAccountAvatarKey(accountAvatarKey(identity)) ? identity : undefined;
-    return { ...this.view, provider, accountIdentity, activity, issueRunActivityGroups, issueUserActionRequired, removalRisk: this.removalRisk,
+    const synchronizing = activity === 'unknown' && this.view.status === 'running' && deliveryIncomplete === true;
+    return { ...this.view, ...this.tabIdentity.display, activity, synchronizing,
+      issueRunActivityGroups, issueUserActionRequired, removalRisk: this.removalRisk,
       unreadCompletion: this.control.work.unread };
   }
   reserve(token: symbol) {
@@ -572,6 +573,9 @@ export class RunnerSession {
   promote(tab: RunnerTabRecord, changed: () => void) {
     if (this.disposed || this.tabRecord) throw new HubError(msg('spare.unavailable', { reason: msg('spare.changed') }));
     this.tabRecord = tab;
+    const snapshot = this.control.snapshot;
+    this.tabIdentity.observe(tab.id, this.installationRoot,
+      this.control.observationFresh ? snapshot : { ...snapshot, observation: undefined });
     this.changed = changed;
     this.control.recovery.restore(undefined, false);
     this.captureVerified();

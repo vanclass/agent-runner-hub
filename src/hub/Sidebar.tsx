@@ -6,6 +6,7 @@ import type { DomainCapture, RunMode, RunnerDomain, RunnerDrop } from './RunnerN
 import { runModeLabel } from './runModeLabel';
 import type { RunnerView } from './model';
 import { AccountAvatar, EditAccountAvatarButton } from './AccountAvatar';
+import { ProviderIcon } from './ProviderIcon';
 import { RunnerTabContent, RunnerTabMarker, StatusMarker } from './RunnerTabAppearance';
 import { RunnerTabRemoval } from './RunnerTabRemoval';
 import { RunnerTabMenu, type RunnerTabControls } from './RunnerTabMenu';
@@ -83,6 +84,8 @@ function RunnerRow({ runner, active, tabControls, onSelect, onRename, onRemove, 
     {!editing && runner.accountIdentity && <EditAccountAvatarButton className="runner-avatar-button"
       identity={runner.accountIdentity} preview={runner} fallback={rowButton.current} />}
     {editing && <div className="rename-row">
+      <ProviderIcon provider={runner.provider} />
+      {runner.accountIdentity && <AccountAvatar identity={runner.accountIdentity} />}
       <RunnerTabMarker runner={runner} />
       <input aria-label={t('sidebar.runnerName')} value={draft} autoFocus onFocus={event => event.currentTarget.select()}
         onChange={event => setDraft(event.target.value)} onBlur={() => finish(true)}

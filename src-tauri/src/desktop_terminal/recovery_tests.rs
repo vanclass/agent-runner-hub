@@ -43,6 +43,27 @@ fn reference() -> recovery::Reference {
     serde_json::from_value(json!({"version":1,"family":"direct-run","session_id":"retained",
         "generation_id":"generation-1","thread_id":"thread-1","resume_id":"","source_exec_run_id":"exec-1"})).unwrap()
 }
+
+#[test]
+fn recovery_discovery_preserves_only_safe_optional_evidence_codes() {
+    let request = recovery::Request::Recover { api_version: 1, reference: reference() };
+    let mut reply = packet(1, "rejected", "completed");
+    reply["reference"] = serde_json::to_value(reference()).unwrap();
+    reply["recovery_status"] = json!("unverified");
+    reply["outcome_unknown"] = json!(true);
+    reply["code"] = json!("RECOVERY_DISCOVERY_INCOMPLETE");
+    let projected = |reply: &Value| serde_json::to_value(request.response(reply).unwrap()).unwrap();
+    assert!(projected(&reply).get("evidence_code").is_none());
+    reply["evidence_code"] = json!("RECOVERY_TARGET_READ_FAILED");
+    let public = projected(&reply);
+    assert_eq!(public["recovery_status"], "unverified");
+    assert_eq!(public["code"], "RECOVERY_DISCOVERY_INCOMPLETE");
+    assert_eq!(public["evidence_code"], "RECOVERY_TARGET_READ_FAILED");
+    for unsafe_value in [json!("path/to/file"), json!({"detail":"nested"}), json!("A".repeat(101))] {
+        reply["evidence_code"] = unsafe_value;
+        assert!(projected(&reply).get("evidence_code").is_none());
+    }
+}
 #[test]
 fn recovery_observation_uses_authenticated_result_correlation_and_legacy_capability() {
     let mut p = capable();

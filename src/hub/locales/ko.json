@@ -539,6 +539,8 @@
     "submissionResult": "{{detail}}",
     "submissionUnverified": "지시문 전송 여부를 확인할 수 없습니다. 다시 보내기 전에 Runner에서 결과를 확인하세요.",
     "recovery": "작업 복구\n{{cause}}\n{{code}}",
+    "recoveryDiscoveryIncomplete": "복구 대상 탐색이 완료되지 않아 복구 결과를 확인할 수 없습니다.",
+    "recoveryEvidence": "{{code}}\n근거 코드 {{evidence}}",
     "recoveryInUse": "저장된 작업이 사용 중입니다.",
     "historyIncomplete": "터미널 기록의 일부만 복원되었습니다.",
     "historyUnverified": "터미널 기록의 복원 여부를 확인할 수 없습니다.",
@@ -622,7 +624,8 @@
       "mixed": "혼합 상태 · 실행 중 {{active}} · 일시 중단 {{suspended}}",
       "userAction": "IssueRun 응답 또는 승인 필요",
       "failed": "실패",
-      "unknown": "상태 불명"
+      "unknown": "상태 불명",
+      "synchronizing": "상태 동기화 중"
     }
   },
   "work": {

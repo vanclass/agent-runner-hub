@@ -402,6 +402,14 @@ export function registerAutoRecovery({ test, expect, transport }) {
     const detail = page.locator('.runner-output-diagnostic');
     await expect(detail).toContainText(code);
     if (outcome === 'interaction_required') await expect(detail).toContainText('/recover');
+    if (outcome === 'unverified') {
+      await expect(detail).toContainText('Recovery target discovery was incomplete, and the recovery result could not be verified.');
+      await expect(detail).toContainText('Evidence code RECOVERY_TARGET_READ_FAILED');
+      await chooseAppPreference(page, 'settings', 'language', 'ko');
+      await page.keyboard.press('Escape');
+      await expect(detail).toContainText('복구 대상 탐색이 완료되지 않아 복구 결과를 확인할 수 없습니다.');
+      await expect(detail).toContainText('근거 코드 RECOVERY_TARGET_READ_FAILED');
+    }
     expect((await saved(page)).tabs[0].recovery).toEqual({ ...record, state, code });
     expect(await operations(page)).toEqual(['recovery.recover']);
   });

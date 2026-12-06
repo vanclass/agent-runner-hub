@@ -78,7 +78,7 @@ export class RunnerRecovery {
   private unmatchedConnected?: ReturnType<RunnerRecovery['connectedResult']>;
   private protectRetainedReference = false;
   code?: string;
-  failure?: Readonly<{ outcome: Exclude<RecoveryOutcome, 'recovered'>; code: string }>;
+  failure?: Readonly<{ outcome: Exclude<RecoveryOutcome, 'recovered'>; code: string; evidenceCode?: string }>;
   restorationFailed = false;
   private retiredFailure?: RunnerRecovery['failure'];
   private retiredHistory?: RunnerRecovery['history'];
@@ -349,16 +349,17 @@ export class RunnerRecovery {
     this.dirty = false;
     return current;
   }
-  private fail(outcome: Exclude<RecoveryOutcome, 'recovered'>, code: string) {
+  private fail(outcome: Exclude<RecoveryOutcome, 'recovered'>, code: string, evidenceCode?: string) {
     this.outcome = outcome;
     this.code = code;
     this.restorationFailed ||= this.busy || this.protectRetainedReference;
-    if (this.failure === this.retiredFailure || this.failure?.outcome !== outcome || this.failure.code !== code)
-      this.failure = { outcome, code };
+    if (this.failure === this.retiredFailure || this.failure?.outcome !== outcome || this.failure.code !== code
+      || this.failure.evidenceCode !== evidenceCode)
+      this.failure = { outcome, code, ...(evidenceCode ? { evidenceCode } : {}) };
   }
-  private failRestoration(outcome: Exclude<RecoveryOutcome, 'recovered'>, code: string, uncertain = false) {
+  private failRestoration(outcome: Exclude<RecoveryOutcome, 'recovered'>, code: string, uncertain = false, evidenceCode?: string) {
     if (this.commit({ ...this.saved, state: uncertain ? 'partial' : outcome, code }))
-      this.fail(outcome, code);
+      this.fail(outcome, code, evidenceCode);
   }
   private async adopt(reference: RecoveryReference, snapshot: FeatureSnapshot, epoch: number) {
     const { generation } = snapshot;
@@ -381,12 +382,14 @@ export class RunnerRecovery {
       return;
     }
     const code = this.failureCode(reply, result?.code || 'RECOVERY_RECEIPT_UNVERIFIED');
+    const evidenceCode = typeof reply?.evidence_code === 'string' && /^[A-Z0-9_]{1,100}$/.test(reply.evidence_code)
+      ? reply.evidence_code : undefined;
     if (outcome === 'absent' && reply?.outcome_unknown === false) {
       const current = await this.reconcileCurrent(snapshot, epoch);
       if (!this.valid(epoch, generation)) return;
       if (current?.context && !same(current.context.reference, reference)) {
         if (!this.commit(current.context)) return;
-        this.fail('absent', code);
+        this.fail('absent', code, evidenceCode);
         this.protectRetainedReference = false;
         this.deferred = undefined;
         this.applyConnected(current);
@@ -395,7 +398,7 @@ export class RunnerRecovery {
       }
     }
     const failure = outcome !== 'recovered' && recoveryOutcomes.includes(outcome) ? outcome : 'partial';
-    this.failRestoration(failure, code, reply?.outcome_unknown !== false || failure === 'partial');
+    this.failRestoration(failure, code, reply?.outcome_unknown !== false || failure === 'partial', evidenceCode);
   }
   private confirmAdoption(connected: RecoveryRecord, lifecycle?: ConnectedLifecycle) {
     if (this.commit(connected)) {

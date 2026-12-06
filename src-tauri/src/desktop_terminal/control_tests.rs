@@ -89,6 +89,32 @@ fn observed(id: u64, activity: &str) -> Value {
     reply
 }
 
+#[test]
+fn accepted_command_unknown_refreshes_once_without_replaying_the_command() {
+    let mut p = event_control();
+    let subscribe = follow_up(&mut p, Instant::now()).unwrap();
+    p.response(subscription_accepted(&subscribe)).unwrap();
+    let baseline = follow_up(&mut p, Instant::now()).unwrap()["request_id"].as_u64().unwrap();
+    p.response(observed(baseline, "running")).unwrap();
+    let early = Instant::now() + Duration::from_millis(100);
+    p.request(Some("/status".into()), "private").unwrap();
+    let older = p.next;
+    p.request(Some("/status".into()), "private").unwrap();
+    let newer = p.next;
+    p.response(observed(newer, "unknown")).unwrap();
+    p.response(observed(older, "running")).unwrap();
+    assert_eq!(p.snapshot.activity, Activity::Unknown);
+    assert!(p.snapshot.results.iter().all(|result| result.state == "accepted"));
+    assert!(follow_up(&mut p, early).is_none());
+    let refresh = next_retry(&mut p);
+    assert_eq!(refresh["operation"], "observe");
+    p.response(observed(refresh["request_id"].as_u64().unwrap(), "unknown")).unwrap();
+    assert!(follow_up(&mut p, Instant::now() + Duration::from_secs(9)).is_none());
+    p.request(None, "private").unwrap();
+    p.response(observed(p.next, "running")).unwrap();
+    assert_eq!(p.snapshot.activity, Activity::Running);
+}
+
 fn expire_read(p: &mut Protocol, id: u64) {
     p.written_bytes = p.queued_bytes;
     p.pending.get_mut(&id).unwrap().started = Instant::now() - COMPLETION_TIMEOUT - Duration::from_secs(1);

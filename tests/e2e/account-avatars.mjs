@@ -13,6 +13,43 @@ const configWrites = page => page.evaluate(() => [...window.__nativeFixture.sess
   .filter(request => /\.(plan|apply|select_provider)$/.test(request.operation)));
 
 export function registerAccountAvatars({ test, expect, transport, configure, create, chooseAppPreference }) {
+  test('sidebar retains confirmed Provider and account through observation loss within the same session', async ({ page }) => {
+    await transport(page, undefined, { auto: true, work: true, quick: true });
+    await configure(page); await create(page); await create(page);
+    const first = sidebarRows(page).first(), second = sidebarRows(page).nth(1);
+    const publish = (change) => page.evaluate(async change => {
+      const fixture = window.__nativeFixture, session = fixture.sessions.get('pty-1'), { control } = session;
+      window.__accountObservation ??= control.observation;
+      control.observation = change.partial ? null : window.__accountObservation;
+      session.incomplete = !!change.incomplete;
+      control.activity = change.partial ? 'unknown' : 'running';
+      if (change.successor) control.runnerSessionId = 'successor-session';
+      if (change.provider) session.feature.config.current.account = { agent_id: change.provider, profile_name: 'other' };
+      if (!change.partial) control.observation.attention.account_setup_required = !!change.unavailable;
+      await fixture.publish('pty-1');
+    }, change);
+    await expect(avatarButton(first, 'first')).toBeVisible();
+    await publish({ partial: true });
+    await expect(first.locator('.provider-icon[data-provider="codex"]')).toBeVisible();
+    await expect(avatarButton(first, 'first')).toBeVisible();
+    await publish({ provider: 'claude' });
+    await expect(first.locator('.provider-icon[data-provider="claude"]')).toBeVisible();
+    await expect(avatarButton(first, 'other')).toBeVisible();
+    await publish({ partial: true, incomplete: true });
+    await expect(first.locator('.status-dot')).toHaveAccessibleName('Synchronizing status');
+    await expect(avatarButton(first, 'other')).toBeVisible();
+    await expect(first.locator('.provider-icon[data-provider="claude"]')).toBeVisible();
+    await publish({ unavailable: true });
+    await expect(avatarButton(first, 'other')).toHaveCount(0);
+    await expect(first.locator('.provider-icon[data-provider="claude"]')).toBeVisible();
+    await publish({ provider: 'codex' });
+    await expect(avatarButton(first, 'other')).toBeVisible();
+    await publish({ partial: true, successor: true });
+    await expect(first.locator('.provider-icon[data-provider]')).toHaveCount(0);
+    await expect(avatarButton(first, 'other')).toHaveCount(0);
+    await expect(avatarButton(second, 'first')).toBeVisible();
+  });
+
   test('Account avatar editor previews, saves and resets a shared appearance in the production Hub', async ({ page }, info) => {
     await transport(page, undefined, { auto: true, work: true, quick: true });
     await configure(page);
@@ -159,7 +196,8 @@ export function registerAccountAvatars({ test, expect, transport, configure, cre
       session.control.unverified = true;
       await fixture.publish(id);
     }, original);
-    await expect(row.locator('.provider-icon, .runner-avatar-button')).toHaveCount(0);
+    await expect(row.locator('.provider-icon')).toHaveAttribute('data-provider', 'claude');
+    await expect(avatarButton(row, 'first')).toBeVisible();
     await expect(dialog.getByText('Claude · first')).toBeVisible();
     await avatarText(dialog).fill('A');
     await dialog.getByRole('button', { name: 'Save', exact: true }).click();

@@ -28,6 +28,30 @@ fn committed(id: u64, stable: &str) -> Value {
     response["inventory"] = json!({"total_count":1,"offset":0,"next_offset":null,"references":[metadata(1, stable)]});
     response
 }
+
+#[test]
+fn accepted_reference_unknown_coalesces_with_command_and_preserves_registration() {
+    let mut p = event_control();
+    let subscribe = follow_up(&mut p, Instant::now()).unwrap();
+    p.response(subscription_accepted(&subscribe)).unwrap();
+    let baseline = follow_up(&mut p, Instant::now()).unwrap()["request_id"].as_u64().unwrap();
+    p.response(observed(baseline, "running")).unwrap();
+    p.snapshot.references.capability = capable().snapshot.references.capability;
+    let registered = register(&mut p);
+    let mut reply = committed(registered, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    reply["observation"] = json!({"observation_unavailable":true,"activity":"unknown"});
+    p.response(reply).unwrap();
+    assert_eq!(p.snapshot.references.results[0].state, "registered");
+    assert!(!p.snapshot.observation_current);
+    p.request(Some("/status".into()), "private").unwrap();
+    p.response(observed(p.next, "unknown")).unwrap();
+    let refresh = next_retry(&mut p)["request_id"].as_u64().unwrap();
+    assert!(follow_up(&mut p, Instant::now() + Duration::from_secs(9)).is_none());
+    p.response(observed(refresh, "running")).unwrap();
+    assert_eq!(p.snapshot.activity, Activity::Running);
+    assert!(p.snapshot.observation_current);
+    assert!(follow_up(&mut p, Instant::now() + Duration::from_secs(9)).is_none());
+}
 #[test]
 fn reference_capability_requires_completed_authenticated_observation() {
     let mut legacy = ready();

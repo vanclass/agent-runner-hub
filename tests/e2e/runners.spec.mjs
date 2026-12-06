@@ -213,7 +213,7 @@ async function transport(page, freshTarget, referenceOptions) {
             currentStatus: referenceOptions?.initialCurrent?.[id]?.status,
             currentCode: referenceOptions?.initialCurrent?.[id]?.code, control: {
             state: referenceOptions?.pendingStartups?.includes(id) ? 'connecting' : 'ready',
-            activity: 'idle', observation: canonical(id), results: [],
+            runnerSessionId: id, activity: 'idle', observation: canonical(id), results: [],
             features: { generation: opening, results: [] },
             clipboardStaging: !!referenceOptions?.clipboard } });
           if (referenceOptions?.inputBeforeReady) {
@@ -439,6 +439,7 @@ async function transport(page, freshTarget, referenceOptions) {
                   identity_conflict: 'RECOVERY_IDENTITY_MISMATCH', interaction_required: 'RECOVERY_CONFIRMATION_REQUIRED',
                   unverified: 'RECOVERY_DISCOVERY_INCOMPLETE' }[outcome];
                 reply = { reference, recovery_status: outcome, code,
+                  ...(outcome === 'unverified' ? { evidence_code: 'RECOVERY_TARGET_READ_FAILED' } : {}),
                   outcome_unknown: outcome === 'partial' || outcome === 'unverified' };
               }
               fixture.features.results.push({ id, feature: 'recovery', operation: request.operation, admission: 'queued',

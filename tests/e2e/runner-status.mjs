@@ -46,6 +46,10 @@ export function registerRunnerStatus({ test, expect, transport, configure, creat
     await set('attention', { partial: true, failure: true });
     await expect(marker).toHaveAccessibleName('Needs attention');
     await set('unknown', { partial: true, failure: true, incomplete: true });
+    await expect(marker).toHaveAccessibleName('Synchronizing status');
+    await set('running', { partial: true, incomplete: true });
+    await expect(marker).toHaveAccessibleName('Running');
+    await set('unknown');
     await expect(marker).toHaveAccessibleName('Status unknown');
     await set('suspended');
     await expect(marker).toHaveAccessibleName('Suspended');
@@ -66,7 +70,7 @@ export function registerRunnerStatus({ test, expect, transport, configure, creat
     await set('mixed', { groups: { active: 1, suspended: 2 } });
     await expect(marker).toHaveAccessibleName('Mixed · Running 1 · Suspended 2');
     await set('unknown', { groups: { active: 1, suspended: 2 }, incomplete: true });
-    await expect(marker).toHaveAccessibleName('Status unknown');
+    await expect(marker).toHaveAccessibleName('Synchronizing status');
     await expect(marker).not.toHaveAttribute('title', /Mixed/);
     await set('suspended');
     await expect(marker).toHaveAccessibleName('Suspended');
@@ -126,17 +130,18 @@ export function registerRunnerStatus({ test, expect, transport, configure, creat
     expect(baseline[0]).toEqual(baseline[1]);
     const colors = { idle: 'rgb(34, 197, 94)', running: 'rgb(59, 130, 246)', attention: 'rgb(255, 214, 0)',
       suspended: 'rgb(245, 158, 11)', mixed: 'rgb(168, 85, 247)', unknown: 'rgb(156, 163, 175)',
-      starting: 'rgb(59, 130, 246)', failed: 'rgb(239, 68, 68)' };
+      starting: 'rgb(59, 130, 246)', synchronizing: 'rgb(245, 158, 11)', failed: 'rgb(239, 68, 68)' };
     const paths = { running: 'm10 8 6 4-6 4Z', attention: 'M12 7v6m0 4h.01', suspended: 'M10 8v8m4-8v8',
       mixed: 'm7 9 5 3-5 3Z M14.5 9v6m2.5-6v6', failed: 'm9 9 6 6m0-6-6 6',
       unknown: 'M9.5 9a2.5 2.5 0 0 1 5 0c0 2-2.5 2-2.5 4m0 4h.01' };
-    for (const state of ['starting', 'idle', 'running', 'attention', 'suspended', 'mixed', 'unknown', 'failed']) {
+    for (const state of ['starting', 'idle', 'running', 'attention', 'suspended', 'mixed', 'unknown', 'synchronizing', 'failed']) {
       await page.evaluate(state => {
         const fixture = window.__nativeFixture;
         if (state === 'failed') return fixture.exit('pty-1', 1);
-        const c = fixture.sessions.get('pty-1').control;
+        const session = fixture.sessions.get('pty-1'), c = session.control;
         c.state = state === 'starting' ? 'connecting' : 'ready';
-        c.activity = state;
+        session.incomplete = state === 'synchronizing';
+        c.activity = session.incomplete ? 'unknown' : state;
         c.observation.issue_run_activity_groups = state === 'mixed' ? { active: 1, suspended: 1 } : undefined;
         return fixture.publish('pty-1');
       }, state);
@@ -145,6 +150,7 @@ export function registerRunnerStatus({ test, expect, transport, configure, creat
       expect(await coordinates()).toEqual(baseline);
       await expect(marker).toHaveAttribute('aria-label', /.+/);
       if (state === 'mixed') await expect(marker).toHaveAttribute('title', 'Mixed · Running 1 · Suspended 1');
+      else if (state === 'synchronizing') await expect(marker).toHaveAttribute('title', 'Synchronizing status');
       else await expect(marker).not.toHaveAttribute('title', /.+/);
       const svg = marker.locator('svg');
       await expect(svg).toHaveAttribute('stroke-width', '2');
@@ -170,6 +176,15 @@ export function registerRunnerStatus({ test, expect, transport, configure, creat
         await page.emulateMedia({ reducedMotion: 'no-preference' });
       }
       await info.attach(`${theme}-${state}`, { body: await page.screenshot(), contentType: 'image/png' });
+      if (state === 'synchronizing') {
+        await chooseAppPreference(page, 'settings', 'language', 'ko');
+        await page.keyboard.press('Escape');
+        await expect(marker).toHaveAccessibleName('상태 동기화 중');
+        expect(await coordinates()).toEqual(baseline);
+        await info.attach(`${theme}-synchronizing-ko`, { body: await page.screenshot(), contentType: 'image/png' });
+        await chooseAppPreference(page, 'settings', 'language', 'en');
+        await page.keyboard.press('Escape');
+      }
     }
     await page.evaluate(async () => {
       const fixture = window.__nativeFixture, { control } = fixture.sessions.get('pty-2');

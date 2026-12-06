@@ -5,13 +5,14 @@ import type { IssueRunActivityGroups } from './runnerControl';
 import { ProviderIcon } from './ProviderIcon';
 
 export type RunnerTabAppearance = Pick<RunnerView, 'provider' | 'name' | 'activity' | 'issueRunActivityGroups'
-  | 'issueUserActionRequired' | 'unreadCompletion'>;
+  | 'issueUserActionRequired' | 'unreadCompletion' | 'synchronizing'>;
 
-const statusLabel = (state: Exclude<SidebarActivity, 'mixed'>) => t(({ idle: 'tabs.states.idle', running: 'tabs.states.running',
+type MarkerState = SidebarActivity | 'synchronizing';
+const statusLabel = (state: Exclude<MarkerState, 'mixed'>) => t(({ idle: 'tabs.states.idle', running: 'tabs.states.running',
   attention: 'tabs.states.attention', failed: 'tabs.states.failed', starting: 'status.starting',
-  suspended: 'tabs.states.suspended', unknown: 'tabs.states.unknown' } as const)[state]);
+  suspended: 'tabs.states.suspended', unknown: 'tabs.states.unknown', synchronizing: 'tabs.states.synchronizing' } as const)[state]);
 export function StatusMarker({ state: activity, label, groups, tooltip = false }: {
-  state: SidebarActivity; label?: string; groups?: IssueRunActivityGroups; tooltip?: boolean;
+  state: MarkerState; label?: string; groups?: IssueRunActivityGroups; tooltip?: boolean;
 }) {
   const mixedGroups = activity === 'mixed' ? groups : undefined;
   const state = activity === 'mixed' && !mixedGroups ? 'unknown' : activity;
@@ -29,6 +30,7 @@ export function StatusMarker({ state: activity, label, groups, tooltip = false }
       {state === 'mixed' && <path d="m7 9 5 3-5 3Z M14.5 9v6m2.5-6v6" />}
       {state === 'failed' && <path d="m9 9 6 6m0-6-6 6" />}
       {state === 'unknown' && <path d="M9.5 9a2.5 2.5 0 0 1 5 0c0 2-2.5 2-2.5 4m0 4h.01" />}
+      {state === 'synchronizing' && <path d="M8 10a4.5 4.5 0 0 1 7.5-1.5L17 10m0-3v3h-3m2 4a4.5 4.5 0 0 1-7.5 1.5L7 14m0 3v-3h3" />}
       {state === 'starting' && <g className="starting-dots" fill="currentColor" stroke="none">
         <circle cx="7" cy="12" r="1.25" />
         <circle cx="12" cy="12" r="1.25" />
@@ -39,7 +41,8 @@ export function StatusMarker({ state: activity, label, groups, tooltip = false }
 }
 
 export function RunnerTabMarker({ runner }: { runner: RunnerTabAppearance }) {
-  return <StatusMarker state={runner.activity ?? 'unknown'} groups={runner.issueRunActivityGroups}
+  return <StatusMarker state={runner.synchronizing ? 'synchronizing' : runner.activity ?? 'unknown'}
+    groups={runner.issueRunActivityGroups} tooltip={runner.synchronizing}
     label={runner.issueUserActionRequired ? t('tabs.states.userAction') : undefined} />;
 }
 

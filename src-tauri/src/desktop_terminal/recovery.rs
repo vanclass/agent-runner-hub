@@ -83,6 +83,8 @@ impl Request {
         let mut reply: Response = serde_json::from_value(packet.clone()).map_err(|_| "Malformed recovery result")?;
         // Output diagnostics are independent of the adoption receipt.
         reply.historical_replay = packet.get("historical_replay").and_then(|value| serde_json::from_value(value.clone()).ok());
+        reply.evidence_code = packet["evidence_code"].as_str().filter(|code| !code.is_empty() && code.len() <= 100
+            && code.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')).map(str::to_owned);
         if reply.reference.as_ref().is_some_and(|r| !r.valid()) { return Err("Invalid recovery reference"); }
         if matches!(self, Self::Current { .. }) {
             if packet["phase"] != "completed" { return Err("Incomplete connected recovery observation"); }
@@ -127,6 +129,8 @@ pub struct Response {
     pub message: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub actual_result: Option<String>,
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub evidence_code: Option<String>,
     #[serde(skip_deserializing)]
     pub historical_replay: Option<HistoricalReplay>,
 }

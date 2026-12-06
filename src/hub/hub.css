@@ -162,7 +162,7 @@
 .status-dot.idle { color: #22C55E; }
 .status-dot.running, .status-dot.starting { color: #3B82F6; }
 .status-dot.attention { color: #FFD600; }
-.status-dot.suspended { color: #F59E0B; }
+.status-dot.suspended, .status-dot.synchronizing { color: #F59E0B; }
 .status-dot.mixed { color: #A855F7; }
 /* 작업 결과 기호의 크기다. 늘리면 기호가 커지고, 줄이면 더 조밀해진다. */
 .status-dot svg { flex: none; }

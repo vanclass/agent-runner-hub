@@ -515,12 +515,18 @@ impl Protocol {
                 let _ = completion.send(result);
             }
         }
-        if finished && !superseded && (pending.command.is_some() || pending.reference.is_some())
-            && (!packet["observation"].is_null() || packet["observation_unavailable"] == true) {
+        let operation_observation = finished && !superseded && (pending.command.is_some() || pending.reference.is_some())
+            && (!packet["observation"].is_null() || packet["observation_unavailable"] == true);
+        let authoritative_operation_observation = operation_observation && state == "accepted";
+        if operation_observation {
             Self::apply_observation(&mut self.snapshot, &mut self.observed_at, &packet["observation"],
                 packet["observation_unavailable"] == true)?;
             if self.snapshot.observation.is_none() {
                 self.snapshot.observation_current = false;
+            }
+            if authoritative_operation_observation {
+                self.snapshot.observation_serial += 1;
+                self.observation_request_cutoff = id;
             }
         }
         if let Some(request) = &pending.feature {
@@ -576,6 +582,7 @@ impl Protocol {
                 self.discover_events(&packet["capabilities"]);
             }
         }
+        if authoritative_operation_observation { self.refresh_unknown_observation(); }
         self.cancel_unknown_refresh();
         Ok(())
     }

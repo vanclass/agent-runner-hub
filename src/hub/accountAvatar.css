@@ -21,7 +21,9 @@
 .runner-row { --runner-avatar-padding: 10px; --runner-avatar-gap: 8px; }
 .runner-row .runner-avatar-button { position: absolute; top: 4px;
   left: calc(var(--runner-avatar-padding) + 16px + var(--runner-avatar-gap) - 4px); }
-.runner-row .nav-row:has(.runner-avatar-slot) { gap: var(--runner-avatar-gap); padding-inline: var(--runner-avatar-padding); }
+.runner-row :is(.nav-row:has(.runner-avatar-slot), .rename-row:has(.account-avatar)) {
+  gap: var(--runner-avatar-gap); padding-inline: var(--runner-avatar-padding);
+}
 .runner-drag-preview:has(.account-avatar), .nav-row.avatar-tab-preview { gap: 8px; }
 
 .hub-dialog.account-avatar-dialog { width: min(460px, calc(100vw - 24px)); padding: 22px; }
