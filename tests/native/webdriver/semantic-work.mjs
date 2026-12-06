@@ -37,7 +37,7 @@ async function cancelProviderRelease(browser, hub, connection, agent) {
   const choose = (selector, labels) => browser.execute(({ selector, labels }) => {
     const option = [...document.querySelectorAll(selector)].find(button =>
       button.getAttribute('aria-disabled') !== 'true' && !button.disabled
-      && labels.includes((button.matches('.quick-option') ? button.lastElementChild.firstChild : button.firstChild)?.textContent.trim()));
+      && labels.includes((button.querySelector('.quick-option-label') ?? button.firstChild)?.textContent.trim()));
     option?.click();
     return !!option;
   }, { selector, labels });

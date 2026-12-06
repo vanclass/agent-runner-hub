@@ -1,6 +1,7 @@
 import { chooseAppPreference } from './application-menu.mjs';
 import { registerInstructionPresentation } from './instruction-presentation.mjs';
 import { drop } from './composer-attachments.mjs';
+import { chooseQuick } from './quick-settings-actions.mjs';
 
 export function registerSingleEntryWork({ test, expect, transport, configure, create }) {
   test('work Single Entry stale cleanup cannot release a newer reservation', async ({ page }) => {
@@ -42,9 +43,7 @@ export function registerSingleEntryWork({ test, expect, transport, configure, cr
   }
   test('Single Entry refuses a fresh Runner with a different explicitly selected Provider', async ({ page }) => {
     await ready(page, { quick: true });
-    const provider = page.getByRole('combobox', { name: /^Provider/ });
-    await expect(provider.locator('option[value="claude"]')).toHaveCount(1);
-    await provider.selectOption('claude');
+    await chooseQuick(page, 'Provider', 'Claude');
     const editor = page.locator('textarea[data-instruction]');
     await editor.fill('Leave this instruction unsent');
     await assign(page);
@@ -59,7 +58,7 @@ export function registerSingleEntryWork({ test, expect, transport, configure, cr
   });
   test('work Single Entry settles matching Discussion before the Work start marker', async ({ page }) => {
     await ready(page, { workMode: 'dispatch', startupConfig: { 'pty-1': { current: { run_mode: 'issue-run' } } } });
-    await page.getByRole('combobox', { name: /^Run Mode/ }).selectOption('issue-run');
+    await chooseQuick(page, 'Run Mode', 'Issue Run');
     await drop(page, ['/fixture/discussion.png']);
     const origin = page.getByRole('textbox', { name: 'Brief', exact: true });
     await origin.fill('Discuss this exact image');

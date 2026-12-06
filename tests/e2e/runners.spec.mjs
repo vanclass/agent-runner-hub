@@ -1157,16 +1157,15 @@ test('live Hub language and theme preserve Runner output, ownership, settings, c
 test('Single Entry persists allocation choices independently of instructions', async ({ page }) => {
   await transport(page, undefined, { work: true, auto: true, quick: true });
   await configure(page);
-  const mode = page.getByRole('combobox', { name: /^Run Mode/ });
-  const provider = page.getByRole('combobox', { name: /^Provider/ });
-  await expect(provider.locator('option[value="codex"]')).toHaveCount(1);
-  await provider.selectOption('codex');
-  await mode.selectOption('task-run');
+  const mode = quickField(page, 'Run Mode');
+  const provider = quickField(page, 'Provider');
+  await chooseQuick(page, 'Provider', 'Codex');
+  await chooseQuick(page, 'Run Mode', 'Task Run');
   const editor = page.locator('textarea[data-instruction]');
   await editor.fill('private instruction never saved');
   await page.reload();
-  await expect(mode).toHaveValue('task-run');
-  await expect(provider).toHaveValue('codex');
+  await expect(mode).toHaveText('Task Run');
+  await expect(provider).toHaveText('Codex');
   await expect(editor).toHaveValue('');
   expect(await page.evaluate(() => localStorage.getItem('agent-runner-hub.preferences.v1'))).not.toContain('private instruction');
 });

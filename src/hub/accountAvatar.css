@@ -1,8 +1,8 @@
 .provider-icon { display: inline-block; width: 16px; height: 16px; flex: 0 0 16px; vertical-align: middle;
   color: var(--provider-icon-color); }
-:is(.provider-icon, .provider-option)[data-provider='codex'] { --provider-icon-color: var(--text); }
-:is(.provider-icon, .provider-option)[data-provider='claude'] { --provider-icon-color: #9e452d; }
-.hub[data-theme='black'] :is(.provider-icon, .provider-option)[data-provider='claude'] { --provider-icon-color: #f3a98d; }
+.provider-icon[data-provider='codex'] { --provider-icon-color: var(--text); }
+.provider-icon[data-provider='claude'] { --provider-icon-color: #9e452d; }
+.hub[data-theme='black'] .provider-icon[data-provider='claude'] { --provider-icon-color: #f3a98d; }
 .account-avatar, .runner-avatar-slot {
   width: 20px; height: 20px; flex: 0 0 20px;
 }

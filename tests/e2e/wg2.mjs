@@ -1,4 +1,5 @@
 import { appItem, openAppMenu, openAppEntry, chooseAppPreference } from './application-menu.mjs';
+import { quickField } from './quick-settings-actions.mjs';
 export function registerWG2({ test, expect, transport, configure }) {
   for (const display of ['unified', 'run-mode']) for (const scenario of ['always-new', 'reuse-idle', 'reuse-same-mode', 'missing', 'busy']) {
     test(`WG2 allocation ${scenario} with ${display} display`, async ({ page }) => {
@@ -51,8 +52,8 @@ export function registerWG2({ test, expect, transport, configure }) {
         singleEntry: { initialized: true, provider: 'codex', runMode: 'task-run' } }));
     });
     await configure(page);
-    const mode = page.getByRole('combobox', { name: /^Run Mode/ });
-    await expect(mode).toHaveValue('task-run');
+    const mode = quickField(page, 'Run Mode');
+    await expect(mode).toHaveText('Task Run');
     await chooseAppPreference(page, 'view', 'theme', theme.toLowerCase());
     await openAppEntry(page, 'runner', 'allocation');
     const policy = appItem(page, 'allocation');
@@ -61,7 +62,7 @@ export function registerWG2({ test, expect, transport, configure }) {
     await appItem(page, 'reuse-same-mode').click();
     await info.attach(`${theme}-allocation`, { body: await page.screenshot(), contentType: 'image/png' });
     await page.keyboard.press('Escape'); await page.reload();
-    await expect(mode).toHaveValue('task-run');
+    await expect(mode).toHaveText('Task Run');
     await expect(page.getByText('Runner control channel is not ready', { exact: false })).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Refresh available choices' })).toHaveCount(0);
     await page.getByRole('textbox', { name: 'Single Entry instructions', exact: true }).fill('Use actual Runner settings');

@@ -35,13 +35,13 @@ export function quickSettings(runnerRoot) {
           }));
         });
         return browser.execute(() => [...document.querySelectorAll('.quick-popover button.quick-option')].map(node => ({
-          value: node.lastElementChild.firstChild.textContent, selected: node.getAttribute('aria-current') === 'true',
+          value: node.querySelector('.quick-option-label').textContent, selected: node.getAttribute('aria-current') === 'true',
           enabled: node.getAttribute('aria-disabled') === 'false',
           isAction: node.hasAttribute('aria-label')
         })));
       }
       const close = () => hub.dom.click('.quick-grid > button[aria-expanded="true"]');
-      const choose = (options, candidate) => hub.dom.click('.quick-popover .quick-option:nth-of-type(' + (options.indexOf(candidate) + 1) + ')');
+      const choose = (options, candidate) => hub.clickQuickOption(options.indexOf(candidate));
       const observe = async matches => {
         let observation;
         await hub.wait(async () => {
@@ -70,11 +70,17 @@ export function quickSettings(runnerRoot) {
       });
       try {
         const singleEntryLayout = await layout();
-        assert.deepEqual(singleEntryLayout, { fields: 7, aligned: true, panel: false });
+        assert.deepEqual(singleEntryLayout, { fields: 2, aligned: true, panel: false });
+        const entryMode = '.quick-grid-compact > button[name="mode"]';
+        await hub.dom.click(entryMode);
+        assert.deepEqual((await choices()).map(option => option.value),
+          ['—', 'Pure Direct Run', 'Direct Run', 'Task Run', 'Issue Run', 'Subagent Run']);
+        await hub.dom.key('.quick-popover', 'Escape');
+        assert.equal((await hub.dom.state(entryMode)).focused, true);
         await hub.addRunner();
         connection = await visibleConnection(browser, runnerRoot);
         const runnerLayout = await layout();
-        assert.deepEqual(runnerLayout, singleEntryLayout);
+        assert.deepEqual(runnerLayout, { fields: 7, aligned: true, panel: false });
         const features = connection.snapshot.features.sessionConfig.operations;
         if (!['session_config.providers', 'session_config.select_provider'].every(operation => features.includes(operation)))
           throw new BlockedPrerequisite('Configured Runner has no authenticated Provider selection capability');

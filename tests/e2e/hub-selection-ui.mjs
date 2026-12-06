@@ -48,7 +48,7 @@ export function registerHubSelectionUI({ test, expect, transport, configure, cre
       window.__releaseInspection();
       for (const s of window.__nativeFixture.sessions.values()) { s.feature.config.hold = false; s.feature.config.complete(); }
     });
-    await expect(page.getByRole('combobox', { name: /^Run Mode/ })).toBeVisible();
+    await expect(quickField(page, 'Run Mode')).toBeVisible();
     await openAppMenu(page, 'runner');
     await expect(appItem(page, 'allocation').locator('.menu-value')).toHaveText('Reuse any idle Runner');
     await page.keyboard.press('Escape');

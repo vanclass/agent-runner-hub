@@ -375,19 +375,28 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
   test('selecting a cold Provider in Single Entry leaves pooled Runners unchanged', async ({ page }) => {
     await transport(page, undefined, { auto: true, work: true, quick: true });
     await configure(page);
-    const provider = page.getByRole('combobox', { name: /^Provider/ });
-    const codex = provider.locator('option[value="codex"]');
-    await provider.selectOption('codex');
-    const codexIcon = quickBar(page).locator('.entry-provider > .provider-icon[data-provider="codex"]');
+    const provider = quickField(page, 'Provider');
+    const mode = quickField(page, 'Run Mode');
+    await expect(quickBar(page).locator('.quick-grid > button')).toHaveCount(2);
+    await expect(provider).toHaveText('Provider · —');
+    await expect(mode).toHaveText('Run Mode · —');
+    await provider.click();
+    const menu = quickMenu(page);
+    await expect(menu.locator('.quick-option-label')).toHaveText(['—', 'Codex', 'Claude']);
+    const codexIcon = menu.locator('.provider-icon[data-provider="codex"]');
     await expect(codexIcon).toHaveCSS('mask-image', /codex-knot.*\.png/);
-    const codexMask = await codexIcon.evaluate(icon => getComputedStyle(icon).maskImage);
-    expect(await codex.evaluate(option => getComputedStyle(option, '::before').maskImage)).toBe(codexMask);
-    const claude = provider.locator('option[value="claude"]');
-    await expect(claude).toHaveAttribute('data-provider', 'claude');
-    expect(await claude.evaluate(option => getComputedStyle(option, '::before').maskImage)).toContain('data:image/svg+xml');
-    await provider.selectOption('claude');
-    await expect(provider).toHaveValue('claude');
-    await expect(quickBar(page).locator('.entry-provider > svg.provider-icon')).toHaveAttribute('data-provider', 'claude');
+    await expect(menu.locator('svg.provider-icon[data-provider="claude"]')).toBeVisible();
+    await menu.getByRole('button', { name: 'Claude', exact: true }).click();
+    await expect(provider).toHaveText('Claude');
+    await expect(provider).toBeFocused();
+    await provider.click();
+    await expect(menu.getByRole('button', { name: 'Claude', exact: true })).toHaveAttribute('aria-current', 'true');
+    await menu.getByRole('button', { name: '—', exact: true }).click();
+    await expect(provider).toHaveText('Provider · —');
+    await mode.click();
+    await expect(menu.locator('.quick-option-label')).toHaveText(
+      ['—', 'Pure Direct Run', 'Direct Run', 'Task Run', 'Issue Run', 'Subagent Run']);
+    await page.keyboard.press('Escape');
     expect((await evidence(page)).flatMap(effects)).toEqual([]);
     expect((await evidence(page)).every(entry => entry.settings.account.agent_id === 'codex')).toBe(true);
   });
@@ -511,6 +520,10 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
     }
     await page.setViewportSize({ width: 1280, height: 800 });
     const model = bar.getByRole('button', { name: 'Model · m0', exact: true });
+    const paint = locator => locator.evaluate(node => {
+      const style = getComputedStyle(node);
+      return [style.height, style.padding, style.textAlign, style.border, style.borderRadius, style.backgroundColor, style.color];
+    });
     for (const theme of ['light', 'black']) {
       if (theme === 'black') {
         await chooseAppPreference(page, 'view', 'theme', 'black');
@@ -525,6 +538,21 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
       await page.keyboard.press('Escape');
       await expect(model).toBeFocused();
       await expect(popup).toHaveCount(0);
+      await page.mouse.move(1, 1);
+      const runnerButton = await paint(model);
+      await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
+      const entryProvider = quickField(page, 'Provider'), entryMode = quickField(page, 'Run Mode');
+      expect(await paint(entryMode)).toEqual(runnerButton);
+      const [providerBounds, modeBounds, rowBounds] = await Promise.all(
+        [entryProvider.boundingBox(), entryMode.boundingBox(), bar.boundingBox()]);
+      expect(providerBounds.x).toBe(rowBounds.x);
+      expect(modeBounds.y).toBe(providerBounds.y);
+      expect(modeBounds.x - providerBounds.x - providerBounds.width).toBe(5);
+      await entryMode.click();
+      await expect(quickMenu(page).locator('[aria-current="true"]')).toHaveText('✓—');
+      await info.attach('single-entry-settings-' + theme, { body: await page.screenshot(), contentType: 'image/png' });
+      await page.keyboard.press('Escape');
+      await runner(page, 0).click();
     }
   });
 
@@ -535,8 +563,8 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
       if (view === 'Single Entry') await page.getByRole('button', { name: view, exact: true }).click();
       await page.setViewportSize({ width: 680, height: 580 });
       const composer = page.locator('textarea[data-instruction]');
-      const target = quickField(page, 'Project / Target');
-      const model = quickField(page, 'Model');
+      const isEntry = view === 'Single Entry';
+      const target = quickField(page, isEntry ? 'Run Mode' : 'Project / Target');
       const popup = quickMenu(page);
       async function expectPlacement(trigger, side) {
         await expect.poll(() => trigger.evaluate((button, side) => {
@@ -570,26 +598,38 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
       await expect(popup).toBeFocused();
       await expectPlacement(target, 'below');
 
-      const last = popup.getByRole('button', { name: 'Fixture project 24', exact: true });
-      await expect(last).toBeAttached();
-      await expect(last).not.toBeInViewport();
-      await popup.hover();
-      await page.mouse.wheel(0, 2400);
-      await expect(last).toBeInViewport();
+      if (!isEntry) {
+        const last = popup.getByRole('button', { name: 'Fixture project 24', exact: true });
+        await expect(last).toBeAttached();
+        await expect(last).not.toBeInViewport();
+        await popup.hover();
+        await page.mouse.wheel(0, 2400);
+        await expect(last).toBeInViewport();
+      }
       await popup.focus();
       await page.keyboard.press('Escape');
       await expect(target).toBeFocused();
       await expect(popup).toHaveCount(0);
 
-      await model.click();
-      await expectPlacement(model, 'below');
-      await expect(popup).toBeFocused();
+      await target.click();
+      await expectPlacement(target, 'below');
       await page.locator('.hub-activity').click({ position: { x: 2, y: 2 } });
       await expect(popup).toHaveCount(0);
-      await model.click();
-      await popup.getByRole('button', { name: 'm2', exact: true }).click();
-      await expect(model).toHaveText('m2');
-      await expect(model).toBeFocused();
+      const trigger = isEntry ? target : quickField(page, 'Model');
+      await trigger.focus();
+      await page.keyboard.press('Enter');
+      await expect(popup).toBeFocused();
+      const choice = popup.getByRole('button', { name: isEntry ? 'Subagent Run' : 'm2', exact: true });
+      await expect(choice).toBeEnabled();
+      await page.keyboard.press(isEntry ? 'End' : 'Home');
+      if (!isEntry) {
+        await page.keyboard.press('ArrowDown');
+        await page.keyboard.press('ArrowDown');
+      }
+      await expect(choice).toBeFocused();
+      await page.keyboard.press('Enter');
+      await expect(trigger).toHaveText(isEntry ? 'Subagent Run' : 'm2');
+      await expect(trigger).toBeFocused();
     });
   }
 
@@ -599,8 +639,8 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
     const trigger = bar.getByRole('button', { name: 'Model · m0' });
     const popup = bar.getByRole('dialog', { name: 'Model' });
     const requests = () => page.evaluate(() => window.__nativeFixture.sessions.get(window.__quickSession).feature.config.requests);
-    await expect.poll(async () => (await requests()).map(r => [r.operation, r.offset]))
-      .toEqual([['session_config.inspect', 0]]);
+    await expect.poll(async () => (await requests()).filter(r => r.operation === 'session_config.inspect').map(r => r.offset))
+      .toEqual([0, 2, 4]);
     const initial = await requests();
     await trigger.click();
     await expect(popup.getByRole('button', { name: 'm1', exact: true })).toBeVisible();
@@ -619,9 +659,8 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
     const requests = () => page.evaluate(() => window.__nativeFixture.sessions.get(window.__quickSession).feature.config.requests
       .map(request => request.operation.replace('session_config.', '')));
     const trigger = bar.getByRole('button', { name: 'Reasoning effort · medium' });
-    await expectQuickChoice(page, 'Model', 'm1');
+    await expectQuickChoice(page, 'Model', 'm4');
     await expect(bar).toHaveAttribute('aria-busy', 'false');
-    await expect.poll(requests).toEqual(['inspect']);
     const startup = await requests();
     const sharedStartup = (await evidence(page)).flatMap(s => s.config)
       .map(request => [request.operation, request.offset ?? null]);
@@ -642,7 +681,7 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
     const counts = { startup, sharedStartup, menus, change };
     await info.attach('configuration-requests', { body: JSON.stringify(counts), contentType: 'application/json' });
     expect(sharedStartup.filter(([op]) => op === 'session_config.inspect').map(([, offset]) => offset).sort())
-      .toEqual([0, 0, 2, 4]);
+      .toEqual([0, 2, 4]);
     expect(sharedStartup.filter(([op]) => op === 'session_config.providers')).toHaveLength(1);
     expect(menus).toEqual([]);
     expect(change).toEqual(['plan', 'apply']);
@@ -793,7 +832,13 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
     })).toMatchObject({ account: 'second' });
     await expect(bar.getByRole('button', { name: 'Account · second' })).toBeVisible();
     await choose('Model · s0', 's1');
-    await expect(bar.getByRole('button', { name: 'Fast unavailable for this model' })).toHaveAttribute('aria-disabled', 'true');
+    const disabledFast = bar.getByRole('button', { name: 'Fast unavailable for this model' });
+    await expect(disabledFast).toBeDisabled();
+    await expect(bar).toHaveAttribute('aria-busy', 'false');
+    const beforeDisabled = (await evidence(page)).flatMap(effects);
+    await disabledFast.press('Enter');
+    await disabledFast.dispatchEvent('click');
+    expect((await evidence(page)).flatMap(effects)).toEqual(beforeDisabled);
     expect(await accountReads()).toEqual([0, 2, 4]);
     await choose('Run Mode · Task Run', 'Direct Run');
     await bar.getByRole('dialog').getByRole('button', { name: /Browse/ }).click();

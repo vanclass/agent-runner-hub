@@ -1,4 +1,5 @@
 import { appTrigger, openAppEntry } from './application-menu.mjs';
+import { quickField } from './quick-settings-actions.mjs';
 export function registerHubShortcuts({ test, expect, transport, configure, create, activePty }) {
   const home = page => page.keyboard.press('Control+Shift+Home');
   const rows = page => page.locator('.runner-row .nav-row');
@@ -59,7 +60,7 @@ export function registerHubShortcuts({ test, expect, transport, configure, creat
     expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests.filter(r => r.operation === 'work.submit').length)).toBe(1);
     await home(page); await remap(page); await page.reload();
     await expect(page.locator('.spare-status')).toHaveCount(0);
-    await expect(page.getByRole('combobox', { name: /^Run Mode/ })).toBeEnabled();
+    await expect(quickField(page, 'Run Mode')).toBeEnabled();
     await page.locator('.composer textarea').fill('custom shortcut once');
     await expect(page.locator('textarea[data-instruction]')).toBeEnabled();
     await page.keyboard.press('Control+Enter');

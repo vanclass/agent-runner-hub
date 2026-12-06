@@ -94,7 +94,7 @@ Workload export completion uses the same popup setting, configured monitor and q
 
 ## Single Entry boundary and reuse
 
-Single Entry persists allocation policy and optional Provider and Run Mode choices. Always-new is the default. Reuse-idle considers eligible idle Runners. Reuse-same-mode also checks tab affinity. The allocation choices match available Runner settings. To change execution settings, use the destination Runner tab or its commands.
+Single Entry persists allocation policy and optional Provider and Run Mode choices. Always-new is the default. Reuse-idle considers eligible idle Runners. Reuse-same-mode also checks tab affinity. The [shared Quick Settings row](runner_session_config.md#runner-quick-settings) presents the two allocation preferences, including their unset choices. To change execution settings, use the destination Runner tab or its commands.
 
 `HubPreferences.update` owns preference writes. `HubSelections` saves each tab's confirmed explicit non-Target settings for the next initial Hub startup. Exact Provider-qualified account and model values and Direct Root remain independently applicable. Legacy labels and Target fields are accepted for storage compatibility without authorizing changes. See [Runner session configuration](runner_session_config.md#restoring-saved-runner-tabs).
 

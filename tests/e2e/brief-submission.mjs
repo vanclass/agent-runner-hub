@@ -45,7 +45,7 @@ export function registerBriefSubmission({ test, expect, transport, configure, cr
       ...(!tab && { startupConfig: { 'pty-1': { current: { run_mode: 'issue-run' } } } }), ...options });
     await configure(page);
     if (!tab) {
-      await page.getByRole('combobox', { name: /^Run Mode/ }).selectOption('issue-run');
+      await chooseQuick(page, 'Run Mode', 'Issue Run');
       return;
     }
     await create(page);
@@ -365,7 +365,7 @@ export function registerBriefSubmission({ test, expect, transport, configure, cr
     test(`composer Enter ${path} shares Send and preserves editing composition and mode guards`, async ({ page }) => {
       await ready(page, tab);
       if (tab) await chooseQuick(page, 'Run Mode', 'Task Run');
-      else await page.getByRole('combobox', { name: /^Run Mode/ }).selectOption('');
+      else await chooseQuick(page, 'Run Mode', '—');
       await input(page).fill('first'); await input(page).press('Shift+Enter');
       await page.keyboard.type('second'); await expect(input(page)).toHaveValue('first\nsecond');
       await input(page).press('Home'); await expect(input(page)).toBeFocused();

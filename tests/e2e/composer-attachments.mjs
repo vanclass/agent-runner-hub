@@ -289,7 +289,7 @@ export function registerComposerAttachments({ test, expect, transport, configure
     const previousListeners = await page.evaluate(() => window.__nativeFixture.dragListeners());
     await drop(page, ['/fixture/folder']);
     await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
-    await actions(page).selectEntrySetting('mode', 'task-run');
+    await chooseQuick(page, 'Run Mode', 'Task Run');
     await expect.poll(() => page.evaluate(() => window.__nativeFixture.dragListeners().length)).toBe(4);
     expect(await page.evaluate(ids => window.__nativeFixture.dragListeners().filter(id => ids.includes(id)), previousListeners)).toEqual(previousListeners);
     await drop(page, ['/fixture/image.png']); await paste(page, 'single-entry');

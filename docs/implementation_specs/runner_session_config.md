@@ -74,11 +74,13 @@ The browser cases in `tests/e2e/runner-quick-settings.mjs` cover startup, reconn
 
 ### Runner quick settings
 
-Runner tabs expose Provider, Account, Model, Reasoning, Fast, Run Mode and Target or Root above the composer. Single Entry exposes Provider and Run Mode allocation choices in the corresponding area.
+Both surfaces compose the same button row, option and popover components in [QuickSettings.tsx](../../src/hub/QuickSettings.tsx). Runner tabs use a proportional seven-control row with horizontal scrolling at narrow widths. [RunnerQuickSettings.tsx](../../src/hub/RunnerQuickSettings.tsx) owns Provider, Account, Model, Reasoning, Fast, Run Mode and Target or Root choice flows and presents Runner feedback.
 
-Runner Quick Settings shows the current Provider and Account as text-only controls. Their choice lists display Provider graphics and Account avatars, respectively. An account's avatar opens the [shared appearance editor](hub_preferences.md#account-avatars) independently of the selection button. Single Entry shows the Provider graphic for its allocation preference and alongside the available Provider choices. Its selector retains native keyboard and selection behavior.
+[SingleEntryQuickSettings.tsx](../../src/hub/SingleEntryQuickSettings.tsx) shows only Provider and Run Mode as compact, left-aligned buttons. Each list includes the unset choice, and each unset button shows its field name. Selection writes to the existing [Single Entry allocation preferences](hub_preferences.md#single-entry-boundary-and-reuse) independently of any existing or standby Runner settings.
 
-Quick Settings popovers open below the trigger when the row center is above the visible window midpoint and above it at or below the midpoint. An open popover follows row movement as the composer or window changes size. The panel fits horizontally and scrolls within the available height on its chosen side.
+Both surfaces show text values on the triggers and Provider graphics in the Provider list. The Runner Account list includes avatars that open the [shared appearance editor](hub_preferences.md#account-avatars) independently of selecting the account.
+
+Quick Settings popovers open below the trigger when its center is above the visible window midpoint and above it at or below the midpoint. An open popover follows row movement as the composer or window changes size. The panel fits horizontally and scrolls within the available height. Arrow keys and Home or End move between enabled choices. Enter or Space activates the focused button. Escape and completed selections return focus to the trigger.
 
 `RunnerControl` starts background preparation from authenticated ready observations, including for pooled sessions. `RunnerOptionCatalogs` shares Provider, Target and Run Mode options within the installation and capability scope. Account options are scoped by Provider and model options by the exact Provider and account, including each model's reasoning efforts and service tiers. Configured session settings and the selected Provider come from that session's own evidence.
 

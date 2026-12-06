@@ -525,7 +525,7 @@ export function registerComposerSubmission({ test, expect, transport, configure,
       const entry = page.getByRole('button', { name: 'Single Entry', exact: true });
       if (single) {
         await entry.click();
-        await page.getByRole('combobox', { name: 'Run Mode', exact: true }).selectOption('task-run');
+        await chooseQuick(page, 'Run Mode', 'Task Run');
       }
       if (unset) {
         await chooseQuick(page, 'Project / Target', '—');

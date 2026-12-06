@@ -70,7 +70,7 @@ async function chooseQuick(browser, hub, field, label) {
   await hub.wait(() => browser.execute(label => {
     const choice = [...document.querySelectorAll('.quick-popover .quick-option')]
       .find(option => option.getAttribute('aria-disabled') === 'false'
-        && option.lastElementChild.firstChild.textContent === label);
+        && option.querySelector('.quick-option-label').textContent === label);
     if (!choice) return false;
     choice.click();
     return true;

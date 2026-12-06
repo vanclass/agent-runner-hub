@@ -66,10 +66,12 @@ export class HubActions {
   }
 
   async selectEntrySetting(name, value) {
-    const field = `[data-entry-setting="${name}"]`;
-    await this.wait(() => this.browser.execute((field, value) => Array.from(document.querySelector(field)?.options ?? [])
-      .some(option => option.value === value && !option.disabled), field, value), 'Single Entry option unavailable: ' + name);
-    await this.dom.changeValue(field, value);
+    const field = `${row} .quick-grid-compact > button[name="${name}"]`;
+    await this.wait(() => this.dom.state(field), 'Single Entry control unavailable: ' + name);
+    await this.dom.click(field);
+    const choice = `${popup} button.quick-option[value="${value}"][aria-disabled="false"]`;
+    await this.wait(() => this.dom.state(choice), 'Single Entry option unavailable: ' + name);
+    await this.dom.click(choice);
   }
 
   activeRunner() {
@@ -108,7 +110,7 @@ export class HubActions {
     if (state.disabled) return { ...state, value: decode(state.text), options: [] };
     await this.dom.click(trigger(name));
     const options = await this.browser.execute(selector => Array.from(document.querySelectorAll(selector), node => ({
-      label: node.lastElementChild.firstChild.textContent, disabled: node.getAttribute('aria-disabled') === 'true',
+      label: node.querySelector('.quick-option-label').textContent, disabled: node.getAttribute('aria-disabled') === 'true',
       selected: node.getAttribute('aria-current') === 'true',
     })), popup + ' .quick-option');
     if (await this.dom.state(popup)) await this.dom.key(popup, 'Escape');
@@ -138,13 +140,21 @@ export class HubActions {
     let index;
     await this.wait(async () => (index = await optionIndex()) >= 0, 'Quick Settings choice unavailable: ' + name);
     await this.dom.click(trigger(name));
-    await this.dom.click(popup + ' .quick-option:nth-of-type(' + (index + 1) + ')');
+    await this.clickQuickOption(index);
     if (name === 'model' && await this.dom.state(popup + ' select')) {
       await this.dom.changeValue(popup + ' label:nth-of-type(1) select', value.reasoning_effort);
       await this.dom.changeValue(popup + ' label:nth-of-type(2) select', value.service_tier);
       await this.dom.click(popup + ' form > button[type=submit]');
     }
   }
+  clickQuickOption(index) {
+    return this.browser.execute((selector, index) => {
+      const choice = document.querySelectorAll(selector)[index];
+      if (!choice || choice.getAttribute('aria-disabled') === 'true') throw new Error('Quick Settings choice unavailable');
+      choice.click();
+    }, popup + ' .quick-option', index);
+  }
+
   async selectProviderAccount(provider, account) {
     if (account?.agent_id !== provider) throw new TypeError('Account must be qualified by the requested Provider');
     const label = Object.keys(providers).find(name => providers[name] === provider);
