@@ -84,6 +84,10 @@ fn lifecycle_capability_is_additive_to_legacy_recovery() {
     value["lifecycle_version"] = json!(2);
     let legacy = recovery::Capability::read(&value).unwrap();
     assert_eq!(legacy.operations, vec!["recovery.reference", "recovery.recover"]);
+    value["operations"] = json!(["recovery.recover"]);
+    let recover_only = recovery::Capability::read(&value).unwrap();
+    assert!(recover_only.supports(&recovery::Request::Recover { api_version: 1, reference: reference() }));
+    assert!(!recover_only.supports(&recovery::Request::Current { api_version: 1 }));
 }
 #[test]
 fn connected_capability_and_completed_direct_evidence_are_additive() {

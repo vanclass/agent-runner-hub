@@ -139,7 +139,8 @@ async function transport(page, freshTarget, referenceOptions) {
       const connected = session.connectedRecovery;
       const reference_status = session.currentStatus ?? (connected ? 'present' : 'absent');
       return { status: 'accepted', connected_version: 1, reference_status,
-        run_mode: session.feature.config.current.run_mode, code: '',
+        run_mode: session.feature.config.current.run_mode,
+        code: ['unverified', 'identity_conflict'].includes(reference_status) ? session.currentCode ?? '' : '',
         reference: reference_status === 'present' ? connected?.reference : null,
         lifecycle: reference_status === 'present' && connected ? recoveryLifecycle(connected) : null };
     };
@@ -195,7 +196,9 @@ async function transport(page, freshTarget, referenceOptions) {
           if (failNext) { failNext = false; throw { code: 'process-launch', detail: 'fixture process launch failed' }; }
           if (!['/fixture/install', '/fixture/other'].includes(args.request.runnerLocation)) throw new Error('Wrong configured installation');
           const id = `pty-${opening}`;
-          sessions.set(id, { channel: args.onEvent, sequence: 0, control: {
+          sessions.set(id, { channel: args.onEvent, sequence: 0,
+            currentStatus: referenceOptions?.initialCurrent?.[id]?.status,
+            currentCode: referenceOptions?.initialCurrent?.[id]?.code, control: {
             state: referenceOptions?.pendingStartups?.includes(id) ? 'connecting' : 'ready',
             activity: 'idle', observation: canonical(id), results: [],
             features: { generation: opening, results: [] },
@@ -246,7 +249,8 @@ async function transport(page, freshTarget, referenceOptions) {
             }
             if (referenceOptions.brief !== undefined && referenceOptions.brief !== 'unsupported')
               fixture.features.brief = { version: 1, operations: ['brief.stage'] };
-            if (referenceOptions.recoveryContexts) fixture.features.recovery = {
+            if (referenceOptions.recoveryContexts) fixture.features.recovery = referenceOptions.recoverOnly
+              ? { version: 1, families: ['direct-run', 'task-run', 'issue-run'], operations: ['recovery.recover'] } : {
               version: 1, lifecycle_version: 1, connected_version: 1, eligibility_version: 1,
               families: ['direct-run', 'task-run', 'issue-run', 'subagent-run'],
               connected_run_modes: ['pure-direct-run', 'direct-run', 'task-run', 'issue-run'],
@@ -379,11 +383,12 @@ async function transport(page, freshTarget, referenceOptions) {
           if (args.request.feature === 'recovery') {
             const request = args.request.request, id = 9000 + (sessions.get(args.id).recoveries ??= []).length;
             sessions.get(args.id).recoveries.push(structuredClone(request));
-            const outcome = referenceOptions.recoveryResults?.[args.id] ?? 'recovered';
             const reference = request.reference;
             if (referenceOptions.recoveryContexts) {
               const session = sessions.get(args.id);
               const exact = referenceOptions.recoveryContexts.find(c => JSON.stringify(c.reference) === JSON.stringify(request.reference));
+              const outcome = referenceOptions.recoveryResults?.[args.id]
+                ?? (exact?.ineligible || !exact ? 'absent' : 'recovered');
               let reply, state = 'accepted';
               if (request.operation === 'recovery.current') {
                 reply = connectedRecovery(session);
@@ -417,7 +422,11 @@ async function transport(page, freshTarget, referenceOptions) {
                   ...(exact.history === null ? {} : { historical_replay: { status: exact.history ?? 'displayed', diagnostics: [] } }) };
               } else {
                 state = 'rejected';
-                reply = { reference, recovery_status: outcome, outcome_unknown: true };
+                const code = { absent: 'RECOVERY_NOT_FOUND', blocked: 'RECOVERY_IN_USE',
+                  identity_conflict: 'RECOVERY_IDENTITY_MISMATCH', interaction_required: 'RECOVERY_CONFIRMATION_REQUIRED',
+                  unverified: 'RECOVERY_DISCOVERY_INCOMPLETE' }[outcome];
+                reply = { reference, recovery_status: outcome, code,
+                  outcome_unknown: outcome === 'partial' || outcome === 'unverified' };
               }
               fixture.features.results.push({ id, feature: 'recovery', operation: request.operation, admission: 'queued',
                 state, phase: 'completed', reply });

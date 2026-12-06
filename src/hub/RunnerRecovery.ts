@@ -27,7 +27,7 @@ export type RecoveryCapability = { version: 1; operations: string[]; lifecycle_v
   connected_run_modes?: string[] | null; families?: string[] };
 export type RecoveryRequest = { operation: 'recovery.reference'; api_version: 1; observation_id: string }
   | { operation: 'recovery.current'; api_version: 1 }
-  | { operation: 'recovery.recover' | 'recovery.observe'; api_version: 1; reference: RecoveryReference };
+  | { operation: 'recovery.recover'; api_version: 1; reference: RecoveryReference };
 const fields = {
   'direct-run': ['session_id', 'generation_id', 'thread_id', 'resume_id', 'source_exec_run_id'],
   'task-run': ['repository_namespace', 'task_number', 'task_workload_id'],
@@ -46,18 +46,17 @@ export function isRecoveryReference(v: unknown): v is RecoveryReference {
 export function recoveryRecord(v: unknown): RecoveryRecord | undefined {
   if (!record(v) || !['eligible', 'attempting', ...recoveryOutcomes].includes(String(v.state))
     || v.reference !== undefined && !isRecoveryReference(v.reference)
-    || v.runMode !== undefined && (!isConnectedMode(v.runMode) || v.reference && familyFor(v.runMode) !== (v.reference as RecoveryReference).family)
-    || ['eligible', 'attempting'].includes(String(v.state)) && !v.reference && !v.runMode
+    || ['eligible', 'attempting'].includes(String(v.state)) && !v.reference && !isConnectedMode(v.runMode)
     || v.code !== undefined && (typeof v.code !== 'string' || !/^[A-Z0-9_]{0,100}$/.test(v.code))) return;
   return { state: v.state as RecoveryRecord['state'],
     ...(v.reference ? { reference: copy(v.reference as RecoveryReference) } : {}),
-    ...(isConnectedMode(v.runMode) ? { runMode: v.runMode } : {}),
+    ...(isConnectedMode(v.runMode) && (!v.reference || familyFor(v.runMode) === (v.reference as RecoveryReference).family)
+      ? { runMode: v.runMode } : {}),
     ...(v.code ? { code: v.code as string } : {}) };
 }
 interface RecoveryTransport {
   submit(request: RecoveryRequest): Promise<FeatureAdmission>;
   completionMs: number;
-  ready?(): Promise<boolean>;
   matchesAdmittedWork?(mode: ConnectedRunMode, reference: RecoveryReference): boolean;
 }
 export class RunnerRecovery {
@@ -75,8 +74,7 @@ export class RunnerRecovery {
   private dirty = true;
   private deferred?: Record<string, unknown>;
   private unmatchedConnected?: ReturnType<RunnerRecovery['connectedResult']>;
-  private protectedEmptyMode?: string;
-  private historicalModes: readonly string[] = [];
+  private protectRetainedReference = false;
   code?: string;
   failure?: Readonly<{ outcome: Exclude<RecoveryOutcome, 'recovered'>; code: string }>;
   restorationFailed = false;
@@ -111,17 +109,17 @@ export class RunnerRecovery {
     return lifecycle && same(lifecycle.reference, this.connectedReference) ? lifecycle : undefined;
   }
   get contextReconciled() {
-    return !this.dirty && this.protectedEmptyMode === undefined
+    return !this.dirty && !this.protectRetainedReference
       && !!this.verifiedContext && same(this.verifiedContext, this.saved);
   }
-  restore(saved: RecoveryRecord | undefined, restore: boolean, historicalModes: readonly string[] = []) {
+  restore(saved: RecoveryRecord | undefined, restore: boolean) {
     this.close();
     this.closed = false;
     this.saved = saved && copy(saved);
-    this.historicalModes = historicalModes;
     this.pending = restore && !!saved?.reference;
     this.outcome = this.pending ? 'waiting' : undefined;
-    this.code = this.history = this.protectedEmptyMode = undefined;
+    this.code = this.history = undefined;
+    this.protectRetainedReference = false;
     this.failure = undefined;
     this.restorationFailed = false;
     this.retiredFailure = this.retiredHistory = undefined;
@@ -144,7 +142,7 @@ export class RunnerRecovery {
     this.restorationFailed = true;
     this.fail('unverified', 'RECOVERY_MODE_UNVERIFIED');
   }
-  observe(snapshot: FeatureSnapshot | undefined, ready: boolean, available: boolean, liveMode?: string,
+  observe(snapshot: FeatureSnapshot | undefined, ready: boolean, available: boolean, startupReady = ready,
     interactionRequired = false) {
     if (this.snapshot && this.snapshot.generation !== snapshot?.generation) this.invalidate();
     this.snapshot = snapshot;
@@ -153,15 +151,16 @@ export class RunnerRecovery {
     if (this.pending) {
       if (interactionRequired) {
         this.pending = false;
-        this.protectedEmptyMode = liveMode ?? '';
-        this.fail('interaction_required', 'RECOVERY_STARTUP_INTERACTION_REQUIRED');
+        this.protectRetainedReference = true;
+        this.failRestoration('interaction_required', 'RECOVERY_STARTUP_INTERACTION_REQUIRED',
+          this.saved?.state === 'attempting' || this.saved?.state === 'partial');
         return;
       }
-      if (!available) return;
+      if (!available || !startupReady) return;
       this.pending = false;
       this.restoring = true;
       this.outcome = 'recovering';
-      this.protectedEmptyMode = liveMode ?? '';
+      this.protectRetainedReference = true;
       const epoch = this.epoch;
       void this.restoreConnected(snapshot, epoch).catch(() => {
         if (this.epoch === epoch) this.fail('unverified', 'RECOVERY_RECEIPT_UNVERIFIED');
@@ -185,11 +184,10 @@ export class RunnerRecovery {
     if (available && this.supportsCurrent(snapshot) && this.dirty)
       void this.refreshConnected();
   }
-  private supportsCurrent(snapshot: FeatureSnapshot, mode?: ConnectedRunMode) {
+  private supportsCurrent(snapshot: FeatureSnapshot) {
     const cap = snapshot.recovery;
     return !!cap && cap.connected_version === 1 && cap.eligibility_version === 1
-      && cap.operations.includes('recovery.current') && !!cap.connected_run_modes?.length
-      && (!mode || cap.connected_run_modes.includes(mode));
+      && cap.operations.includes('recovery.current') && !!cap.connected_run_modes?.length;
   }
   private settleRequest() {
     const snapshot = this.snapshot, wait = this.waiting;
@@ -269,16 +267,14 @@ export class RunnerRecovery {
     this.unmatchedConnected = undefined;
     const priorAttempt = this.saved?.state === 'attempting' || this.saved?.state === 'partial';
     const retained = this.saved?.reference;
-    const unresolvedReference = retained && (this.protectedEmptyMode !== undefined
+    const unresolvedReference = retained && (this.protectRetainedReference
       || !this.saved?.runMode || priorAttempt);
     this.verifiedContext = undefined;
     this.verifiedLifecycle = undefined;
     // An unresolved restoration target requires a verified connected reference to replace it.
     if (unresolvedReference && (!context || !('reference' in context))) return;
-    if (priorAttempt && retained && context?.reference
-      && !this.matchesPriorAdoption(context, reply, retained, this.saved?.runMode)) {
+    if (unresolvedReference && context?.reference && !same(context.reference, retained)) {
       const reference = context.reference;
-      if (same(reference, retained)) return;
       if (!this.transport.matchesAdmittedWork?.(context.runMode, reference)) {
         // Work admission and the connected reference can arrive independently.
         this.unmatchedConnected = connected;
@@ -286,7 +282,7 @@ export class RunnerRecovery {
       }
     }
     if (!context) {
-      if (!this.saved || this.protectedEmptyMode !== undefined) return;
+      if (!this.saved || this.protectRetainedReference || this.outcome === 'recovered') return;
       if (reply?.reference_status === 'unsupported' && reply.run_mode === 'subagent-run') {
         this.commit({ ...this.saved, state: 'unverified', code: unsupportedMode });
         return;
@@ -294,11 +290,11 @@ export class RunnerRecovery {
       this.fail(reply?.reference_status === 'identity_conflict' ? 'identity_conflict' : 'unverified',
         this.failureCode(reply, 'RECOVERY_CURRENT_UNVERIFIED'));
     } else {
-      if (!('reference' in context) && context.runMode === this.protectedEmptyMode) return;
+      if (!same(context, this.saved) && this.outcome === 'recovered') this.outcome = undefined;
       if (this.commit(context)) {
         this.verifiedContext = context;
         this.verifiedLifecycle = connected.lifecycle;
-        this.protectedEmptyMode = undefined;
+        this.protectRetainedReference = false;
         if (!this.restorationFailed) {
           if (this.outcome !== 'recovered') this.outcome = undefined;
           this.failure = undefined;
@@ -317,115 +313,89 @@ export class RunnerRecovery {
     this.fail('unverified', 'RECOVERY_SAVE_FAILED');
     return false;
   }
-  private matchesPriorAdoption(context: RecoveryRecord, reply: Record<string, unknown> | undefined,
-    reference: RecoveryReference, savedMode?: ConnectedRunMode) {
-    return same(context.reference, reference) && (savedMode ? context.runMode === savedMode
-      : this.historicalModes.every(mode => mode === context.runMode))
-      && record(reply?.lifecycle) && reply.lifecycle.eligibility === 'eligible';
-  }
   private async restoreConnected(snapshot: FeatureSnapshot, epoch: number) {
     const { generation, recovery: cap } = snapshot;
-    const { runMode: savedMode, reference, state, code } = this.saved!;
-    if (code === unsupportedMode) { this.outcome = undefined; return; }
-    if (!savedMode && !reference) { this.legacy(); return; }
-    if (!cap || !this.supportsCurrent(snapshot, savedMode)) {
-      this.fail('unverified', 'RECOVERY_UNSUPPORTED');
-      return;
-    }
+    const { reference, state, code } = this.saved!;
     if (!reference) return;
-    if (cap.lifecycle_version !== 1 || !cap.families?.includes(reference.family)
-      || !['recovery.observe', 'recovery.recover'].every(op => cap.operations.includes(op))) {
-      this.fail('unverified', 'RECOVERY_FAMILY_UNSUPPORTED');
-      return;
-    }
-    const observed = this.accepted(await this.request({ operation: 'recovery.observe', api_version: 1, reference }, generation));
-    if (!this.valid(epoch, generation)) return;
-    const runMode = observed?.run_mode;
-    const modeMatches = isConnectedMode(runMode) && familyFor(runMode) === reference.family
-      && this.supportsCurrent(snapshot, runMode)
-      && (savedMode ? savedMode === runMode : this.historicalModes.every(mode => mode === runMode));
     if (state === 'attempting' || state === 'partial') {
-      const revision = this.revision;
-      const current = await this.readConnected(generation);
+      const current = await this.reconcileCurrent(snapshot, epoch);
       if (!this.valid(epoch, generation)) return;
-      const { context, reply, lifecycle } = revision === this.revision ? current : this.connectedResult(this.deferred);
-      if (context && this.matchesPriorAdoption(context, reply, reference, savedMode)) {
+      const { context, reply, lifecycle } = current ?? {};
+      if (context && same(context.reference, reference)) {
         this.confirmAdoption(context, lifecycle);
         return;
       }
       if (!context || context.reference) {
-        this.fail('partial', this.failureCode(reply, 'RECOVERY_PRIOR_ATTEMPT_UNCERTAIN'));
+        this.failRestoration('partial', this.failureCode(reply, code || 'RECOVERY_PRIOR_ATTEMPT_UNCERTAIN'), true);
         return;
       }
     }
-    const exact = observed?.lifecycle_version === 1 && same(observed.reference, reference)
-      && observed.authoritative === true && observed.ownership === 'available';
-    const conclusivelyIneligible = observed?.eligibility === 'ineligible'
-      && (observed.disposition === 'discarded' || reference.family !== 'direct-run' && observed.disposition === 'completed');
-    if (savedMode && exact && (observed.run_mode == null || observed.run_mode === savedMode)
-      && conclusivelyIneligible) {
-      const revision = this.revision;
-      const current = await this.readConnected(generation);
-      if (!this.valid(epoch, generation)) return;
-      const connected = revision === this.revision ? current : this.connectedResult(this.deferred);
-      if (!connected.context) {
-        this.fail('unverified', this.failureCode(connected.reply, 'RECOVERY_CURRENT_UNVERIFIED'));
-        return;
-      }
-      if (!this.commit(connected.context)) return;
-      this.outcome = undefined;
-      this.protectedEmptyMode = undefined;
-      this.deferred = undefined;
-      this.applyConnected(connected);
+    if (cap?.version !== 1 || !cap.operations.includes('recovery.recover')) {
+      this.failRestoration('unverified', 'RECOVERY_UNSUPPORTED', state === 'attempting' || state === 'partial');
       return;
     }
-    if (!exact || observed.eligibility !== 'eligible' || !modeMatches
-      || !(reference.family === 'direct-run' && observed.disposition === 'completed'
-        || ['incomplete', 'suspended'].includes(String(observed.disposition)))) {
-      this.fail(observed?.disposition === 'identity_conflict' ? 'identity_conflict' : observed?.ownership === 'in_use' ? 'blocked' : 'unverified',
-        this.failureCode(observed, 'RECOVERY_ELIGIBILITY_UNVERIFIED'));
+    if (!cap.families?.includes(reference.family)) {
+      this.failRestoration('unverified', 'RECOVERY_FAMILY_UNSUPPORTED', state === 'attempting' || state === 'partial');
       return;
     }
-    if (!savedMode && (!this.commit({ reference, runMode, state }) || !this.valid(epoch, generation))) return;
-    await this.adopt(reference, runMode, generation, epoch);
+    await this.adopt(reference, snapshot, epoch);
+  }
+  private async reconcileCurrent(snapshot: FeatureSnapshot, epoch: number) {
+    if (!this.supportsCurrent(snapshot)) return;
+    const revision = this.revision;
+    const current = await this.readConnected(snapshot.generation);
+    if (!this.valid(epoch, snapshot.generation)) return;
+    if (revision !== this.revision) return this.connectedResult(this.deferred);
+    this.dirty = false;
+    return current;
   }
   private fail(outcome: Exclude<RecoveryOutcome, 'recovered'>, code: string) {
     this.outcome = outcome;
     this.code = code;
-    this.restorationFailed ||= this.busy || this.protectedEmptyMode !== undefined;
+    this.restorationFailed ||= this.busy || this.protectRetainedReference;
     if (this.failure === this.retiredFailure || this.failure?.outcome !== outcome || this.failure.code !== code)
       this.failure = { outcome, code };
   }
-  private async adopt(reference: RecoveryReference, runMode: ConnectedRunMode, generation: number, epoch: number) {
-    if (!this.commit({ reference, runMode, state: 'attempting' }) || !this.valid(epoch, generation)) return;
+  private failRestoration(outcome: Exclude<RecoveryOutcome, 'recovered'>, code: string, uncertain = false) {
+    if (this.commit({ ...this.saved, state: uncertain ? 'partial' : outcome, code }))
+      this.fail(outcome, code);
+  }
+  private async adopt(reference: RecoveryReference, snapshot: FeatureSnapshot, epoch: number) {
+    const { generation } = snapshot;
+    const { code: _code, ...saved } = this.saved!;
+    if (!this.commit({ ...saved, state: 'attempting' }) || !this.valid(epoch, generation)) return;
     const result = await this.request({ operation: 'recovery.recover', api_version: 1, reference }, generation);
     if (!this.valid(epoch, generation)) return;
-    const reply = result?.phase === 'completed' && record(result.reply) && same(result.reply.reference, reference)
+    const reply = result?.phase === 'completed' && (result.state === 'accepted' || result.state === 'rejected')
+      && record(result.reply) && same(result.reply.reference, reference)
       ? result.reply : undefined;
-    const replay = record(reply?.historical_replay) ? reply.historical_replay.status : undefined;
-    if (replay === 'displayed' || replay === 'incomplete') this.history = replay;
     const outcome = reply?.recovery_status as RecoveryOutcome;
-    if (outcome !== 'recovered' || result?.state !== 'accepted' || reply?.outcome_unknown !== false || reply.run_mode !== runMode) {
-      if (reply?.outcome_unknown === false && outcome !== 'recovered'
-        && !this.commit({ reference, runMode, state: 'eligible' })) return;
-      this.fail(reply?.outcome_unknown === false && recoveryOutcomes.includes(outcome) && outcome !== 'recovered' ? outcome : 'partial',
-        this.failureCode(reply, result?.code || 'RECOVERY_RECEIPT_UNVERIFIED'));
+    const runMode = reply?.run_mode;
+    if (outcome === 'recovered' && result?.state === 'accepted' && reply?.outcome_unknown === false
+      && isConnectedMode(runMode) && familyFor(runMode) === reference.family) {
+      const replay = record(reply.historical_replay) ? reply.historical_replay.status : undefined;
+      if (replay === 'displayed' || replay === 'incomplete') this.history = replay;
+      const connected = this.connectedResult(this.deferred);
+      const context: RecoveryRecord = { reference, runMode, state: 'eligible' };
+      this.confirmAdoption(context, same(connected.context, context) ? connected.lifecycle : undefined);
       return;
     }
-    this.history ??= 'unverified';
-    if (this.transport.ready && !await this.transport.ready()) {
-      if (this.valid(epoch, generation)) this.fail('partial', 'RECOVERY_CONNECTED_CONTEXT_UNVERIFIED');
-      return;
+    const code = this.failureCode(reply, result?.code || 'RECOVERY_RECEIPT_UNVERIFIED');
+    if (outcome === 'absent' && reply?.outcome_unknown === false) {
+      const current = await this.reconcileCurrent(snapshot, epoch);
+      if (!this.valid(epoch, generation)) return;
+      if (current?.context && !same(current.context.reference, reference)) {
+        if (!this.commit(current.context)) return;
+        this.fail('absent', code);
+        this.protectRetainedReference = false;
+        this.deferred = undefined;
+        this.applyConnected(current);
+        this.code = code;
+        return;
+      }
     }
-    const revision = this.revision;
-    const current = await this.readConnected(generation);
-    if (!this.valid(epoch, generation)) return;
-    const { context, lifecycle } = revision === this.revision ? current : this.connectedResult(this.deferred);
-    if (context?.runMode !== runMode || !same(context.reference, reference)) {
-      this.fail('partial', 'RECOVERY_CONNECTED_CONTEXT_UNVERIFIED');
-      return;
-    }
-    this.confirmAdoption(context, lifecycle);
+    const failure = outcome !== 'recovered' && recoveryOutcomes.includes(outcome) ? outcome : 'partial';
+    this.failRestoration(failure, code, reply?.outcome_unknown !== false || failure === 'partial');
   }
   private confirmAdoption(connected: RecoveryRecord, lifecycle?: ConnectedLifecycle) {
     if (this.commit(connected)) {
@@ -437,7 +407,7 @@ export class RunnerRecovery {
       this.verifiedLifecycle = lifecycle;
       this.deferred = undefined;
       this.dirty = false;
-      this.protectedEmptyMode = undefined;
+      this.protectRetainedReference = false;
     }
   }
   discard() { this.close(); this.saved = undefined; this.outcome = this.code = this.history = this.failure = undefined; }

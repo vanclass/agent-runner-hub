@@ -229,7 +229,7 @@ impl Capability {
             cap.lifecycle_version = None;
             cap.operations.retain(|op| op != "recovery.observe");
         }
-        (cap.version == 1 && ["recovery.reference", "recovery.recover"].iter().all(|op| cap.operations.iter().any(|v| v == op))
+        (cap.version == 1
             && value["reference_version"] == 1 && value["automatic_retry"] == false && value["instruction_replay"] == false
             && cap.families.iter().any(|family| matches!(family.as_str(), "direct-run" | "task-run" | "issue-run"))
             && includes("outcomes", &["recovered", "absent", "blocked", "identity_conflict", "interaction_required", "unverified", "partial"])).then_some(cap)

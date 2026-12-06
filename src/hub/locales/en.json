@@ -483,8 +483,6 @@
     "submissionResult": "{{detail}}",
     "submissionUnverified": "Instruction delivery is unconfirmed. Check the Runner before sending it again.",
     "recovery": "Workload recovery\n{{cause}}\n{{code}}",
-    "recoveryUnconfirmed": "Workload recovery is unconfirmed.\n{{cause}}\n{{code}}",
-    "recoveryEligibility": "Runner could not verify that the saved workload was eligible for recovery.",
     "recoveryInUse": "The saved workload is in use.",
     "historyIncomplete": "Runner restored only part of the terminal history.",
     "historyUnverified": "Terminal history restoration could not be confirmed.",
@@ -493,7 +491,7 @@
       "absent": "The referenced work was not found.",
       "blocked": "Runner blocked recovery.",
       "identity_conflict": "The retained and current work identities conflict.",
-      "interaction_required": "Respond to the Runner prompt to continue.",
+      "interaction_required": "Use /recover in this Runner and follow its prompts.",
       "unverified": "Recovery could not be verified.",
       "partial": "The recovery result is incomplete or unconfirmed."
     },

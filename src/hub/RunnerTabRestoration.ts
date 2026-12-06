@@ -33,9 +33,7 @@ export class RunnerTabRestoration {
 
   initialize(recovery: RunnerRecovery, tab?: RunnerTabRecord) {
     const restore = this.restored && tab?.launchOnOpen === true;
-    const historicalModes = [tab?.recoveryHint?.runMode, tab?.lastVerified?.runMode]
-      .filter((mode): mode is string => !!mode);
-    recovery.restore(tab?.recovery, restore, historicalModes);
+    recovery.restore(tab?.recovery, restore);
     if (restore && !tab?.recovery && tab?.recoveryHint) recovery.legacy();
   }
 

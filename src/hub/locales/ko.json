@@ -483,8 +483,6 @@
     "submissionResult": "{{detail}}",
     "submissionUnverified": "지시문 전송 여부를 확인할 수 없습니다. 다시 보내기 전에 Runner에서 결과를 확인하세요.",
     "recovery": "작업 복구\n{{cause}}\n{{code}}",
-    "recoveryUnconfirmed": "작업 복구 여부를 확인할 수 없습니다.\n{{cause}}\n{{code}}",
-    "recoveryEligibility": "저장된 작업이 복구 가능한지 확인하지 못했습니다.",
     "recoveryInUse": "저장된 작업이 사용 중입니다.",
     "historyIncomplete": "터미널 기록의 일부만 복원되었습니다.",
     "historyUnverified": "터미널 기록의 복원 여부를 확인할 수 없습니다.",
@@ -493,7 +491,7 @@
       "absent": "참조한 작업을 찾을 수 없습니다.",
       "blocked": "Runner가 복구를 차단했습니다.",
       "identity_conflict": "저장된 작업과 현재 작업의 식별 정보가 충돌합니다.",
-      "interaction_required": "계속하려면 Runner의 입력 요청에 응답하세요.",
+      "interaction_required": "이 Runner에서 /recover를 실행하고 안내에 따라 진행하세요.",
       "unverified": "복구 여부를 확인할 수 없습니다.",
       "partial": "복구가 일부만 완료되었거나 결과를 확인할 수 없습니다."
     },

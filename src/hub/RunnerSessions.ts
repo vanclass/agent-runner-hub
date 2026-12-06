@@ -149,10 +149,8 @@ export class RunnerSession {
   get recoveryFailureDetail() {
     const failure = this.control.recovery.failure;
     if (!failure) return;
-    const eligibilityUnverified = failure.code === 'RECOVERY_ELIGIBILITY_UNVERIFIED';
-    return msg(eligibilityUnverified ? 'lifecycle.recoveryUnconfirmed' : 'lifecycle.recovery', {
-      cause: msg(eligibilityUnverified ? 'lifecycle.recoveryEligibility'
-        : failure.code === 'RECOVERY_IN_USE' ? 'lifecycle.recoveryInUse' : recoveryMessages[failure.outcome]),
+    return msg('lifecycle.recovery', {
+      cause: msg(failure.code === 'RECOVERY_IN_USE' ? 'lifecycle.recoveryInUse' : recoveryMessages[failure.outcome]),
       code: failure.code,
     });
   }
@@ -340,8 +338,7 @@ export class RunnerSession {
       admitted ||= work.hasLiveObservation(attempt) || !!attempt.instruction;
     }
     if (recovery.busy) return;
-    if (recovery.outcome === 'recovered'
-      && this.control.observationFresh && this.tabRecord?.failure && !this.view.closing)
+    if (recovery.outcome === 'recovered' && this.tabRecord?.failure && !this.view.closing)
       this.confirmCrashRecovery();
     if (this.view.status !== 'running' || this.view.closing || this.recoveringCrash) return;
     if (admitted) {
@@ -1185,12 +1182,15 @@ export class RunnerSessions {
     return new Promise<RestartOutcome>((resolve, reject) => {
       const check = () => {
         if (!owns()) { unsubscribe(); resolve('removed'); return; }
+        const { busy, outcome } = session.control.recovery;
+        if (restore && !busy && outcome === 'recovered') {
+          unsubscribe(); resolve('context-restored'); return;
+        }
         if (session.view.detail || ['failed', 'exited'].includes(session.view.status)
           || session.control.connectionFailed) {
           unsubscribe(); reject(new HubError(session.view.detail || session.control.communicationDiagnostic || msg('restart.launchFailed')));
           return;
         }
-        const { busy, outcome } = session.control.recovery;
         if (busy) return;
         if (!restore || !outcome) {
           if (manual && restore && session.control.observationFresh) {
@@ -1203,12 +1203,7 @@ export class RunnerSessions {
           }
           return;
         }
-        if (session.view.status !== 'running' || !session.control.observationFresh) return;
-        if (outcome === 'recovered') {
-          if (!manual && !session.view.canSubmit) return;
-          unsubscribe();
-          resolve('context-restored');
-        } else {
+        if (session.view.status === 'running') {
           const detail = session.recoveryFailureDetail;
           if (!detail) return;
           const uncertain = outcome === 'partial' || outcome === 'unverified';

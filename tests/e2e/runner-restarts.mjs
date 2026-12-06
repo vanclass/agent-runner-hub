@@ -28,13 +28,14 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
     session_id: 'origin', generation_id: 'generation', thread_id: 'thread', resume_id: '', source_exec_run_id: 'exec' } };
   for (const [scenario, counter, code] of [
     ['adopted', 'contextRestored'], ['incomplete history', 'contextRestored'], ['unavailable history', 'contextRestored'],
-    ['mode only', 'restarted'], ['blocked', 'restorationFailed', 'RECOVERY_ELIGIBILITY_UNVERIFIED'],
+    ['mode only', 'restarted'], ['blocked', 'restorationFailed', 'RECOVERY_IN_USE'],
     ['uncertain', 'restorationUncertain', 'RECOVERY_RECEIPT_UNVERIFIED'],
   ]) {
     test(`global restart reports ${scenario} recovery separately from replacement launch`, async ({ page }) => {
       const exact = { ...context, history: scenario === 'incomplete history' ? 'incomplete' : scenario === 'unavailable history' ? null : 'displayed',
         observation: scenario === 'blocked' ? { ownership: 'in_use', disposition: 'in_use' } : undefined };
-      await owner(page, 1, { recoveryContexts: [exact], recoveryResults: scenario === 'uncertain' ? { 'pty-2': 'partial' } : {} });
+      await owner(page, 1, { recoveryContexts: [exact], recoveryResults: scenario === 'uncertain' ? { 'pty-2': 'partial' }
+        : scenario === 'blocked' ? { 'pty-2': 'blocked' } : {} });
       await page.evaluate(({ exact, scenario }) => {
         const original = window.__nativeFixture.sessions.get('pty-1');
         original.feature.config.current.run_mode = exact.runMode;
@@ -58,7 +59,7 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
         status: scenario === 'blocked' ? 'restoration-failed' : 'restoration-uncertain' }]);
       if (code) expect(batch.failures[0].detail).toMatchObject({
         key: scenario === 'blocked' ? 'restart.restorationFailed' : 'restart.restorationUncertain',
-        values: { detail: { key: scenario === 'blocked' ? 'lifecycle.recoveryUnconfirmed' : 'lifecycle.recovery', values: { code } } },
+        values: { detail: { key: 'lifecycle.recovery', values: { code } } },
       });
       const replacement = await page.evaluate(() => {
         const original = window.__originals[0], next = window.__restartOwner.get(original.view.id);

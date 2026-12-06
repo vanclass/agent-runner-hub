@@ -171,10 +171,6 @@ export class RunnerControl {
       run, controlTiming.completionMs, changed);
     this.recovery = new RunnerRecovery(undefined, false, {
       completionMs: controlTiming.completionMs,
-      ready: async () => !!await this.when(() => this.tabClosing || this.connectionFailed || this.observationFailed
-        || !this.recovery.busy ? false
-        : this.snapshot.state === 'ready' && this.snapshot.observationCurrent
-          && !this.snapshot.deliveryIncomplete ? true : undefined),
       matchesAdmittedWork: (mode, reference) => this.work.matchesAdmittedWork(mode, reference),
       submit: request => invoke<FeatureAdmission>('runner_feature', { id: this.id, request: { feature: 'recovery', request } }),
     }, changed);
@@ -300,8 +296,8 @@ export class RunnerControl {
     this.recovery.observe(snapshot.features, this.observationFresh && !this.tabClosing,
       !this.assignmentLocked && !this.attachmentLocked && !this.otherControlBusyWithoutRecovery()
         && !observation?.attention.foreground_interaction_active && !this.config.busy && !this.work.busy && !this.brief.busy,
-      observation?.run_mode,
-      observation?.attention.foreground_interaction_active || observation?.attention.account_setup_required);
+      observation?.execution.lifecycle_state === 'INTERACTIVE_READY',
+      observation?.attention.foreground_interaction_active === true);
     void this.work.syncSubmission();
     const brief = this.brief.result;
     if (brief?.status === 'unknown') void this.brief.reconcile(brief, this.attachmentLease);

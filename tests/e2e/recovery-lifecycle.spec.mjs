@@ -1,5 +1,38 @@
 import { test, expect } from '../../.project-config/managed/web-app-testing/fixture.mjs';
 
+test('Direct successor retains the outstanding recovery receipt through startup', async ({ page }) => {
+  await page.goto('/');
+  const observed = await page.evaluate(async () => {
+    const { RunnerRecovery } = await import('/src/hub/RunnerRecovery.ts');
+    const reference = { version: 1, family: 'direct-run', session_id: 'retained', generation_id: 'generation',
+      thread_id: 'thread', resume_id: '', source_exec_run_id: 'exec' };
+    const requests = [];
+    const snapshot = { generation: 7, recovery: { version: 1, operations: ['recovery.recover'],
+      families: ['direct-run'] }, results: [] };
+    const recovery = new RunnerRecovery({ reference, runMode: 'direct-run', state: 'eligible' }, true, {
+      completionMs: 1000, submit: async request => {
+        requests.push(request);
+        return { state: 'submitted', generation: 7, id: 12 };
+      },
+    }, () => true);
+    recovery.observe(snapshot, true, true);
+    await Promise.resolve();
+    recovery.invalidate();
+    const receipt = { feature: 'recovery', operation: 'recovery.recover', state: 'accepted', phase: 'completed',
+      reply: { reference, recovery_status: 'recovered', outcome_unknown: false, run_mode: 'pure-direct-run',
+        historical_replay: { status: 'displayed' } } };
+    recovery.observe({ ...snapshot, results: [{ ...receipt, id: 11 }] }, false, false);
+    const waiting = recovery.busy;
+    recovery.observe({ ...snapshot, results: [{ ...receipt, id: 12 }] }, false, false);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    return { reference, requests, waiting, outcome: recovery.outcome, saved: recovery.saved, history: recovery.history };
+  });
+  expect(observed.waiting).toBe(true);
+  expect(observed.requests).toEqual([{ operation: 'recovery.recover', api_version: 1, reference: observed.reference }]);
+  expect(observed).toMatchObject({ outcome: 'recovered', history: 'displayed',
+    saved: { reference: observed.reference, runMode: 'pure-direct-run', state: 'eligible' } });
+});
+
 test('connected observations retain verified state through conflict, storage failure and stale completion', async ({ page }) => {
   await page.goto('/');
   const observed = await page.evaluate(async () => {
@@ -20,7 +53,7 @@ test('connected observations retain verified state through conflict, storage fai
     }, () => workspace.save([{ ...tab, recovery: recovery.saved }]));
     const start = () => {
       recovery.invalidate();
-      recovery.observe(snapshot, true, true, 'task-run');
+      recovery.observe(snapshot, true, true);
     };
     const reply = async (reference_status, reference = null) => {
       const lifecycle = reference && { reference, lifecycle_version: 1, run_mode: 'task-run',
