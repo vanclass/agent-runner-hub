@@ -8,7 +8,7 @@ import { RunnerTabRestoration } from './RunnerTabRestoration';
 import type { RunnerHeaderMessage } from './RunnerHeaderMessages';
 import { RunnerInput } from './runnerInput';
 import { RunnerGeometry } from './runnerGeometry';
-import { RunnerControl, commandNamed, isRunnerCommand, typedRunArguments, type ControlSnapshot, type RunnerObservation } from './runnerControl';
+import { RunnerControl, commandNamed, isRunnerCommand, isWorkDeliveryCommand, typedRunArguments, type ControlSnapshot, type RunnerObservation } from './runnerControl';
 import { RunnerReferenceSelection } from './referenceSelection';
 import type { RunnerRemovalRisk, RunnerRemovalTarget, RunnerView } from './model';
 import { SingleEntry, idleReason, type EntryDefaults } from './singleEntry';
@@ -68,6 +68,7 @@ export class RunnerSession {
       ?? this.tabRecord?.lastVerified?.runMode ?? this.tabRecord?.recoveryHint?.runMode;
   }
   private readonly submissions = new SubmissionQueue();
+  private workSubmissionsPending = 0;
   readonly failedDrafts = new FailedSubmissionDrafts();
   private readonly receipts = new Map<SubmissionReceipt, { selection?: RunnerReferenceSelection;
     restore: (staged?: boolean, retainText?: boolean) => void; detail: RunnerView['detail'] }>();
@@ -463,26 +464,26 @@ export class RunnerSession {
   }
   get removalRisk(): RunnerRemovalRisk {
     const { control } = this;
-    const { activity, observation, deliveryIncomplete, results } = control.snapshot;
-    const work = control.work.activity;
+    const { activity, observation, deliveryIncomplete } = control.snapshot;
     if (this.disposed || this.terminationIssue || !this.process.running || !this.pty
       || this.view.status !== 'running' || !control.observationFresh || !observation || deliveryIncomplete
-      || activity === 'unknown' || !activity || work === 'unknown') return 'unknown';
-    if (this.view.submitting || this.submissionUncertain || control.config.uncertain || this.references.hasUncertainMutation
-      || results.some(result => result.state === 'outcome-unknown')) return 'unknown';
+      || activity === 'unknown' || !activity) return 'unknown';
     if (activity !== 'idle') return 'active';
     const connected = control.recovery.connectedLifecycle;
     if (connected && !connected.terminal)
       return control.recovery.saved?.runMode === observation.run_mode ? 'active' : 'unknown';
     const { execution, attention, issue_run_execution: issue, issue_run_user_action: userAction } = observation;
-    if (work === 'running' || execution.lifecycle_state !== 'INTERACTIVE_READY' || execution.owned_execution_alive !== false
+    if (execution.lifecycle_state !== 'INTERACTIVE_READY' || execution.owned_execution_alive !== false
       || execution.workflow_kind !== '' || attention.foreground_interaction_active || attention.account_setup_required
       || attention.restart_confirmation_required || attention.termination_confirmation_active
       || attention.awaiting_user_command_reason || attention.suspension_status !== 'inactive'
       || observation.run_mode === 'issue-run' && (issue && issue.status !== 'idle' || userAction && userAction.status !== 'not_required'))
       return 'unknown';
+    const work = control.work.observedActivity;
     if (work === 'attention') return 'active';
-    if (!control.work.inventoryCurrent || control.work.blocked || control.work.busy || control.pending
+    if (work === 'running' || work === 'unknown' || control.work.hasUnresolvedAttempts || control.work.writing
+      || this.workSubmissionsPending || control.workCommandUnresolved
+      || control.brief.busy || control.brief.blocked || control.typedRun.pending || control.typedRun.uncertain
       || this.recoveringCrash || control.recovery.busy || control.recovery.adoptionUnresolved) return 'unknown';
     return 'settled';
   }
@@ -744,6 +745,8 @@ export class RunnerSession {
         selection?.dispose();
       } else this.failedDrafts.retain(text, selection, this.references);
     };
+    const deliversWork = !command || isWorkDeliveryCommand(text);
+    if (deliversWork) this.workSubmissionsPending++;
     const submitted = this.submissions.enqueue(async () => {
       try {
         await this.deliveryReady(command, modeDependent);
@@ -757,8 +760,11 @@ export class RunnerSession {
       }
     });
     this.update({ submitting: true });
-    await submitted;
-    this.update({ submitting: this.submissions.pending });
+    try { await submitted; }
+    finally {
+      if (deliversWork) this.workSubmissionsPending--;
+      this.update({ submitting: this.submissions.pending });
+    }
   }
 
   private async deliverSubmission(text: string, run: string | undefined, brief: boolean,

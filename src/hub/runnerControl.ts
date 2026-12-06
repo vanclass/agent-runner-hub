@@ -29,6 +29,12 @@ export function typedRunArguments(text: string) {
   if (candidate === '/run') return '';
   if (candidate.length > 4 && candidate.startsWith('/run') && runnerWhitespace.test(candidate[4])) return candidate.slice(5);
 }
+export function isWorkDeliveryCommand(text: string) {
+  const candidate = runnerCommandCandidate(text);
+  const separator = candidate.search(runnerWhitespace);
+  const command = separator < 0 ? candidate : candidate.slice(0, separator);
+  return command === '/run' || command === '/resume' || command === '/recover';
+}
 
 export const controlTiming = Object.freeze({ refreshMs: 5000, completionMs: 65000 });
 // Matches the native clipboard staging security ceiling, not image discovery capacity.
@@ -87,7 +93,7 @@ export type ControlSnapshot = { state: 'connecting' | 'ready' | 'disconnected';
   generatedImagesSupported?: boolean; presentationSupported?: boolean; presentationGeneration?: number;
   terminalGeometrySupported?: boolean; terminalGeometryRecoverySupported?: boolean; features?: FeatureSnapshot };
 
-export type CommandAttempt = { admission: FeatureAdmission; result?: ControlResult;
+export type CommandAttempt = { admission: FeatureAdmission; result?: ControlResult; workDelivery: boolean;
   state: 'pending' | 'completed' | 'not-sent' | 'unknown' };
 
 export class RunnerControl {
@@ -112,6 +118,8 @@ export class RunnerControl {
   private commandAttempt?: CommandAttempt;
   private readonly commandAttempts = new Map<number, CommandAttempt>();
   private unidentifiedCommand = false;
+  private unidentifiedWorkCommand = false;
+  private workCommandsSending = 0;
   private refreshDiagnostic: HubText = '';
   private get observationDiagnostic(): HubText {
     const failure = this.snapshot.observationFailure;
@@ -138,6 +146,12 @@ export class RunnerControl {
   }
   get commandUnresolved() {
     return this.unidentifiedCommand || this.commandAttempts.size > 0;
+  }
+  get workCommandUnresolved() {
+    return this.workCommandsSending > 0 || this.unidentifiedWorkCommand
+      || [...this.commandAttempts.values()].some(attempt => attempt.workDelivery)
+      || this.snapshot.results.some(result => isWorkDeliveryCommand(result.command)
+        && ['sending', 'queued', 'pending-interaction', 'outcome-unknown'].includes(result.state));
   }
   hidden = new Set<string>();
   order: string[] = [];
@@ -428,10 +442,12 @@ export class RunnerControl {
   }
   private async sendCommand(id: string, text: string) {
     const generation = this.snapshot.features?.generation;
+    const workDelivery = isWorkDeliveryCommand(text);
+    if (workDelivery) this.workCommandsSending++;
     this.sending = true; this.changed();
     try {
       const admission = await invoke<FeatureAdmission>('runner_command', { id, command: text });
-      const attempt: CommandAttempt = { admission, state: admission.state === 'submitted' ? 'pending'
+      const attempt: CommandAttempt = { admission, workDelivery, state: admission.state === 'submitted' ? 'pending'
         : admission.state === 'not-sent' ? 'not-sent' : 'unknown' };
       this.commandAttempt = attempt;
       this.sending = false;
@@ -440,14 +456,20 @@ export class RunnerControl {
           this.commandAttempts.set(admission.id, attempt);
         else { attempt.state = 'unknown'; this.unidentifiedCommand = true; }
       } else if (admission.state === 'outcome-unknown') this.unidentifiedCommand = true;
-      this.observeCommand(); this.changed();
+      if (workDelivery && attempt.state === 'unknown') this.unidentifiedWorkCommand = true;
+      this.observeCommand();
       return attempt;
     }
     catch (reason) {
-      const attempt: CommandAttempt = { admission: { state: 'outcome-unknown', detail: String(reason) }, state: 'unknown' };
+      const attempt: CommandAttempt = { admission: { state: 'outcome-unknown', detail: String(reason) }, workDelivery, state: 'unknown' };
       this.commandAttempt = attempt;
       this.unidentifiedCommand = true;
-      this.sending = false; this.changed(); return attempt;
+      this.unidentifiedWorkCommand ||= workDelivery;
+      this.sending = false;
+      return attempt;
+    } finally {
+      if (workDelivery) this.workCommandsSending--;
+      this.changed();
     }
   }
   async interaction(request: InteractionRequest) {
@@ -516,6 +538,7 @@ export class RunnerControl {
     for (const [id, attempt] of this.commandAttempts) {
       if (attempt.admission.state !== 'submitted' || attempt.admission.generation !== this.snapshot.features?.generation) {
         attempt.state = 'unknown';
+        this.unidentifiedWorkCommand ||= attempt.workDelivery;
         this.commandAttempts.delete(id);
         continue;
       }

@@ -301,15 +301,13 @@ export class RunnerWork {
     this.inventoryUnverified = false;
   }
   get busy() { return !!this.waiting; }
-  get inventoryCurrent() { return this.coverage && this.discoverySupported && this.inventoryVerified; }
   get writing() { return this.waiting?.request.operation === 'work.submit'; }
   get activity(): WorkActivity {
+    return this.inventoryUnverified ? 'unknown' : this.observedActivity;
+  }
+  get observedActivity(): WorkActivity {
     const attempt = this.latest(this.attempts.filter(a => !isInputAttempt(a) && !a.notSent
       && !rejectedBeforeWork(a.submission) && (a.uncertain || !a.work?.terminal))) ?? this.current;
-    return this.activityFor(attempt);
-  }
-  private activityFor(attempt?: WorkAttempt): WorkActivity {
-    if (this.inventoryUnverified) return 'unknown';
     const work = attempt?.work;
     if (!attempt || attempt.notSent) return 'idle';
     if (attempt.uncertain || !work || work.state === 'unknown') return 'unknown';
@@ -323,7 +321,10 @@ export class RunnerWork {
     if (viewed && this.unread) { this.unread = false; this.changed(); }
   }
   get blocked() {
-    return this.inventoryUnverified || this.attempts.some(a => !a.notSent && !rejectedBeforeWork(a.submission)
+    return this.inventoryUnverified || this.hasUnresolvedAttempts;
+  }
+  get hasUnresolvedAttempts() {
+    return this.attempts.some(a => !a.notSent && !rejectedBeforeWork(a.submission)
       && (a.uncertain || !a.work?.terminal || a.work.outcome === 'unknown'));
   }
   get supported() {

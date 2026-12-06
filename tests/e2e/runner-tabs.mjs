@@ -393,13 +393,19 @@ export function registerRunnerTabs({ test, expect, transport, configure, create,
     });
   }
   for (const state of ['stale', 'unavailable', 'disconnected', 'contradictory', 'unresolved Work',
-    'unverified inventory', 'uncertain delivery']) {
+    'uncertain delivery', 'lost work-command admission']) {
     test(`runner tabs forces confirmation for ${state} despite an idle marker or no current Work`, async ({ page }) => {
-      const options = state === 'unverified inventory' ? { workOperations: ['work.submit', 'work.status'] } : {};
-      await ready(page, options);
+      await ready(page);
       if (state === 'unresolved Work') await assign(page);
       else await create(page);
       await disableConfirmation(page);
+      if (state === 'lost work-command admission') {
+        await page.evaluate(() => window.__nativeFixture.failWrite());
+        const composer = page.getByRole('textbox', { name: 'Runner instructions', exact: true });
+        await composer.fill('/run');
+        await composer.press('Enter');
+        await expect(page.getByText(/Fixture command admission receipt lost/).first()).toBeVisible();
+      }
       await page.evaluate(async ({ state, id }) => {
         const fixture = window.__nativeFixture, s = fixture.sessions.get(id);
         if (state === 'stale') s.control.unverified = true;
@@ -408,6 +414,7 @@ export function registerRunnerTabs({ test, expect, transport, configure, create,
         if (state === 'contradictory') s.control.observation.execution.owned_execution_alive = true;
         if (state === 'unresolved Work') s.control.activity = 'idle';
         if (state === 'uncertain delivery') s.control.results.push({ id: 950, command: '/run', state: 'outcome-unknown' });
+        if (state === 'lost work-command admission') s.control.results = [];
         await fixture.publish(id);
       }, { state, id: await activeFixtureSession(page) });
       const before = await closeEvidence(page);
@@ -418,6 +425,36 @@ export function registerRunnerTabs({ test, expect, transport, configure, create,
       await page.keyboard.press('Escape');
       await expect(invoker).toBeFocused();
       expect(await closeEvidence(page)).toEqual(before);
+    });
+  }
+  for (const close of ['Hub exit', 'tab close']) {
+    test(`verified idle Subagent Run allows ${close} with unavailable inventory and an ordinary command pending`, async ({ page }) => {
+      await ready(page, { tray: true, workOperations: ['work.submit', 'work.status'],
+        startupConfig: { 'pty-1': { current: { run_mode: 'subagent-run' } } } });
+      await create(page);
+      await disableConfirmation(page);
+      const own = row(page, 'Runner 1');
+      await expect(own.locator('.status-dot.idle')).toBeVisible();
+      await page.evaluate(() => window.__nativeFixture.pauseWrites());
+      try {
+        const composer = page.getByRole('textbox', { name: 'Runner instructions', exact: true });
+        await composer.fill('/status');
+        await composer.press('Enter');
+        await expect.poll(() => page.evaluate(() =>
+          window.__nativeFixture.sessions.get('pty-1').control.results.at(-1)?.state)).toBe('queued');
+        const before = await closeEvidence(page);
+        expect(before.requests).toEqual([]);
+        if (close === 'Hub exit') {
+          await closeButton(page);
+          await expect.poll(async () => (await tray(page)).commands.at(-1)).toBe('destroy');
+        } else {
+          await tabAction(own, 'close');
+          await expect(own).toHaveCount(0);
+          expect((await closeEvidence(page)).closed).toEqual(['pty-1']);
+        }
+        await expect(page.locator('dialog[open]')).toHaveCount(0);
+        expect(await closeEvidence(page)).toMatchObject({ reads: before.reads, requests: before.requests });
+      } finally { await page.evaluate(() => window.__nativeFixture.resumeWrites()); }
     });
   }
   test('runner tabs actual idle middle-click removes exact rows and selects next or Single Entry', async ({ page }) => {
