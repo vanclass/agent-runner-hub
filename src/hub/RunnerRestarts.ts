@@ -14,7 +14,6 @@ export type RestartTarget = Readonly<{
 type RestartItem = { id: string; name: string; target?: RestartTarget;
   state: Exclude<RestartOutcome, object> | RestorationProblem | 'running' | 'failed' | 'cancelled'; detail?: HubText;
   waiting?: { key?: string }; wasReady?: boolean };
-const replacementLimit = 2;
 
 function immutableDetail(detail: HubText): HubText {
   if (typeof detail === 'string') return detail;
@@ -34,8 +33,6 @@ export class RunnerRestarts {
   get pending() { return this.items.some(item => item.state === 'pending' || item.state === 'running'); }
   private outstanding(id: string) { return this.items.find(item => item.id === id && item.target); }
   state(id: string) { return this.outstanding(id)?.state; }
-  private get capacity() { return replacementLimit - this.items.filter(item => item.state === 'running').length; }
-  get hasCapacity() { return this.capacity > 0; }
   get snapshot() {
     const count = (state: RestartItem['state']) => this.items.filter(item => item.state === state).length;
     return { batch: this.batch, requested: this.requested, total: this.items.length, pending: count('pending'), running: count('running'),
@@ -89,17 +86,13 @@ export class RunnerRestarts {
   }
   private pump() {
     if (this.disposed) return;
-    // Native launches share host resources; at most two independent owners settle at once.
-    let capacity = this.capacity;
     for (const item of this.items) {
-      if (!capacity) break;
       const target = item.target;
       if (item.state !== 'pending' || !target) continue;
       const ready = target.ready(), observation = target.revalidation?.();
       const becameReady = !observation && item.wasReady === false && ready;
       item.wasReady = ready;
       if (!ready || item.waiting && !becameReady && observation === item.waiting.key) continue;
-      --capacity;
       item.state = 'running';
       void this.run(item, target);
     }

@@ -3,10 +3,77 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { defineNativeCase } from '../../../tools/native-probe/case.mjs';
 import { HubActions } from './hub-actions.mjs';
-import { readyInstalledHub, visibleConnection } from './runner-flow.mjs';
+import { mountedRunner } from './mounted-runner.mjs';
+import { executionReleased } from './runner-observations.mjs';
+import { ownedConnection, readyInstalledHub, visibleConnection } from './runner-flow.mjs';
 
 const ordered = inventory => inventory.domains.flatMap(domain => domain.tabs.map(tab => tab.id));
 const identity = connection => ({ tab: connection.tab, session: connection.session, generation: connection.generation });
+
+async function traceRestartRequests(browser) {
+  await browser.execute(() => {
+    const fetch = window.fetch;
+    const ipc = window.ipc, postMessage = ipc?.postMessage;
+    const commands = ['pty_close', 'pty_open', 'pty_resize', 'runner_terminal_geometry'];
+    const requests = [];
+    function record(command, body) {
+      if (!commands.includes(command)) return;
+      requests.push({ command, id: body?.id ?? null });
+    }
+    window.fetch = function(input, options) {
+      const command = commands.find(name => input === window.__TAURI_INTERNALS__.convertFileSrc(name, 'ipc'));
+      if (command) record(command, JSON.parse(options.body));
+      return fetch.call(this, input, options);
+    };
+    if (ipc) ipc.postMessage = function(raw) {
+      const message = JSON.parse(raw);
+      record(message.cmd, message.payload);
+      return postMessage.call(this, raw);
+    };
+    window.__restartRequests = { requests, restore() {
+      window.fetch = fetch;
+      if (ipc) ipc.postMessage = postMessage;
+    } };
+  });
+}
+
+async function waitForStandby(browser, hub, runnerRoot, excluded) {
+  let standby;
+  await hub.wait(async () => {
+    const ids = await browser.execute(() => Object.keys(window.__wg3Observation.snapshots));
+    const candidates = ids.filter(id => !excluded.includes(id));
+    if (candidates.length !== 1) return false;
+    standby = await ownedConnection(browser, runnerRoot, candidates[0]);
+    return executionReleased(standby.snapshot);
+  }, 'An independent standby Runner was not ready');
+  return standby;
+}
+
+async function observeRestartPanel(browser, hub) {
+  const { tabs, dom } = hub;
+  const geometry = () => mountedRunner(browser, 'geometry-state');
+  let baseline;
+  await hub.wait(async () => {
+    baseline = await geometry();
+    return baseline && !baseline.fitting && !baseline.suspended &&
+      baseline.fit?.rows === baseline.rows && baseline.fit?.cols === baseline.cols;
+  }, 'Original terminal geometry did not settle');
+  const dimensions = ({ width, height, rows, cols }) => ({ width, height, rows, cols });
+  await traceRestartRequests(browser);
+  await tabs.restartAll();
+  const states = [];
+  for (const expanded of [true, false, true]) {
+    if (states.length) await dom.click('.operation-toggle');
+    const state = await browser.waitUntil(async () => {
+      const progress = await tabs.inspectRestartProgress();
+      return progress?.expanded === expanded && progress.fits && progress;
+    }, { timeoutMsg: 'The restart panel did not expose the requested visible state' });
+    assert.deepEqual(dimensions(await geometry()), dimensions(baseline));
+    states.push(state);
+  }
+  assert.ok(states.some(state => state.statuses.filter(status => status === 'running').length >= 3));
+  return { geometry: dimensions(baseline), states };
+}
 
 export function backgroundWorkspace(runnerRoot) {
   return defineNativeCase({
@@ -96,24 +163,41 @@ export function backgroundWorkspace(runnerRoot) {
       assert.ok((await hub.dom.state(await tabs.rowSelector(second) + ' .nav-row')).focused);
       await hub.dom.key(await tabs.rowSelector(first) + ' .nav-row', 'F9', { code: 'F9' });
       assert.ok((await tabs.inventory()).singleEntry, 'Configured shortcut must select Single Entry');
+      // Keep a live terminal mounted while the other Runners replace their processes.
+      const guard = await tabs.add('runner');
+      const guarded = await visibleConnection(browser, runnerRoot);
+      await hub.attachments.dropPaths('runner', [path.join(runnerRoot, 'src/runner/__main__.py')]);
+      await hub.wait(async () => (await hub.attachments.inventory('runner'))?.items.length === 1,
+        'The staged attachment did not hold the observed Runner pending');
+      const originals = [firstConnection.session, secondConnection.session];
+      const standby = await waitForStandby(browser, hub, runnerRoot, [...originals, guarded.session]);
       const sequence = (await logs.history()).records.at(-1)?.sequence ?? 0;
-
-      await tabs.restartAll();
-      let lastProgress;
-      const inspectProgress = async () => {
-        const progress = await tabs.inspectRestartProgress();
-        if (progress) lastProgress = progress;
-        return progress?.expanded && progress.fits &&
-          progress.statuses.some(status => status === 'pending' || status === 'running');
-      };
-      try {
-        await hub.wait(inspectProgress, 'The operation panel did not expose in-viewport restart details');
-      } catch (cause) {
-        throw new Error(cause.message + ' · last observation ' + JSON.stringify(lastProgress ?? null), { cause });
-      }
-      await hub.wait(async () => (await tabs.restartStatus()).pending === false, 'Global Runner restart did not settle');
+      const panel = await observeRestartPanel(browser, hub);
+      await hub.wait(async () => {
+        const statuses = (await tabs.inspectRestartProgress())?.statuses;
+        return statuses?.length === 1 && statuses[0] === 'pending';
+      }, 'Eligible Runners did not finish while the attachment kept its Runner pending');
+      const requests = await browser.execute(() => {
+        const trace = window.__restartRequests;
+        trace.restore();
+        delete window.__restartRequests;
+        return trace.requests;
+      });
+      const firstOpen = requests.findIndex(request => request.command === 'pty_open');
+      assert.ok(firstOpen >= 3, 'Three real PTY closes must start before the first replacement launch');
+      assert.deepEqual(requests.slice(0, firstOpen).filter(request => request.command === 'pty_close')
+        .map(request => request.id).sort(), [...originals, standby.session].sort());
+      assert.deepEqual(requests.filter(request => ['pty_resize', 'runner_terminal_geometry'].includes(request.command)), [],
+        'The overlay must send no PTY geometry requests while the mounted terminal remains active');
+      assert.equal(await observations.exited(guarded.session), false);
+      assert.equal((await hub.attachments.inventory('runner')).items[0].name, '__main__.py');
+      await tabs.openMenu(guard);
+      await hub.dom.click('.hub-context-menu [data-context-item="pending"]');
       assert.deepEqual((await tabs.restartStatus()).failures, []);
       assert.equal((await tabs.restartStatus()).presented, false, 'Successful results must clear the operation panel');
+      await tabs.requestRemoval(guard);
+      await tabs.confirmRemoval();
+      await hub.wait(() => observations.exited(guarded.session), 'The attachment fixture Runner did not exit');
       await hub.wait(async () => (await logs.history()).records.some(r => r.sequence > sequence && r.operation === 'runner-restarted'),
         'Global Runner restart did not commit its lifecycle log');
       const history = await logs.history();
@@ -142,7 +226,10 @@ export function backgroundWorkspace(runnerRoot) {
         prefs.singleEntry.target = stale;
         localStorage.setItem(key, JSON.stringify(prefs));
       }, first, second, stale, workspace);
-      return { first, second, replaced, scroll, obsolete, missing, diagnostic, savedMode, secondTarget, stale };
+      assert.equal(await observations.exited(standby.session), true);
+      const newStandby = await waitForStandby(browser, hub, runnerRoot, [...originals, standby.session, ...replaced.map(r => r.session)]);
+      return { first, second, replaced, scroll, obsolete, missing, diagnostic, savedMode, secondTarget, stale,
+        panel, requests, standby: standby.session, newStandby: newStandby.session };
     },
     async afterRestart(browser, before) {
       const hub = new HubActions(browser);

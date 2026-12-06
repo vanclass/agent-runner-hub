@@ -1137,7 +1137,7 @@ export class RunnerSessions {
     const session = this.sessions.get(id);
     if (!session || session.view.closing || session.recoveringCrash || session.showRecover
       || !['starting', 'running'].includes(session.view.status)) return undefined;
-    return session.restartReady && this.restarts.hasCapacity ? 'ready' : 'deferred';
+    return session.restartReady ? 'ready' : 'deferred';
   }
   restartRunner(id: string) {
     const session = this.sessions.get(id);

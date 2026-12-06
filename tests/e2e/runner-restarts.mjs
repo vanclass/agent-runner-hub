@@ -461,7 +461,7 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
     await cleanup(page);
   });
 
-  test('global restart appends new targets, preserves two slots and skips running and settled items', async ({ page }) => {
+  test('global restart admits all ready targets and isolates replacement failure across repeated requests', async ({ page }) => {
     await owner(page, 3);
     await page.evaluate(() => {
       window.__releases = [];
@@ -474,25 +474,46 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
       }
       window.__restartOwner.restartAll();
     });
-    await expect.poll(async () => (await snapshot(page)).items.map(item => item.status)).toEqual(['running', 'running', 'pending']);
+    await expect.poll(async () => (await snapshot(page)).items.map(item => item.status)).toEqual(['running', 'running', 'running']);
     await page.evaluate(async () => {
       const owner = window.__restartOwner;
-      const { launched } = owner.create('/fixture/install');
+      const { session, launched } = owner.create('/fixture/install');
+      window.__additionalRunner = session.view.id;
       await launched;
+      await session.control.fresh();
+      await session.references.verifyAssignment();
+    });
+    await expect.poll(() => page.evaluate(() => window.__restartOwner.restartState(window.__additionalRunner))).toBe('ready');
+    await page.evaluate(() => {
+      const owner = window.__restartOwner;
       owner.restartAll();
       owner.restartAll();
     });
-    expect(await page.evaluate(() => window.__releases.map(item => item.index))).toEqual([0, 1]);
-    await page.evaluate(() => window.__releases[0].resolve());
+    expect(await page.evaluate(() => window.__releases.map(item => item.index))).toEqual([0, 1, 2]);
     await expect.poll(async () => (await snapshot(page)).items.map(item => item.status))
-      .toEqual(['restarted', 'running', 'running', 'pending']);
+      .toEqual(['running', 'running', 'running', 'restarted']);
+    await page.evaluate(() => {
+      const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
+      native.invoke = (command, args) => {
+        if (command === 'pty_close' && args.id === 'pty-1') {
+          native.invoke = invoke;
+          throw new Error('Fixture close failed');
+        }
+        return invoke(command, args);
+      };
+      window.__restartOwner.restartAll();
+      window.__releases[0].resolve();
+    });
+    await expect.poll(async () => (await snapshot(page)).items.map(item => item.status))
+      .toEqual(['failed', 'running', 'running', 'restarted']);
     await page.evaluate(() => {
       window.__restartOwner.restartAll();
-      window.__releases.forEach(item => item.resolve());
+      window.__releases.slice(1).forEach(item => item.resolve());
     });
-    await expect.poll(async () => (await snapshot(page)).restarted).toBe(4);
+    await expect.poll(async () => (await snapshot(page)).items.map(item => item.status))
+      .toEqual(['failed', 'restarted', 'restarted', 'restarted']);
     expect(await page.evaluate(() => [window.__releases.map(item => item.index), [...window.__nativeFixture.closed].sort(),
-      window.__nativeFixture.count()])).toEqual([[0, 1, 2], ['pty-1', 'pty-2', 'pty-3', 'pty-4'], 8]);
+      window.__nativeFixture.count()])).toEqual([[0, 1, 2], ['pty-2', 'pty-3', 'pty-4'], 7]);
     await cleanup(page);
   });
 
@@ -766,9 +787,10 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
           await s.control.work.refreshInventory();
         }
         if (reason === 'input-unknown') {
-          f.control.observation.attention.foreground_interaction_active = true;
-          await s.control.fresh(); s.setDraft('unsent answer'); window.__nativeFixture.failWrite();
-          try { await s.submit(); } catch {}
+          s.setDraft('/status');
+          window.__nativeFixture.failWrite();
+          await s.submit();
+          if (!s.submissionUncertain) throw new Error('Fixture did not establish uncertain command delivery');
         }
         if (reason === 'reference-unknown') f.control.references.results.push({ id: 100, operation: 'references.register', state: 'outcome-unknown' });
         await s.control.fresh(); window.__restartOwner.restartAll();
@@ -777,7 +799,9 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
       expect((await snapshot(page)).pending).toBe(1);
       expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual(['pty-2']);
       expect(await page.evaluate(() => window.__restartOwner.restartAll())).toBe(true);
-      if (reason === 'attachment') expect(await page.evaluate(() => window.__originals[0].references.paths)).toEqual(['/fixture/unsent.png']);
+      if (reason === 'attachment') expect(await page.evaluate(() =>
+        window.__originals[0].references.candidates.map(({ path, phase }) => ({ path, phase }))))
+        .toEqual([{ path: '/fixture/unsent.png', phase: 'staged' }]);
       await cleanup(page);
     });
   }
