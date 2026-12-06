@@ -36,6 +36,43 @@ async function observePanelHeights(browser, { settings, dom }) {
   return observations;
 }
 
+async function observeWorkHistory(hub) {
+  const { browser, settings, dom } = hub;
+  await settings.openMenu('work');
+  const entries = await browser.execute(() =>
+    [...document.querySelectorAll('#application-menu-panel [data-menu-item]')]
+      .map(item => [item.dataset.menuItem, item.getAttribute('aria-label')]));
+  assert.deepEqual(entries, [['notification-sounds', '알림'], ['workloads', '작업 이력']]);
+  if (process.platform !== 'win32') {
+    await dom.click('.application-menu-shield');
+    return { entries };
+  }
+
+  const label = 'workload-management';
+  const visible = () => browser.execute(label =>
+    window.__TAURI_INTERNALS__.invoke('plugin:window|is_visible', { label }), label);
+  assert.ok(!(await browser.getWindowHandles()).includes(label), 'Workload Management already exists');
+  await dom.click('#application-menu-panel [data-menu-item="workloads"]');
+  await hub.wait(async () => (await browser.getWindowHandles()).includes(label), 'Workload Management did not open');
+  await browser.switchToWindow(label);
+  try {
+    const control = '.workload-filters select[aria-label="검색 범위"]';
+    await hub.wait(async () => {
+      const state = await dom.state(control);
+      return state && !state.disabled && state.rect.width > 0 && state.rect.height > 0;
+    }, 'Workload Management Discovery control did not become ready');
+    assert.equal((await dom.state(control)).value, 'history');
+    assert.equal(await visible(), true, 'Workload Management is hidden');
+  } finally {
+    await browser.closeWindow();
+    await browser.switchToWindow('main');
+  }
+  await hub.wait(async () => !(await browser.getWindowHandles()).includes(label) || !await visible(),
+    'Workload Management remained visible after close');
+  assert.ok(await dom.state('[data-menu-trigger="work"]'), 'Main Hub menu unavailable after closing Workload Management');
+  return { entries, label, discovery: 'history', visible: true, closed: true };
+}
+
 export const menuPresentation = runnerRoot => defineNativeCase({
   id: 'menu-presentation', presentation: 'nonactivating',
   ready: browser => readyInstalledHub(browser, runnerRoot),
@@ -62,7 +99,7 @@ export const menuPresentation = runnerRoot => defineNativeCase({
         itemHeight: installation.getBoundingClientRect().height,
       };
     });
-    assert.deepEqual(menu.labels, ['러너', '프로젝트', '작업 이력', '도구', '보기', '설정', '도움말']);
+    assert.deepEqual(menu.labels, ['러너', '프로젝트', '작업', '도구', '보기', '설정', '도움말']);
     assert.equal(menu.installation, (await hub.installationState()).saved);
     assert.ok(menu.shownPath && menu.active && menu.fits, JSON.stringify(menu));
     assert.ok(menu.itemHeight >= 32 && menu.itemHeight <= 36);
@@ -103,6 +140,7 @@ export const menuPresentation = runnerRoot => defineNativeCase({
         assert.equal(panel.overflowY, 'auto', detail);
       }
     }
+    const workHistory = await observeWorkHistory(hub);
     await settings.openMenu('help');
     await dom.click('[data-menu-item="preview"]');
     const guide = await browser.execute(() => {
@@ -119,6 +157,6 @@ export const menuPresentation = runnerRoot => defineNativeCase({
     assert.ok(guide.fits && guide.width >= 460 && guide.width <= 520);
     assert.deepEqual(guide.tags, ['image', 'text', 'pdf', 'archive'].map(category => formats.filter(format => format.category === category)
       .flatMap(({ extensions, filenames }) => [...(extensions ?? []).map(ext => '.' + ext), ...(filenames ?? [])])));
-    return { menu, placements, panelHeights, guide };
+    return { menu, placements, panelHeights, workHistory, guide };
   }
 });
