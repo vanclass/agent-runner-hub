@@ -17,13 +17,14 @@ import {
 
 export type NotificationSoundSettingsProps = {
   desktopNotifications: Pick<ReturnType<typeof useDesktopNotifications>, 'settings' | 'setEnabled' | 'setDisplay'>;
-  preferences: Pick<HubPreferences, 'desktopWorkCopyRevision' | 'desktopWorkActivateHub' | 'update'>;
+  preferences: Pick<HubPreferences, 'desktopWorkCopyRevision' | 'desktopWorkActivateHub' | 'workCompletionUrlEnabled' | 'update'>;
+  onCompletionUrlEnabled: (enabled: boolean) => void;
   selections: NotificationSoundSelections;
   player: NotificationSoundPlayer;
   onSave: (category: NotificationCategory, sound: NotificationSound) => void;
 };
 
-export function NotificationSoundSettings({ desktopNotifications, preferences, selections, player, onSave, onBack, flyout }: NotificationSoundSettingsProps & {
+export function NotificationSoundSettings({ desktopNotifications, preferences, onCompletionUrlEnabled, selections, player, onSave, onBack, flyout }: NotificationSoundSettingsProps & {
   onBack: () => void; flyout?: boolean;
 }) {
   const { t } = useHubTranslation();
@@ -39,7 +40,8 @@ export function NotificationSoundSettings({ desktopNotifications, preferences, s
   return <>
     <MenuPanel label={t('notificationSounds.title')} flyout={flyout}>
       <MenuItem id="back" label={t('menu.back')} icon="‹" onSelect={onBack} />
-      {desktopNotificationsAvailable() && <DesktopNotificationSettings {...desktopNotifications} preferences={preferences} />}
+      {desktopNotificationsAvailable() && <DesktopNotificationSettings {...desktopNotifications}
+        preferences={preferences} onCompletionUrlEnabled={onCompletionUrlEnabled} />}
       {desktopNotificationsAvailable() && <div className="notification-menu-heading">{t('desktopNotifications.sounds')}</div>}
       {notificationSoundCategories.map(item => {
         const sound = selectedNotificationSound(selections, item.id);
@@ -56,8 +58,8 @@ export function NotificationSoundSettings({ desktopNotifications, preferences, s
   </>;
 }
 
-function DesktopNotificationSettings({ settings, setEnabled, setDisplay, preferences }:
-  NotificationSoundSettingsProps['desktopNotifications'] & Pick<NotificationSoundSettingsProps, 'preferences'>) {
+function DesktopNotificationSettings({ settings, setEnabled, setDisplay, preferences, onCompletionUrlEnabled }:
+  NotificationSoundSettingsProps['desktopNotifications'] & Pick<NotificationSoundSettingsProps, 'preferences' | 'onCompletionUrlEnabled'>) {
   const { t } = useHubTranslation();
   const heading = useId();
   const monitorLabel = useId();
@@ -93,6 +95,8 @@ function DesktopNotificationSettings({ settings, setEnabled, setDisplay, prefere
         preferences.update({ desktopWorkCopyRevision: !copyRevision });
         setCopyRevision(preferences.desktopWorkCopyRevision);
       }} />
+    <MenuItem id="work-completion-url" label={t('completionUrl.title')} checked={preferences.workCompletionUrlEnabled}
+      onSelect={() => onCompletionUrlEnabled(!preferences.workCompletionUrlEnabled)} />
     <MenuItem id="work-activate-hub" label={t('desktopNotifications.activateHub')} checked={activateHub}
       onSelect={() => {
         preferences.update({ desktopWorkActivateHub: !activateHub });

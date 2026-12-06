@@ -1,0 +1,227 @@
+import { appItem, chooseAppPreference, openAppEntry } from './application-menu.mjs';
+import { activeFixtureSession, tabAction } from './runner-tab-actions.mjs';
+
+const ordinary = 'https://example.org/finished';
+const conversation = 'https://chatgpt.com/c/12345678-1234-1234-1234-123456789abc';
+const projectConversation = conversation.replace('/c/', '/g/g-p-disposable/c/');
+const button = page => page.locator('.work-url-bookmark');
+const dialog = page => page.locator('.work-url-dialog[open]');
+const field = page => dialog(page).locator('input');
+const trigger = page => dialog(page).locator('select');
+const home = page => page.locator('.nav-row.single-entry').click();
+const row = (page, index = 0) => page.locator('.runner-row').nth(index);
+const runner = (page, index) => row(page, index).locator('.nav-row').click();
+const storedTabs = page => page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).tabs);
+const dismissMenu = page => page.locator('.application-menu-shield').click({ position: { x: 1200, y: 620 } });
+
+async function settings(page) { await openAppEntry(page, 'work', 'notification-sounds'); }
+
+async function configureUrl(page, url, mode) {
+  await button(page).click();
+  await field(page).fill(url);
+  await trigger(page).selectOption(mode);
+  await dialog(page).getByRole('button', { name: 'Save', exact: true }).click();
+}
+
+export function registerWorkCompletionUrl({ test, expect, transport, configure, create }) {
+  test('completion URL settings are independent, localized and restored by stable tab identity', async ({ page }) => {
+    await transport(page);
+    await configure(page);
+    await expect(button(page)).toHaveCount(0);
+    await settings(page);
+    const toggle = appItem(page, 'work-completion-url');
+    await expect(toggle).toHaveAttribute('aria-checked', 'false');
+    await expect(page.locator('[data-menu-item="work-copy-revision"] + [data-menu-item="work-completion-url"]')).toBeVisible();
+    await toggle.click();
+    await dismissMenu(page);
+    await expect(button(page)).toBeVisible();
+    await expect(button(page)).not.toHaveClass(/configured/);
+    await button(page).click();
+    await expect(trigger(page)).toHaveValue('none');
+    await dialog(page).getByRole('button', { name: 'Cancel' }).click();
+
+    await create(page);
+    const viewport = () => page.locator('.terminal-host').boundingBox();
+    const original = await viewport();
+    await configureUrl(page, projectConversation, 'send-revision');
+    await expect(button(page)).toHaveClass(/configured/);
+    await expect(button(page)).toHaveAttribute('title', projectConversation);
+
+    await create(page);
+    await button(page).click();
+    await expect(trigger(page)).toHaveValue('send-revision');
+    await expect(field(page)).toHaveValue('');
+    await field(page).fill(ordinary);
+    await dialog(page).getByRole('button', { name: 'Save' }).click();
+    await expect(dialog(page).getByRole('alert')).toBeVisible();
+    await trigger(page).selectOption('none');
+    await page.keyboard.press('Escape');
+    await expect(button(page)).not.toHaveClass(/configured/);
+
+    await home(page);
+    await button(page).click();
+    await expect(trigger(page)).toHaveValue('none');
+    await dialog(page).getByRole('button', { name: 'Cancel' }).click();
+    await configureUrl(page, ordinary, 'none');
+    await runner(page, 1);
+    await button(page).click();
+    await expect(trigger(page)).toHaveValue('send-revision');
+    await expect(field(page)).toHaveValue('');
+    await dialog(page).getByRole('button', { name: 'Cancel' }).click();
+
+    await runner(page, 0);
+    await settings(page);
+    await toggle.click();
+    await dismissMenu(page);
+    await expect(button(page)).toHaveCount(0);
+    await expect.poll(viewport).toEqual(original);
+    await page.reload();
+    await expect(button(page)).toHaveCount(0);
+    await settings(page);
+    await toggle.click();
+    await dismissMenu(page);
+    await runner(page, 0);
+    await expect(button(page)).toHaveAttribute('title', projectConversation);
+    const originalPty = await activeFixtureSession(page);
+    await tabAction(row(page), 'ready');
+    await expect.poll(() => activeFixtureSession(page)).not.toBe(originalPty);
+    await expect(button(page)).toHaveAttribute('title', projectConversation);
+    await home(page);
+    await expect(button(page)).toHaveAttribute('title', ordinary);
+
+    await chooseAppPreference(page, 'view', 'theme', 'black');
+    await chooseAppPreference(page, 'settings', 'language', 'ko');
+    await dismissMenu(page);
+    await expect(page.locator('.hub')).toHaveAttribute('data-theme', 'black');
+    await expect(button(page)).toHaveAccessibleName('작업 완료 URL 연동');
+    await button(page).click();
+    await expect(trigger(page).locator('option')).toHaveText(['없음', '리비전 보내기']);
+    await dialog(page).getByRole('button', { name: '초기화' }).click();
+    await expect(field(page)).toHaveValue('');
+    await dialog(page).getByRole('button', { name: '저장' }).click();
+    await expect(button(page)).not.toHaveClass(/configured/);
+
+    const [first, second] = await storedTabs(page);
+    await tabAction(row(page), 'close');
+    if (await page.locator('.tab-close-dialog').isVisible()) {
+      await page.locator('.tab-close-actions button').last().click();
+    }
+    await expect.poll(() => storedTabs(page)).toEqual([expect.objectContaining({ id: second.id })]);
+    expect(first.workCompletionUrl).toEqual({ url: projectConversation, trigger: 'send-revision' });
+  });
+
+  test('completion URL Single Entry transfers configured and empty snapshots to the assigned Runner', async ({ page }) => {
+    await transport(page);
+    await configure(page);
+    await settings(page);
+    await appItem(page, 'work-completion-url').click();
+    await dismissMenu(page);
+    await configureUrl(page, projectConversation, 'send-revision');
+    await page.locator('textarea[data-instruction]').fill('assign configured URL');
+    await page.locator('textarea[data-instruction]').press('Enter');
+    await expect.poll(() => storedTabs(page)).toEqual([expect.objectContaining({
+      workCompletionUrl: { url: projectConversation, trigger: 'send-revision' },
+    })]);
+    const [assigned] = await storedTabs(page);
+    await home(page);
+    await expect(button(page)).not.toHaveClass(/configured/);
+    await button(page).click();
+    await expect(trigger(page)).toHaveValue('send-revision');
+    await dialog(page).getByRole('button', { name: 'Cancel' }).click();
+
+    await create(page);
+    await configureUrl(page, ordinary, 'none');
+    const [, idle] = await storedTabs(page);
+    await home(page);
+    await chooseAppPreference(page, 'runner', 'allocation', 'reuse-idle');
+    await dismissMenu(page);
+    await page.locator('textarea[data-instruction]').fill('assign empty URL');
+    await page.locator('textarea[data-instruction]').press('Enter');
+    await expect.poll(() => storedTabs(page)).toEqual([
+      expect.objectContaining({ id: assigned.id, workCompletionUrl: { url: projectConversation, trigger: 'send-revision' } }),
+      expect.objectContaining({ id: idle.id, workCompletionUrl: { url: '', trigger: 'send-revision' } }),
+    ]);
+    await expect(button(page)).not.toHaveClass(/configured/);
+    await button(page).click();
+    await expect(trigger(page)).toHaveValue('send-revision');
+  });
+
+  test('completion URL popup uses click-time originating tab and captured publication with ordered actions', async ({ page }) => {
+    await transport(page);
+    await configure(page);
+    await settings(page);
+    await appItem(page, 'notification-popups').click();
+    await appItem(page, 'work-completion-url').click();
+    await dismissMenu(page);
+    await create(page);
+    const first = await activeFixtureSession(page);
+    await create(page);
+    await configureUrl(page, ordinary, 'none');
+    const cards = () => page.evaluate(() => window.exportFixture.cards);
+    const actions = () => page.evaluate(() => window.exportFixture.actions);
+    async function completion(id, published) {
+      await page.evaluate(async ({ first, id, published }) => {
+        const { terminalWork } = await import('/tests/fixtures/work.ts');
+        const fixture = window.__nativeFixture;
+        const work = terminalWork(id, id, published ? {
+          run_mode: 'task-run', work_id: { kind: 'task', id: String(id) },
+        } : {});
+        fixture.notify(first, 'work.changed', { change: 'created', work });
+        fixture.notify(first, 'work.changed', { change: 'updated', work: {
+          ...work, event_id: id + 1, state: 'succeeded', terminal: true, outcome: 'succeeded',
+          ...(published ? { result: { published_revision: published }, owner: 'task_completion' } : {}),
+        } });
+      }, { first, id, published });
+      await expect.poll(cards).toHaveLength(1);
+      expect(await actions()).toEqual([]);
+    }
+    async function clickAndCheck(expected) {
+      await page.evaluate(() => {
+        const { cards, settings } = window.exportFixture;
+        return window.exportEvent('desktop-notification-clicked', { id: cards[0].id, generation: settings.generation });
+      });
+      await expect.poll(cards).toEqual([]);
+      await expect.poll(actions).toEqual(expected);
+      await page.evaluate(() => { window.exportFixture.actions = []; });
+    }
+    const activate = ['activate_hub', {}];
+    const browser = (url, revision) => ['work_completion_url', { url, revision }];
+    const copy = revision => ['plugin:clipboard-manager|write_text', { label: undefined, text: revision }];
+    await completion(10, 'empty');
+    await clickAndCheck([activate]);
+    await configureUrl(page, ordinary, 'none');
+    await completion(20, 'open-only');
+    await runner(page, 1);
+    await clickAndCheck([activate, browser(ordinary)]);
+    await expect(row(page).locator('.nav-row')).toHaveAttribute('aria-current', 'page');
+
+    await configureUrl(page, conversation, 'send-revision');
+    await completion(30, null);
+    await clickAndCheck([activate, browser(conversation)]);
+    const revision = '  exact-revision  ';
+    await completion(40, revision);
+    await runner(page, 1);
+    await clickAndCheck([copy(revision), activate, browser(conversation, revision)]);
+    await page.evaluate(() => { window.exportFixture.clipboardRejected = true; });
+    await completion(50, 'clipboard-failure');
+    await clickAndCheck([copy('clipboard-failure'), activate]);
+    await expect.poll(() => page.evaluate(() => window.__nativeFixture.logRecords.some(
+      record => record.code === 'WORK_POPUP_CLIPBOARD_FAILED'))).toBe(true);
+
+    await page.evaluate(() => {
+      window.exportFixture.clipboardRejected = false;
+      window.exportFixture.browserFailure = { code: 'WORK_POPUP_BROWSER_TARGET', cause: 'Target unavailable' };
+    });
+    await completion(60, 'target-unavailable');
+    await clickAndCheck([copy('target-unavailable'), activate, browser(conversation, 'target-unavailable')]);
+    await expect.poll(() => page.evaluate(() => window.__nativeFixture.logRecords.some(
+      record => record.code === 'WORK_POPUP_BROWSER_TARGET' && record.actual === 'Target unavailable'))).toBe(true);
+
+    await completion(70, 'disabled');
+    await settings(page);
+    await appItem(page, 'work-completion-url').click();
+    await appItem(page, 'work-copy-revision').click();
+    await dismissMenu(page);
+    await clickAndCheck([copy('disabled'), activate]);
+  });
+}

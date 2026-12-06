@@ -1,4 +1,5 @@
 import type { EntryDefaults } from './singleEntry';
+import { isWorkCompletionTrigger, restoreWorkCompletionUrl, type WorkCompletionTrigger, type WorkCompletionUrl } from './workCompletionUrl';
 import { hubStorage } from './hubStorage';
 import { isSessionProvider } from './runnerConfigContract';
 import type { DomainDisplay } from './RunnerNavigation';
@@ -19,7 +20,9 @@ export type HubPreferencesValue = { version: 1; language: HubLanguage; theme: Hu
   hubLogRetentionDays?: number; notificationSounds?: NotificationSoundSelections;
   accountAvatars?: Record<string, AccountAvatarAppearance>;
   desktopWorkPopups?: boolean; desktopWorkDisplay?: number | null; desktopWorkDisplayName?: string | null;
-  desktopWorkCopyRevision?: boolean; desktopWorkActivateHub?: boolean };
+  desktopWorkCopyRevision?: boolean; desktopWorkActivateHub?: boolean;
+  workCompletionUrlEnabled?: boolean; workCompletionLastTrigger?: WorkCompletionTrigger;
+  singleEntryCompletionUrl?: WorkCompletionUrl };
 export const hubPreferencesKey = 'agent-runner-hub.preferences.v1';
 export const defaultHubPreferences = (): HubPreferencesValue => ({ version: 1, language: 'en', theme: 'light', singleEntry: {}, confirmRunnerRemoval: true });
 const validTerminalTheme = (value: unknown): value is TerminalThemePreference =>
@@ -136,7 +139,10 @@ export class HubPreferences {
       if (raw === null) return;
       const value: unknown = JSON.parse(raw);
       if (!object(value) || !keys(value, ['version', 'language', 'theme', 'terminalTheme', 'singleEntry', 'runnerSelections', 'confirmRunnerRemoval', 'shortcuts', 'domainDisplay', 'hubLogRetentionDays', 'notificationSounds',
-        'desktopWorkPopups', 'desktopWorkDisplay', 'desktopWorkDisplayName', 'desktopWorkCopyRevision', 'desktopWorkActivateHub', 'accountAvatars', 'closeBehavior']) || value.version !== 1
+        'desktopWorkPopups', 'desktopWorkDisplay', 'desktopWorkDisplayName', 'desktopWorkCopyRevision', 'desktopWorkActivateHub',
+        'workCompletionUrlEnabled', 'workCompletionLastTrigger', 'singleEntryCompletionUrl', 'accountAvatars', 'closeBehavior']) || value.version !== 1
+        || (value.workCompletionUrlEnabled !== undefined && typeof value.workCompletionUrlEnabled !== 'boolean')
+        || (value.workCompletionLastTrigger !== undefined && !isWorkCompletionTrigger(value.workCompletionLastTrigger))
         || (value.closeBehavior !== undefined && !validCloseBehavior(value.closeBehavior))
         || (value.desktopWorkPopups !== undefined && typeof value.desktopWorkPopups !== 'boolean')
         || (value.desktopWorkCopyRevision !== undefined && typeof value.desktopWorkCopyRevision !== 'boolean')
@@ -157,6 +163,7 @@ export class HubPreferences {
       const accountAvatars = value.accountAvatars === undefined ? undefined : projectAccountAvatars(value.accountAvatars);
       if (value.accountAvatars !== undefined && !accountAvatars) { this.retainOriginal(); return; }
       const shortcuts = value.shortcuts === undefined ? undefined : restoreShortcuts(value.shortcuts);
+      const singleEntryCompletionUrl = restoreWorkCompletionUrl(value.singleEntryCompletionUrl);
       this.value = { version: 1, language: value.language as HubLanguage, theme: value.theme as HubTheme, singleEntry,
         ...(value.closeBehavior !== undefined ? { closeBehavior: value.closeBehavior } : {}),
         ...(value.terminalTheme !== undefined ? { terminalTheme: value.terminalTheme } : {}),
@@ -167,6 +174,9 @@ export class HubPreferences {
         ...(validDesktopWorkDisplayName(value.desktopWorkDisplayName) ? { desktopWorkDisplayName: value.desktopWorkDisplayName } : {}),
         ...(typeof value.desktopWorkCopyRevision === 'boolean' ? { desktopWorkCopyRevision: value.desktopWorkCopyRevision } : {}),
         ...(typeof value.desktopWorkActivateHub === 'boolean' ? { desktopWorkActivateHub: value.desktopWorkActivateHub } : {}),
+        ...(typeof value.workCompletionUrlEnabled === 'boolean' ? { workCompletionUrlEnabled: value.workCompletionUrlEnabled } : {}),
+        ...(isWorkCompletionTrigger(value.workCompletionLastTrigger) ? { workCompletionLastTrigger: value.workCompletionLastTrigger } : {}),
+        ...(singleEntryCompletionUrl ? { singleEntryCompletionUrl } : {}),
         ...(value.domainDisplay ? { domainDisplay: value.domainDisplay as DomainDisplay } : {}),
         confirmRunnerRemoval: value.confirmRunnerRemoval !== false,
         ...(accountAvatars ? { accountAvatars } : {}),
@@ -215,6 +225,8 @@ export class HubPreferences {
   }
   get desktopWorkCopyRevision() { return this.value.desktopWorkCopyRevision ?? false; }
   get desktopWorkActivateHub() { return this.value.desktopWorkActivateHub ?? true; }
+  get workCompletionUrlEnabled() { return this.value.workCompletionUrlEnabled ?? false; }
+  get workCompletionLastTrigger() { return this.value.workCompletionLastTrigger ?? 'none'; }
   saveNotificationSound(category: NotificationCategory, sound: NotificationSound) {
     if (!validNotificationSound(sound)) return;
     this.update({ notificationSounds: { ...this.notificationSounds, [category]: sound } });
@@ -226,6 +238,9 @@ export class HubPreferences {
     if ('desktopWorkDisplayName' in change && !validDesktopWorkDisplayName(change.desktopWorkDisplayName)) return;
     if ('desktopWorkCopyRevision' in change && typeof change.desktopWorkCopyRevision !== 'boolean') return;
     if ('desktopWorkActivateHub' in change && typeof change.desktopWorkActivateHub !== 'boolean') return;
+    if ('workCompletionUrlEnabled' in change && typeof change.workCompletionUrlEnabled !== 'boolean') return;
+    if ('workCompletionLastTrigger' in change && !isWorkCompletionTrigger(change.workCompletionLastTrigger)) return;
+    if ('singleEntryCompletionUrl' in change && !restoreWorkCompletionUrl(change.singleEntryCompletionUrl)) return;
     if ('terminalTheme' in change && !validTerminalTheme(change.terminalTheme)) return;
     if (change.hubLogRetentionDays !== undefined && !validRetentionDays(change.hubLogRetentionDays)) return;
     if (change.domainDisplay !== undefined && !['unified', 'run-mode'].includes(change.domainDisplay)) return;

@@ -418,6 +418,17 @@
     "limitations": "Preview limitations",
     "limits": "GIFs animate in thumbnails and in the focused viewer. PNG and WebP previews are static. SVGs render as static images without scripts, linked or embedded images, fonts, filters, patterns, or masks. Unreadable, unsupported, invalid, or oversized previews are unavailable. Text previews show the original UTF-8 text."
   },
+  "completionUrl": {
+    "title": "Work Completion URL Integration",
+    "url": "URL",
+    "trigger": "Trigger Type",
+    "none": "None",
+    "sendRevision": "Send Revision",
+    "reset": "Reset",
+    "save": "Save",
+    "invalidUrl": "Enter a valid HTTP or HTTPS URL.",
+    "invalidConversation": "Enter a ChatGPT conversation URL, including a conversation inside a Project."
+  },
   "desktopNotifications": {
     "exportCompleted": "Workload Export Complete",
     "showExportedFile": "Click to show in File Explorer",

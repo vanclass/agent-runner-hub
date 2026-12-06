@@ -11,7 +11,8 @@ import { RunnerGeometry } from './runnerGeometry';
 import { RunnerControl, commandNamed, isRunnerCommand, isWorkDeliveryCommand, typedRunArguments, type ControlSnapshot, type RunnerObservation } from './runnerControl';
 import { RunnerReferenceSelection } from './referenceSelection';
 import type { RunnerRemovalRisk, RunnerRemovalTarget, RunnerView } from './model';
-import { SingleEntry, idleReason, type EntryDefaults } from './singleEntry';
+import { SingleEntry, idleReason, type EntryCompletionUrlSettings, type EntryDefaults } from './singleEntry';
+import type { WorkCompletionUrl } from './workCompletionUrl';
 import { FailedSubmissionDrafts, hasSubmissionRejectionDiagnostic, instructionCardKey,
   SubmissionQueue, submissionOutcome, submissionOutputRows, submissionRejectionCode,
   type SubmissionReceipt } from './runnerSubmission';
@@ -246,6 +247,12 @@ export class RunnerSession {
   view: RunnerView;
   composerCompact = false;
   private tabRecord?: RunnerTabRecord;
+  get workCompletionUrl() { return this.tabRecord?.workCompletionUrl; }
+  setWorkCompletionUrl(workCompletionUrl: WorkCompletionUrl) {
+    if (!this.tabRecord || this.disposed || this.view.closing) return;
+    this.tabRecord = { ...this.tabRecord, workCompletionUrl };
+    this.changed();
+  }
   get tab() {
     if (!this.tabRecord) throw new Error('Hidden Runner has no workspace tab');
     const { recovery: _prior, ...tab } = this.tabRecord;
@@ -1074,7 +1081,8 @@ export class RunnerSessions {
     savedSelections: Record<string, EntryDefaults> = {},
     private readonly saveSelections: (id: string, value: EntryDefaults) => void = () => {},
     private readonly forgetSelection: (id: string) => void = () => {},
-    private readonly observeAccountUsage?: (payload: unknown, installationRoot: string) => void) {
+    private readonly observeAccountUsage?: (payload: unknown, installationRoot: string) => void,
+    completionUrlSettings?: EntryCompletionUrlSettings) {
     this.subscribeWork((session, attempt) => this.recentWork.observe(session.view.id, attempt, session.control, session.installationRoot));
     this.savedSelections = { ...savedSelections };
     this.entry = new SingleEntry(() => [...this.sessions.values()],
@@ -1091,7 +1099,7 @@ export class RunnerSessions {
         } };
       }, () => this.changed(), defaults, saveDefaults,
       () => this.pool.optionsSource ?? [...this.sessions.values()].find(s => this.entryCatalogSession(s)),
-      id => this.navigation.snapshot.affinities[id]);
+      id => this.navigation.snapshot.affinities[id], completionUrlSettings);
   }
   private entryCatalogSession(session: RunnerSession) {
     const root = this.pool.installation?.root;

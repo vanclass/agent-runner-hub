@@ -54,7 +54,11 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
   const [sessions] = useState(() => {
     const owner = new RunnerSessions(preferences.value.singleEntry,
       singleEntry => preferences.update({ singleEntry }), preferences.value.runnerSelections,
-      (id, value) => preferences.saveRunner(id, value), id => preferences.forgetRunner(id), accountUsage.receive);
+      (id, value) => preferences.saveRunner(id, value), id => preferences.forgetRunner(id), accountUsage.receive, {
+        initial: preferences.value.singleEntryCompletionUrl,
+        enabled: () => preferences.workCompletionUrlEnabled,
+        save: singleEntryCompletionUrl => { preferences.update({ singleEntryCompletionUrl }); },
+      });
     owner.setTerminalTheme(resolveTerminalTheme(preferences.terminalTheme, preferences.value.theme));
     return owner;
   });
@@ -164,7 +168,11 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
     installation, theme, terminalTheme, confirmRemoval, domainDisplay, retentionDays, shortcuts,
     closeBehavior: trayAvailable ? closeBehavior : undefined,
     onCloseBehavior: value => { preferences.update({ closeBehavior: value }); refreshPreferences(revision => revision + 1); },
-    notificationSounds: { desktopNotifications, preferences, selections: soundSelections, player: soundPlayer, onSave: (category, sound) => {
+    notificationSounds: { desktopNotifications, preferences, selections: soundSelections, player: soundPlayer,
+      onCompletionUrlEnabled: enabled => {
+        preferences.update({ workCompletionUrlEnabled: enabled });
+        refreshPreferences(revision => revision + 1);
+      }, onSave: (category, sound) => {
       preferences.saveNotificationSound(category, sound);
       setSoundSelections(preferences.notificationSounds);
     } },
@@ -219,6 +227,10 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
         onAdd={createRunner} addDisabled={!installation} onExport={exportRecent}
         onRemove={closeRunner} confirmRemoval={confirmRemoval} failures={sessions.failures} />
       <Workspace key={selectedId ?? 'single-entry'} runner={selected}
+        completionUrl={preferences.workCompletionUrlEnabled ? {
+          lastTrigger: preferences.workCompletionLastTrigger,
+          saveTrigger: workCompletionLastTrigger => { preferences.update({ workCompletionLastTrigger }); },
+        } : undefined}
         fileDropActive={fileDrop.active} fileDropUnavailable={fileDrop.unavailable}
         session={sessions.get(selectedId ?? undefined) ?? sessions.getFailure(selectedId ?? undefined)}
         recover={selectedId ? () => sessions.recover(selectedId) : undefined}

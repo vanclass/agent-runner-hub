@@ -8,6 +8,7 @@ import { RunnerReferenceSelection } from './referenceSelection';
 import { InstructionHistory } from './instructionHistory';
 import { runModes } from './runnerWork';
 import type { RunMode } from './RunnerNavigation';
+import type { WorkCompletionUrl } from './workCompletionUrl';
 
 type Target = RunnerObservation['target'];
 type Model = Pick<RunnerObservation['selection'], 'model' | 'reasoning_effort' | 'service_tier' | 'agent_id'>;
@@ -19,8 +20,14 @@ export type EntryDefaults = { target?: Target; model?: Model; accountIdentity?: 
 type EntrySubmission = {
   text: string; defaults: EntryDefaults; brief: boolean; command: boolean;
   selection?: RunnerReferenceSelection; revision: number; token: symbol;
+  completionUrl?: WorkCompletionUrl;
 };
 type EntryReceipt = { submission: EntrySubmission; session: RunnerSession };
+export type EntryCompletionUrlSettings = {
+  enabled: () => boolean;
+  initial?: WorkCompletionUrl;
+  save: (value: WorkCompletionUrl) => void;
+};
 
 
 // Runner's /target and /files projections establish a released, idle surface for reassignment.
@@ -52,6 +59,13 @@ export class SingleEntry {
   readonly failedDrafts = new FailedSubmissionDrafts();
   private reported?: symbol;
   private draftRevision = 0;
+  private completionUrl?: WorkCompletionUrl;
+  get workCompletionUrl() { return this.completionUrl; }
+  setWorkCompletionUrl(value: WorkCompletionUrl) {
+    this.completionUrl = value;
+    this.completionUrlSettings?.save(value);
+    this.changed();
+  }
   private readonly receipts = new Map<SubmissionReceipt, EntryReceipt>();
   constructor(private readonly list: () => readonly RunnerSession[],
     private readonly create: (location: string, token: symbol, provider?: string, mode?: RunMode, executionMode?: string) => {
@@ -60,10 +74,12 @@ export class SingleEntry {
     private readonly changed: () => void, defaults: EntryDefaults = {},
     private readonly saveDefaults: (value: EntryDefaults) => void = () => {},
     private readonly optionsSource: () => RunnerSession | undefined = () => this.list()[0],
-    private readonly affiliation: (id: string) => string | undefined = () => undefined) {
+    private readonly affiliation: (id: string) => string | undefined = () => undefined,
+    private readonly completionUrlSettings?: EntryCompletionUrlSettings) {
     const { allocationPolicy, runMode, provider } = defaults;
     this.defaults = { allocationPolicy, runMode, provider };
     this.attachments = new RunnerReferenceSelection(undefined, changed);
+    this.completionUrl = completionUrlSettings?.initial;
   }
 
   private async allocate(submission: EntrySubmission, location?: string) {
@@ -126,7 +142,16 @@ export class SingleEntry {
       this.detail = errorText(reason); this.changed(); return;
     }
     this.clearSubmittedDraft(text);
-    const submission = { text, defaults, selection, brief, command, revision: this.draftRevision, token: Symbol('Single Entry submission') };
+    const completionUrl: WorkCompletionUrl | undefined = this.completionUrlSettings?.enabled()
+      ? { ...(this.completionUrl ?? { url: '', trigger: 'none' }) } : undefined;
+    if (completionUrl?.url) {
+      this.completionUrl = { ...completionUrl, url: '' };
+      this.completionUrlSettings?.save(this.completionUrl);
+    }
+    const submission: EntrySubmission = {
+      text, defaults, selection, brief, command, completionUrl,
+      revision: this.draftRevision, token: Symbol('Single Entry submission'),
+    };
     const pending = this.submissions.enqueue(() => this.deliver(submission, location, focus));
     this.changed();
     await pending;
@@ -180,12 +205,13 @@ export class SingleEntry {
   }
 
   private async dispatch(submission: EntrySubmission, session: RunnerSession) {
-    const { text, command, brief, token, selection } = submission;
+    const { text, command, brief, token, selection, completionUrl } = submission;
     const { control } = session;
     if (session.foregroundInteraction || !session.ownsAssignment(token))
       throw new HubError(msg('runtime.entry.inputUnsettled'));
     if (command) {
       await session.references.verifyAssignment();
+      if (completionUrl) session.setWorkCompletionUrl(completionUrl);
       const { attempt, detail } = await session.deliver(token, text);
       if (!attempt) throw new HubError(detail);
       return attempt;
@@ -199,6 +225,7 @@ export class SingleEntry {
     const lease = await this.admitAttachments(attachments, session, token);
     if (control.config.providerRevision !== providerRevision || control.snapshot.observation?.run_mode !== mode)
       throw new HubError(msg('runtime.session.ownershipChanged'));
+    if (completionUrl) session.setWorkCompletionUrl(completionUrl);
     const receipt = brief ? await control.brief.submit(text, lease) : await control.work.submit(text, lease);
     if (!attachments.ownsPendingReferences) attachments.finishSubmission(false);
     return receipt;

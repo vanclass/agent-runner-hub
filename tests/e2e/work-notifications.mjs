@@ -1,6 +1,7 @@
 import { activeFixtureSession, openTabMenu, tabAction } from './runner-tab-actions.mjs';
 import { openAppEntry, appItem, chooseAppPreference } from './application-menu.mjs';
 import { fixtureWav } from '../fixtures/notification-audio.mjs';
+import { registerWorkCompletionUrl } from './work-completion-url.mjs';
 
 async function publishExportWork(page, id, event, state, fields = {}) {
   await page.evaluate(async ({ id, event, state, fields }) => {
@@ -91,8 +92,10 @@ async function exportTransport(page, transport) {
         }
         if (args.event === 'workload-management-result') fixture.result = args.payload;
       }
-      if (['workload_management_select_archive', 'activate_hub', 'plugin:clipboard-manager|write_text'].includes(command)) {
+      if (['workload_management_select_archive', 'activate_hub', 'plugin:clipboard-manager|write_text', 'work_completion_url'].includes(command)) {
         fixture.actions.push([command, args]);
+        if (command === 'plugin:clipboard-manager|write_text' && fixture.clipboardRejected) throw new Error('fixture clipboard failure');
+        if (command === 'work_completion_url' && fixture.browserFailure) throw fixture.browserFailure;
         return;
       }
       return invoke(command, args);
@@ -101,6 +104,7 @@ async function exportTransport(page, transport) {
 }
 
 export function registerWorkNotifications({ test, expect, transport, configure, create }) {
+  registerWorkCompletionUrl({ test, expect, transport: page => exportTransport(page, transport), configure, create });
   test('active Issue Run can export without management and the ZIP notification survives tab removal', async ({ page }) => {
     await exportTransport(page, transport);
     await configure(page);

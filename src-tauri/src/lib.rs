@@ -5,6 +5,8 @@ mod desktop_folder;
 #[cfg(all(feature = "desktop-terminal", windows))]
 mod desktop_notifications;
 #[cfg(all(feature = "desktop-terminal", windows))]
+mod work_completion_url;
+#[cfg(all(feature = "desktop-terminal", windows))]
 mod hub_window;
 #[cfg(all(feature = "desktop-terminal", windows))]
 mod project_management;

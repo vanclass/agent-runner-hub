@@ -13,7 +13,7 @@ const source = 'runner-work';
 
 export function useWorkNotificationPopups({ show, dismiss }: DesktopNotificationQueue, runners: readonly RunnerView[],
   sessions: Pick<RunnerSessions, 'get'>, select: (id: string) => void,
-  preferences: Pick<HubPreferences, 'desktopWorkCopyRevision' | 'desktopWorkActivateHub'>) {
+  preferences: Pick<HubPreferences, 'desktopWorkCopyRevision' | 'desktopWorkActivateHub' | 'workCompletionUrlEnabled'>) {
   useEffect(() => {
     const open = new Set(runners.map(runner => runner.id));
     dismiss(notice => notice.source === source && notice.runner !== undefined && !open.has(notice.runner));
@@ -35,16 +35,28 @@ export function useWorkNotificationPopups({ show, dismiss }: DesktopNotification
       }),
       async onClick({ report, isCurrent }) {
         const { desktopWorkCopyRevision, desktopWorkActivateHub } = preferences;
-        if (desktopWorkCopyRevision && revision) {
-          await writeText(revision).catch(() => report({
-            operation: 'copy-revision', code: 'WORK_POPUP_CLIPBOARD_FAILED', cause: 'Clipboard write rejected',
-          }));
+        const config = preferences.workCompletionUrlEnabled ? sessions.get(tabId)?.workCompletionUrl : undefined;
+        const sendRevision = config?.url && config.trigger === 'send-revision' ? revision : undefined;
+        let copied = false;
+        if ((desktopWorkCopyRevision || sendRevision) && revision) {
+          try { await writeText(revision); copied = true; }
+          catch {
+            report({ operation: 'copy-revision', code: 'WORK_POPUP_CLIPBOARD_FAILED', cause: 'Clipboard write rejected' });
+          }
         }
         if (desktopWorkActivateHub && isCurrent()) {
           await invoke('activate_hub').catch(() => report({
             operation: 'activate-hub', code: 'WORK_POPUP_ACTIVATE_FAILED', cause: 'Could not restore Hub window',
           }));
           if (sessions.get(tabId)) select(tabId);
+        }
+        if (config?.url && (!sendRevision || copied)) {
+          // The browser waits independently of the card's dismissal.
+          void invoke('work_completion_url', { url: config.url, revision: sendRevision }).catch(failure => {
+            if (failure && typeof failure.code === 'string' && typeof failure.cause === 'string') {
+              report({ operation: 'completion-url', code: failure.code, cause: failure.cause });
+            } else report({ operation: 'completion-url', code: 'WORK_POPUP_BROWSER_FAILED', cause: 'Browser action rejected' });
+          });
         }
       },
     };

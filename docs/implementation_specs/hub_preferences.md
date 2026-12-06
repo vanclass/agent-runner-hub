@@ -70,7 +70,7 @@ The category menu stays in place while the fixed-size selector is open, includin
 
 On Windows, Work → Notifications contains Desktop Notifications (데스크톱 알림) alongside the sound settings. Notification Popups (알림 팝업) controls all desktop notification cards. Popups default to off and preserve the saved version 1 `desktopWorkPopups` value. With no saved display choice the popup follows the current primary display. An explicit display choice stores its Hub number and Windows desktop source name. Older numeric-only preferences retain their original path ordinal behavior until the user selects a display. The list marks the actual primary display and disables monitor selection while popups are off.
 
-The same section has independent toggles for Copy Task Run revision and Activate Hub and select originating Runner tab. Version 1 preferences store these as optional `desktopWorkCopyRevision` and `desktopWorkActivateHub` booleans. Older preferences default to copying off and activation on.
+The same section has independent toggles for Copy Task Run revision, Work Completion URL Integration, and Activate Hub and select originating Runner tab. Version 1 preferences store the first and last as optional `desktopWorkCopyRevision` and `desktopWorkActivateHub` booleans. Older preferences default to copying off and activation on.
 
 Runner desktop cards consume the [same success event as the Runner tab unread marker](runner_terminals.md#tab-status-and-closing). The Hub checks platform availability and the popup preference after `RunnerWork` processes unread state. When delivery is enabled, whole-work success adds a card for Pure Direct Run, Direct Run, Issue Run and Subagent Run. The first authoritative `result.published_revision` adds a Task Published card even if Task Run is still active or the Work Completed sound is Silent. A candidate revision or subsequent Task Run settlement does not add a card.
 
@@ -91,6 +91,18 @@ The Runner callback proceeds after a clipboard failure or when revision evidence
 Project Management uses the same desktop queue for operation attention. The Project Management handler supplies exact operation or diagnostic navigation and uses the Work Interrupted or User Request sound preference. See [Project Management integration](project_management.md#main-hub-integration).
 
 Workload export completion uses the same popup setting, configured monitor and queue. A card appears when the management observer confirms export success with a nonempty final archive path. It shows the archive filename, originating Runner name when available, and a file-location hint. The card survives tab removal. Click passes the exact returned path, including a numbered-copy suffix, to the main-window file-selection command. The [desktop folder owner](../../src-tauri/src/desktop_folder.rs) selects the file through Windows Shell and opens its containing folder if selection fails. The export click dispatches only the Explorer action. Opening failures enter Hub diagnostics and the export result remains successful. The existing Workload Management result sound applies.
+
+### Work Completion URL Integration
+
+The Windows setting defaults to disabled. Enabling it adds a bookmark to the upper-right of the Runner terminal and Single Entry output. Both use the same URL dialog. None opens an HTTP or HTTPS URL. Send Revision accepts ChatGPT conversation URLs, including Project conversations. Reset clears the draft URL and Save applies it. Cancel discards unsaved edits.
+
+Each owner is initialized once from the last explicitly saved trigger, initially None. An initialized owner can have an empty URL. Hub preferences retain the enabled flag, last saved trigger and Single Entry configuration. The workspace stores Runner configuration on each stable tab record, including across process replacement. Deleting the tab removes its configuration. Disabling the feature hides its controls and suppresses its popup action while retaining the saved values.
+
+When enabled, Single Entry snapshots the configuration with the instruction and clears its own URL while retaining the trigger. The dispatch path applies that snapshot to the assigned tab before submission. An empty snapshot clears a reused tab's URL and still initializes the recipient.
+
+The Runner popup reads the originating tab's URL and trigger when clicked and uses the revision captured by the card. Send Revision without a publication opens the URL. With a publication it copies the captured revision even if the independent copy toggle is off. If that copy fails, the click still follows the existing activation and dismissal behavior. The browser receives the captured revision directly after the existing click actions, and the card can dismiss while the browser waits.
+
+The Windows adapter reuses a reliably identified selected Chrome conversation or opens the URL in installed Chrome with the normal profile. For Send Revision it verifies the accessible document URL and an empty, writable composer before entering text. After entry it checks fresh composer text and waits for Send to be enabled, then invokes Send once. Browser failures enter the Hub notification log with a stage-specific diagnostic. If Chrome cannot prove the target or message, Hub stops the action.
 
 ## Single Entry boundary and reuse
 

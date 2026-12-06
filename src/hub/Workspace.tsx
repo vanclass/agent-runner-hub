@@ -12,9 +12,11 @@ import type { RunnerInstallation } from './runnerInstallation';
 import type { SingleEntry } from './singleEntry';
 import { SingleEntryComposer } from './SingleEntryComposer';
 import { HubActivity } from './HubActivity';
+import { WorkCompletionUrlSettings } from './WorkCompletionUrlSettings';
+import type { WorkCompletionTrigger } from './workCompletionUrl';
 
 export function Workspace({ runner, session, installation, entry, onSelectRunner, hubLog,
-  fileDropActive = false, fileDropUnavailable = false, failureActions, recover }: {
+  fileDropActive = false, fileDropUnavailable = false, failureActions, recover, completionUrl }: {
   runner?: RunnerView; session?: RunnerSession;
   installation: RunnerInstallation | null;
   entry: SingleEntry; onSelectRunner: (id: string) => void;
@@ -22,9 +24,11 @@ export function Workspace({ runner, session, installation, entry, onSelectRunner
   fileDropActive?: boolean; fileDropUnavailable?: boolean;
   failureActions?: FailureActions;
   recover?: () => void;
+  completionUrl?: { lastTrigger: WorkCompletionTrigger; saveTrigger: (trigger: WorkCompletionTrigger) => void };
 }) {
   useHubTranslation();
   const singleEntry = !runner;
+  const urlOwner = singleEntry ? entry : session;
   const entryStatus = (singleEntry || entry.runnerId === runner?.id)
     ? entry.detail : undefined;
   return <main className={`workspace${fileDropActive ? ' attachment-drop-active' : ''}`} aria-label={singleEntry ? t('workspace.singleLabel') : t('workspace.runnerLabel')}>
@@ -33,6 +37,7 @@ export function Workspace({ runner, session, installation, entry, onSelectRunner
     </div>}
     {fileDropUnavailable && <p className="attachment-drop-hint" role="alert">{t('attachments.fallback')}</p>}
     <section className="output" aria-label={t('workspace.outputLabel')}>
+      {completionUrl && urlOwner && <WorkCompletionUrlSettings owner={urlOwner} {...completionUrl} />}
       {singleEntry && <HubLogView log={hubLog} />}
       {session ? <RunnerTerminal session={session} failureActions={failureActions} recover={recover} /> : !singleEntry && <div className="empty-workspace">
         <div className="workspace-symbol" aria-hidden="true">›_</div>
