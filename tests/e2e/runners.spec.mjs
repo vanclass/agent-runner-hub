@@ -38,6 +38,7 @@ import { registerGeneratedConsumer } from './generated-consumer.mjs';
 import { registerAccountUsage } from './account-usage.mjs';
 import { registerAccountAvatars } from './account-avatars.mjs';
 import { registerPtyProvenance } from './runner-pty-provenance.mjs';
+import { registerStartupWaiting } from './runner-startup-waiting.mjs';
 
 test.setTimeout(90_000);
 test.use({ navigationTimeout: 60_000 });
@@ -45,6 +46,7 @@ registerGeneratedConsumer({ test, expect, transport, configure, generatedFixture
 registerAccountUsage({ test, expect, transport, configure, create: createPrepared });
 registerAccountAvatars({ test, expect, transport, configure, create, chooseAppPreference });
 registerPtyProvenance({ test, expect, transport });
+registerStartupWaiting({ test, expect, transport, configure, create, activePty, chooseAppPreference });
 registerPtyViewport({ test, expect, transport, configure, create: createWork });
 registerComposerSubmission({ test, expect, transport, configure, create: createWork });
 registerInstructionHistory({ test, expect, transport, configure, create: createWork });

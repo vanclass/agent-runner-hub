@@ -18,7 +18,13 @@ The Runner workspace contains the original PTY output in xterm, generated-image 
 
 ## Original Runner terminal output
 
-The tab's retained xterm consumes the current PTY's ordered bytes and acknowledges each native batch after parsing. `RunnerTerminal.tsx` attaches that same terminal regardless of semantic protocol capability. Runner owns instruction publication, ordinary output, ANSI formatting and transient Activity. Instructions use authenticated `work.submit`, and commands retain their existing control owner.
+The tab's retained xterm consumes the current PTY's ordered terminal output. `RunnerTerminal.tsx` attaches that same terminal regardless of semantic protocol capability. Runner owns instruction publication, ordinary output, ANSI formatting and transient Activity. Instructions use authenticated `work.submit`, and commands retain their existing control owner.
+
+`RunnerSession` uses [the startup output filter](../../src/hub/runnerStartupOutput.ts) before writing to xterm. It recognizes a complete, newline-terminated bootstrap JSON object with `event: runner_generation_cache_waiting` and `operation: acquire cache lock`. The filter holds a bounded candidate across PTY batches and forwards unmatched bytes in order, including oversized, malformed and unfinished candidates. Batches with forwarded bytes are acknowledged after parsing. A batch whose bytes are fully consumed or retained by the bounded filter is acknowledged immediately so native delivery can continue.
+
+Provenance-marked batches go to xterm intact, with any preceding candidate flushed first. Once the controlled writer starts sending in-band provenance frames, its output also bypasses bootstrap filtering. A diagnostic carried in a provenance-marked batch is therefore still terminal output.
+
+Each Runner session uses one localized header progress row during the cache wait. The row explains automatic continuation and updates elapsed seconds from finite, nonnegative milliseconds. The session discards the wait when Local Control leaves the connecting phase or the process fails, exits, closes or is replaced. Delayed diagnostics cannot restore the retired status. The row carries no raw diagnostic payload and creates no Hub event-history or Runner Work records. [Focused Chromium checks](../../tests/e2e/runner-startup-waiting.mjs) exercise the existing simulated PTY bridge, xterm and header.
 
 Semantic records establish accepted presentation, not physical terminal publication. Runner's Console sink feeds `OutputPublicationQueue`; the retained renderer writes the physical Windows terminal transaction before acknowledging its publication plan. Terminal wrapping, transient row replacement and viewport advancement make the full xterm buffer and its currently visible rows different observations. A string outside the viewport can remain available in scrollback.
 

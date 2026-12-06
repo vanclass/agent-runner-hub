@@ -1,8 +1,9 @@
 import { msg, errorText, HubError, type HubText } from './i18n';
 import type { IMarker } from '@xterm/xterm';
 import { RunnerTerminalPresentation } from './RunnerTerminalPresentation';
-import type { Pty, PtyExit } from '../../.project-config/managed/web-app-desktop/terminal/bridge';
+import type { Pty, PtyExit, PtyProvenance } from '../../.project-config/managed/web-app-desktop/terminal/bridge';
 import { RunnerProcess } from './RunnerProcess';
+import { RunnerStartupOutput } from './runnerStartupOutput';
 import { RunnerTabRestoration } from './RunnerTabRestoration';
 import type { RunnerHeaderMessage } from './RunnerHeaderMessages';
 import { RunnerInput } from './runnerInput';
@@ -79,6 +80,10 @@ export class RunnerSession {
   readonly quick: RunnerQuickConfig;
   readonly references: RunnerReferenceSelection;
   private readonly process: RunnerProcess;
+  private readonly startupOutput = new RunnerStartupOutput();
+  private startupWaitRetired = false;
+  private cacheWait?: { elapsedMs?: number };
+  get startupCacheWait() { return this.cacheWait; }
   private readonly restoration: RunnerTabRestoration;
   private readonly tabIdentity = new RunnerTabIdentity();
   private get pty() { return this.process.pty; }
@@ -263,7 +268,7 @@ export class RunnerSession {
     private changed: () => boolean | void, restored = false, catalogs?: RunnerOptionCatalogs,
     observeAccountUsage?: (payload: unknown) => void, readonly verifiedInstallation?: Readonly<RunnerInstallation>,
     observationApplied?: WorkObservationListener,
-    retainedPresentation?: RunnerTerminalPresentation) {
+    retainedPresentation?: RunnerTerminalPresentation, private readonly startupWaitChanged?: () => void) {
     this.presentation = retainedPresentation ?? new RunnerTerminalPresentation();
     this.replacementOutputPending = !!retainedPresentation;
     this.tabRecord = 'id' in tab ? tab : undefined;
@@ -277,6 +282,7 @@ export class RunnerSession {
     this.control = new RunnerControl(() => {
       if (!this.disposed) {
         this.tabIdentity.observe(this.tabRecord?.id, this.installationRoot, this.control.snapshot);
+        if (this.control.snapshot.state !== 'connecting') this.retireStartupWait();
         this.connected ||= this.control.observationFresh;
         if (this.connected && this.control.snapshot.state !== 'ready') this.quick.finishRestoration();
         this.observeRestoration();
@@ -299,13 +305,20 @@ export class RunnerSession {
       else this.processLaunchFailed(event.detail);
     }, (bytes, consumed, provenance) => {
       if (this.disposed) { consumed(); return; }
-      if (this.replacementOutputPending) {
-        this.replacementOutputPending = false;
-        this.presentation.beginReplacementOutput(() => {
-          if (!this.disposed) this.processOutputStart = this.terminal.registerMarker(0);
-        });
+      if (provenance) {
+        const pending = this.startupOutput.observeMarked(bytes);
+        if (pending.length) this.writeProcessOutput(pending);
+        this.writeProcessOutput(bytes, consumed, provenance);
+        return;
       }
-      this.presentation.write(bytes, () => { this.geometry?.parsedBatch(); consumed(); }, provenance);
+      const { output, wait } = this.startupOutput.push(bytes);
+      if (output.length) this.writeProcessOutput(output, consumed);
+      // The native reader waits for this acknowledgment before sending the next chunk.
+      else consumed();
+      if (wait && !this.startupWaitRetired && (!this.cacheWait || this.cacheWait.elapsedMs !== wait.elapsedMs)) {
+        this.cacheWait = wait;
+        this.startupWaitChanged?.();
+      }
     }, reason => this.error(reason));
     this.quick = new RunnerQuickConfig(this.control, () => this.hubSelections,
       () => !this.disposed && !this.reservation && !this.view.closing && this.view.status === 'running'
@@ -323,6 +336,23 @@ export class RunnerSession {
       this.protocolChanged();
       if (this.confirmSubmissionDiagnostic()) this.changed();
     });
+  }
+  private writeProcessOutput(bytes: Uint8Array, consumed?: () => void, provenance?: PtyProvenance) {
+    if (this.replacementOutputPending) {
+      this.replacementOutputPending = false;
+      this.presentation.beginReplacementOutput(() => {
+        if (!this.disposed) this.processOutputStart = this.terminal.registerMarker(0);
+      });
+    }
+    this.presentation.write(bytes, () => { this.geometry?.parsedBatch(); consumed?.(); }, provenance);
+  }
+  private retireStartupWait(flush = false) {
+    this.startupWaitRetired = true;
+    this.cacheWait = undefined;
+    if (flush) {
+      const pending = this.startupOutput.flush();
+      if (pending.length) this.writeProcessOutput(pending);
+    }
   }
   private update(change: Partial<RunnerView>) { this.view = { ...this.view, ...change }; this.changed(); }
   private observeRestoration() {
@@ -530,6 +560,7 @@ export class RunnerSession {
     }
   }
   private processLaunchFailed(detail: HubText) {
+    this.retireStartupWait(true);
     this.quick.finishRestoration();
     if (this.tabRecord && !this.view.closing) {
       const tab = this.restoration.failed(this.tabRecord, this.control.recovery.busy, this.connected);
@@ -540,6 +571,7 @@ export class RunnerSession {
     this.update({ status: 'failed', detail });
   }
   private processExited(event: PtyExit & { control?: ControlSnapshot }) {
+    this.retireStartupWait(true);
     const closing = this.view.closing || this.control.tabClosing;
     const unexpected = !closing && (event.code !== 0 || !event.settled || !!event.error);
     const detail = event.code === 0 && !event.error && event.settled ? undefined
@@ -800,6 +832,7 @@ export class RunnerSession {
 
   async closeTab() {
     if (!this.disposed) {
+      this.retireStartupWait(true);
       this.control.tabClosing = true;
       this.update({ closing: true });
     }
@@ -979,7 +1012,9 @@ export class RunnerSessions {
       (attempt, settledSuccess, success) => {
         if (!this.disposed && this.sessions.get(session.view.id) === session)
           this.workListeners.forEach(listener => listener(session, attempt, settledSuccess, success));
-      }, retainedPresentation);
+      }, retainedPresentation, () => {
+        if (!this.disposed && this.sessions.get(session.view.id) === session) this.publish();
+      });
     session.setTheme(this.terminalTheme);
     return session;
   }

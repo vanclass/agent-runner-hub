@@ -1,4 +1,4 @@
-import { useHubTranslation, msg, t } from './i18n';
+import { i18n, useHubTranslation, msg, t } from './i18n';
 import { useId, useState } from 'react';
 import type { RunnerSession } from './RunnerSessions';
 import { failureDiagnostic, replacementDiagnostic, truncatedOutputNotice } from './RunnerTabRestoration';
@@ -20,10 +20,13 @@ export function RunnerTerminal({ session, failureActions, recover }: {
   const messages: RunnerHeaderMessage[] = [];
   const { recovery, snapshot } = session.control;
   const { status, exitCode, detail } = session.view;
-  const progress = session.recoveringCrash || recovery.busy && snapshot.state === 'ready' ? 'lifecycle.recovering'
-    : status === 'starting' ? 'lifecycle.starting'
-    : status === 'running' && snapshot.state === 'connecting' ? 'lifecycle.connecting' : undefined;
-  if (progress) messages.push({ source: session, text: msg(progress), progress: true });
+  const wait = session.startupCacheWait;
+  const progress = session.recoveringCrash || recovery.busy && snapshot.state === 'ready' ? msg('lifecycle.recovering')
+    : wait ? msg('lifecycle.startupCacheWait', { elapsed: wait.elapsedMs === undefined ? undefined
+      : msg('lifecycle.startupCacheElapsed', { seconds: new Intl.NumberFormat(i18n.language).format(wait.elapsedMs / 1000) }) })
+    : status === 'starting' ? msg('lifecycle.starting')
+    : status === 'running' && snapshot.state === 'connecting' ? msg('lifecycle.connecting') : undefined;
+  if (progress) messages.push({ source: session, text: progress, progress: true });
   if (status === 'exited' && exitCode === 0 && !detail)
     messages.push({ source: session, text: msg('lifecycle.normalExit'), result: true });
   if (showingCrash && crash && status === 'running') messages.push(failureDiagnostic(crash));

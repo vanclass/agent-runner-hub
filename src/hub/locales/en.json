@@ -513,6 +513,8 @@
     "verifyInstallation": "Could not verify the Runner installation at {{location}}.\n{{cause}}\n{{code}} {{diagnostic}}",
     "chooseInstallation": "Choose the root of an installed Runner Workspace.",
     "starting": "Starting Runner…",
+    "startupCacheWait": "Runner startup waiting\nAnother operation is using Generation Cache. Runner will continue automatically when the lock becomes available.\n{{elapsed}}",
+    "startupCacheElapsed": "Elapsed wait {{seconds}} s",
     "normalExit": "Runner exited normally.",
     "recover": "Recover",
     "recovering": "Recovering Runner…",
