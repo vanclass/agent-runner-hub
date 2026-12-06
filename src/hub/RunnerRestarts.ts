@@ -1,9 +1,9 @@
 import { errorText, type HubText } from './i18n';
 
 type RestorationSuccess = 'context-restored';
-type RestorationProblem = 'restoration-failed' | 'restoration-uncertain';
+export type RestartProblem = { state: 'failed' | 'unconfirmed' | 'restoration-failed' | 'restoration-uncertain'; detail: HubText };
 export type RestartOutcome = 'pending' | 'restarted' | 'removed' | RestorationSuccess
-  | { state: RestorationProblem; detail: HubText };
+  | RestartProblem;
 export type RestartTarget = Readonly<{
   id: string;
   name: string;
@@ -12,7 +12,7 @@ export type RestartTarget = Readonly<{
   restart: () => Promise<RestartOutcome>;
 }>;
 type RestartItem = { id: string; name: string; target?: RestartTarget;
-  state: Exclude<RestartOutcome, object> | RestorationProblem | 'running' | 'failed' | 'cancelled'; detail?: HubText;
+  state: Exclude<RestartOutcome, object> | RestartProblem['state'] | 'running' | 'cancelled'; detail?: HubText;
   waiting?: { key?: string }; wasReady?: boolean };
 
 function immutableDetail(detail: HubText): HubText {
@@ -37,6 +37,7 @@ export class RunnerRestarts {
     const count = (state: RestartItem['state']) => this.items.filter(item => item.state === state).length;
     return { batch: this.batch, requested: this.requested, total: this.items.length, pending: count('pending'), running: count('running'),
       restarted: count('restarted'), removed: count('removed'), failed: count('failed'),
+      unconfirmed: count('unconfirmed'),
       contextRestored: count('context-restored'),
       restorationFailed: count('restoration-failed'), restorationUncertain: count('restoration-uncertain'),
       failures: this.items.filter(item => item.detail !== undefined).map(item => ({ name: item.name, detail: item.detail! })),

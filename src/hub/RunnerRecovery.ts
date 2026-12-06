@@ -69,6 +69,7 @@ export class RunnerRecovery {
   private closed = false;
   private epoch = 0;
   private snapshot?: FeatureSnapshot;
+  private currentMode?: string;
   private capturing?: Promise<void>;
   private verifiedContext?: RecoveryRecord;
   private verifiedLifecycle?: ConnectedLifecycle;
@@ -79,7 +80,8 @@ export class RunnerRecovery {
   private protectRetainedReference = false;
   code?: string;
   failure?: Readonly<{ outcome: Exclude<RecoveryOutcome, 'recovered'>; code: string; evidenceCode?: string }>;
-  restorationFailed = false;
+  private restorationFailed = false;
+  restorationResult?: 'recovered' | NonNullable<RunnerRecovery['failure']>;
   private retiredFailure?: RunnerRecovery['failure'];
   private retiredHistory?: RunnerRecovery['history'];
   get warning() { return this.failure === this.retiredFailure ? undefined : this.failure; }
@@ -99,8 +101,8 @@ export class RunnerRecovery {
   }
   get busy() { return this.pending || this.restoring; }
   get adoptionUnresolved() {
-    return !this.contextReconciled && (this.outcome === 'partial'
-      || this.saved?.state === 'attempting' || this.saved?.state === 'partial');
+    return !this.contextReconciled && !!this.saved?.reference
+      && (this.saved.state === 'attempting' || this.saved.state === 'partial');
   }
   get connectedReference() {
     const reference = this.verifiedContext?.reference;
@@ -124,6 +126,8 @@ export class RunnerRecovery {
     this.protectRetainedReference = false;
     this.failure = undefined;
     this.restorationFailed = false;
+    this.restorationResult = undefined;
+    this.currentMode = undefined;
     this.retiredFailure = this.retiredHistory = undefined;
     this.invalidate();
   }
@@ -145,12 +149,22 @@ export class RunnerRecovery {
     this.fail('unverified', 'RECOVERY_MODE_UNVERIFIED');
   }
   observe(snapshot: FeatureSnapshot | undefined, ready: boolean, available: boolean, startupReady = ready,
-    interactionRequired = false) {
+    interactionRequired = false, runMode?: string) {
     if (this.snapshot && this.snapshot.generation !== snapshot?.generation) this.invalidate();
     this.snapshot = snapshot;
+    this.currentMode = ready ? runMode : undefined;
     this.settleRequest();
     if (this.closed || !ready || !snapshot || this.waiting || this.restoring) return;
     if (this.pending) {
+      if (runMode === 'subagent-run') {
+        this.protectRetainedReference = true;
+        const saved = this.saved!;
+        const outcome = recoveryOutcomes.find(value => value === saved.state);
+        this.fail(saved.code && outcome && outcome !== 'recovered' ? outcome : 'unverified', saved.code ?? unsupportedMode);
+        this.pending = false;
+        this.changed();
+        return;
+      }
       if (interactionRequired) {
         this.pending = false;
         this.protectRetainedReference = true;
@@ -233,6 +247,7 @@ export class RunnerRecovery {
     return !this.closed && this.epoch === epoch && this.snapshot?.generation === generation;
   }
   refreshConnected(): Promise<void> {
+    if (this.currentMode === 'subagent-run') return Promise.resolve();
     if (this.capturing) return this.capturing;
     const capture = this.captureConnected().finally(() => {
       if (this.capturing === capture) {
@@ -283,10 +298,7 @@ export class RunnerRecovery {
     }
     if (!context) {
       if (!this.saved || this.protectRetainedReference || this.outcome === 'recovered') return;
-      if (reply?.reference_status === 'unsupported' && reply.run_mode === 'subagent-run') {
-        this.commit({ ...this.saved, state: 'unverified', code: unsupportedMode });
-        return;
-      }
+      if (reply?.reference_status === 'unsupported' && reply.run_mode === 'subagent-run') return;
       this.fail(reply?.reference_status === 'identity_conflict' ? 'identity_conflict' : 'unverified',
         this.failureCode(reply, 'RECOVERY_CURRENT_UNVERIFIED'));
     } else {
@@ -356,6 +368,8 @@ export class RunnerRecovery {
     if (this.failure === this.retiredFailure || this.failure?.outcome !== outcome || this.failure.code !== code
       || this.failure.evidenceCode !== evidenceCode)
       this.failure = { outcome, code, ...(evidenceCode ? { evidenceCode } : {}) };
+    if ((this.busy || this.protectRetainedReference) && !this.restorationResult)
+      this.restorationResult = this.failure;
   }
   private failRestoration(outcome: Exclude<RecoveryOutcome, 'recovered'>, code: string, uncertain = false, evidenceCode?: string) {
     if (this.commit({ ...this.saved, state: uncertain ? 'partial' : outcome, code }))
@@ -367,7 +381,8 @@ export class RunnerRecovery {
     if (!this.commit({ ...saved, state: 'attempting' }) || !this.valid(epoch, generation)) return;
     const result = await this.request({ operation: 'recovery.recover', api_version: 1, reference }, generation);
     if (!this.valid(epoch, generation)) return;
-    const reply = result?.phase === 'completed' && (result.state === 'accepted' || result.state === 'rejected')
+    const reply = result?.phase === 'completed'
+      && ['accepted', 'rejected', 'outcome-unknown'].includes(result.state)
       && record(result.reply) && same(result.reply.reference, reference)
       ? result.reply : undefined;
     const outcome = reply?.recovery_status as RecoveryOutcome;
@@ -398,10 +413,14 @@ export class RunnerRecovery {
       }
     }
     const failure = outcome !== 'recovered' && recoveryOutcomes.includes(outcome) ? outcome : 'partial';
-    this.failRestoration(failure, code, reply?.outcome_unknown !== false || failure === 'partial', evidenceCode);
+    // Runner's exact-selection reply precedes adoption. A missing or ambiguous receipt still leaves the effect open.
+    const discoveryOnly = result?.state === 'outcome-unknown' && outcome === 'unverified'
+      && reply?.owner_status === '' && reply.outcome_unknown === true && reply.code === 'RECOVERY_DISCOVERY_INCOMPLETE';
+    this.failRestoration(failure, code, !discoveryOnly && (reply?.outcome_unknown !== false || failure === 'partial'), evidenceCode);
   }
   private confirmAdoption(connected: RecoveryRecord, lifecycle?: ConnectedLifecycle) {
     if (this.commit(connected)) {
+      if (this.busy) this.restorationResult = 'recovered';
       this.history ??= 'unverified';
       this.outcome = 'recovered';
       this.restorationFailed = false;

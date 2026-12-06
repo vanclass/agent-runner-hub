@@ -314,7 +314,7 @@ export class RunnerControl {
       !this.assignmentLocked && !this.attachmentLocked && !this.otherControlBusyWithoutRecovery()
         && !observation?.attention.foreground_interaction_active && !this.config.busy && !this.work.busy && !this.brief.busy,
       observation?.execution.lifecycle_state === 'INTERACTIVE_READY',
-      observation?.attention.foreground_interaction_active === true);
+      observation?.attention.foreground_interaction_active === true, observation?.run_mode);
     void this.work.syncSubmission();
     const brief = this.brief.result;
     if (brief?.status === 'unknown') void this.brief.reconcile(brief, this.attachmentLease);

@@ -358,7 +358,8 @@ export function registerAutoRecovery({ test, expect, transport }) {
       expect(await page.evaluate(id => window.__nativeFixture.sessions.get(id).feature.config.requests
         .filter(r => ['session_config.plan', 'session_config.apply', 'session_config.select_provider'].includes(r.operation)), replacement)).toEqual([]);
       await expect.poll(() => page.evaluate(() => window.__nativeFixture.logRecords
-        .filter(event => event.operation === 'runner-recovery-failed' && event.code === 'RECOVERY_RECEIPT_UNVERIFIED').length)).toBe(1);
+        .filter(event => event.operation === 'runner-recovery-unconfirmed' && event.actual === 'unknown'
+          && event.code === 'RECOVERY_RECEIPT_UNVERIFIED').length)).toBe(1);
       await page.evaluate(async id => {
         const f = window.__nativeFixture, session = f.sessions.get(id);
         session.currentStatus = 'identity_conflict';
@@ -394,7 +395,7 @@ export function registerAutoRecovery({ test, expect, transport }) {
     ['absent', 'RECOVERY_NOT_FOUND'], ['blocked', 'RECOVERY_IN_USE'],
     ['identity_conflict', 'RECOVERY_IDENTITY_MISMATCH'],
     ['interaction_required', 'RECOVERY_CONFIRMATION_REQUIRED'],
-    ['unverified', 'RECOVERY_DISCOVERY_INCOMPLETE', 'partial'],
+    ['unverified', 'RECOVERY_DISCOVERY_INCOMPLETE'],
   ]) test(`automatic recovery retains the receipt for ${outcome}`, async ({ page }) => {
     const record = restoreRecords[2];
     await seed(page, [record], { recoveryContexts: contexts, recoverOnly: true, recoveryResults: { 'pty-1': outcome } });
@@ -412,6 +413,30 @@ export function registerAutoRecovery({ test, expect, transport }) {
     }
     expect((await saved(page)).tabs[0].recovery).toEqual({ ...record, state, code });
     expect(await operations(page)).toEqual(['recovery.recover']);
+  });
+  test('restored Subagent Run with only a mode hint skips background recovery lookup', async ({ page }) => {
+    await seed(page, [undefined], { recoveryContexts: contexts,
+      startupConfig: { 'pty-1': { current: { run_mode: 'subagent-run' } } } }, [{
+      lastVerified: { runMode: 'subagent-run', workflowKind: '',
+        target: { binding_state: 'unbound', owner: '', project: '' } },
+    }]);
+    await page.locator('.runner-row .nav-row').click();
+    await expect(page.locator('.runner-row .status-dot.idle')).toBeVisible();
+    expect(await operations(page)).toEqual([]);
+    await expect(page.locator('.runner-output-diagnostic')).toHaveCount(0);
+  });
+  for (const state of ['unverified', 'partial']) test(`idle Subagent Run preserves ${state} discovery evidence without re-adopting`, async ({ page }) => {
+    const historical = { ...restoreRecords[2], state, code: 'RECOVERY_DISCOVERY_INCOMPLETE' };
+    await seed(page, [historical], { recoveryContexts: contexts,
+      startupConfig: { 'pty-1': { current: { run_mode: 'subagent-run' } } } }, [{ name: '1' }]);
+    await page.locator('.runner-row .nav-row').click();
+    await expect(page.locator('.runner-output-diagnostic')).toContainText(historical.code);
+    expect(await operations(page)).toEqual([]);
+    expect((await saved(page)).tabs[0].recovery).toEqual(historical);
+    await tabAction(page.locator('.runner-row'), 'close');
+    const consequence = page.locator('#tab-close-consequence');
+    if (state === 'partial') await expect(consequence).toContainText('The current work state cannot be confirmed.');
+    else await expect(consequence).toHaveText('Closing this tab stops its Runner and discards any unsaved input.');
   });
   test('automatic recovery requires workspace persistence before recovery admission', async ({ page }) => {
     await page.addInitScript(key => {
@@ -529,6 +554,31 @@ export function registerAutoRecovery({ test, expect, transport }) {
     await page.getByRole('dialog').locator('.tab-close-confirm').click();
     await expect(row).toHaveCount(0);
     await expect.poll(() => page.evaluate(() => window.__nativeFixture.closed)).toContain('pty-1');
+  });
+  for (const action of ['exit', 'remove']) test(`idle restored Subagent Run permits ${action} after incomplete target discovery`, async ({ page }) => {
+    await seed(page, [restoreRecords[2]], { tray: true, recoveryContexts: contexts,
+      recoveryResults: { 'pty-1': 'unverified' } }, [{ name: '1' }]);
+    const row = page.locator('.runner-row');
+    await row.locator('.nav-row').click();
+    await expect(row).toContainText('1');
+    await expect(page.locator('.runner-output-diagnostic')).toContainText('RECOVERY_DISCOVERY_INCOMPLETE');
+    await page.evaluate(async () => {
+      const fixture = window.__nativeFixture;
+      fixture.sessions.get('pty-1').feature.config.current.run_mode = 'subagent-run';
+      await fixture.publish('pty-1', true);
+    });
+    await expect(row.locator('.status-dot.idle')).toBeVisible();
+    if (action === 'exit') {
+      await page.evaluate(() => window.__nativeFixture.closeButton());
+      await expect.poll(() => page.evaluate(() => window.__nativeFixture.tray.commands.at(-1))).toBe('destroy');
+      await expect(page.getByRole('dialog', { name: 'Exit Agent Runner Hub?' })).toHaveCount(0);
+    } else {
+      await tabAction(row, 'close');
+      await expect(page.locator('#tab-close-consequence')).toHaveText('Closing this tab stops its Runner and discards any unsaved input.');
+      await page.getByRole('dialog').locator('.tab-close-confirm').click();
+      await expect.poll(() => page.evaluate(() => window.__nativeFixture.closed)).toContain('pty-1');
+    }
+    expect((await operations(page)).filter(operation => operation === 'recovery.recover')).toHaveLength(1);
   });
   async function publishReplacement(page, replacement, referenceField, connectedFirst, unresolved) {
     const notify = (status, id = 'fixture-work') => page.evaluate(({ replacement, status, referenceField, id }) => {

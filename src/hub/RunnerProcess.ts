@@ -16,7 +16,10 @@ export class RunnerProcess {
   get running() { return this.state === 'open'; }
   get settled() { return this.state === 'settled' || this.state === 'not-created'; }
   get exited() { return this.state === 'settled' || this.state === 'failed'; }
+  launchIssue?: Readonly<{ definitive: boolean; detail: HubText }>;
+  exit?: PtyExit;
   terminationIssue?: HubText;
+  terminationFailed = false;
 
   constructor(private control: { start(id: string): void; receive(update: unknown): void },
     private event: (event: ProcessEvent) => void,
@@ -40,6 +43,7 @@ export class RunnerProcess {
     try {
       this.handle = await openPty(request, this.output, exit => {
         if (this.handle && exit.id !== this.handle.id) return;
+        this.exit = exit;
         this.state = exit.settled ? 'settled' : 'failed';
         this.nativeFailure = exit.terminationError;
         this.pendingInput = [];
@@ -51,6 +55,7 @@ export class RunnerProcess {
       });
     } catch (reason) {
       const failure = launchFailure(request.runnerLocation, reason);
+      this.launchIssue = { definitive: failure.notCreated, detail: failure.detail };
       this.state = failure.notCreated ? 'not-created' : 'unknown';
       this.pendingInput = [];
       this.event({ kind: 'launch-failed', detail: failure.detail });
@@ -71,7 +76,8 @@ export class RunnerProcess {
   private terminationDiagnostic(reason?: unknown) {
     const diagnostic = reason ? errorText(reason) : this.nativeFailure;
     const code = reason && typeof reason === 'object' && 'code' in reason && typeof reason.code === 'string' ? reason.code : '';
-    if (this.nativeFailure || code === 'termination-failed')
+    this.terminationFailed = !!this.nativeFailure || code === 'termination-failed';
+    if (this.terminationFailed)
       return msg('lifecycle.terminationFailed', { code: code || 'termination-failed', diagnostic });
     return diagnostic ? msg('lifecycle.terminationUnknownDetail', { code, diagnostic }) : msg('lifecycle.terminationUnknown');
   }

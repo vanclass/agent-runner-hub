@@ -374,7 +374,10 @@ export function registerAccountUsage({ test, expect, transport, configure, creat
     })).toEqual({ ...activeWork, closed: [] });
   });
 
-  test('account usage lists credits in Runner order and consumes only the explicitly confirmed selection', async ({ page }, info) => {
+  for (const layoutOnly of [true, false]) test(layoutOnly
+    ? 'reset credit description fits at desktop width and wraps on a narrow viewport'
+    : 'account usage lists credits in Runner order and consumes only the explicitly confirmed selection', async ({ page }, info) => {
+    if (layoutOnly) await page.setViewportSize({ width: 1000, height: 700 });
     await transport(page, undefined, { auto: true, work: true, accountUsage: true });
     await configure(page);
     await create(page);
@@ -383,7 +386,7 @@ export function registerAccountUsage({ test, expect, transport, configure, creat
     const row = page.getByRole('listitem').filter({ hasText: 'Exact Account' });
     const dialog = page.getByRole('dialog', { name: 'Reset credits for Exact Account' });
     const account = { agent_id: 'codex', profile_name: 'Exact Account' };
-    const description = 'Reset the remaining usage in both the five-hour and weekly windows for this account.';
+    const description = "Thanks for using Codex! You've been granted one free rate limit reset.";
     const credits = { available_reset_credits: 2, entries: [
       { credit_id: 'z', title: 'Full reset', description, expires_at: null, expiry_unavailable: false },
       { credit_id: 'a', title: 'Second credit', description: 'Second description', expires_at: null, expiry_unavailable: true },
@@ -434,6 +437,7 @@ export function registerAccountUsage({ test, expect, transport, configure, creat
     await dialog.getByRole('button', { name: 'Cancel' }).click();
     expect(await calls(page)).toHaveLength(1);
     await expect(row.getByRole('button', { name: 'Use' })).toBeFocused();
+    if (layoutOnly) return;
 
     await page.setViewportSize({ width: 1280, height: 800 });
     await chooseAppPreference(page, 'view', 'theme', 'black');

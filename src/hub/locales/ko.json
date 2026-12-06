@@ -446,6 +446,8 @@
     "popupFailure": "작업 완료 팝업",
     "recovered": "Runner 복구 완료",
     "recoveryFailed": "Runner 복구 실패",
+    "restartUnconfirmed": "Runner 재시작 미확인",
+    "recoveryUnconfirmed": "Runner 복구 미확인",
     "outcomes": {"succeeded":"작업 완료","failed":"실패","applied":"적용 완료","partial":"일부 적용","unknown":"결과 미확인","incomplete":"미완료","interrupted":"중단됨","rejected":"거부됨","failure":"처리 실패","notSent":"전송되지 않음","ready":"준비됨","disconnected":"연결 끊김","running":"실행 중","exited":"종료됨"},
     "events": {"sparePrepared":"예비 러너 준비됨","sparePromoted":"예비 러너 할당됨","spareFailed":"예비 러너 준비 실패","restarted":"러너 재시작됨","shutdown":"러너 종료됨","restartFailed":"러너 재시작 실패","lifecycle":"러너 상태","connection":"연결","admitted":"작업 접수됨","started":"작업 시작","work":"작업 결과","submission":"작업 제출","settings":"설정 적용","other":"허브 이벤트"},
     "promoted": "예비 러너가 {{runner}}로 할당됨",
@@ -489,6 +491,7 @@
     "title": "러너 재시작",
     "status": {
       "failed": "재시작 실패",
+      "unconfirmed": "재시작 미확인",
       "restoration-failed": "복원 실패",
       "restoration-uncertain": "복원 미확인"
     },

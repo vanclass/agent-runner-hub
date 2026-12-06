@@ -103,6 +103,30 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
       failure: { exitCode: 31, diagnostic: expect.stringContaining('Replacement failed after recovery receipt') } } });
     await cleanup(page);
   });
+  test('individual restart waits for authenticated replacement despite a dispatching diagnostic', async ({ page }) => {
+    await owner(page, 1, { pendingStartups: ['pty-2'] });
+    await page.evaluate(() => {
+      const owner = window.__restartOwner, original = window.__originals[0];
+      const unsubscribe = owner.subscribe(() => {
+        const next = owner.get(original.view.id);
+        if (next === original || next.view.status !== 'running') return;
+        unsubscribe();
+        next.view = { ...next.view, detail: { key: 'work.retained', values: { state: 'dispatching' } } };
+      });
+      owner.restartRunner(original.view.id);
+    });
+    await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.has('pty-2'))).toBe(true);
+    expect(await snapshot(page)).toMatchObject({ running: 1, failed: 0 });
+    await page.evaluate(async () => {
+      const fixture = window.__nativeFixture, replacement = fixture.sessions.get('pty-2');
+      replacement.control.state = 'ready';
+      replacement.control.activity = 'running';
+      replacement.control.observation.execution.owned_execution_alive = true;
+      await fixture.publish('pty-2', true);
+    });
+    await expect.poll(snapshot.bind(null, page)).toMatchObject({ restarted: 1, running: 0, failed: 0, failures: [] });
+    await cleanup(page);
+  });
   test('runner removal terminates its process while connected recovery capture is pending', async ({ page }) => {
     await owner(page, 2, { recoveryContexts: [context] });
     const ids = await page.evaluate(exact => {
@@ -461,9 +485,9 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
 
   for (const path of ['visible', 'speculative']) {
     for (const failure of ['disconnected', 'post-open']) {
-      test(`global restart ${path} replacement retains ${failure} failure without success`, async ({ page }) => {
+      test(`global restart ${path} replacement is unconfirmed after ${failure} disconnect`, async ({ page }) => {
         await replacement(page, path, failure);
-        await expect.poll(async () => (await snapshot(page)).failed).toBe(1);
+        await expect.poll(async () => (await snapshot(page)).unconfirmed).toBe(1);
         expect((await snapshot(page)).restarted).toBe(0);
         // Background replacements settle owned cleanup while retaining diagnostics for inspection.
         expect(await page.evaluate(() => window.__nativeFixture.closed))
@@ -539,7 +563,7 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
       native.invoke = (command, args) => {
         if (command === 'pty_close' && args.id === 'pty-1') {
           native.invoke = invoke;
-          throw new Error('Fixture close failed');
+          throw { code: 'termination-failed', detail: 'Fixture close failed' };
         }
         return invoke(command, args);
       };
@@ -746,7 +770,8 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
         const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
         window.__restoreInvoke = () => { native.invoke = invoke; };
         native.invoke = async (command, args) => {
-          if (failure === 'cleanup' && command === 'pty_close' && args.id === 'pty-1') throw new Error('owned spare cleanup failure');
+          if (failure === 'cleanup' && command === 'pty_close' && args.id === 'pty-1')
+            throw { code: 'termination-failed', detail: 'owned spare cleanup failure' };
           const result = await invoke(command, args);
           if (failure === 'post-open' && command === 'pty_open' && result === 'pty-2') {
             const { control } = window.__nativeFixture.sessions.get(result);
@@ -758,7 +783,7 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
         if (failure === 'launch') window.__nativeFixture.failNext();
         window.__restartOwner.restartAll();
       }, failure);
-      await expect.poll(async () => (await snapshot(page)).failed).toBe(1);
+      await expect.poll(async () => (await snapshot(page))[failure === 'post-open' ? 'unconfirmed' : 'failed']).toBe(1);
       expect((await snapshot(page)).restarted).toBe(0);
       expect(await page.evaluate(() => window.__restartEvents)).toEqual(['spare-prepared', 'spare-failed']);
       expect(await page.evaluate(() => window.__restartOwner.failures.length)).toBe(failure === 'cleanup' ? 1 : 2);
@@ -908,7 +933,8 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
       await new Promise(resolve => s.terminal.write('ORIGINAL_FAILURE_LOG\r\n', resolve));
       const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
       native.invoke = async (command, args) => {
-        if (command === 'pty_close' && args.id === 'pty-1') throw new Error('fixture owned cleanup failed');
+        if (command === 'pty_close' && args.id === 'pty-1')
+          throw { code: 'termination-failed', detail: 'fixture owned cleanup failed' };
         return invoke(command, args);
       };
       window.__restartOwner.restartAll();
@@ -990,7 +1016,7 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
     });
     await expect.poll(() => page.evaluate(() => window.__originals[0].view.closing)).toBe(true);
     await page.clock.runFor(11000);
-    await expect.poll(async () => (await snapshot(page)).failed).toBe(1);
+    await expect.poll(async () => (await snapshot(page)).unconfirmed).toBe(1);
     expect(await page.evaluate(() => window.__nativeFixture.count())).toBe(1);
     expect(await page.evaluate(() => window.__restartOwner.get(window.__originals[0].view.id) === window.__originals[0])).toBe(true);
     await page.evaluate(() => window.__nativeFixture.exit('pty-1', 0)); await cleanup(page);
@@ -1089,7 +1115,8 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
       };
       const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
       native.invoke = async (command, args) => {
-        if (command === 'pty_close' && args.id === visibleId) throw new Error('fixture cleanup failed');
+        if (command === 'pty_close' && args.id === visibleId)
+          throw { code: 'termination-failed', detail: 'fixture cleanup failed' };
         if (command === 'plugin:clipboard-manager|write_text') { window.__copiedRestartLog = args.text; return; }
         return invoke(command, args);
       };

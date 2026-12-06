@@ -19,7 +19,7 @@ import { RunnerWorkspace, type RunnerTabRecord } from './RunnerWorkspace';
 import type { RecoveryOutcome } from './RunnerRecovery';
 import { RunnerNavigation, type DomainDisplay, type RunnerDrop, type RunMode } from './RunnerNavigation';
 import { RunnerPool, type PoolEvent } from './RunnerPool';
-import { RunnerRestarts, type RestartTarget, type RestartOutcome } from './RunnerRestarts';
+import { RunnerRestarts, type RestartTarget, type RestartOutcome, type RestartProblem } from './RunnerRestarts';
 import type { RunnerInstallation } from './runnerInstallation';
 import { copy, same, sameInstallation } from './runnerConfigContract';
 import type { AccountIdentity, UsageOperation } from './accountUsageContract';
@@ -46,6 +46,12 @@ function submissionDestination({ run_mode, target, context_location }: RunnerObs
   return { run_mode, target, root: context_location?.kind === 'direct_root' ? context_location.path : undefined };
 }
 type SubmissionDestination = ReturnType<typeof submissionDestination>;
+
+function processExitDetail(event: PtyExit) {
+  return event.code === 0 && !event.error && event.settled ? undefined
+    : msg(event.code !== null ? 'lifecycle.exit' : event.settled ? 'lifecycle.exitUnknown' : 'lifecycle.streamEnded',
+      { code: event.code ?? undefined, diagnostic: event.error ?? '' });
+}
 
 const recoveryMessages = {
   absent: 'lifecycle.recoveryOutcome.absent',
@@ -110,6 +116,22 @@ export class RunnerSession {
   private subsequentWorkAdmitted = false;
   private reservation?: symbol;
   get terminationIssue() { return this.process.terminationIssue; }
+  get restartCleanupProblem(): RestartProblem {
+    return { state: this.process.terminationFailed ? 'failed' : 'unconfirmed', detail: msg('restart.cleanupFailed') };
+  }
+  get replacementProblem(): RestartProblem | undefined {
+    const { launchIssue, exit } = this.process;
+    if (exit) return { state: exit.settled || this.process.terminationFailed ? 'failed' : 'unconfirmed',
+      detail: processExitDetail(exit) ?? msg('restart.launchFailed') };
+    if (launchIssue) return { state: launchIssue.definitive ? 'failed' : 'unconfirmed', detail: launchIssue.detail };
+    if (this.control.connectionFailed)
+      return { state: 'unconfirmed', detail: this.connectionDiagnostic?.text ?? msg('restart.launchFailed') };
+  }
+  get replacementReady() {
+    const { observation, deliveryIncomplete } = this.control.snapshot;
+    return this.process.running && !this.view.closing && this.control.observationFresh
+      && !deliveryIncomplete && !!observation && observation.execution.lifecycle_state !== 'INTERACTIVE_STARTING';
+  }
   private connected = false;
   readonly installationRoot: string;
   get terminationSettled() { return this.process.settled; }
@@ -158,7 +180,9 @@ export class RunnerSession {
     this.tabRecord = { ...tab, launchOnOpen: true };
   }
   get recoveryFailureDetail() {
-    const failure = this.control.recovery.failure;
+    return this.recoveryDetail(this.control.recovery.failure);
+  }
+  recoveryDetail(failure: typeof this.control.recovery.failure) {
     if (!failure) return;
     const cause = failure.code === 'RECOVERY_DISCOVERY_INCOMPLETE' ? 'lifecycle.recoveryDiscoveryIncomplete'
       : failure.code === 'RECOVERY_IN_USE' ? 'lifecycle.recoveryInUse' : recoveryMessages[failure.outcome];
@@ -576,9 +600,7 @@ export class RunnerSession {
     this.retireStartupWait(true);
     const closing = this.view.closing || this.control.tabClosing;
     const unexpected = !closing && (event.code !== 0 || !event.settled || !!event.error);
-    const detail = event.code === 0 && !event.error && event.settled ? undefined
-      : msg(event.code !== null ? 'lifecycle.exit' : event.settled ? 'lifecycle.exitUnknown' : 'lifecycle.streamEnded',
-        { code: event.code ?? undefined, diagnostic: event.error ?? '' });
+    const detail = processExitDetail(event);
     if (this.tabRecord && unexpected) {
       const recovery = this.control.recovery;
       const tab = this.restoration.failed(this.tabRecord,
@@ -981,7 +1003,9 @@ export class RunnerSession {
 
 export type RunnerLifecycleEvent = {
   operation: PoolEvent['operation'] | 'spare-promoted' | 'runner-restarted' | 'runner-restart-failed'
-    | 'runner-recovered' | 'runner-recovery-failed';
+    | 'runner-recovered' | 'runner-recovery-failed' | 'runner-restart-unconfirmed'
+    | 'runner-recovery-unconfirmed';
+  actual?: 'succeeded' | 'failed' | 'unknown';
   runner?: string;
   detail?: import('./i18n').HubText;
 };
@@ -1192,7 +1216,7 @@ export class RunnerSessions {
       revalidation: () => JSON.stringify([owns(), session.restartObservation]),
       restart: async () => {
         if (!owns()) return 'removed';
-        if (unavailable()) throw new HubError(msg('restart.unavailable'));
+        if (unavailable()) return { state: 'unconfirmed', detail: msg('restart.unavailable') };
         let verified = false;
         try { verified = await session.verifyRestart(); } catch { /* Uncertain release defers an owned restart. */ }
         if (!owns()) return 'removed';
@@ -1220,47 +1244,32 @@ export class RunnerSessions {
       session.showCrashRecoveryFailure(errorText(reason));
     });
   }
-  private replacementFailure(session: RunnerSession) {
-    return new HubError(session.view.detail || session.control.communicationDiagnostic || msg('restart.launchFailed'));
-  }
-  private waitForReplacement(session: RunnerSession, owns: () => boolean, restore: boolean, manual: boolean) {
-    return new Promise<RestartOutcome>((resolve, reject) => {
+  private waitForReplacement(session: RunnerSession, owns: () => boolean, restore: boolean) {
+    return new Promise<RestartOutcome>(resolve => {
       const check = () => {
-        if (!owns()) { unsubscribe(); resolve('removed'); return; }
-        const { busy, outcome } = session.control.recovery;
-        const restored = restore && !busy && outcome === 'recovered';
-        if (!session.canConfirmRestoration || (session.view.detail && !restored)) {
-          unsubscribe(); reject(this.replacementFailure(session));
-          return;
-        }
-        if (restored) {
-          unsubscribe(); resolve('context-restored'); return;
-        }
-        if (busy) return;
-        if (!restore || !outcome) {
-          if (manual && restore && session.control.observationFresh) {
-            unsubscribe(); resolve({ state: 'restoration-uncertain', detail: msg('lifecycle.recovery', {
-              cause: msg(recoveryMessages.unverified),
-              code: session.control.recovery.saved?.code ?? 'RECOVERY_RECEIPT_UNVERIFIED',
-            }) });
-          } else if (manual ? session.control.observationFresh : session.restartReady) {
-            unsubscribe(); resolve('restarted');
-          }
-          return;
-        }
-        if (session.view.status === 'running') {
-          const detail = session.recoveryFailureDetail;
-          if (!detail) return;
-          const uncertain = outcome === 'partial' || outcome === 'unverified';
-          unsubscribe();
-          resolve({ state: uncertain ? 'restoration-uncertain' : 'restoration-failed', detail: msg(
-            uncertain ? 'restart.restorationUncertain' : 'restart.restorationFailed', { detail },
-          ) });
-        }
+        const outcome = owns() ? this.assessReplacement(session, restore) : 'removed';
+        if (!outcome) return;
+        unsubscribe();
+        resolve(outcome);
       };
       const unsubscribe = this.subscribe(check);
       check();
     });
+  }
+  private assessReplacement(session: RunnerSession, restore: boolean): RestartOutcome | undefined {
+    const problem = session.replacementProblem;
+    if (problem) return problem;
+    if (!session.replacementReady) return;
+    if (!restore) return 'restarted';
+    const { busy, restorationResult } = session.control.recovery;
+    if (busy) return;
+    if (restorationResult === 'recovered') return 'context-restored';
+    const uncertain = !restorationResult || ['partial', 'unverified'].includes(restorationResult.outcome);
+    const detail = session.recoveryDetail(restorationResult) ?? msg('lifecycle.recovery', {
+      cause: msg(recoveryMessages.unverified), code: 'RECOVERY_RECEIPT_UNVERIFIED',
+    });
+    return { state: uncertain ? 'restoration-uncertain' : 'restoration-failed',
+      detail: msg(uncertain ? 'restart.restorationUncertain' : 'restart.restorationFailed', { detail }) };
   }
   private async replaceForRestart(id: string, session: RunnerSession, manual = false): Promise<RestartOutcome> {
     const tab = { ...session.tab, launchOnOpen: true };
@@ -1269,8 +1278,13 @@ export class RunnerSessions {
     const defaults = copy(this.selections.get(id)?.defaults ?? {});
     if (!await session.closeTab()) {
       if (!owns()) return 'removed';
-      this.lifecycle({ operation: 'runner-restart-failed', runner: session.view.name, detail: msg('restart.cleanupFailed') });
-      throw new HubError(msg('restart.cleanupFailed'));
+      const problem = session.restartCleanupProblem;
+      if (manual) {
+        session.recoveringCrash = false;
+        session.showCrashRecoveryFailure(problem.detail);
+      }
+      this.reportReplacement(session, problem, manual);
+      return problem;
     }
     if (!owns()) return 'removed';
     await session.presentation.drained();
@@ -1288,47 +1302,39 @@ export class RunnerSessions {
     let outcome: RestartOutcome;
     try {
       await replacement.open(root);
-      outcome = await this.waitForReplacement(replacement, replacementOwned, !!tab.recovery?.reference, manual);
-      if (replacementOwned() && typeof outcome === 'string' && !replacement.canConfirmRestoration)
-        throw this.replacementFailure(replacement);
+      outcome = await this.waitForReplacement(replacement, replacementOwned, !!tab.recovery?.reference);
     } catch (reason) {
-      if (!replacementOwned()) return 'removed';
-      if (manual) {
-        replacement.recoveringCrash = false;
-        replacement.quick.finishRestoration();
-        this.lifecycle({ operation: 'runner-recovery-failed', runner: replacement.view.name, detail: errorText(reason) });
-        if (replacement.view.status === 'running') replacement.showCrashRecoveryFailure(errorText(reason));
-        else this.changed();
-        return { state: 'restoration-failed', detail: errorText(reason) };
-      }
-      this.lifecycle({ operation: 'runner-restart-failed', runner: replacement.view.name, detail: errorText(reason) });
-      if (replacement.view.status === 'running') replacement.closeFailure(reason);
-      throw reason;
+      outcome = replacement.replacementProblem ?? { state: 'unconfirmed', detail: errorText(reason) };
     }
     if (!replacementOwned()) return 'removed';
     if (manual) {
       replacement.recoveringCrash = false;
-      if (typeof outcome !== 'object') {
-        replacement.confirmCrashRecovery();
-        this.lifecycle({ operation: 'runner-recovered', runner: replacement.view.name });
-      } else {
+      if (typeof outcome === 'object') {
         replacement.quick.finishRestoration();
-        if (!replacement.recoveryFailureDetail) {
+        if (replacement.view.status === 'running' && !replacement.recoveryFailureDetail)
           replacement.showCrashRecoveryFailure(outcome.detail);
-          this.lifecycle({ operation: 'runner-recovery-failed', runner: replacement.view.name, detail: outcome.detail });
-        }
-      }
+      } else replacement.confirmCrashRecovery();
       this.changed();
-      return outcome;
-    }
-    if (typeof outcome !== 'object' && replacement.tab.manualRecoveryRequired) {
+    } else if (typeof outcome !== 'object' && replacement.tab.manualRecoveryRequired) {
       replacement.confirmCrashRecovery();
       this.changed();
     }
-    if (typeof outcome === 'object')
-      this.lifecycle({ operation: 'runner-restart-failed', runner: replacement.view.name, detail: outcome.detail });
-    else this.lifecycle({ operation: 'runner-restarted', runner: replacement.view.name });
+    this.reportReplacement(replacement, outcome, manual);
     return outcome;
+  }
+  private reportReplacement(session: RunnerSession, outcome: RestartOutcome, manual: boolean) {
+    const runner = session.view.name;
+    if (outcome === 'removed' || outcome === 'pending') return;
+    if (typeof outcome === 'string' || outcome.state.startsWith('restoration-')) {
+      if (!manual || typeof outcome === 'string')
+        this.lifecycle({ operation: manual ? 'runner-recovered' : 'runner-restarted', runner });
+      // RunnerRecovery publishes the context outcome through its existing log consumer.
+      return;
+    }
+    const unknown = outcome.state === 'unconfirmed';
+    const operation = manual ? (unknown ? 'runner-recovery-unconfirmed' : 'runner-recovery-failed')
+      : (unknown ? 'runner-restart-unconfirmed' : 'runner-restart-failed');
+    this.lifecycle({ operation, runner, actual: unknown ? 'unknown' : 'failed', detail: outcome.detail });
   }
   close(id: string) {
     const session = this.sessions.get(id);

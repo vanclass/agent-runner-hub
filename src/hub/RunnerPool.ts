@@ -1,5 +1,6 @@
 
-import { errorText, HubError, msg, type HubText } from './i18n';
+import { errorText, msg, type HubText } from './i18n';
+import type { RestartProblem } from './RunnerRestarts';
 import type { RunnerSession } from './RunnerSessions';
 import { controlTiming } from './runnerControl';
 import { idleReason } from './singleEntry';
@@ -9,7 +10,7 @@ import type { RestartTarget } from './RunnerRestarts';
 type Installation = Readonly<RunnerInstallation>;
 type PoolState = 'opening' | 'preparing' | 'pooled' | 'acquiring'
   | 'restarting' | 'cleaning' | 'cleanup-failed' | 'restart-failed';
-type PreparationResult = 'ready' | 'removed' | { failure: HubText };
+type PreparationResult = 'ready' | 'removed' | RestartProblem;
 type Member = {
   id: string;
   session: RunnerSession;
@@ -47,7 +48,8 @@ function canonicalReason(session: RunnerSession) {
     ? msg('runtime.entry.settingsIncomplete') : '';
 }
 
-function failureReason({ session }: Member) {
+function failureReason({ session, finish }: Member) {
+  if (finish) return session.replacementProblem?.detail ?? '';
   if (session.view.status === 'failed' || session.view.status === 'exited' || session.view.detail)
     return session.view.detail || msg('spare.exited');
   if (session.control.connectionFailed)
@@ -282,14 +284,15 @@ export class RunnerPool {
     if (installationFailure(reason)) this.installationBlock = reason;
     else this.retry ??= setTimeout(() => { this.retry = undefined; this.schedule(); }, retryMs);
     this.event({ operation: 'spare-failed', detail: reason });
-    void this.clean(member, member.finish ? { failure: reason } : undefined);
+    const result = member.session.replacementProblem ?? { state: 'unconfirmed', detail: reason } as const;
+    void this.clean(member, member.finish ? result : undefined);
   }
 
   private canClean(member: Member) {
     return member.state !== 'cleaning' && member.state !== 'cleanup-failed' && member.state !== 'restart-failed';
   }
 
-  private async clean(member: Member, preparationFailure?: { failure: HubText }) {
+  private async clean(member: Member, preparationFailure?: RestartProblem) {
     member.state = 'cleaning';
     this.clearDeadline(member);
     const { session, finish } = member;
@@ -358,7 +361,7 @@ export class RunnerPool {
       member.cleanupDetail = detail;
       this.event({ operation: 'spare-failed', detail });
       this.schedule();
-      throw new HubError(msg('restart.cleanupFailed'));
+      return session.restartCleanupProblem;
     }
     let finish!: NonNullable<Member['finish']>;
     const prepared = new Promise<PreparationResult>(resolve => { finish = resolve; });
@@ -368,7 +371,7 @@ export class RunnerPool {
     if (typeof result === 'object') {
       member.state = 'restart-failed';
       this.schedule();
-      throw new HubError(result.failure);
+      return result;
     }
     this.remove(member);
     await session.dispose();

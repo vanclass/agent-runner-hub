@@ -11,6 +11,7 @@ const labels = {
   pending: msg('operations.status.pending'),
   running: msg('operations.status.running'),
   failed: msg('restart.status.failed'),
+  unconfirmed: msg('restart.status.unconfirmed'),
   'restoration-failed': msg('restart.status.restoration-failed'),
   'restoration-uncertain': msg('restart.status.restoration-uncertain'),
 };
@@ -22,6 +23,7 @@ function projectRestart(id: string, { name, status, detail }: RestartItem): HubO
     case 'running':
       return { ...operation, status, label: labels[status] };
     case 'failed':
+    case 'unconfirmed':
     case 'restoration-failed':
     case 'restoration-uncertain':
       return { ...operation, status: 'problem', label: labels[status], detail };

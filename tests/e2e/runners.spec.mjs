@@ -445,12 +445,12 @@ async function transport(page, freshTarget, referenceOptions) {
                 reply = { reference, run_mode: exact.runMode, recovery_status: outcome, outcome_unknown: false,
                   ...(exact.history === null ? {} : { historical_replay: { status: exact.history ?? 'displayed', diagnostics: [] } }) };
               } else {
-                state = 'rejected';
+                state = ['partial', 'unverified'].includes(outcome) ? 'outcome-unknown' : 'rejected';
                 const code = { absent: 'RECOVERY_NOT_FOUND', blocked: 'RECOVERY_IN_USE',
                   identity_conflict: 'RECOVERY_IDENTITY_MISMATCH', interaction_required: 'RECOVERY_CONFIRMATION_REQUIRED',
                   unverified: 'RECOVERY_DISCOVERY_INCOMPLETE' }[outcome];
                 reply = { reference, recovery_status: outcome, code,
-                  ...(outcome === 'unverified' ? { evidence_code: 'RECOVERY_TARGET_READ_FAILED' } : {}),
+                  ...(outcome === 'unverified' ? { owner_status: '', evidence_code: 'RECOVERY_TARGET_READ_FAILED' } : {}),
                   outcome_unknown: outcome === 'partial' || outcome === 'unverified' };
               }
               fixture.features.results.push({ id, feature: 'recovery', operation: request.operation, admission: 'queued',

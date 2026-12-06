@@ -378,8 +378,9 @@ export function registerComposerSubmission({ test, expect, transport, configure,
   });
 
   test('Runner startup failure retains unsent text for recovery without replay', async ({ page }) => {
-    await transport(page, undefined, { work: true, auto: true });
+    await transport(page, undefined, { work: true, auto: true, pendingStartups: ['pty-1'] });
     await configure(page);
+    await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.has('pty-1'))).toBe(true);
     const input = await holdStartup(page);
     await input.fill('/help'); await input.press('Enter');
     await page.evaluate(() => {

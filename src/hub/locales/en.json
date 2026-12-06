@@ -446,6 +446,8 @@
     "popupFailure": "Work completion popup",
     "recovered": "Runner recovered",
     "recoveryFailed": "Runner recovery failed",
+    "restartUnconfirmed": "Runner restart unconfirmed",
+    "recoveryUnconfirmed": "Runner recovery unconfirmed",
     "outcomes": {"succeeded":"Completed","failed":"Failed","applied":"Applied","partial":"Partially applied","unknown":"Outcome unconfirmed","incomplete":"Incomplete","interrupted":"Interrupted","rejected":"Rejected","failure":"Operation failed","notSent":"Not sent","ready":"Ready","disconnected":"Disconnected","running":"Running","exited":"Exited"},
     "events": {"sparePrepared":"Spare Runner ready","sparePromoted":"Spare Runner assigned","spareFailed":"Spare Runner preparation failed","restarted":"Runner restarted","shutdown":"Runner shut down","restartFailed":"Runner restart failed","lifecycle":"Runner state","connection":"Connection","admitted":"Task admitted","started":"Task started","work":"Task outcome","submission":"Task submission","settings":"Settings application","other":"Hub event"},
     "promoted": "Spare Runner assigned to {{runner}}",
@@ -489,6 +491,7 @@
     "title": "Runner restart",
     "status": {
       "failed": "Restart failed",
+      "unconfirmed": "Restart unconfirmed",
       "restoration-failed": "Restoration failed",
       "restoration-uncertain": "Restoration unconfirmed"
     },

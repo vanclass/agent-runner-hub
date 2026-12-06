@@ -15,6 +15,7 @@ const eventLabels: Record<string, MessageKey> = {
   'spare-failed': 'hubLog.events.spareFailed', 'runner-restarted': 'hubLog.events.restarted',
   'runner-shutdown': 'hubLog.events.shutdown', 'runner-restart-failed': 'hubLog.events.restartFailed',
   'runner-recovered': 'hubLog.recovered', 'runner-recovery-failed': 'hubLog.recoveryFailed',
+  'runner-restart-unconfirmed': 'hubLog.restartUnconfirmed', 'runner-recovery-unconfirmed': 'hubLog.recoveryUnconfirmed',
   'runner-lifecycle': 'hubLog.events.lifecycle', connection: 'hubLog.events.connection',
   'work-admitted': 'hubLog.events.admitted', 'work-started': 'hubLog.events.started',
   'work-outcome': 'hubLog.events.work', 'work-submission': 'hubLog.events.submission',

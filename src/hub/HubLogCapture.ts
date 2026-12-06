@@ -60,8 +60,12 @@ export function createHubLogCapture(log: HubLog) {
       if (snapshot.state !== 'connecting') observe(`${instance}:connection`,
         event('system', 'connection', snapshot.state, code(snapshot.detail) || snapshot.state));
       const recovery = session.control.recovery.failure;
-      if (recovery) once(`${instance}:recovery:${identity(recovery)}`,
-        event('system', 'runner-recovery-failed', recovery.outcome, diagnosticCode(recovery.code) || recovery.outcome));
+      if (recovery) {
+        const uncertain = ['partial', 'unverified'].includes(recovery.outcome);
+        once(`${instance}:recovery:${identity(recovery)}`, event('system',
+          uncertain ? 'runner-recovery-unconfirmed' : 'runner-recovery-failed',
+          uncertain ? 'unknown' : 'failed', diagnosticCode(recovery.code) || recovery.outcome));
+      }
       const run = session.control.typedRun.settlement;
       if (run) once(`${instance}:typed-run:${identity(run)}`, event('delivery', 'typed-run', run.state,
         run.state === 'accepted' ? 'request_accepted' : code(run.detail) || run.state));
@@ -98,7 +102,7 @@ export function createHubLogCapture(log: HubLog) {
   };
   const stopLifecycle = source.subscribeLifecycle(event => {
     void log.record({ component: 'system', operation: event.operation, runner: token(event.runner), target: '',
-      expected: 'confirmed-outcome', actual: event.operation.endsWith('failed') ? 'failed' : 'succeeded',
+      expected: 'confirmed-outcome', actual: event.actual ?? (event.operation.endsWith('failed') ? 'failed' : 'succeeded'),
       code: code(event.detail) || event.operation, nextAction: 'inspect-runner-status' });
   });
   void log.start(); refresh();
