@@ -103,17 +103,17 @@ export function backgroundWorkspace(runnerRoot) {
       const inspectProgress = async () => {
         const progress = await tabs.inspectRestartProgress();
         if (progress) lastProgress = progress;
-        return progress?.expanded && progress.fits && progress.total >= 2 &&
-          progress.processed < progress.total && progress.statuses.length === progress.total - progress.processed;
+        return progress?.expanded && progress.fits &&
+          progress.statuses.some(status => status === 'pending' || status === 'running');
       };
       try {
-        await hub.wait(inspectProgress, 'The sidebar did not expose in-viewport restart details');
+        await hub.wait(inspectProgress, 'The operation panel did not expose in-viewport restart details');
       } catch (cause) {
         throw new Error(cause.message + ' · last observation ' + JSON.stringify(lastProgress ?? null), { cause });
       }
       await hub.wait(async () => (await tabs.restartStatus()).pending === false, 'Global Runner restart did not settle');
       assert.deepEqual((await tabs.restartStatus()).failures, []);
-      assert.equal((await tabs.restartStatus()).presented, false, 'Successful results must clear the restart group');
+      assert.equal((await tabs.restartStatus()).presented, false, 'Successful results must clear the operation panel');
       await hub.wait(async () => (await logs.history()).records.some(r => r.sequence > sequence && r.operation === 'runner-restarted'),
         'Global Runner restart did not commit its lifecycle log');
       const history = await logs.history();

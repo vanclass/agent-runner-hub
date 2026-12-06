@@ -419,16 +419,21 @@
     "reset": "Restore defaults",
     "save": "Apply and save"
   },
-  "restart": {
-    "title": "Runner restart",
-    "compact": "{{processed}}/{{total}} processed",
-    "problemCount": "Problems ({{count}})",
-    "restarting": "Restarting ({{count}})",
-    "pending": "Pending ({{count}})",
+  "operations": {
+    "title": "Operations",
+    "expand": "Expand operations",
+    "collapse": "Collapse operations",
+    "count": "Operations ({{count}})",
+    "problems": "Problems ({{count}})",
     "viewLog": "View Log",
+    "closeLog": "Close log",
     "copy": "Copy",
     "copied": "Copied",
-    "remove": "Remove from list",
+    "dismiss": "Remove from list",
+    "status": {"pending": "Pending", "running": "Running"}
+  },
+  "restart": {
+    "title": "Runner restart",
     "status": {
       "failed": "Restart failed",
       "restoration-failed": "Restoration failed",

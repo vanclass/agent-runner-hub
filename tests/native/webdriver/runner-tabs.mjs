@@ -118,28 +118,28 @@ export class RunnerTabs {
 
   restartStatus() {
     return this.browser.execute(() => {
-      const group = document.querySelector('[data-sidebar-group="restart"]');
-      const bar = group?.querySelector('progress');
-      return { pending: !!bar && bar.value < bar.max, presented: !!group,
-        failures: Array.from(group?.querySelectorAll('[data-status="failed"], [data-status^="restoration-"]') ?? [],
-          node => node.textContent) };
+      const panel = document.querySelector('.hub-operation-panel');
+      const rows = Array.from(panel?.querySelectorAll('[data-operation-id^="restart:"]') ?? []);
+      return {
+        pending: rows.some(row => row.dataset.status === 'pending' || row.dataset.status === 'running'),
+        presented: rows.length > 0,
+        failures: rows.filter(row => row.dataset.status === 'problem').map(row => row.textContent),
+      };
     });
   }
 
   async inspectRestartProgress() {
     return this.browser.execute(() => {
-      const group = document.querySelector('[data-sidebar-group="restart"]');
-      if (!group) return null;
-      const panel = group.querySelector('.sidebar-group-body');
-      const bounds = group.getBoundingClientRect(), bar = group.querySelector('progress');
-      const sidebar = group.closest('.sidebar').getBoundingClientRect();
+      const panel = document.querySelector('.hub-operation-panel');
+      if (!panel) return null;
+      const bounds = panel.getBoundingClientRect();
+      const body = panel.closest('.shell-body').getBoundingClientRect();
       return {
-        expanded: !panel.hidden,
-        fits: bounds.top >= sidebar.top && bounds.left >= sidebar.left &&
-          bounds.right <= sidebar.right && bounds.bottom <= sidebar.bottom,
+        expanded: panel.dataset.expanded === 'true',
+        fits: bounds.top >= body.top && bounds.left >= body.left &&
+          bounds.right === body.right && bounds.bottom <= body.bottom,
         bounds: bounds.toJSON(), viewport: [innerWidth, innerHeight],
-        processed: bar.value, total: bar.max,
-        statuses: Array.from(panel.querySelectorAll('[data-status]'), row => row.dataset.status),
+        statuses: Array.from(panel.querySelectorAll('[data-operation-id^="restart:"]'), row => row.dataset.status),
       };
     });
   }

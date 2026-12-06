@@ -20,9 +20,8 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
   }
   const snapshot = page => page.evaluate(() => window.__restartOwner.restarts.snapshot);
   const restartAll = page => openAppEntry(page, 'runner', 'restart-all');
-  const restartGroup = page => page.locator('[data-sidebar-group="restart"]');
-  const restartHeading = page => restartGroup(page).locator('.sidebar-group-heading button');
-  const restartSummary = page => restartGroup(page).locator('.restart-summary');
+  const operationPanel = page => page.locator('.hub-operation-panel');
+  const operationToggle = page => operationPanel(page).locator('.operation-toggle');
   const cleanup = page => page.evaluate(() => window.__restartOwner.dispose());
   const context = { runMode: 'direct-run', disposition: 'completed', reference: { version: 1, family: 'direct-run',
     session_id: 'origin', generation_id: 'generation', thread_id: 'thread', resume_id: '', source_exec_run_id: 'exec' } };
@@ -145,106 +144,138 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
     }, ids[1])).toEqual({ reused: true, newId: true, oldOutput: false, newOutput: true });
     await cleanup(page);
   });
-  test('global restart sidebar projects outstanding items and removes exact results during active work', async ({ page }, info) => {
+  test('global restart operation overlay preserves workspace geometry and retains ordered problems', async ({ page }) => {
     await transport(page, undefined, { auto: true, work: true }); await configure(page);
     await page.evaluate(async () => {
+      const { RunnerSessions } = await import('/src/hub/RunnerSessions.ts');
       const { RunnerRestarts } = await import('/src/hub/RunnerRestarts.ts');
+      const add = RunnerSessions.prototype.add;
+      RunnerSessions.prototype.add = function (...args) {
+        const result = add.apply(this, args);
+        window.__visibleRunner = result.session;
+        return result;
+      };
       const request = RunnerRestarts.prototype.request;
       RunnerRestarts.prototype.request = function (_targets, additionalOnly) {
         window.__restartOwner = { restarts: this };
-        let attempts = 0;
-        const settled = ['restarted', 'context-restored', 'mode-restored', 'removed',
-          { state: 'restoration-failed', detail: 'Fixture restoration failed\nFull recovery diagnostic' },
-          { state: 'restoration-uncertain', detail: 'Fixture restoration unconfirmed' },
-          { state: 'restoration-failed', detail: 'Second restoration failure' }];
-        return request.call(this, [
-          ...settled.map((outcome, index) => ({ id: String(index), name: [
-            'Settled 0', 'Settled 1', 'Settled 2', 'Settled 3', 'Same Runner name', 'Same Runner name',
-            'Restoration failure with a name wider than the sidebar',
-          ][index],
-            ready: () => true, restart: async () => outcome })),
-          { id: '7', name: 'Runner 7 with a name wider than the sidebar',
-            ready: () => true, restart: () => new Promise(resolve => { window.__settleRestart = resolve; }) },
-          { id: '8', name: 'Runner 8', ready: () => true, revalidation: () => 'unchanged',
-            restart: async () => ++attempts === 1 ? 'pending' : 'restarted' },
+        const target = (id, name, restart, ready = () => true) => ({ id, name, restart, ready });
+        const held = target('held', 'Held restart', () => new Promise(resolve => { window.__settleRestart = resolve; }));
+        return request.call(this, this.snapshot.batch ? [held] : [
+          target('problem', 'Same Runner name', async () => { throw new Error('Fixture restart failed'); }),
+          target('uncertain', 'Same Runner name', async () => ({
+            state: 'restoration-uncertain', detail: 'Fixture restoration unconfirmed',
+          })),
+          held,
+          target('waiting', 'Awaiting restart', async () => 'restarted', () => false),
+          target('removed', 'Removed Runner', async () => 'removed'),
         ], additionalOnly);
       };
     });
-    const group = restartGroup(page), summary = restartSummary(page);
-    const headings = group.locator('h3');
-    await expect(page.locator('.runner-row')).toHaveCount(0);
+    await create(page);
+    const panel = operationPanel(page), toggle = operationToggle(page);
+    const rows = panel.locator('[data-operation-id]');
+    const composer = page.getByRole('textbox', { name: 'Runner instructions', exact: true });
+    await composer.fill('Retained draft');
+    await page.evaluate(() => {
+      const fixture = window.__nativeFixture, session = window.__visibleRunner;
+      fixture.emit(session.control.sessionId, Array.from({ length: 90 }, (_, row) => 'History ' + row + '\r\n').join(''));
+    });
+    await expect(page.locator('.terminal-host')).toContainText('History 89');
+    await page.evaluate(() => window.__visibleRunner.terminal.scrollLines(-10));
+    await expect(page.locator('.terminal-host')).not.toContainText('History 89');
+    await page.evaluate(() => {
+      window.__overlayResizeRequests = [];
+      const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
+      native.invoke = (command, args) => {
+        if (command === 'pty_resize') window.__overlayResizeRequests.push(args);
+        return invoke(command, args);
+      };
+    });
+    const geometry = () => page.evaluate(async () => {
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const terminal = window.__visibleRunner.terminal, buffer = terminal.buffer.active;
+      const rects = ['.workspace', '.output', '.terminal-host', '.xterm-screen',
+        '.generated-images', '.runner-quick-settings', '.composer-area'].map(selector =>
+        document.querySelector(selector).getBoundingClientRect().toJSON());
+      return { rects, size: [terminal.cols, terminal.rows], scroll: [buffer.viewportY, buffer.baseY],
+        resizes: window.__overlayResizeRequests };
+    });
+
+    await expect(panel).toHaveCount(0);
+    const baseline = await geometry();
+    expect(baseline.scroll[0]).toBeLessThan(baseline.scroll[1]);
+    expect(baseline.resizes).toEqual([]);
     await restartAll(page);
-    await expect(summary).toContainText('7/9 processed');
-    await expect(summary.locator('progress')).toHaveAttribute('value', '7');
-    await expect(headings).toHaveText(['Restarting (1)', 'Pending (1)', 'Restoration failed (2)', 'Restoration unconfirmed (1)']);
-    await expect(group.locator('li')).toHaveText([
-      'Runner 7 with a name wider than the sidebar', 'Runner 8',
-      'Same Runner nameView Log', 'Restoration failure with a name wider than the sidebarView Log',
-      'Same Runner nameView Log',
+    await expect(rows.locator('.operation-target')).toHaveText([
+      'Same Runner name', 'Same Runner name', 'Held restart', 'Awaiting restart',
     ]);
-    expect(await group.locator('[data-status="running"] .restart-runner')
-      .evaluate(name => name.scrollWidth > name.clientWidth)).toBe(true);
-    const longProblem = group.locator('[data-status="restoration-failed"]').filter({ hasText: 'wider than the sidebar' });
-    expect(await longProblem.evaluate(row => {
-      const [name, button] = row.children;
-      const action = button.getBoundingClientRect();
-      const bounds = row.getBoundingClientRect();
-      return name.scrollWidth > name.clientWidth && action.bottom <= bounds.bottom
-        && action.right <= bounds.right && name.getBoundingClientRect().right <= action.left
-        && getComputedStyle(row).gridTemplateRows === `${action.height}px`;
-    })).toBe(true);
-    const mixedImage = info.outputPath('mixed-results.png');
-    await group.screenshot({ path: mixedImage });
-    await info.attach('mixed-results', { path: mixedImage, contentType: 'image/png' });
-    const before = await snapshot(page);
-    const firstLog = group.locator('[data-status="restoration-failed"]').filter({ hasText: 'Same Runner name' })
-      .getByRole('button', { name: 'View Log' });
-    const dialog = page.getByRole('dialog', { name: 'Same Runner name' });
+    await expect(rows.locator('.operation-name')).toHaveText(Array(4).fill('Runner restart'));
+    await expect(rows.locator('.operation-state > span')).toHaveText([
+      'Restart failed', 'Restoration unconfirmed', 'Running', 'Pending',
+    ]);
+    await expect(page.locator('[data-sidebar-group="restart"]')).toHaveCount(0);
+    await expect(panel).toHaveCSS('position', 'absolute');
+    await expect(panel).toHaveCSS('width', '240px');
+    const panelBounds = await panel.boundingBox(), workspaceBounds = await page.locator('.workspace').boundingBox();
+    expect(panelBounds.x + panelBounds.width).toBe(workspaceBounds.x + workspaceBounds.width);
+    expect(await geometry()).toEqual(baseline);
+
+    await toggle.click();
+    await expect(panel).toHaveCSS('width', '32px');
+    await expect(toggle).toHaveAccessibleName('Expand operations. Operations (4). Problems (2)');
+    await expect(panel.locator('.operation-count')).toHaveText('4');
+    await expect(panel.locator('.operation-problems')).toBeVisible();
+    await expect(rows.first()).toBeHidden();
+    expect(await geometry()).toEqual(baseline);
+    await toggle.click();
+    await composer.click({ position: { x: 16, y: 12 } });
+    await expect(composer).toBeFocused();
+    expect(await geometry()).toEqual(baseline);
+
+    const originalProblems = await panel.locator('[data-status="problem"]')
+      .evaluateAll(nodes => nodes.map(row => row.dataset.operationId));
+    await page.evaluate(() => window.__restartOwner.restarts.cancel('waiting'));
+    await expect(rows).toHaveCount(3);
+    await page.evaluate(() => window.__settleRestart('restarted'));
+    await expect(rows).toHaveCount(2);
+    expect(await geometry()).toEqual(baseline);
+
+    const firstLog = panel.getByRole('button', { name: 'View Log' }).first();
+    const detail = panel.locator('.operation-detail');
     await firstLog.click();
-    await expect(dialog.locator('pre')).toHaveJSProperty('textContent', 'Fixture restoration failed\nFull recovery diagnostic');
-    await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+    await expect(detail.locator('pre')).toContainText('Fixture restart failed');
+    expect(await geometry()).toEqual(baseline);
+    await composer.click({ position: { x: 16, y: 12 } });
+    await expect(composer).toBeFocused();
+    await detail.getByRole('button', { name: 'Close log' }).click();
     await expect(firstLog).toBeFocused();
-    await expect(summary).toContainText('Problems (3)');
+
+    const { batch } = await snapshot(page);
+    await restartAll(page);
+    await expect(rows).toHaveCount(3);
+    expect((await snapshot(page)).batch).toBe(batch + 1);
+    const nextIds = await rows.evaluateAll(nodes => nodes.map(row => row.dataset.operationId));
+    expect(nextIds.slice(0, 2)).toEqual(originalProblems);
+    await toggle.click();
+    await page.locator('.single-entry').click();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await page.locator('.runner-row .nav-row').click();
+    await expect(composer).toHaveValue('Retained draft');
+    await toggle.click();
     await firstLog.click();
-    await dialog.getByRole('button', { name: 'Remove from list' }).click();
-    await expect(firstLog).toHaveCount(0);
-    await expect(headings).toContainText(['Restoration failed (1)']);
-    await longProblem.getByRole('button', { name: 'View Log' }).click();
-    const longDialog = page.getByRole('dialog', { name: 'Restoration failure with a name wider than the sidebar' });
-    await expect(longDialog.locator('pre')).toHaveText('Second restoration failure');
-    await longDialog.getByRole('button', { name: 'Remove from list' }).click();
-    await expect(headings).toHaveText(['Restarting (1)', 'Pending (1)', 'Restoration unconfirmed (1)']);
-    await expect(summary).toContainText('Problems (1)');
-    await expect(summary).toContainText('7/9 processed');
-    expect(await snapshot(page)).toEqual(before);
-    const disclosure = restartHeading(page);
-    await disclosure.press('Space');
-    await expect(summary.locator('progress')).toBeVisible();
-    await expect(summary).toContainText('Problems (1)');
-    await summary.hover();
-    await summary.click();
-    await page.getByRole('button', { name: 'Single Entry', exact: true }).hover();
-    await expect(disclosure).toHaveAttribute('aria-expanded', 'false');
-    await expect(headings.first()).toBeHidden();
-    await expect(page.getByRole('dialog')).toHaveCount(0);
-    await restartAll(page);
-    await expect(summary).toContainText('8/9 processed');
-    await expect(summary).toContainText('Problems (1)');
-    expect((await snapshot(page)).batch).toBe(before.batch);
-    await expect(disclosure).toHaveAttribute('aria-expanded', 'false');
-    await disclosure.click();
-    await expect(headings).toHaveText(['Restarting (1)', 'Restoration unconfirmed (1)']);
-    await group.getByRole('button', { name: 'View Log' }).click();
-    await expect(dialog).toContainText('Fixture restoration unconfirmed');
-    await dialog.getByRole('button', { name: 'Remove from list' }).click();
-    await expect(summary).not.toContainText('Problems');
-    await expect(group).toBeVisible();
+    await detail.getByRole('button', { name: 'Remove from list' }).click();
+    await expect(rows.locator('.operation-state > span')).toHaveText(['Restoration unconfirmed', 'Running']);
     await page.evaluate(() => window.__settleRestart('restarted'));
-    await expect(group).toHaveCount(0);
-    await restartAll(page);
-    await expect(group.getByRole('button', { name: 'View Log' })).toHaveCount(3);
-    expect((await snapshot(page)).batch).toBe(before.batch + 1);
-    await page.evaluate(() => window.__settleRestart('restarted'));
+    await expect(rows).toHaveCount(1);
+    const settled = await snapshot(page);
+    await panel.getByRole('button', { name: 'View Log' }).click();
+    await expect(detail.locator('pre')).toHaveText('Fixture restoration unconfirmed');
+    const beforeDismissal = await geometry();
+    await detail.getByRole('button', { name: 'Remove from list' }).click();
+    await expect(panel).toHaveCount(0);
+    expect(await geometry()).toEqual(beforeDismissal);
+    await expect(page.getByRole('button', { name: 'Single Entry', exact: true })).toBeFocused();
+    expect(await snapshot(page)).toEqual(settled);
   });
   async function replacement(page, path, mode = 'connecting') {
     await owner(page, path === 'speculative' ? 0 : 1);
@@ -920,7 +951,7 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
     await expect(page.getByRole('textbox', { name: 'Runner instructions', exact: true })).toHaveValue('keep unsent');
     await expect(quickField(page, 'Run Mode')).toHaveText(before);
     await page.locator('.single-entry').click();
-    await expect(restartGroup(page)).toHaveCount(0);
+    await expect(operationPanel(page)).toHaveCount(0);
     await expect(weekly).toHaveAttribute('aria-valuetext', '42%');
     await openAppMenu(page, 'runner');
     await expect(appItem(page, 'restart-all')).toBeEnabled();
@@ -972,25 +1003,24 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
       };
     });
     await restartAll(page);
-    const group = restartGroup(page), summary = restartSummary(page);
+    const panel = operationPanel(page);
     await expect.poll(async () => {
       const { failed, pending, running } = await snapshot(page);
       return [failed, pending, running];
     }).toEqual([1, 0, 0]);
     const before = await snapshot(page);
-    await expect(summary).toContainText(`${before.total}/${before.total} processed`);
-    await expect(summary).toContainText('Problems (1)');
-    await expect(group.locator('h3')).toHaveText(['Restart failed (1)']);
-    await group.getByRole('button', { name: 'View Log' }).click();
-    const dialog = page.getByRole('dialog');
-    const diagnostic = dialog.locator('pre');
+    await expect(operationToggle(page)).toHaveAccessibleName('Collapse operations. Operations (1). Problems (1)');
+    await expect(panel.locator('[data-status="problem"] .operation-state > span')).toHaveText('Restart failed');
+    await panel.getByRole('button', { name: 'View Log' }).click();
+    const detail = panel.locator('.operation-detail');
+    const diagnostic = detail.locator('pre');
     await expect(diagnostic).toContainText('Restart stopped because the previous Runner did not confirm cleanup');
-    await dialog.getByRole('button', { name: 'Copy', exact: true }).click();
+    await detail.getByRole('button', { name: 'Copy', exact: true }).click();
     await expect.poll(() => page.evaluate(() => window.__copiedRestartLog)).toBe(await diagnostic.textContent());
-    await expect(dialog.getByRole('status')).toHaveText('Copied');
-    const detailImage = info.outputPath('restart-log-dialog.png');
-    await dialog.screenshot({ path: detailImage });
-    await info.attach('restart-log-dialog', { path: detailImage, contentType: 'image/png' });
+    await expect(detail.getByRole('status')).toHaveText('Copied');
+    const detailImage = info.outputPath('restart-log-detail.png');
+    await detail.screenshot({ path: detailImage });
+    await info.attach('restart-log-detail', { path: detailImage, contentType: 'image/png' });
     const retained = () => page.evaluate(() => {
       const [session] = window.__originals, buffer = session.terminal.buffer.active;
       return { owned: window.__restartOwner.get(session.view.id) === session,
@@ -1000,8 +1030,8 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
     await expect.poll(async () => (await retained()).history.length).toBe(1);
     await expect.poll(async () => (await retained()).output).toContain('ORIGINAL_RESTART_OUTPUT');
     const evidence = await retained();
-    await dialog.getByRole('button', { name: 'Remove from list' }).click();
-    await expect(group).toHaveCount(0);
+    await detail.getByRole('button', { name: 'Remove from list' }).click();
+    await expect(panel).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Single Entry', exact: true })).toBeFocused();
     expect(await snapshot(page)).toEqual(before);
     expect(evidence.owned).toBe(true);
@@ -1009,7 +1039,7 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
   });
 
   for (const [language, theme, usageFirst] of [['en', 'Light', true], ['ko', 'Black', false]]) {
-    test(`global restart and account usage stack independently in ${theme}`, async ({ page }, info) => {
+    test(`global restart operation panel and account usage toggle independently in ${theme}`, async ({ page }, info) => {
       await transport(page, undefined, { auto: true, work: true, accountUsage: true, captureHubLog: true, tray: true });
       await configure(page); await create(page);
       const id = await page.locator('.runner-row').getAttribute('data-runner-id');
@@ -1043,16 +1073,16 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
       await openAppMenu(page, 'runner');
       await expect(appItem(page, 'restart-all')).toHaveAccessibleName(label);
       await appItem(page, 'restart-all').press('Enter');
-      const restart = restartGroup(page), disclosure = restartHeading(page);
+      const restart = operationPanel(page), disclosure = operationToggle(page);
       await expect(restart.locator('[data-status="pending"]')).toHaveCount(1);
       if (!usageFirst) { await addUsage(); await expect(usage).toBeVisible(); }
       expect(await groups.locator('.sidebar-group').evaluateAll(nodes => nodes.map(node => node.dataset.sidebarGroup)))
-        .toEqual(usageFirst ? ['restart', 'account-usage'] : ['account-usage', 'restart']);
+        .toEqual(['account-usage']);
       const usageDisclosure = usage.locator('.sidebar-group-heading button');
       await disclosure.click();
       await expect(disclosure).toHaveAttribute('aria-expanded', 'false');
       await expect(usageDisclosure).toHaveAttribute('aria-expanded', 'true');
-      await expect(restartSummary(page).locator('progress')).toBeInViewport({ ratio: 1 });
+      await expect(restart.locator('.operation-count')).toBeInViewport({ ratio: 1 });
       await expect(usage.locator('li').last()).not.toBeInViewport();
       await usage.locator('li').last().scrollIntoViewIfNeeded();
       await expect(usage.locator('li').last()).toBeInViewport();

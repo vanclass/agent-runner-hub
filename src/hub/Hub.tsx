@@ -4,7 +4,9 @@ import { discardLegacyAccountUsage, transientHub } from './hubStorage';
 import { RunnerSessions } from './RunnerSessions';
 import { useHubWindowLifecycle } from './useHubWindowLifecycle';
 import { Sidebar } from './Sidebar';
-import { useRestartProgress } from './RestartProgress';
+import { HubOperationPanel } from './HubOperationPanel';
+import { useHubOperations } from './HubOperations';
+import { useRunnerRestartOperations } from './RunnerRestartOperations';
 import { Workspace } from './Workspace';
 import { useHubFileDrop } from './hubFileDrop';
 import { HubLog } from './HubLog';
@@ -56,7 +58,8 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
     return owner;
   });
   const liveRunners = useSyncExternalStore(sessions.subscribe, sessions.getSnapshot);
-  const restart = useRestartProgress(sessions.restarts.snapshot);
+  const operations = useHubOperations();
+  useRunnerRestartOperations(sessions.restarts, sessions.subscribe, operations.update);
   const [hubLog] = useState(() => new HubLog(preferences.logRetentionDays));
   const [retentionDays, setRetentionDays] = useState(preferences.logRetentionDays);
   const [captureLog] = useState(() => createHubLogCapture(hubLog));
@@ -189,7 +192,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
     {workloadExport}
     <div ref={workspace} className="shell-body">
       <Sidebar domains={domains} runners={allRunners} tabControls={sessions}
-        managementGroups={[usageGroup, restart.group]}
+        managementGroups={[usageGroup]}
         selectedId={selectedId} onSelect={setSelectedId} onRename={rename}
         canDropRunner={(id, source, destination) => sessions.canDropRunner(id, source, destination)}
         onDropRunner={drop => sessions.dropRunner(fixtures, domainDisplay, drop)}
@@ -205,8 +208,10 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
         } : undefined}
         installation={installation} hubLog={hubLog}
         entry={sessions.entry} onSelectRunner={setSelectedId} />
+      <HubOperationPanel rows={operations.rows} dismiss={operations.dismiss}
+        focusWorkspace={() => workspace.current?.querySelector<HTMLButtonElement>('.sidebar .single-entry')
+          ?.focus({ preventScroll: true })} />
     </div>
-    {restart.dialog}
     {setupRequired && <InstallationDialog installation={installation} onVerified={appPreferences.onVerified}
       onClose={() => {}} setup={appPreferences} />}
     </AccountAvatarProvider>

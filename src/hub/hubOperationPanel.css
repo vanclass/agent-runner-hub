@@ -1,0 +1,44 @@
+.hub-operation-panel {
+  position: absolute; top: 0; right: 0; z-index: 12;
+  width: 240px; max-height: 100%; box-sizing: border-box;
+  display: flex; flex-direction: column; overflow: hidden;
+  border: 1px solid var(--border); border-radius: 0 0 0 8px;
+  background: var(--surface); color: var(--text);
+  box-shadow: 0 3px 12px var(--shadow, #0002);
+  font-size: 12px;
+}
+.hub-operation-panel[data-expanded='false'] { width: 32px; }
+.operation-toggle {
+  flex: none; display: flex; align-items: center; gap: 6px;
+  min-height: 32px; padding: 4px 8px; text-align: start;
+  border: 0; background: var(--inset); font-weight: 650;
+}
+.operation-toggle:hover, .operation-list button:hover { background: var(--hover); }
+.operation-toggle:focus-visible, .operation-list button:focus-visible { outline-offset: -2px; }
+[data-expanded='false'] > .operation-toggle { flex-direction: column; gap: 3px; padding: 4px 1px; }
+.operation-title { flex: 1; }
+.operation-chevron { font-size: 18px; line-height: 1; }
+.operation-count { color: var(--muted); overflow-wrap: anywhere; max-width: 100%; }
+.operation-problems, .operation-list [data-status='problem'] .operation-state > span { color: var(--attention); }
+.operation-list {
+  overflow: auto; overscroll-behavior: contain; min-height: 0;
+  list-style: none; margin: 0; padding: 0;
+}
+.operation-list li { border-top: 1px solid var(--border); padding: 7px 8px; }
+.operation-name { font-weight: 650; }
+.operation-target { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.operation-state {
+  display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between;
+  gap: 4px 6px; margin-top: 3px; color: var(--muted);
+}
+.operation-list [data-status='running'] .operation-state > span { color: var(--accent); }
+.operation-list button {
+  padding: 3px 6px; border: 1px solid var(--border); border-radius: 5px; background: var(--inset);
+}
+.operation-detail { margin-top: 6px; }
+.operation-detail-actions { display: flex; flex-wrap: wrap; gap: 4px; }
+.operation-detail pre {
+  max-height: 30vh; overflow: auto; overscroll-behavior: contain;
+  margin: 6px 0 0; padding: 6px; border: 1px solid var(--border); border-radius: 5px;
+  background: var(--inset); white-space: pre-wrap; overflow-wrap: anywhere;
+}

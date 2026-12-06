@@ -419,16 +419,21 @@
     "reset": "기본값 복원",
     "save": "적용 및 저장"
   },
-  "restart": {
-    "title": "러너 재시작",
-    "compact": "{{processed}}/{{total}} 처리됨",
-    "problemCount": "문제 ({{count}})",
-    "restarting": "재시작 중 ({{count}})",
-    "pending": "대기 ({{count}})",
+  "operations": {
+    "title": "작업",
+    "expand": "작업 패널 펼치기",
+    "collapse": "작업 패널 접기",
+    "count": "작업 {{count}}개",
+    "problems": "문제 {{count}}개",
     "viewLog": "로그 보기",
+    "closeLog": "로그 닫기",
     "copy": "복사",
     "copied": "복사됨",
-    "remove": "목록에서 제거",
+    "dismiss": "목록에서 제거",
+    "status": {"pending": "대기", "running": "실행 중"}
+  },
+  "restart": {
+    "title": "러너 재시작",
     "status": {
       "failed": "재시작 실패",
       "restoration-failed": "복원 실패",
