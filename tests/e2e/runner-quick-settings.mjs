@@ -439,11 +439,12 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
       const { sessions } = window.__nativeFixture;
       const { config, requests } = sessions.get(window.__quickSession).feature;
       return { inspect: config.requests.filter(r => r.operation === 'session_config.inspect').length,
+        inspectStarts: config.requests.filter(r => r.operation === 'session_config.inspect' && r.offset === 0).length,
         providers: [...sessions.values()].flatMap(s => s.feature.config.requests)
           .filter(r => r.operation === 'session_config.providers').length,
         work: requests.filter(r => r.operation === 'work.list').length };
     });
-    await expect.poll(counts).toMatchObject({ inspect: 1, providers: 1 });
+    await expect.poll(counts).toMatchObject({ inspectStarts: 1, inspect: 3, providers: 1 });
     await page.clock.install();
     await page.evaluate(async () => {
       const session = window.__nativeFixture.sessions.get(window.__quickSession);

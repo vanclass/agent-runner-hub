@@ -69,7 +69,7 @@ pub(super) fn configure_test_session(harness: &mut Harness, session: &Arc<Sessio
     let effort = model.reasoning_efforts.iter().find(|e| **e == before.current.model.reasoning_effort)
         .or_else(|| model.reasoning_efforts.first()).expect("No reasoning effort");
     let tier = model.service_tiers.iter().find(|t| t.as_str() == "default").expect("No default service tier");
-    let desired = config::Desired { account:Some(selection.account.clone()),
+    let desired = config::Desired { account:Some(Some(selection.account.clone())),
         model:Some(config::Model { id:model.id.clone(), reasoning_effort:effort.clone() }), service_tier:Some(tier.clone()),
         run_mode:Some("direct-run".into()), root:Some(selection.runner_root.clone()), target:Some("workspace".into()) };
     let planned = plan(harness, session, desired);

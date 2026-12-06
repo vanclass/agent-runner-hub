@@ -45,15 +45,20 @@ pub struct Capability { pub version: u32, pub operations: Vec<String>, pub optio
     pub options_revision: bool,
     #[serde(default)] pub test_account_selection: bool,
     #[serde(default)] pub provider_selection_scope: Option<String>,
+    #[serde(default)] pub provider_reservation: bool,
+    #[serde(default)] pub dependent_account_reservation: bool,
     #[serde(default)] pub test_account_providers: Vec<String> }
 impl Capability {
     fn read(value: &Value) -> Option<Self> {
         let mut cap: Self = serde_json::from_value(value.clone()).ok()?;
         cap.operations.retain(|operation| matches!(operation.as_str(),
             "session_config.inspect" | "session_config.plan" | "session_config.apply"
-            | "session_config.providers" | "session_config.select_provider"));
+            | "session_config.providers" | "session_config.select_provider" | "session_config.reserve_provider"));
         if cap.provider_selection_scope.as_deref() != Some("session") {
-            cap.operations.retain(|op| op != "session_config.select_provider");
+            cap.operations.retain(|op| op != "session_config.select_provider" && op != "session_config.reserve_provider");
+        }
+        if !cap.provider_reservation {
+            cap.operations.retain(|op| op != "session_config.reserve_provider");
         }
         (cap.version == 1 && cap.options_revision && cap.options_page_size > 0 && cap.options_page_size <= 32
             && cap.operations.iter().any(|op| op == "session_config.inspect")
@@ -125,7 +130,9 @@ impl Features {
     } }
     pub fn begin(&mut self, id: u64, request: &Request) {
         // Completed reads/plans can retire; apply receipts and uncertain results survive.
-        self.results.retain(|r| r.feature != request.name() || r.operation == "session_config.apply" || r.operation == "session_config.select_provider" || r.operation == "work.submit" || r.operation == "brief.stage" || r.operation == "run.invoke"
+        self.results.retain(|r| r.feature != request.name()
+            || matches!(r.operation.as_str(), "session_config.apply" | "session_config.select_provider"
+                | "session_config.reserve_provider" | "work.submit" | "brief.stage" | "run.invoke")
             || r.operation == "recovery.adopt"
             || !matches!(r.state.as_str(), "accepted" | "rejected" | "failure"));
         self.results.push(ResultView { id, feature: request.name().into(), operation: request.operation().into(),

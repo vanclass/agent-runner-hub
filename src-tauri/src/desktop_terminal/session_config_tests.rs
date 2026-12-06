@@ -45,6 +45,41 @@ fn provider_selection_uses_the_authenticated_mutation_and_keeps_confirmation_req
     let response = serde_json::to_value(request.response(&reply, 2).unwrap()).unwrap();
     assert_eq!(response["current_agent_id"], "codex");
     assert_eq!(response["required_confirmations"], reply["required_confirmations"]);
+    let committed = json!({"status":"accepted","api_version":1,"current_agent_id":"claude",
+        "changed":true,"selection_outcome":"immediate","reserved_provider":null});
+    let response = serde_json::to_value(request.response(&committed, 2).unwrap()).unwrap();
+    assert_eq!(response["selection_outcome"], "immediate");
+    assert_eq!(response["changed"], true);
+    assert_eq!(response["current_agent_id"], "claude");
+}
+#[test]
+fn provider_reservation_capability_and_receipt_preserve_pending_none() {
+    let mut protocol = configured();
+    let mut cap = capability();
+    cap["operations"].as_array_mut().unwrap().push(json!("session_config.reserve_provider"));
+    cap["provider_selection_scope"] = json!("session");
+    let request: features::Request = serde_json::from_value(json!({"feature":"session_config","request":{
+        "operation":"session_config.reserve_provider","api_version":1,"expected_agent_id":"codex","agent_id":"none"
+    }})).unwrap();
+    protocol.snapshot.features.discover(&json!({"session_config":cap}));
+    assert!(!protocol.snapshot.features.supports(&request));
+    cap["provider_reservation"] = json!(true);
+    cap["dependent_account_reservation"] = json!(true);
+    protocol.snapshot.features.discover(&json!({"session_config":cap}));
+    assert!(protocol.snapshot.features.session_config.as_ref().unwrap().dependent_account_reservation);
+    let wire: Value = serde_json::from_slice(&protocol.feature_request(request.clone(), "private").unwrap()).unwrap();
+    assert_eq!(wire["operation"], "session_config.reserve_provider");
+    assert_eq!(wire["expected_agent_id"], "codex");
+    assert_eq!(wire["agent_id"], "none");
+    for (pending, outcome) in [(json!("none"), "registered"), (Value::Null, "cancelled")] {
+        let reply = json!({"status":"accepted","api_version":1,"current_agent_id":"codex","changed":false,
+            "provider_immediate_available":false,"provider_reservation_available":true,"reserved_provider":pending,
+            "reserved_account":null,"selection_outcome":"reservation","reservation_outcome":outcome,"reservation_changed":true});
+        let view = serde_json::to_value(request.response(&reply, 2).unwrap()).unwrap();
+        for (field, value) in reply.as_object().unwrap().iter().filter(|(key, _)| *key != "status") {
+            assert_eq!(&view[field], value, "{field}");
+        }
+    }
 }
 #[test]
 fn reservation_observation_and_receipt_preserve_current_account_and_null_cancellation() {
@@ -52,6 +87,7 @@ fn reservation_observation_and_receipt_preserve_current_account_and_null_cancell
     let reserved = json!({"agent_id":"codex","profile_name":"next"});
     let mut raw = observation();
     raw["session_config"] = json!({"current_account":account,"reserved_account":reserved,
+        "reserved_provider":"claude","provider_reservation_available":true,
         "availability":{"account":false,"model":true},"account_reservation_available":true});
     let view: Observation = serde_json::from_value(raw.clone()).unwrap();
     assert_eq!(serde_json::to_value(view).unwrap()["session_config"], raw["session_config"]);
@@ -69,6 +105,24 @@ fn reservation_observation_and_receipt_preserve_current_account_and_null_cancell
         assert_eq!(view["results"][0]["reserved_account"], pending);
         assert_eq!(view["results"][0]["reservation_changed"], true);
         assert_eq!(view["results"][0]["committed"], Value::Null);
+    }
+}
+#[test]
+fn explicit_null_account_is_distinct_from_omission_in_plan_and_apply() {
+    for desired in [json!({}), json!({"account":null}), json!({"account":{"agent_id":"claude","profile_name":"next"}})] {
+        let plan = json!({"operation":"session_config.plan","api_version":1,"desired":desired});
+        let request: session_config::Request = serde_json::from_value(plan.clone()).unwrap();
+        let reply = json!({"status":"accepted","api_version":1,"revision":"a".repeat(64),"desired":desired,
+            "changes":{},"steps":[],"atomic":false,"errors":[],"required_confirmations":[],"impact":{},
+            "plan_status":"ready","plan_id":"b".repeat(64)});
+        let evidence = serde_json::to_value(request.response(&reply).unwrap()).unwrap();
+        assert_eq!(evidence["desired"], desired);
+        assert_eq!(serde_json::to_value(&request).unwrap(), plan);
+        let apply = json!({"operation":"session_config.apply","api_version":1,"desired":evidence["desired"],
+            "revision":evidence["revision"],"plan_id":evidence["plan_id"]});
+        let request: session_config::Request = serde_json::from_value(apply.clone()).unwrap();
+        assert!(request.validate().is_ok());
+        assert_eq!(serde_json::to_value(&request).unwrap(), apply);
     }
 }
 fn inspect() -> features::Request {

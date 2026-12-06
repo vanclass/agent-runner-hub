@@ -1,4 +1,4 @@
-import { same, type ConfigAccount, type ConfigInspect, type ConfigOptions, type ProviderOption } from './runnerConfigContract';
+import { same, type ConfigAccount, type ConfigInspect, type ConfigOptions, type ProviderCatalog, type ProviderOption } from './runnerConfigContract';
 import { errorText, type HubText } from './i18n';
 
 export type OptionCatalog = { options: ConfigOptions; accountsAvailable?: boolean; inspection: {
@@ -10,7 +10,7 @@ type Read = { pending?: Promise<void>; error?: HubText };
 
 class InstallationCatalogs {
   observationVersion = 0;
-  providers?: Omit<ProviderOption, 'selected'>[];
+  providers?: { choices: Omit<ProviderOption, 'selected'>[]; immediateAvailable?: boolean | null };
   targets?: ConfigOptions['targets'];
   modes?: ConfigOptions['run_modes'];
   readonly accounts = new Map<string, ConfigAccount[]>();
@@ -63,9 +63,13 @@ export class RunnerOptionCatalogs {
   }
 
   providers(scope: string) { return this.installation(scope).providers; }
+  accountsFor(scope: string, provider: string) { return this.installation(scope).accounts.get(provider); }
 
-  publishProviders(scope: string, providers: ProviderOption[]) {
-    this.installation(scope).providers = providers.map(({ selected, ...option }) => option);
+  publishProviders(scope: string, catalog: ProviderCatalog) {
+    this.installation(scope).providers = {
+      choices: catalog.providers.map(({ selected, ...option }) => option),
+      immediateAvailable: catalog.provider_immediate_available,
+    };
     this.notify();
   }
 
@@ -92,12 +96,13 @@ export class RunnerOptionCatalogs {
     return scope ? this.installation(scope).observationVersion : 0;
   }
 
-  publish(scope: string, account: ConfigAccount, options: ConfigOptions, status: string, version: number) {
+  publish(scope: string, account: ConfigAccount, options: ConfigOptions, status: string, version: number,
+    accountsProvider = account.agent_id) {
     const catalogs = this.installation(scope), key = RunnerOptionCatalogs.accountKey(account);
     if (catalogs.observationVersion !== version) return;
     if (!same(catalogs.targets, options.targets)) catalogs.targets = options.targets;
     if (!same(catalogs.modes, options.run_modes)) catalogs.modes = options.run_modes;
-    if (!same(catalogs.accounts.get(account.agent_id), options.accounts)) catalogs.accounts.set(account.agent_id, options.accounts);
+    if (!same(catalogs.accounts.get(accountsProvider), options.accounts)) catalogs.accounts.set(accountsProvider, options.accounts);
     const model = catalogs.models.get(key);
     if ((!model || model.status !== 'available' || status === 'available')
       && (model?.status !== status || !same(model.models, options.models)))
@@ -132,14 +137,15 @@ export class RunnerOptionCatalogs {
     };
     catalogs.targets = reconcile(catalogs.targets, options.targets, totals.targets);
     if (!same(catalogs.modes, options.run_modes)) catalogs.modes = options.run_modes;
-    const priorAccounts = catalogs.accounts.get(account.agent_id);
-    const providerAccounts = options.accounts.filter(candidate => candidate.agent_id === account.agent_id);
+    const accountsProvider = inspection.reserved_provider ?? account.agent_id;
+    const priorAccounts = catalogs.accounts.get(accountsProvider);
+    const providerAccounts = options.accounts.filter(candidate => candidate.agent_id === accountsProvider);
     const accounts = options.accounts.length === totals.accounts
       ? (same(priorAccounts, providerAccounts) ? priorAccounts : providerAccounts)
       : !optionsChanged && same(priorAccounts?.slice(0, providerAccounts.length), providerAccounts)
         ? priorAccounts : undefined;
-    if (accounts) catalogs.accounts.set(account.agent_id, accounts);
-    else catalogs.accounts.delete(account.agent_id);
+    if (accounts) catalogs.accounts.set(accountsProvider, accounts);
+    else catalogs.accounts.delete(accountsProvider);
     const previous = catalogs.models.get(key);
     if (status === 'available' || previous?.status !== 'available') {
       const models = reconcile(previous?.models, options.models, totals.models);

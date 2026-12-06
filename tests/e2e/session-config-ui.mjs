@@ -1,4 +1,4 @@
-import { chooseQuick, expectQuickChoice, quickField, setQuickRoot } from './quick-settings-actions.mjs';
+import { chooseQuick, expectQuickChoice, quickField, quickMenu, setQuickRoot } from './quick-settings-actions.mjs';
 import { drop } from './composer-attachments.mjs';
 import { mountedRunner } from '../native/webdriver/mounted-runner.mjs';
 import { testBrowser } from './test-browser.mjs';
@@ -128,6 +128,90 @@ export function registerSessionConfigUI({ test, expect, transport, configure }) 
     expect(receipts.map(r => [r.reserved_account?.profile_name ?? null, r.reservation_changed]))
       .toEqual([['second', false], ['third', true], [null, true], ['second', true]]);
   });
+  test('Quick Settings reserve a Provider and its Account while keeping the effective session', async ({ page }) => {
+    await open(page, { quick: true });
+    await expectQuickChoice(page, 'Model', 'm2');
+    await page.getByRole('button', { name: 'New Runner', exact: true }).click();
+    const tab = index => page.locator('.runner-row').nth(index).locator('.nav-row');
+    await tab(0).click();
+    const state = (changes) => page.evaluate(async changes => {
+      const f = window.__nativeFixture, s = f.sessions.get('pty-1'), c = s.feature.config;
+      if (changes === 'start') {
+        for (const [id, session] of f.sessions) {
+          const capability = session.feature.features.sessionConfig;
+          Object.assign(capability, { provider_reservation: true, dependent_account_reservation: true });
+          capability.operations.push('session_config.reserve_provider');
+          if (id !== 'pty-1') await f.publish(id, true);
+        }
+        c.accounts.push({ agent_id: 'claude', profile_name: 'destination' });
+        Object.assign(c, { providerReservationAvailable: true, reservationAvailable: true, reservedAccount: c.accounts[1] });
+        Object.assign(c.availability, { provider: false, account: false });
+        s.control.observation.execution.owned_execution_alive = true;
+      } else if (changes === 'settle') {
+        c.current.account = c.reservedAccount;
+        Object.assign(c, { reservedProvider: null, reservedAccount: null, providerReservationAvailable: false });
+        Object.assign(c.availability, { provider: true, account: true });
+        s.control.observation.execution.owned_execution_alive = false;
+      }
+      if (changes) await f.publish('pty-1', true);
+      return { current: c.current, frozen: s.control.observation.selection, requests: c.requests,
+        reservations: c.features.results.filter(r => r.operation === 'session_config.reserve_provider').map(r => r.reply),
+        preferences: JSON.parse(localStorage.getItem('agent-runner-hub.preferences.v1'))?.runnerSelections ?? {} };
+    }, changes);
+    const before = await state('start');
+    const pick = async (field, name) => {
+      const trigger = quickField(page, field);
+      await trigger.click();
+      await quickMenu(page).getByRole('button', { name, exact: true }).click();
+      await expect(trigger).toHaveAttribute('aria-expanded', 'false');
+      await expect(quickField(page, 'Provider')).toBeEnabled();
+    };
+    await pick('Provider', 'Claude');
+    await expect(quickField(page, 'Provider')).toHaveText('Codex');
+    await quickField(page, 'Provider').click();
+    await expect(quickMenu(page).getByRole('button', { name: 'Codex', exact: true })).toHaveAttribute('aria-current', 'true');
+    await quickMenu(page).getByRole('button', { name: 'Claude Reserved', exact: true }).click();
+    await quickField(page, 'Account').click();
+    await expect(quickMenu(page)).toContainText('Account · Claude');
+    await expect(quickMenu(page).getByRole('button', { name: 'second', exact: true })).toHaveCount(0);
+    await quickMenu(page).getByRole('button', { name: 'destination', exact: true }).click();
+    await expect(quickField(page, 'Account')).toHaveAttribute('aria-expanded', 'false');
+    await tab(1).click();
+    await expect(quickField(page, 'Provider')).toHaveText('Codex');
+    await expectQuickChoice(page, 'Account', 'second');
+    await expectQuickChoice(page, 'Model', 'm2');
+    await tab(0).click();
+    await pick('Provider', 'Claude Reserved');
+    await pick('Account', 'Clear reserved account');
+    await pick('Account', 'destination');
+    await pick('Provider', 'None');
+    await expect(quickField(page, 'Account')).toBeDisabled();
+    await pick('Provider', 'Codex');
+    await quickField(page, 'Account').click();
+    await expect(quickMenu(page).getByRole('button', { name: 'second', exact: true })).toBeVisible();
+    await expect(quickMenu(page).getByText('Reserved', { exact: true })).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await pick('Provider', 'Claude');
+    await pick('Account', 'destination');
+    await expectQuickChoice(page, 'Model', 'm2');
+    const pending = await state();
+    expect(pending.current).toEqual(before.current);
+    expect(pending.frozen).toEqual(before.frozen);
+    expect(pending.preferences).toEqual(before.preferences);
+    expect(pending.reservations.map(r => [r.reservation_outcome, r.reserved_provider, r.reserved_account?.agent_id ?? null]))
+      .toEqual([['registered', 'claude', null], ['unchanged', 'claude', null], ['unchanged', 'claude', 'claude'],
+        ['replaced', 'none', null], ['cancelled', null, null], ['registered', 'claude', null]]);
+    expect(pending.requests.filter(r => r.desired?.account === null).map(r => r.operation))
+      .toEqual(['session_config.plan', 'session_config.apply']);
+    expect(pending.requests.filter(r => r.operation === 'session_config.inspect' && r.account)).toEqual([]);
+    await state('settle');
+    await expect(quickField(page, 'Provider')).toHaveText('Claude');
+    await expect(quickField(page, 'Account')).toHaveText('destination');
+    await expect.poll(async () => Object.values((await state()).preferences)[0]).toMatchObject({
+      provider: 'claude', accountIdentity: { agent_id: 'claude', profile_name: 'destination' },
+    });
+  });
+
   test('reservation consent opens the canonical Account queue interaction', async ({ page }) => {
     await open(page, { quick: true, quickConfirm: true, quickAccept: true });
     await page.evaluate(async () => {

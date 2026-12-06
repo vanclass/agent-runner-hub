@@ -23,7 +23,7 @@ import { attachmentWorkCase } from '../../tests/native/webdriver/attachment-work
 import { backgroundWorkspace } from '../../tests/native/webdriver/background-workspace.mjs';
 import { runnerPoolCase } from '../../tests/native/webdriver/runner-pool.mjs';
 import { runnerTabMenu } from '../../tests/native/webdriver/runner-tab-menu.mjs';
-import { providerSwitchCase, providerWorkCase } from '../../tests/native/webdriver/provider-switch.mjs';
+import { providerReservationCase, providerSwitchCase, providerWorkCase } from '../../tests/native/webdriver/provider-switch.mjs';
 import { menuPresentation } from '../../tests/native/webdriver/menu-presentation.mjs';
 import { videoEditorDuringCommand, videoEditorDuringProviderWork } from '../../tests/native/webdriver/video-editor.mjs';
 import { quickSettings } from '../../tests/native/webdriver/quick-settings.mjs';
@@ -98,6 +98,7 @@ export async function runProbe(args, { smoke = false } = {}) {
     runnerIssueSubmission(runnerRoot, false, 'task-run'));
   cases.push(semanticWorkCase(runnerRoot, root, 'runner-quick'));
   cases.push(providerSwitchCase(runnerRoot));
+  cases.push(providerReservationCase(runnerRoot));
   const providerWork = [providerWorkCase(runnerRoot, 'runner'), providerWorkCase(runnerRoot, 'single-entry')];
   cases.push(...providerWork);
   if (help) {

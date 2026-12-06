@@ -446,6 +446,120 @@ export function providerSwitchCase(runnerRoot) {
   });
 }
 
+async function reservationReceipt(hub, snapshot, operation, after = 0) {
+  let receipt;
+  await hub.wait(async () => {
+    receipt = (await snapshot()).features.results.find(result => result.operation === operation && result.id > after);
+    return receipt?.phase === 'completed' || receipt?.state === 'outcome-unknown';
+  }, 'Reservation receipt unavailable: ' + operation);
+  if (receipt.state !== 'accepted')
+    throw new UnverifiedObservation(operation + ' ' + receipt.state + ' ' + (receipt.code ?? ''));
+  return receipt;
+}
+
+async function observeDependentAccount(hub, snapshot, active, reservation, destination, trigger, choice) {
+  const marker = '.quick-reserved';
+  await hub.wait(async () => (await snapshot()).observation.session_config.reserved_provider === destination,
+    'Provider reservation observation unavailable');
+  await hub.dom.click(trigger(1));
+  assert.equal((await hub.dom.state(choice + ' ' + marker + ':last-child')).text, 'Reserved');
+  await hub.dom.key('.quick-popover', 'Escape');
+  await hub.dom.click(trigger(2));
+  const options = '.quick-popover .quick-account-option .quick-option';
+  await hub.wait(() => hub.dom.state(options), 'Destination Account choices unavailable');
+  const profile_name = (await hub.dom.state(options + ' > span:nth-child(2)')).text;
+  const after = (await snapshot()).features.results.at(-1)?.id ?? reservation.id;
+  await hub.dom.click(options);
+  const apply = await reservationReceipt(hub, snapshot, 'session_config.apply', after);
+  const account = { agent_id: destination, profile_name };
+  assert.deepEqual(apply.reply.reserved_account, account);
+  assert.equal(apply.reply.current.account.agent_id, active.observation.selection.agent_id);
+  await hub.wait(async () => (await snapshot()).observation.selection.agent_id === destination
+    && (await hub.dom.state(trigger(2)))?.text === profile_name, 'Committed Provider and Account were not displayed');
+  return { provider: destination, reservationReceipt: reservation.id, accountReceipt: apply.id, marker: 'Reserved', settled: true };
+}
+
+async function observeReservation(hub, connection, original, destination) {
+  const snapshot = () => hub.observations.snapshot(connection);
+  const popover = '.quick-popover';
+  const trigger = field => '.quick-grid > button:nth-child(' + field + ')';
+  const choice = `${popover} .quick-option:has([data-provider="${destination}"])`;
+  await hub.wait(async () => !(await hub.field('provider'))?.disabled
+    && await hub.observations.active().then(view => view?.fresh && !view.controlBusy),
+  'Quick Settings were unavailable before starting the test Turn');
+  await hub.draft('runner', 'For this read-only acceptance Turn, wait 30 seconds using a local shell sleep, then reply VERIFIED_RESERVATION. Modify no files.');
+  await hub.submit('runner');
+  let active;
+  await hub.wait(async () => {
+    active = await snapshot();
+    return active.observation?.session_config?.provider_reservation_available
+      && active.observation.execution.owned_execution_alive
+      && hub.browser.execute(selector => document.querySelector(selector)?.getAttribute('aria-disabled') === 'false', trigger(1));
+  }, 'An authenticated active Turn with Provider reservation admission was not observed')
+    .catch(error => { throw new UnverifiedObservation(error.message); });
+  await hub.dom.click(trigger(1));
+  await hub.dom.click(choice);
+  const reservation = await reservationReceipt(hub, snapshot, 'session_config.reserve_provider');
+  assert.equal(reservation.reply.current_agent_id, original);
+  assert.equal(reservation.reply.reserved_provider, destination);
+  assert.equal(reservation.reply.reservation_outcome, 'registered');
+  return await observeDependentAccount(hub, snapshot, active, reservation, destination, trigger, choice);
+}
+
+export function providerReservationCase(runnerRoot) {
+  return defineNativeCase({
+    id: 'provider-reservation', presentation: 'background',
+    configuredRunnerProfile: true,
+    ready: browser => readyInstalledHub(browser, runnerRoot),
+    async run(browser) {
+      const hub = new HubActions(browser);
+      try {
+        await hub.addRunner();
+        const connection = await visibleConnection(browser, runnerRoot);
+        const snapshot = () => hub.observations.snapshot(connection);
+        const initial = await snapshot();
+        if (!initial.features.sessionConfig?.operations.includes('session_config.reserve_provider')
+            || !initial.features.sessionConfig.dependent_account_reservation)
+          throw new BlockedPrerequisite('Configured Runner does not advertise both reservation capabilities');
+        const original = initial.observation.selection.agent_id;
+        if (!['codex', 'claude'].includes(original) || !initial.observation.selection.account)
+          throw new BlockedPrerequisite('An existing signed-in Runner startup Account is required');
+        const destination = original === 'codex' ? 'claude' : 'codex';
+        const trigger = '.quick-grid > button:first-child';
+        await hub.wait(() => browser.execute(selector =>
+          document.querySelector(selector)?.getAttribute('aria-disabled') === 'false', trigger),
+        'Authenticated Provider control unavailable');
+        await hub.dom.click(trigger);
+        const selected = `.quick-popover .quick-option[aria-current="true"]:has([data-provider="${original}"])`;
+        await hub.wait(() => hub.dom.state(selected), 'Authenticated current Provider choice unavailable');
+        await hub.dom.key('.quick-popover', 'Escape');
+        console.log('HUB_PROVIDER_RESERVATION_READY ' + JSON.stringify({
+          provider: original, session: connection.session, generation: connection.generation,
+          reservationCapability: true, dependentAccountCapability: true, providerMenuObserved: true,
+        }));
+        const { root } = await directPreference(runnerRoot);
+        const directory = await stat(root).catch(error => {
+          throw new BlockedPrerequisite(`Saved Direct Root unavailable (${error.code}): ${root}`);
+        });
+        if (!directory.isDirectory()) throw new BlockedPrerequisite('Saved Direct Root is not a directory: ' + root);
+        if (initial.observation.attention.account_setup_required)
+          throw new BlockedPrerequisite('Runner reports that the configured startup Account requires authentication');
+        if ((await hub.field('mode'))?.value !== directMode) {
+          await hub.edit('mode', directMode);
+          await hub.edit('directRoot', root);
+        } else if (!sameInstallation((await hub.field('directRoot'))?.value ?? '', root)) {
+          await hub.edit('directRoot', root);
+        }
+        await hub.wait(async () => {
+          const { observation } = await snapshot();
+          return observation.run_mode === directMode && sameInstallation(observation.context_location?.path ?? '', root);
+        }, 'Owned Runner did not confirm the saved Direct Root');
+        return await observeReservation(hub, connection, original, destination);
+      } finally { await stopWatching(browser); }
+    },
+  });
+}
+
 export function providerWorkCase(runnerRoot, surface, { duringWork } = {}) {
   const runner = surface === 'runner';
   return defineNativeCase({

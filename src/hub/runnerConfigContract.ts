@@ -16,21 +16,38 @@ export type StructuredInteraction = { interaction_id: string; state: 'active'; p
 export type ConfigAccount = { agent_id: string; profile_name: string };
 export type ObservedConfig = {
   current_account: ConfigAccount; reserved_account: ConfigAccount | null;
+  reserved_provider?: string | null; provider_reservation_available?: boolean;
   availability: Record<string, boolean>; account_reservation_available: boolean;
 };
 export type ConfigModel = { id: string; reasoning_effort: string };
 export type ConfigSettings = { target: string; account: ConfigAccount; model: ConfigModel;
   service_tier: string; run_mode: string; root: string };
-export type ConfigDesired = Partial<ConfigSettings>;
+export type ConfigDesired = Partial<Omit<ConfigSettings, 'account'>> & { account?: ConfigAccount | null };
 export type ConfigTarget = { id: string; owner: string; project: string };
 export type ConfigModelOption = { id: string; reasoning_efforts: string[]; service_tiers: string[] };
 export type ConfigOptions = { targets: ConfigTarget[]; accounts: ConfigAccount[]; models: ConfigModelOption[]; run_modes: string[] };
 export type ConfigCapability = { version: 1; operations: string[]; options_page_size: number; options_revision: boolean;
+  provider_selection_scope?: string; provider_reservation?: boolean; dependent_account_reservation?: boolean;
   test_account_selection?: boolean; test_account_providers?: string[] };
 export type SessionProvider = 'codex' | 'claude';
 export const isSessionProvider = (value: unknown): value is SessionProvider => value === 'codex' || value === 'claude';
 export type ProviderOption = { agent_id: string; label: string; selected: boolean; available: boolean; disabled_reason: string };
-export type ProviderCatalog = { api_version: 1; current_agent_id: string; providers: ProviderOption[] };
+export type ProviderCatalog = { api_version: 1; current_agent_id: string; providers: ProviderOption[];
+  provider_immediate_available?: boolean | null; provider_reservation_available?: boolean | null;
+  reserved_provider?: string | null; reserved_account?: ConfigAccount | null };
+export type ProviderReservationOutcome = 'registered' | 'replaced' | 'cancelled' | 'unchanged';
+export type ProviderReservationReceipt = Omit<ProviderCatalog, 'providers'> & {
+  changed: false; selection_outcome: 'reservation'; reservation_outcome: ProviderReservationOutcome;
+  reservation_changed: boolean; reserved_provider: string | null; reserved_account: ConfigAccount | null;
+};
+export function isProviderReservationReceipt(value: unknown): value is ProviderReservationReceipt {
+  if (!record(value) || value.api_version !== 1 || value.changed !== false || value.selection_outcome !== 'reservation'
+    || typeof value.current_agent_id !== 'string' || (value.reserved_account !== null && !isAccount(value.reserved_account))
+    || (value.reserved_provider !== null && typeof value.reserved_provider !== 'string')) return false;
+  const outcome = value.reservation_outcome;
+  return (outcome === 'registered' || outcome === 'replaced' || outcome === 'cancelled' || outcome === 'unchanged')
+    && value.reservation_changed === (outcome !== 'unchanged');
+}
 export function isProviderCatalog(value: unknown): value is ProviderCatalog {
   if (!record(value) || value.api_version !== 1 || typeof value.current_agent_id !== 'string'
     || !Array.isArray(value.providers)) return false;
@@ -49,6 +66,7 @@ export type ConfigInspect = { api_version: 1; revision: string; options_revision
   current: ConfigSettings; effective: RunnerObservation['selection']; runner_kind: string; setup_required: boolean;
   availability: Record<string, boolean>; constraints: string[]; root_requirements: Record<string, string>;
   reserved_account?: ConfigAccount | null; account_reservation_available?: boolean;
+  reserved_provider?: string | null; provider_reservation_available?: boolean;
   model_catalog_status: string; model_options_account: ConfigAccount; options: ConfigOptions;
   options_page: { offset: number; totals: Record<'targets' | 'accounts' | 'models', number>; next_offset: number | null } };
 export type ConfigPlan = { api_version: 1; revision: string; desired: ConfigDesired;
@@ -73,7 +91,8 @@ export type ConfigRequest = { operation: 'session_config.inspect'; api_version: 
   | { operation: 'session_config.plan'; api_version: 1; desired: ConfigDesired }
   | { operation: 'session_config.apply'; api_version: 1; desired: ConfigDesired; revision: string; plan_id: string }
   | { operation: 'session_config.providers'; api_version: 1 }
-  | { operation: 'session_config.select_provider'; api_version: 1; agent_id: string; expected_agent_id: string };
+  | { operation: 'session_config.select_provider' | 'session_config.reserve_provider'; api_version: 1;
+      agent_id: string; expected_agent_id: string };
 export type ConfigAction = ConfigRequest['operation'] extends `session_config.${infer Action}` ? Action : never;
 export type FeatureResult = { id: number; feature: 'account_usage' | 'recovery' | 'session_config' | 'work' | 'brief' | 'run' | 'interaction' | 'workload_actions'; operation: import('./accountUsageContract').UsageOperation | RecoveryRequest['operation'] | ConfigRequest['operation'] | WorkRequest['operation'] | RunRequest['operation'] | InteractionRequest['operation'] | WorkloadOperation | 'brief.stage';
   state: 'sending' | 'queued' | 'pending-interaction' | 'accepted' | 'rejected' | 'failure' | 'outcome-unknown' | 'not-sent';
@@ -190,6 +209,7 @@ export function validatePage(page: ConfigInspect, first: ConfigInspect, offset: 
     || page.revision !== first.revision || !same(page.options_page.totals, first.options_page.totals)
     || !same(page.options.run_modes, first.options.run_modes) || page.effective.agent_id !== first.effective.agent_id
     || page.model_catalog_status !== first.model_catalog_status
+    || page.reserved_provider !== first.reserved_provider
     || (page.model_catalog_status !== 'available' && (page.model_catalog_status !== 'unavailable' || page.options_page.totals.models !== 0))
     || !isDigest(page.options_revision) || page.options_revision !== first.options_revision) return false;
   const lists = ['targets', 'accounts', 'models'] as const;

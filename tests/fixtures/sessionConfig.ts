@@ -17,10 +17,13 @@ export class ConfigFixture {
     service_tier: 'default', run_mode: 'task-run', root: '' };
   reservedAccount: ConfigDesired['account'] = undefined;
   reservationAvailable = false;
+  reservedProvider: string | null = null;
+  providerReservationAvailable = false;
   availability = { provider: true, target: true, account: true, model: true, service_tier: true, run_mode: true, root: true };
   configuration(): NonNullable<RunnerObservation['session_config']> {
     return { current_account: copy(this.current.account), reserved_account: copy(this.reservedAccount ?? null),
-      availability: copy(this.availability), account_reservation_available: this.reservationAvailable };
+      reserved_provider: this.reservedProvider, provider_reservation_available: this.providerReservationAvailable,
+      availability: copy(this.availability), account_reservation_available: this.reservationAvailable && this.reservedProvider !== 'none' };
   }
   revision = 'a'.repeat(64);
   hold = false;
@@ -50,7 +53,9 @@ export class ConfigFixture {
     const models = Array.from({ length: 5 }, (_, i) => ({ id: `${account.profile_name === 'second' ? 's' : 'm'}${i}`,
       reasoning_efforts: ['medium', 'high'], service_tiers: i % 2 ? ['default'] : ['default', 'fast'] }));
     const targets = this.targets;
-    const options = { targets: targets.slice(offset, offset + 2), accounts: this.accounts.slice(offset, offset + 2),
+    const accounts = this.reservedProvider === null ? this.accounts
+      : this.accounts.filter(candidate => candidate.agent_id === this.reservedProvider);
+    const options = { targets: targets.slice(offset, offset + 2), accounts: accounts.slice(offset, offset + 2),
       models: models.slice(offset, offset + 2), run_modes: ['pure-direct-run', 'direct-run', 'task-run', 'issue-run', 'subagent-run'] };
     return { api_version: 1, revision: this.revision, options_revision: 'b'.repeat(64), current: copy(this.current),
       effective: { agent_id: this.current.account.agent_id, account: this.current.account.profile_name,
@@ -58,11 +63,12 @@ export class ConfigFixture {
         source: 'execution', next_model: this.current.model.id, next_reasoning_effort: this.current.model.reasoning_effort,
         next_service_tier: this.current.service_tier }, runner_kind: 'existing', setup_required: false,
       availability: copy(this.availability), constraints: [], reserved_account: copy(this.reservedAccount ?? null),
-      account_reservation_available: this.reservationAvailable,
+      reserved_provider: this.reservedProvider, provider_reservation_available: this.providerReservationAvailable,
+      account_reservation_available: this.reservationAvailable && this.reservedProvider !== 'none',
       root_requirements: { 'direct-run': 'readable_absolute_directory' }, model_catalog_status: 'available',
       model_options_account: copy(account), options, options_page: { offset, totals: { targets: targets.length,
-        accounts: this.accounts.length, models: models.length },
-        next_offset: offset + 2 < Math.max(targets.length, this.accounts.length, models.length) ? offset + 2 : null } };
+        accounts: accounts.length, models: models.length },
+        next_offset: offset + 2 < Math.max(targets.length, accounts.length, models.length) ? offset + 2 : null } };
   }
   plan(desired: ConfigDesired): ConfigPlan {
     const changes = Object.fromEntries(Object.entries(desired).filter(([key, value]) => !same(this.current[key as keyof typeof this.current], value))
@@ -127,7 +133,7 @@ export class ConfigFixture {
       result.reply = { api_version: 1, current_agent_id: this.current.account.agent_id,
         providers: ['codex', 'claude', 'none'].map(id => ({
           agent_id: id, label: id === 'codex' ? 'Codex' : id === 'claude' ? 'Claude' : 'None',
-          selected: id === this.current.account.agent_id, available: id !== 'none',
+          selected: id === this.current.account.agent_id, available: this.availability.provider && id !== 'none',
           disabled_reason: id === 'none' ? 'Fixture Provider is unavailable' : '',
         })) };
     } else if (request.operation === 'session_config.select_provider') {
@@ -143,6 +149,19 @@ export class ConfigFixture {
         changed: before !== this.current.account.agent_id,
         ...(result.code === 'CONFIG_CONFIRMATION_REQUIRED' ? { interaction_owner: 'runner_terminal',
           required_confirmations: ['release_provider_context_in_runner_terminal'] } : {}) };
+    } else if (request.operation === 'session_config.reserve_provider') {
+      const current = this.current.account.agent_id;
+      const previous = this.reservedProvider;
+      const next = request.agent_id === current ? null : request.agent_id;
+      const changed = previous !== next;
+      if (changed) {
+        this.reservedProvider = next;
+        this.reservedAccount = null;
+      }
+      result.reply = { api_version: 1, current_agent_id: current, changed: false, selection_outcome: 'reservation',
+        provider_immediate_available: this.availability.provider, provider_reservation_available: this.providerReservationAvailable,
+        reserved_provider: this.reservedProvider, reserved_account: this.reservedAccount ?? null, reservation_changed: changed,
+        reservation_outcome: !changed ? 'unchanged' : next === null ? 'cancelled' : previous ? 'replaced' : 'registered' };
     } else if (request.operation === 'session_config.plan') {
       const plan = this.plan(request.desired);
       result.reply = plan;

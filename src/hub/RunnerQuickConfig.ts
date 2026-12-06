@@ -55,6 +55,7 @@ export class RunnerQuickConfig {
   private restoring = false;
   private restorationFinished = false;
   private changing = false;
+  private observedProviderReservation?: { current: string; destination: string };
   constructor(private readonly control: Control, private readonly selections: () => HubSelections | undefined,
     private readonly editable: () => boolean, private readonly changed: () => void,
     private readonly canRestore: () => boolean = () => false) {}
@@ -88,9 +89,19 @@ export class RunnerQuickConfig {
     this.control.config.beginPresentation();
   }
 
+  observeProviderReservation() {
+    const { config, observationFresh } = this.control;
+    if (!observationFresh || !config.observedAgentId) return;
+    const previous = this.observedProviderReservation;
+    this.observedProviderReservation = config.reservedProvider === null ? undefined
+      : { current: config.observedAgentId, destination: config.reservedProvider };
+    if (previous && previous.current !== config.observedAgentId && previous.destination === config.observedAgentId)
+      this.adoptProvider(this.selections());
+  }
+
   async restoreSaved() {
     const owner = this.selections();
-    if (!owner?.restoreAtStartup || !this.restorationPending || this.restoring
+    if (!owner?.restoreAtStartup || !this.restorationPending || this.restoring || this.control.config.reservedProvider != null
       || !this.available || !this.canRestore() || this.continuation) return;
     const snapshot = owner.defaults, { config } = this.control;
     const applicable = () => this.restorationPending === true && owner === this.selections() && snapshot === owner.defaults
@@ -176,7 +187,7 @@ export class RunnerQuickConfig {
       this.confirmations = plan?.plan_status === 'confirmation_required' ? plan.required_confirmations : [];
       this.accountReservationConfirmation = plan?.impact.account_selection === 'reservation';
       if (!plan || !config.canApply) {
-        if (!this.accountReservationConfirmation && desired.account && !desired.model && plan?.errors.length
+        if (config.reservedProvider === null && !this.accountReservationConfirmation && desired.account && !desired.model && plan?.errors.length
           && plan.errors.every(code => code === 'CONFIG_MODEL_INVALID' || code === 'CONFIG_SERVICE_TIER_INVALID')) {
           const inspection = await config.inspect(desired.account, true);
           if (inspection?.catalog?.inspection.model_catalog_status === 'available') {
@@ -267,7 +278,12 @@ export class RunnerQuickConfig {
       return;
     }
     const { config } = this.control;
-    if (config.observedAgentId === agentId) {
+    const action = explicit ? config.providerAction : 'select_provider';
+    if (!action) {
+      this.rejectBeforeDispatch(msg('quick.settingBlocked'));
+      return;
+    }
+    if (action === 'select_provider' && config.observedAgentId === agentId) {
       if (explicit) config.beginPresentation();
       this.detail = ''; this.confirmations = []; this.changed();
       return true;
@@ -280,12 +296,18 @@ export class RunnerQuickConfig {
     }
     this.detail = ''; this.confirmations = []; this.changed();
     try {
-      const result = await config.selectProvider(agentId);
+      const result = await config.selectProvider(agentId, action);
       if (!result) { this.detail = config.presentedError || msg('config.notSent'); return; }
       if (!result.confirmed) {
         this.confirmations = result.confirmations ?? [];
         this.detail = result.reason || msg('config.requestFailed', { code: result.code ?? 'CONFIG_PROVIDER_REJECTED' });
         return;
+      }
+      if (result.reservation) {
+        const messages = { registered: 'quick.providerReserved', replaced: 'quick.providerReservationReplaced',
+          cancelled: 'quick.providerReservationCancelled', unchanged: 'quick.providerReservationUnchanged' } as const;
+        this.detail = msg(messages[result.reservation]);
+        return true;
       }
       const observed = await this.control.fresh(config.observedAgentId === agentId);
       if (observed.observation?.selection.agent_id !== agentId) throw new HubError(msg('config.identityChanged'));

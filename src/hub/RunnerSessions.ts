@@ -287,6 +287,7 @@ export class RunnerSession {
         if (this.control.snapshot.state !== 'connecting') this.retireStartupWait();
         this.connected ||= this.control.observationFresh;
         if (this.connected && this.control.snapshot.state !== 'ready') this.quick.finishRestoration();
+        this.quick.observeProviderReservation();
         this.observeRestoration();
         this.captureVerified(); this.observeSubmission();
         const { state, terminalGeometrySupported, terminalGeometryRecoverySupported, presentationGeneration,

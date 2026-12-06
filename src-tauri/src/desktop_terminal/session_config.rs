@@ -10,6 +10,8 @@ pub struct Account { pub agent_id: String, pub profile_name: String }
 pub struct ObservedConfig {
     pub current_account: Account,
     pub reserved_account: Option<Account>,
+    pub reserved_provider: Option<String>,
+    #[serde(default)] pub provider_reservation_available: bool,
     pub availability: BTreeMap<String, bool>,
     pub account_reservation_available: bool,
 }
@@ -20,7 +22,8 @@ pub struct Model { pub id: String, pub reasoning_effort: String }
 #[serde(deny_unknown_fields)]
 pub struct Desired {
     #[serde(skip_serializing_if = "Option::is_none")] pub target: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")] pub account: Option<Account>,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub account: Option<Option<Account>>,
     #[serde(skip_serializing_if = "Option::is_none")] pub model: Option<Model>,
     #[serde(skip_serializing_if = "Option::is_none")] pub service_tier: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")] pub run_mode: Option<String>,
@@ -43,6 +46,8 @@ pub enum Request {
     Providers { api_version: u32 },
     #[serde(rename = "session_config.select_provider")]
     SelectProvider { api_version: u32, expected_agent_id: String, agent_id: String },
+    #[serde(rename = "session_config.reserve_provider")]
+    ReserveProvider { api_version: u32, expected_agent_id: String, agent_id: String },
 }
 fn text(value: &str) -> bool { !value.is_empty() && value == value.trim() && !value.contains('\0') }
 fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
@@ -52,7 +57,7 @@ fn account(value: &Account) -> bool { text(&value.agent_id) && text(&value.profi
 pub fn digest(value: &str) -> bool { value.len() == 64 && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) }
 impl Desired {
     fn valid(&self) -> bool {
-        self.target.as_deref().is_none_or(text) && self.account.as_ref().is_none_or(account)
+        self.target.as_deref().is_none_or(text) && self.account.as_ref().and_then(Option::as_ref).is_none_or(account)
             && self.model.as_ref().is_none_or(|m| text(&m.id) && text(&m.reasoning_effort))
             && self.service_tier.as_deref().is_none_or(text) && self.run_mode.as_deref().is_none_or(text)
             && self.root.as_ref().is_none_or(|root| !root.is_empty() && !root.contains('\0'))
@@ -64,6 +69,7 @@ impl Request {
         Self::Apply { .. } => "session_config.apply",
         Self::Providers { .. } => "session_config.providers",
         Self::SelectProvider { .. } => "session_config.select_provider",
+        Self::ReserveProvider { .. } => "session_config.reserve_provider",
     } }
     pub fn validate(&self) -> Result<(), &'static str> {
         let valid = match self {
@@ -79,7 +85,8 @@ impl Request {
             Self::Apply { api_version, desired, revision, plan_id } => *api_version == 1
                 && desired.valid() && digest(revision) && digest(plan_id),
             Self::Providers { api_version } => *api_version == 1,
-            Self::SelectProvider { api_version, expected_agent_id, agent_id } =>
+            Self::SelectProvider { api_version, expected_agent_id, agent_id }
+            | Self::ReserveProvider { api_version, expected_agent_id, agent_id } =>
                 *api_version == 1 && text(expected_agent_id) && text(agent_id),
         };
         if valid { Ok(()) } else { Err("INVALID_SESSION_CONFIG_REQUEST") }
@@ -89,7 +96,7 @@ impl Request {
         // policy checks and apply repeats validation around canonical commits.
         std::time::Duration::from_secs(match self {
             Self::Inspect { .. } => 420, Self::Plan { .. } => 600, Self::Apply { .. } => 1800,
-            Self::Providers { .. } => 420, Self::SelectProvider { .. } => 1800,
+            Self::Providers { .. } => 420, Self::SelectProvider { .. } | Self::ReserveProvider { .. } => 1800,
         })
     }
     pub fn response(&self, packet: &Value) -> Result<Response, &'static str> {
@@ -114,7 +121,7 @@ impl Request {
                 serde_json::from_value(packet.clone()).map(Response::Apply),
             Self::Providers { .. } if packet["status"] == "accepted" =>
                 serde_json::from_value(packet.clone()).map(Response::Providers),
-            Self::SelectProvider { .. } if packet.get("current_agent_id").is_some() =>
+            Self::SelectProvider { .. } | Self::ReserveProvider { .. } if packet.get("current_agent_id").is_some() =>
                 serde_json::from_value(packet.clone()).map(Response::ProviderSelection),
             _ => serde_json::from_value(packet.clone()).map(Response::Error),
         };
@@ -138,6 +145,7 @@ pub struct Inspection { pub api_version: u32, pub revision: String, pub options_
     pub current: Settings, pub effective: super::Selection, pub runner_kind: String, pub setup_required: bool,
     pub availability: BTreeMap<String, bool>, pub constraints: Vec<String>, pub root_requirements: BTreeMap<String, String>,
     pub reserved_account: Option<Account>, #[serde(default)] pub account_reservation_available: bool,
+    pub reserved_provider: Option<String>, #[serde(default)] pub provider_reservation_available: bool,
     pub model_catalog_status: String, pub model_options_account: Account, pub options: Options, pub options_page: Page }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Change { pub from: Value, pub to: Value }
@@ -171,9 +179,19 @@ pub enum Response { Inspect(Inspection), TestSelection(TestSelection), Plan(Plan
 pub struct ProviderOption { pub agent_id: String, pub label: String, pub selected: bool,
     pub available: bool, pub disabled_reason: String }
 #[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct Providers { pub api_version: u32, pub current_agent_id: String, pub providers: Vec<ProviderOption> }
+pub struct ProviderAvailability {
+    pub provider_immediate_available: Option<bool>,
+    pub provider_reservation_available: Option<bool>,
+    pub reserved_provider: Option<String>,
+    pub reserved_account: Option<Account>,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Providers { pub api_version: u32, pub current_agent_id: String, pub providers: Vec<ProviderOption>,
+    #[serde(flatten)] pub availability: ProviderAvailability }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct ProviderSelection { pub api_version: u32, pub current_agent_id: String,
+    #[serde(flatten)] pub availability: ProviderAvailability,
+    pub selection_outcome: Option<String>, pub reservation_outcome: Option<String>, pub reservation_changed: Option<bool>,
     pub changed: Option<bool>, pub code: Option<String>, pub required_confirmations: Option<Vec<String>>,
     pub interaction_owner: Option<String>, pub outcome_unknown: Option<bool>, pub reason: Option<String> }
 
