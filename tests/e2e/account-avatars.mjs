@@ -23,7 +23,11 @@ export function registerAccountAvatars({ test, expect, transport, configure, cre
     const firstEdit = avatarButton(first, 'first');
     const secondEdit = avatarButton(second, 'first');
     await expect(secondEdit).toBeVisible();
-    await expect(first.locator('.provider-icon')).toHaveAttribute('data-provider', 'codex');
+    const codexIcon = first.locator('.provider-icon[data-provider="codex"]');
+    await expect(codexIcon).toHaveCSS('mask-image', /codex-knot.*\.png/);
+    await expect(codexIcon).toHaveCSS('width', '16px');
+    await expect(codexIcon).toHaveCSS('height', '16px');
+    await expect(codexIcon).toHaveCSS('background-color', 'rgb(35, 39, 46)');
     const layout = await first.evaluate(row => {
       const positions = ['.provider-icon', '.account-avatar', '.status-dot', '.runner-name']
         .map(selector => row.querySelector(selector).getBoundingClientRect().left);
@@ -82,6 +86,7 @@ export function registerAccountAvatars({ test, expect, transport, configure, cre
     });
 
     await chooseAppPreference(page, 'view', 'theme', 'black');
+    await expect(codexIcon).toHaveCSS('background-color', 'rgb(238, 238, 239)');
     await page.keyboard.press('Escape');
     await page.setViewportSize({ width: 380, height: 660 });
     const sidebarCapture = info.outputPath('account-avatar-sidebar-black.png');
