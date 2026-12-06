@@ -506,13 +506,14 @@ async function observeReservation(hub, connection, original, destination) {
   return await observeDependentAccount(hub, snapshot, active, reservation, destination, trigger, choice);
 }
 
-export function providerReservationCase(runnerRoot) {
+export function providerReservationCase(runnerRoot, directRoot) {
   return defineNativeCase({
     id: 'provider-reservation', presentation: 'background',
     configuredRunnerProfile: true,
     ready: browser => readyInstalledHub(browser, runnerRoot),
     async run(browser) {
       const hub = new HubActions(browser);
+      let preference;
       try {
         await hub.addRunner();
         const connection = await visibleConnection(browser, runnerRoot);
@@ -537,13 +538,23 @@ export function providerReservationCase(runnerRoot) {
           provider: original, session: connection.session, generation: connection.generation,
           reservationCapability: true, dependentAccountCapability: true, providerMenuObserved: true,
         }));
-        const { root } = await directPreference(runnerRoot);
+        preference = await directPreference(runnerRoot);
+        const root = directRoot ?? preference.root;
         const directory = await stat(root).catch(error => {
-          throw new BlockedPrerequisite(`Saved Direct Root unavailable (${error.code}): ${root}`);
+          throw new BlockedPrerequisite(`Selected Direct Root unavailable (${error.code}): ${root}`);
         });
-        if (!directory.isDirectory()) throw new BlockedPrerequisite('Saved Direct Root is not a directory: ' + root);
+        if (!directory.isDirectory()) throw new BlockedPrerequisite('Selected Direct Root is not a directory: ' + root);
         if (initial.observation.attention.account_setup_required)
           throw new BlockedPrerequisite('Runner reports that the configured startup Account requires authentication');
+        if (root !== preference.root) {
+          const { result } = await planRequest(browser, connection, { run_mode: directMode, root });
+          const plan = result.reply;
+          if (result.state !== 'accepted' || plan?.plan_status !== 'ready' || plan.impact?.direct_root_preference !== 'unchanged') {
+            throw new BlockedPrerequisite('Runner did not admit the alternate Direct Root without changing the shared preference: '
+              + JSON.stringify({ root, state: result.state, code: result.code, status: plan?.plan_status,
+                impact: plan?.impact?.direct_root_preference, errors: plan?.errors }));
+          }
+        }
         if ((await hub.field('mode'))?.value !== directMode) {
           await hub.edit('mode', directMode);
           await hub.edit('directRoot', root);
@@ -553,9 +564,14 @@ export function providerReservationCase(runnerRoot) {
         await hub.wait(async () => {
           const { observation } = await snapshot();
           return observation.run_mode === directMode && sameInstallation(observation.context_location?.path ?? '', root);
-        }, 'Owned Runner did not confirm the saved Direct Root');
+        }, 'Owned Runner did not confirm the selected Direct Root');
         return await observeReservation(hub, connection, original, destination);
-      } finally { await stopWatching(browser); }
+      } finally {
+        try { await stopWatching(browser); }
+        finally {
+          if (preference) assert.deepEqual(await readFile(preference.file), preference.bytes, 'Shared Direct Root preference changed');
+        }
+      }
     },
   });
 }

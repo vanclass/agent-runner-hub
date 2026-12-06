@@ -98,7 +98,7 @@ export async function runProbe(args, { smoke = false } = {}) {
     runnerIssueSubmission(runnerRoot, false, 'task-run'));
   cases.push(semanticWorkCase(runnerRoot, root, 'runner-quick'));
   cases.push(providerSwitchCase(runnerRoot));
-  cases.push(providerReservationCase(runnerRoot));
+  cases.push(providerReservationCase(runnerRoot, values.get('--direct-root')));
   const providerWork = [providerWorkCase(runnerRoot, 'runner'), providerWorkCase(runnerRoot, 'single-entry')];
   cases.push(...providerWork);
   if (help) {
@@ -109,7 +109,7 @@ export async function runProbe(args, { smoke = false } = {}) {
     console.log('  --task-target <registered disposable Project> is required for task-interrupt-resume, task-tab-interrupt-resume, task-restart-recent-export and terminal-geometry-paused');
     console.log('  runner-task-target-release requires two distinct Targets via --task-target and --task-next-target (workspace or a registered Project key eligible for a report-only Task Run).');
     console.log('  terminal-geometry uses the configured Runner profile. --task-target adds two TaskRun publications.');
-    console.log('  --direct-root <absolute directory> optionally selects the candidate Root for desktop-work-toast-claude.');
+    console.log('  --direct-root <absolute directory> optionally selects the candidate Root for provider-reservation and desktop-work-toast-claude.');
     console.log('See tools/native-probe/README.md for case prerequisites and Provider work effects.');
     return;
   }
