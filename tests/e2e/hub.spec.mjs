@@ -6,7 +6,7 @@ test.setTimeout(90_000);
 
 const longName = 'A very long Runner name that must remain intact when truncated in the sidebar';
 
-async function expectApplicationToolbar(page, visibleTriggers = ['runner', 'project', 'workloads', 'view', 'settings', 'help'], englishLabels = true) {
+async function expectApplicationToolbar(page, visibleTriggers = ['runner', 'project', 'workloads', 'tools', 'view', 'settings', 'help'], englishLabels = true) {
   const toolbar = page.locator('.toolbar');
   await expect(toolbar.locator('.brand, .toolbar-location')).toHaveCount(0);
   await expect(toolbar).toHaveCSS('height', '48px');
@@ -16,7 +16,7 @@ async function expectApplicationToolbar(page, visibleTriggers = ['runner', 'proj
   await expect(triggers).toHaveCount(visibleTriggers.length);
   expect(await triggers.evaluateAll(buttons => buttons.map(button => button.dataset.menuTrigger))).toEqual(visibleTriggers);
   if (englishLabels) {
-    await expect(triggers).toHaveText(['Runner', 'Project', 'Workloads', 'View', 'Settings', 'Help']);
+    await expect(triggers).toHaveText(['Runner', 'Project', 'Workloads', 'Tools', 'View', 'Settings', 'Help']);
   }
   const boxes = await triggers.evaluateAll(buttons => buttons.map(button => button.getBoundingClientRect().toJSON()));
   for (const [index, box] of boxes.entries()) {
@@ -192,10 +192,10 @@ for (const theme of ['Light', 'Black']) {
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       await testInfo.attach(`${theme}-${size.width}x${size.height}`, { body: await page.screenshot(), contentType: 'image/png' });
     }
-    await page.setViewportSize({ width: 461, height: 560 });
+    await page.setViewportSize({ width: 541, height: 560 });
     await expectApplicationToolbar(page);
     await chooseAppPreference(page, 'settings', 'language', 'ko');
-    for (const width of [460, 450]) {
+    for (const width of [540, 460]) {
       await page.setViewportSize({ width, height: 560 });
       await expectApplicationToolbar(page, ['compact'], false);
     }

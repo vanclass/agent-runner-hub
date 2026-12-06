@@ -57,7 +57,7 @@ export function checkCatalogs(english, korean, sources) {
 }
 export function inspectCatalogs() {
   const directory = path.join(root, 'src/hub');
-  const sources = Object.fromEntries(fs.readdirSync(directory).filter(name => /\.tsx?$/.test(name))
+  const sources = Object.fromEntries(fs.readdirSync(directory, { recursive: true }).filter(name => /\.tsx?$/.test(name))
     .map(name => [name, fs.readFileSync(path.join(directory, name), 'utf8')]));
   return checkCatalogs(JSON.parse(fs.readFileSync(path.join(directory, 'locales/en.json'), 'utf8')),
     JSON.parse(fs.readFileSync(path.join(directory, 'locales/ko.json'), 'utf8')), sources);

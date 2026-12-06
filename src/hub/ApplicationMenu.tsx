@@ -4,6 +4,7 @@ import { allocationOptions, domainOptions } from './applicationChoices';
 import { MenuItem, MenuPanel } from './MenuPanel';
 import { InstallationDialog } from './InstallationDialog';
 import { PreviewHelp } from './PreviewHelp';
+import { VideoEditor } from './videoEditor/VideoEditor';
 import { ShortcutSettings } from './ShortcutSettings';
 import { RetentionPopover } from './RetentionPopover';
 import { NotificationSoundSettings, type NotificationSoundSettingsProps } from './NotificationSoundSettings';
@@ -36,12 +37,12 @@ export type ApplicationPreferences = {
 };
 
 const groupLabels = { runner: 'menu.runner', project: 'project.menu', workloads: 'workloads.menu',
-  view: 'menu.view', settings: 'menu.settings', help: 'menu.help' } as const;
+  tools: 'menu.tools', view: 'menu.view', settings: 'menu.settings', help: 'menu.help' } as const;
 type Group = keyof typeof groupLabels;
 type MenuGroup = Exclude<Group, 'workloads'>;
 const groups = Object.keys(groupLabels) as Group[];
 type Trigger = Group | 'compact';
-type Editor = 'installation' | 'shortcuts' | 'preview';
+type Editor = 'installation' | 'shortcuts' | 'preview' | 'video-editor';
 type Submenu = 'allocation' | 'theme' | 'terminal-theme' | 'domain' | 'language' | 'close-behavior' | 'retention' | 'notification-sounds';
 type MenuPath = {
   trigger: Trigger; group?: MenuGroup; submenu?: Submenu; focusItem?: string;
@@ -285,6 +286,7 @@ export function ApplicationMenu({ workspace, projectStatus, onRestart, ...props 
         }} />)}
       {projectIssue && <p role="alert">{tr(projectIssue)}</p>}
     </>,
+    tools: () => editorItem('video-editor', 'videoEditor.title', '▷'),
     view: () => <>
       {choiceItem('theme', 'preferences.theme', '◐', themes, props.theme, props.onTheme)}
       {choiceItem('terminal-theme', 'preferences.terminalTheme', '▣', terminalThemes, props.terminalTheme, props.onTerminalTheme)}
@@ -365,5 +367,6 @@ export function ApplicationMenu({ workspace, projectStatus, onRestart, ...props 
     {editor?.kind === 'installation' && <InstallationDialog installation={props.installation} onVerified={props.onVerified} onClose={close} />}
     {editor?.kind === 'shortcuts' && <ShortcutSettings value={props.shortcuts} onSave={props.onShortcutsSave} onClose={close} />}
     {editor?.kind === 'preview' && <PreviewHelp onClose={close} />}
+    {editor?.kind === 'video-editor' && <VideoEditor installation={props.installation} onClose={close} />}
   </nav>;
 }

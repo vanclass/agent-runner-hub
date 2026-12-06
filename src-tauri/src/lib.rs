@@ -10,6 +10,8 @@ mod hub_window;
 mod project_management;
 #[cfg(all(feature = "desktop-terminal", windows))]
 mod workload_management;
+#[cfg(all(windows, target_arch = "x86_64", feature = "desktop-terminal", feature = "native-io"))]
+mod video_editor;
 #[cfg(all(feature = "desktop-terminal", windows))]
 mod management_desktop;
 #[cfg(all(feature = "desktop-terminal", any(target_os = "windows", target_os = "macos")))]
@@ -52,6 +54,8 @@ pub fn run() {
     };
     // runner-desktop-integration-v1: optional integrations share this existing builder.
     let builder = tauri::Builder::default();
+    #[cfg(all(windows, target_arch = "x86_64", feature = "desktop-terminal", feature = "native-io"))]
+    let builder = video_editor::configure(builder);
     #[cfg(all(feature = "native-webdriver", debug_assertions, any(target_os = "windows", target_os = "macos")))]
     let builder = builder.plugin(tauri_plugin_wdio_webdriver::init_with_port(probe_port));
     #[cfg(all(feature = "desktop-terminal", any(target_os = "windows", target_os = "macos")))]
@@ -103,6 +107,8 @@ pub fn run() {
     {
         let code = builder.build(context).expect("Web App native runtime failed").run_return(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
+                #[cfg(all(target_arch = "x86_64", feature = "native-io"))]
+                video_editor::shutdown(app);
                 project_management::shutdown(app);
                 workload_management::shutdown(app);
             }

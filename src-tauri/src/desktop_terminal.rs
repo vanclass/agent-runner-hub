@@ -29,7 +29,9 @@ pub fn configure<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
         workload_management::workload_management_open, workload_management::workload_management_appearance,
         workload_management::workload_management_connect, workload_management::workload_management_request,
         workload_management::workload_management_destination, workload_management::workload_management_open_folder,
-        workload_management::workload_management_settle, workload_management::workload_management_select_archive]);
+        workload_management::workload_management_settle, workload_management::workload_management_select_archive,
+        #[cfg(all(target_arch = "x86_64", feature = "native-io"))]
+        crate::video_editor::video_editor]);
     #[cfg(not(windows))]
     let builder = builder.invoke_handler(tauri::generate_handler![runner_resolve, runner_observe, runner_command,
         installation_location::runner_location_read, installation_location::runner_location_save,
@@ -50,6 +52,8 @@ pub fn configure<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
                 desktop_notifications::on_window_event(window, event);
                 project_management::on_window_event(window, event);
                 workload_management::on_window_event(window, event);
+                #[cfg(all(target_arch = "x86_64", feature = "native-io"))]
+                crate::video_editor::on_window_event(window, event);
             }
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 window.state::<Arc<Sessions>>().close_window(window.label());

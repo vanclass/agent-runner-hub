@@ -15,7 +15,7 @@ tauri = { version = "=2.12.2", features = [] }
 [features]
 default = []
 desktop-terminal = ["dep:portable-pty", "dep:serde", "dep:serde_json", "dep:windows-sys", "dep:png", "dep:gif", "dep:base64", "dep:sha2", "dep:image", "dep:resvg", "dep:roxmltree", "dep:zip", "dep:tempfile"]
-native-io = ["dep:tauri-plugin-clipboard-manager", "dep:tauri-plugin-dialog"]
+native-io = ["dep:tauri-plugin-clipboard-manager", "dep:tauri-plugin-dialog", "dep:http-range"]
 native-webdriver = ["dep:tauri-plugin-wdio-webdriver"]
 
 [target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
@@ -36,6 +36,7 @@ tauri-plugin-dialog = { version = "2", optional = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 tauri = { version = "=2.12.2", features = ["tray-icon"] }
+http-range = { version = "0.1.6", optional = true }
 sha2 = { version = "0.10", optional = true }
 windows-sys = { version = "0.61", features = ["Win32_Devices_Display", "Win32_Foundation", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_System_Com", "Win32_Security", "Win32_Security_Cryptography", "Win32_System_Pipes", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_Graphics_Gdi", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging"], optional = true }
 

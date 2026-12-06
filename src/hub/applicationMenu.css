@@ -77,7 +77,7 @@
   padding: 2px 6px; border: 1px solid var(--border); border-radius: 5px;
   background: var(--inset); font-family: ui-monospace, monospace; font-size: 12px;
 }
-@media (max-width: 460px) {
+@media (max-width: 540px) {
   .application-menu { position: static; --parent-width: min(390px, calc(100vw - 16px)); }
   .application-menu-trigger[data-menu-trigger] { display: none; }
   .application-menu-trigger[data-menu-trigger='compact'] { display: block; }
