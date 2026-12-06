@@ -63,7 +63,7 @@ registerSlashCommands({ test, expect, transport, configure, create, entry });
 
 async function transport(page, freshTarget, referenceOptions) {
   await page.addInitScript(({ freshTarget, referenceOptions }) => {
-    const tray = { visible: false, commands: [], failure: '' };
+    const tray = { visible: false, commands: [], failure: '', closeBehavior: 'exit', configuration: null };
     if (referenceOptions?.tray) {
       Object.defineProperty(navigator, 'userAgent', { value: navigator.userAgent + ' Windows' });
     }
@@ -167,7 +167,12 @@ async function transport(page, freshTarget, referenceOptions) {
       transformCallback: handler => { callbacks.set(++callback, handler); return callback; },
       unregisterCallback: () => {},
       invoke: async (command, args) => {
-        if (command === 'hub_instance_language' || command === 'configure_hub_tray') return;
+        if (command === 'hub_instance_language') return;
+        if (command === 'configure_hub_tray') {
+          tray.configuration = args;
+          tray.closeBehavior = args.closeBehavior;
+          return;
+        }
         if (referenceOptions?.tray) {
           if (command === 'desktop_notifications_settings' || command === 'project_management_appearance') return;
           if (['project_management_settle', 'workload_management_settle'].includes(command) || command.startsWith('plugin:window|')) {
@@ -514,6 +519,11 @@ async function transport(page, freshTarget, referenceOptions) {
       resumeStage: () => { stageGate = undefined; releaseStage(); },
       // Browser simulation only. The configured native content window emits by label.
       nativeEvent, tray,
+      closeButton: () => {
+        if (tray.closeBehavior === 'tray') tray.visible = false;
+        else nativeEvent('hub-exit-requested');
+      },
+      openTrayWindow: () => { tray.visible = true; },
       dragListeners: () => [...listeners].filter(([, item]) => item.event.startsWith('tauri://drag-')).map(([id]) => id),
       drop: paths => nativeEvent('tauri://drag-drop', { paths, position: { x: -1, y: -1 } }),
       pauseWrites: () => { writeGate = new Promise(resolve => { releaseWrite = resolve; }); },

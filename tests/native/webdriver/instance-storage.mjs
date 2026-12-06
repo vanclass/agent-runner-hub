@@ -8,6 +8,8 @@ const persistentTitle = 'AgentRunnerHub native probe';
 const transientTitle = 'AgentRunnerHub — Transient Instance';
 const koreanTitle = 'AgentRunnerHub — 임시 인스턴스';
 const tabList = async hub => (await hub.tabs.inventory()).domains.flatMap(domain => domain.tabs);
+const nativeWindow = (browser, action) => browser.execute(action =>
+  window.__TAURI_INTERNALS__.invoke('plugin:window|' + action), action);
 const savedHubState = browser => browser.execute(() => ({
   installation: localStorage.getItem('agent-runner-hub.installation'),
   preferences: localStorage.getItem('agent-runner-hub.preferences.v1'),
@@ -69,9 +71,11 @@ export function instanceStorage(runnerRoot) {
       }, runnerRoot);
       await primary.settings.setTheme('black');
       await install(primary, runnerRoot);
+      assert.equal((await primary.settings.field('closeBehavior')).value, 'exit');
       assert.ok(sameInstallation((await primary.installationState()).saved, runnerRoot));
       await primary.wait(async () => (await tabList(primary)).some(row => row.id === tab),
         'Persistent Hub did not restore the existing workspace tab');
+      await primary.settings.edit('closeBehavior', 'tray');
       const initialHistory = await appendFixtureEvent(browser, 'PERSISTENT_INSTANCE_FIXTURE');
       assert.equal(initialHistory.issue, null);
       const originalLog = initialHistory.records.find(record => record.code === 'PERSISTENT_INSTANCE_FIXTURE');
@@ -91,6 +95,15 @@ export function instanceStorage(runnerRoot) {
       const disposableTab = await hub.tabs.add();
       const connected = await visibleConnection(transient.browser, runnerRoot);
       assert.equal(connected.tab, disposableTab);
+      await hub.settings.edit('closeBehavior', 'tray');
+      const beforeClose = await transient.snapshot();
+      await nativeWindow(transient.browser, 'show');
+      assert.equal(await nativeWindow(transient.browser, 'is_visible'), true);
+      await transient.browser.closeWindow();
+      const afterClose = await transient.snapshot();
+      assert.equal(afterClose.hwnd, beforeClose.hwnd);
+      assert.equal(afterClose.pid, beforeClose.pid);
+      assert.equal((await visibleConnection(transient.browser, runnerRoot)).session, connected.session);
       await hub.wait(async () => (await hub.logs.history()).records.some(record =>
         record.operation === 'connection' && record.actual === 'ready'), 'Transient connection log was not captured');
       const transientHistory = await appendFixtureEvent(transient.browser, 'TRANSIENT_INSTANCE_FIXTURE');
@@ -108,11 +121,16 @@ export function instanceStorage(runnerRoot) {
       const persistentLog = (await primary.logs.history()).records;
       assert.deepEqual(persistentLog.find(row => row.sequence === originalLog.sequence), originalLog);
       assert.ok(!persistentLog.some(row => row.code === 'TRANSIENT_INSTANCE_FIXTURE'));
+      // An untouched transient peer still uses the default. Its real CloseRequested
+      // must settle the process; the probe owner requires a graceful, unforced exit.
+      const defaults = await openPeer();
+      await assertFresh(defaults);
+      await defaults.close({ throughCloseRequest: true });
       await transient.close();
 
       survivor = await openPeer();
       await assertFresh(survivor);
-      // Seed one valid saved account in the disposable persistent profile for restoration.
+      // Seed a legacy account-usage record to verify that startup discards it.
       await browser.execute(() => {
         localStorage.setItem('agent-runner-hub.account-usage.v1', JSON.stringify([{
           agent_id: 'codex', profile_name: 'ownership-fixture', account_label: 'Persisted account fixture',
@@ -120,7 +138,8 @@ export function instanceStorage(runnerRoot) {
         }]));
       });
       return { tab, originalLog, savedPreference: 'black', persistentTitle, transientTitle, koreanTitle,
-        installedRunnerReachedReady: true, transientTabRemoved: true, transientRelaunchEmpty: true, transientObservedUsage };
+        installedRunnerReachedReady: true, transientTabRemoved: true, transientRelaunchEmpty: true, transientObservedUsage,
+        trayCloseRetainedWindowAndSession: true, defaultCloseSettledProcess: true };
     },
     async afterRestart(browser, before, snapshot) {
       const hub = new HubActions(browser);
@@ -134,12 +153,15 @@ export function instanceStorage(runnerRoot) {
       assert.equal((await hub.dom.state('.runner-failure-output pre')).text, 'Persistent failed terminal fixture');
       assert.match((await hub.dom.state('.runner-output-diagnostic')).text, /31.*Fixture process failure/);
       assert.equal((await hub.settings.appearance()).theme, before.savedPreference);
-      assert.ok(await browser.execute(() =>
+      assert.equal((await hub.settings.field('closeBehavior')).value, 'tray');
+      assert.ok(!(await hubStorageKeys(browser)).includes('agent-runner-hub.account-usage.v1'));
+      assert.equal(await browser.execute(() =>
         [...document.querySelectorAll('.account-usage-account-heading span')]
-          .some(label => label.textContent === 'Persisted account fixture')));
+          .some(label => label.textContent === 'Persisted account fixture')), false);
       assert.deepEqual((await hub.logs.history()).records.find(row => row.sequence === before.originalLog.sequence),
         before.originalLog);
       return { originalSettingsTabAndLogRestored: true, existingTransientRemainedTransient: true,
+        savedCloseBehaviorRestored: true, legacyAccountUsageDiscarded: true,
         seededFailureEvidenceRestored: true };
     }
   });

@@ -150,6 +150,7 @@ export async function prepareRunnerToast(browser, hub, mode, completionOnly = fa
     await browser.minimizeWindow();
     await hub.wait(() => command(browser, 'plugin:window|is_minimized'), 'Main Hub did not minimize');
   } else if (mode === 'tray') {
+    await hub.settings.edit('closeBehavior', 'tray');
     await browser.closeWindow();
     await hub.wait(async () => !await command(browser, 'plugin:window|is_visible'), 'Main Hub did not hide to tray');
   }

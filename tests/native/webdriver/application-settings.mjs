@@ -3,6 +3,7 @@ const shield = '.application-menu-shield';
 const item = id => `[data-menu-item="${id}"]`;
 const entries = {
   language: ['settings', 'language'],
+  closeBehavior: ['settings', 'close-behavior'],
   confirmRemoval: ['runner', 'removal'],
   allocationPolicy: ['runner', 'allocation'],
   domainDisplay: ['view', 'domain'],

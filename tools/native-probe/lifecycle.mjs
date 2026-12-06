@@ -73,9 +73,15 @@ export async function executeCase(spec, environment, resources) {
         assert.equal(state.pid, owner.pid);
         return state;
       },
-      async close() {
+      async close({ throughCloseRequest = false } = {}) {
         try {
-          if (browser) await endSession(browser, environment.platform);
+          if (browser && throughCloseRequest) {
+            // A successful exit can retire the in-process listener before it responds.
+            // The owned stop receipt below requires an unforced, successful exit.
+            await browser.closeWindow().catch(() => {});
+          } else if (browser) {
+            await endSession(browser, environment.platform);
+          }
         } finally {
           browser = undefined;
           const result = await owner.stop();

@@ -5,6 +5,43 @@ test.use({ locale: 'ko-KR', navigationTimeout: 60_000 });
 test.setTimeout(90_000);
 const key = 'agent-runner-hub.preferences.v1';
 const defaults = { version: 1, language: 'en', theme: 'light', singleEntry: {}, confirmRunnerRemoval: true };
+test('close behavior restores legacy v1 without rewriting and round-trips both choices', async ({ page }) => {
+  const legacy = JSON.stringify(defaults, null, 2);
+  await seed(page, legacy);
+  await page.goto('/');
+  const result = await page.evaluate(async key => {
+    const { HubPreferences } = await import('/src/hub/preferences.ts');
+    const store = new HubPreferences();
+    const initial = { behavior: store.closeBehavior, raw: localStorage.getItem(key), issue: store.issue };
+    const choices = ['tray', 'exit'].map(closeBehavior => {
+      const saved = store.update({ closeBehavior });
+      return [saved, JSON.parse(localStorage.getItem(key)).closeBehavior, new HubPreferences().closeBehavior];
+    });
+    return { initial, choices };
+  }, key);
+  expect(result).toEqual({ initial: { behavior: 'exit', raw: legacy, issue: '' },
+    choices: [[true, 'tray', 'tray'], [true, 'exit', 'exit']] });
+});
+
+test('invalid close behavior protects stored records and rejects invalid updates', async ({ page }) => {
+  await page.goto('/');
+  const protectedRecords = await page.evaluate(async ({ key, defaults }) => {
+    const { HubPreferences } = await import('/src/hub/preferences.ts');
+    return ['hide', 'TRAY', null, true, 1].map(closeBehavior => {
+      const raw = JSON.stringify({ ...defaults, closeBehavior }, null, 2);
+      localStorage.setItem(key, raw);
+      const invalid = new HubPreferences();
+      const fallback = invalid.closeBehavior === 'exit' && invalid.issue?.key === 'preferences.invalid';
+      invalid.update({ closeBehavior: 'tray' });
+      const retained = localStorage.getItem(key) === raw;
+      localStorage.setItem(key, JSON.stringify(defaults));
+      const valid = new HubPreferences();
+      const rejected = valid.update({ closeBehavior }) === undefined;
+      return fallback && retained && rejected && localStorage.getItem(key) === JSON.stringify(defaults);
+    });
+  }, { key, defaults });
+  expect(protectedRecords).toEqual([true, true, true, true, true]);
+});
 async function seed(page, raw) {
   await page.addInitScript(({ key, raw }) => {
     if (!sessionStorage.getItem('hub-preferences-seeded')) {
@@ -127,6 +164,15 @@ test('user language and theme changes restore together in a fresh page', async (
   await expect(restored.getByRole('button', { name: '블랙', exact: true })).toHaveAttribute('aria-pressed', 'true');
   expect(await restored.evaluate(key => JSON.parse(localStorage.getItem(key)), key)).toEqual({ ...defaults, language: 'ko', theme: 'black' });
   await restored.close();
+});
+
+test('Close Button Behavior is unavailable outside Windows Tauri', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'userAgent', { value: 'Macintosh' });
+  });
+  await page.goto('/tests/fixtures/hub.html');
+  await openAppMenu(page, 'settings');
+  await expect(appItem(page, 'close-behavior')).toHaveCount(0);
 });
 
 test('a missing runtime Korean key falls back to English without breaking other translated controls', async ({ page }) => {

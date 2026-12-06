@@ -8,7 +8,7 @@ import { ShortcutSettings } from './ShortcutSettings';
 import { RetentionPopover } from './RetentionPopover';
 import { NotificationSoundSettings, type NotificationSoundSettingsProps } from './NotificationSoundSettings';
 import type { RunnerInstallation } from './runnerInstallation';
-import type { HubLanguage } from './preferences';
+import type { HubCloseBehavior, HubLanguage } from './preferences';
 import type { TerminalThemePreference } from './terminalTheme';
 import type { ShortcutMap } from './shortcuts';
 import { projectManagementAvailable, showProjectManagement, type ManagementDestination } from './projectManagement';
@@ -29,6 +29,7 @@ export type ApplicationPreferences = {
   terminalTheme: TerminalThemePreference; onTerminalTheme: (value: TerminalThemePreference) => void;
   domainDisplay: Display; onDomainDisplay: (value: Display) => void;
   onLanguage: (value: HubLanguage) => void;
+  closeBehavior?: HubCloseBehavior; onCloseBehavior: (value: HubCloseBehavior) => void;
   retentionDays: number; onRetentionDays: (value: number) => void;
   shortcuts: ShortcutMap; onShortcutsSave: (value: ShortcutMap) => HubText;
   notificationSounds: NotificationSoundSettingsProps;
@@ -41,7 +42,7 @@ type MenuGroup = Exclude<Group, 'workloads'>;
 const groups = Object.keys(groupLabels) as Group[];
 type Trigger = Group | 'compact';
 type Editor = 'installation' | 'shortcuts' | 'preview';
-type Submenu = 'allocation' | 'theme' | 'terminal-theme' | 'domain' | 'language' | 'retention' | 'notification-sounds';
+type Submenu = 'allocation' | 'theme' | 'terminal-theme' | 'domain' | 'language' | 'close-behavior' | 'retention' | 'notification-sounds';
 type MenuPath = {
   trigger: Trigger; group?: MenuGroup; submenu?: Submenu; focusItem?: string;
   mouse?: 'click' | 'hover'; flyout?: Submenu;
@@ -53,6 +54,9 @@ const terminalThemes: Choice<TerminalThemePreference> = [
   { value: 'dark', label: 'preferences.dark' },
 ];
 const languages: Choice<HubLanguage> = [{ value: 'en', label: 'menu.english' }, { value: 'ko', label: 'menu.korean' }];
+const closeBehaviors: Choice<HubCloseBehavior> = [
+  { value: 'exit', label: 'preferences.exitHub' }, { value: 'tray', label: 'preferences.sendToTray' },
+];
 
 function isMouseClick(event: MouseEvent<HTMLButtonElement>) {
   const pointerType = (event.nativeEvent as globalThis.PointerEvent).pointerType;
@@ -288,6 +292,8 @@ export function ApplicationMenu({ workspace, projectStatus, onRestart, ...props 
     </>,
     settings: () => <>
       {choiceItem('language', 'preferences.language', '文', languages, language, props.onLanguage)}
+      {props.closeBehavior && choiceItem('close-behavior', 'preferences.closeBehavior', '×',
+        closeBehaviors, props.closeBehavior, props.onCloseBehavior)}
       <MenuItem id="retention" label={t('hubLog.retention')} icon="◷" dialog
         value={new Intl.NumberFormat(language).format(props.retentionDays)}
         onSelect={() => setPath({ ...path!, flyout: undefined, submenu: 'retention' })} />
@@ -306,6 +312,8 @@ export function ApplicationMenu({ workspace, projectStatus, onRestart, ...props 
     if (id === 'theme') return choicePanel('preferences.theme', themes, props.theme, props.onTheme, flyout);
     if (id === 'terminal-theme') return choicePanel('preferences.terminalTheme', terminalThemes, props.terminalTheme, props.onTerminalTheme, flyout);
     if (id === 'domain') return choicePanel('sidebar.domainDisplay', domainOptions, props.domainDisplay, props.onDomainDisplay, flyout);
+    if (id === 'close-behavior' && props.closeBehavior) return choicePanel('preferences.closeBehavior',
+      closeBehaviors, props.closeBehavior, props.onCloseBehavior, flyout);
     return choicePanel('preferences.language', languages, language, props.onLanguage, flyout);
   }
 

@@ -73,6 +73,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [theme, setTheme] = useState<'light' | 'black'>(preferences.value.theme);
   const language = preferences.value.language;
+  const closeBehavior = preferences.closeBehavior;
   useEffect(() => {
     if (transientHub) void invoke('hub_instance_language', { language }).catch(console.error);
   }, [language]);
@@ -95,7 +96,8 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
   const settleManagement = useCallback(async () => {
     await Promise.all([projectStatus.settle(), settleWorkloads()]);
   }, [projectStatus.settle, settleWorkloads]);
-  const { issue: windowIssue, dialog: exitDialog } = useHubWindowLifecycle(sessions, settleManagement);
+  const { issue: windowIssue, dialog: exitDialog, trayAvailable } =
+    useHubWindowLifecycle(sessions, settleManagement, language, closeBehavior);
   useHubShortcuts(shortcuts, runners.map(runner => runner.id), selectedId === null && !!installation, {
     selectedId,
     select: id => { setSelectedId(id); requestAnimationFrame(() => {
@@ -137,6 +139,8 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
   }
   const appPreferences: ApplicationPreferences = {
     installation, theme, terminalTheme, confirmRemoval, domainDisplay, retentionDays, shortcuts,
+    closeBehavior: trayAvailable ? closeBehavior : undefined,
+    onCloseBehavior: value => { preferences.update({ closeBehavior: value }); refreshPreferences(revision => revision + 1); },
     notificationSounds: { desktopNotifications, preferences, selections: soundSelections, player: soundPlayer, onSave: (category, sound) => {
       preferences.saveNotificationSound(category, sound);
       setSoundSelections(preferences.notificationSounds);

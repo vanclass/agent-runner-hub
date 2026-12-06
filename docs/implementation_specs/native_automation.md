@@ -184,8 +184,9 @@ Windows restart and teardown deliver the Hub's explicit Exit event through the
 existing main WebView. Teardown simulates the confirmation's window presentation
 and selects Exit in the DOM if the Hub asks for confirmation. The actual workspace
 save and native destruction still run, and the process handle verifies normal
-exit and WebDriver listener release. A close-window message would only hide the
-window. This teardown path stays nonactivating and exercises WebView admission.
+exit and WebDriver listener release. The teardown stays nonactivating and works
+with either Close Button Behavior. The instance-storage case also uses the
+native close request directly to check the default exit and the tray hide path.
 Actual Windows tray interaction needs trusted input on the fixture's tray icon.
 If graceful exit fails, the owner reports forced cleanup of its exact process
 handle as a failed teardown.

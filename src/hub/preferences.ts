@@ -12,7 +12,9 @@ import { restoreNotificationSounds, validNotificationSound, type NotificationCat
 
 export type HubLanguage = 'en' | 'ko';
 export type HubTheme = 'light' | 'black';
+export type HubCloseBehavior = 'exit' | 'tray';
 export type HubPreferencesValue = { version: 1; language: HubLanguage; theme: HubTheme; terminalTheme?: TerminalThemePreference; singleEntry: EntryDefaults;
+  closeBehavior?: HubCloseBehavior;
   runnerSelections?: Record<string, EntryDefaults>; confirmRunnerRemoval: boolean; shortcuts?: ShortcutMap; domainDisplay?: DomainDisplay;
   hubLogRetentionDays?: number; notificationSounds?: NotificationSoundSelections;
   accountAvatars?: Record<string, AccountAvatarAppearance>;
@@ -22,6 +24,7 @@ export const hubPreferencesKey = 'agent-runner-hub.preferences.v1';
 export const defaultHubPreferences = (): HubPreferencesValue => ({ version: 1, language: 'en', theme: 'light', singleEntry: {}, confirmRunnerRemoval: true });
 const validTerminalTheme = (value: unknown): value is TerminalThemePreference =>
   terminalThemeChoices.some(choice => choice === value);
+const validCloseBehavior = (value: unknown): value is HubCloseBehavior => value === 'exit' || value === 'tray';
 const validDesktopWorkDisplay = (value: unknown): value is number | null =>
   value === null || (typeof value === 'number' && Number.isInteger(value) && value > 0 && value <= 0xffffffff);
 const validDesktopWorkDisplayName = (value: unknown): value is string | null =>
@@ -133,7 +136,8 @@ export class HubPreferences {
       if (raw === null) return;
       const value: unknown = JSON.parse(raw);
       if (!object(value) || !keys(value, ['version', 'language', 'theme', 'terminalTheme', 'singleEntry', 'runnerSelections', 'confirmRunnerRemoval', 'shortcuts', 'domainDisplay', 'hubLogRetentionDays', 'notificationSounds',
-        'desktopWorkPopups', 'desktopWorkDisplay', 'desktopWorkDisplayName', 'desktopWorkCopyRevision', 'desktopWorkActivateHub', 'accountAvatars']) || value.version !== 1
+        'desktopWorkPopups', 'desktopWorkDisplay', 'desktopWorkDisplayName', 'desktopWorkCopyRevision', 'desktopWorkActivateHub', 'accountAvatars', 'closeBehavior']) || value.version !== 1
+        || (value.closeBehavior !== undefined && !validCloseBehavior(value.closeBehavior))
         || (value.desktopWorkPopups !== undefined && typeof value.desktopWorkPopups !== 'boolean')
         || (value.desktopWorkCopyRevision !== undefined && typeof value.desktopWorkCopyRevision !== 'boolean')
         || (value.desktopWorkActivateHub !== undefined && typeof value.desktopWorkActivateHub !== 'boolean')
@@ -154,6 +158,7 @@ export class HubPreferences {
       if (value.accountAvatars !== undefined && !accountAvatars) { this.retainOriginal(); return; }
       const shortcuts = value.shortcuts === undefined ? undefined : restoreShortcuts(value.shortcuts);
       this.value = { version: 1, language: value.language as HubLanguage, theme: value.theme as HubTheme, singleEntry,
+        ...(value.closeBehavior !== undefined ? { closeBehavior: value.closeBehavior } : {}),
         ...(value.terminalTheme !== undefined ? { terminalTheme: value.terminalTheme } : {}),
         ...(value.hubLogRetentionDays !== undefined ? { hubLogRetentionDays: value.hubLogRetentionDays as number } : {}),
         ...(value.notificationSounds !== undefined ? { notificationSounds: restoreNotificationSounds(value.notificationSounds) } : {}),
@@ -171,6 +176,7 @@ export class HubPreferences {
       this.issue = msg('preferences.loadFailed', { diagnostic: errorText(reason) });
     }
   }
+  get closeBehavior(): HubCloseBehavior { return this.value.closeBehavior ?? 'exit'; }
   private retainOriginal() { this.writable = false; this.issue = msg('preferences.invalid'); }
   saveRunner(id: string, value: EntryDefaults) {
     this.update({ runnerSelections: { ...this.value.runnerSelections, [id]: value } });
@@ -214,6 +220,7 @@ export class HubPreferences {
     this.update({ notificationSounds: { ...this.notificationSounds, [category]: sound } });
   }
   update(change: Partial<Omit<HubPreferencesValue, 'version'>>) {
+    if ('closeBehavior' in change && !validCloseBehavior(change.closeBehavior)) return;
     if ('desktopWorkPopups' in change && typeof change.desktopWorkPopups !== 'boolean') return;
     if ('desktopWorkDisplay' in change && !validDesktopWorkDisplay(change.desktopWorkDisplay)) return;
     if ('desktopWorkDisplayName' in change && !validDesktopWorkDisplayName(change.desktopWorkDisplayName)) return;

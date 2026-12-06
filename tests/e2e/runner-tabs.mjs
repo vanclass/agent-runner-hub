@@ -41,20 +41,54 @@ export function registerRunnerTabs({ test, expect, transport, configure, create,
     window.__nativeFixture.nativeEvent('hub-exit-requested');
   });
   const tray = page => page.evaluate(() => window.__nativeFixture.tray);
+  const closeButton = page => page.evaluate(() => window.__nativeFixture.closeButton());
   const activeFixturePty = activeFixtureSession;
   for (const hasTab of [false, true]) {
-    test(`tray exit proceeds immediately with ${hasTab ? 'settled' : 'no'} Runner tabs`, async ({ page }) => {
+    test(`default X exits immediately with ${hasTab ? 'settled' : 'no'} Runner tabs`, async ({ page }) => {
       await ready(page, { tray: true });
       if (hasTab) {
         await create(page);
         await expect(row(page, 'Runner 1').locator('.status-dot.idle')).toBeVisible();
       }
-      await requestExit(page);
+      await expect.poll(async () => (await tray(page)).configuration).toEqual({ language: 'en', closeBehavior: 'exit' });
+      await closeButton(page);
       await expect.poll(async () => (await tray(page)).commands)
         .toEqual(['project_management_settle', 'workload_management_settle', 'destroy']);
       await expect(page.locator('dialog[open]')).toHaveCount(0);
     });
   }
+  test('visible X prompts for active work and tray mode retains the same draft and session', async ({ page }) => {
+    await ready(page, { tray: true }); await assign(page); await create(page);
+    await row(page, 'Runner 1').locator('.nav-row').click();
+    const draft = page.locator('.runner-composer textarea');
+    await draft.fill('keep the active Runner draft');
+    await page.evaluate(() => window.__nativeFixture.openTrayWindow());
+    const before = await closeEvidence(page);
+    await closeButton(page);
+    const dialog = page.getByRole('dialog', { name: 'Exit Agent Runner Hub?' });
+    await expect(dialog.locator('dd')).toHaveText('Active or unresolved work');
+    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+    expect((await tray(page)).visible).toBe(true);
+    await expect(draft).toHaveValue('keep the active Runner draft');
+
+    await openAppMenu(page, 'settings');
+    await expect(appItem(page, 'close-behavior')).toContainText('Close Button Behavior');
+    await appItem(page, 'close-behavior').click();
+    await expect(page.getByRole('menuitemradio', { name: 'Exit Hub' })).toBeChecked();
+    await page.getByRole('menuitemradio', { name: 'Send to Tray' }).click();
+    await page.keyboard.press('Escape');
+    await expect.poll(async () => (await tray(page)).configuration).toEqual({ language: 'en', closeBehavior: 'tray' });
+    await closeButton(page);
+    expect((await tray(page)).visible).toBe(false);
+    await expect(dialog).toHaveCount(0);
+    await page.evaluate(() => window.__nativeFixture.openTrayWindow());
+    await expect(draft).toHaveValue('keep the active Runner draft');
+    expect(await closeEvidence(page)).toEqual(before);
+    await requestExit(page);
+    await dialog.getByRole('button', { name: 'Exit Hub', exact: true }).click();
+    await expect.poll(async () => (await tray(page)).commands.at(-1)).toBe('destroy');
+  });
   test('tray exit lists active and unknown Runners, cancels to hidden, and confirms once', async ({ page }) => {
     await ready(page, { tray: true }); await assign(page); await create(page);
     await disableConfirmation(page);
@@ -106,6 +140,11 @@ export function registerRunnerTabs({ test, expect, transport, configure, create,
     await ready(page, { tray: true }); await create(page);
     await disableConfirmation(page);
     await chooseAppPreference(page, 'settings', 'language', 'ko');
+    await expect(appItem(page, 'close-behavior')).toContainText('닫기 버튼 동작');
+    await appItem(page, 'close-behavior').click();
+    await expect(page.getByRole('menuitemradio', { name: '허브 종료' })).toBeChecked();
+    await expect(page.getByRole('menuitemradio', { name: '트레이로 보내기' })).toBeVisible();
+    await page.keyboard.press('Escape');
     await page.keyboard.press('Escape');
     await page.evaluate(async id => {
       const fixture = window.__nativeFixture;
@@ -113,7 +152,8 @@ export function registerRunnerTabs({ test, expect, transport, configure, create,
       fixture.sessions.get(id).control.activity = 'unknown';
       await fixture.publish(id);
     }, await activeFixturePty(page));
-    await requestExit(page);
+    await expect.poll(async () => (await tray(page)).configuration).toEqual({ language: 'ko', closeBehavior: 'exit' });
+    await closeButton(page);
     const dialog = page.getByRole('dialog', { name: 'Agent Runner Hub를 종료할까요?' });
     await expect(dialog.locator('dt')).toHaveText('Runner 1');
     await expect(dialog.locator('dd')).toHaveText('작업 상태를 확인할 수 없음');

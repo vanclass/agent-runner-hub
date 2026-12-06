@@ -37,6 +37,7 @@ pub fn configure<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
         crate::notification_sounds::open_notification_sound_folder]);
     #[cfg(windows)]
     let builder = builder.manage(desktop_notifications::State::default())
+        .manage(hub_window::CloseToTray::default())
         .manage(Arc::new(project_management::ProjectManagementProcess::default()))
         .manage(Arc::new(workload_management::WorkloadManagementProcess::default()));
     builder.manage(Arc::new(Sessions::default()))
