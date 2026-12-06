@@ -1,31 +1,56 @@
-.account-usage-quota { --usage-low: #b13640; }
-.hub[data-theme='black'] .account-usage-quota { --usage-low: #f1868f; }
-.account-usage-remove:hover { background: var(--hover); }
+.account-usage-account { --usage-low: #b13640; }
+.hub[data-theme='black'] .account-usage-account { --usage-low: #f1868f; }
 .account-usage-provider h3 {
-  margin: 6px 4px 4px; color: var(--muted); font-size: 11px; font-weight: 650; overflow-wrap: anywhere;
+  margin: 4px 4px 1px; color: var(--muted); font-size: 11px; font-weight: 650; overflow-wrap: anywhere;
 }
 .account-usage-provider ul { margin: 0; padding: 0; list-style: none; }
 .account-usage-account {
-  display: grid; gap: 4px; margin-bottom: 4px; padding: 3px 5px 5px;
-  background: var(--inset); border: 1px solid var(--border); border-radius: 5px;
+  display: grid; gap: 2px; padding: 2px 4px 4px;
 }
-.account-usage-account-heading { display: flex; align-items: center; justify-content: space-between; gap: 3px; font-size: 12px; font-weight: 600; }
-.account-usage-account-heading > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.account-usage-remove {
-  display: grid; place-items: center; flex: none; width: 24px; height: 24px; padding: 0;
+.account-usage-account + .account-usage-account { border-block-start: 1px solid var(--border); }
+.account-usage-account-heading { display: flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 600; }
+.account-usage-name { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.account-usage-status { flex: none; color: var(--attention); font-size: 10px; font-weight: 500; }
+.account-usage-status[data-state='refreshing'] { color: var(--muted); }
+.account-usage-status[data-state='refreshFailed'] { color: var(--usage-low); }
+.account-usage-actions { display: flex; margin-inline-start: auto; }
+.account-usage-actions button {
+  display: grid; place-items: center; flex: none; width: 21px; height: 21px; padding: 0;
   opacity: 0; border: 0; border-radius: 4px; background: transparent;
 }
-.account-usage-account:hover .account-usage-remove, .account-usage-account:focus-within .account-usage-remove { opacity: 1; }
+.account-usage-actions button:hover { background: var(--hover); }
+.account-usage-account:hover .account-usage-actions button,
+.account-usage-account:focus-within .account-usage-actions button { opacity: 1; }
+.account-usage-actions button:is(:disabled, [aria-disabled='true']) { color: var(--muted); cursor: default; }
 .account-usage-value {
-  display: flex; align-items: baseline; justify-content: space-between; gap: 4px;
-  color: var(--muted); font-size: 11px; overflow-wrap: anywhere;
+  display: flex; align-items: baseline; gap: 5px;
+  min-width: 0; color: var(--muted); font-size: 11px; white-space: nowrap;
 }
-.account-usage-value > :last-child { min-width: 0; color: var(--text); text-align: end; font-variant-numeric: tabular-nums; }
-.account-usage-meter { height: 5px; margin: 3px 0 1px; overflow: hidden; border-radius: 4px; background: var(--hover); }
+.account-usage-number {
+  min-width: 0; margin-inline-start: auto; color: var(--text); text-align: end;
+  font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis;
+}
+.account-usage-time { font-variant-numeric: tabular-nums; }
+.account-usage-meter { height: 3px; margin: 1px 0 2px; overflow: hidden; border-radius: 4px; background: var(--hover); }
 .account-usage-meter > div { height: 100%; border-radius: inherit; background: var(--usage-fill); }
 .account-usage-quota[data-color='green'] { --usage-fill: var(--running); }
 .account-usage-quota[data-color='yellow'] { --usage-fill: var(--attention); }
 .account-usage-quota[data-color='red'] { --usage-fill: var(--usage-low); }
-.account-usage-quota .account-usage-value > :last-child { color: var(--usage-fill); }
-.account-usage-meter[data-awaiting='true'] > div { background: repeating-linear-gradient(120deg, var(--usage-fill) 0 3px, transparent 3px 5px); }
-.account-usage-awaiting { margin: 0; font-size: 11px; color: var(--attention); overflow-wrap: anywhere; }
+.account-usage-quota .account-usage-number { color: var(--usage-fill); }
+.account-usage-credits { align-items: center; }
+.account-usage-credits .account-usage-number { margin-inline-start: 0; text-align: start; }
+.account-usage-use { margin-inline-start: auto; padding: 1px 6px; font-size: inherit; }
+
+.reset-credit-options {
+  display: grid; gap: 6px; margin: 12px 0; padding: 8px; min-width: 0;
+  border: 1px solid var(--border); border-radius: 6px;
+  max-height: 45vh; overflow: auto;
+}
+.reset-credit-option {
+  display: flex; align-items: flex-start; gap: 8px; padding: 6px;
+  overflow-wrap: anywhere; border-radius: 4px;
+}
+.reset-credit-option:has(input:checked) { background: var(--hover); }
+.reset-credit-option > span { display: grid; gap: 2px; min-width: 0; }
+.reset-credit-option small { color: var(--muted); }
+.reset-credit-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }

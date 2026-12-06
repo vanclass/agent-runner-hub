@@ -1,18 +1,23 @@
+import { sameInstallation } from './runnerConfigContract';
+
 const fields = [
   'five_hour_remaining_percent',
   'weekly_remaining_percent',
   'five_hour_resets_at',
   'weekly_resets_at',
   'available_reset_credits',
+  'nearest_reset_credit_expires_at',
+  'reset_credit_expiry_unavailable',
   'account_credit_balance',
 ] as const;
 
 type Field = typeof fields[number];
-type Measurement = Readonly<{ value: string | number | null; observed_at_unix_us: number }>;
+type Measurement = Readonly<{ value: string | number | boolean | null; observed_at_unix_us: number }>;
 type Measurements = Partial<Record<Field, Measurement>>;
 export type TrackedAccount = Readonly<{
   agent_id: string;
   profile_name: string;
+  installationRoot: string;
   account_label: string;
   observations: Readonly<Measurements>;
 }>;
@@ -39,8 +44,10 @@ function validDecimal(value: string, percentage: boolean) {
 function validValue(field: Field, value: unknown): value is Measurement['value'] {
   if (value === null) return true;
   switch (field) {
-    case 'five_hour_resets_at': case 'weekly_resets_at':
+    case 'five_hour_resets_at': case 'weekly_resets_at': case 'nearest_reset_credit_expires_at':
       return typeof value === 'number' && Number.isFinite(value) && value > 0;
+    case 'reset_credit_expiry_unavailable':
+      return typeof value === 'boolean';
     case 'available_reset_credits':
       return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
     default:
@@ -48,7 +55,7 @@ function validValue(field: Field, value: unknown): value is Measurement['value']
   }
 }
 
-function readObservation(value: unknown): TrackedAccount | undefined {
+function readObservation(value: unknown, installationRoot: string): TrackedAccount | undefined {
   if (!record(value)) return;
   const { agent_id, profile_name, account_label, observed_at_unix_us: observedAt, observations: source } = value;
   if (!text(agent_id) || !text(profile_name) || !text(account_label) || !record(source)) return;
@@ -61,7 +68,11 @@ function readObservation(value: unknown): TrackedAccount | undefined {
     observations[field] = Object.freeze({ value: measurement, observed_at_unix_us: observedAt });
   }
   if (Object.keys(observations).length)
-    return Object.freeze({ agent_id, profile_name, account_label, observations: Object.freeze(observations) });
+    return Object.freeze({ agent_id, profile_name, installationRoot, account_label, observations: Object.freeze(observations) });
+}
+
+export function usageKey(account: TrackedAccount) {
+  return JSON.stringify([account.installationRoot, account.agent_id, account.profile_name]);
 }
 
 export class HubAccountUsage {
@@ -74,10 +85,10 @@ export class HubAccountUsage {
   };
   readonly getSnapshot = () => this.snapshot;
 
-  readonly receive = (payload: unknown) => {
-    const sample = readObservation(payload);
-    if (!sample) return;
-    const index = this.indexOf(sample.agent_id, sample.profile_name);
+  readonly receive = (payload: unknown, installationRoot: string) => {
+    const sample = readObservation(payload, installationRoot);
+    if (!sample) return false;
+    const index = this.indexOf(sample);
     const previous = this.snapshot[index];
     const accounts = [...this.snapshot];
     if (!previous) {
@@ -100,21 +111,23 @@ export class HubAccountUsage {
         changed = true;
         if (next.observed_at_unix_us > latest) label = sample.account_label;
       }
-      if (!changed) return;
+      if (!changed) return true;
       accounts[index] = Object.freeze({ ...previous, account_label: label, observations: Object.freeze(observations) });
     }
     this.publish(accounts);
+    return true;
   };
 
-  remove(agentId: string, profileName: string): boolean {
-    const index = this.indexOf(agentId, profileName);
+  remove(account: TrackedAccount): boolean {
+    const index = this.indexOf(account);
     if (index < 0) return false;
     this.publish(this.snapshot.filter((_, position) => position !== index));
     return true;
   }
 
-  private indexOf(agentId: string, profileName: string) {
-    return this.snapshot.findIndex(account => account.agent_id === agentId && account.profile_name === profileName);
+  private indexOf(sample: TrackedAccount) {
+    return this.snapshot.findIndex(account => account.agent_id === sample.agent_id && account.profile_name === sample.profile_name
+      && sameInstallation(account.installationRoot, sample.installationRoot));
   }
 
   private publish(accounts: TrackedAccount[]) {

@@ -1,38 +1,43 @@
 //! Implemented native feature contracts share the v1 transport and identity.
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use super::{session_config, work, brief, run, interaction, recovery, workload_actions};
+use super::{account_usage, session_config, work, brief, run, interaction, recovery, workload_actions};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "feature", content = "request", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Request { Recovery(recovery::Request), SessionConfig(session_config::Request), Work(work::Request), Brief(brief::Request), Run(run::Request), Interaction(interaction::Request), WorkloadActions(workload_actions::Request) }
+pub enum Request { AccountUsage(account_usage::Request), Recovery(recovery::Request), SessionConfig(session_config::Request), Work(work::Request), Brief(brief::Request), Run(run::Request), Interaction(interaction::Request), WorkloadActions(workload_actions::Request) }
 impl Request {
     pub fn recovery_mutation(&self) -> Option<&recovery::Reference> {
         match self { Self::Recovery(request) => request.mutation_reference(), _ => None }
     }
-    pub fn name(&self) -> &'static str { match self { Self::Recovery(_) => "recovery", Self::Interaction(_) => "interaction", Self::SessionConfig(_) => "session_config", Self::Work(_) => "work", Self::Brief(_) => "brief", Self::Run(_) => "run", Self::WorkloadActions(_) => "workload_actions" } }
+    pub fn name(&self) -> &'static str { match self { Self::AccountUsage(_) => "account_usage", Self::Recovery(_) => "recovery", Self::Interaction(_) => "interaction", Self::SessionConfig(_) => "session_config", Self::Work(_) => "work", Self::Brief(_) => "brief", Self::Run(_) => "run", Self::WorkloadActions(_) => "workload_actions" } }
     pub fn operation(&self) -> &'static str { match self {
+        Self::AccountUsage(r) => r.operation(),
         Self::Recovery(r) => r.operation(),
         Self::WorkloadActions(r) => r.operation(),
         Self::Interaction(r) => r.operation(), Self::SessionConfig(r) => r.operation(), Self::Work(r) => r.operation(), Self::Brief(_) => "brief.stage", Self::Run(r) => r.operation() } }
     pub fn validate(&self) -> Result<(), &'static str> { match self {
+        Self::AccountUsage(r) => r.validate(),
         Self::Recovery(r) => r.validate(),
         Self::WorkloadActions(r) => r.validate(),
         Self::Interaction(r) => r.validate(), Self::SessionConfig(r) => r.validate(), Self::Work(r) => r.validate(), Self::Brief(r) => r.validate(), Self::Run(r) => r.validate() } }
     pub fn fields(&self) -> Value { match self {
+        Self::AccountUsage(r) => serde_json::to_value(r).unwrap(),
         Self::Recovery(r) => serde_json::to_value(r).unwrap(),
         Self::WorkloadActions(r) => serde_json::to_value(r).unwrap(),
         Self::Interaction(r) => serde_json::to_value(r).unwrap(), Self::SessionConfig(r) => serde_json::to_value(r).unwrap(), Self::Work(r) => serde_json::to_value(r).unwrap(),
         Self::Brief(r) => serde_json::to_value(r).unwrap(), Self::Run(r) => serde_json::to_value(r).unwrap() } }
     pub fn wait_limit(&self) -> std::time::Duration { match self {
-        Self::Recovery(_) | Self::WorkloadActions(_) => super::COMPLETION_TIMEOUT,
+        Self::AccountUsage(_) | Self::Recovery(_) | Self::WorkloadActions(_) => super::COMPLETION_TIMEOUT,
         Self::Interaction(_) => super::COMPLETION_TIMEOUT, Self::SessionConfig(r) => r.wait_limit(), Self::Work(r) => r.wait_limit(), Self::Brief(_) | Self::Run(_) => super::COMPLETION_TIMEOUT } }
     pub fn response(&self, packet: &Value, id: u64) -> Result<Response, &'static str> {
         if let Self::Recovery(r) = self { return r.response(packet).map(Response::Recovery); }
         if let Self::WorkloadActions(r) = self { return r.response(packet).map(Response::WorkloadAction); }
         match self { Self::Interaction(r) => r.response(packet).map(Response::Interaction), Self::SessionConfig(r) => r.response(packet).map(Response::SessionConfig),
             Self::Work(r) => r.response(packet, id).map(Response::Work), Self::Brief(r) => r.response(packet).map(Response::Brief),
-            Self::Run(r) => r.response(packet, id).map(Response::Run), Self::Recovery(_) | Self::WorkloadActions(_) => unreachable!() }
+            Self::Run(r) => r.response(packet, id).map(Response::Run),
+            Self::AccountUsage(r) => r.response(packet).map(Response::AccountUsage),
+            Self::Recovery(_) | Self::WorkloadActions(_) => unreachable!() }
     }
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -66,7 +71,7 @@ impl Capability {
 }
 #[derive(Clone, Debug, Serialize)]
 #[serde(untagged)]
-pub enum Response { Recovery(recovery::Response), SessionConfig(session_config::Response), Work(work::Response), Brief(brief::Response), Run(run::Response), Interaction(interaction::Response), WorkloadAction(Value) }
+pub enum Response { AccountUsage(account_usage::Response), Recovery(recovery::Response), SessionConfig(session_config::Response), Work(work::Response), Brief(brief::Response), Run(run::Response), Interaction(interaction::Response), WorkloadAction(Value) }
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResultView {
@@ -77,6 +82,7 @@ pub struct ResultView {
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Features {
+    pub account_usage: Option<account_usage::Capability>,
     pub recovery: Option<recovery::Capability>,
     pub workload_actions: Option<workload_actions::Capability>,
     pub runner_root: Option<String>,
@@ -87,6 +93,7 @@ pub struct Features {
 }
 impl Features {
     pub fn discover(&mut self, packet: &Value) {
+        self.account_usage = account_usage::Capability::read(&packet["account_usage"]);
         self.recovery = recovery::Capability::read(&packet["recovery"]);
         self.workload_actions = workload_actions::Capability::read(&packet["workload_actions"]);
         self.interaction = interaction::Capability::read(&packet["interaction"]);
@@ -96,6 +103,7 @@ impl Features {
         self.work = work::Capability::read(&packet["work"]);
     }
     pub fn supports(&self, request: &Request) -> bool { match request {
+        Request::AccountUsage(r) => self.account_usage.as_ref().is_some_and(|cap| cap.supports(r)),
         Request::Recovery(r) => self.recovery.as_ref().is_some_and(|cap| cap.supports(r)),
         Request::WorkloadActions(r) => self.workload_actions.as_ref().is_some_and(|cap| cap.operations.iter().any(|op| op == r.operation())),
         Request::Interaction(r) => self.interaction.is_some() && match r {
@@ -143,12 +151,19 @@ impl Features {
                     result.state = "outcome-unknown".into();
                     if result.code.is_none() { result.code = Some("WORKLOAD_RECEIPT_UNVERIFIED".into()); }
                 }
+                Err(_) if matches!(request, Request::AccountUsage(_)) => {
+                    result.state = if matches!(request, Request::AccountUsage(account_usage::Request::Consume { .. })) {
+                        "outcome-unknown"
+                    } else { "failure" }.into();
+                    if result.code.is_none() { result.code = Some("ACCOUNT_USAGE_RECEIPT_UNVERIFIED".into()); }
+                }
                 Err(error) => return Err(error),
             }
         }
         Ok(())
     }
     pub fn disconnect(&mut self, pending: impl Iterator<Item = (u64, bool)>) {
+        self.account_usage = None;
         self.recovery = None;
         self.workload_actions = None;
         self.interaction = None;

@@ -10,6 +10,8 @@ import { RunnerTypedRun } from './RunnerTypedRun';
 import { supportsRun, type RunRequest } from './runnerRunContract';
 import { RunnerRecovery } from './RunnerRecovery';
 import type { FeatureSnapshot, FeatureAdmission, InteractionRequest, ObservedConfig } from './runnerConfigContract';
+import { sameInstallation, type FeatureResult } from './runnerConfigContract';
+import { refreshUsage, type AccountIdentity, type UsageOperation, type UsageReply, type UsageRequest } from './accountUsageContract';
 import { controlUpdate, type RunnerNotification } from './RunnerEvents';
 
 // Hub observation and delivery policy; native FIFO deadlines remain native-owned.
@@ -198,7 +200,8 @@ export class RunnerControl {
         && !this.recovery.busy,
       backgroundAvailable: () => this.observationFresh && !this.busy && !this.work.busy
         && !this.brief.blocked && !this.images.busy
-        && !this.snapshot.features?.results.some(result => ['sending', 'queued', 'pending-interaction'].includes(result.state)),
+        && !this.snapshot.features?.results.some(result => result.feature !== 'account_usage'
+          && ['sending', 'queued', 'pending-interaction'].includes(result.state)),
       submit: (id, request) => invoke<FeatureAdmission>('runner_feature', { id, request: { feature: 'session_config', request } }),
     }, changed, catalogs);
     this.work = new RunnerWork({
@@ -465,6 +468,49 @@ export class RunnerControl {
         return receipt;
     }, controlTiming.completionMs);
     return result || { state: unavailable.state, code: unavailable.detail, reply: undefined };
+  }
+  supportsAccountUsage(root: string, account: AccountIdentity, ...operations: UsageOperation[]) {
+    const { state, features } = this.snapshot;
+    const capability = features?.accountUsage;
+    return !this.stopped && !this.tabClosing && !!this.id && state === 'ready'
+      && !!features?.runnerRoot && sameInstallation(features.runnerRoot, root) && capability?.version === 1
+      && operations.every(operation => capability.operations.includes(operation)
+        && (operation === refreshUsage ? capability.refresh_providers
+          : account.agent_id === 'codex' ? capability.reset_credit_providers : []).includes(account.agent_id));
+  }
+  async accountUsage(request: UsageRequest, root: string): Promise<{
+    state: FeatureResult['state']; reply?: UsageReply; code?: string | null;
+  }> {
+    if (!this.supportsAccountUsage(root, request.account, request.operation)) return { state: 'not-sent' };
+    const id = this.id, generation = this.snapshot.features?.generation;
+    const unknown = { state: 'outcome-unknown' } as const;
+    const settled = new Map<number, FeatureResult>();
+    const current = () => this.id === id && this.snapshot.features?.generation === generation;
+    const capture = () => {
+      if (!current()) return;
+      for (const result of this.snapshot.features?.results ?? []) {
+        if (result.feature === 'account_usage' && result.operation === request.operation
+          && ['accepted', 'rejected', 'failure', 'outcome-unknown', 'not-sent'].includes(result.state))
+          settled.set(result.id, result);
+      }
+    };
+    this.listeners.add(capture);
+    try {
+      const admission = await invoke<FeatureAdmission>('runner_feature', {
+        id, request: { feature: 'account_usage', request: { ...request, api_version: 1 } },
+      });
+      if (admission.state !== 'submitted') return { state: admission.state };
+      if (admission.generation !== generation || !current()) return unknown;
+      const result = await this.when(() => {
+        capture();
+        return settled.get(admission.id) ?? (!current() || this.snapshot.state === 'disconnected' ? false : undefined);
+      }, controlTiming.completionMs);
+      return result ? { state: result.state, code: result.code, reply: result.reply as UsageReply | undefined } : unknown;
+    } catch {
+      return unknown;
+    } finally {
+      this.listeners.delete(capture);
+    }
   }
   private observeCommand() {
     for (const [id, attempt] of this.commandAttempts) {

@@ -19,6 +19,7 @@ import { HubWorkNotifications } from './HubWorkNotifications';
 import { useDesktopNotifications } from './desktopNotifications';
 import { useWorkNotificationPopups } from './useWorkNotificationPopups';
 import { HubAccountUsage } from './HubAccountUsage';
+import { AccountUsageOperations } from './AccountUsageOperations';
 import { useAccountUsageGroup } from './AccountUsage';
 import { resolveTerminalTheme } from './terminalTheme';
 import { initializeHubLanguage, useHubTranslation } from './i18n';
@@ -50,7 +51,6 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
   }
   const [accountUsage] = useState(() => new HubAccountUsage());
   useEffect(discardLegacyAccountUsage, []);
-  const usageGroup = useAccountUsageGroup(accountUsage);
   const [sessions] = useState(() => {
     const owner = new RunnerSessions(preferences.value.singleEntry,
       singleEntry => preferences.update({ singleEntry }), preferences.value.runnerSelections,
@@ -59,6 +59,9 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
     return owner;
   });
   const liveRunners = useSyncExternalStore(sessions.subscribe, sessions.getSnapshot);
+  const [usageOperations] = useState(() => new AccountUsageOperations(accountUsage, sessions.accountUsageConnections));
+  useEffect(() => usageOperations.start(sessions.subscribe), [usageOperations, sessions]);
+  const usageGroup = useAccountUsageGroup(accountUsage, usageOperations);
   const operations = useHubOperations();
   useRunnerRestartOperations(sessions.restarts, sessions.subscribe, operations.update);
   const [hubLog] = useState(() => new HubLog(preferences.logRetentionDays));

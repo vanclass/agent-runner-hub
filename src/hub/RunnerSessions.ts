@@ -21,7 +21,8 @@ import { RunnerNavigation, type DomainDisplay, type RunnerDrop, type RunMode } f
 import { RunnerPool, type PoolEvent } from './RunnerPool';
 import { RunnerRestarts, type RestartTarget, type RestartOutcome } from './RunnerRestarts';
 import type { RunnerInstallation } from './runnerInstallation';
-import { copy, same } from './runnerConfigContract';
+import { copy, same, sameInstallation } from './runnerConfigContract';
+import type { AccountIdentity, UsageOperation } from './accountUsageContract';
 import { RunnerTabIdentity } from './RunnerTabIdentity';
 import { RunnerOptionCatalogs } from './RunnerOptionCatalogs';
 import { issueUserAction, type WorkAttempt, type WorkSuccess,
@@ -1007,7 +1008,8 @@ export class RunnerSessions {
     restored = false, changed: () => boolean | void = this.changed,
     installation: Readonly<RunnerInstallation> | undefined = this.pool.installationFor(tab.installationRoot),
     retainedPresentation?: RunnerTerminalPresentation): RunnerSession {
-    const session = new RunnerSession(tab, changed, restored, this.optionCatalogs, this.observeAccountUsage, installation,
+    const session = new RunnerSession(tab, changed, restored, this.optionCatalogs,
+      payload => this.observeAccountUsage?.(payload, tab.installationRoot), installation,
       (attempt, settledSuccess, success) => {
         if (!this.disposed && this.sessions.get(session.view.id) === session)
           this.workListeners.forEach(listener => listener(session, attempt, settledSuccess, success));
@@ -1040,7 +1042,7 @@ export class RunnerSessions {
     savedSelections: Record<string, EntryDefaults> = {},
     private readonly saveSelections: (id: string, value: EntryDefaults) => void = () => {},
     private readonly forgetSelection: (id: string) => void = () => {},
-    private readonly observeAccountUsage?: (payload: unknown) => void) {
+    private readonly observeAccountUsage?: (payload: unknown, installationRoot: string) => void) {
     this.subscribeWork((session, attempt) => this.recentWork.observe(session.view.id, attempt, session.control, session.installationRoot));
     this.savedSelections = { ...savedSelections };
     this.entry = new SingleEntry(() => [...this.sessions.values()],
@@ -1123,6 +1125,16 @@ export class RunnerSessions {
     this.listeners.forEach(listener => listener());
   }
   get(id?: string) { return id ? this.sessions.get(id) : undefined; }
+  readonly accountUsageConnections = (root: string, account: AccountIdentity, ...operations: UsageOperation[]) => {
+    const candidates: RunnerControl[] = [];
+    const consider = (session: RunnerSession) => {
+      if (sameInstallation(session.installationRoot, root) && session.control.supportsAccountUsage(root, account, ...operations))
+        candidates.push(session.control);
+    };
+    for (const session of this.sessions.values()) consider(session);
+    this.pool.forEachSession(consider);
+    return candidates;
+  };
   canDropRunner(id: string, source: RunnerDrop['source']['domain'], destination: RunnerDrop['destination']['domain']) {
     return source === destination || !!this.get(id) && destination !== 'runner';
   }

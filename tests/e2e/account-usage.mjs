@@ -5,12 +5,44 @@ const sample = (agent_id, profile_name, observed_at_unix_us, observations, accou
   ({ agent_id, profile_name, account_label, observed_at_unix_us, observations });
 const field = (value, observed_at_unix_us) => ({ value, observed_at_unix_us });
 const precision = '29.12345678901234567890123456789';
+const refresh = 'account_usage.refresh';
+const list = 'account_usage.reset_credits.list';
+const consume = 'account_usage.reset_credits.consume';
 
 export function registerAccountUsage({ test, expect, transport, configure, create }) {
   const send = (page, id, payload) => page.evaluate(({ id, topic, payload }) =>
     window.__nativeFixture.notify(id, topic, payload), { id, topic, payload });
   const usageKey = 'agent-runner-hub.account-usage.v1';
   const savedUsage = page => page.evaluate(key => localStorage.getItem(key), usageKey);
+  const advertise = (page, id = 'pty-1') => page.evaluate(async ({ id, refresh, list, consume }) => {
+    const f = window.__nativeFixture;
+    const session = f.sessions.get(id);
+    Object.assign(session.feature.features, { runnerRoot: '/fixture/install', accountUsage: { version: 1,
+      operations: [refresh, list, consume], refresh_providers: ['codex', 'claude'], reset_credit_providers: ['codex'] } });
+    const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
+    const requests = [];
+    window.__usageOperations = { requests, async finish(index, state, reply) {
+      const call = requests[index];
+      const features = f.sessions.get(call.session).feature.features;
+      const result = features.results.find(r => r.id === call.id);
+      Object.assign(result, { state, reply, phase: 'completed' });
+      await f.publish(call.session);
+    } };
+    bridge.invoke = async (command, args) => {
+      if (command !== 'runner_feature' || args.request.feature !== 'account_usage') return invoke(command, args);
+      const request = args.request.request;
+      const id = 90000 + requests.length;
+      requests.push({ id, session: args.id, request });
+      const features = f.sessions.get(args.id).feature.features;
+      features.results.push({ id, feature: 'account_usage', operation: request.operation, state: 'queued' });
+      await f.publish(args.id);
+      return { state: 'submitted', id, generation: features.generation };
+    };
+    await f.publish(id);
+  }, { id, refresh, list, consume });
+  const calls = page => page.evaluate(() => window.__usageOperations.requests.map(({ session, request }) => ({ session, ...request })));
+  const finish = (page, index, state, reply) => page.evaluate(({ index, state, reply }) =>
+    window.__usageOperations.finish(index, state, reply), { index, state, reply });
 
   test('account usage follows pooled and inactive Runners within one Hub lifetime', async ({ page }) => {
     await transport(page, undefined, { auto: true, work: true, accountUsage: true });
@@ -32,7 +64,8 @@ export function registerAccountUsage({ test, expect, transport, configure, creat
     }, 'Original Label'));
     await expect(usage.getByText('Original Label')).toBeVisible();
     await expect(usage.getByRole('meter', { name: '5-hour' }))
-      .toHaveAttribute('aria-valuetext', `${precision}% · Awaiting update`);
+      .toHaveAttribute('aria-valuetext', `${precision}%`);
+    await expect(usage.getByText('Refresh needed')).toBeVisible();
 
     await create(page);
     await create(page);
@@ -57,7 +90,7 @@ export function registerAccountUsage({ test, expect, transport, configure, creat
     await expect(claude.getByRole('meter', { name: '5-hour' })).toHaveAttribute('aria-valuetext', '0%');
     await expect(merged.getByRole('meter', { name: '5-hour' })).toHaveCount(0);
     await expect(merged.getByRole('meter', { name: 'Weekly' })).toHaveAttribute('aria-valuetext', '0%');
-    await expect(merged).toContainText('1.000000000000000007E-20');
+    await expect(merged).toContainText('<0.01');
     expect(await savedUsage(page)).toBeNull();
 
     await inactive.click({ button: 'middle' });
@@ -84,15 +117,16 @@ export function registerAccountUsage({ test, expect, transport, configure, creat
       const store = new HubAccountUsage();
       const sizes = [];
       const unsubscribe = store.subscribe(() => sizes.push(store.getSnapshot().length));
-      store.receive(initial);
+      const root = '/fixture/install';
+      store.receive(initial, root);
       const first = store.getSnapshot();
-      store.receive(invalid);
+      store.receive(invalid, root);
       const invalidIgnored = store.getSnapshot() === first;
-      store.receive({ ...initial, observations: { weekly_remaining_percent: '90' } });
+      store.receive({ ...initial, observations: { weekly_remaining_percent: '90' } }, root);
       const tieRetained = store.getSnapshot() === first;
-      const removed = store.remove(initial.agent_id, initial.profile_name);
+      const removed = store.remove(first[0]);
       const afterRemoval = store.getSnapshot();
-      store.receive(later);
+      store.receive(later, root);
       unsubscribe();
       const frozen = [first, first[0], first[0].observations, first[0].observations.weekly_remaining_percent].every(Object.isFrozen);
       return { sizes, invalidIgnored, tieRetained, removed, afterRemoval, frozen,
@@ -105,7 +139,7 @@ export function registerAccountUsage({ test, expect, transport, configure, creat
     expect(result).toEqual({
       sizes: [1, 0, 1], invalidIgnored: true, tieRetained: true, removed: true, afterRemoval: [], frozen: true,
       fresh: [],
-      registered: [{ agent_id: 'codex', profile_name: 'Profile', account_label: 'Profile',
+      registered: [{ agent_id: 'codex', profile_name: 'Profile', account_label: 'Profile', installationRoot: '/fixture/install',
         observations: { five_hour_remaining_percent: field('0', 24) } }],
     });
   });
@@ -181,7 +215,7 @@ export function registerAccountUsage({ test, expect, transport, configure, creat
     await expect(codex.getByRole('listitem')).toHaveCount(1);
     await expect(codex).toContainText('Work account');
     await expect(codex).toContainText('Reset credits2');
-    await expect(codex).toContainText('1.000000000000000007E-20');
+    await expect(codex).toContainText('<0.01');
     await expect(claude).toContainText('Side account');
     await expect(claude.getByRole('meter')).toHaveCount(1);
     await expect(claude.locator('.account-usage-quota')).toHaveAttribute('data-color', 'green');
@@ -190,19 +224,207 @@ export function registerAccountUsage({ test, expect, transport, configure, creat
     const weekly = codex.getByRole('meter', { name: 'Weekly' });
     await expect(weekly).toHaveAttribute('aria-valuetext', '0%');
     await expect(weekly.locator('..')).toHaveAttribute('data-color', 'red');
-    await expect(weekly).toHaveAttribute('aria-description', /^Last observed:[^\n]+$/);
+    await expect(weekly).not.toHaveAttribute('aria-description');
     await expect(fiveHour.locator('..')).toHaveAttribute('data-color', 'yellow');
-    await expect(fiveHour).toHaveAttribute('aria-description', /Last observed:.*\nReset scheduled:/);
+    await expect(fiveHour).toHaveAttribute('aria-description', /^Reset scheduled:/);
     await page.locator('.runner-row .nav-row').first().click();
     await expect(fiveHour).toHaveAttribute('aria-valuetext', '40%');
     await page.clock.fastForward(61_000);
-    await expect(fiveHour).toHaveAttribute('aria-valuetext', '40% · Awaiting update');
-    await expect(codex.getByText('Awaiting update')).toBeVisible();
+    await expect(fiveHour).toHaveAttribute('aria-valuetext', '40%');
+    await expect(codex.getByText('Refresh needed')).toBeVisible();
     await send(page, 'pty-2', sample('codex', 'shared', (deadline + 1) * 1_000_000, {
       five_hour_remaining_percent: '20',
     }, 'Work account'));
     await expect(fiveHour).toHaveAttribute('aria-valuetext', '20%');
     await expect(fiveHour.locator('..')).toHaveAttribute('data-color', 'red');
+  });
+
+  test('account usage refreshes exact accounts, coalesces a due request and retries failures only on demand', async ({ page }) => {
+    await page.clock.install({ time: Date.UTC(2026, 0, 2) });
+    await transport(page, undefined, { auto: true, work: true, accountUsage: true });
+    await configure(page);
+    await create(page);
+    await create(page);
+    await advertise(page);
+    await expect(page.locator('.runner-row .nav-row').first()).not.toHaveAttribute('aria-current', 'page');
+    const activeWork = await page.evaluate(async () => {
+      const fixture = window.__nativeFixture;
+      const control = fixture.sessions.get('pty-1').control;
+      control.activity = 'running';
+      Object.assign(control.observation.execution, { owned_execution_alive: true, workflow_kind: 'task-run' });
+      await fixture.publish('pty-1');
+      return structuredClone({ selection: control.observation.selection, execution: control.observation.execution });
+    });
+    const now = await page.evaluate(() => Date.now());
+    const deadline = now / 1000 + 45;
+    const usage = page.getByRole('region', { name: 'Account Usage' });
+    const disclosure = usage.getByRole('button', { name: 'Account Usage', exact: true });
+    const codex = { agent_id: 'codex', profile_name: 'ExactCase' };
+    const claude = { agent_id: 'claude', profile_name: 'Different' };
+    const priorCommands = await page.evaluate(() => window.__nativeFixture.commands.length);
+    await send(page, 'pty-1', sample(codex.agent_id, codex.profile_name, now * 1000, {
+      five_hour_remaining_percent: '33', five_hour_resets_at: deadline, weekly_remaining_percent: '19',
+      weekly_resets_at: now / 1000 + 5 * 86400 + 3.5 * 3600, available_reset_credits: 1,
+      nearest_reset_credit_expires_at: now / 1000 + 4 * 86400 + 8.5 * 3600, reset_credit_expiry_unavailable: false,
+    }));
+    const row = usage.getByRole('listitem').filter({ hasText: codex.profile_name });
+    const refreshButton = row.getByRole('button', { name: 'Refresh usage for ExactCase' });
+    await expect(refreshButton).toHaveCSS('opacity', '0');
+    await refreshButton.focus();
+    await expect(refreshButton).toHaveCSS('opacity', '1');
+    const remove = row.getByRole('button', { name: 'Remove ExactCase from Account Usage' });
+    await expect(remove).toHaveCSS('opacity', '1');
+    expect((await refreshButton.boundingBox()).x).toBeLessThan((await remove.boundingBox()).x);
+    await expect(row.locator('.account-usage-meter').first()).toHaveCSS('height', '3px');
+    await expect(row.locator('.account-usage-quota').first()).toContainText('<1m');
+    await expect(row).toContainText('5d 3h');
+    await expect(row.locator('.account-usage-credits')).toHaveCount(1);
+    await expect(row.locator('.account-usage-credits')).toContainText('1 · 4d 8h');
+    await expect(row.locator('[title*="observed"]')).toHaveCount(0);
+
+    await refreshButton.click();
+    await expect(row.getByText('Refreshing…')).toBeVisible();
+    await disclosure.click();
+    await page.clock.fastForward(46_000);
+    expect(await calls(page)).toEqual([{ session: 'pty-1', operation: refresh, api_version: 1, account: codex }]);
+    await finish(page, 0, 'accepted', { observation: sample(codex.agent_id, codex.profile_name, (deadline + 1) * 1_000_000,
+      { five_hour_remaining_percent: '77', five_hour_resets_at: deadline + 3600 }) });
+    await disclosure.click();
+    await expect(row.getByRole('meter', { name: '5-hour' })).toHaveAttribute('aria-valuetext', '77%');
+    await expect(row.getByText('Refreshing…')).toHaveCount(0);
+
+    const expiry = deadline + 140;
+    await send(page, 'pty-1', sample(claude.agent_id, claude.profile_name, (deadline + 2) * 1_000_000, {
+      weekly_remaining_percent: '62', weekly_resets_at: expiry,
+    }));
+    await disclosure.click();
+    await page.clock.fastForward(141_000);
+    await expect.poll(() => calls(page)).toHaveLength(2);
+    expect((await calls(page))[1]).toEqual({ session: 'pty-1', operation: refresh, api_version: 1, account: claude });
+    await finish(page, 1, 'failure');
+    await page.clock.fastForward(120_000);
+    expect(await calls(page)).toHaveLength(2);
+    await disclosure.click();
+    const failed = usage.getByRole('listitem').filter({ hasText: claude.profile_name });
+    await expect(failed.getByText('Refresh failed')).toBeVisible();
+    await expect(failed.getByRole('meter')).toHaveAttribute('aria-valuetext', '62%');
+    await failed.getByRole('button', { name: 'Refresh usage for Different' }).click();
+    await expect.poll(() => calls(page)).toHaveLength(3);
+    await finish(page, 2, 'failure');
+
+    const creditExpiry = await page.evaluate(() => Date.now() / 1000 + 30);
+    await send(page, 'pty-1', sample(codex.agent_id, codex.profile_name, (creditExpiry - 20) * 1_000_000, {
+      nearest_reset_credit_expires_at: creditExpiry, available_reset_credits: 1,
+    }));
+    await disclosure.click();
+    await page.clock.fastForward(31_000);
+    await expect.poll(() => calls(page)).toHaveLength(4);
+    expect((await calls(page))[3]).toEqual({ session: 'pty-1', operation: refresh, api_version: 1, account: codex });
+    await finish(page, 3, 'failure');
+    await page.clock.fastForward(120_000);
+    expect(await calls(page)).toHaveLength(4);
+
+    const past = await page.evaluate(() => Date.now() / 1000 - 300);
+    const retained = { agent_id: 'claude', profile_name: 'Retained' };
+    const overdue = sample(retained.agent_id, retained.profile_name, (past - 1) * 1_000_000, {
+      five_hour_resets_at: past, five_hour_remaining_percent: '25',
+    });
+    await send(page, 'pty-1', overdue);
+    await expect.poll(() => calls(page)).toHaveLength(5);
+    expect((await calls(page))[4]).toEqual({ session: 'pty-1', operation: refresh, api_version: 1, account: retained });
+    await finish(page, 4, 'failure');
+    await send(page, 'pty-1', overdue);
+    await page.clock.fastForward(120_000);
+    expect(await calls(page)).toHaveLength(5);
+    expect(await page.evaluate(() => window.__nativeFixture.commands.length)).toBe(priorCommands);
+    expect(await page.evaluate(() => {
+      const fixture = window.__nativeFixture;
+      const { observation } = fixture.sessions.get('pty-1').control;
+      return { selection: observation.selection, execution: observation.execution, closed: fixture.closed };
+    })).toEqual({ ...activeWork, closed: [] });
+  });
+
+  test('account usage lists credits in Runner order and consumes only the explicitly confirmed selection', async ({ page }) => {
+    await transport(page, undefined, { auto: true, work: true, accountUsage: true });
+    await configure(page);
+    await create(page);
+    await advertise(page);
+    const now = await page.evaluate(() => Date.now());
+    const row = page.getByRole('listitem').filter({ hasText: 'Exact Account' });
+    const dialog = page.getByRole('dialog', { name: 'Reset credits for Exact Account' });
+    const account = { agent_id: 'codex', profile_name: 'Exact Account' };
+    const credits = { available_reset_credits: 2, entries: [
+      { credit_id: 'z', title: 'First credit', description: 'First description', expires_at: null, expiry_unavailable: false },
+      { credit_id: 'a', title: 'Second credit', description: 'Second description', expires_at: null, expiry_unavailable: true },
+    ] };
+    await send(page, 'pty-1', sample('codex', account.profile_name, now * 1000, {
+      available_reset_credits: 2, nearest_reset_credit_expires_at: null, reset_credit_expiry_unavailable: false,
+    }));
+    await expect(row).toContainText('2 · No expiry');
+    await row.getByRole('button', { name: 'Use' }).click();
+    await expect(dialog.getByText('Loading reset credits…')).toBeVisible();
+    await finish(page, 0, 'accepted', { reset_credits: credits });
+    await expect(dialog.getByRole('radio')).toHaveCount(2);
+    await expect(dialog.getByRole('radio').first()).toHaveAccessibleName(/First credit First description No expiry/);
+    await expect(dialog.getByRole('radio').first()).toBeChecked();
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    expect(await calls(page)).toHaveLength(1);
+    await expect(row.getByRole('button', { name: 'Use' })).toBeFocused();
+
+    await row.getByRole('button', { name: 'Use' }).click();
+    await finish(page, 1, 'accepted', { reset_credits: credits });
+    await dialog.getByRole('radio', { name: /Second credit.*Expiry unavailable/ }).check();
+    await dialog.getByRole('button', { name: 'Use' }).click();
+    await expect(dialog.getByText('Using reset credit…')).toBeVisible();
+    await expect(dialog.getByRole('button', { name: 'Use' })).toBeDisabled();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeVisible();
+    expect(await calls(page)).toEqual([
+      { session: 'pty-1', operation: list, api_version: 1, account },
+      { session: 'pty-1', operation: list, api_version: 1, account },
+      { session: 'pty-1', operation: consume, api_version: 1, account, credit_id: 'a' },
+    ]);
+    await send(page, 'pty-1', sample('codex', account.profile_name, now * 1000 + 1, { available_reset_credits: 1 }));
+    await finish(page, 2, 'accepted', {
+      consume: { outcome: 'reset', sent: true, available: true, outcome_unknown: false },
+      post_refresh: { reset_credits: { available_reset_credits: 1, entries: [credits.entries[0]] } },
+    });
+    await expect(dialog.getByText('Usage limits reset.')).toBeVisible();
+    await expect(dialog.getByText('Available reset credits: 1')).toBeVisible();
+    await dialog.getByRole('button', { name: 'Close', exact: true }).last().click();
+    await expect(row).toContainText('1 · No expiry');
+    expect(await calls(page)).toHaveLength(3);
+
+    await row.getByRole('button', { name: 'Use' }).click();
+    await finish(page, 3, 'accepted', { reset_credits: credits });
+    await dialog.getByRole('button', { name: 'Use' }).click();
+    await finish(page, 4, 'failure', {
+      consume: { outcome: null, sent: true, available: false, outcome_unknown: true },
+      post_refresh: { reset_credits: null },
+    });
+    await expect(dialog.getByText('The reset credit outcome is unknown.')).toBeVisible();
+    await expect(dialog.getByText('Could not refresh the credit list after use.')).toBeVisible();
+    expect(await calls(page)).toHaveLength(5);
+
+    for (const [outcome, state, text] of [
+      ['alreadyRedeemed', 'accepted', 'This credit was already redeemed.'],
+      ['nothingToReset', 'accepted', 'There were no usage limits to reset.'],
+      ['noCredit', 'accepted', 'The selected credit is no longer available.'],
+      [null, 'rejected', 'Runner rejected the reset credit request.'],
+      [null, 'failure', 'The reset credit request failed.'],
+    ]) {
+      await dialog.getByRole('button', { name: 'Close', exact: true }).last().click();
+      const index = (await calls(page)).length;
+      await row.getByRole('button', { name: 'Use' }).click();
+      await finish(page, index, 'accepted', { reset_credits: credits });
+      await dialog.getByRole('button', { name: 'Use' }).click();
+      await finish(page, index + 1, state, outcome ? {
+        consume: { outcome, sent: true, available: true, outcome_unknown: false },
+        post_refresh: { reset_credits: credits },
+      } : undefined);
+      await expect(dialog.getByText(text, { exact: true })).toBeVisible();
+      expect(await calls(page)).toHaveLength(index + 2);
+    }
   });
   test('sidebar groups stack by visible registration and disclose independently', async ({ page }) => {
     await transport(page, undefined, { auto: true, work: true, accountUsage: true });

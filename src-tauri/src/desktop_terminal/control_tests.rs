@@ -5,6 +5,8 @@ mod presentation_tests;
 mod recovery_tests;
 #[path = "interaction_tests.rs"]
 mod interaction_tests;
+#[path = "account_usage_tests.rs"]
+mod account_usage_tests;
 #[path = "session_config_tests.rs"]
 mod session_config_tests;
 #[path = "work_tests.rs"]

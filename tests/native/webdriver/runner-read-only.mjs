@@ -1,8 +1,102 @@
 import assert from 'node:assert/strict';
-import { BlockedPrerequisite, defineNativeCase } from '../../../tools/native-probe/case.mjs';
+import { BlockedPrerequisite, UnverifiedObservation, defineNativeCase } from '../../../tools/native-probe/case.mjs';
 import { startupMs } from '../../../tools/native-probe/limits.mjs';
 import { readyInstalledHub, ownedConnection, visibleConnection, inspection, receiptEvidence, stopWatching } from './runner-flow.mjs';
 import { HubActions } from './hub-actions.mjs';
+import { observeConnection } from './runner-observations.mjs';
+
+export function accountUsageReadOnly(runnerRoot) {
+  const operation = 'account_usage.refresh';
+  const listOperation = 'account_usage.reset_credits.list';
+  return defineNativeCase({
+    id: 'account-usage-read-only', presentation: 'background', configuredRunnerProfile: true,
+    ready: browser => readyInstalledHub(browser, runnerRoot),
+    async run(browser) {
+      try {
+        const connection = await ownedConnection(browser, runnerRoot);
+        const before = await observeConnection(browser, connection);
+        const account = before.observation.session_config?.current_account;
+        const capability = before.features.accountUsage;
+        if (!account?.profile_name || capability?.version !== 1 || !capability.operations.includes(operation)
+          || !capability.refresh_providers.includes(account.agent_id))
+          throw new BlockedPrerequisite('The installed Runner has no refresh capability for its configured account.');
+        const admission = await browser.execute((id, operation, account) => window.__TAURI_INTERNALS__.invoke(
+          'runner_feature', { id, request: { feature: 'account_usage', request: { operation, api_version: 1, account } } }),
+        connection.session, operation, account);
+        assert.equal(admission.state, 'submitted');
+        assert.equal(admission.generation, connection.generation);
+        const hub = new HubActions(browser);
+        const waitForUsage = (expectedOperation, matches, detail) => hub.wait(async () => {
+          const snapshot = await observeConnection(browser, connection);
+          return snapshot.features.results.find(r => r.operation === expectedOperation && matches(r.id)
+            && ['accepted', 'rejected', 'failure', 'outcome-unknown', 'not-sent'].includes(r.state));
+        }, detail).catch(error => { throw new UnverifiedObservation(error.message); });
+        const result = await waitForUsage(operation, id => id === admission.id, 'Authenticated account usage receipt did not settle');
+        if (result.state === 'failure') throw new BlockedPrerequisite('Provider usage read unavailable: ' + result.code);
+        assert.equal(result.state, 'accepted');
+        const usage = result.reply.observation;
+        assert.equal(usage.agent_id, account.agent_id);
+        assert.equal(usage.profile_name, account.profile_name);
+        const rendered = await hub.wait(() => browser.execute(name => {
+          const accountName = [...document.querySelectorAll('.account-usage-name')]
+            .find(node => node.textContent === name && node.getClientRects().length);
+          const row = accountName?.closest('.account-usage-account');
+          const refresh = row?.querySelector('.account-usage-refresh');
+          if (!refresh || refresh.disabled) return false;
+          const remove = row.querySelector('.account-usage-remove');
+          return {
+            barHeights: [...row.querySelectorAll('.account-usage-meter')].map(bar => getComputedStyle(bar).height),
+            creditRows: row.querySelectorAll('.account-usage-credits').length,
+            refreshBeforeRemove: refresh.nextElementSibling === remove,
+            observationTooltips: row.querySelectorAll('[title*="observed"]').length,
+          };
+        }, usage.account_label), 'Account Usage did not render the authenticated observation');
+        assert.ok(rendered.barHeights.every(height => height === '3px'));
+        assert.ok(rendered.creditRows <= 1);
+        assert.equal(rendered.refreshBeforeRemove, true);
+        assert.equal(rendered.observationTooltips, 0);
+        await browser.execute(name => [...document.querySelectorAll('.account-usage-name')]
+          .find(node => node.textContent === name)?.closest('li').querySelector('.account-usage-refresh').click(),
+        usage.account_label);
+        const manual = await waitForUsage(operation, id => id > admission.id, 'Manual refresh receipt did not settle');
+        assert.equal(manual.state, 'accepted');
+        assert.equal(manual.reply.observation.profile_name, account.profile_name);
+        assert.equal(manual.reply.observation.agent_id, account.agent_id);
+        const opened = await browser.execute(name => {
+          const use = [...document.querySelectorAll('.account-usage-name')]
+            .find(node => node.textContent === name)?.closest('li').querySelector('.account-usage-use');
+          use?.click();
+          return !!use;
+        }, usage.account_label);
+        let creditList;
+        if (opened) {
+          const listed = await waitForUsage(listOperation, id => id > manual.id, 'Read-only reset credit list did not settle');
+          assert.equal(listed.state, 'accepted');
+          const entries = listed.reply.reset_credits.entries.map(entry => entry.credit_id);
+          await hub.wait(() => browser.execute(expected => {
+            const dialog = document.querySelector('dialog.reset-credit-dialog[open]');
+            if (!dialog) return false;
+            const options = [...dialog.querySelectorAll('input[type=radio]')];
+            return options.length === expected.length && options.every((option, index) =>
+              option.value === expected[index] && option.checked === (index === 0));
+          }, entries), 'Credit modal did not render the authoritative order and default');
+          await browser.execute(() => document.querySelector('dialog.reset-credit-dialog[open] .reset-credit-actions button').click());
+          await hub.wait(() => browser.execute(() => !document.querySelector('dialog.reset-credit-dialog[open]')),
+            'Credit modal did not close on Cancel');
+          creditList = { entries: entries.length, cancelled: true };
+        }
+        const after = await observeConnection(browser, connection);
+        assert.deepEqual(before.observation.selection, after.observation.selection);
+        assert.deepEqual(before.observation.session_config, after.observation.session_config);
+        assert.deepEqual(before.observation.target, after.observation.target);
+        assert.equal(before.observation.run_mode, after.observation.run_mode);
+        assert.equal(after.features.results.some(r => r.operation === 'account_usage.reset_credits.consume'), false);
+        return { provider: account.agent_id, capability, receipt: receiptEvidence({ admission, result }),
+          observationFields: Object.keys(usage.observations), rendered, manualRefresh: true, creditList, selectionUnchanged: true };
+      } finally { await stopWatching(browser); }
+    },
+  });
+}
 
 export function domainLocalAdd(runnerRoot) {
   return defineNativeCase({

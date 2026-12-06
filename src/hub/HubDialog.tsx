@@ -2,12 +2,12 @@ import { useEffect, useRef, type ReactNode } from 'react';
 import { t } from './i18n';
 import { useDialogBackdropDismiss } from './useDialogBackdropDismiss';
 
-export function HubDialog({ className, title, description, headingVisual, required = false, children, onClose }: {
+export function HubDialog({ className, title, description, headingVisual, required = false, dismissible = true, children, onClose }: {
   className: string; title: string; description?: string; headingVisual?: ReactNode;
-  required?: boolean; children: ReactNode; onClose: () => void;
+  required?: boolean; dismissible?: boolean; children: ReactNode; onClose: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  useDialogBackdropDismiss(dialog, onClose, !required);
+  useDialogBackdropDismiss(dialog, onClose, !required && dismissible);
   useEffect(() => {
     const element = dialog.current!;
     element.showModal();
@@ -21,7 +21,7 @@ export function HubDialog({ className, title, description, headingVisual, requir
   </>;
   return <dialog ref={dialog} className={`hub-dialog ${className}`} aria-labelledby="hub-dialog-title"
     aria-describedby={description ? 'hub-dialog-description' : undefined}
-    onCancel={event => { event.preventDefault(); if (!required) onClose(); }}
+    onCancel={event => { event.preventDefault(); if (!required && dismissible) onClose(); }}
     onKeyDown={event => {
       if (required && event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); return; }
       if (event.key !== 'Tab') return;
@@ -31,7 +31,7 @@ export function HubDialog({ className, title, description, headingVisual, requir
       else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
     }}>
     {required && <div className="installation-brand"><span className="brand-mark" aria-hidden="true">A</span><strong>AgentRunnerHub</strong></div>}
-    {!required && <button type="button" className="settings-close" aria-label={t('menu.close')} onClick={onClose}>×</button>}
+    {!required && <button type="button" className="settings-close" aria-label={t('menu.close')} disabled={!dismissible} onClick={onClose}>×</button>}
     {headingVisual ? <header className="hub-dialog-heading">{headingVisual}<div>{heading}</div></header> : heading}
     {children}
   </dialog>;

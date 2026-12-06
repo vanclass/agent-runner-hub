@@ -75,11 +75,12 @@ export type ConfigRequest = { operation: 'session_config.inspect'; api_version: 
   | { operation: 'session_config.providers'; api_version: 1 }
   | { operation: 'session_config.select_provider'; api_version: 1; agent_id: string; expected_agent_id: string };
 export type ConfigAction = ConfigRequest['operation'] extends `session_config.${infer Action}` ? Action : never;
-export type FeatureResult = { id: number; feature: 'recovery' | 'session_config' | 'work' | 'brief' | 'run' | 'interaction' | 'workload_actions'; operation: RecoveryRequest['operation'] | ConfigRequest['operation'] | WorkRequest['operation'] | RunRequest['operation'] | InteractionRequest['operation'] | WorkloadOperation | 'brief.stage';
+export type FeatureResult = { id: number; feature: 'account_usage' | 'recovery' | 'session_config' | 'work' | 'brief' | 'run' | 'interaction' | 'workload_actions'; operation: import('./accountUsageContract').UsageOperation | RecoveryRequest['operation'] | ConfigRequest['operation'] | WorkRequest['operation'] | RunRequest['operation'] | InteractionRequest['operation'] | WorkloadOperation | 'brief.stage';
   state: 'sending' | 'queued' | 'pending-interaction' | 'accepted' | 'rejected' | 'failure' | 'outcome-unknown' | 'not-sent';
   admission: 'unconfirmed' | 'queued' | 'rejected' | 'not-sent'; phase?: string | null; code?: string | null;
   reply?: unknown };
 export type FeatureSnapshot = { generation: number; runnerRoot?: string | null; sessionConfig?: ConfigCapability | null; work?: WorkCapability | null;
+  accountUsage?: import('./accountUsageContract').UsageCapability | null;
   recovery?: RecoveryCapability | null;
   workloadActions?: { version: 1; operations: WorkloadOperation[] } | null;
   interaction?: InteractionCapability | null;

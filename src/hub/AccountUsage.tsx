@@ -1,30 +1,19 @@
-import { useCallback, useEffect, useReducer, useSyncExternalStore } from 'react';
-import type { HubAccountUsage, TrackedAccount } from './HubAccountUsage';
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import { type HubAccountUsage, type TrackedAccount, usageKey } from './HubAccountUsage';
+import { type AccountUsageOperations, usageQuotas } from './AccountUsageOperations';
+import { ResetCreditDialog } from './ResetCreditDialog';
 import type { SidebarGroupRegistration } from './SidebarGroup';
-import { i18n, t, useHubTranslation } from './i18n';
+import { i18n, msg, t, tr, useHubTranslation } from './i18n';
+import { expiryLabel, remainingTime, exactTime } from './accountUsageTime';
 import './accountUsage.css';
 
 type UsageStore = Pick<HubAccountUsage, 'subscribe' | 'getSnapshot' | 'remove'>;
 type Observations = TrackedAccount['observations'];
-
-const quotas = [
-  { percent: 'five_hour_remaining_percent', reset: 'five_hour_resets_at', label: 'accountUsage.fiveHour' },
-  { percent: 'weekly_remaining_percent', reset: 'weekly_resets_at', label: 'accountUsage.weekly' },
-] as const;
-
-function formatTime(timestamp: number) {
-  const date = new Date(timestamp);
-  return Number.isNaN(date.getTime()) ? undefined : date.toLocaleString(i18n.language);
-}
-
-function observedTooltip(measurement: NonNullable<Observations[keyof Observations]>) {
-  const time = formatTime(measurement.observed_at_unix_us / 1000);
-  return time ? t('accountUsage.lastObserved', { time }) : undefined;
-}
-
-function quotaReset(reset: Observations['five_hour_resets_at']) {
-  return typeof reset?.value === 'number' ? reset.value * 1000 : undefined;
-}
+const refreshLabels = {
+  refreshing: msg('accountUsage.refreshing'),
+  refreshNeeded: msg('accountUsage.refreshNeeded'),
+  refreshFailed: msg('accountUsage.refreshFailed'),
+};
 
 function quotaColor(decimal: string, percent: number) {
   // At the boundaries, the numeric conversion can round across the threshold.
@@ -36,65 +25,88 @@ function quotaColor(decimal: string, percent: number) {
 }
 
 function AccountQuota({ quota, observations, now }: {
-  quota: typeof quotas[number]; observations: Observations; now: number;
+  quota: typeof usageQuotas[number]; observations: Observations; now: number;
 }) {
   const measurement = observations[quota.percent];
   if (typeof measurement?.value !== 'string') return null;
   const percent = Number(measurement.value);
-  const reset = observations[quota.reset];
-  const deadline = quotaReset(reset);
-  const awaiting = deadline !== undefined && deadline <= now && measurement.observed_at_unix_us / 1000 < deadline;
-  const resetTime = deadline === undefined ? undefined : formatTime(deadline);
-  const resetObserved = reset && formatTime(reset.observed_at_unix_us / 1000);
-  const tooltip = [
-    observedTooltip(measurement),
-    resetTime && t('accountUsage.resetsAt', { time: resetTime }),
-    resetTime && resetObserved && reset?.observed_at_unix_us !== measurement.observed_at_unix_us
-      && t('accountUsage.resetObserved', { time: resetObserved }),
-  ].filter(Boolean).join('\n');
+  const deadline = observations[quota.reset]?.value;
+  const resetTime = typeof deadline === 'number' ? exactTime(deadline) : undefined;
+  const title = resetTime ? t('accountUsage.resetsAt', { time: resetTime }) : undefined;
   const label = t(quota.label);
   const value = percent === 0 && !/[1-9]/.test(measurement.value.split(/[eE]/, 1)[0])
     ? '0%' : `${measurement.value}%`;
-  const status = awaiting ? t('accountUsage.awaitingUpdate') : undefined;
-  return <div className="account-usage-quota" data-color={quotaColor(measurement.value, percent)} title={tooltip || undefined}>
-    <div className="account-usage-value"><span>{label}</span><span>{value}</span></div>
-    <div className="account-usage-meter" data-awaiting={awaiting}
-      role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}
-      aria-valuetext={status ? `${value} · ${status}` : value} aria-description={tooltip || undefined}>
+  return <div className="account-usage-quota" data-color={quotaColor(measurement.value, percent)} title={title}>
+    <div className="account-usage-value">
+      <span>{label}</span>
+      {typeof deadline === 'number' && <span className="account-usage-time">{remainingTime(deadline, now)}</span>}
+      <span className="account-usage-number">{value}</span>
+    </div>
+    <div className="account-usage-meter" role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100}
+      aria-valuenow={percent} aria-valuetext={value} aria-description={title}>
       <div style={{ width: `${percent}%` }} />
     </div>
-    {status && <div className="account-usage-awaiting">{status}</div>}
   </div>;
 }
 
-function AccountRow({ account, store, now, onRemoved }: {
-  account: TrackedAccount; store: UsageStore; now: number; onRemoved: () => void;
+function balanceLabel(value: string) {
+  if (!/[1-9]/.test(value.split(/[eE]/, 1)[0])) return undefined;
+  const format = new Intl.NumberFormat(i18n.language, { maximumFractionDigits: 2 });
+  return Number(value) < 0.01 ? `<${format.format(0.01)}` : format.format(Number(value));
+}
+
+function AccountRow({ account, store, operations, now, onRemoved, openCredits }: {
+  account: TrackedAccount; store: UsageStore; operations: AccountUsageOperations; now: number;
+  onRemoved: () => void; openCredits: (account: TrackedAccount, invoker: HTMLButtonElement) => void;
 }) {
-  const { observations } = account;
-  const credits = observations.available_reset_credits;
-  const balance = observations.account_credit_balance;
+  const { observations, account_label: name } = account;
+  const credits = observations.available_reset_credits?.value;
+  const expiry = observations.nearest_reset_credit_expires_at?.value;
+  const expiryTime = typeof expiry === 'number' ? exactTime(expiry) : undefined;
+  const nonExpiring = expiry === null && observations.reset_credit_expiry_unavailable?.value === false;
+  const balance = observations.account_credit_balance?.value;
+  const formattedBalance = typeof balance === 'string' ? balanceLabel(balance) : undefined;
+  const status = operations.refreshStatus(account, now);
   return <li className="account-usage-account">
     <div className="account-usage-account-heading">
-      <span title={account.account_label}>{account.account_label}</span>
-      <button type="button" className="account-usage-remove" title={t('accountUsage.remove')}
-        aria-label={t('accountUsage.removeNamed', { name: account.account_label })}
-        onClick={event => {
-          const focused = event.currentTarget === document.activeElement;
-          if (store.remove(account.agent_id, account.profile_name) && focused) onRemoved();
-        }}>
-        <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7">
-          <path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7" />
-        </svg>
-      </button>
+      <span className="account-usage-name" title={name}>{name}</span>
+      {status && <span className="account-usage-status" role="status" data-state={status}>
+        {tr(refreshLabels[status])}
+      </span>}
+      <div className="account-usage-actions">
+        <button type="button" className="account-usage-refresh" title={t('accountUsage.refresh')}
+          aria-label={t('accountUsage.refreshNamed', { name })} aria-disabled={status === 'refreshing'}
+          disabled={!operations.canRefresh(account)}
+          onClick={() => { if (status !== 'refreshing') void operations.refresh(account); }}>
+          <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7">
+            <path d="M20 4v6h-6M4 20v-6h6M20 10A8 8 0 0 0 6 6l-2 2m16 8-2 2a8 8 0 0 1-14-4" />
+          </svg>
+        </button>
+        <button type="button" className="account-usage-remove" title={t('accountUsage.remove')}
+          aria-label={t('accountUsage.removeNamed', { name })}
+          onClick={event => {
+            const focused = event.currentTarget === document.activeElement;
+            if (store.remove(account) && focused) onRemoved();
+          }}>
+          <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7">
+            <path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7" />
+          </svg>
+        </button>
+      </div>
     </div>
-    {quotas.map(quota => <AccountQuota key={quota.percent} quota={quota} observations={observations} now={now} />)}
-    {typeof credits?.value === 'number' && credits.value > 0 &&
-      <div className="account-usage-value" title={observedTooltip(credits)}>
-        <span>{t('accountUsage.resetCredits')}</span><span>{credits.value.toLocaleString(i18n.language)}</span>
+    {usageQuotas.map(quota => <AccountQuota key={quota.percent} quota={quota} observations={observations} now={now} />)}
+    {typeof credits === 'number' && credits > 0 &&
+      <div className="account-usage-value account-usage-credits">
+        <span>{t('accountUsage.resetCredits')}</span>
+        <span className="account-usage-number" title={expiryTime && t('accountUsage.expiresAt', { time: expiryTime })}>
+          {credits.toLocaleString(i18n.language)} · {expiryLabel(typeof expiry === 'number' ? expiry : null, !nonExpiring, now)}
+        </span>
+        {operations.canUseCredit(account) && <button type="button" className="account-usage-use"
+          onClick={event => openCredits(account, event.currentTarget)}>{t('accountUsage.use')}</button>}
       </div>}
-    {typeof balance?.value === 'string' && /[1-9]/.test(balance.value.split(/[eE]/, 1)[0]) &&
-      <div className="account-usage-value" title={observedTooltip(balance)}>
-        <span>{t('accountUsage.balance')}</span><span>{balance.value}</span>
+    {formattedBalance !== undefined &&
+      <div className="account-usage-value">
+        <span>{t('accountUsage.balance')}</span><span className="account-usage-number">{formattedBalance}</span>
       </div>}
   </li>;
 }
@@ -103,7 +115,7 @@ function providerName(id: string) {
   return id === 'codex' ? 'Codex' : id === 'claude' ? 'Claude' : id;
 }
 
-export function useAccountUsageGroup(store: UsageStore): SidebarGroupRegistration | null {
+export function useAccountUsageGroup(store: UsageStore, operations: AccountUsageOperations): SidebarGroupRegistration | null {
   const getVisibility = useCallback(() => store.getSnapshot().length > 0, [store]);
   const visible = useSyncExternalStore(store.subscribe, getVisibility);
   if (!visible) return null;
@@ -111,44 +123,48 @@ export function useAccountUsageGroup(store: UsageStore): SidebarGroupRegistratio
     id: 'account-usage',
     title: t('accountUsage.title'),
     content: ({ expanded, restoreFocus }) =>
-      <AccountUsage store={store} expanded={expanded} restoreFocus={restoreFocus} />,
+      <AccountUsage store={store} operations={operations} expanded={expanded} restoreFocus={restoreFocus} />,
   };
 }
 
-function AccountUsage({ store, expanded, restoreFocus }: {
-  store: UsageStore; expanded: boolean; restoreFocus: (groupRemains: boolean) => void;
+function AccountUsage({ store, operations, expanded, restoreFocus }: {
+  store: UsageStore; operations: AccountUsageOperations; expanded: boolean; restoreFocus: (groupRemains: boolean) => void;
 }) {
   useHubTranslation();
   const accounts = useSyncExternalStore(store.subscribe, store.getSnapshot);
-  const [, refresh] = useReducer((version: number) => version + 1, 0);
+  useSyncExternalStore(operations.subscribe, operations.getSnapshot);
+  const [now, setNow] = useState(Date.now);
+  const [dialog, setDialog] = useState<{
+    account: TrackedAccount; invoker: HTMLButtonElement; load: ReturnType<AccountUsageOperations['list']>;
+  }>();
   const groups = new Map<string, TrackedAccount[]>();
-  const now = Date.now();
-  let nextReset = Infinity;
   for (const account of accounts) {
     const group = groups.get(account.agent_id);
     if (group) group.push(account);
     else groups.set(account.agent_id, [account]);
-    for (const quota of quotas) {
-      const deadline = quotaReset(account.observations[quota.reset]);
-      if (typeof account.observations[quota.percent]?.value === 'string' && deadline !== undefined && deadline > now)
-        nextReset = Math.min(nextReset, deadline);
-    }
   }
   useEffect(() => {
-    if (!expanded || !Number.isFinite(nextReset)) return;
-    let timer: number;
-    function schedule() {
-      const remaining = nextReset - Date.now();
-      if (remaining <= 0) refresh();
-      else timer = window.setTimeout(schedule, Math.min(Math.ceil(remaining), 2 ** 31 - 1));
-    }
-    schedule();
-    return () => window.clearTimeout(timer);
-  }, [expanded, nextReset]);
+    if (!expanded) return;
+    const tick = () => setNow(Date.now());
+    tick();
+    const timer = window.setInterval(tick, 60_000);
+    return () => window.clearInterval(timer);
+  }, [expanded]);
 
   return <>{[...groups].map(([id, group]) => <div key={id} className="account-usage-provider">
     <h3>{providerName(id)}</h3>
-    <ul>{group.map(account => <AccountRow key={account.profile_name} account={account} store={store} now={now}
-      onRemoved={() => restoreFocus(store.getSnapshot().length > 0)} />)}</ul>
-  </div>)}</>;
+    <ul>{group.map(account => <AccountRow key={usageKey(account)} account={account} store={store} operations={operations}
+      now={now} onRemoved={() => restoreFocus(store.getSnapshot().length > 0)}
+      openCredits={(target, invoker) => {
+        if (!dialog) setDialog({ account: target, invoker, load: operations.list(target) });
+      }} />)}</ul>
+  </div>)}
+    {dialog && <ResetCreditDialog {...dialog} operations={operations} now={now} close={() => {
+      setDialog(undefined);
+      requestAnimationFrame(() => {
+        if (dialog.invoker.isConnected) dialog.invoker.focus();
+        else restoreFocus(store.getSnapshot().length > 0);
+      });
+    }} />}
+  </>;
 }
