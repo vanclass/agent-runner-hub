@@ -33,7 +33,7 @@ export function isWorkDeliveryCommand(text: string) {
   const candidate = runnerCommandCandidate(text);
   const separator = candidate.search(runnerWhitespace);
   const command = separator < 0 ? candidate : candidate.slice(0, separator);
-  return command === '/run' || command === '/resume' || command === '/recover';
+  return command === '/run' || command === '/resume' || command === '/recover' || command === '/reissue';
 }
 
 export const controlTiming = Object.freeze({ refreshMs: 5000, completionMs: 65000 });

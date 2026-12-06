@@ -427,6 +427,36 @@ export function registerRunnerTabs({ test, expect, transport, configure, create,
       expect(await closeEvidence(page)).toEqual(before);
     });
   }
+  for (const delivery of ['pending', 'uncertain']) {
+    test(`idle Runner requires Hub exit and tab close confirmation for ${delivery} /reissue delivery`, async ({ page }) => {
+      await ready(page, { tray: true });
+      await create(page);
+      await disableConfirmation(page);
+      const own = row(page, 'Runner 1');
+      await expect(own.locator('.status-dot.idle')).toBeVisible();
+      await page.evaluate(delivery => {
+        const fixture = window.__nativeFixture;
+        if (delivery === 'pending') fixture.pauseWrites();
+        else fixture.failWrite();
+      }, delivery);
+      try {
+        const composer = page.getByRole('textbox', { name: 'Runner instructions', exact: true });
+        await composer.fill('/reissue');
+        await composer.press('Enter');
+        if (delivery === 'uncertain') await expect(page.getByText(/Fixture command admission receipt lost/).first()).toBeVisible();
+        await expect.poll(() => page.evaluate(() =>
+          window.__nativeFixture.sessions.get('pty-1').control.results.at(-1)?.state))
+          .toBe(delivery === 'pending' ? 'queued' : 'outcome-unknown');
+        await requestExit(page);
+        await expect(page.getByRole('dialog', { name: 'Exit Agent Runner Hub?' }).locator('dd')).toHaveText('Work status unknown');
+        await page.keyboard.press('Escape');
+        await tabAction(own, 'close');
+        await expect(page.locator('#tab-close-consequence')).toContainText('may interrupt work');
+        await page.keyboard.press('Escape');
+        await expect(own).toBeVisible();
+      } finally { if (delivery === 'pending') await page.evaluate(() => window.__nativeFixture.resumeWrites()); }
+    });
+  }
   for (const close of ['Hub exit', 'tab close']) {
     test(`verified idle Subagent Run allows ${close} with unavailable inventory and an ordinary command pending`, async ({ page }) => {
       await ready(page, { tray: true, workOperations: ['work.submit', 'work.status'],
