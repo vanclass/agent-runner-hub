@@ -101,7 +101,7 @@ function AccountRow({ account, store, operations, now, onRemoved, openCredits }:
         <span className="account-usage-number" title={expiryTime && t('accountUsage.expiresAt', { time: expiryTime })}>
           {credits.toLocaleString(i18n.language)} · {expiryLabel(typeof expiry === 'number' ? expiry : null, !nonExpiring, now)}
         </span>
-        {operations.canUseCredit(account) && <button type="button" className="account-usage-use"
+        {operations.canUseCredit(account) && <button type="button" className="account-usage-use reset-credit-use"
           onClick={event => openCredits(account, event.currentTarget)}>{t('accountUsage.use')}</button>}
       </div>}
     {formattedBalance !== undefined &&

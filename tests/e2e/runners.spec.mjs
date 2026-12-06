@@ -292,8 +292,13 @@ async function transport(page, freshTarget, referenceOptions) {
               image_details: ['auto', 'low', 'high', 'original'] },
               removalCapability: referenceOptions.legacyRemoval ? null : { version: 1 }, results: [] };
           }
+          const initialUsage = referenceOptions?.initialUsage?.[id];
+          if (initialUsage) {
+            await publish(id);
+            for (const payload of initialUsage) notify(id, 'account.usage.changed', payload);
+          }
           setTimeout(() => {
-            void publish(id);
+            if (!initialUsage) void publish(id);
             if (!referenceOptions?.deferInitialOutput?.includes(id))
               emit(id, `\x1b[?9001h\x1b[?2004h\x1b[32m${id}: 안녕 🌍\x1b[0m\r\n`);
           }, 10);

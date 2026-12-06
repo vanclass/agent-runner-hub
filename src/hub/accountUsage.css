@@ -39,8 +39,20 @@
 .account-usage-quota .account-usage-number { color: var(--usage-fill); }
 .account-usage-credits { align-items: center; }
 .account-usage-credits .account-usage-number { margin-inline-start: 0; text-align: start; }
-.account-usage-use { margin-inline-start: auto; padding: 1px 6px; font-size: inherit; }
+.account-usage-credits .reset-credit-use { flex: none; margin-inline-start: auto; padding: 1px 6px; }
+.hub .reset-credit-use, .reset-credit-actions button {
+  border: 1px solid var(--border); border-radius: 5px; background: var(--inset);
+}
+.hub .reset-credit-use:enabled {
+  color: var(--surface); background: var(--accent); border-color: var(--accent); font-weight: 600;
+}
+.hub .reset-credit-use:enabled:hover {
+  background: color-mix(in srgb, var(--accent) 88%, var(--text));
+  border-color: transparent;
+}
+.hub .reset-credit-use:disabled { background: var(--disabled-bg); }
 
+.hub-dialog.reset-credit-dialog { width: min(640px, calc(100vw - 32px)); overflow-wrap: anywhere; }
 .reset-credit-options {
   display: grid; gap: 6px; margin: 12px 0; padding: 8px; min-width: 0;
   border: 1px solid var(--border); border-radius: 6px;
@@ -54,3 +66,4 @@
 .reset-credit-option > span { display: grid; gap: 2px; min-width: 0; }
 .reset-credit-option small { color: var(--muted); }
 .reset-credit-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+.reset-credit-actions button { padding: 6px 12px; }

@@ -2,9 +2,9 @@
 
 ## Delivery and lifetime
 
-The Windows native Local Control client includes `account.usage.changed` from source `runner/account` in its authenticated subscription when the Runner advertises that topic. The native account usage projection forwards only the documented identity, label, timestamp and observation fields through the existing PTY control channel. Delivery starts with new observations. Reconnection and subscription repair resume future observations while preserving retained samples.
+The Windows native Local Control client includes `account.usage.changed` from source `runner/account` in its authenticated subscription when the Runner advertises that topic. After subscription acceptance, Runner sends retained initial samples followed by live observations in the same notification envelope and sequence. Delivery continues without a separate completion marker or a startup account refresh. The native client validates sequence continuity per connection and subscription and forwards the documented identity, label, timestamp and observation fields through the PTY control channel. A replacement subscription can receive initial samples still retained by that connection.
 
-`Hub.tsx` creates one `HubAccountUsage` store and supplies its receiver to all Runner sessions, including inactive tabs, pooled Runners, restored sessions and restart replacements. Each observation belongs to the exact account from the event and the session's installation, regardless of the current selection. Refresh replies feed the same receiver as pushed observations.
+`Hub.tsx` creates one `HubAccountUsage` store and supplies its receiver to all Runner sessions, including inactive tabs, pooled Runners, restored sessions and restart replacements. The store merges each observation synchronously for the exact account and installation, independently of Runner work activity and sidebar registration or disclosure. Refresh replies feed the same receiver as pushed observations.
 
 ## Merge and removal
 

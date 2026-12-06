@@ -960,7 +960,6 @@
     "use": "사용",
     "cancel": "취소",
     "creditTitle": "{{name}}의 초기화권",
-    "consequence": "초기화권을 사용하면 이 계정에서 초기화할 수 있는 사용 한도가 초기화되고 초기화권이 차감됩니다.",
     "chooseCredit": "초기화권 선택",
     "loadingCredits": "초기화권 불러오는 중…",
     "listFailed": "초기화권을 불러오지 못했습니다.",

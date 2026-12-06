@@ -960,7 +960,6 @@
     "use": "Use",
     "cancel": "Cancel",
     "creditTitle": "Reset credits for {{name}}",
-    "consequence": "Using a credit spends it to reset eligible usage limits for this account.",
     "chooseCredit": "Choose a credit",
     "loadingCredits": "Loading reset credits…",
     "listFailed": "Could not load reset credits.",

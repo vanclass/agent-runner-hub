@@ -110,6 +110,36 @@ export function registerAccountUsage({ test, expect, transport, configure, creat
     await expect(usage.getByRole('meter', { name: '5-hour' })).toHaveAttribute('aria-valuetext', '75%');
   });
 
+  test('account usage merges initial and live events from restored tabs while collapsed', async ({ page }) => {
+    await transport(page, undefined, { work: true, accountUsage: true, initialUsage: {
+      'pty-1': [sample('codex', 'Shared', 10, { five_hour_remaining_percent: precision })],
+      'pty-2': [sample('claude', 'Shared', 20, { weekly_remaining_percent: '50' })],
+    } });
+    await page.addInitScript(() => {
+      localStorage.setItem('agent-runner-hub.workspace.v1', JSON.stringify({
+        version: 1, tabs: ['Codex tab', 'Claude tab'].map((name, index) => ({
+          id: crypto.randomUUID(), name, createdOrder: index + 1, installationRoot: '/fixture/install', launchOnOpen: true,
+        })),
+      }));
+    });
+    await configure(page);
+    await expect(page.locator('.runner-row')).toHaveCount(2);
+    const usage = page.getByRole('region', { name: 'Account Usage' });
+    const toggle = usage.getByRole('button', { name: 'Account Usage', exact: true });
+    await expect(usage.getByRole('listitem')).toHaveCount(2);
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await send(page, 'pty-1', sample('codex', 'Shared', 30, { weekly_remaining_percent: '60' }));
+    await send(page, 'pty-2', sample('codex', 'Shared', 25, { weekly_remaining_percent: '45', weekly_resets_at: null }));
+    await send(page, 'pty-2', sample('claude', 'Shared', 40, { weekly_remaining_percent: '55' }));
+    await toggle.click();
+    await expect(usage.getByRole('listitem')).toHaveCount(2);
+    await expect(usage.getByRole('meter', { name: '5-hour' })).toHaveAttribute('aria-valuetext', `${precision}%`);
+    await expect(usage.getByRole('meter', { name: 'Weekly' })).toHaveCount(2);
+    for (const value of ['60%', '55%'])
+      await expect(usage.locator(`[role="meter"][aria-valuetext="${value}"]`)).toBeVisible();
+  });
+
   test('account usage store publishes immutable snapshots and accepts registration after removal', async ({ page }) => {
     await page.goto('/');
     const result = await page.evaluate(async ({ initial, invalid, later }) => {
@@ -344,7 +374,7 @@ export function registerAccountUsage({ test, expect, transport, configure, creat
     })).toEqual({ ...activeWork, closed: [] });
   });
 
-  test('account usage lists credits in Runner order and consumes only the explicitly confirmed selection', async ({ page }) => {
+  test('account usage lists credits in Runner order and consumes only the explicitly confirmed selection', async ({ page }, info) => {
     await transport(page, undefined, { auto: true, work: true, accountUsage: true });
     await configure(page);
     await create(page);
@@ -353,27 +383,69 @@ export function registerAccountUsage({ test, expect, transport, configure, creat
     const row = page.getByRole('listitem').filter({ hasText: 'Exact Account' });
     const dialog = page.getByRole('dialog', { name: 'Reset credits for Exact Account' });
     const account = { agent_id: 'codex', profile_name: 'Exact Account' };
+    const description = 'Reset the remaining usage in both the five-hour and weekly windows for this account.';
     const credits = { available_reset_credits: 2, entries: [
-      { credit_id: 'z', title: 'First credit', description: 'First description', expires_at: null, expiry_unavailable: false },
+      { credit_id: 'z', title: 'Full reset', description, expires_at: null, expiry_unavailable: false },
       { credit_id: 'a', title: 'Second credit', description: 'Second description', expires_at: null, expiry_unavailable: true },
     ] };
     await send(page, 'pty-1', sample('codex', account.profile_name, now * 1000, {
       available_reset_credits: 2, nearest_reset_credit_expires_at: null, reset_credit_expiry_unavailable: false,
     }));
     await expect(row).toContainText('2 · No expiry');
-    await row.getByRole('button', { name: 'Use' }).click();
+    const sidebarUse = row.getByRole('button', { name: 'Use' });
+    const dialogUse = dialog.getByRole('button', { name: 'Use' });
+    const background = button => button.evaluate(node => getComputedStyle(node).backgroundColor);
+    const accent = await background(sidebarUse);
+    await sidebarUse.hover();
+    expect(await background(sidebarUse)).not.toBe(accent);
+    await sidebarUse.click();
     await expect(dialog.getByText('Loading reset credits…')).toBeVisible();
+    await expect(dialog.locator('#hub-dialog-description')).toHaveCount(0);
+    await expect(dialogUse).toBeDisabled();
+    expect(await background(dialogUse)).not.toBe(accent);
+    await dialog.screenshot({ path: info.outputPath('reset-credit-loading.png') });
     await finish(page, 0, 'accepted', { reset_credits: credits });
     await expect(dialog.getByRole('radio')).toHaveCount(2);
-    await expect(dialog.getByRole('radio').first()).toHaveAccessibleName(/First credit First description No expiry/);
+    await expect(dialog.getByRole('radio').first()).toHaveAccessibleName(/Full reset .* No expiry/);
     await expect(dialog.getByRole('radio').first()).toBeChecked();
+    await expect(dialogUse).toBeEnabled();
+    expect(await background(dialogUse)).toBe(accent);
+    expect(await background(dialog.getByRole('button', { name: 'Cancel' }))).not.toBe(accent);
+    const descriptionLines = () => dialog.getByText(description, { exact: true }).evaluate(node => {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      return range.getClientRects().length;
+    });
+    await expect.poll(descriptionLines).toBe(1);
+    await dialog.getByRole('button', { name: 'Cancel' }).focus();
+    await page.keyboard.press('Tab');
+    await expect(dialogUse).toBeFocused();
+    await expect(dialogUse).toHaveCSS('outline-style', 'solid');
+    await dialog.screenshot({ path: info.outputPath('reset-credit-desktop.png') });
+    await page.setViewportSize({ width: 340, height: 420 });
+    await expect.poll(descriptionLines).toBeGreaterThan(1);
+    const bounds = await dialog.boundingBox();
+    expect(bounds.x).toBeGreaterThanOrEqual(0);
+    expect(bounds.x + bounds.width).toBeLessThanOrEqual(340);
+    expect(bounds.y + bounds.height).toBeLessThanOrEqual(420);
+    expect(await dialog.evaluate(node => node.scrollWidth)).toBeLessThanOrEqual(
+      await dialog.evaluate(node => node.clientWidth));
+    await dialog.screenshot({ path: info.outputPath('reset-credit-narrow.png') });
     await dialog.getByRole('button', { name: 'Cancel' }).click();
     expect(await calls(page)).toHaveLength(1);
     await expect(row.getByRole('button', { name: 'Use' })).toBeFocused();
 
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await chooseAppPreference(page, 'view', 'theme', 'black');
+    await expect(page.locator('.hub')).toHaveAttribute('data-theme', 'black');
+    await page.keyboard.press('Escape');
+    const darkAccent = await background(sidebarUse);
+    expect(darkAccent).not.toBe(accent);
     await row.getByRole('button', { name: 'Use' }).click();
     await finish(page, 1, 'accepted', { reset_credits: credits });
     await dialog.getByRole('radio', { name: /Second credit.*Expiry unavailable/ }).check();
+    expect(await background(dialogUse)).toBe(darkAccent);
+    await dialog.screenshot({ path: info.outputPath('reset-credit-black.png') });
     await dialog.getByRole('button', { name: 'Use' }).click();
     await expect(dialog.getByText('Using reset credit…')).toBeVisible();
     await expect(dialog.getByRole('button', { name: 'Use' })).toBeDisabled();

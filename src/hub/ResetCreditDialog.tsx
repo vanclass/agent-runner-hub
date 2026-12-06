@@ -42,7 +42,7 @@ export function ResetCreditDialog({ account, operations, now, load, close }: {
   const entries = (result ? result.postRefresh?.entries : credits?.entries) ?? [];
   const eligible = !submitted.current && !!selected && operations.canUseCredit(account);
   return <HubDialog className="reset-credit-dialog" title={t('accountUsage.creditTitle', { name: account.account_label })}
-    description={t('accountUsage.consequence')} onClose={close} dismissible={!pending}>
+    onClose={close} dismissible={!pending}>
     {credits === undefined && <p role="status">{t('accountUsage.loadingCredits')}</p>}
     {credits === null && <p role="status">{t('accountUsage.listFailed')}</p>}
     {credits && !result && !entries.length && <p role="status">{t('accountUsage.noEntries')}</p>}
@@ -71,7 +71,7 @@ export function ResetCreditDialog({ account, operations, now, load, close }: {
     </div>}
     <div className="reset-credit-actions">
       <button ref={dismiss} type="button" disabled={pending} onClick={close}>{t(result ? 'menu.close' : 'accountUsage.cancel')}</button>
-      {!result && <button type="button" disabled={!eligible} onClick={() => {
+      {!result && <button type="button" className="reset-credit-use" disabled={!eligible} onClick={() => {
         if (submitted.current || !selected) return;
         submitted.current = true;
         setPending(true);
