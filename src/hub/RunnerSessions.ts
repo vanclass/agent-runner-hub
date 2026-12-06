@@ -1003,6 +1003,7 @@ export class RunnerSessions {
   };
   private snapshot: readonly RunnerView[] = [];
   private order = 0;
+  private nextAutomaticNameNumber = 1;
   private restored = false;
   private disposed = false;
   private disposal?: Promise<void[]>;
@@ -1393,12 +1394,19 @@ export class RunnerSessions {
   add(location: string, mode?: RunMode) {
     return this.allocate({ location, placement: mode ? { kind: 'manual', mode } : undefined });
   }
+  private createTabRecord(location: string): RunnerTabRecord {
+    const occupiedNames = new Set(Array.from(this.sessions.values(), session => session.tab.name));
+    let name: string;
+    do {
+      name = `Runner ${this.nextAutomaticNameNumber++}`;
+    } while (occupiedNames.has(name));
+    return { id: crypto.randomUUID(), createdOrder: ++this.order, name,
+      installationRoot: location, launchOnOpen: true };
+  }
   private createSession({ location, token, placement }: AllocationRequest) {
     if (this.disposed) throw new HubError(msg('spare.closed'));
     this.restore();
-    const order = ++this.order;
-    const session = this.newSession({ id: crypto.randomUUID(), createdOrder: order, name: `Runner ${order}`,
-      installationRoot: location, launchOnOpen: true });
+    const session = this.newSession(this.createTabRecord(location));
     if (token && !session.reserve(token)) throw new HubError(msg('runtime.session.reservationFailed'));
     this.addSession(session, placement);
     this.changed();
@@ -1437,9 +1445,7 @@ export class RunnerSessions {
     if (this.disposed) throw new HubError(msg('spare.closed'));
     const session = this.pool.acquire(location, token, provider, eligible);
     if (!session) return this.createSession({ location, token, placement });
-    const order = ++this.order;
-    const tab = { id: crypto.randomUUID(), createdOrder: order, name: `Runner ${order}`,
-      installationRoot: location, launchOnOpen: true };
+    const tab = this.createTabRecord(location);
     try {
       session.promote(tab, this.changed);
     } catch (reason) {

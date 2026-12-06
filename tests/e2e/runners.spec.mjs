@@ -622,6 +622,53 @@ async function prepareSpare(page, root = '/fixture/install') {
   }, root);
 }
 
+test('automatic names skip retained labels across modes and reset with a new Hub', async ({ page }) => {
+  await transport(page); await spareOwner(page);
+  const restored = [
+    { id: '10000000-0000-4000-8000-000000000001', name: 'Runner 1', createdOrder: 80 },
+    { id: '10000000-0000-4000-8000-000000000002', name: 'Custom', createdOrder: 90 },
+  ];
+  await page.evaluate(tabs => {
+    localStorage.setItem('agent-runner-hub.workspace.v1', JSON.stringify({ version: 1,
+      tabs: tabs.map(tab => ({ ...tab, installationRoot: '/fixture/install', launchOnOpen: false })),
+      presentation: { executedModes: ['issue-run'], order: [tabs[1].id, tabs[0].id],
+        affinities: { [tabs[0].id]: 'issue-run' } },
+    }));
+  }, restored);
+  await prepareSpare(page);
+  await expect.poll(() => page.evaluate(() => window.__spares.poolSnapshot.state)).toBe('ready');
+  const result = await page.evaluate(async ([first, second]) => {
+    const owner = window.__spares;
+    owner.get(second.id).rename('Runner 3');
+    const fresh = owner.create('/fixture/install').session;
+    const promoted = owner.allocate('/fixture/install').session;
+    const tabs = owner.getSnapshot().map(({ id, name, createdOrder }) => ({ id, name, createdOrder }));
+    const displayOrder = owner.navigation.project(owner.getSnapshot(), 'unified')[0].runners.map(tab => tab.id);
+    owner.close(fresh.tab.id); owner.close(promoted.tab.id);
+    const next = owner.create('/fixture/install').session;
+    const nextName = next.tab.name;
+    owner.close(next.tab.id);
+    await owner.dispose();
+    return { tabs, displayOrder, nextName };
+  }, restored);
+  expect(result.tabs).toEqual([
+    restored[0], { ...restored[1], name: 'Runner 3' },
+    { id: expect.any(String), name: 'Runner 2', createdOrder: 91 },
+    { id: expect.any(String), name: 'Runner 4', createdOrder: 92 },
+  ]);
+  expect(result.displayOrder).toEqual([restored[1].id, restored[0].id, result.tabs[2].id, result.tabs[3].id]);
+  expect(result.nextName).toBe('Runner 5');
+  await spareOwner(page);
+  const afterReload = await page.evaluate(async () => {
+    const owner = window.__spares;
+    const { session } = owner.create('/fixture/install');
+    const name = session.tab.name;
+    await owner.dispose();
+    return name;
+  });
+  expect(afterReload).toBe('Runner 2');
+});
+
 test('spare promotion assigns workspace order and replenishes once while other sessions remain independent', async ({ page }) => {
   await transport(page); await spareOwner(page);
   await page.evaluate(async () => {
@@ -1395,7 +1442,7 @@ function records(writes, id) {
 test('workspace restores five stable tabs without replaying input or commands', async ({ page }) => {
   await transport(page); await configure(page);
   for (let index = 0; index < 5; index++) await create(page);
-  await page.getByRole('button', { name: 'Rename Runner 2', exact: true }).click();
+  await tabAction(page.locator('.runner-row').filter({ has: page.getByText('Runner 2', { exact: true }) }), 'rename');
   await page.getByRole('textbox', { name: 'Runner name', exact: true }).fill('Durable 이름');
   await page.getByRole('textbox', { name: 'Runner name', exact: true }).press('Enter');
   await page.getByRole('textbox', { name: 'Runner instructions', exact: true }).fill('must never replay');
