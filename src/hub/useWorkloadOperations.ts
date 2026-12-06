@@ -10,9 +10,9 @@ import {
 } from './workloadManagement';
 
 type Request = { method: string; params: object; target?: Selector; identity: string;
-  requestId?: string; sourceTabName?: string };
+  requestId?: string; sourceTabName?: string; displayTarget?: string; presentationMethod?: string };
 export type Activity = Request & { id: number; time: number; outcome: string; diagnostic?: Diagnostic;
-  data?: Json; origin?: WorkloadLink; operation?: Operation };
+  data?: Json; origin?: WorkloadLink; operation?: Operation; cancelInteraction?: string };
 type SelectedAction = { item: Activity; action: Action; candidate: Candidate;
   update: WorkloadActionUpdate; inputPending?: boolean };
 
@@ -72,7 +72,8 @@ export function useWorkloadOperations(connection?: WorkloadLink, onChange?: (cha
         && item.operation.result?.status === 'success' ? item.operation.result.archive : undefined;
       void announceWorkloadResult({ method: item.method, outcome: item.outcome,
         code: item.diagnostic?.failure_code ?? effect?.failure_code, archive,
-        operationId: item.operation?.operation_id, requestId: item.requestId, sourceTabName: item.sourceTabName }).catch(() => {});
+        operationId: item.operation?.operation_id,
+        requestId: item.sourceTabName != null ? item.requestId : undefined, sourceTabName: item.sourceTabName }).catch(() => {});
     }
   }
 
@@ -88,7 +89,8 @@ export function useWorkloadOperations(connection?: WorkloadLink, onChange?: (cha
       const finished = next.stage === 'finished';
       record({ ...current.item, outcome: finished ? next.outcome ?? 'outcome_unknown'
         : next.stage === 'confirmation' ? 'decision_required' : next.stage === 'running' ? 'running' : 'pending',
-        diagnostic: next.diagnostic, data: next.result }, finished);
+        diagnostic: next.diagnostic, data: next.result,
+        cancelInteraction: next.interaction?.actions.includes('cancel') ? next.interaction.interaction_id : undefined }, finished);
       if ((current.action === 'settle' && next.outcome === 'settled') ||
           (current.action === 'recover' && next.outcome === 'recovered')) {
         change.current?.({ kind: 'candidate', action: current.action, key: candidateKey(current.candidate) });
@@ -142,12 +144,13 @@ export function useWorkloadOperations(connection?: WorkloadLink, onChange?: (cha
       outcome: error ? 'failure' : 'success', diagnostic: error ? workloadDiagnostic(error) : undefined }, !!error);
   }
 
-  function startAction(link: WorkloadLink, action: Action, candidate: Candidate, target: Selector) {
+  function startAction(link: WorkloadLink, action: Action, candidate: Candidate, target: Selector,
+    requestId: string = crypto.randomUUID(), displayTarget?: string) {
     const delivery = actionDelivery(action, candidate);
     if (!actionReady || !delivery || !candidate.workload) return;
-    const id = crypto.randomUUID();
+    const id = requestId;
     const item = { id: ++sequence.current, time: Date.now(), method: delivery.operation, identity: candidate.workload.identity,
-      target, params: {}, origin: link, outcome: 'pending' };
+      target, params: {}, origin: link, outcome: 'pending', requestId, displayTarget };
     const start: WorkloadActionStart = { id, action, candidate };
     publishAction({ item, action, candidate, update: { id, stage: 'allocating' } });
     record(item);
@@ -212,6 +215,21 @@ export function useWorkloadOperations(connection?: WorkloadLink, onChange?: (cha
     });
   }
 
+  function cancelFromPanel(requestId: string, token: string, cancelOperation: (item: Activity) => void) {
+    const action = pendingActions.current.get(requestId)?.update.interaction;
+    if (action?.interaction_id === token && action.actions.includes('cancel')) {
+      respondAction(requestId, { action: 'cancel' });
+      return;
+    }
+    for (const item of active.current.values()) {
+      if (item.requestId === requestId && item.operation?.operation_id === token && item.operation.can_cancel
+        && (item.method === 'export.start' || item.method === 'cleanup.start' && item.target?.workload)) {
+        cancelOperation(item);
+        return;
+      }
+    }
+  }
+
   const reservations = new Map<string, Reservation>();
   if (bulkReservations && bulkReservations.connectionId === connection?.id) {
     for (const row of bulkReservations.rows) reservations.set(identityKey(row.workload), row);
@@ -226,7 +244,7 @@ export function useWorkloadOperations(connection?: WorkloadLink, onChange?: (cha
     }
   }
   const dismiss = (id: number) => setLog(previous => previous.filter(item => item.id !== id));
-  return { log, reservations, run, local, actions, actionReady, startAction, respondAction, dismiss };
+  return { log, reservations, run, local, actions, actionReady, startAction, respondAction, cancelFromPanel, dismiss };
 }
 
 export function effectDetails(effect: Effect) {

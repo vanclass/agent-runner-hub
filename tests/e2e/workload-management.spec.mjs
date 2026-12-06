@@ -20,6 +20,7 @@ async function boot(page) {
       for (const [id, args] of listeners) if (args.event === event) callbacks.get(args.handler)({ id, payload });
     };
     const fixture = window.fixture = { requests, connection: 1, cancel: false, rows: [row], updates: emit, actions: [],
+      panelListening: () => [...listeners.values()].some(({ event }) => event === 'workload-management-operation'),
       navigate(page) {
         fixture.destination = { page };
         emit('workload-management-destination', null);
@@ -70,6 +71,10 @@ async function boot(page) {
           case 'plugin:event|emit_to':
             if (args.event.startsWith('workload-action-')) fixture.actions.push(args);
             if (args.event === 'workload-management-result') (fixture.results ??= []).push(args.payload);
+            if (args.event === 'workload-management-operation' || args.event === 'workload-management-operation-cancel') {
+              (fixture.panelEvents ??= []).push(args);
+              emit(args.event, args.payload);
+            }
             return;
           case 'workload_management_appearance': return { language: 'en', theme: 'light' };
           case 'workload_management_destination': {
@@ -98,6 +103,15 @@ async function boot(page) {
   });
   await page.goto('/?workload-management');
   await expect(page.getByRole('button', { name: 'Saved Direct workload', exact: false })).toBeVisible();
+}
+
+async function mountPanel(page) {
+  await page.evaluate(async () => {
+    const { mountPanel } = await import('/tests/e2e/workload-panel-fixture.tsx');
+    mountPanel();
+  });
+  await expect.poll(() => page.evaluate(() => window.fixture.panelListening())).toBe(true);
+  return page.locator('.hub-operation-panel');
 }
 
 test('typed workload delivery uses the operation receipt without a slash-command or interaction projection', async ({ page }) => {
@@ -294,13 +308,35 @@ test('filters all candidate eligibility states without matching inventory', asyn
 
 test('manual export publishes the same exact archive result', async ({ page }) => {
   await boot(page);
+  const panel = await mountPanel(page);
+  const operation = panel.locator('[data-operation-id]');
+  await page.evaluate(() => {
+    const fixture = window.fixture;
+    const settlement = new Promise(resolve => { fixture.settleExport = resolve; });
+    fixture.reply = async (method, { operation_id }) => {
+      if (method !== 'operations.get') return;
+      const count = fixture.requests.filter(request => request.method === method).length;
+      const receipt = { operation_id, kind: 'export', state: 'running' };
+      return { outcome: 'success', result: count === 1 ? receipt
+        : { ...receipt, state: 'settled', result: await settlement } };
+    };
+  });
   await page.getByRole('button', { name: 'Export ZIP' }).click();
+  await expect(panel).toHaveAttribute('data-expanded', 'false');
+  await expect(operation).toHaveAttribute('data-status', 'decision');
+  const id = await operation.getAttribute('data-operation-id');
   await page.getByRole('dialog').getByRole('button', { name: 'Export ZIP' }).click();
+  await expect(operation).toHaveAttribute('data-status', 'running');
+  await expect(operation).toHaveAttribute('data-operation-id', id);
+  await panel.locator('.operation-toggle').click();
+  await operation.locator('.operation-row').click();
   const archive = 'C:\\exports\\manual.zip';
-  await page.evaluate(archive => { window.fixture.exportResult = { status: 'success', archive }; }, archive);
+  await page.evaluate(archive => window.fixture.settleExport({ status: 'success', archive }), archive);
   await expect.poll(() => page.evaluate(() => window.fixture.results)).toEqual([
     { method: 'export.start', outcome: 'success', archive, operationId: 'export-in-original-process' },
   ]);
+  await expect(panel).toHaveCount(0);
+  expect(await page.evaluate(() => window.fixture.requests.filter(({ method }) => method === 'operations.get'))).toHaveLength(2);
   expect(await page.evaluate(() => window.fixture.requests.filter(({ method }) => method === 'inventory'))).toHaveLength(1);
 });
 
@@ -362,9 +398,14 @@ test('distinguishes incomplete discovery and preserves multiple exact action can
 
 test('delivers the exact candidate and binds confirmation and result to its request', async ({ page }) => {
   await boot(page);
+  const panel = await mountPanel(page);
   await additional(page, 'Recover');
+  const operation = panel.locator('[data-operation-id]');
+  await expect(operation).toHaveAttribute('data-status', 'decision');
+  const id = await operation.getAttribute('data-operation-id');
   await page.getByRole('dialog').getByRole('button', { name: 'Recover', exact: true }).click();
   const sent = await page.evaluate(() => window.fixture.actions[0]);
+  expect(id).toBe('workload-management:' + sent.payload.id);
   expect(sent.payload.candidate.delivery).toEqual({ operation: 'recovery.adopt', fields: { api_version: 1, reference: { generation: 'one' } } });
   await page.evaluate(id => window.fixture.updates('workload-action-update', {
     id, stage: 'confirmation', runner: 'Runner 4', requestId: 21,
@@ -374,7 +415,13 @@ test('delivers the exact candidate and binds confirmation and result to its requ
   }), sent.payload.id);
   const dialog = page.getByRole('dialog');
   await expect(dialog.getByText('Retain history')).toBeVisible();
-  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => window.fixture.panelEvents.at(-1).payload.row?.cancel?.token))
+    .toBe('original-prompt');
+  await page.evaluate(requestId => {
+    window.fixture.updates('workload-management-operation-cancel', { requestId, token: 'different-prompt' });
+    window.fixture.updates('workload-management-operation-cancel', { requestId, token: 'original-prompt' });
+  }, sent.payload.id);
+  await expect(operation).toHaveAttribute('data-status', 'decision');
   const input = await page.evaluate(() => window.fixture.actions[1].payload);
   expect(input).toEqual({ id: sent.payload.id, interactionId: 'original-prompt', input: { action: 'cancel' } });
   await page.evaluate(id => {
@@ -382,11 +429,13 @@ test('delivers the exact candidate and binds confirmation and result to its requ
     window.fixture.updates('workload-action-update', { id, stage: 'finished', outcome: 'cancelled' });
   }, sent.payload.id);
   await expect(dialog).toHaveCount(0);
+  await expect(panel).toHaveCount(0);
   await expect(page.locator('.workload-action-status')).toContainText('Cancelled');
 });
 
 for (const action of ['reissue', 'settle']) test(`shows the authoritative ${action} result after exact delivery`, async ({ page }) => {
   await boot(page);
+  const panel = await mountPanel(page);
   const reissue = action === 'reissue';
   const fields = reissue ? { api_version: 1, selection: { issue_run_id: 'ir-4', evidence: 'a'.repeat(64) } }
     : { api_version: 1, selection: { candidate_id: 'task-7', evidence: 'b'.repeat(64) },
@@ -403,6 +452,9 @@ for (const action of ['reissue', 'settle']) test(`shows the authoritative ${acti
   await page.locator('.workload-selection').getByRole('button', { name: reissue ? 'Reissue' : 'Force Publish', exact: true }).click();
   const sent = await page.evaluate(() => window.fixture.actions[0].payload);
   expect(sent.candidate.delivery).toEqual({ operation: 'workload.' + action, fields });
+  const operation = panel.locator('[data-operation-id="workload-management:' + sent.id + '"]');
+  await expect(operation).toHaveAttribute('data-status', 'pending');
+  await expect(operation.locator('.operation-name')).toHaveText(reissue ? 'Reissue' : 'Force Publish');
   await page.evaluate(({ id, reissue }) => {
     window.fixture.updates('workload-action-update', { id, stage: 'running', runner: 'Runner 2', requestId: 8 });
     const result = reissue ? { new_issue_run_id: 'ir-5', execution_outcome: 'not_started' }
@@ -412,6 +464,7 @@ for (const action of ['reissue', 'settle']) test(`shows the authoritative ${acti
     });
   }, { id: sent.id, reissue });
   await expect(page.locator('.workload-action-status')).toContainText(reissue ? 'Execution has not started' : 'Settled');
+  await expect(panel).toHaveCount(0);
   if (!reissue) {
     await expect(page.locator('.workload-action-status')).toContainText('Task 7');
     await page.evaluate(() => window.fixture.updates('workload-management-appearance', { language: 'ko', theme: 'light' }));
@@ -435,12 +488,16 @@ test('cancels a waiting cleanup using the original connection and exact workload
 
 test('preserves unknown export outcome across explicit reconnect without replay', async ({ page }) => {
   await boot(page);
+  const panel = await mountPanel(page);
   await page.getByRole('button', { name: 'Export ZIP' }).click();
   await page.getByRole('dialog').getByRole('button', { name: 'Export ZIP' }).click();
   await expect(page.locator('.workload-active-controls').getByRole('button', { name: 'Cancel Export' })).toBeVisible();
   await page.evaluate(() => window.fixture.disconnect());
   await expect(page.locator('.workload-log-bar')).toContainText('Outcome unknown');
+  const operation = panel.locator('[data-operation-id]');
+  await expect(operation).toHaveAttribute('data-status', 'problem');
   await page.getByRole('button', { name: 'Refresh' }).click();
+  await expect(operation).toHaveAttribute('data-status', 'problem');
   await expect(page.getByRole('button', { name: 'Saved Direct workload', exact: false })).toBeVisible();
   const requests = await page.evaluate(() => window.fixture.requests);
   expect(requests.filter(request => request.method === 'export.start')).toHaveLength(1);
@@ -450,6 +507,8 @@ test('preserves unknown export outcome across explicit reconnect without replay'
 
 test('submits independent cleanups and tags while the first cleanup is still active', async ({ page }) => {
   await boot(page);
+  const panel = await mountPanel(page);
+  const operations = panel.locator('[data-operation-id]');
   await page.evaluate(() => {
     const f = window.fixture;
     const first = { ...f.rows[0], classification: 'In Use' };
@@ -469,9 +528,7 @@ test('submits independent cleanups and tags while the first cleanup is still act
       }
       if (method === 'operations.get') return { outcome: 'success', result: operations[params.operation_id] };
       if (method === 'cleanup.cancel') {
-        const result = { workload: params.workload, status: 'skipped' };
-        Object.assign(operations[identity], { state: 'settled', can_cancel: false, result });
-        return { outcome: 'success', result: { cancelled: true, result } };
+        return { outcome: 'success', result: { cancelled: true } };
       }
     };
   });
@@ -489,6 +546,10 @@ test('submits independent cleanups and tags while the first cleanup is still act
   await submit('second');
   await submit('third');
   await expect(page.locator('[data-workload-id="third"] [data-status="queued"]')).toBeVisible();
+  await expect(operations).toHaveCount(4);
+  expect(new Set(await operations.evaluateAll(rows => rows.map(row => row.dataset.operationId))).size).toBe(4);
+  await expect(operations.nth(0)).toHaveAttribute('data-status', 'running');
+  await expect(operations.nth(1)).toHaveAttribute('data-status', 'problem');
   const status = page.getByRole('combobox', { name: 'Status', exact: true });
   await expect(status.locator('optgroup')).toHaveCount(2);
   await expect(status.locator('optgroup[label="Cleanup reservation"] option')).toHaveCount(2);
@@ -502,13 +563,32 @@ test('submits independent cleanups and tags while the first cleanup is still act
   await status.selectOption('classification:In Use');
   await expect(rows).toHaveCount(3);
   await status.selectOption('');
-  await page.locator('.workload-active-controls button[title="second"]').click();
+  await panel.locator('.operation-toggle').click();
+  await expect(panel.locator('.operation-target')).toHaveText(['Saved Direct workload', 'Saved Direct workload', 'second', 'third']);
+  const second = operations.nth(2);
+  await second.locator('.operation-row').click();
+  await expect(second.locator('.operation-detail')).toContainText('2');
+  await second.getByRole('button', { name: 'Cancel Waiting Cleanup' }).click();
+  expect(await page.evaluate(() => window.fixture.panelEvents.find(args => args.event.endsWith('-cancel'))?.target))
+    .toEqual({ kind: 'WebviewWindow', label: 'workload-management' });
+  await expect.poll(() => page.evaluate(() => window.fixture.requests.find(request => request.method === 'cleanup.cancel')))
+    .toMatchObject({ connectionId: 1, params: { scope: { kind: 'direct-run' }, workload: { identity: 'second' } } });
+  await expect(second).toHaveAttribute('data-status', 'pending');
+  await page.evaluate(() => {
+    const item = window.fixture.cleanupOperations.second;
+    Object.assign(item, { state: 'settled', can_cancel: false,
+      result: { workload: item.workload, status: 'skipped', failure_code: 'reservation_cancelled' } });
+  });
+  await expect(operations).toHaveCount(3);
+  await panel.locator('.operation-toggle').click();
   await expect(page.locator('.workload-log-list button[title="second"] [data-status="skipped"]')).toBeVisible();
   await page.locator('[data-workload-id="second"]').click();
   await additional(page, 'Edit Tag');
+  await expect(operations.last()).toHaveAttribute('data-status', 'decision');
   await page.locator('.workload-tag-input input').fill('Confirmed tag');
   await page.getByRole('button', { name: 'Save Tag' }).click();
   await expect(page.locator('[data-workload-id="second"]')).toContainText('Confirmed tag');
+  await expect(operations).toHaveCount(3);
   await page.evaluate(() => {
     const ops = window.fixture.cleanupOperations;
     Object.assign(ops['saved-direct-workload'], { state: 'settled', result: { status: 'failure' } });
@@ -530,6 +610,7 @@ test('submits independent cleanups and tags while the first cleanup is still act
 
 test('projects bulk results into each cached view by exact workload identity', async ({ page }) => {
   await boot(page);
+  const panel = await mountPanel(page);
   await page.evaluate(() => {
     const f = window.fixture;
     const rows = ['1', '2', '3', '4'].map(identity => ({
@@ -541,9 +622,13 @@ test('projects bulk results into each cached view by exact workload identity', a
       if (method === 'inventory' && params.scope.kind === 'task-run') return { outcome: 'success',
         result: { rows, complete: true, failures: [], omitted_failures: 0, bulk_cleanup: [], cancel_project_waiting: false } };
       if (method === 'cleanup.bulk') return { outcome: 'accepted', result: { operation_id: 'bulk-original' } };
+      if (method === 'operations.get' && !f.finishBulk) return { outcome: 'success', result: {
+        operation_id: params.operation_id, kind: 'cleanup.bulk', state: 'running', completed: 2, total: 5,
+      } };
       if (method === 'operations.get') return { outcome: 'success', result: {
-        operation_id: params.operation_id, kind: 'cleanup.bulk', state: 'settled', discovery_complete: false,
-        results: [{ workload: rows[0].workload, status: 'partial', primary_removed: true },
+        operation_id: params.operation_id, kind: 'cleanup.bulk', state: 'settled', discovery_complete: false, completed: 5, total: 5,
+        results: [{ workload: rows[0].workload, status: 'partial', primary_removed: true,
+          secondary_outcomes: [{ resource: 'git_source', status: 'failure', code: 'source_locked', details: [] }] },
           { workload: rows[1].workload, status: 'already_absent' },
           { workload: rows[2].workload, status: 'failure', primary_removed: false },
           { workload: rows[3].workload, status: 'removed', category: 'discussion' },
@@ -570,6 +655,21 @@ test('projects bulk results into each cached view by exact workload identity', a
   await page.getByRole('button', { name: 'Cleanup', exact: true }).click();
   await page.getByRole('button', { name: 'Clean Scope', exact: true }).click();
   await page.getByRole('dialog').getByRole('button', { name: 'Clean Scope' }).click();
+  const operation = panel.locator('[data-operation-id]');
+  await expect(operation).toHaveCount(1);
+  await expect(operation).toHaveAttribute('data-status', 'running');
+  await panel.locator('.operation-toggle').click();
+  await operation.locator('.operation-row').click();
+  await expect(operation.locator('progress')).toHaveAttribute('value', '2');
+  await expect(operation.locator('progress')).toHaveAttribute('max', '5');
+  await expect(operation.getByRole('button', { name: 'Cancel Waiting Cleanup' })).toHaveCount(0);
+  await page.evaluate(() => { window.fixture.finishBulk = true; });
+  await expect(operation).toHaveAttribute('data-status', 'problem');
+  await expect(operation.locator('.operation-detail')).toContainText('Primary workload · Removed');
+  await expect(operation.locator('.operation-detail')).toContainText('Git source · Failed');
+  await expect(operation.locator('pre')).toContainText('source_locked');
+  await operation.getByRole('button', { name: 'Remove from list' }).click();
+  await expect(panel).toHaveCount(0);
   for (const view of ['cleanup', 'history', 'settle']) {
     await navigate(view);
     await expect(rows).toHaveCount(2);

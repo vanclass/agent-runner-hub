@@ -164,6 +164,8 @@
     "cleanExtended": "확장 정리",
     "cancelExport": "내보내기 취소",
     "exportCancelResult": "내보내기 취소 · {{status}}\n{{detail}}",
+    "cleanupCancelResult": "대기 중인 정리 취소 · {{status}}\n{{detail}}",
+    "resultStatus": "{{item}} · {{status}}",
     "cancelWaiting": "대기 중인 정리 취소",
     "cancelProject": "프로젝트의 대기 중인 정리 취소",
     "editTag": "태그 편집",

@@ -63,6 +63,7 @@ function OperationPanel({ rows, dismiss, focusWorkspace }: PanelProps) {
               ? closeDetail(false) : setSelected({ id: row.id, opener: event.currentTarget })}>
             <span className="operation-icon" role="img" aria-label={label}>
               {row.status === 'problem' && <span aria-hidden="true">⚠</span>}
+              {row.status === 'decision' && <span aria-hidden="true">?</span>}
             </span>
             <span className="operation-name">{tr(row.name)}</span>
             <span className="operation-target">{row.target}</span>
@@ -71,6 +72,7 @@ function OperationPanel({ rows, dismiss, focusWorkspace }: PanelProps) {
             <div className="operation-full-target">{row.fullTarget ?? row.target}</div>
             <div className="operation-state">{label}</div>
             {row.progress && <OperationProgress {...row.progress} />}
+            {row.facts?.map((fact, index) => <div key={index}>{tr(fact)}</div>)}
             {row.cancel && <div className="operation-detail-actions">
               <button type="button" onClick={row.cancel.run}>{tr(row.cancel.label)}</button>
             </div>}

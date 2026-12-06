@@ -164,6 +164,8 @@
     "cleanExtended": "Extended Cleanup",
     "cancelExport": "Cancel Export",
     "exportCancelResult": "Cancel Export · {{status}}\n{{detail}}",
+    "cleanupCancelResult": "Cancel Waiting Cleanup · {{status}}\n{{detail}}",
+    "resultStatus": "{{item}} · {{status}}",
     "cancelWaiting": "Cancel Waiting Cleanup",
     "cancelProject": "Cancel Project’s Waiting Cleanup",
     "editTag": "Edit Tag",

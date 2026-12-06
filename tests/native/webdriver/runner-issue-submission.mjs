@@ -190,13 +190,25 @@ async function verifyActiveIssueExport(browser, hub, connection, observe) {
     await hub.dom.key(menu, 'Escape');
     return false;
   }, 'Active Issue Run did not expose Recent Workload export', subagentCompletionMs);
+  const panel = '.hub-operation-panel';
+  const row = '[data-operation-id^="workload-export:runner-tab:"]';
+  const geometry = () => browser.execute(() => ['.shell-body', '.workspace', '.terminal-host', '.xterm-screen']
+    .map(selector => document.querySelector(selector).getBoundingClientRect().toJSON()));
+  const baseline = await geometry();
   await hub.dom.click(action);
+  await hub.wait(() => hub.dom.state(panel + '[data-expanded="false"]'), 'Runner-tab export did not register collapsed');
+  await hub.dom.click(panel + ' .operation-toggle');
+  await hub.dom.click(row + ' .operation-row');
+  assert.match((await hub.dom.state(row + ' .operation-full-target')).text, new RegExp('\\b' + issue + '\\b'));
+  assert.deepEqual(await geometry(), baseline);
   let result;
   await hub.wait(async () => {
     result = await browser.execute(() => window.recentExportResult);
     return !!result;
   }, 'No authoritative export result was presented');
   assert.equal(result.outcome, 'success', JSON.stringify(result));
+  await hub.wait(async () => !await hub.dom.state(row), 'Successful export remained in the operation panel');
+  assert.deepEqual(await geometry(), baseline);
   assert.equal(path.basename(result.archive), 'issue_runs-' + issue + '.zip');
   const zip = await fs.open(result.archive, 'r');
   try {
@@ -209,7 +221,7 @@ async function verifyActiveIssueExport(browser, hub, connection, observe) {
   assert.equal(snapshot.observation.issue_run_execution?.issue_run_id, issue);
   assert.equal(snapshot.features.generation, connection.generation);
   return { issue, archive: result.archive, activeAtSelection: true, managementWindowAbsent: true,
-    originalRunnerObservedAfterExport: true };
+    originalRunnerObservedAfterExport: true, operationPanel: 'registered, opened, and settled', workspaceAndTerminal: baseline };
 }
 
 export function runnerIssueSubmission(runnerRoot, brief, unbound = false, project, recentExport = false) {

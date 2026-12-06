@@ -7,9 +7,9 @@ import {
 
 type ExactSelector = Selector & { workload: Identity };
 type Source = { id: string; sourceTabName: string };
-type ExportInput = { selection: ExportSelection; label?: string; source?: Source };
+type ExportInput = { selection: ExportSelection; label?: string; source?: Source; requestId?: string };
 export type ExportDecision = {
-  origin: WorkloadLink; plan: ExportPlan; target: ExactSelector; label: string; source?: Source;
+  origin: WorkloadLink; plan: ExportPlan; target: ExactSelector; label: string; source?: Source; requestId?: string;
 };
 export type ExportStrategy = 'numbered' | 'overwrite';
 type Operations = Pick<ReturnType<typeof useWorkloadOperations>, 'run' | 'local'>;
@@ -53,13 +53,13 @@ export function useWorkloadExport({ run, local }: Operations) {
   async function start(item: Omit<ExportDecision, 'plan'>, strategy?: ExportStrategy) {
     const response = await run<ExportPlan>(item.origin, {
       method: 'export.start', target: item.target, identity: item.label,
-      requestId: item.source?.id, sourceTabName: item.source?.sourceTabName,
+      requestId: item.requestId, sourceTabName: item.source?.sourceTabName,
       params: { ...item.target, ...(strategy ? { strategy } : {}) },
     }, true);
     if (response.outcome !== 'decision_required') return true;
     if (!response.result?.collision) {
       const error = unavailable('WORKLOAD_EXPORT_UNAVAILABLE');
-      local('export.start', item.label, error, item.source?.id);
+      local('export.start', item.label, error, item.requestId);
       throw error;
     }
     publishDecision({ ...item, plan: response.result });
@@ -68,15 +68,18 @@ export function useWorkloadExport({ run, local }: Operations) {
 
   async function prepare(input: ExportInput, connect: () => WorkloadLink | Promise<WorkloadLink>) {
     const label = input.label ?? input.source?.sourceTabName ?? '';
+    const requestId = input.source?.id ?? input.requestId;
     function fail(error: unknown): never {
-      local('export.prepare', label, error, input.source?.id);
+      local('export.prepare', label, error, requestId);
       throw error;
     }
     const origin = await Promise.resolve().then(connect).catch(fail);
     const target = await exactSelection(origin, input.selection).catch(fail);
-    const item = { origin, target, label: input.label ?? target.workload.identity, source: input.source };
+    const item = { origin, target, label: input.label ?? target.workload.identity, source: input.source, requestId };
     if (input.source) return start(item);
-    const response = await run<ExportPlan>(origin, { method: 'export.prepare', identity: item.label, params: target });
+    const response = await run<ExportPlan>(origin, {
+      method: 'export.prepare', identity: item.label, params: target, target, requestId,
+    });
     if (!response.result) return fail(unavailable('WORKLOAD_EXPORT_UNAVAILABLE'));
     publishDecision({ ...item, plan: response.result });
     return false;

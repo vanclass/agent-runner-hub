@@ -256,8 +256,16 @@ export const workloadManagementCase = root => defineNativeCase({
     const record = JSON.parse((await exec(python, ['-I', '-B', fixture, root, identity],
       { timeout: startupMs, windowsHide: true })).stdout);
     const row = '[data-workload-id="' + identity + '"]';
+    let confirmedHiddenCancellation = false;
+    const reportManagementLog = async error => {
+      const detail = await browser.execute(() => ({
+        log: document.querySelector('.workload-log-bar')?.textContent,
+        diagnostic: document.querySelector('.workload-log-detail')?.textContent,
+      }));
+      throw new Error(`${error.message} (${JSON.stringify({ ...detail, confirmedHiddenCancellation })})`, { cause: error });
+    };
     const settle = status => hub.wait(() => hub.dom.state('.workload-log-bar [data-status="' + status + '"]'),
-      'Runner did not report ' + status);
+      'Runner did not report ' + status).catch(reportManagementLog);
     const openSelection = async () => {
       try {
         await hub.wait(() => hub.dom.state(row), 'Disposable Runner workload missing');
@@ -287,14 +295,19 @@ export const workloadManagementCase = root => defineNativeCase({
       assert.match((await hub.dom.state(row)).text, /May 1, 2026/);
       await additional(browser, 'Edit Tag');
       await hub.wait(() => hub.dom.state('.workload-tag-input input'), 'Tag dialog unavailable');
+      const panel = '.hub-operation-panel';
+      const operation = panel + ' [data-operation-id^="workload-management:"]';
+      await browser.switchToWindow('main');
+      await hub.wait(() => hub.dom.state(panel + '[data-expanded="false"]'), 'Tag decision did not register in the main Hub');
+      await hub.dom.click(panel + ' .operation-toggle');
+      assert.equal((await hub.dom.state(operation + '[data-status="decision"] .operation-name')).text, 'Save Tag');
+      await browser.switchToWindow(label);
       await hub.dom.changeValue('.workload-tag-input input', 'Native workload probe');
       await press(browser, '.workload-dialog', 'Save Tag');
       await hub.wait(async () => (await hub.dom.state(row))?.text.includes('Native workload probe'), 'Tag was not retained');
-      await additional(browser, 'Recover');
-      await hub.wait(() => hub.dom.state('.workload-candidate-options'), 'Resolved candidates unavailable');
-      const resolution = await hub.dom.state('.workload-dialog');
-      assert.match(resolution.text, /eligible|unavailable|blocked|incomplete/i);
-      await press(browser, '.workload-dialog', 'Close');
+      await browser.switchToWindow('main');
+      await hub.wait(async () => !await hub.dom.state(panel), 'Saved tag did not settle in the main Hub panel');
+      await browser.switchToWindow(label);
       await browser.closeWindow();
       await browser.switchToWindow('main');
       assert.deepEqual(await browser.execute(() => [...document.querySelectorAll('.runner-row')].map(row => row.dataset.runnerId)), tabs);
@@ -309,30 +322,55 @@ export const workloadManagementCase = root => defineNativeCase({
       await browser.switchToWindow('main');
       await browser.setWindowRect(mainSize.x, mainSize.y, mainSize.width, mainSize.height);
       await browser.switchToWindow(label);
-      await press(browser, '.workload-selection', 'Export ZIP');
-      await hub.wait(() => hub.dom.state('.workload-dialog[open]'), 'Export confirmation missing');
-      await press(browser, '.workload-dialog', 'Export ZIP');
-      await settle('success');
-      assert.ok((await fs.stat(record.archive)).size > 0);
-      await press(browser, '.workload-selection', 'Export ZIP');
-      await hub.wait(() => hub.dom.state('.workload-dialog[open]'), 'Collision confirmation missing');
-      await press(browser, '.workload-dialog', 'Create Numbered Copy');
-      await settle('success');
-      assert.ok((await fs.stat(numbered)).size > 0);
-      const payload = await fs.open(path.join(record.workload, 'export-cancellation.bin'), 'wx');
+      const payloadPath = path.join(record.workload, 'export-cancellation.bin');
+      const payload = await fs.open(payloadPath, 'wx');
       try {
         const chunk = randomBytes(1024 * 1024);
         for (let i = 0; i < 112; i++) await payload.writeFile(chunk);
       } finally { await payload.close(); }
       await press(browser, '.workload-selection', 'Export ZIP');
-      await hub.wait(() => hub.dom.state('.workload-dialog[open]'), 'Cancellation export confirmation missing');
-      await press(browser, '.workload-dialog', 'Replace Existing ZIP');
-      await hub.wait(() => hub.dom.state('.workload-active-controls button'), 'Runner did not advertise export cancellation');
-      await press(browser, '.workload-active-controls', 'Cancel Export');
+      await hub.wait(() => hub.dom.state('.workload-dialog[open]'),
+        'Cancellation export confirmation missing after verified cross-window tag settlement').catch(reportManagementLog);
+      await browser.switchToWindow('main');
+      await hub.wait(() => hub.dom.state(panel + '[data-expanded="false"]'), 'Management export never registered in the main Hub');
+      await hub.dom.click(panel + ' .operation-toggle');
+      await hub.dom.click(operation + ' .operation-row');
+      const request = await browser.execute(selector => document.querySelector(selector).dataset.operationId, operation);
+      assert.equal((await hub.dom.state(operation + ' .operation-state')).text, 'Choose how to continue');
+      await browser.switchToWindow(label);
+      await press(browser, '.workload-dialog', 'Export ZIP');
       await browser.closeWindow();
+      await browser.switchToWindow('main');
+      const running = '[data-operation-id="' + request + '"][data-status="running"]';
+      await hub.wait(() => hub.dom.state(running + ' .operation-detail-actions button'),
+        'Hidden management export did not advertise cancellation').catch(async error => {
+        await openManager(hub);
+        await reportManagementLog(error);
+      });
+      await press(browser, running + ' .operation-detail-actions', 'Cancel Export');
+      await hub.wait(async () => !await hub.dom.state(running), 'Management export did not leave running state after cancellation');
+      await hub.wait(async () => !await hub.dom.state('[data-operation-id="' + request + '"]'), 'Cancelled export remained in the panel');
       await openManager(hub);
-      await hub.wait(() => hub.dom.state('.workload-log-list [data-status="cancelled"]'), 'Runner did not settle export cancellation');
+      await hub.wait(() => hub.dom.state('.workload-log-list [data-status="cancelled"]'),
+        'Runner did not settle export cancellation').catch(reportManagementLog);
+      await assert.rejects(fs.stat(record.archive), { code: 'ENOENT' });
+      confirmedHiddenCancellation = true;
+      await removeOwned(root, identity, [payloadPath]);
+      await press(browser, '.workload-selection', 'Export ZIP');
+      await hub.wait(() => hub.dom.state('.workload-dialog[open]'), 'Export confirmation missing').catch(reportManagementLog);
+      await press(browser, '.workload-dialog', 'Export ZIP');
+      await settle('success');
       assert.ok((await fs.stat(record.archive)).size > 0);
+      await press(browser, '.workload-selection', 'Export ZIP');
+      await hub.wait(() => hub.dom.state('.workload-dialog[open]'), 'Collision confirmation missing').catch(reportManagementLog);
+      await press(browser, '.workload-dialog', 'Create Numbered Copy');
+      await settle('success');
+      assert.ok((await fs.stat(numbered)).size > 0);
+      await additional(browser, 'Recover');
+      await hub.wait(() => hub.dom.state('.workload-candidate-options'), 'Resolved candidates unavailable');
+      const resolution = await hub.dom.state('.workload-dialog');
+      assert.match(resolution.text, /eligible|unavailable|blocked|incomplete/i);
+      await press(browser, '.workload-dialog', 'Close');
       await fs.rename(record.workload, record.workload + '-missing');
       try {
         await press(browser, '.workload-selection', 'Open Workload Folder');
@@ -357,7 +395,7 @@ export const workloadManagementCase = root => defineNativeCase({
       assert.ok((await fs.stat(record.archive)).size > 0);
       await browser.closeWindow();
       await browser.switchToWindow('main');
-      return { menuOrder, snapshots, tag: 'persisted', export: ['original', 'numbered', 'cancelled'],
+      return { menuOrder, snapshots, tag: 'persisted', export: ['original', 'numbered', 'cancelled from the main panel while management was hidden'],
         folder: ['export folder dispatch', 'missing-folder diagnostic'], cleanup: 'removed', tabs };
     } finally {
       await removeOwned(root, identity, [record.session, record.workload, record.archive, numbered]);

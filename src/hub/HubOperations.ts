@@ -3,9 +3,10 @@ import type { HubText } from './i18n';
 
 export type HubOperation = {
   id: string; name: HubText; target: string; label: HubText;
-  status: 'pending' | 'running' | 'problem';
+  status: 'pending' | 'running' | 'decision' | 'problem';
   fullTarget?: string;
   progress?: { completed?: number; total?: number };
+  facts?: readonly HubText[];
   cancel?: { label: HubText; run: () => void };
   detail?: HubText;
 };
