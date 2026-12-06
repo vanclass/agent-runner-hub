@@ -30,12 +30,10 @@
 .workload-header {
   padding: 15px 18px 11px; border-bottom: 1px solid var(--border); background: var(--toolbar);
 }
-.workload-header h1 { font-size: 19px; font-weight: 650; margin: 0 0 10px; }
-.workload-pages, .workload-filters, .workload-bulk, .workload-log-bar, .workload-active-controls {
+.workload-header h1 { font-size: 19px; font-weight: 650; margin: 0; }
+.workload-filters, .workload-log-bar, .workload-active-controls {
   display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
 }
-.workload-pages button { background: transparent; border-color: transparent; }
-.workload-pages button[aria-pressed='true'] { border-color: var(--border); font-weight: 600; }
 .workload-layout { display: grid; grid-template-columns: clamp(124px, 20vw, 184px) minmax(0, 1fr); flex: 1; min-height: 0; }
 .workload-scopes { padding: 12px 9px; border-right: 1px solid var(--border); overflow: auto; background: var(--sidebar); }
 .workload-scopes button {
@@ -46,15 +44,16 @@
 .workload-main { display: flex; flex-direction: column; min-height: 0; min-width: 0; overflow: auto; }
 .workload-toolbar {
   display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap;
-  gap: 8px 16px; padding: 12px 14px 9px;
+  gap: 8px 16px; padding: 12px 14px 9px; flex: none;
 }
 .workload-heading { display: flex; min-width: 0; align-items: baseline; gap: 8px; flex-wrap: wrap; }
 .workload-heading h2 { font-size: 16px; margin: 0; }
 .workload-heading small, .workload-meta { color: var(--muted); }
 .workload-filters { min-width: 0; }
-.workload-filters select { max-width: min(220px, 100%); }
-.workload-bulk { padding: 0 14px 8px; }
-.workload-list { flex: 1 1 auto; min-height: 90px; overflow: auto; padding: 2px 14px 10px; }
+.workload-filters :is(select, input) { box-sizing: border-box; max-width: min(230px, 100%); }
+.workload-list { flex: 1 0 110px; overflow: auto; padding: 2px 14px 10px; }
+.workload-action-menu, .workload-menu-items { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.workload-menu-items { padding: 4px; border: 1px solid var(--border); border-radius: 6px; background: var(--toolbar); }
 .workload-management .workload-row {
   width: 100%; display: grid; grid-template-columns: minmax(0, 1fr) auto;
   text-align: start; align-items: center; gap: 2px 10px; min-height: 50px;
@@ -93,17 +92,20 @@
   padding: 10px 14px; border-top: 1px solid var(--border); background: var(--inset);
   max-height: 34vh; overflow: auto; flex: 0 0 auto;
 }
-.workload-selected-title { display: flex; gap: 8px; align-items: center; }
+.workload-selected-title { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.workload-badges { display: flex; flex-wrap: wrap; gap: 4px; }
+.workload-badges:empty { display: none; }
 .workload-selection-id { color: var(--muted); font-size: 12px; margin-top: 2px; }
 .workload-selection .management-buttons { margin-top: 7px; align-items: center; }
 .workload-path { color: var(--muted); overflow-wrap: anywhere; user-select: text; }
 .workload-empty { padding: 18px 12px; color: var(--muted); }
 .workload-incomplete, .workload-progress, .workload-problem {
-  padding: 6px 10px; margin: 0 14px 7px; border-radius: 5px; flex: 0 1 auto; overflow: auto;
+  padding: 6px 10px; margin: 0 14px 7px; border-radius: 5px; flex: none;
 }
 .workload-incomplete { border: 1px solid var(--border); background: var(--workload-warning-bg); color: var(--attention); }
 .workload-progress { color: var(--accent); background: var(--inset); }
-.workload-problem { color: var(--workload-danger); max-height: 25%; background: var(--workload-danger-bg); }
+.workload-problem { color: var(--workload-danger); background: var(--workload-danger-bg); }
+.workload-problem, .workload-diagnostic-body { max-height: clamp(5rem, 22vh, 12rem); overflow: auto; overflow-wrap: anywhere; }
 .workload-management summary { cursor: pointer; }
 .workload-management dl { margin: 5px 0; }
 .workload-management dd { margin-inline-start: 14px; }
@@ -146,7 +148,6 @@
 }
 .workload-candidate-option summary { padding-block: 4px; }
 .workload-candidate-option, .workload-confirmation { overflow-wrap: anywhere; }
-.workload-action-button { margin-inline-start: auto; }
 .workload-action-status {
   display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px;
   padding: 8px 14px; background: var(--inset); border-top: 1px solid var(--border);
@@ -162,7 +163,7 @@
 .workload-confirm-choice small { display: block; color: var(--muted); }
 @media (max-height: 475px) {
   .workload-header { padding-block: 7px; }
-  .workload-header h1 { margin-bottom: 4px; font-size: 16px; }
+  .workload-header h1 { font-size: 16px; }
   .workload-selection { max-height: 32vh; }
   .workload-log-body { height: 21vh; }
 }

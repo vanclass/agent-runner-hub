@@ -1,14 +1,18 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Diagnostic } from './projectManagement';
 import {
-  candidateAction, candidateKey, identityKey, workloadDiagnostic, workloadResult,
-  type Candidates, type Connection, type Inventory, type Kind, type Page, type Scope, type Target, type WorkloadChange,
+  candidateKey, identityKey, workloadDiagnostic, workloadResult,
+  type Action, type Candidates, type Connection, type DiscoveryFilter, type Inventory, type Kind, type Scope, type Target, type WorkloadChange,
 } from './workloadManagement';
 
 type Observation = Inventory | Candidates;
 type Entry<T> = { value?: T; issue?: Diagnostic };
-type Discovery = { scope: Scope; source: ReturnType<typeof candidateAction> | 'export' | 'cleanup' };
+type Discovery = { scope: Scope; source: Action | 'export' | 'cleanup' };
 type Pending = { connectionId: number; changes: WorkloadChange[] };
+
+function indexInventory(value: Observation | undefined) {
+  return new Map((value && 'bulk_cleanup' in value ? value.rows : []).map(row => [identityKey(row.workload), row]));
+}
 
 function projectChange(observation: Observation, source: Discovery['source'], change: WorkloadChange): Observation {
   if ('diagnostics' in observation) {
@@ -28,7 +32,7 @@ function projectChange(observation: Observation, source: Discovery['source'], ch
   return observation;
 }
 
-export function useWorkloadInventory(connection: Connection | undefined, page: Page, kind: Kind,
+export function useWorkloadInventory(connection: Connection | undefined, filter: DiscoveryFilter, kind: Kind,
   projectIndex: number, roleIndex: number) {
   const [entries, setEntries] = useState(new Map<string, Entry<Observation>>());
   const [projects, setProjects] = useState<Entry<Target[]>>({});
@@ -38,11 +42,17 @@ export function useWorkloadInventory(connection: Connection | undefined, page: P
   const role = connection?.catalog.roles[roleIndex];
   const scope: Scope | undefined = kind === 'task-run' ? project && { kind, project }
     : kind === 'subagent-run' ? role && { kind, role_id: role.role_id } : { kind };
-  const action = candidateAction(page);
-  const view = page === 'cleanup' ? 'cleanup' : 'export';
+  const view = filter === 'cleanup' ? 'cleanup' : 'export';
+  const action = filter === 'history' || filter === 'cleanup' ? undefined : filter;
   const source = action ?? view;
   const key = scope && JSON.stringify({ scope, source } satisfies Discovery);
   const entry = key ? entries.get(key) : undefined;
+  const historyKey = scope && JSON.stringify({ scope, source: 'export' } satisfies Discovery);
+  const cleanupKey = scope && JSON.stringify({ scope, source: 'cleanup' } satisfies Discovery);
+  const records = useMemo(() => ({
+    history: indexInventory(historyKey ? entries.get(historyKey)?.value : undefined),
+    cleanup: indexInventory(cleanupKey ? entries.get(cleanupKey)?.value : undefined),
+  }), [entries, historyKey, cleanupKey]);
 
   function loadProjects(link: Connection) {
     if (projectsRequest.current === link.id) return;
@@ -103,7 +113,7 @@ export function useWorkloadInventory(connection: Connection | undefined, page: P
 
   const observation = entry?.value;
   return {
-    key, scope, view, action, observation,
+    key, scope, action, observation, records,
     inventory: observation && 'bulk_cleanup' in observation ? observation : undefined,
     candidates: observation && 'diagnostics' in observation ? observation : undefined,
     projects: projects.value, issue: (kind === 'task-run' ? projects.issue : undefined) ?? entry?.issue,

@@ -2,17 +2,19 @@
 
 ## Window and process
 
-Workloads opens the single Windows management WebView directly on click or keyboard activation in both application menu layouts. The first open from the application menu starts at Workload List. Closing the window hides it, and reopening preserves the current page, filters, selection, decisions, management log, and active operation observers. Workload List, Recover, Reissue, Settle, Export Artifacts, and Clean Workloads are available inside the window. Hub appearance and language apply live.
+Workloads opens the single Windows management WebView directly on click or keyboard activation in both application menu layouts. The first open starts at All History. Closing the window hides it, and reopening preserves kind, discovery, filters, selection, decisions, management log, and active operation observers. Explicit external destinations select the corresponding discovery filter. The inventory and export destinations both select All History. Hub appearance and language apply live.
 
 [Workload Management's native entry points](../../src-tauri/src/workload_management.rs) use the [shared native management host](../../src-tauri/src/management_desktop.rs) with the verified installed Runner's `workloads manage` entry and `runner.workload-management.v1` handshake. The Hub can connect to the same native process for an export without creating, activating or navigating the management WebView. Runner owns busy admission, archive publication and the accepted operation IDs.
 
 ## Inventory and artifact decisions
 
-The [inventory cache](../../src/hub/useWorkloadInventory.ts) loads each inventory view or candidate action for the selected workload kind and applicable Project or role on first use. The [window](../../src/hub/WorkloadManagementWindow.tsx) filters and selects from those observations locally and retains them when hidden. Refresh repeats discovery for the current scope. Incomplete observations and failures keep their own diagnostics. The cleanup view can include historical rows omitted from export inventory. Runner Sessions expose export and folder opening.
+The [inventory cache](../../src/hub/useWorkloadInventory.ts) loads the selected discovery source on first use for its workload kind and applicable Project or role. All History uses Runner's export inventory, Cleanup Targets uses cleanup inventory, and Recovery, Reissue, and Force Publish Candidates use their individual action discovery contracts. The cleanup source can include historical rows omitted from export inventory. The [discovery controls](../../src/hub/WorkloadDiscovery.tsx) show the filters applicable to each kind. Search matches title or identity, and the status filter matches workload classification. Both operate locally. Refresh repeats discovery for the current scope.
+
+[Diagnostic presentation](../../src/hub/WorkloadDiagnostics.tsx) binds warning content and expansion to the active observation scope. Expanded evidence scrolls within the warning panel. [Inventory presentation](../../src/hub/WorkloadInventoryList.tsx) uses cached inventory titles and metadata when the full workload identity matches within the scope. Candidates retain their own evidence, eligibility, and delivery. Classification, candidate eligibility, cleanup reservation state, and operation results remain distinct.
 
 Advertised methods and scope capabilities govern which controls the window offers. Runner decides eligibility at submission, including workload usage, reservations, bulk policy, and export occupancy. The GUI shows cleanup consequences and opens Runner-returned paths through the native desktop opener. Manual export preparation displays the exact ZIP path. A collision requires an explicit replace or numbered-copy decision. Runner reads the export preferences and returns the published ZIP path in the settled result.
 
-Open Export Folder remains available in the management toolbar and with applicable export results. Opening either an export or workload folder successfully leaves the management log unchanged. Native opener errors remain visible and are recorded in the log.
+Open Export Folder and scoped Cleanup controls are in the toolbar. Cleanup retains default and extended decisions and applicable Project cancellation. Opening either an export or workload folder successfully leaves the management log unchanged. Native opener errors remain visible and are recorded in the log.
 
 The [Runner tab action](runner_terminals.md#recent-workload-export) sends a captured identity to the [shared export workflow](../../src/hub/useWorkloadExport.ts). Task Run resolves its frozen Target and task number to a unique canonical export inventory row, including `target_folder`, and reuses that exact selector in memory. Other modes pass the exact selector directly. Manual export passes its selected inventory row and asks for confirmation before starting.
 
@@ -20,9 +22,7 @@ Tab export submits directly to Runner. A collision response opens the [shared ex
 
 ## Selected actions
 
-Recover, Reissue, and Settle show the ordered discovery results and also resolve exact candidates from historical inventory rows. Each eligible candidate with a matching delivery has its own action. Blocked, unavailable, and incomplete evidence remains visible with the supplied reasons. The selected `delivery.operation` and `delivery.fields` cross intact to the main Hub and its [Runner session owner](../../src/hub/RunnerSessions.ts).
-
-The Korean UI labels Settle as 강제 게시 in navigation, controls, and history. The operation still uses `workload.settle`.
+The [selected workload controls](../../src/hub/WorkloadSelection.tsx) offer Export ZIP, Open Workload Folder, and Details where applicable. Additional Actions contains exact candidate resolution, tag edits, deletion, and waiting cleanup cancellation. Each eligible candidate with a matching delivery offers its corresponding action directly. Blocked, unavailable, and incomplete candidates preserve the supplied reasons and evidence. Force Publish uses `workload.settle`. The selected `delivery.operation` and `delivery.fields` cross intact to the main Hub and its [Runner session owner](../../src/hub/RunnerSessions.ts).
 
 The [action flow](../../src/hub/RunnerWorkloadAction.ts) reserves a destination and checks its advertised Local Control capability. Settle requires a Runner already in Task Run mode and sends the candidate's exact Target in the typed request. Reissue delegates historical binding and execution to Runner's fresh IssueRun owner. Recovery uses Runner's adoption operation. Hub sends no configuration requests to prepare these operations. A returned new IssueRun ID establishes allocation, with execution status reported independently.
 

@@ -24,6 +24,7 @@ export const workloadActionUpdate = 'workload-action-update';
 export const mainWindow = { kind: 'WebviewWindow', label: 'main' } as const;
 export const workloadActionWindow = { kind: 'WebviewWindow', label: workloadWindow } as const;
 export type Page = 'manage' | 'export' | 'cleanup' | Action;
+export type DiscoveryFilter = 'history' | Action | 'cleanup';
 export type ExportSelection = { selector: Selector & { workload: Identity } }
   | { scope: { kind: 'task-run'; project: Target }; taskNumber: string };
 export type ExportRequest = { id: string; selection: ExportSelection; sourceTabName: string };
@@ -66,8 +67,7 @@ export type WorkloadChange =
   | { kind: 'tag'; identity: string; tag: string }
   | { kind: 'candidate'; action: Action; key: string };
 
-export const pageLabels: Record<Destination['page'], MessageKey> = {
-  manage: 'workloads.title', export: 'workloads.export', cleanup: 'workloads.cleanup',
+export const actionLabels: Record<Action, MessageKey> = {
   recover: 'workloads.recover', reissue: 'workloads.reissue', settle: 'workloads.settle',
 };
 export const kindLabels: Record<Kind, MessageKey> = {
@@ -117,8 +117,6 @@ export function supportsScope(page: Page, kind: Kind) {
   if (page === 'settle') return kind === 'task-run';
   return kind !== 'runner-session' || page === 'manage' || page === 'export';
 }
-export const candidateAction = (page: Page): Action | undefined =>
-  page === 'recover' || page === 'reissue' || page === 'settle' ? page : undefined;
 export const showWorkloadManagement = (installation: Pick<RunnerInstallation, 'root'>, appearance: Appearance,
   destination?: Destination) => invoke<void>('workload_management_open', {
   root: installation.root, appearance, ...(destination && { destination, activate: true }),

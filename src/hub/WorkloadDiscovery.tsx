@@ -1,0 +1,113 @@
+import { useState } from 'react';
+import { useHubTranslation, type MessageKey } from './i18n';
+import type { PresentedWorkload } from './WorkloadInventoryList';
+import { kindLabels, kinds, statusLabels, supportsScope,
+  type Catalog, type Connection, type Destination, type DiscoveryFilter, type Kind, type Target } from './workloadManagement';
+
+const discoveryLabels: Record<DiscoveryFilter, MessageKey> = {
+  history: 'workloads.allHistory', recover: 'workloads.recoveryCandidates', reissue: 'workloads.reissueCandidates',
+  settle: 'workloads.forcePublishCandidates', cleanup: 'workloads.cleanupTargets',
+};
+const filters: DiscoveryFilter[] = ['history', 'recover', 'reissue', 'settle', 'cleanup'];
+
+export function filterWorkloadRows(rows: PresentedWorkload[], { status, search }: { status: string; search: string }, language: string) {
+  const statuses = [...new Set(rows.flatMap(row => row.classification ? [row.classification] : []))];
+  const activeStatus = statuses.includes(status) ? status : '';
+  const query = search.trim().toLocaleLowerCase(language);
+  const visible = rows.filter(row => (!activeStatus || row.classification === activeStatus) &&
+    (!query || [row.title, row.identity].some(value => value?.toLocaleLowerCase(language).includes(query))));
+  return { statuses, visible };
+}
+
+export function useWorkloadDiscovery(connection: Connection | undefined) {
+  const [selection, setSelection] = useState<{ kind: Kind; filter: DiscoveryFilter; status: string }>(
+    { kind: 'direct-run', filter: 'history', status: '' });
+  const [projectIndex, setProjectIndex] = useState(0);
+  const [roleIndex, setRoleIndex] = useState(0);
+  const [search, setSearch] = useState('');
+  const availableKinds = connection ? kinds.filter(kind => connection.catalog.kinds.some(item => item.kind === kind)) : kinds;
+  const kind = availableKinds.includes(selection.kind) ? selection.kind : availableKinds[0] ?? selection.kind;
+  const supports = (filter: DiscoveryFilter, kind: Kind) => {
+    if (filter === 'history') return true;
+    if (!supportsScope(filter, kind)) return false;
+    if (filter === 'cleanup') return !connection || !!connection.catalog.kinds.find(item => item.kind === kind)?.cleanup;
+    return !connection || connection.methods.includes('actions.discover');
+  };
+  const availableFilters = filters.filter(filter => supports(filter, kind));
+  const filter = availableFilters.includes(selection.filter) ? selection.filter : 'history';
+
+  const setStatus = (status: string) => setSelection(previous => ({ ...previous, status }));
+  const choose = (next: Pick<typeof selection, 'kind' | 'filter'>) => setSelection({ ...next, status: '' });
+  function navigate({ page }: Destination) {
+    const next = page === 'manage' || page === 'export' ? 'history' : page;
+    setSelection(previous => {
+      if (previous.filter === next) return previous;
+      return { filter: next, status: '', kind: supportsScope(page, previous.kind) ? previous.kind
+        : next === 'reissue' ? 'issue_runs' : next === 'settle' ? 'task-run' : 'direct-run' };
+    });
+  }
+
+  return { kind, filter, projectIndex, roleIndex, status: selection.status, search, availableKinds, availableFilters, navigate, setStatus, setSearch,
+    chooseKind: (next: Kind) => choose({ kind: next, filter: supports(filter, next) ? filter : 'history' }),
+    chooseFilter: (filter: DiscoveryFilter) => choose({ kind, filter }),
+    chooseProject: (index: number) => { setProjectIndex(index); setStatus(''); },
+    chooseRole: (index: number) => { setRoleIndex(index); setStatus(''); },
+  };
+}
+
+export function WorkloadKinds({ kind, options, choose }: { kind: Kind; options: readonly Kind[]; choose: (kind: Kind) => void }) {
+  const { t } = useHubTranslation();
+  return <nav className="workload-scopes" aria-label={t('workloads.scopes')}>
+    {options.map(item => <button key={item} type="button" aria-current={item === kind}
+      onClick={() => choose(item)}>{t(kindLabels[item])}</button>)}
+  </nav>;
+}
+
+type FilterProps = {
+  discovery: Pick<ReturnType<typeof useWorkloadDiscovery>, 'kind' | 'filter' | 'availableFilters' | 'projectIndex' |
+    'roleIndex' | 'status' | 'search' | 'chooseFilter' | 'chooseProject' | 'chooseRole' | 'setStatus' | 'setSearch'>;
+  projects?: Target[];
+  roles?: Catalog['roles'];
+  statuses: string[];
+  count?: number;
+  refreshing: boolean;
+  refresh: () => void;
+  children: React.ReactNode;
+};
+
+export function WorkloadFilters({ discovery, projects, roles, statuses, count, refreshing, refresh, children }: FilterProps) {
+  const { t } = useHubTranslation();
+  const { kind, filter, availableFilters, projectIndex, roleIndex, status, search,
+    chooseFilter, chooseProject, chooseRole, setStatus, setSearch } = discovery;
+  return <div className="workload-toolbar">
+    <div className="workload-heading"><h2>{t(kindLabels[kind])}</h2>
+      {count !== undefined && <small aria-live="polite">{t('workloads.count', { count })}</small>}
+    </div>
+    <div className="workload-filters">
+      <select aria-label={t('workloads.discovery')} value={filter} onChange={event => chooseFilter(event.target.value as DiscoveryFilter)}>
+        {availableFilters.map(item => <option key={item} value={item}>{t(discoveryLabels[item])}</option>)}
+      </select>
+      {kind === 'task-run' && <select aria-label={t('workloads.project')} disabled={!projects?.length}
+        value={projectIndex} onChange={event => chooseProject(Number(event.target.value))}>
+        {!projects?.length && <option value={0}>{t('workloads.project')}</option>}
+        {projects?.map((project, index) => <option key={index} value={index}>
+          {project.owner === 'Workspace' ? t('project.workspace') : project.project}
+        </option>)}
+      </select>}
+      {kind === 'subagent-run' && <select aria-label={t('workloads.role')} disabled={!roles?.length}
+        value={roleIndex} onChange={event => chooseRole(Number(event.target.value))}>
+        {!roles?.length && <option value={0}>{t('workloads.role')}</option>}
+        {roles?.map((role, index) => <option key={role.role_id} value={index}>{role.name}</option>)}
+      </select>}
+      <select aria-label={t('workloads.status')} disabled={!statuses.length} value={statuses.includes(status) ? status : ''}
+        onChange={event => setStatus(event.target.value)}>
+        <option value="">{t('workloads.allStatuses')}</option>
+        {statuses.map(item => <option key={item} value={item}>{statusLabels[item] ? t(statusLabels[item]) : item}</option>)}
+      </select>
+      <input type="search" aria-label={t('workloads.search')} placeholder={t('workloads.search')} value={search}
+        onChange={event => setSearch(event.target.value)} />
+      <button type="button" onClick={refresh} disabled={refreshing}>{t('workloads.refresh')}</button>
+      {children}
+    </div>
+  </div>;
+}

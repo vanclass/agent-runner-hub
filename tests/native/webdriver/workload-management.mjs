@@ -15,8 +15,12 @@ import { ownedConnection } from './runner-flow.mjs';
 const exec = promisify(execFile);
 const label = 'workload-management';
 const fixture = fileURLToPath(new URL('./workload-management-fixture.py', import.meta.url));
-const pageNames = { manage: 'Inventory', recover: 'Recover', reissue: 'Reissue', settle: 'Settle',
-  export: 'Export Artifacts', cleanup: 'Clean Workloads' };
+const discovery = '.workload-filters select[aria-label="Discovery"]';
+
+async function additional(browser, text) {
+  await press(browser, '.workload-selection', 'Additional Actions ▾');
+  await press(browser, '.workload-selection .workload-menu-items', text);
+}
 
 async function openManager(hub, compact = false) {
   const { browser } = hub;
@@ -28,7 +32,7 @@ async function openManager(hub, compact = false) {
   assert.equal(await browser.execute(() => document.querySelector('#application-menu-panel') === null), true);
   await hub.wait(async () => (await browser.getWindowHandles()).includes(label), 'Workload Management did not open');
   await browser.switchToWindow(label);
-  await hub.wait(() => hub.dom.state('.workload-pages button'), 'Workload Management controls did not render');
+  await hub.wait(() => hub.dom.state(discovery), 'Workload Management controls did not render');
 }
 
 async function press(browser, parent, text) {
@@ -244,7 +248,6 @@ export const workloadManagementCase = root => defineNativeCase({
     const record = JSON.parse((await exec(python, ['-I', '-B', fixture, root, identity],
       { timeout: startupMs, windowsHide: true })).stdout);
     const row = '[data-workload-id="' + identity + '"]';
-    const navigate = page => press(browser, '.workload-pages', pageNames[page]);
     const settle = status => hub.wait(() => hub.dom.state('.workload-log-bar [data-status="' + status + '"]'),
       'Runner did not report ' + status);
     const openSelection = async () => {
@@ -252,7 +255,7 @@ export const workloadManagementCase = root => defineNativeCase({
         await hub.wait(() => hub.dom.state(row), 'Disposable Runner workload missing');
       } catch (error) {
         const observation = await browser.execute(() => ({
-          page: document.querySelector('.workload-pages [aria-pressed="true"]')?.textContent,
+          filter: document.querySelector('.workload-filters select')?.value,
           scope: document.querySelector('.workload-heading')?.textContent,
           empty: document.querySelector('.workload-empty')?.textContent,
           rows: document.querySelectorAll('.workload-list .workload-row').length,
@@ -271,22 +274,19 @@ export const workloadManagementCase = root => defineNativeCase({
       const tab = await hub.tabs.add('runner');
       const tabs = await browser.execute(() => [...document.querySelectorAll('.runner-row')].map(row => row.dataset.runnerId));
       await openManager(hub);
-      await hub.wait(async () => (await hub.dom.state('.workload-pages [aria-pressed="true"]'))?.text === pageNames.manage,
-        'Workload Management did not start on Inventory');
+      assert.equal(await browser.execute(selector => document.querySelector(selector).value, discovery), 'history');
       await openSelection();
       assert.match((await hub.dom.state(row)).text, /May 1, 2026/);
-      await press(browser, '.workload-selection', 'Edit Tag');
+      await additional(browser, 'Edit Tag');
       await hub.wait(() => hub.dom.state('.workload-tag-input input'), 'Tag dialog unavailable');
       await hub.dom.changeValue('.workload-tag-input input', 'Native workload probe');
       await press(browser, '.workload-dialog', 'Save Tag');
       await hub.wait(async () => (await hub.dom.state(row))?.text.includes('Native workload probe'), 'Tag was not retained');
-      await press(browser, '.workload-selection', 'Recover');
+      await additional(browser, 'Recover');
       await hub.wait(() => hub.dom.state('.workload-candidate-options'), 'Resolved candidates unavailable');
       const resolution = await hub.dom.state('.workload-dialog');
       assert.match(resolution.text, /eligible|unavailable|blocked|incomplete/i);
       await press(browser, '.workload-dialog', 'Close');
-      await navigate('export');
-      await openSelection();
       await browser.closeWindow();
       await browser.switchToWindow('main');
       assert.deepEqual(await browser.execute(() => [...document.querySelectorAll('.runner-row')].map(row => row.dataset.runnerId)), tabs);
@@ -296,8 +296,7 @@ export const workloadManagementCase = root => defineNativeCase({
       await browser.setWindowRect(mainSize.x, mainSize.y, 440, mainSize.height);
       await hub.wait(() => browser.execute(() => innerWidth <= 460), 'Compact menu did not become available');
       await openManager(hub, true);
-      await hub.wait(async () => (await hub.dom.state('.workload-pages [aria-pressed="true"]'))?.text === 'Export Artifacts',
-        'Retained Export Artifacts page was reset');
+      assert.equal(await browser.execute(selector => document.querySelector(selector).value, discovery), 'history');
       assert.match((await hub.dom.state('.workload-selection')).text, /Native workload probe|long-workload-identity/i);
       await browser.switchToWindow('main');
       await browser.setWindowRect(mainSize.x, mainSize.y, mainSize.width, mainSize.height);
@@ -334,9 +333,9 @@ export const workloadManagementCase = root => defineNativeCase({
       } finally { await fs.rename(record.workload + '-missing', record.workload); }
       await press(browser, '.workload-toolbar', 'Open Export Folder');
       await press(browser, '.workload-selection', 'Open Workload Folder');
-      await navigate('cleanup');
+      await hub.dom.changeValue(discovery, 'cleanup');
       await openSelection();
-      await press(browser, '.workload-selection', 'Delete Workload');
+      await additional(browser, 'Delete Workload');
       await hub.wait(() => hub.dom.state('.workload-dialog[open]'), 'Cleanup confirmation missing');
       await press(browser, '.workload-dialog', 'Delete Workload');
       await settle('removed');
@@ -400,7 +399,7 @@ async function selectActionCandidate(hub, open, record, action, identity) {
   await hub.wait(() => hub.dom.state(row + ' [data-status="eligible"]'), 'Exact ' + action + ' candidate was unavailable');
   await hub.browser.execute(row => document.querySelector(row).scrollIntoView({ block: 'nearest' }), row);
   await hub.dom.click(row);
-  await hub.dom.click('.workload-selection .workload-action-button');
+  await hub.dom.click('.workload-selection .workload-primary');
   return row;
 }
 
@@ -432,7 +431,7 @@ async function selectedAction({ hub, root, open, record, action, identity, onRec
   const priorTabs = (await hub.tabs.inventory()).domains.flatMap(domain => domain.tabs).map(item => item.id);
   if (reissue) await hub.settings.edit('domainDisplay', 'run-mode');
   const row = await selectActionCandidate(hub, open, record, action, identity);
-  const status = '.workload-action-status[aria-label="' + (reissue ? 'Reissue' : 'Settle') + '"]';
+  const status = '.workload-action-status[aria-label="' + (reissue ? 'Reissue' : 'Force Publish') + '"]';
   const rendering = await waitForAction(hub, status);
   const shown = await hub.dom.state(status + ' [data-status="' + (reissue ? 'allocated' : 'settled') + '"]');
   if (shown && !reissue) await hub.wait(async () => await hub.dom.state('.workload-heading small')
@@ -540,7 +539,7 @@ export const workloadActionsCase = (root, id = 'workload-actions') => {
     await hub.settings.setTheme('black');
     const open = async page => {
       await openManager(hub);
-      await press(browser, '.workload-pages', pageNames[page]);
+      await hub.dom.changeValue(discovery, page);
     };
     const snapshots = [];
     const python = path.join(root, 'local/runtime/python-env/Scripts/python.exe');
