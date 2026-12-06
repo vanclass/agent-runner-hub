@@ -9,7 +9,7 @@ export function MenuPanel({ label, focusItem, flyout = false, onPointerMove, chi
     if (flyout) return;
     const items = [...panel.current!.querySelectorAll<HTMLButtonElement>('[role^="menuitem"]')];
     (items.find(item => item.dataset.menuItem === focusItem) ?? items[0])?.focus();
-  }, [label, focusItem, flyout]);
+  }, [focusItem, flyout]);
   return <div ref={panel} className="application-menu-panel" id={flyout ? 'application-menu-flyout' : 'application-menu-panel'}
     role="menu" aria-label={label} onPointerMove={onPointerMove}>
     {children}

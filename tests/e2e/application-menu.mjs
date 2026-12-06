@@ -22,4 +22,6 @@ export async function openAppEntry(page, group, item) {
 export async function chooseAppPreference(page, group, item, value) {
   await openAppEntry(page, group, item);
   await appItem(page, value).click();
+  // Return to the parent for tests that use this helper to set up a preference.
+  await page.keyboard.press('Escape');
 }

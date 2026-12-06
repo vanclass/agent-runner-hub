@@ -221,7 +221,7 @@ export function ApplicationMenu({ workspace, projectStatus, onRestart, ...props 
   }
 
   function choiceItem<T extends string>(id: Submenu, label: MessageKey, icon: string, options: Choice<T>, value: T,
-    apply: (value: T) => void, disabled = false, title?: string) {
+    disabled = false, title?: string) {
     return <MenuItem id={id} label={t(label)} icon={icon} submenu expanded={path?.flyout === id} disabled={disabled} title={title}
       value={t(options.find(option => option.value === value)!.label)}
       onSelect={event => openBranch(event, id, value)} />;
@@ -231,7 +231,7 @@ export function ApplicationMenu({ workspace, projectStatus, onRestart, ...props 
     return <MenuPanel label={t(label)} focusItem={path?.focusItem} flyout={flyout}>
       <MenuItem id="back" label={t('menu.back')} icon="‹" onSelect={goBack} />
       {options.map(option => <MenuItem key={option.value} id={option.value} label={t(option.label)}
-        checked={option.value === value} radio onSelect={() => { apply(option.value); goBack(); }} />)}
+        checked={option.value === value} radio onSelect={() => apply(option.value)} />)}
     </MenuPanel>;
   }
 
@@ -261,7 +261,7 @@ export function ApplicationMenu({ workspace, projectStatus, onRestart, ...props 
     runner: () => <>
       {editorItem('installation', 'location.installation', '⌂', displayPath, location)}
       {choiceItem('allocation', 'work.allocationPolicy', '⇄', allocationOptions, props.allocationPolicy,
-        props.onAllocationPolicy, false, t('work.allocationHelp'))}
+        false, t('work.allocationHelp'))}
       <MenuItem id="removal" label={t('tabs.confirmPreference')} checked={props.confirmRemoval}
         value={t(props.confirmRemoval ? 'menu.on' : 'menu.off')} onSelect={() => props.onConfirmRemoval(!props.confirmRemoval)} />
       <MenuItem id="restart-all" label={t('restart.action')} icon="↻" disabled={!props.installation}
@@ -288,14 +288,14 @@ export function ApplicationMenu({ workspace, projectStatus, onRestart, ...props 
     </>,
     tools: () => editorItem('video-editor', 'videoEditor.title', '▷'),
     view: () => <>
-      {choiceItem('theme', 'preferences.theme', '◐', themes, props.theme, props.onTheme)}
-      {choiceItem('terminal-theme', 'preferences.terminalTheme', '▣', terminalThemes, props.terminalTheme, props.onTerminalTheme)}
-      {choiceItem('domain', 'sidebar.domainDisplay', '▤', domainOptions, props.domainDisplay, props.onDomainDisplay)}
+      {choiceItem('theme', 'preferences.theme', '◐', themes, props.theme)}
+      {choiceItem('terminal-theme', 'preferences.terminalTheme', '▣', terminalThemes, props.terminalTheme)}
+      {choiceItem('domain', 'sidebar.domainDisplay', '▤', domainOptions, props.domainDisplay)}
     </>,
     settings: () => <>
-      {choiceItem('language', 'preferences.language', '文', languages, language, props.onLanguage)}
+      {choiceItem('language', 'preferences.language', '文', languages, language)}
       {props.closeBehavior && choiceItem('close-behavior', 'preferences.closeBehavior', '×',
-        closeBehaviors, props.closeBehavior, props.onCloseBehavior)}
+        closeBehaviors, props.closeBehavior)}
       <MenuItem id="retention" label={t('hubLog.retention')} icon="◷" dialog
         value={new Intl.NumberFormat(language).format(props.retentionDays)}
         onSelect={() => setPath({ ...path!, flyout: undefined, submenu: 'retention' })} />
@@ -322,7 +322,8 @@ export function ApplicationMenu({ workspace, projectStatus, onRestart, ...props 
   function renderPanel() {
     if (submenu) return renderSubmenu(submenu);
     return <div className="application-menu-panels">
-      <MenuPanel label={t(group ? groupLabels[group] : 'menu.label')} focusItem={path?.focusItem} onPointerMove={onPanelPointerMove}>
+      <MenuPanel key={group ?? 'compact'} label={t(group ? groupLabels[group] : 'menu.label')}
+        focusItem={path?.focusItem} onPointerMove={onPanelPointerMove}>
         {group ? <>
           {path?.trigger === 'compact' && <MenuItem id="back" label={t('menu.back')} icon="‹" onSelect={goBack} />}
           {entries[group]()}

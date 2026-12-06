@@ -284,14 +284,28 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     await transport(page, undefined, { auto: true, work: true }); await configure(page); await create(page);
     const id = await page.locator('.runner-row').getAttribute('data-runner-id');
     await page.locator('.composer textarea').fill('retained draft');
+    await openAppMenu(page, 'view');
+    await appItem(page, 'domain').click();
+    const flyout = page.locator('#application-menu-flyout');
     for (const value of ['run-mode', 'unified', 'run-mode']) {
-      await display(page, value);
+      const option = flyout.locator(`[data-menu-item="${value}"]`);
+      await option.click();
+      await expect(option).toBeChecked();
+      await expect(option.locator('.menu-mark')).toHaveText('✓');
+      await expect(appItem(page, 'domain')).toHaveAttribute('aria-expanded', 'true');
+      await expect(appItem(page, 'domain').locator('.menu-value'))
+        .toHaveText(value === 'unified' ? 'Unified' : 'By execution mode');
+      await expect(domain(page, 'runner')).toHaveCount(value === 'unified' ? 1 : 0);
       await expect(page.locator('.runner-row')).toHaveCount(1);
       await expect(page.locator('.runner-row.active')).toHaveAttribute('data-runner-id', id);
       await expect(page.locator('.composer textarea')).toHaveValue('retained draft');
       await expect(page.locator('.xterm-rows')).toContainText('pty-1: 안녕 🌍');
       expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual([]);
     }
+    await flyout.locator('[data-menu-item="back"]').click();
+    await expect(flyout).toHaveCount(0);
+    await expect(appItem(page, 'domain')).toBeFocused();
+    await page.keyboard.press('Escape');
     await page.reload();
     await expect(page.locator('.runner-row')).toHaveAttribute('data-runner-id', id);
     await expect(domain(page, 'runner')).toHaveCount(0);
