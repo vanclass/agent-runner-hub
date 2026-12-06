@@ -153,6 +153,34 @@ test('keyboard navigation and scrolling keep Single Entry accessible', async ({ 
   await testInfo.attach('resized-navigation', { body: await page.screenshot(), contentType: 'image/png' });
 });
 
+async function expectUpperSidebarLayout(page) {
+  const nav = page.locator('.sidebar > nav');
+  const entry = nav.getByRole('button', { name: 'Single Entry', exact: true });
+  const domains = nav.locator('.runner-domains');
+  for (const domain of await domains.locator('.runner-domain').all()) {
+    await expect(domain).toHaveCSS('padding-top', '12px');
+  }
+  const sidebarBox = await page.locator('.sidebar').boundingBox();
+  const toolbarBox = await page.locator('.toolbar').boundingBox();
+  const entryBox = await entry.boundingBox();
+  const navBox = await nav.boundingBox();
+  expect(entryBox.y - sidebarBox.y).toBeCloseTo(8);
+  expect(entryBox.y).toBeGreaterThanOrEqual(toolbarBox.y + toolbarBox.height);
+  expect(entryBox.height).toBe(36);
+  expect(navBox.y + navBox.height).toBeCloseTo(sidebarBox.y + sidebarBox.height);
+  const listHeight = await domains.evaluate(node => node.clientHeight);
+  const firstLabel = domains.locator('.runner-domain > .sidebar-label').first();
+  const labelTop = (await firstLabel.boundingBox()).y;
+  const previousSpacing = await page.addStyleTag({
+    content: '.sidebar nav { margin-block-start: 0; } .runner-domain { padding-top: 24px; }',
+  });
+  const previousHeight = await domains.evaluate(node => node.clientHeight);
+  const previousLabelTop = (await firstLabel.boundingBox()).y;
+  await previousSpacing.evaluate(node => node.remove());
+  expect(listHeight - previousHeight).toBe(12);
+  expect(previousLabelTop - labelTop).toBeCloseTo(24);
+}
+
 for (const theme of ['Light', 'Black']) {
   test(`${theme} covers every surface and remains usable when resized`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width: 1000, height: 700 });
@@ -181,10 +209,12 @@ for (const theme of ['Light', 'Black']) {
     await expect(restart).toBeFocused();
     await expect(restart).toHaveCSS('outline-width', '2px');
     await page.keyboard.press('Escape');
+    await expectUpperSidebarLayout(page);
     await testInfo.attach(`${theme}-1000x700`, { body: await page.screenshot(), contentType: 'image/png' });
     for (const size of [{ width: 760, height: 560 }, { width: 626, height: 450 }, { width: 1400, height: 900 }]) {
       await page.setViewportSize(size);
       await expectApplicationToolbar(page);
+      await expectUpperSidebarLayout(page);
       await expect(page.getByRole('button', { name: 'Send instruction' })).toHaveCount(0);
       await expect(page.getByRole('textbox', { name: 'Runner instructions' })).toBeInViewport();
       await expect(page.locator('.composer-note')).toBeInViewport();
@@ -192,6 +222,9 @@ for (const theme of ['Light', 'Black']) {
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       await testInfo.attach(`${theme}-${size.width}x${size.height}`, { body: await page.screenshot(), contentType: 'image/png' });
     }
+    await page.setViewportSize({ width: 626, height: 340 });
+    await expectUpperSidebarLayout(page);
+    await testInfo.attach(`${theme}-626x340`, { body: await page.screenshot(), contentType: 'image/png' });
     await page.setViewportSize({ width: 541, height: 560 });
     await expectApplicationToolbar(page);
     await chooseAppPreference(page, 'settings', 'language', 'ko');
