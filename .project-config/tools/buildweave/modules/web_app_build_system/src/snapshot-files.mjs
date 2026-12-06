@@ -19,9 +19,12 @@ digest:f.digest("hex")}}async function s(i,n,a,o){for(const[s,c]of a){o.throwIfA
 const e=r.join(n,c.target),i="win32"===process.platform&&c.directory
 ;await t.symlink(i?e:r.relative(r.dirname(a),e),a,i?"junction":c.directory?"dir":"file")}}}
 const c=(t,e)=>t.size===e.size&&[...t].every(([t,i])=>JSON.stringify(i)===JSON.stringify(e.get(t)))
-;async function d(t,e,i,r){try{return await r()}catch(r){e.throwIfAborted()
-;const n=r.code?" ("+r.code+")":"",a="acquisition"===i?"Check that these inputs are readable, contained in the project and stable during capture.":"Check for build scripts or tools that modify captured inputs."
-;throw new Error("Build snapshot "+i+" failed for "+t.label+n+". "+a+" Retry the build.",{cause:r})}}
+;export function acquisitionSpaceError(t,e,i){const r=t.dest??t.path??e
+;return new Error("Build snapshot acquisition failed for "+i+' (ENOSPC). Insufficient storage space at "'+r+'". Free space on that volume and retry the build.',{
+cause:t})}async function d(t,e,i,n,a){try{return await a()}catch(a){if(e.throwIfAborted(),
+"acquisition"===i&&"ENOSPC"===a.code)throw acquisitionSpaceError(a,r.join(n,t.prefix),t.label)
+;const o=a.code?" ("+a.code+")":"",s="acquisition"===i?"Check that these inputs are readable, contained in the project and stable during capture.":"Check for build scripts or tools that modify captured inputs."
+;throw new Error("Build snapshot "+i+" failed for "+t.label+o+". "+s+" Retry the build.",{cause:a})}}
 async function f(e,i,n,a){try{await t.rename(e,i)}catch(t){if("ENOENT"===t.code)return null;throw t}try{
 if(await t.realpath(i)!==i)return null;let e;try{e=JSON.parse(await t.readFile(r.join(i,"identity.json"),"utf8"))
 }catch(t){if("ENOENT"===t.code||t instanceof SyntaxError)return null;throw t}const o=r.join(i,"tree")
@@ -37,19 +40,19 @@ export async function captureFiles(e,i,a,u,p){
 const w=r.join(a.local,"snapshot-dependencies"),h=(await t.stat(i)).dev===(await t.stat(a.local)).dev
 ;if(h&&(await t.mkdir(w,{recursive:!0
 }),await t.realpath(w)!==w))throw new Error("Build snapshot dependency cache must be a plain tool-owned directory.")
-;const g=[];for(const t of u)g.push({scope:t,...await d(t,p,"acquisition",()=>o(e,t,p))})
+;const g=[];for(const t of u)g.push({scope:t,...await d(t,p,"acquisition",i,()=>o(e,t,p))})
 ;const y=new Set(g.flatMap(t=>[...t.entries.keys()]));for(const t of g){const{scope:o,entries:c,generation:l}=t
-;await d(o,p,"acquisition",async()=>{const d=[...c.values()].filter(t=>"link"===t.kind)
+;await d(o,p,"acquisition",i,async()=>{const d=[...c.values()].filter(t=>"link"===t.kind)
 ;if(d.some(t=>!y.has(t.target)))throw new Error("An input link points outside the selected inputs.")
 ;if(o.prefix&&c.size&&h&&("win32"!==process.platform||!d.length)){const e=n(o.prefix);t.slot=r.join(w,e),
 t.parked=r.join(a.staging,"dependency-"+e),t.destination=r.join(i,o.prefix)}
 t.cachedDigest=t.slot&&await f(t.slot,t.parked,t.destination,l),t.cachedDigest||await s(e,i,c,p)})}for(const r of g){
-const{scope:n,entries:a,cachedDigest:f}=r;await d(n,p,"acquisition",async()=>{let d=await o(i,n,p,!0)
+const{scope:n,entries:a,cachedDigest:f}=r;await d(n,p,"acquisition",i,async()=>{let d=await o(i,n,p,!0)
 ;if(!f||f===d.digest&&c(a,d.entries)||(await t.rm(r.destination,{recursive:!0}),await s(e,i,a,p),d=await o(i,n,p,!0)),
 !c(a,d.entries))throw new Error("The captured tree differs from the input inventory.");r.digest=d.digest})}
-for(const{scope:t,generation:i,digest:r}of g)await d(t,p,"acquisition",async()=>{const n=await o(e,t,p,!0)
-;if(n.generation!==i||n.digest!==r)throw new Error("Inputs changed during capture.")});let m=!1;return{
+for(const{scope:t,generation:r,digest:n}of g)await d(t,p,"acquisition",i,async()=>{const i=await o(e,t,p,!0)
+;if(i.generation!==r||i.digest!==n)throw new Error("Inputs changed during capture.")});let m=!1;return{
 source:g[0].digest,dependencies:g.slice(1).map(({scope:t,digest:e})=>[t.prefix,e]),async verify(){
-for(const{scope:t,digest:e}of g)await d(t,p,"integrity verification",async()=>{
+for(const{scope:t,digest:e}of g)await d(t,p,"integrity verification",i,async()=>{
 if((await o(i,t,p,!0)).digest!==e)throw new Error("Captured inputs changed during execution.")});m=!0},async recycle(){
 if(m)for(const t of g)t.slot&&await l(t,i)}}}

@@ -97,21 +97,21 @@
                   "buildweave",
                   "distribution_sha256"
                 ],
-                "value": "c1acdae136f1c3974b5ee1db3463a27abe2295f5a98b99585243db27cb7516b9"
+                "value": "5f8a72e4121a314cda7f75b1f2722207a95ca645eb4222d4a205ef48590a2aa3"
               },
               {
                 "path": [
                   "buildweave",
                   "executable_sha256"
                 ],
-                "value": "36e633d43088237bf0d70786895636ddfe5c8276c7d2b9f9170d2968c4a15389"
+                "value": "60307f878df2a621b4c7d99bc5d218ab53e9d19644f9dab6180b8bfeee7946b8"
               },
               {
                 "path": [
                   "buildweave",
                   "gui_executable_sha256"
                 ],
-                "value": "2e535052f37ac447cedb34d76923cb8cac322f47fc186737f863314156132168"
+                "value": "8b28c52a3ce49746ba293e1a476ca715ea024e2c2400e2be2431c6af9b5fae59"
               },
               {
                 "path": [
@@ -146,14 +146,14 @@
                   "buildweave",
                   "review_sha256"
                 ],
-                "value": "57a2b8ba3cdd2041817d313518547dd3ef1ef454ac8ab78abb6d8c331d39c50b"
+                "value": "822c1b1361fb49d172274b706b9a6076b4cc498853a83c6e20eda95a40d87e7d"
               },
               {
                 "path": [
                   "buildweave",
                   "revision"
                 ],
-                "value": "09766b4bce236018eeb8890593dd1b4e9ef7d227"
+                "value": "00d603488a66aaf17aa51d94a4b5673f81b9ba65"
               },
               {
                 "path": [
@@ -174,7 +174,7 @@
                   "buildweave.content_identity",
                   "sha256"
                 ],
-                "value": "cfcf14643e3d5d578dc3c10f7ecac9ed6453c197f47742a75214d89b758a327b"
+                "value": "1493d9d41fb021cef38765f393f1bb40b2b4457121cccd4e2b6d86ae86b7e096"
               },
               {
                 "path": [
@@ -188,7 +188,7 @@
                   "buildweave.files",
                   "0587fb6e7b4af3f9d0cc2d31324fefd01fbf4fb00eb065327dbb81bb5eea665d"
                 ],
-                "value": "fb5c2d60b513086edaa12ba8d4e408922a89212d6711208ac5143afc4b0f587b"
+                "value": "56164d2989e6e2a39a5c7f12890f44934756a74910a6eefa9d253587f859708d"
               },
               {
                 "path": [
@@ -230,7 +230,7 @@
                   "buildweave.files",
                   "1cf04134c35fdc2091b90810bd2f2a2ba05e08e2aa7e06d0251ea687c91baafa"
                 ],
-                "value": "8f55b9813b8040f71f7bcfdbeb84b91e2880df7f053f2d11015568131ebcbb1f"
+                "value": "2b19f507a2739dad97a4d42788c28b60d5316f050a22fd8bdd0b564e0c2f14f4"
               },
               {
                 "path": [
@@ -251,7 +251,7 @@
                   "buildweave.files",
                   "2ff1d45711d2dbe30b547aa9763537f3105764c02ce351ea171f31482fdbbe2a"
                 ],
-                "value": "2e535052f37ac447cedb34d76923cb8cac322f47fc186737f863314156132168"
+                "value": "8b28c52a3ce49746ba293e1a476ca715ea024e2c2400e2be2431c6af9b5fae59"
               },
               {
                 "path": [
@@ -279,7 +279,7 @@
                   "buildweave.files",
                   "45bcb4e5853421b40582899afc7498a8b51fad6875722b101bb359821c94b073"
                 ],
-                "value": "56aa2a923ef2ae18b554fbb0eb70b858a3eedda47ed2f72fc3f9c88bf15b2460"
+                "value": "2897a42e8b2c71072d1454c163cb10e8229c09b4187930b95cabd088501b29d9"
               },
               {
                 "path": [
@@ -300,14 +300,14 @@
                   "buildweave.files",
                   "5702c7f74a38f03d79f2ec8949aa77a5ff6a66949cba52d7992276f934be53e8"
                 ],
-                "value": "8942e0c9f36e2300f7ee2918b8238b8269466332821085ec29df888bca16406f"
+                "value": "86ef83eb9616d0a320d98637a5e555041752c2e47430c02c25daa010ff9f5ea9"
               },
               {
                 "path": [
                   "buildweave.files",
                   "5be447e105c50d15014dceaee6ff15b4ef2635c64c7ba93c22247a75e3426787"
                 ],
-                "value": "36e633d43088237bf0d70786895636ddfe5c8276c7d2b9f9170d2968c4a15389"
+                "value": "60307f878df2a621b4c7d99bc5d218ab53e9d19644f9dab6180b8bfeee7946b8"
               },
               {
                 "path": [

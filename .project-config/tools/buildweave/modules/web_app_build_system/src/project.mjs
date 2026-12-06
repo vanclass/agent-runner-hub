@@ -54,4 +54,4 @@ requireApplied:!0})
 ;if(!u.build.write||u.build.lib||u.build.ssr||u.build.watch)throw new Error("This launcher requires a finite Vite browser build with HTML output.")
 ;const v=t.join(o,"test-results"),j=!f.some(e=>e===v||l(v,e)),E=t.resolve(u.cacheDir)
 ;if(!l(o,E)||f.some(e=>E===e||l(E,e))||E===h||l(E,h))throw new Error("Vite cacheDir must be a dedicated generated directory inside the project for snapshot builds.")
-;return{output:h,cache:E,base:u.base.startsWith("/")?u.base:"/",excludeTestResults:j}}
+;return{output:h,cache:E,base:u.base.startsWith("/")?u.base:"/",excludeTestResults:j,sourceDirectories:f}}
