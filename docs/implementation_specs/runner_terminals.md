@@ -68,9 +68,9 @@ Focused Chromium coverage in `tests/e2e/log-viewport.mjs` exercises pointer trac
 
 ### Drag-copy selected log text
 
-`RunnerLogViewport.tsx` starts a browser drag from an already highlighted xterm region and reads the payload with xterm's `getSelection()`. [Single Entry](hub_logs.md#presentation-and-evidence) uses the browser's DOM text selection. Both use [logTextDrag.ts](../../src/hub/logTextDrag.ts) to prepare a plain-text copy payload and a translucent text preview. The browser owns the native drag and destination effect. A selection drag leaves the log contents and clipboard alone.
+`RunnerLogViewport.tsx` starts a browser drag from an already highlighted xterm region and reads the payload with xterm's `getSelection()`. [Single Entry](hub_logs.md#presentation-and-evidence) uses the browser's DOM text selection. Both use [logTextDrag.ts](../../src/hub/logTextDrag.ts) to give the browser a plain-text copy payload and a translucent bitmap. The browser and native drop target negotiate the effect, and native drag-image presentation depends on the destination and host. A selection drag leaves the log contents and clipboard alone.
 
-The [Chromium composer checks](../../tests/e2e/log-viewport.mjs) exercise selection, caret insertion and Undo/Redo in both controlled drafts. [Hub log presentation checks](../../tests/e2e/hub-log-presentation.spec.mjs) also verify that dragging preserves the DOM selection. Windows Hub file and shell-item drops use Wry's native handler, which rejects text-only drops before the composer receives them.
+The [Chromium composer checks](../../tests/e2e/log-viewport.mjs) exercise selection, caret insertion and Undo/Redo in both controlled drafts. [Hub log presentation checks](../../tests/e2e/hub-log-presentation.spec.mjs) also verify that dragging preserves the DOM selection. On Windows, Wry's native handler delivers filesystem paths from file and shell-item drops to the Hub attachment route. Its path-only callback runs after native classification, which rejects text-only objects before the composer receives a drop. The windowed WebView2 drop switch applies to the entire controller.
 
 ## Hub keyboard navigation
 
