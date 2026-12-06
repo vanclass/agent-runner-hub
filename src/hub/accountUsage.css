@@ -30,7 +30,11 @@
   min-width: 0; margin-inline-start: auto; color: var(--text); text-align: end;
   font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis;
 }
-.account-usage-time { font-variant-numeric: tabular-nums; }
+.account-usage-label { color: var(--text); }
+.account-usage-time {
+  min-width: 0; color: var(--muted); font-variant-numeric: tabular-nums;
+  overflow: hidden; text-overflow: ellipsis;
+}
 .account-usage-meter { height: 3px; margin: 1px 0 2px; overflow: hidden; border-radius: 4px; background: var(--hover); }
 .account-usage-meter > div { height: 100%; border-radius: inherit; background: var(--usage-fill); }
 .account-usage-quota[data-color='green'] { --usage-fill: var(--running); }
@@ -38,7 +42,6 @@
 .account-usage-quota[data-color='red'] { --usage-fill: var(--usage-low); }
 .account-usage-quota .account-usage-number { color: var(--usage-fill); }
 .account-usage-credits { align-items: center; }
-.account-usage-credits .account-usage-number { margin-inline-start: 0; text-align: start; }
 .account-usage-credits .reset-credit-use { flex: none; margin-inline-start: auto; padding: 1px 6px; }
 .hub .reset-credit-use, .reset-credit-actions button {
   border: 1px solid var(--border); border-radius: 5px; background: var(--inset);

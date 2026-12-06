@@ -244,7 +244,7 @@ export function registerAccountUsage({ test, expect, transport, configure, creat
     const claude = usage.locator('.account-usage-provider').filter({ has: page.getByRole('heading', { name: 'Claude' }) });
     await expect(codex.getByRole('listitem')).toHaveCount(1);
     await expect(codex).toContainText('Work account');
-    await expect(codex).toContainText('Reset credits2');
+    await expect(codex).toContainText('Reset credits 2 ·');
     await expect(codex).toContainText('<0.01');
     await expect(claude).toContainText('Side account');
     await expect(claude.getByRole('meter')).toHaveCount(1);
@@ -310,6 +310,21 @@ export function registerAccountUsage({ test, expect, transport, configure, creat
     await expect(row).toContainText('5d 3h');
     await expect(row.locator('.account-usage-credits')).toHaveCount(1);
     await expect(row.locator('.account-usage-credits')).toContainText('1 · 4d 8h');
+    const times = row.locator('.account-usage-time');
+    await expect(times).toHaveText(['· <1m', '· 5d 3h', '· 4d 8h']);
+    for (const time of await times.all()) {
+      const { label, muted, trailing, dot, fits } = await time.evaluate(node => ({
+        label: getComputedStyle(node.previousElementSibling).color,
+        muted: getComputedStyle(node.parentElement).color,
+        trailing: getComputedStyle(node).color,
+        dot: getComputedStyle(node.firstElementChild).color,
+        fits: getComputedStyle(node).whiteSpace === 'nowrap' && node.scrollWidth <= node.clientWidth,
+      }));
+      expect(label).not.toBe(muted);
+      expect(trailing).toBe(muted);
+      expect(dot).toBe(muted);
+      expect(fits).toBe(true);
+    }
     await expect(row.locator('[title*="observed"]')).toHaveCount(0);
 
     await refreshButton.click();

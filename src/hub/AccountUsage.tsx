@@ -24,6 +24,12 @@ function quotaColor(decimal: string, percent: number) {
   return percent > 40 ? 'green' : percent > 20 ? 'yellow' : 'red';
 }
 
+function UsageTime({ text, title }: { text: string; title?: string }) {
+  return <span className="account-usage-time" title={title}>
+    <span aria-hidden="true">{' \u00b7 '}</span>{text}
+  </span>;
+}
+
 function AccountQuota({ quota, observations, now }: {
   quota: typeof usageQuotas[number]; observations: Observations; now: number;
 }) {
@@ -38,8 +44,8 @@ function AccountQuota({ quota, observations, now }: {
     ? '0%' : `${measurement.value}%`;
   return <div className="account-usage-quota" data-color={quotaColor(measurement.value, percent)} title={title}>
     <div className="account-usage-value">
-      <span>{label}</span>
-      {typeof deadline === 'number' && <span className="account-usage-time">{remainingTime(deadline, now)}</span>}
+      <span className="account-usage-label">{label}</span>
+      {typeof deadline === 'number' && <UsageTime text={remainingTime(deadline, now)} />}
       <span className="account-usage-number">{value}</span>
     </div>
     <div className="account-usage-meter" role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100}
@@ -97,10 +103,11 @@ function AccountRow({ account, store, operations, now, onRemoved, openCredits }:
     {usageQuotas.map(quota => <AccountQuota key={quota.percent} quota={quota} observations={observations} now={now} />)}
     {typeof credits === 'number' && credits > 0 &&
       <div className="account-usage-value account-usage-credits">
-        <span>{t('accountUsage.resetCredits')}</span>
-        <span className="account-usage-number" title={expiryTime && t('accountUsage.expiresAt', { time: expiryTime })}>
-          {credits.toLocaleString(i18n.language)} · {expiryLabel(typeof expiry === 'number' ? expiry : null, !nonExpiring, now)}
+        <span className="account-usage-label">
+          {t('accountUsage.resetCredits')} {credits.toLocaleString(i18n.language)}
         </span>
+        <UsageTime text={expiryLabel(typeof expiry === 'number' ? expiry : null, !nonExpiring, now)}
+          title={expiryTime && t('accountUsage.expiresAt', { time: expiryTime })} />
         {operations.canUseCredit(account) && <button type="button" className="account-usage-use reset-credit-use"
           onClick={event => openCredits(account, event.currentTarget)}>{t('accountUsage.use')}</button>}
       </div>}
