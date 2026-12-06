@@ -1,11 +1,16 @@
 import { useCallback, useState } from 'react';
 import type { HubText } from './i18n';
 
-type OperationRow = { id: string; name: HubText; target: string; label: HubText };
-export type HubOperation = OperationRow & (
-  { status: 'pending' | 'running' } | { status: 'problem'; detail?: HubText }
-);
+export type HubOperation = {
+  id: string; name: HubText; target: string; label: HubText;
+  status: 'pending' | 'running' | 'problem';
+  fullTarget?: string;
+  progress?: { completed?: number; total?: number };
+  cancel?: { label: HubText; run: () => void };
+  detail?: HubText;
+};
 export type HubOperationUpdate = HubOperation | { id: string; status: 'settled' };
+export type ReviseHubOperation = (id: string, project: (row?: HubOperation) => HubOperation | undefined) => void;
 
 export function useHubOperations() {
   const [rows, setRows] = useState<ReadonlyMap<string, HubOperation>>(() => new Map());
@@ -19,12 +24,17 @@ export function useHubOperations() {
       return next;
     });
   }, []);
-  const dismiss = useCallback((id: string) => {
+  const revise = useCallback<ReviseHubOperation>((id, project) => {
     setRows(previous => {
+      const current = previous.get(id);
+      const row = project(current);
+      if (row === current) return previous;
       const next = new Map(previous);
-      next.delete(id);
+      if (row) next.set(id, row);
+      else next.delete(id);
       return next;
     });
   }, []);
-  return { rows, update, dismiss };
+  const dismiss = useCallback((id: string) => revise(id, () => undefined), [revise]);
+  return { rows, update, revise, dismiss };
 }

@@ -52,7 +52,10 @@ async function exportTransport(page, transport) {
     });
     native.invoke = async (command, args) => {
       if (command === 'workload_management_open') { fixture.windowCalls.push(args); return; }
-      if (command === 'workload_management_connect') return [1, ['inventory', 'export.prepare', 'export.start', 'operations.get']];
+      if (command === 'workload_management_connect') {
+        if (fixture.holdConnect) await new Promise(resolve => { fixture.releaseConnect = resolve; });
+        return [1, ['inventory', 'export.prepare', 'export.start', 'export.cancel', 'operations.get']];
+      }
       if (command === 'workload_management_request') {
         const { method, params } = args;
         fixture.requests.push(args);
@@ -62,12 +65,21 @@ async function exportTransport(page, transport) {
           if (fixture.holdStart) await new Promise(resolve => { fixture.releaseStart = resolve; });
           if (fixture.collision && !params.strategy) return { outcome: 'decision_required', result: plan };
           if (fixture.rejectStart) return { outcome: 'rejected', diagnostic: { failure_code: 'WORKLOAD_EXPORT_BUSY' } };
-          return { outcome: 'accepted', result: { operation_id: 'exact-operation' } };
+          const operationId = fixture.uniqueOperations ? 'operation-' + ++fixture.uniqueOperations : 'exact-operation';
+          return { outcome: 'accepted', result: { operation_id: operationId } };
         }
-        if (method === 'operations.get') return { outcome: 'success', result: {
-          operation_id: 'exact-operation', kind: 'export', state: fixture.archive ? 'settled' : 'running',
-          ...(fixture.archive && { result: { status: 'success', archive: fixture.archive } }),
-        } };
+        if (method === 'export.cancel') return fixture.cancelError
+          ? { outcome: 'rejected', diagnostic: { failure_code: 'CANCEL_REJECTED', actual_result: fixture.cancelError } }
+          : { outcome: 'success', result: { cancellation_requested: true } };
+        if (method === 'operations.get') {
+          if (fixture.observationLost === params.operation_id) throw new Error('Original export connection lost');
+          const result = fixture.operationResults?.[params.operation_id] ?? fixture.settlement
+            ?? (fixture.archive && { status: 'success', archive: fixture.archive });
+          return { outcome: 'success', result: {
+            operation_id: params.operation_id, kind: 'export', state: result ? 'settled' : fixture.state ?? 'running',
+            ...fixture.progress, can_cancel: fixture.canCancel, result,
+          } };
+        }
       }
       if (command === 'desktop_notification_displays') return [{ number: 2, primary: false, name: 'DISPLAY6' }];
       if (command === 'desktop_notifications_settings') { fixture.settings = args.settings; return; }
@@ -92,6 +104,15 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
   test('active Issue Run can export without management and the ZIP notification survives tab removal', async ({ page }) => {
     await exportTransport(page, transport);
     await configure(page);
+    await page.evaluate(async () => {
+      const { HubWorkNotifications } = await import('/src/hub/HubWorkNotifications.ts');
+      const notify = HubWorkNotifications.prototype.notify;
+      window.exportFixture.soundCategories = [];
+      HubWorkNotifications.prototype.notify = function (category) {
+        window.exportFixture.soundCategories.push(category);
+        return notify.call(this, category);
+      };
+    });
     await create(page);
     const id = await activeFixtureSession(page);
     const row = page.locator('.runner-row').first();
@@ -104,18 +125,45 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     });
     await openTabMenu(row);
     await expect(exportItem).toBeVisible();
-    await page.evaluate(() => { window.exportFixture.holdStart = true; });
+    const geometry = () => page.evaluate(() => ['.workspace', '.terminal-host', '.xterm-screen'].map(selector =>
+      document.querySelector(selector).getBoundingClientRect().toJSON()));
+    const baseline = await geometry();
+    await page.evaluate(() => Object.assign(window.exportFixture, { holdConnect: true, holdStart: true, state: 'queued' }));
     await exportItem.click();
+    const panel = page.locator('.hub-operation-panel');
+    const operation = panel.locator('[data-operation-id]');
+    await expect(panel).toHaveAttribute('data-expanded', 'false');
+    const operationId = await operation.getAttribute('data-operation-id');
+    expect(operationId).toMatch(/^workload-export:runner-tab:/);
+    await panel.locator('.operation-toggle').click();
+    await operation.locator('.operation-row').click();
+    await expect(operation.locator('.operation-detail')).toContainText('Preparing');
+    await expect(operation.locator('.operation-name')).toHaveText('Export ZIP');
+    await expect(operation.locator('.operation-target')).toHaveText('Runner 1');
+    await expect(page.locator('.workload-export-status')).toHaveCount(0);
+    await expect.poll(geometry).toEqual(baseline);
+    await page.evaluate(() => window.exportFixture.releaseConnect());
     await expect.poll(() => page.evaluate(() => !!window.exportFixture.releaseStart)).toBe(true);
+    await page.evaluate(() => window.exportFixture.releaseStart());
+    await expect(operation.locator('.operation-state')).toHaveText('Waiting');
+    await expect(operation.getByRole('progressbar')).toHaveCount(0);
+    await page.evaluate(() => Object.assign(window.exportFixture, { state: 'running', progress: { completed: 2, total: 5 } }));
+    await expect(operation.getByRole('progressbar')).toHaveAttribute('value', '2');
+    await expect(operation).toHaveAttribute('data-operation-id', operationId);
+    await expect(operation.locator('.operation-detail')).toContainText('ir-17');
+    await expect.poll(geometry).toEqual(baseline);
     await page.locator('.nav-row.single-entry').click();
     const archive = 'C:\\exports\\exact (2).zip';
     await page.evaluate(path => {
       window.exportFixture.archive = path;
-      window.exportFixture.releaseStart();
     }, archive);
     const result = () => page.evaluate(() => window.exportFixture.result);
     await expect.poll(result).toMatchObject({ archive, outcome: 'success', operationId: 'exact-operation',
       requestId: expect.any(String), sourceTabName: 'Runner 1' });
+    await expect(panel).toHaveCount(0);
+    await expect.poll(() => page.evaluate(() => window.exportFixture.soundCategories)).toEqual(['workCompleted']);
+    await expect.poll(() => page.evaluate(() => window.__nativeFixture.logRecords.filter(record =>
+      record.component === 'workload' && record.operation === 'export.start').map(record => record.actual))).toEqual(['success']);
     expect(await page.evaluate(() => window.exportFixture.requests.filter(item => item.method.startsWith('export.'))))
       .toMatchObject([{ method: 'export.start', params: {
         scope: { kind: 'issue_runs' }, workload: { kind: 'issue_runs', identity: 'ir-17' },
@@ -167,16 +215,102 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     }, id);
     await expect(exportItem).toBeVisible();
     await exportItem.click();
-    await expect(page.locator('.workload-export-status [data-status="running"]')).toBeVisible();
+    const panel = page.locator('.hub-operation-panel');
+    const active = panel.locator('[data-status="running"]');
+    await panel.locator('.operation-toggle').click();
+    await expect(active).toBeVisible();
+    const operationId = await active.getAttribute('data-operation-id');
     await publishExportWork(page, id, 5, 'succeeded', { ...taskB, started_event_id: 4, terminal: true, outcome: 'succeeded' });
     await publishExportWork(page, id, 2, 'succeeded', taskA);
     await page.evaluate(() => { window.exportFixture.rejectStart = true; });
     await tabAction(row, 'export');
-    await expect(page.locator('.workload-export-status').filter({ hasText: 'Rejected' })).toContainText('WORKLOAD_EXPORT_BUSY');
-    await expect(page.locator('.workload-export-status [data-status="running"]')).toBeVisible();
+    const problem = panel.locator('[data-status="problem"]');
+    await problem.locator('.operation-row').click();
+    await expect(problem).toContainText('WORKLOAD_EXPORT_BUSY');
+    await expect(panel.locator('.operation-target')).toHaveText(['Runner 1', 'Runner 1']);
+    await expect(panel.locator('[data-operation-id]').first()).toHaveAttribute('data-operation-id', operationId);
+    await expect(active).toBeVisible();
+    await problem.getByRole('button', { name: 'Remove from list' }).click();
+    await expect(active).toHaveAttribute('data-operation-id', operationId);
     const requests = () => page.evaluate(() => window.exportFixture.requests.filter(({ method }) => method !== 'operations.get'));
     await expect.poll(requests).toMatchObject([{ method: 'inventory', params: { scope, view: 'export' } },
       ...Array.from({ length: 2 }, () => ({ method: 'export.start', params: { scope, workload } }))]);
+  });
+
+  test('Runner tab export keeps the active row through cancellation failure and acknowledgement', async ({ page }) => {
+    await exportTransport(page, transport);
+    await configure(page);
+    await create(page);
+    await publishExportWork(page, await activeFixtureSession(page), 1, 'active');
+    await tabAction(page.locator('.runner-row').first(), 'export');
+    const panel = page.locator('.hub-operation-panel');
+    const operation = panel.locator('[data-operation-id]');
+    await panel.locator('.operation-toggle').click();
+    await operation.locator('.operation-row').click();
+    const id = await operation.getAttribute('data-operation-id');
+    const cancel = operation.getByRole('button', { name: 'Cancel Export', exact: true });
+    await expect(operation).toHaveAttribute('data-status', 'running');
+    await expect(cancel).toHaveCount(0);
+    await page.evaluate(() => Object.assign(window.exportFixture, { canCancel: true, cancelError: 'Exact rejection' }));
+    await cancel.click();
+    await expect(operation).toContainText('CANCEL_REJECTED');
+    await expect(operation).toContainText('Exact rejection');
+    await expect(operation).toHaveAttribute('data-status', 'running');
+    await page.evaluate(() => { window.exportFixture.cancelError = undefined; });
+    await cancel.click();
+    await expect.poll(() => page.evaluate(() => window.exportFixture.result)).toMatchObject({ method: 'export.cancel', outcome: 'success' });
+    await expect(operation).toHaveAttribute('data-operation-id', id);
+    expect(await page.evaluate(() => window.exportFixture.requests.filter(({ method }) => method === 'export.cancel')))
+      .toEqual(Array.from({ length: 2 }, () => ({ connectionId: 1, method: 'export.cancel', params: { operation_id: 'exact-operation' } })));
+    await page.evaluate(() => { window.exportFixture.settlement = { status: 'cancelled' }; });
+    await expect(panel).toHaveCount(0);
+  });
+
+  test('independent export and restart rows retain registration order through partial and unknown outcomes', async ({ page }) => {
+    await exportTransport(page, transport);
+    await configure(page);
+    await page.evaluate(async () => {
+      window.exportFixture.uniqueOperations = 1;
+      const { RunnerRestarts } = await import('/src/hub/RunnerRestarts.ts');
+      const request = RunnerRestarts.prototype.request;
+      RunnerRestarts.prototype.request = function () {
+        return request.call(this, [{ id: 'held', name: 'Runner 1', ready: () => true,
+          restart: () => new Promise(resolve => { window.finishExportTestRestart = resolve; }) }]);
+      };
+    });
+    await create(page);
+    await publishExportWork(page, await activeFixtureSession(page), 1, 'active');
+    const row = page.locator('.runner-row').first();
+    await tabAction(row, 'export');
+    await openAppEntry(page, 'runner', 'restart-all');
+    await tabAction(row, 'export');
+    const panel = page.locator('.hub-operation-panel');
+    const operations = panel.locator('[data-operation-id]');
+    await panel.locator('.operation-toggle').click();
+    await expect(operations.locator('.operation-name')).toHaveText(['Export ZIP', 'Runner restart', 'Export ZIP']);
+    const ids = () => operations.evaluateAll(rows => rows.map(row => row.dataset.operationId));
+    const original = await ids();
+    expect(new Set(original).size).toBe(3);
+    await expect(operations.locator('.operation-target')).toHaveText(['Runner 1', 'Runner 1', 'Runner 1']);
+    await expect(operations.last()).toHaveAttribute('data-status', 'running');
+    await page.evaluate(() => {
+      window.exportFixture.operationResults = { 'operation-2': { status: 'partial', failure_code: 'EXPORT_PARTIAL',
+        recommended_action: 'Inspect the original archive', diagnostic: { reason: 'Source disappeared' } } };
+      window.exportFixture.observationLost = 'operation-3';
+    });
+    await expect(panel.locator('.operation-problems')).toHaveText('!2');
+    expect(await ids()).toEqual(original);
+    await operations.first().locator('.operation-row').click();
+    await expect(operations.first()).toContainText('EXPORT_PARTIAL');
+    await expect(operations.first()).toContainText('Source disappeared');
+    await operations.last().locator('.operation-row').click();
+    await expect(operations.last()).toContainText('Outcome unknown');
+    await expect(operations.last()).toContainText('Original export connection lost');
+    await operations.last().getByRole('button', { name: 'Remove from list' }).click();
+    expect(await ids()).toEqual(original.slice(0, 2));
+    await page.evaluate(() => window.finishExportTestRestart('restarted'));
+    await expect(operations).toHaveCount(1);
+    expect(await ids()).toEqual(original.slice(0, 1));
   });
 
   for (const choice of ['numbered', 'overwrite', 'cancel']) {
@@ -192,6 +326,9 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
       await tabAction(row, 'export');
       const dialog = page.getByRole('dialog', { name: 'Export ZIP' });
       await expect(dialog).toBeVisible();
+      const panel = page.locator('.hub-operation-panel');
+      const operation = panel.locator('[data-operation-id]');
+      const operationId = await operation.getAttribute('data-operation-id');
       await publishExportWork(page, id, 2, 'active', { observation_id: 'terminal:2', started_event_id: 2,
         work_id: { kind: 'direct_turn', id: 'new-work', original_session_id: 'new-session' } });
       const label = { numbered: 'Create Numbered Copy', overwrite: 'Replace Existing ZIP', cancel: 'Cancel' };
@@ -201,6 +338,11 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
       const expected = [{ identity: 'original-session', strategy: null }];
       if (choice !== 'cancel') expected.push({ identity: 'original-session', strategy: choice });
       await expect.poll(starts).toEqual(expected);
+      if (choice === 'cancel') await expect(panel).toHaveCount(0);
+      else {
+        await expect(operation).toHaveAttribute('data-operation-id', operationId);
+        await expect(operation).toHaveAttribute('data-status', 'running');
+      }
       expect(await page.evaluate(() => window.exportFixture.windowCalls)).toMatchObject([{ root: expect.any(String) }]);
     });
   }

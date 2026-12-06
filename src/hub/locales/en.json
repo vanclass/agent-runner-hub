@@ -163,6 +163,7 @@
     "cleanScope": "Clean Scope",
     "cleanExtended": "Extended Cleanup",
     "cancelExport": "Cancel Export",
+    "exportCancelResult": "Cancel Export · {{status}}\n{{detail}}",
     "cancelWaiting": "Cancel Waiting Cleanup",
     "cancelProject": "Cancel Project’s Waiting Cleanup",
     "editTag": "Edit Tag",
@@ -485,6 +486,10 @@
     "copy": "Copy",
     "copied": "Copied",
     "dismiss": "Remove from list",
+    "preparing": "Preparing",
+    "progress": "{{completed}} / {{total}} completed",
+    "completed": "{{completed}} completed",
+    "total": "{{total}} total",
     "status": {"pending": "Pending", "running": "Running"}
   },
   "restart": {

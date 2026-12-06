@@ -34,7 +34,8 @@ function settledOutcome(operation: Operation) {
   return 'partial';
 }
 
-export function useWorkloadOperations(connection?: WorkloadLink, onChange?: (change: WorkloadChange) => void) {
+export function useWorkloadOperations(connection?: WorkloadLink, onChange?: (change: WorkloadChange) => void,
+  onActivity?: (item: Activity) => void) {
   const management = !!onChange;
   const [log, setLog] = useState<Activity[]>([]);
   const [bulkReservations, setBulkReservations] = useState<{ connectionId: number; rows: Reservation[] }>();
@@ -59,16 +60,12 @@ export function useWorkloadOperations(connection?: WorkloadLink, onChange?: (cha
   }
 
   function record(item: Activity, notify = false) {
-    setLog(previous => {
-      if (!management) {
-        const rest = previous.filter(entry => entry.id !== item.id &&
-          (entry.method !== item.method || entry.requestId !== item.requestId));
-        return activeActivity(item) || item.diagnostic || item.operation?.result?.failure_code ? [item, ...rest] : rest;
-      }
-      return previous.some(entry => entry.id === item.id)
+    onActivity?.(item);
+    if (management) {
+      setLog(previous => previous.some(entry => entry.id === item.id)
         ? previous.map(entry => entry.id === item.id ? item : entry)
-        : [item, ...previous];
-    });
+        : [item, ...previous]);
+    }
     if (notify) {
       const effect = item.operation?.result ?? item.operation?.results?.find(result => result.failure_code);
       const archive = item.method === 'export.start' && item.operation?.state === 'settled'

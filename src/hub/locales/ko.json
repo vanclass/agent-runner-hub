@@ -163,6 +163,7 @@
     "cleanScope": "이 범위 정리",
     "cleanExtended": "확장 정리",
     "cancelExport": "내보내기 취소",
+    "exportCancelResult": "내보내기 취소 · {{status}}\n{{detail}}",
     "cancelWaiting": "대기 중인 정리 취소",
     "cancelProject": "프로젝트의 대기 중인 정리 취소",
     "editTag": "태그 편집",
@@ -485,6 +486,10 @@
     "copy": "복사",
     "copied": "복사됨",
     "dismiss": "목록에서 제거",
+    "preparing": "준비 중",
+    "progress": "{{total}}개 중 {{completed}}개 완료",
+    "completed": "{{completed}}개 완료",
+    "total": "총 {{total}}개",
     "status": {"pending": "대기", "running": "실행 중"}
   },
   "restart": {

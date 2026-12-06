@@ -10,11 +10,11 @@
   --workload-good-bg: #203128;
   --workload-warning-bg: #352d20;
 }
-:is(.workload-management, .hub .workload-dialog, .hub .workload-export-status) :is(button, select, input) {
+:is(.workload-management, .hub .workload-dialog) :is(button, select, input) {
   min-height: 32px; border: 1px solid var(--border); border-radius: 6px;
   padding: 5px 9px; background: var(--surface); color: var(--text);
 }
-:is(.workload-management, .hub .workload-dialog, .hub .workload-export-status) :is(button, select, input, summary):focus-visible {
+:is(.workload-management, .hub .workload-dialog) :is(button, select, input, summary):focus-visible {
   outline: 2px solid var(--focus); outline-offset: -2px;
 }
 .workload-management button:not(:disabled):hover { background: var(--hover); }
@@ -23,10 +23,6 @@
   background: var(--selected); color: var(--selected-text);
 }
 :is(.workload-management, .hub .workload-dialog) .workload-danger { color: var(--workload-danger); background: var(--workload-danger-bg); }
-.workload-export-status {
-  display: flex; align-items: center; flex-wrap: wrap; gap: 6px;
-  padding: 4px 12px; border-bottom: 1px solid var(--border);
-}
 .workload-header {
   padding: 15px 18px 11px; border-bottom: 1px solid var(--border); background: var(--toolbar);
 }

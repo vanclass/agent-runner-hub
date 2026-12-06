@@ -21,7 +21,7 @@ function OperationPanel({ rows, dismiss, focusWorkspace }: PanelProps) {
   const [selected, setSelected] = useState<{ id: string; opener: HTMLButtonElement }>();
   const toggle = useRef<HTMLButtonElement>(null);
   const listId = useId();
-  const problemCount = Array.from(rows.values()).filter(row => row.status === 'problem').length;
+  const problemCount = Array.from(rows.values()).filter(row => row.status === 'problem' || row.detail).length;
   const countLabel = t('operations.count', { count: rows.size });
   const problemLabel = t('operations.problems', { count: problemCount });
   const toggleLabel = t(expanded ? 'operations.collapse' : 'operations.expand');
@@ -59,7 +59,7 @@ function OperationPanel({ rows, dismiss, focusWorkspace }: PanelProps) {
           }
         }}>
           <button type="button" className="operation-row" aria-expanded={open}
-            title={row.target} onClick={event => open
+            title={row.fullTarget ?? row.target} onClick={event => open
               ? closeDetail(false) : setSelected({ id: row.id, opener: event.currentTarget })}>
             <span className="operation-icon" role="img" aria-label={label}>
               {row.status === 'problem' && <span aria-hidden="true">⚠</span>}
@@ -68,10 +68,15 @@ function OperationPanel({ rows, dismiss, focusWorkspace }: PanelProps) {
             <span className="operation-target">{row.target}</span>
           </button>
           {open && <div className="operation-detail">
-            <div className="operation-full-target">{row.target}</div>
+            <div className="operation-full-target">{row.fullTarget ?? row.target}</div>
             <div className="operation-state">{label}</div>
-            {row.status === 'problem' &&
-              <OperationDiagnostic detail={tr(row.detail)} onClose={() => closeDetail(false)} onDismiss={() => closeDetail(true)} />}
+            {row.progress && <OperationProgress {...row.progress} />}
+            {row.cancel && <div className="operation-detail-actions">
+              <button type="button" onClick={row.cancel.run}>{tr(row.cancel.label)}</button>
+            </div>}
+            {(row.detail || row.status === 'problem') &&
+              <OperationDiagnostic detail={tr(row.detail)} onClose={() => closeDetail(false)}
+                onDismiss={row.status === 'problem' ? () => closeDetail(true) : undefined} />}
           </div>}
         </li>;
       })}
@@ -79,13 +84,27 @@ function OperationPanel({ rows, dismiss, focusWorkspace }: PanelProps) {
   </section>;
 }
 
+function OperationProgress({ completed, total }: NonNullable<HubOperation['progress']>) {
+  const { t } = useHubTranslation();
+  if (completed == null && total == null) return null;
+  const label = completed == null ? t('operations.total', { total })
+    : total == null ? t('operations.completed', { completed })
+    : t('operations.progress', { completed, total });
+  return <div className="operation-progress">
+    <span>{label}</span>
+    {completed != null && total != null && total > 0 && completed >= 0 && completed <= total &&
+      <progress aria-label={label} value={completed} max={total} />}
+  </div>;
+}
+
 function OperationDiagnostic({ detail, onClose, onDismiss }: {
-  detail: string; onClose: () => void; onDismiss: () => void;
+  detail: string; onClose: () => void; onDismiss?: () => void;
 }) {
   const { t } = useHubTranslation();
   const [copy, setCopy] = useState<'ok' | 'failed'>();
   const close = useRef<HTMLButtonElement>(null);
-  useLayoutEffect(() => { close.current?.focus({ preventScroll: true }); }, []);
+  const terminal = !!onDismiss;
+  useLayoutEffect(() => { if (terminal) close.current?.focus({ preventScroll: true }); }, [terminal]);
 
   return <>
     <div className="operation-detail-actions">
@@ -97,7 +116,7 @@ function OperationDiagnostic({ detail, onClose, onDismiss }: {
           setCopy('ok');
         } catch { setCopy('failed'); }
       }}>{t('operations.copy')}</button>
-      <button type="button" onClick={onDismiss}>{t('operations.dismiss')}</button>
+      {onDismiss && <button type="button" onClick={onDismiss}>{t('operations.dismiss')}</button>}
     </div>
     {copy && <p role="status">{t(copy === 'ok' ? 'operations.copied' : 'preview.copyFailed')}</p>}
     <pre tabIndex={0}>{detail}</pre>

@@ -115,7 +115,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
   useEffect(() => sessions.retain(), [sessions]);
   const settleWorkloads = useHubWorkloadManagement(hubLog, workNotifications,
     desktopNotifications, { language, theme }, sessions, setSelectedId);
-  const { exportRecent, presentation: workloadExport } = useHubWorkloadExport();
+  const { exportRecent, dialog: workloadExport } = useHubWorkloadExport(operations.revise);
   const settleManagement = useCallback(async () => {
     await Promise.all([projectStatus.settle(), settleWorkloads()]);
   }, [projectStatus.settle, settleWorkloads]);

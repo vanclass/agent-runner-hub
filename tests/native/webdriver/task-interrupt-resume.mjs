@@ -155,7 +155,37 @@ async function verifyReplacementExport(browser, hub, original, runnerRoot, proje
   }, 'Resumed replacement Task Run did not expose Recent Workload export', subagentCompletionMs);
   await interruptTask(hub, observe);
   await suspended('resuspended');
-  return { original: original.session, replacement: replacement.session, tab: original.tab, target: project, reference, stages };
+  const exportPanel = await verifyTaskExportPanel(browser, hub, original.tab, reference.task_number);
+  return { original: original.session, replacement: replacement.session, tab: original.tab, target: project, reference, stages, exportPanel };
+}
+
+async function verifyTaskExportPanel(browser, hub, tab, taskNumber) {
+  const geometry = () => browser.execute(() => ['.shell-body', '.workspace', '.terminal-host', '.xterm-screen']
+    .map(selector => document.querySelector(selector).getBoundingClientRect().toJSON()));
+  const baseline = await geometry();
+  const { tabs, dom, logs } = hub;
+  const menuExport = '.hub-context-menu [data-context-item="export"]';
+  const panel = '.hub-operation-panel';
+  const row = '[data-operation-id^="workload-export:runner-tab:"]';
+  const sequence = (await logs.history()).records.at(-1)?.sequence ?? 0;
+  await tabs.openMenu(tab);
+  await dom.click(menuExport);
+  await hub.wait(() => dom.state(panel + ' .operation-toggle'), 'The Runner context-menu export did not register an operation');
+  assert.equal(await browser.execute(selector => document.querySelector(selector).dataset.expanded, panel), 'false');
+  await dom.click(panel + ' .operation-toggle');
+  await dom.click(row + ' .operation-row');
+  assert.match((await dom.state(row + ' .operation-full-target')).text, new RegExp('\\b' + taskNumber + '\\b'));
+  assert.equal(await dom.state('.workload-export-status'), null);
+  assert.deepEqual(await geometry(), baseline);
+  let receipt;
+  await hub.wait(async () => {
+    receipt = (await logs.history()).records.find(entry => entry.sequence > sequence && entry.operation === 'export.start');
+    return !!receipt;
+  }, 'No export outcome arrived in Hub Log', subagentCompletionMs);
+  assert.equal(receipt.actual, 'success', JSON.stringify(receipt));
+  assert.equal(await dom.state(row), null);
+  assert.deepEqual(await geometry(), baseline);
+  return { taskNumber, outcome: receipt.actual, workspaceAndTerminal: baseline };
 }
 
 export function taskInterruptCase(runnerRoot, project, tabMenu = false) {
