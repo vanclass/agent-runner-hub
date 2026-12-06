@@ -10,8 +10,8 @@ const koreanTitle = 'AgentRunnerHub — 임시 인스턴스';
 const tabList = async hub => (await hub.tabs.inventory()).domains.flatMap(domain => domain.tabs);
 const nativeWindow = (browser, action) => browser.execute(action =>
   window.__TAURI_INTERNALS__.invoke('plugin:window|' + action), action);
-const savedHubState = browser => browser.execute(() => ({
-  installation: localStorage.getItem('agent-runner-hub.installation'),
+const savedHubState = browser => browser.execute(async () => ({
+  installation: await window.__TAURI_INTERNALS__.invoke('runner_location_read'),
   preferences: localStorage.getItem('agent-runner-hub.preferences.v1'),
   workspace: localStorage.getItem('agent-runner-hub.workspace.v1'),
 }));
@@ -22,23 +22,31 @@ const appendFixtureEvent = (browser, code) => browser.execute(code => window.__T
     target: '', expected: 'confirmed-outcome', actual: 'ready', code, nextAction: '' } },
 }), code);
 
-async function install(hub, runnerRoot) {
-  await hub.installationPath(runnerRoot);
-  const state = await hub.verifyInstallation();
-  if (state.rejection) throw new BlockedPrerequisite('Installed Runner verification: ' + state.rejection);
-  assert.equal(state.open, false);
+const singleEntryPresented = browser => browser.execute(() =>
+  !!document.querySelector('.single-entry[aria-current="page"]')
+    && !document.querySelector('.installation-setup')
+    && !!document.querySelector('.add-runner:enabled'));
+
+async function migrate(hub, runnerRoot) {
+  await hub.browser.execute(location => localStorage.setItem('agent-runner-hub.installation', location), runnerRoot);
+  await hub.browser.refresh();
+  await hub.wait(async () => {
+    const rejection = await hub.browser.execute(() =>
+      document.querySelector('.installation-setup [role="alert"]')?.textContent);
+    if (rejection) throw new BlockedPrerequisite('Installed Runner verification: ' + rejection);
+    return singleEntryPresented(hub.browser);
+  }, 'Persistent Hub did not migrate its saved installation into Single Entry');
+  assert.ok(!(await hubStorageKeys(hub.browser)).includes('agent-runner-hub.installation'));
 }
 
 async function assertFresh(peer) {
   const hub = new HubActions(peer.browser);
   assert.equal((await peer.snapshot()).title, transientTitle);
   assert.deepEqual(await hubStorageKeys(peer.browser), []);
-  assert.equal((await hub.installationState()).open, true);
-  assert.equal((await hub.dom.state('.runner-location input')).value, '');
+  assert.equal(await singleEntryPresented(peer.browser), true);
   assert.equal((await hub.settings.appearance()).theme, 'light');
   assert.equal((await hub.settings.appearance()).language, 'en');
   assert.equal((await tabList(hub)).length, 0);
-  assert.equal(await peer.browser.execute(() => !!document.querySelector('.sidebar-groups')), false);
   assert.deepEqual(await hub.logs.history(), { records: [], issue: null });
   return hub;
 }
@@ -70,7 +78,7 @@ export function instanceStorage(runnerRoot) {
         return id;
       }, runnerRoot);
       await primary.settings.setTheme('black');
-      await install(primary, runnerRoot);
+      await migrate(primary, runnerRoot);
       assert.equal((await primary.settings.field('closeBehavior')).value, 'exit');
       assert.ok(sameInstallation((await primary.installationState()).saved, runnerRoot));
       await primary.wait(async () => (await tabList(primary)).some(row => row.id === tab),
@@ -85,10 +93,19 @@ export function instanceStorage(runnerRoot) {
 
       const transient = await openPeer();
       const hub = await assertFresh(transient);
+      await nativeWindow(transient.browser, 'show');
+      assert.equal(await nativeWindow(transient.browser, 'is_visible'), true);
+      assert.equal(await singleEntryPresented(transient.browser), true);
+      await nativeWindow(transient.browser, 'hide');
+      const rejectedWrite = await transient.browser.execute(async location => {
+        try { await window.__TAURI_INTERNALS__.invoke('runner_location_save', { location, migrate: false }); }
+        catch (reason) { return String(reason); }
+        return null;
+      }, runnerRoot);
+      assert.match(rejectedWrite, /only the persistent hub/i);
       await hub.settings.edit('language', 'ko');
       await hub.wait(async () => (await transient.snapshot()).title === koreanTitle, 'Missing localized native window title');
       await hub.settings.edit('language', 'en');
-      await install(hub, runnerRoot);
       assert.equal((await tabList(hub)).length, 0);
       await hub.settings.edit('confirmRemoval', false);
       assert.equal((await hub.settings.field('confirmRemoval')).checked, false);
@@ -138,6 +155,7 @@ export function instanceStorage(runnerRoot) {
         }]));
       });
       return { tab, originalLog, savedPreference: 'black', persistentTitle, transientTitle, koreanTitle,
+        legacyInstallationMigrated: true, displayedTransientSingleEntry: true, transientStoreWriteRejected: true,
         installedRunnerReachedReady: true, transientTabRemoved: true, transientRelaunchEmpty: true, transientObservedUsage,
         trayCloseRetainedWindowAndSession: true, defaultCloseSettledProcess: true };
     },

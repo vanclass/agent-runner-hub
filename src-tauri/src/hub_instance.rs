@@ -4,6 +4,8 @@ use std::{
     path::Path,
 };
 
+pub(crate) mod installation_location;
+
 pub enum Ownership {
     Persistent { _lease: File },
     Transient,

@@ -7,8 +7,8 @@ export const installationEntry = defineNativeCase({
   id: 'installation-entry', presentation: 'background', ready: readyHub,
   async run(browser) {
     const hub = new HubActions(browser);
-    const before = await browser.execute(() => ({ native: !!window.__TAURI_INTERNALS__,
-      saved: localStorage.getItem('agent-runner-hub.installation'),
+    const before = await browser.execute(async () => ({ native: !!window.__TAURI_INTERNALS__,
+      saved: await window.__TAURI_INTERNALS__.invoke('runner_location_read'),
       disabled: document.querySelector('.installation-verify').disabled }));
     assert.deepEqual(before, { native: true, saved: null, disabled: true });
     await hub.installationPath('relative-not-an-installation');

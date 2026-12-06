@@ -292,7 +292,7 @@ needed or implemented because the embedded provider exercised the required rende
 
 ## Actual Hub integration
 
-The Windows [instance-storage case](../../tests/native/webdriver/instance-storage.mjs) launches concurrent Hub processes in one isolated application-data scope with a separate owned WebDriver listener per process. It checks native window titles, transient settings and Runner usage, and persistent restoration while a transient process stays open. Select it with `npm run test:native:probe -- --case instance-storage --runner-root <installed-root>`. Each process follows the probe's nonactivating startup and owned Exit path.
+The Windows [instance-storage case](../../tests/native/webdriver/instance-storage.mjs) launches concurrent Hub processes in one isolated application-data scope with a separate owned WebDriver listener per process. It checks legacy migration, the transient Single Entry surface and Runner allocation, native write permission, and persistent restoration while a transient process stays open. Select it with `npm run test:native:probe -- --case instance-storage --runner-root <installed-root>`. Each process uses the probe's nonactivating window and owned Exit path.
 
 [`hub.mjs`](../../tools/native-probe/hub.mjs) composes explicitly selected native cases
 through the unchanged suite/environment. Installation rejection lives in

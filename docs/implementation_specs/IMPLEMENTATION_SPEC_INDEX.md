@@ -14,7 +14,7 @@
 
 ## 영역 등록부
 
-- Native startup ownership, transient windows and Hub persistence select [Hub storage and preferences](hub_preferences.md#independent-preference-storage). Source owners are [native instance ownership](../../src-tauri/src/hub_instance.rs), [frontend storage](../../src/hub/hubStorage.ts) and [native Hub Log](../../src-tauri/src/hub_log.rs). The [multi-instance native case](../../tests/native/webdriver/instance-storage.mjs) exercises Windows ownership handoff and isolation.
+- Native startup ownership, transient windows and Hub persistence select [Hub storage and preferences](hub_preferences.md#independent-preference-storage). Source owners are [native instance ownership](../../src-tauri/src/hub_instance.rs), [the shared installation-location store](../../src-tauri/src/hub_instance/installation_location.rs), [frontend storage](../../src/hub/hubStorage.ts) and [native Hub Log](../../src-tauri/src/hub_log.rs). The [multi-instance native case](../../tests/native/webdriver/instance-storage.mjs) exercises Windows ownership handoff, installation inheritance and isolation.
 
 - [Hub account usage and sidebar management groups](account_usage.md) covers in-memory usage observations, cross-session tracking, freshness, removal and group visibility and placement. Owners are the [native projection](../../src-tauri/src/desktop_terminal/account_usage.rs), [Hub store](../../src/hub/HubAccountUsage.ts), [Account Usage presentation](../../src/hub/AccountUsage.tsx) and [shared management groups](../../src/hub/SidebarGroup.tsx). Focused checks are the [Windows pipe fixture](../../src-tauri/tests/control_handles.rs), [Chromium tests](../../tests/e2e/account-usage.mjs) and [read-only native probe](../../tests/native/webdriver/runner-read-only.mjs).
 

@@ -11,11 +11,11 @@ export async function readyHub(browser) {
 }
 export async function observeHub(browser) {
   await readyHub(browser);
-  const initial = await browser.execute(() => ({ title: document.title, url: location.href,
+  const initial = await browser.execute(async () => ({ title: document.title, url: location.href,
     userAgent: navigator.userAgent, tauri: !!window.__TAURI_INTERNALS__,
     setupOpen: !!document.querySelector('.installation-setup[open]'),
     theme: document.querySelector('.hub')?.getAttribute('data-theme'),
-    savedInstallation: localStorage.getItem('agent-runner-hub.installation') }));
+    savedInstallation: await window.__TAURI_INTERNALS__.invoke('runner_location_read') }));
   assert.equal(initial.title, 'AgentRunnerHub');
   assert.match(initial.url, /^(?:https?:\/\/tauri\.localhost|tauri:\/\/localhost)\//);
   assert.equal(initial.tauri, true);

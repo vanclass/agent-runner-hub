@@ -168,6 +168,14 @@ async function transport(page, freshTarget, referenceOptions) {
       unregisterCallback: () => {},
       invoke: async (command, args) => {
         if (command === 'hub_instance_language') return;
+        if (command === 'runner_location_read' || command === 'runner_location_save') {
+          if (referenceOptions?.sharedInstallation) return window.fixtureInstallationStore(command, args);
+          const key = 'fixture.runner-installation-root';
+          if (command === 'runner_location_read') return sessionStorage.getItem(key);
+          if (args.migrate && sessionStorage.getItem(key) !== null) throw new Error('Installation already saved');
+          sessionStorage.setItem(key, args.location);
+          return;
+        }
         if (command === 'configure_hub_tray') {
           tray.configuration = args;
           tray.closeBehavior = args.closeBehavior;
@@ -966,7 +974,7 @@ test('invalid saved installation blocks restart prewarming until the user verifi
   await page.getByRole('button', { name: 'Verify and Start', exact: true }).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect.poll(() => page.evaluate(() => window.__nativeFixture.acknowledgements.length)).toBeGreaterThan(0);
-  expect(await page.evaluate(() => localStorage.getItem('agent-runner-hub.installation'))).toBe('/fixture/install');
+  expect(await page.evaluate(() => window.__TAURI_INTERNALS__.invoke('runner_location_read'))).toBe('/fixture/install');
   expect(await page.evaluate(() => window.__nativeFixture.count())).toBe(1);
 });
 

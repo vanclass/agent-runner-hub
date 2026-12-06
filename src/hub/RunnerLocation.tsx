@@ -1,33 +1,30 @@
 import { useHubTranslation, t, tr, errorText, type HubText } from './i18n';
 import { useEffect, useRef, useState } from 'react';
-import { resolveRunnerInstallation, savedRunnerLocation, saveRunnerLocation, type RunnerInstallation } from './runnerInstallation';
+import { persistRunnerLocation, resolveRunnerInstallation, type InstallationDraft, type RunnerInstallation } from './runnerInstallation';
 import { DirectoryInput } from './DirectoryInput';
 
 export type { RunnerInstallation } from './runnerInstallation';
 
-export function RunnerLocation({ installation, onChange, required = false }: {
+export function RunnerLocation({ installation, onChange, draft }: {
   installation: RunnerInstallation | null; onChange: (installation: RunnerInstallation) => void;
-  required?: boolean;
+  draft?: InstallationDraft;
 }) {
   useHubTranslation();
-  const [location, setLocation] = useState(() => installation?.root ?? savedRunnerLocation());
+  const [location, setLocation] = useState(installation?.root ?? draft?.location ?? '');
   const generation = useRef(0);
   const locationRef = useRef(location);
   locationRef.current = location;
-  useEffect(() => {
-    if (required && location.trim()) void verify();
-    return () => { ++generation.current; };
-  }, []);
+  useEffect(() => () => { ++generation.current; }, []);
   const [pending, setPending] = useState(false);
-  const [error, setError] = useState<HubText>('');
+  const [error, setError] = useState<HubText>(draft?.error ?? '');
   async function verify() {
     const request = ++generation.current;
     setPending(true); setError('');
     try {
       const result = await resolveRunnerInstallation(location);
       if (generation.current !== request) return;
-      saveRunnerLocation(result.root);
-      setLocation(result.root);
+      await persistRunnerLocation(result);
+      if (generation.current === request) setLocation(result.root);
       onChange(result);
     } catch (reason) { if (generation.current === request) setError(errorText(reason)); }
     finally { if (generation.current === request) setPending(false); }
@@ -42,7 +39,7 @@ export function RunnerLocation({ installation, onChange, required = false }: {
     {installation?.root === location && !pending && <p className="installation-success" role="status">{t('location.verified')}</p>}
     {error && <p role="alert">{tr(error)}</p>}
     <button className="installation-verify" type="submit" disabled={pending || !location.trim()}>
-      {t(pending ? 'location.verifying' : required ? 'setup.start' : 'location.verify')}
+      {t(pending ? 'location.verifying' : draft ? 'setup.start' : 'location.verify')}
     </button>
   </form>;
 }

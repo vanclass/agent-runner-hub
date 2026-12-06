@@ -42,8 +42,8 @@ export class HubActions {
   }
 
   installationState() {
-    return this.browser.execute(() => ({
-      saved: localStorage.getItem('agent-runner-hub.installation'),
+    return this.browser.execute(async () => ({
+      saved: await window.__TAURI_INTERNALS__.invoke('runner_location_read'),
       open: !!document.querySelector('.installation-setup[open]'),
       pending: document.querySelector('.runner-location')?.getAttribute('aria-busy') === 'true',
       verified: !!document.querySelector('.installation-success'),

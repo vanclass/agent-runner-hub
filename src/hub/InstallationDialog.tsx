@@ -1,5 +1,6 @@
 import { HubDialog } from './HubDialog';
 import { RunnerLocation } from './RunnerLocation';
+import type { InstallationDraft } from './runnerInstallation';
 import { LanguagePicker } from './LanguagePicker';
 import { ThemePicker } from './ThemePicker';
 import { t } from './i18n';
@@ -12,12 +13,12 @@ export function InstallationDialog({ installation, onVerified, onClose, setup }:
   onClose: () => void;
   setup?: Pick<ApplicationPreferences, 'theme' | 'onTheme' | 'onLanguage' | 'retentionDays' | 'onRetentionDays'
     | 'domainDisplay' | 'onDomainDisplay' | 'confirmRemoval' | 'onConfirmRemoval'
-    | 'allocationPolicy' | 'onAllocationPolicy'>;
+    | 'allocationPolicy' | 'onAllocationPolicy'> & { draft: InstallationDraft };
 }) {
   return <HubDialog className={setup ? 'installation-setup' : 'installation-dialog'} required={!!setup}
     title={t(setup ? 'setup.title' : 'location.installation')}
     description={t(setup ? 'setup.description' : 'setup.changeHelp')} onClose={onClose}>
-    <RunnerLocation installation={installation} required={!!setup} onChange={onVerified} />
+    <RunnerLocation installation={installation} draft={setup?.draft} onChange={onVerified} />
     {setup && <SetupPreferences {...setup} />}
   </HubDialog>;
 }

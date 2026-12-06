@@ -28,6 +28,7 @@ import { useHubProjectManagement } from './useHubProjectManagement';
 import { useHubWorkloadManagement } from './useHubWorkloadManagement';
 import { useHubWorkloadExport } from './useHubWorkloadExport';
 import { InstallationDialog } from './InstallationDialog';
+import { loadRunnerInstallation, type InstallationDraft, type RunnerInstallation } from './runnerInstallation';
 import { defaultShortcuts, useHubShortcuts } from './shortcuts';
 import type { RunnerView } from './model';
 import type { DomainDisplay, RunMode } from './RunnerNavigation';
@@ -69,11 +70,27 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
   const domains = sessions.navigation.project(allRunners, domainDisplay);
   const runners = domains.flatMap(domain => domain.runners);
   const installation = sessions.poolSnapshot.installation;
-  const [setupRequired, setSetupRequired] = useState(true);
+  const [setup, setSetup] = useState<InstallationDraft | null>();
+  const setupRequired = setup !== null;
   const [shortcuts, setShortcuts] = useState(preferences.value.shortcuts ?? defaultShortcuts);
   const [soundSelections, setSoundSelections] = useState(preferences.notificationSounds);
   const [soundPlayer] = useState(() => new NotificationSoundPlayer());
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const admitInstallation = useCallback((value: RunnerInstallation) => {
+    sessions.setInstallation(value);
+    setSetup(null);
+  }, [sessions]);
+  const startupInstallation = useRef<ReturnType<typeof loadRunnerInstallation>>();
+  useEffect(() => {
+    let active = true;
+    startupInstallation.current ??= loadRunnerInstallation();
+    void startupInstallation.current.then(result => {
+      if (!active) return;
+      if ('installation' in result) admitInstallation(result.installation);
+      else setSetup(result);
+    });
+    return () => { active = false; };
+  }, [admitInstallation]);
   const [theme, setTheme] = useState<'light' | 'black'>(preferences.value.theme);
   const language = preferences.value.language;
   const closeBehavior = preferences.closeBehavior;
@@ -174,8 +191,8 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
       setTerminalTheme(value);
     },
     onVerified: value => {
-      sessions.setInstallation(value);
-      if (setupRequired) { setSetupRequired(false); setSelectedId(null); }
+      admitInstallation(value);
+      if (setupRequired) setSelectedId(null);
     },
   };
   return <div ref={dropHost} className="hub" data-theme={theme}>
@@ -190,7 +207,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
     {windowIssue && <p role="alert" className="runner-error">{tr(windowIssue)}</p>}
     {exitDialog}
     {workloadExport}
-    <div ref={workspace} className="shell-body">
+    {setup === undefined ? <p role="status">{t('location.verifying')}</p> : <div ref={workspace} className="shell-body">
       <Sidebar domains={domains} runners={allRunners} tabControls={sessions}
         managementGroups={[usageGroup]}
         selectedId={selectedId} onSelect={setSelectedId} onRename={rename}
@@ -211,9 +228,9 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
       <HubOperationPanel rows={operations.rows} dismiss={operations.dismiss}
         focusWorkspace={() => workspace.current?.querySelector<HTMLButtonElement>('.sidebar .single-entry')
           ?.focus({ preventScroll: true })} />
-    </div>
-    {setupRequired && <InstallationDialog installation={installation} onVerified={appPreferences.onVerified}
-      onClose={() => {}} setup={appPreferences} />}
+    </div>}
+    {setup && <InstallationDialog installation={installation} onVerified={appPreferences.onVerified}
+      onClose={() => {}} setup={{ ...appPreferences, draft: setup }} />}
     </AccountAvatarProvider>
   </div>;
 }

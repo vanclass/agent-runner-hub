@@ -1,5 +1,5 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
-import { hubStorage } from './hubStorage';
+import { transientHub } from './hubStorage';
 import { errorText, HubError, msg, type MessageKey } from './i18n';
 
 export type RunnerInstallation = { root: string; python: string };
@@ -24,13 +24,23 @@ export function launchFailure(location: string, reason: unknown, verifying = fal
     location, cause: !verifying && code === 'process-launch' ? '' : cause, code, diagnostic: errorText(reason),
   }) };
 }
-const storageKey = 'agent-runner-hub.installation';
+const legacyKey = 'agent-runner-hub.installation';
 
-export function savedRunnerLocation() {
-  try { return hubStorage.getItem(storageKey) ?? ''; } catch { return ''; }
-}
-export function saveRunnerLocation(root: string) {
-  try { hubStorage.setItem(storageKey, root); } catch { /* Verification remains valid for this window. */ }
+export type InstallationDraft = { location: string; error: ReturnType<typeof errorText> };
+
+export async function loadRunnerInstallation(): Promise<{ installation: RunnerInstallation } | InstallationDraft> {
+  let location = '';
+  try {
+    const saved = isTauri() ? await invoke<string | null>('runner_location_read') : null;
+    const migrate = saved === null && !transientHub;
+    location = saved ?? (migrate ? localStorage.getItem(legacyKey) ?? '' : '');
+    if (!location.trim()) return { location, error: '' };
+    const installation = await resolveRunnerInstallation(location);
+    if (migrate) await persistRunnerLocation(installation, true);
+    return { installation };
+  } catch (reason) {
+    return { location, error: errorText(reason) };
+  }
 }
 const resolving = new Map<string, Promise<RunnerInstallation>>();
 
@@ -44,4 +54,14 @@ export async function resolveRunnerInstallation(location: string) {
     .finally(() => resolving.delete(key));
   resolving.set(key, request);
   return request;
+}
+
+export async function persistRunnerLocation(installation: RunnerInstallation, migrate = false) {
+  if (transientHub) return;
+  try {
+    await invoke('runner_location_save', { location: installation.root, migrate });
+  } catch (reason) {
+    throw new HubError(launchFailure(installation.root, reason, true).detail);
+  }
+  try { localStorage.removeItem(legacyKey); } catch { /* The shared location is already canonical. */ }
 }

@@ -42,7 +42,7 @@ pub(crate) fn clean_environment(command: &mut Command) {
     command.env_remove("PYTHONPATH").env_remove("PYTHONHOME").env_remove("__PYVENV_LAUNCHER__");
 }
 
-fn installation_path(path: &Path) -> String {
+pub(crate) fn installation_path(path: &Path) -> String {
     let text = path.to_string_lossy();
     #[cfg(windows)] {
         use std::path::{Component, Prefix};
