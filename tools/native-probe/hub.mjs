@@ -29,7 +29,7 @@ import { quickSettings } from '../../tests/native/webdriver/quick-settings.mjs';
 import { runnerIssueSubmission, taskTargetRelease } from '../../tests/native/webdriver/runner-issue-submission.mjs';
 import { taskInterruptCase } from '../../tests/native/webdriver/task-interrupt-resume.mjs';
 import { projectManagementCase } from '../../tests/native/webdriver/project-management.mjs';
-import { workloadActionsCase, workloadManagementCase } from '../../tests/native/webdriver/workload-management.mjs';
+import { workloadActionsCase, workloadManagementCase, workloadWarningsCase } from '../../tests/native/webdriver/workload-management.mjs';
 import { instanceStorage } from '../../tests/native/webdriver/instance-storage.mjs';
 
 export async function runProbe(args, { smoke = false } = {}) {
@@ -55,7 +55,7 @@ export async function runProbe(args, { smoke = false } = {}) {
     configurationPresentation(runnerRoot), domInteractions, notificationSoundsCase, notificationSoundEventsCase(runnerRoot)];
   if (process.platform === 'win32') {
     cases.push(runnerTabMenu(runnerRoot), instanceStorage(runnerRoot), desktopWorkToastsCase, desktopWorkToastClickCase,
-      workloadExportToastCase, workloadManagementCase(runnerRoot),
+      workloadExportToastCase, workloadManagementCase(runnerRoot), workloadWarningsCase(runnerRoot),
       workloadActionsCase(runnerRoot), workloadActionsCase(runnerRoot, 'workload-reissue'),
       workloadActionsCase(runnerRoot, 'workload-recovery'), workloadActionsCase(runnerRoot, 'workload-issue-recovery'),
       projectManagementCase(runnerRoot), projectManagementCase(runnerRoot, false),

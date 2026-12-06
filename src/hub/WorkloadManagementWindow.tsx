@@ -107,7 +107,7 @@ export function WorkloadManagement() {
   }
 
   const rows = (observation?.rows ?? []).map(row => presentWorkload(row, records, reservations));
-  const { statuses, visible } = filterWorkloadRows(rows, discovery, appearance.language);
+  const { statuses, activeStatus, visible } = filterWorkloadRows(rows, discovery, appearance.language);
   const row = visible.find(item => key && item.key === selected[key]) ?? visible[0];
   const targetName = (target: Target) => target.owner === 'Workspace' ? t('project.workspace') : target.project ?? '';
   const scopeName = scope?.project ? targetName(scope.project) : scope?.role_id
@@ -200,7 +200,7 @@ export function WorkloadManagement() {
       <WorkloadKinds kind={kind} options={discovery.availableKinds} choose={discovery.chooseKind} />
       <div className="workload-main">
         <WorkloadFilters discovery={discovery} projects={projects} roles={connection?.catalog.roles}
-          statuses={statuses} count={observation && visible.length} refreshing={connecting} refresh={refresh}>
+          statuses={statuses} activeStatus={activeStatus} count={observation && visible.length} refreshing={connecting} refresh={refresh}>
           <button type="button" disabled={!connection} onClick={() => {
             if (connection) void folder(connection.catalog.export_folder);
           }}>{t('workloads.exportFolder')}</button>

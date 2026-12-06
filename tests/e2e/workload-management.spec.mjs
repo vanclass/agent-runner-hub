@@ -134,9 +134,9 @@ test('typed workload delivery uses the operation receipt without a slash-command
 test('applies a new menu destination to the existing management window', async ({ page }) => {
   await boot(page);
   const status = page.getByRole('combobox', { name: 'Status', exact: true });
-  await status.selectOption('Inactive');
+  await status.selectOption('classification:Inactive');
   await page.evaluate(() => window.fixture.navigate('manage'));
-  await expect(status).toHaveValue('Inactive');
+  await expect(status).toHaveValue('classification:Inactive');
   await page.evaluate(() => window.fixture.navigate('cleanup'));
   await expect(discovery(page)).toHaveValue('cleanup');
   await expect(status).toHaveValue('');
@@ -153,7 +153,7 @@ test('reuses inventory and discovery across view changes and filters until Refre
     .filter(({ method }) => ['inventory', 'actions.discover'].includes(method)).map(({ method }) => method));
   const navigate = value => discovery(page).selectOption(value);
   const search = page.getByRole('searchbox', { name: 'Search workloads' });
-  await page.getByRole('combobox', { name: 'Status' }).selectOption('Inactive');
+  await page.getByRole('combobox', { name: 'Status' }).selectOption('classification:Inactive');
   await search.fill('saved-direct');
   await expect(row).toBeVisible();
   await search.fill('SAVED DIRECT WORKLOAD');
@@ -251,13 +251,45 @@ test('preserves cleanup-only records and distinguishes classification from candi
   await expect(normalized.locator('[data-status="Inactive"]')).toBeVisible();
   await expect(normalized.locator('[data-status="blocked"]')).toBeVisible();
   const status = page.getByRole('combobox', { name: 'Status', exact: true });
-  await status.selectOption('Inactive');
+  await status.selectOption('classification:Inactive');
   await expect(page.getByRole('button', { name: /Unidentified record/ })).toHaveCount(0);
-  await status.selectOption('');
+  await status.selectOption('eligibility:blocked');
+  await expect(normalized).toBeVisible();
   await page.getByRole('button', { name: /Unidentified record/ }).click();
   await page.getByRole('button', { name: 'Details', exact: true }).click();
   await expect(page.getByRole('dialog').getByText('UNBOUND')).toBeVisible();
   await expect(page.getByRole('dialog').getByText('No exact identity')).toBeVisible();
+});
+
+test('filters all candidate eligibility states without matching inventory', async ({ page }) => {
+  await boot(page);
+  await page.evaluate(() => {
+    window.fixture.actionRows = [
+      { workload: { kind: 'issue_runs', identity: 'ir-16' }, title: 'Eligible source', eligible: true,
+        delivery: { operation: 'workload.reissue', fields: { api_version: 1 } } },
+      { workload: null, title: 'Blocked source', eligible: false, unavailable: { code: 'BLOCKED' } },
+      { workload: null, title: 'Unavailable source', eligible: false, unavailable: { status: 'unavailable' } },
+      { workload: null, title: 'Incomplete source', eligible: false, unavailable: { status: 'incomplete' } },
+    ];
+    window.fixture.navigate('reissue');
+  });
+  const status = page.getByRole('combobox', { name: 'Status', exact: true });
+  await expect(status.locator('optgroup')).toHaveAttribute('label', 'Action eligibility');
+  const rows = page.locator('.workload-row');
+  for (const state of ['eligible', 'blocked', 'unavailable', 'incomplete']) {
+    await status.selectOption('eligibility:' + state);
+    await expect(rows).toHaveCount(1);
+    await expect(rows).toHaveText(new RegExp(state + ' source', 'i'));
+  }
+  const search = page.getByRole('searchbox', { name: 'Search workloads' });
+  await search.fill('eligible');
+  await expect(rows).toHaveCount(0);
+  await search.fill('INCOMPLETE');
+  await expect(rows).toHaveCount(1);
+  const requests = await page.evaluate(() => window.fixture.requests
+    .filter(({ method }) => ['inventory', 'actions.discover'].includes(method))
+    .map(({ method, params }) => [method, params.scope.kind]));
+  expect(requests).toEqual([['inventory', 'direct-run'], ['actions.discover', 'issue_runs']]);
 });
 
 test('manual export publishes the same exact archive result', async ({ page }) => {
@@ -457,6 +489,19 @@ test('submits independent cleanups and tags while the first cleanup is still act
   await submit('second');
   await submit('third');
   await expect(page.locator('[data-workload-id="third"] [data-status="queued"]')).toBeVisible();
+  const status = page.getByRole('combobox', { name: 'Status', exact: true });
+  await expect(status.locator('optgroup')).toHaveCount(2);
+  await expect(status.locator('optgroup[label="Cleanup reservation"] option')).toHaveCount(2);
+  const rows = page.locator('.workload-row');
+  await status.selectOption('reservation:queued');
+  await expect(rows).toHaveCount(2);
+  await expect(rows.first()).toHaveAttribute('data-workload-id', 'second');
+  await status.selectOption('reservation:running');
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toHaveAttribute('data-workload-id', 'saved-direct-workload');
+  await status.selectOption('classification:In Use');
+  await expect(rows).toHaveCount(3);
+  await status.selectOption('');
   await page.locator('.workload-active-controls button[title="second"]').click();
   await expect(page.locator('.workload-log-list button[title="second"] [data-status="skipped"]')).toBeVisible();
   await page.locator('[data-workload-id="second"]').click();
@@ -478,6 +523,7 @@ test('submits independent cleanups and tags while the first cleanup is still act
   await expect(page.locator('[data-workload-id="saved-direct-workload"]')).toBeVisible();
   const requests = await page.evaluate(() => window.fixture.requests.map(({ method }) => method));
   expect(requests.filter(method => method === 'inventory')).toHaveLength(2);
+  expect(requests).not.toContain('actions.discover');
   expect(requests).not.toContain('cleanup.reservations');
   expect(requests).not.toContain('tag.read');
 });

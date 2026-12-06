@@ -10,13 +10,25 @@ const discoveryLabels: Record<DiscoveryFilter, MessageKey> = {
 };
 const filters: DiscoveryFilter[] = ['history', 'recover', 'reissue', 'settle', 'cleanup'];
 
+const statusGroups = [
+  { key: 'classification', label: 'workloads.classification', read: (row: PresentedWorkload) => row.classification },
+  { key: 'eligibility', label: 'workloads.actionEligibility', read: (row: PresentedWorkload) => row.eligibility },
+  { key: 'reservation', label: 'workloads.cleanupReservation', read: (row: PresentedWorkload) => row.reservation?.state },
+] as const;
+const statusValue = (group: string, state: string) => `${group}:${state}`;
+
 export function filterWorkloadRows(rows: PresentedWorkload[], { status, search }: { status: string; search: string }, language: string) {
-  const statuses = [...new Set(rows.flatMap(row => row.classification ? [row.classification] : []))];
-  const activeStatus = statuses.includes(status) ? status : '';
+  const statuses = statusGroups.map(({ key, label, read }) => ({
+    key, label, read, states: [...new Set(rows.map(read).filter((state): state is string => !!state))],
+  })).filter(group => group.states.length > 0);
+  const active = statuses.find(group => group.states.some(state => statusValue(group.key, state) === status));
   const query = search.trim().toLocaleLowerCase(language);
-  const visible = rows.filter(row => (!activeStatus || row.classification === activeStatus) &&
-    (!query || [row.title, row.identity].some(value => value?.toLocaleLowerCase(language).includes(query))));
-  return { statuses, visible };
+  const visible = rows.filter(row => {
+    const state = active?.read(row);
+    return (!active || (!!state && statusValue(active.key, state) === status)) &&
+      (!query || [row.title, row.identity].some(value => value?.toLocaleLowerCase(language).includes(query)));
+  });
+  return { statuses, activeStatus: active ? status : '', visible };
 }
 
 export function useWorkloadDiscovery(connection: Connection | undefined) {
@@ -65,19 +77,20 @@ export function WorkloadKinds({ kind, options, choose }: { kind: Kind; options: 
 
 type FilterProps = {
   discovery: Pick<ReturnType<typeof useWorkloadDiscovery>, 'kind' | 'filter' | 'availableFilters' | 'projectIndex' |
-    'roleIndex' | 'status' | 'search' | 'chooseFilter' | 'chooseProject' | 'chooseRole' | 'setStatus' | 'setSearch'>;
+    'roleIndex' | 'search' | 'chooseFilter' | 'chooseProject' | 'chooseRole' | 'setStatus' | 'setSearch'>;
   projects?: Target[];
   roles?: Catalog['roles'];
-  statuses: string[];
+  statuses: ReturnType<typeof filterWorkloadRows>['statuses'];
+  activeStatus: string;
   count?: number;
   refreshing: boolean;
   refresh: () => void;
   children: React.ReactNode;
 };
 
-export function WorkloadFilters({ discovery, projects, roles, statuses, count, refreshing, refresh, children }: FilterProps) {
+export function WorkloadFilters({ discovery, projects, roles, statuses, activeStatus, count, refreshing, refresh, children }: FilterProps) {
   const { t } = useHubTranslation();
-  const { kind, filter, availableFilters, projectIndex, roleIndex, status, search,
+  const { kind, filter, availableFilters, projectIndex, roleIndex, search,
     chooseFilter, chooseProject, chooseRole, setStatus, setSearch } = discovery;
   return <div className="workload-toolbar">
     <div className="workload-heading"><h2>{t(kindLabels[kind])}</h2>
@@ -99,10 +112,14 @@ export function WorkloadFilters({ discovery, projects, roles, statuses, count, r
         {!roles?.length && <option value={0}>{t('workloads.role')}</option>}
         {roles?.map((role, index) => <option key={role.role_id} value={index}>{role.name}</option>)}
       </select>}
-      <select aria-label={t('workloads.status')} disabled={!statuses.length} value={statuses.includes(status) ? status : ''}
+      <select aria-label={t('workloads.status')} disabled={!statuses.length} value={activeStatus}
         onChange={event => setStatus(event.target.value)}>
         <option value="">{t('workloads.allStatuses')}</option>
-        {statuses.map(item => <option key={item} value={item}>{statusLabels[item] ? t(statusLabels[item]) : item}</option>)}
+        {statuses.map(({ key, label, states }) => <optgroup key={key} label={t(label)}>
+          {states.map(state => <option key={state} value={statusValue(key, state)}>
+            {Object.hasOwn(statusLabels, state) ? t(statusLabels[state]) : state}
+          </option>)}
+        </optgroup>)}
       </select>
       <input type="search" aria-label={t('workloads.search')} placeholder={t('workloads.search')} value={search}
         onChange={event => setSearch(event.target.value)} />

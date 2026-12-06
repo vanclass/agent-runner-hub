@@ -5,7 +5,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { BlockedPrerequisite, defineNativeCase } from '../../../tools/native-probe/case.mjs';
+import { BlockedPrerequisite, defineNativeCase, UnverifiedObservation } from '../../../tools/native-probe/case.mjs';
 import { startupMs } from '../../../tools/native-probe/limits.mjs';
 import { HubActions } from './hub-actions.mjs';
 import { readyHub } from './probe.mjs';
@@ -16,6 +16,7 @@ const exec = promisify(execFile);
 const label = 'workload-management';
 const fixture = fileURLToPath(new URL('./workload-management-fixture.py', import.meta.url));
 const discovery = '.workload-filters select[aria-label="Discovery"]';
+const warning = 'details.workload-incomplete';
 
 async function additional(browser, text) {
   await press(browser, '.workload-selection', 'Additional Actions ▾');
@@ -510,6 +511,72 @@ function verifyReissueResult(record, reply, observation, banner) {
   assert.equal(reply.execution_outcome, 'not_started');
   assert.match(banner, /Execution has not started/);
 }
+
+async function warningGeometry(hub) {
+  const measure = () => hub.browser.execute(selector => {
+    const panel = document.querySelector(selector);
+    const summary = panel.querySelector('summary').getBoundingClientRect();
+    const body = panel.querySelector('.workload-diagnostic-body');
+    const list = document.querySelector('.workload-list').getBoundingClientRect();
+    const box = body.getBoundingClientRect();
+    body.scrollTop = body.scrollHeight;
+    return { viewport: [innerWidth, innerHeight], open: panel.open,
+      summaryVisible: summary.top >= 0 && summary.left >= 0 && summary.right <= innerWidth && summary.bottom <= innerHeight,
+      bodyVisible: box.top >= 0 && box.bottom <= innerHeight && box.bottom <= list.top,
+      bodyWidth: body.clientWidth, scrollWidth: body.scrollWidth,
+      bodyHeight: body.clientHeight, scrollHeight: body.scrollHeight, scrollTop: body.scrollTop,
+      listHeight: Math.min(list.bottom, innerHeight) - list.top };
+  }, warning);
+  const collapsed = await measure();
+  assert.ok(!collapsed.open && collapsed.summaryVisible && collapsed.listHeight > 0, JSON.stringify(collapsed));
+  await hub.dom.click(warning + ' summary');
+  const expanded = await measure();
+  assert.ok(expanded.open && expanded.summaryVisible && expanded.bodyVisible &&
+    expanded.bodyHeight > 0 && expanded.listHeight > 0, JSON.stringify(expanded));
+  assert.equal(expanded.scrollWidth, expanded.bodyWidth, JSON.stringify(expanded));
+  assert.ok(Math.abs(expanded.scrollHeight - expanded.bodyHeight - expanded.scrollTop) <= 1, JSON.stringify(expanded));
+  return expanded;
+}
+
+export const workloadWarningsCase = root => defineNativeCase({
+  id: 'workload-warnings', presentation: 'background', configuredRunnerProfile: true,
+  ready: workloadManagementCase(root).ready,
+  async run(browser) {
+    const hub = new HubActions(browser);
+    await openManager(hub);
+    await hub.wait(async () => (await hub.dom.state(discovery))?.options?.some(option => option.value === 'recover'),
+      'Installed Runner workload discovery did not become ready');
+    await press(browser, '.workload-scopes', 'Issue Run');
+    const observe = async action => {
+      await hub.dom.changeValue(discovery, action);
+      await hub.wait(async () => await hub.dom.state('.workload-row') ||
+        (await hub.dom.state('.workload-empty'))?.text === 'No workloads in this scope.', action + ' discovery did not settle');
+      return browser.execute(selector => {
+        const panel = document.querySelector(selector);
+        return panel && { body: panel.querySelector('.workload-diagnostic-body').textContent, open: panel.open };
+      }, warning);
+    };
+    const reissue = await observe('reissue');
+    const recovery = await observe('recover');
+    if (!recovery && !reissue) {
+      throw new UnverifiedObservation('Installed Issue Run Recover and Reissue discovery produced no warning. Carryover and clipping remain unverified.');
+    }
+    const source = recovery ? 'recover' : 'reissue';
+    if (!recovery) await observe(source);
+    const regular = await warningGeometry(hub);
+    await hub.dom.click(warning + ' summary');
+    const size = await browser.getWindowRect();
+    await browser.setWindowRect(size.x, size.y, 680, 495);
+    await hub.wait(() => browser.execute(() => innerWidth < 700), 'Warning window did not resize');
+    const compact = await warningGeometry(hub);
+    const after = await observe('reissue');
+    if (!recovery) throw new UnverifiedObservation('Recover produced no warning. Reissue geometry passed at both sizes: ' +
+      JSON.stringify({ regular, compact }));
+    assert.equal(after?.body === reissue?.body, true, 'Recover changed Reissue warning content');
+    assert.equal(after?.open ?? false, false, 'Recover expansion carried into Reissue');
+    return { source, regular, compact, carryover: 'Reissue warning content and collapsed state matched its baseline' };
+  },
+});
 
 export const workloadActionsCase = (root, id = 'workload-actions') => {
   const identity = 'hub-probe-' + randomUUID().replaceAll('-', '') + '-long-workload-identity';
