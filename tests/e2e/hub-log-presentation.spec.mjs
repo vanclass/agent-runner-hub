@@ -46,6 +46,38 @@ async function mount(page, count = 450, loading = false) {
 }
 const bottom = page => page.locator('.hub-log-records').evaluate(n => n.scrollHeight - n.scrollTop - n.clientHeight <= 2);
 
+test('Hub log preserves its DOM selection when copying by drag', async ({ page }) => {
+  await mount(page, 1);
+  await page.evaluate(() => {
+    window.logDrags = [];
+    document.addEventListener('dragstart', event => window.logDrags.push({
+      text: event.dataTransfer.getData('text/plain'), types: [...event.dataTransfer.types],
+      effect: event.dataTransfer.effectAllowed, trusted: event.isTrusted
+    }));
+  });
+  const message = page.locator('.hub-log-message');
+  const bounds = await message.evaluate(node => {
+    const range = document.createRange();
+    range.setStart(node.firstChild, 0);
+    range.setEnd(node.firstChild, 7);
+    return range.getBoundingClientRect().toJSON();
+  });
+  const y = bounds.top + bounds.height / 2;
+  await page.mouse.move(bounds.left, y);
+  await page.mouse.down();
+  await page.mouse.move(bounds.right, y, { steps: 8 });
+  await page.mouse.up();
+  const text = await page.evaluate(() => window.getSelection().toString());
+  expect(text).toBe((await message.textContent()).slice(0, 7));
+  expect(await page.evaluate(() => window.logDrags)).toEqual([]);
+  await page.mouse.move((bounds.left + bounds.right) / 2, y);
+  await page.mouse.down();
+  await page.mouse.move(bounds.left, y + 55, { steps: 10 });
+  await page.mouse.up();
+  expect(await page.evaluate(() => window.logDrags)).toEqual([{ text, types: ['text/plain'], effect: 'copy', trusted: true }]);
+  expect(await page.evaluate(() => window.getSelection().toString())).toBe(text);
+});
+
 test('storage loading remains visible until retained history arrives', async ({ page }) => {
   await mount(page, 450, true);
   await expect(page.locator('.hub-log > [role="status"]')).toBeVisible();

@@ -66,6 +66,12 @@ A primary press on empty xterm scrollbar track above or below the thumb moves on
 
 Focused Chromium coverage in `tests/e2e/log-viewport.mjs` exercises pointer track paging, thumb dragging, viewport movement and layout, composer admission, both overlays, off-screen search, selection and clipboard contents, and tab isolation. The `terminal-commands` native case checks pointer track paging and viewport and search behavior on the installed Runner's rendered log through WebView2. Physical keyboard and system clipboard delivery require native input evidence.
 
+### Drag-copy selected log text
+
+`RunnerLogViewport.tsx` starts a browser drag from an already highlighted xterm region and reads the payload with xterm's `getSelection()`. [Single Entry](hub_logs.md#presentation-and-evidence) uses the browser's DOM text selection. Both use [logTextDrag.ts](../../src/hub/logTextDrag.ts) to prepare a plain-text copy payload and a translucent text preview. The browser owns the native drag and destination effect. A selection drag leaves the log contents and clipboard alone.
+
+The [Chromium composer checks](../../tests/e2e/log-viewport.mjs) exercise selection, caret insertion and Undo/Redo in both controlled drafts. [Hub log presentation checks](../../tests/e2e/hub-log-presentation.spec.mjs) also verify that dragging preserves the DOM selection. Windows Hub file and shell-item drops use Wry's native handler, which rejects text-only drops before the composer receives them.
+
 ## Hub keyboard navigation
 
 Ctrl+Home/End/PageUp/PageDown retain focused-editor behavior in composer textareas. The focused Runner log owns Ctrl+Home/End.

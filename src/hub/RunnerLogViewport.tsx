@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useSyncExternalStore } from 'react';
 import type { RunnerSession } from './RunnerSessions';
 import { t } from './i18n';
+import { bindLogTextDrag } from './logTextDrag';
 import { logKeyAction, logKeyContext } from './runnerLogKeys';
 import { searchHighlightLimit, type RunnerLogSearch } from './runnerLogSearch';
 
@@ -10,6 +11,18 @@ export function RunnerLogViewport({ session }: { session: RunnerSession }) {
   const away = useSyncExternalStore(logViewport.subscribeScroll, logViewport.awayFromLatest);
   const copyFailed = useSyncExternalStore(logViewport.subscribeCopy, logViewport.copyError);
   useLayoutEffect(() => session.attach(host.current!), [session]);
+  useLayoutEffect(() => bindLogTextDrag(host.current!, event => {
+    if (terminal.modes.mouseTrackingMode !== 'none' || !(event.target instanceof Element)) return;
+    const source = event.target.closest<HTMLElement>('.xterm-screen');
+    if (!source || !Array.from(source.querySelectorAll('.xterm-selection > div')).some(selection => {
+      const { left, right, top, bottom } = selection.getBoundingClientRect();
+      return event.clientX >= left && event.clientX < right && event.clientY >= top && event.clientY < bottom;
+    })) return;
+    return { text: terminal.getSelection(), source, click: () => {
+      terminal.clearSelection();
+      terminal.focus();
+    } };
+  }), [terminal]);
   return <div className="runner-log-viewport">
     <div className="terminal-host" ref={host} onPointerDownCapture={event => {
       const track = event.target;

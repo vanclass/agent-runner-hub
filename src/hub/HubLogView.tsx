@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { HubLog, formatHubRecord, formatHubTimestamp } from './HubLog';
 import { useHubTranslation } from './i18n';
+import { bindLogTextDrag } from './logTextDrag';
 import './hubLog.css';
 
 export function HubLogView({ log }: { log: HubLog }) {
@@ -9,6 +10,19 @@ export function HubLogView({ log }: { log: HubLog }) {
   const records = log.history;
   const [first, setFirst] = useState<number | null>(null);
   const viewport = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const node = viewport.current!;
+    return bindLogTextDrag(node, event => {
+      const selection = window.getSelection();
+      if (!selection?.rangeCount || selection.isCollapsed) return;
+      const range = selection.getRangeAt(0);
+      if (!node.contains(range.commonAncestorContainer)) return;
+      const hit = Array.from(range.getClientRects()).some(rect =>
+        event.clientX >= rect.left && event.clientX < rect.right
+        && event.clientY >= rect.top && event.clientY < rect.bottom);
+      if (hit) return { text: selection.toString() };
+    });
+  }, []);
   const following = useRef(true);
   const anchor = useRef<{ sequence: string; offset: number } | null>(null);
   const restoredTop = useRef<number | null>(null);

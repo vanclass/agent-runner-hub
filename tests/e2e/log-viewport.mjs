@@ -1,6 +1,98 @@
 import { chooseQuick, expectQuickChoice, setQuickRoot } from './quick-settings-actions.mjs';
 import { chooseAppPreference } from './application-menu.mjs';
+
+async function copyIntoDraft(page, expect, start, draft, text) {
+  const caret = await draft.evaluate(node => {
+    const bounds = node.getBoundingClientRect();
+    const style = getComputedStyle(node);
+    const context = document.createElement('canvas').getContext('2d');
+    context.font = `${style.fontSize} ${style.fontFamily}`;
+    return {
+      x: bounds.x + parseFloat(style.paddingLeft) + context.measureText('LEFT').width,
+      y: bounds.y + parseFloat(style.paddingTop) + parseFloat(style.lineHeight) / 2,
+    };
+  });
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.mouse.move(caret.x, caret.y, { steps: 16 });
+  await page.mouse.up();
+  await expect(draft).toHaveValue(`LEFT${text}|RIGHT`);
+  await expect(draft).toBeFocused();
+  await page.keyboard.press('Control+z');
+  await expect(draft).toHaveValue('LEFT|RIGHT');
+  await page.keyboard.press('Control+y');
+  await expect(draft).toHaveValue(`LEFT${text}|RIGHT`);
+}
+
 export function registerLogViewport({ test, expect, transport, configure, create, activePty }) {
+  test('Runner log starts a plain-text copy drag only from its existing selection', async ({ page, context }) => {
+    await transport(page, undefined, { work: true, auto: true }); await configure(page); await create(page);
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    const owner = await activePty(page);
+    const text = 'alpha 한글\nsecond line';
+    const draft = page.locator('textarea[data-instruction]');
+    await draft.fill('LEFT|RIGHT');
+    await page.evaluate(() => navigator.clipboard.writeText('untouched clipboard'));
+    await page.evaluate(({ owner, text }) => {
+      window.logDrags = [];
+      window.logDragEnds = [];
+      document.addEventListener('dragstart', event => window.logDrags.push({
+        text: event.dataTransfer.getData('text/plain'), effect: event.dataTransfer.effectAllowed,
+        types: [...event.dataTransfer.types], trusted: event.isTrusted
+      }));
+      document.addEventListener('dragend', event => window.logDragEnds.push(event.dataTransfer.dropEffect));
+      window.__nativeFixture.emit(owner, '\r\n' + text.replaceAll('\n', '\r\n'));
+    }, { owner, text });
+    const rows = page.locator('.xterm-rows > div');
+    const start = await rows.filter({ hasText: 'alpha 한글' }).boundingBox();
+    const finish = await rows.filter({ hasText: 'second line' }).evaluate(row => {
+      const range = document.createRange();
+      range.setStart(row.firstChild.firstChild, 0);
+      range.setEnd(row.firstChild.firstChild, 11);
+      return range.getBoundingClientRect().toJSON();
+    });
+    await page.mouse.move(start.x + 1, start.y + start.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(finish.right, finish.y + finish.height / 2, { steps: 12 });
+    await page.mouse.up();
+    expect(await page.evaluate(() => window.logDrags)).toEqual([]);
+    const selected = await page.locator('.xterm-selection > div').first().boundingBox();
+    await page.mouse.move(selected.x + 15, selected.y + selected.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(20, 25, { steps: 18 });
+    await page.mouse.up();
+    expect(await page.evaluate(() => window.logDrags)).toEqual([{ text, effect: 'copy', types: ['text/plain'], trusted: true }]);
+    expect(await page.evaluate(() => window.logDragEnds)).toEqual(['none']);
+    await expect(draft).toHaveValue('LEFT|RIGHT');
+    await expect(rows.filter({ hasText: 'alpha 한글' })).toBeVisible();
+    await expect(page.locator('.xterm-selection > div').first()).toBeAttached();
+    await expect(page.locator('.xterm-screen')).not.toHaveAttribute('draggable', 'true');
+    await copyIntoDraft(page, expect, { x: selected.x + 15, y: selected.y + selected.height / 2 }, draft, text);
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('untouched clipboard');
+  });
+  test('Single Entry copies selected Hub log text at the draft caret', async ({ page }) => {
+    await transport(page, undefined, { work: true, auto: true, captureHubLog: true });
+    await configure(page);
+    await create(page);
+    await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
+    const draft = page.locator('textarea[data-instruction]');
+    await draft.fill('LEFT|RIGHT');
+    const message = page.locator('.hub-log-message').first();
+    await expect(message).toBeInViewport();
+    const { bounds, text } = await message.evaluate(node => {
+      const range = document.createRange();
+      range.setStart(node.firstChild, 0);
+      range.setEnd(node.firstChild, 7);
+      return { bounds: range.getBoundingClientRect().toJSON(), text: range.toString() };
+    });
+    const y = bounds.top + bounds.height / 2;
+    await page.mouse.move(bounds.left, y);
+    await page.mouse.down();
+    await page.mouse.move(bounds.right, y, { steps: 8 });
+    await page.mouse.up();
+    expect(await page.evaluate(() => window.getSelection().toString())).toBe(text);
+    await copyIntoDraft(page, expect, { x: (bounds.left + bounds.right) / 2, y }, draft, text);
+  });
   for (const single of [false, true]) test(`shared composer viewport ${single ? 'Single Entry' : 'Runner'}`, async ({ page }, info) => {
     await transport(page, undefined, { work: true, auto: true }); await configure(page); await create(page);
     if (single) await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
