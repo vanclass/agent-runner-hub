@@ -58,7 +58,7 @@ export type RunnerObservation = {
   configured_startup_agent_id?: 'codex' | 'claude' | 'none' | null;
   issue_run_user_action?: IssueRunUserAction | null;
   issue_run_activity_groups?: IssueRunActivityGroups;
-  subagent_run?: { session_state: 'interrupted_ready' | 'output_correction_required'; subagent_run_id: string;
+  subagent_run?: { session_state: 'output_correction_required'; subagent_run_id: string;
     invocation_id: string };
   issue_run_execution?: {
     schema_version: 'issue-run-execution-v1'; status: 'running' | 'idle' | 'unknown' | 'unsupported';

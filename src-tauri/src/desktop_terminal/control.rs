@@ -138,7 +138,7 @@ pub struct SubagentRunAttention {
 }
 fn subagent_attention<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Option<SubagentRunAttention>, D::Error> {
     Ok(serde_json::from_value::<SubagentRunAttention>(Value::deserialize(decoder)?).ok().filter(|item|
-        matches!(item.session_state.as_str(), "interrupted_ready" | "output_correction_required")
+        item.session_state == "output_correction_required"
             && !item.subagent_run_id.is_empty() && !item.invocation_id.is_empty()))
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]

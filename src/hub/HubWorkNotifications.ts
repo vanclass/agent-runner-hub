@@ -33,7 +33,7 @@ function userRequest(attempt: WorkAttempt | undefined, observation: RunnerObserv
   }
 
   const reason = attention.awaiting_user_command_reason;
-  if (attempt && work && !attempt.uncertain && subagentAttention(work, observation) === 'output_correction_required')
+  if (attempt && work && !attempt.uncertain && subagentOutputCorrectionRequired(work, observation))
     return { scope: workKey(attempt, work), keys: ['output_correction_required'] };
   // These exact recovery signals can require intervention before any Work has started.
   const scope = observation.run_mode;
@@ -46,10 +46,11 @@ function userRequest(attempt: WorkAttempt | undefined, observation: RunnerObserv
   if (!reason && !attention.foreground_interaction_active && attention.suspension_status === 'inactive') return { scope, keys: [] };
 }
 
-function subagentAttention(work: NonNullable<WorkAttempt['work']>, observation?: RunnerObservation) {
-  const signal = observation?.subagent_run;
-  if (work.run_mode === 'subagent-run' && observation?.run_mode === work.run_mode && work.work_id?.kind === 'subagent_turn'
-    && signal?.subagent_run_id === work.work_id.id && signal.invocation_id === work.execution_id) return signal.session_state;
+function subagentOutputCorrectionRequired(work: NonNullable<WorkAttempt['work']>, observation: RunnerObservation) {
+  const signal = observation.subagent_run;
+  return work.run_mode === 'subagent-run' && observation.run_mode === work.run_mode && work.work_id?.kind === 'subagent_turn'
+    && signal?.session_state === 'output_correction_required' && signal.subagent_run_id === work.work_id.id
+    && signal.invocation_id === work.execution_id;
 }
 
 export class HubWorkNotifications {
@@ -84,16 +85,15 @@ export class HubWorkNotifications {
             work.observeIssueSuccess(key);
           } else if (run.lifecycle_status === 'aborted') this.interrupt(session, 'issue-run', key);
         }
-        const abnormalExit = (view.status === 'failed' || view.status === 'exited')
-          && typeof view.exitCode === 'number' && view.exitCode !== 0;
         const evidence = current?.work;
-        if (!current || !evidence || evidence.terminal || !work.isPresented(current)
+        if (!current || !evidence || evidence.run_mode === 'subagent-run' || evidence.terminal || !work.isPresented(current)
           || !work.hasLiveObservation(current) || !work.hasConfirmedStart(current)) continue;
         const reason = observation?.attention.awaiting_user_command_reason;
-        const interrupted = !current.uncertain && (subagentAttention(evidence, observation) === 'interrupted_ready'
-          || ['incomplete', 'suspended'].includes(evidence.state) && evidence.outcome === 'incomplete'
-            && evidence.run_mode === observation?.run_mode
-            && (reason === 'interrupt_exec_run_exited' || reason === 'interrupt_exec_run_survived'));
+        const interrupted = !current.uncertain && ['incomplete', 'suspended'].includes(evidence.state)
+          && evidence.outcome === 'incomplete' && evidence.run_mode === observation?.run_mode
+          && (reason === 'interrupt_exec_run_exited' || reason === 'interrupt_exec_run_survived');
+        const abnormalExit = (view.status === 'failed' || view.status === 'exited')
+          && typeof view.exitCode === 'number' && view.exitCode !== 0;
         // A process exit can settle a previously started Work without another Work observation.
         if (interrupted || abnormalExit && ['execution_started', 'active'].includes(evidence.state) && evidence.outcome === 'pending')
           this.interrupt(session, evidence.run_mode, workKey(current, evidence));
@@ -115,7 +115,7 @@ export class HubWorkNotifications {
       if (settledSuccess) this.complete(session, work.run_mode, key);
     } else if (success) this.complete(session, work.run_mode, key);
     if (attempt.uncertain) return;
-    if (!control.work.hasConfirmedStart(attempt)) return;
+    if (!control.work.hasConfirmedStart(attempt) || work.run_mode === 'subagent-run' && !work.terminal) return;
     if (work.outcome === 'pending' && ['execution_started', 'active'].includes(work.state))
       this.tabs.get(view.id)?.interruptions.delete(key);
     if (work.state === 'failed' && work.outcome === 'failed' && (work.terminal || work.owner === 'task_lifecycle')
