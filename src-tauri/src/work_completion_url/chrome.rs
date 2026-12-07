@@ -170,6 +170,26 @@ fn displayed_address_matches(address: &str, target: &Url) -> Option<bool> {
     Some(false)
 }
 
+fn selected_address_matches(
+    address: &str,
+    editing: bool,
+    target: &Url,
+    renderer_matches: impl FnOnce() -> Option<bool>,
+) -> Option<bool> {
+    let displayed = displayed_address_matches(address, target);
+    if !editing {
+        return displayed.or_else(renderer_matches);
+    }
+    if address.is_empty() {
+        return renderer_matches();
+    }
+    // Nonempty focused text may be an uncommitted navigation.
+    if displayed == Some(true) {
+        return renderer_matches().filter(|matches| *matches);
+    }
+    None
+}
+
 const UIA_FAILED: BrowserFailure = BrowserFailure::new(
     "WORK_POPUP_BROWSER_UIA", "Windows UI Automation could not be initialized",
 );
@@ -322,14 +342,18 @@ impl Automation {
         if complete { Ok(None) } else { Err(TAB_UNAVAILABLE) }
     }
 
-    fn document(&self, window: &IUIAutomationElement) -> Option<IUIAutomationElement> {
-        unique(self.visible_documents(window)?)
-    }
-
     fn visible_documents<'a>(&'a self, window: &'a IUIAutomationElement)
         -> Option<impl Iterator<Item = IUIAutomationElement> + 'a> {
         Some(self.controls_of_type(window, UIA_DocumentControlTypeId).ok()?.into_iter()
             .filter(move |candidate| visible(candidate) && self.native_branch(candidate, window, false) == Some(true)))
+    }
+
+    fn renderer_document(&self, window: &IUIAutomationElement, target: &Url)
+        -> RendererDocument<IUIAutomationElement> {
+        let Some(documents) = self.visible_documents(window) else {
+            return RendererDocument::Unavailable;
+        };
+        identify_renderer(documents, |document| value(document).and_then(|value| Url::parse(&value).ok()), target)
     }
 
     fn omnibox(&self, window: &IUIAutomationElement) -> Option<(String, bool)> {
@@ -340,16 +364,9 @@ impl Automation {
 
     fn address_matches(&self, window: &IUIAutomationElement, target: &Url) -> Option<bool> {
         let (address, editing) = self.omnibox(window)?;
-        let displayed = displayed_address_matches(&address, target);
-        if !editing {
-            if displayed.is_some() { return displayed; }
-        } else if !address.is_empty() && displayed != Some(true) {
-            return None;
-        }
-        let loaded = Url::parse(&value(&self.document(window)?)?).ok()?;
-        let matches = is_target(&loaded, target);
-        if editing && !address.is_empty() && !matches { return None; }
-        Some(matches)
+        selected_address_matches(&address, editing, target, || {
+            self.renderer_document(window, target).address_matches()
+        })
     }
 
     fn selected_window(&self, target: &Url) -> Option<(HWND, IUIAutomationElement)> {
@@ -464,26 +481,51 @@ impl Automation {
         if !self.target_address(hwnd, window, url) {
             return Err(TARGET_FAILED);
         }
-        let documents = self.visible_documents(window).ok_or(DOCUMENT_NOT_READY)?;
-        submission_document(documents, |document| value(document).and_then(|value| Url::parse(&value).ok()), url)
+        self.renderer_document(window, url).submission_document()
     }
 }
 
-fn submission_document<T>(documents: impl Iterator<Item = T>, renderer_url: impl Fn(&T) -> Option<Url>, target: &Url)
-    -> Result<T, BrowserFailure> {
+enum RendererDocument<T> {
+    Matching(T),
+    Addressless(T),
+    Conflicting,
+    Unavailable,
+}
+
+impl<T> RendererDocument<T> {
+    fn address_matches(&self) -> Option<bool> {
+        match self {
+            Self::Matching(_) => Some(true),
+            Self::Conflicting => Some(false),
+            Self::Addressless(_) | Self::Unavailable => None,
+        }
+    }
+
+    fn submission_document(self) -> Result<T, BrowserFailure> {
+        match self {
+            Self::Matching(document) | Self::Addressless(document) => Ok(document),
+            Self::Conflicting => Err(TARGET_FAILED),
+            Self::Unavailable => Err(DOCUMENT_NOT_READY),
+        }
+    }
+}
+
+fn identify_renderer<T>(documents: impl Iterator<Item = T>, renderer_url: impl Fn(&T) -> Option<Url>, target: &Url)
+    -> RendererDocument<T> {
     let mut documents = documents.peekable();
-    let first = documents.next().ok_or(DOCUMENT_NOT_READY)?;
+    let Some(first) = documents.next() else { return RendererDocument::Unavailable; };
     // A single Chrome document wrapper may have no address of its own.
     if documents.peek().is_none() {
-        if renderer_url(&first).is_some_and(|loaded| !is_target(&loaded, target)) {
-            return Err(TARGET_FAILED);
-        }
-        return Ok(first);
+        return match renderer_url(&first) {
+            Some(loaded) if is_target(&loaded, target) => RendererDocument::Matching(first),
+            Some(_) => RendererDocument::Conflicting,
+            None => RendererDocument::Addressless(first),
+        };
     }
     // Ancillary Chrome documents can be visible beside the selected renderer.
     unique(std::iter::once(first).chain(documents)
         .filter(|document| renderer_url(document).is_some_and(|loaded| is_target(&loaded, target))))
-        .ok_or(DOCUMENT_NOT_READY)
+        .map_or(RendererDocument::Unavailable, RendererDocument::Matching)
 }
 
 pub(super) fn run(url: &Url, revision: Option<&str>) -> Result<(), BrowserFailure> {
@@ -567,7 +609,10 @@ fn invoke_send(uia: &Automation, hwnd: HWND, window: &IUIAutomationElement, url:
 
 #[cfg(test)]
 mod tests {
-    use super::{displayed_address_matches, matches_revision, same_text, submission_document, web_url, Url};
+    use super::{
+        displayed_address_matches, identify_renderer, matches_revision, same_text,
+        selected_address_matches, web_url, Url,
+    };
 
     #[test]
     fn submission_document_prefers_the_matching_renderer_among_visible_documents() {
@@ -575,7 +620,8 @@ mod tests {
         let renderer = "https://chatgpt.com/g/g-p-example/c/target/";
         let other = "https://chatgpt.com/g/g-p-other/c/target";
         let select = |documents: Vec<&'static str>| {
-            submission_document(documents.into_iter(), |address| Url::parse(address).ok(), &target)
+            identify_renderer(documents.into_iter(), |address| Url::parse(address).ok(), &target)
+                .submission_document()
         };
 
         assert_eq!(select(vec!["chrome://find/", renderer]).ok(), Some(renderer));
@@ -584,6 +630,30 @@ mod tests {
         assert_eq!(select(vec![other]).err().unwrap().code, "WORK_POPUP_BROWSER_TARGET");
         for ambiguous in [vec![], vec!["", ""], vec![renderer, renderer], vec![other, ""]] {
             assert_eq!(select(ambiguous).err().unwrap().code, "WORK_POPUP_BROWSER_DOCUMENT");
+        }
+    }
+
+    #[test]
+    fn selected_address_uses_unique_renderer_evidence_without_overriding_the_omnibox() {
+        let target = web_url("https://chatgpt.com/c/target").unwrap();
+        let renderer = "https://chatgpt.com/c/target/";
+        let other = "https://chatgpt.com/c/other";
+        let ancillary = "chrome://find/";
+        let check = |address, editing, documents: &[&str]| {
+            selected_address_matches(address, editing, &target, || {
+                identify_renderer(documents.iter(), |value| Url::parse(value).ok(), &target)
+                    .address_matches()
+            })
+        };
+
+        assert_eq!(check("chatgpt.com", false, &[ancillary, renderer]), Some(true));
+        assert_eq!(check("chatgpt.com/c/target", true, &[renderer, ancillary]), Some(true));
+        assert_eq!(check("chatgpt.com/c/other", false, &[ancillary, renderer]), Some(false));
+        assert_eq!(check("chatgpt.com/c/other", true, &[ancillary, renderer]), None);
+        assert_eq!(check("chatgpt.com/c/target", true, &[other]), None);
+        assert_eq!(check("chatgpt.com", false, &[other]), Some(false));
+        for unavailable in [&[][..], &[""], &[renderer, renderer], &[other, ancillary]] {
+            assert_eq!(check("chatgpt.com", false, unavailable), None);
         }
     }
 
