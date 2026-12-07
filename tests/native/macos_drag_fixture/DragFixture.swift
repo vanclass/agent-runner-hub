@@ -210,7 +210,8 @@ private func topWindow(at point: CGPoint) -> Int? {
 }
 
 private func postDrag(from start: CGPoint, to end: CGPoint, owned: Set<Int>,
-                      began: DispatchSemaphore, ended: DispatchSemaphore, cancel: Bool, capture: CGWindowID?) {
+                      began: DispatchSemaphore?, ended: DispatchSemaphore, cancel: Bool, capture: CGWindowID?,
+                      captureName: String = "textarea-hover.png", escapeObserved: ((Bool) -> Void)? = nil) {
     guard let eventSource = CGEventSource(stateID: .combinedSessionState) else { return }
     func permits(_ point: CGPoint) -> Bool { topWindow(at: point).map(owned.contains) ?? false }
     func foreground() -> Bool { NSWorkspace.shared.frontmostApplication?.processIdentifier == getpid() }
@@ -230,12 +231,13 @@ private func postDrag(from start: CGPoint, to end: CGPoint, owned: Set<Int>,
     post(.leftMouseDown, start)
     var last = start
     defer { post(.leftMouseUp, last) }
-    Thread.sleep(forTimeInterval: 0.10)
+    // Give WKWebView time to arm an existing text selection before moving.
+    Thread.sleep(forTimeInterval: began == nil ? 0.25 : 0.10)
     let threshold = CGPoint(x: start.x, y: start.y - 12)
     guard foreground(), permits(threshold) else { return }
     post(.leftMouseDragged, threshold)
     last = threshold
-    guard began.wait(timeout: .now() + 2) == .success else {
+    if let began, began.wait(timeout: .now() + 2) != .success {
         record(["stage": "input-blocked", "reason": "AppKit did not start the posted drag"])
         return
     }
@@ -255,7 +257,7 @@ private func postDrag(from start: CGPoint, to end: CGPoint, owned: Set<Int>,
     }
     Thread.sleep(forTimeInterval: 0.45)
     if let capture, foreground(), permits(end) {
-        captureHover(windowID: capture)
+        captureHover(windowID: capture, filename: captureName)
     }
     guard foreground(), permits(end), cancel else { return }
     guard ended.wait(timeout: .now()) == .timedOut,
@@ -267,6 +269,7 @@ private func postDrag(from start: CGPoint, to end: CGPoint, owned: Set<Int>,
     escapeDown.post(tap: .cghidEventTap)
     escapeUp.post(tap: .cghidEventTap)
     let cancelledWhileHeld = ended.wait(timeout: .now() + 0.4) == .success
+    escapeObserved?(cancelledWhileHeld)
     print("ESCAPE_BEFORE_RELEASE \(cancelledWhileHeld)")
     if !cancelledWhileHeld && foreground() && permits(start) {
         // The source view rejects drops. Avoid releasing over the textarea if Escape is ignored.
@@ -276,7 +279,7 @@ private func postDrag(from start: CGPoint, to end: CGPoint, owned: Set<Int>,
     }
 }
 
-private func captureHover(windowID: CGWindowID) {
+private func captureHover(windowID: CGWindowID, filename: String) {
     guard #available(macOS 14.0, *), CGPreflightScreenCaptureAccess() else {
         print("HOVER_CAPTURE unavailable")
         return
@@ -284,7 +287,7 @@ private func captureHover(windowID: CGWindowID) {
     let completed = DispatchSemaphore(value: 0)
     print("HOVER_CAPTURE_WINDOW \(windowID)")
     let output = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-        .appendingPathComponent("textarea-hover.png")
+        .appendingPathComponent(filename)
     SCShareableContent.getExcludingDesktopWindows(true, onScreenWindowsOnly: true) { content, _ in
         guard let window = content?.windows.first(where: {
             $0.windowID == windowID && $0.owningApplication?.processID == getpid()

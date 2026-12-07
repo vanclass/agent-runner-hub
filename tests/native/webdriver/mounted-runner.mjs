@@ -17,6 +17,18 @@ export function mountedRunner(browser, operation, argument) {
       const identity = { tab, session: session.control.sessionId };
       switch (operation) {
         case 'identity': return identity;
+        case 'drag-selection': {
+          if (argument) {
+            const buffer = terminal.buffer.active;
+            for (let y = buffer.viewportY; y < buffer.viewportY + terminal.rows; y++) {
+              const line = buffer.getLine(y)?.translateToString(true);
+              if (!line?.startsWith(argument)) continue;
+              terminal.select(0, y, argument.length);
+              break;
+            }
+          }
+          return terminal.getSelection();
+        }
         case 'removal-risk': return session.removalRisk;
         case 'trace-pty-provenance': {
           if (window.__ptyProvenanceTrace) return false;

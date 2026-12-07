@@ -302,17 +302,16 @@ persistence isolation, foreground behavior and native runtime acceptance remain
 unverified until exercised on macOS; Windows fixture/source checks cannot establish them.
 
 The [Hub development workflow](../../.github/workflows/hub.yml) offers the manual
-`macos_drag_probe` input on a published ref containing the experiment. Its
-[Apple Silicon fixture](../../tests/native/macos_drag_fixture/run.py) gates the
-comparison on a native AppKit transfer between owned views. Baseline and
-candidate use the same Tauri and WKWebView fixture with nonpersistent data stores.
-The candidate patch applies only to the fixture's disposable Wry copy.
-The Actions artifact records source completion, textarea state, original
-paths received by Tauri and any available scoped hover images. This workflow
-runs the standalone fixture. It has no mode that launches the Hub with the
-candidate dependency.
+`macos_drag_probe` input on a published ref containing the experiment. The
+[Apple Silicon experiment](../../tests/native/macos_drag_fixture/run-hub.mjs)
+stages the actual Hub with its ordinary desktop features, an isolated app data
+directory, and the existing AppKit input driver. The [Runner fixture transport](../../tests/fixtures/runner-transport.mjs)
+supplies the Runner session and log output. Hub log storage, WKWebView editing,
+and Tauri file events use their actual Hub paths. The Actions artifact retains
+trusted drag coordinates, composer and history states, attachment paths and
+owners, and available scoped hover images.
 
-Actual Hub acceptance requires a dedicated macOS Hub build with the
+The experiment uses the
 [file-only Wry patch](../../tests/native/macos_drag_fixture/wry-file-only.patch)
 applied to a disposable copy of the resolved Wry crate. Keep its upstream
 license files with the copy. Apply the Cargo source override only in the

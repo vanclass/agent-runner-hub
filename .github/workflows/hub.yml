@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       macos_drag_probe:
-        description: Run only the Apple Silicon macOS drag feasibility probe
+        description: Run native drag acceptance in the candidate Hub on Apple Silicon
         type: boolean
         default: false
   push:
@@ -49,13 +49,21 @@ jobs:
         timeout-minutes: 30
         run: node tools/hub-native.mjs test
   macos-drag:
-    if: ${{ inputs.macos_drag_probe }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.macos_drag_probe }}
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - name: Compare native AppKit and Tauri WKWebView drag delivery
-        timeout-minutes: 25
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install locked frontend dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Build and exercise the actual Hub with the isolated Wry candidate
+        timeout-minutes: 38
         run: |
           set -o pipefail
           mkdir -p temp/native-probe
@@ -63,9 +71,9 @@ jobs:
             git rev-parse HEAD
             sw_vers
             uname -m
-            python3 -u tests/native/macos_drag_fixture/run.py
-          } 2>&1 | tee temp/native-probe/macos-drag-comparison.log
-      - name: Retain macOS drag feasibility evidence
+            node tests/native/macos_drag_fixture/run-hub.mjs
+          } 2>&1 | tee temp/native-probe/macos-hub-drag.log
+      - name: Retain actual Hub drag evidence
         if: always()
         uses: actions/upload-artifact@v7
         with:
