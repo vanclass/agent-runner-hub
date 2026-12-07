@@ -196,11 +196,14 @@ export class RunnerReferenceSelection {
     } finally { this.staging = false; this.changed(); }
   }
   private async settled(id: number) {
-    const result = await this.control.when(() => {
+    const readResult = (allowInteraction: boolean) => () => {
       if (this.disposed || this.control.snapshot.state === 'disconnected') return false as const;
       const result = this.results.find(item => item.id === id);
-      if (result && !pending(result.state)) return result;
-    }, controlTiming.completionMs);
+      if (result && (!pending(result.state) || (allowInteraction
+        && result.operation === 'references.register' && result.state === 'pending-interaction'))) return result;
+    };
+    let result = await this.control.when(readResult(true), controlTiming.completionMs);
+    if (result && result.state === 'pending-interaction') result = await this.control.when(readResult(false));
     if (!result) throw new HubError(msg('runtime.references.receiptUnknown'));
     return result;
   }

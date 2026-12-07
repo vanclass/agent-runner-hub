@@ -352,6 +352,68 @@ export function registerComposerAttachments({ test, expect, transport, configure
     await expect(page.locator('.attachment-chip').first().locator('[role=status]')).toHaveCount(0);
     expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
   });
+  test('queued attachment registration still expires at the ordinary completion deadline', async ({ page }) => {
+    await page.clock.install();
+    await ready(page, { auto: false });
+    await drop(page, ['/fixture/image.png']);
+    await send(page);
+    await expect.poll(async () => (await requests(page)).length).toBe(1);
+    await page.clock.fastForward(66_000);
+    await expect(page.locator('.runner-output-diagnostic')).toContainText('Attachment registration did not complete');
+    expect(await requests(page)).toHaveLength(1);
+    expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
+  });
+
+  for (const outcome of ['registered', 'cancelled', 'failure', 'disconnected']) {
+    test('pending image detail outlives the completion timeout and settles on ' + outcome, async ({ page }) => {
+      await page.clock.install();
+      await ready(page, { auto: false });
+      await drop(page, ['/fixture/image.png']);
+      await send(page);
+      await expect.poll(async () => (await requests(page)).length).toBe(1);
+      const [registration] = await requests(page);
+      const finish = (state) => page.evaluate(({ id, requestId, state }) => {
+        const fixture = window.__nativeFixture;
+        if (state === 'disconnected') {
+          fixture.sessions.get(id).control.state = 'disconnected';
+          return fixture.publish(id);
+        }
+        if (state === 'cancelled') {
+          const receipt = fixture.sessions.get(id).control.references.results.find(item => item.id === requestId);
+          Object.assign(receipt, { state: 'rejected', code: 'REFERENCE_SELECTION_CANCELLED' });
+          return fixture.publish(id);
+        }
+        fixture.finishReference(id, requestId, state);
+      }, { ...registration, state });
+      await expect(quickField(page, 'Model')).toBeDisabled();
+      await finish('pending-interaction');
+      const input = page.locator('.runner-composer textarea');
+      const unsent = page.locator('.runner-output-diagnostic').filter({ hasText: 'Instruction not sent' });
+      await page.clock.fastForward(66_000);
+      await expect(unsent).toHaveCount(0);
+      expect(await requests(page)).toEqual([registration]);
+      expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
+      if (outcome === 'registered' || outcome === 'cancelled') {
+        if (outcome === 'registered') await input.fill('1');
+        await input.press(outcome === 'registered' ? 'Enter' : 'Escape');
+        await expect.poll(() => page.evaluate(() => window.__nativeFixture.writes.map(({ id, bytes }) =>
+          [id, new TextDecoder().decode(Uint8Array.from(bytes))]))).toEqual(
+          [[registration.id, outcome === 'registered' ? '\x1b[0;0;49;1;0;1_' : '\x1b[27;0;27;1;0;1_']]);
+      }
+      await finish(outcome);
+      const deliveries = () => page.evaluate(() => window.__nativeFixture.deliveredSets
+        .filter(item => !item.bytes)
+        .map(item => [item.instruction, item.ids.length]));
+      if (outcome === 'registered') {
+        await expect.poll(deliveries).toEqual([['submit final attachments', 1]]);
+      } else {
+        await expect(unsent).toContainText('Attachment registration did not complete');
+        if (outcome === 'cancelled') await expect(page.locator('.attachment-chip')).toHaveCount(0);
+        expect(await deliveries()).toEqual([]);
+      }
+      expect(await requests(page)).toEqual([registration]);
+    });
+  }
   test('composer waits for full video registration before delivering the original instruction with mixed attachments', async ({ page }) => {
     await ready(page, { auto: false });
     await page.evaluate(async () => {
