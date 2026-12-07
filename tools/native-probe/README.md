@@ -156,11 +156,18 @@ waits for the committed typed Run terminal receipt and reads the visible
 Windows popup. Role and Reporter outputs come from the existing controlled
 peers. The fixture uses local publication and records the producer revision.
 
+`issue-completion-sound` uses the same committed receipt with a bundled sound
+selected and popups disabled in the disposable Hub profile. It checks completed
+playback of the nonzero audio buffer, leaves the WebView output graph intact,
+and records its output timestamp. The probe does not measure speaker audibility.
+
 `task-interruption-toast` uses the installed Runner, real TaskRun interruption
 and resume commands, and the visible Windows popup. Provide an exact disposable
 Project through `--task-target` or let the probe create and retire an isolated
-registration with a local Git peer. The automatic fixture checks for configured
-Telegram settlement before allocating work.
+registration with a local Git peer. Both target paths check for external
+settlement effects before submitting work. A normal user interruption skips
+Telegram, while failure suspension and task settlement can still send through
+the installation's configured integration.
 
 ## Existing Runner installation prerequisites
 

@@ -12,6 +12,8 @@ import { observeConnection } from './runner-observations.mjs';
 import { HubActions } from './hub-actions.mjs';
 import { prepareRunnerToast, verifyRunnerToast } from './desktop-work-toasts.mjs';
 import { mountedRunner } from './mounted-runner.mjs';
+import { observePlayback } from './notification-sounds.mjs';
+import { bundledSoundNames } from '../../fixtures/notification-audio.mjs';
 
 const producerRevision = 'ab3f4bd4523e13916ab6ccfe6b617b397e9e7822';
 const exactReply = 'Continue the same fixture Discussion.';
@@ -170,11 +172,13 @@ async function releasePeer(ready) {
 }
 
 export function issueSidebarLifecycle(source, removalPresentation = false) {
-  const completion = removalPresentation === 'completion';
+  const soundOnly = removalPresentation === 'sound';
+  const completion = soundOnly || removalPresentation === 'completion';
   if (completion) removalPresentation = false;
-  let installation, producer, executableSha256;
+  let installation, producer, executableSha256, sound;
   return defineNativeCase({
-    id: completion ? 'issue-completion-toast' : removalPresentation ? 'runner-removal-presentation' : 'issue-sidebar-lifecycle',
+    id: soundOnly ? 'issue-completion-sound' : completion ? 'issue-completion-toast'
+      : removalPresentation ? 'runner-removal-presentation' : 'issue-sidebar-lifecycle',
     presentation: removalPresentation ? 'nonactivating' : 'background',
     async ready(browser, { profile, executable }) {
       installation = path.join(profile, 'issue-sidebar');
@@ -182,7 +186,21 @@ export function issueSidebarLifecycle(source, removalPresentation = false) {
       const hash = createHash('sha256');
       for await (const chunk of createReadStream(executable)) hash.update(chunk);
       executableSha256 = hash.digest('hex');
+      if (soundOnly) {
+        sound = (await bundledSoundNames())[0];
+        assert.ok(sound, 'A bundled notification sound is required');
+        await browser.waitUntil(() => browser.execute(() => !!document.querySelector('.installation-setup[open]')));
+        await browser.execute(name => {
+          const key = 'agent-runner-hub.preferences.v1';
+          const current = JSON.parse(localStorage.getItem(key) ?? '{}');
+          localStorage.setItem(key, JSON.stringify({ version: 1, language: 'en', theme: 'light', singleEntry: {},
+            ...current, desktopWorkPopups: false,
+            notificationSounds: { workCompleted: name } }));
+        }, sound);
+        await browser.refresh();
+      }
       await readyInstalledHub(browser, installation);
+      if (soundOnly) await browser.execute(observePlayback, false);
     },
     async run(browser) {
       let root, ready, holdingForCapture = false;
@@ -225,7 +243,13 @@ export function issueSidebarLifecycle(source, removalPresentation = false) {
 
         if (completion) {
           const hub = new HubActions(browser);
-          const toast = await prepareRunnerToast(browser, hub, 'background', true);
+          const toast = soundOnly ? undefined : await prepareRunnerToast(browser, hub, 'background', true);
+          if (soundOnly) {
+            const preferences = await settings.saved();
+            assert.equal(preferences.desktopWorkPopups, false);
+            assert.equal(preferences.notificationSounds.workCompleted, sound);
+            assert.deepEqual(await browser.execute(() => window.notificationProbe.playbacks), []);
+          }
           const tabName = await browser.execute(() => document.querySelector('.runner-row.active .runner-name').textContent);
           await hub.draft('runner', 'Implement the fixture goal.');
           await hub.submit('runner', { brief: true });
@@ -237,6 +261,18 @@ export function issueSidebarLifecycle(source, removalPresentation = false) {
           }, 'Missing committed IssueRun terminal receipt', subagentCompletionMs);
           assert.equal(final.lifecycle_status, 'finalized');
           assert.equal(final.terminal_reason, 'issue_run_finalized');
+          if (soundOnly) {
+            const playbacks = () => browser.execute(() => window.notificationProbe.playbacks);
+            await hub.wait(async () => (await playbacks()).length > 0, 'Issue completion sound did not finish', commandMs);
+            const observed = await playbacks();
+            assert.equal(observed.length, 1);
+            const [playback] = observed;
+            assert.ok(playback.duration > 0 && playback.elapsed >= playback.duration && playback.state === 'running');
+            assert.equal(playback.hasSignal, true, 'The decoded event sound must contain nonzero samples');
+            assert.ok(!(await browser.getWindowHandles()).includes('desktop-notifications'));
+            return { executableSha256, producer, binding, final, sound, playback, popupSuppressed: true,
+              output: 'Unmodified WebView audio destination', audibleOutput: 'unobserved' };
+          }
           const card = await verifyRunnerToast(browser, toast, { tabName, heading: 'Work Completed' });
           return { executableSha256, producer, binding, final, card };
         }

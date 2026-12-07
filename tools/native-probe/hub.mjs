@@ -77,6 +77,7 @@ export async function runProbe(args, { smoke = false } = {}) {
   cases.push(issueSidebarLifecycle(values.get('--producer-source')));
   cases.push(issueSidebarLifecycle(values.get('--producer-source'), true));
   if (process.platform === 'win32') cases.push(issueSidebarLifecycle(values.get('--producer-source'), 'completion'));
+  if (process.platform === 'win32') cases.push(issueSidebarLifecycle(values.get('--producer-source'), 'sound'));
   cases.push(attachmentWorkCase(runnerRoot, root));
   cases.push(backgroundWorkspace(runnerRoot), runnerPoolCase(runnerRoot), domainLocalAdd(runnerRoot));
   cases.push(parallelRecoveryCase(runnerRoot, root));

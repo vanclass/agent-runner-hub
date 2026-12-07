@@ -82,7 +82,7 @@ async function exerciseHubPlayback(browser, runnerRoot, added, bundled) {
   const hub = new HubActions(browser);
   await hub.addRunner();
   const { session, generation } = await visibleConnection(browser, runnerRoot);
-  await browser.execute(observePlayback);
+  await browser.execute(observePlayback, true);
   const playback = index => browser.execute(i => window.notificationProbe.playbacks[i], index);
 
   await hub.settings.openMenu('work');
@@ -112,7 +112,7 @@ async function exerciseHubPlayback(browser, runnerRoot, added, bundled) {
   return playback(1);
 }
 
-function observePlayback() {
+export function observePlayback(muted) {
   const playbacks = [];
   window.notificationProbe = { playbacks };
   const prototype = AudioBufferSourceNode.prototype;
@@ -120,12 +120,17 @@ function observePlayback() {
   prototype.start = function (...args) {
     const context = this.context, started = context.currentTime, duration = this.buffer.duration;
     const activated = navigator.userActivation.hasBeenActive;
-    const mute = context.createGain();
-    mute.gain.value = 0;
-    this.disconnect();
-    this.connect(mute).connect(context.destination);
+    const hasSignal = !muted && this.buffer.getChannelData(0).some(sample => sample !== 0);
+    if (muted) {
+      const mute = context.createGain();
+      mute.gain.value = 0;
+      this.disconnect();
+      this.connect(mute).connect(context.destination);
+    }
     this.addEventListener('ended', () => {
-      playbacks.push({ duration, elapsed: context.currentTime - started, state: context.state, activated });
+      const outputContextTime = muted ? undefined : context.getOutputTimestamp().contextTime;
+      playbacks.push({ duration, elapsed: context.currentTime - started, state: context.state, activated,
+        ...(!muted && { hasSignal, sourceStartContextTime: started, outputContextTime }) });
     }, { once: true });
     return start.apply(this, args);
   };
