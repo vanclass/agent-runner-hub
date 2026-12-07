@@ -311,6 +311,13 @@ and Tauri file events use their actual Hub paths. The Actions artifact retains
 trusted drag coordinates, composer and history states, attachment paths and
 owners, and available scoped hover images.
 
+The staged Apple Silicon Hub has compiled and reached the native driver's
+`ready()` poll. The driver waits for the real Tauri drop listener and a mounted
+Runner composer with rendered fixture output before posting input. A timeout at
+that poll leaves only the build and startup log. Without `core-result.json` or
+gesture observations, native text placement, edit history and attachment
+delivery remain unverified. See the [actual Hub run evidence](../../reports/report_543.md#4-validation-evidence).
+
 The experiment uses the
 [file-only Wry patch](../../tests/native/macos_drag_fixture/wry-file-only.patch)
 applied to a disposable copy of the resolved Wry crate. Keep its upstream
