@@ -5,6 +5,8 @@ mod desktop_folder;
 #[cfg(all(feature = "desktop-terminal", windows))]
 mod desktop_notifications;
 #[cfg(all(feature = "desktop-terminal", windows))]
+mod file_drop_windows;
+#[cfg(all(feature = "desktop-terminal", windows))]
 mod work_completion_url;
 #[cfg(all(feature = "desktop-terminal", windows))]
 mod hub_window;
@@ -79,12 +81,18 @@ pub fn run() {
             let instance = app.state::<hub_instance::Instance>();
             for config in &windows {
                 let mut window = tauri::WebviewWindowBuilder::from_config(app, config)?;
+                #[cfg(windows)]
+                if config.label == "main" {
+                    window = window.disable_drag_drop_handler()
+                        .initialization_script("window.__HUB_WEBVIEW2_FILE_DROP__ = true;");
+                }
                 if config.label == "main" && instance.is_transient() {
                     window = window.title(instance.title("AgentRunnerHub", "en"));
                 }
                 let window = instance.webview(window).build()?;
                 #[cfg(windows)]
                 if config.label == "main" {
+                    file_drop_windows::install(&window, config.use_https_scheme)?;
                     desktop_notifications::watch_displays(window);
                 }
                 #[cfg(not(windows))]

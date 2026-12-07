@@ -1,4 +1,4 @@
-use super::{DragDropEvent, DropSelection, ExportMode, Operation, Probe, Range, Service};
+use super::{DropSelection, ExportMode, Operation, Probe, Range, Service};
 use serde::Deserialize;
 use std::{env, fs, path::PathBuf};
 
@@ -7,22 +7,20 @@ fn native_drop_admission_is_exact_and_single_use() {
     let path = PathBuf::from(r"C:\selected\clip.mp4");
     let other = path.with_file_name("other.mp4");
     let mut selection = DropSelection { session_id: "editor".into(), path: None };
-    let transfer = |paths| DragDropEvent::Drop { paths, position: tauri::PhysicalPosition::new(0., 0.) };
-
     assert_eq!(selection.take("editor", &path), None);
-    selection.record(&transfer(vec![path.clone()]));
+    selection.record(std::slice::from_ref(&path));
     assert_eq!(selection.take("previous-editor", &path), None);
     assert_eq!(selection.take("editor", &path), Some(path.clone()));
     assert_eq!(selection.take("editor", &path), None);
-    selection.record(&transfer(vec![path.clone()]));
+    selection.record(std::slice::from_ref(&path));
     assert_eq!(selection.take("editor", &other), None);
     assert_eq!(selection.take("editor", &path), None);
 
-    selection.record(&transfer(vec![path.clone()]));
-    selection.record(&transfer(vec![path.clone(), other]));
+    selection.record(std::slice::from_ref(&path));
+    selection.record(&[path.clone(), other]);
     assert_eq!(selection.take("editor", &path), None);
-    selection.record(&transfer(vec![path.clone()]));
-    selection.record(&DragDropEvent::Leave);
+    selection.record(std::slice::from_ref(&path));
+    selection.record(&[]);
     assert_eq!(selection.take("editor", &path), None);
 }
 

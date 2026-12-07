@@ -182,8 +182,13 @@ export function VideoEditor({ installation, videoDrop, onClose }: {
   useLayoutEffect(() => {
     if (!canOpen) setDropHighlighted(false);
     videoDrop.current = {
-      hover: paths => setDropHighlighted(canOpen && !pending.current && !closing.current
-        && paths?.length === 1 && supportsPath(paths[0])),
+      hover: items => {
+        const eligible = items && ('paths' in items
+          ? items.paths.length === 1 && supportsPath(items.paths[0])
+          : items.types.length === 1 && (items.types[0] === '' || items.types[0] === 'application/octet-stream'
+            || items.types[0].startsWith('video/')));
+        setDropHighlighted(canOpen && !pending.current && !closing.current && !!eligible);
+      },
       drop: paths => {
         if (closeState || closing.current) setDropIssue(msg('videoEditor.dropClosing'));
         else if (stage || pending.current) setDropIssue(msg('videoEditor.dropBusy'));

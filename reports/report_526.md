@@ -1,0 +1,36 @@
+# Session Report
+
+## 1. Task Info
+- Task Number: 526
+- Task Title: Windows Hub file and log text drag-and-drop
+- Task Title (KR): Windows Hub 파일 및 로그 텍스트 드래그 앤 드롭
+- Summary: Verify mixed Explorer ingress with the report 524 bridge and integrate it with attachment and Video Editor routing alongside log text drag-copy.
+- Summary (KR): 리포트 524의 브리지로 탐색기 혼합 드롭을 검증하고 첨부 및 비디오 편집기 드롭 경로와 로그 텍스트 복사를 통합한다.
+
+## 2. Work Plan
+- Recover the report 524 bridge and first exercise a mixed selection of multiple files and folders from an owned Windows Explorer window.
+- After confirming ingress, integrate the Windows bridge with shared drop routing. Preserve attachment staging and move Video Editor attestation to the native producer before event delivery.
+- Verify both log surfaces, native drag presentation and cancellation, authenticated attachment registration, Video Editor admission, and affected regressions. Update the implementation specifications and record any unavailable host observations.
+
+## 3. Work Summary
+- Recovered the report 524 bridge from its execution record and rebuilt it in an isolated probe. Confirmed a real Explorer selection of two files and two folders before changing production source.
+- Routed the main Windows WebView through the default WebView2 drag target. The native receiver converts WebView2 file objects to original absolute paths and records Video Editor's one-use native selection before replying. The shared composer adapter keeps the drop-time point and the router binds delivery to the eligible owner. The non-Windows adapter continues to consume Tauri drop events.
+- Kept browser caret insertion and the existing controlled draft history. Added a pointer-following translucent Windows preview after native cursor captures showed that the system drag image alone did not display readable text.
+- Updated the existing attachment, text drag, native acceptance and Video Editor specifications and their index routes. The changed source owners are `composerFileDrop.ts`, `hubFileDrop.ts`, `logTextDrag.ts`, `file_drop_windows.rs` and the Video Editor admission path. The matching checks are the existing native probe, Hub file-drop, log viewport, composer attachment and Video Editor renderer cases.
+
+## 4. Validation Evidence
+- **Explorer candidate.** On the configured Runner installation the reconstructed report 524 candidate received four native file objects for one real Explorer drag. The absolute paths matched the source selection exactly, with two files and two directories. Single Entry staged four cards. The draft and URL stayed intact and hover cleared. The initial foreground attempts issued no drag. The provider's fresh foreground recovery acquired the replacement Explorer window before the successful gesture. Evidence is in `temp/526/observations.json`.
+- **Production Explorer.** A real mixed drop staged the same four paths once each in Single Entry. A real single-file drop staged only `01-file.txt` in Runner, which had started empty. Returning to Single Entry showed the original four cards. Both drops cleared hover, preserved the drafts and retained the app URL. Evidence is in `temp/526/production-observations.json`.
+- **Production WebView2 text.** Trusted drops inserted at offset 5 in both drafts, with `insertFromDrop` and copy. Runner preserved `대화형 입력 준비됨\n\n• 준비됨` and Single Entry preserved the dragged DOM selection. Ctrl+Z restored `LEFT|RIGHT` and Ctrl+Y restored the exact insertion on both surfaces. A forbidden drop produced no draft change. The rebuilt preview displayed readable translucent text with both native cursor states and cleared after the drop. Evidence is in `temp/526/production-observations.json`, `temp/526/preview-observations.json` and frames `final-copy-03.png` and `final-copy-05.png` under `temp/526/text-frames/`.
+- **Video Editor.** An actual Explorer drop admitted a two-second H.264/AAC fixture through the native path. A following text file drop showed the supported-format rejection and retained the same source name and duration. The editor handled both drops exclusively and the instruction draft survived. The production probe exited normally after input settlement.
+- **Authenticated Runner preflight.** The installed Runner returned `registered` for the pasted image and subsequent `references.list` receipts contained the same reference ID in the same session and generation. The native Hub log recorded admitted, started and succeeded Work. The reusable probe's additional Work observer still reported pending, so only the separately observed registration and preflight receipts establish the requested reference result. Evidence is in `temp/526/authenticated-reference-observed.json`.
+- **Fixture settlement.** After retaining the preflight receipts, the native Hub exited through its normal exit flow and its loopback listener closed. The broader Work probe then reported a disconnected driver and retained its isolated staging because its settlement guard could not record the normal case receipt. Command policy blocked recursive removal of the two disposable checkout dependency trees. The disposable HTML entries are disabled and the reproduction and validation artifacts are retained.
+- **Focused regressions.** The final TypeScript/Vite build and Windows native build and ordinary Rust library check passed. The final Chromium run passed 12 cases for file-drop routing, deduplication, hover/layout, log copy and navigation, image paste and Video Editor rejection. Two additional attachment staging and delivery cases passed earlier. Earlier Chromium attempts hit a React mount error because Vite scanned the nested validation archives and optimized their React against the active checkout's renderer dependencies. Retiring the disposable archives' HTML entries restored the final checkout run without a production or test configuration change. The focused report is under `test-results/web-app/37547c61-809b-4175-8f86-9e1c122bd6e9/`. UTF-8, LF, unchanged Korean source comments and `git diff --check` were verified.
+- **Retained and unavailable evidence.** Report 507 verifies outbound Unicode text from both log surfaces to a separate Windows editor. The outgoing payload and copy negotiation are shared with that implementation. Escape during a held native drag remains unverified because the available input action combines mouse-down and mouse-up and has no in-drag key operation. A successful drop cleared the preview. A forbidden release preserved the draft. macOS host validation was outside this Windows work group.
+
+## 5. User Verification Message
+- The Windows Hub accepted the real mixed Explorer selection in Single Entry and the real single-file drop in Runner. It inserted selected text from both live log views, displayed a readable drag preview and admitted the supported video while preserving it after rejection. The remaining live check is Escape during a held drag. Press Escape while holding a selected log drag over an editable composer, then release the mouse. The draft should remain unchanged and the preview should disappear.
+
+<!-- TASK_END_RUNTIME_METADATA_BEGIN -->
+artifact_ref_json: {"repository_namespace":"project-d095b183621fc82fa74029d3","task_number":"526","task_workload_id":"8cccffe7741447168a8a57373e2695f0"}
+<!-- TASK_END_RUNTIME_METADATA_END -->

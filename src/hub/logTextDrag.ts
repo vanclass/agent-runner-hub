@@ -10,6 +10,7 @@ export function bindLogTextDrag(host: HTMLElement, readSelection: (event: MouseE
   const options = { capture: true, signal: listeners.signal };
   let armed: SelectedText | undefined;
   let release: AbortController | undefined;
+  let clearPreview: (() => void) | undefined;
 
   function reset() {
     release?.abort();
@@ -49,15 +50,47 @@ export function bindLogTextDrag(host: HTMLElement, readSelection: (event: MouseE
     transfer.clearData();
     transfer.setData('text/plain', text);
     transfer.effectAllowed = 'copy';
-    transfer.setDragImage(textPreview(text), 6, 6);
+    clearPreview?.();
+    const preview = textPreview(text);
+    transfer.setDragImage(preview, 6, 6);
+    if (windowsWebView()) clearPreview = followTextDrag(preview);
     // The browser owns the payload and bitmap after dragstart.
     reset();
   }, options);
 
   return () => {
+    clearPreview?.();
     reset();
     listeners.abort();
   };
+}
+
+function windowsWebView() {
+  return (window as Window & { __HUB_WEBVIEW2_FILE_DROP__?: boolean }).__HUB_WEBVIEW2_FILE_DROP__;
+}
+
+function followTextDrag(preview: HTMLCanvasElement) {
+  const controller = new AbortController();
+  const options = { capture: true, signal: controller.signal };
+  preview.setAttribute('aria-hidden', 'true');
+  preview.style.cssText = 'position:fixed;z-index:1000;pointer-events:none';
+  const clear = () => {
+    preview.remove();
+    controller.abort();
+  };
+  window.addEventListener('dragover', event => {
+    const x = Math.max(0, Math.min(event.clientX + 12, window.innerWidth - preview.width));
+    const y = event.clientY + 12 + preview.height <= window.innerHeight
+      ? event.clientY + 12 : Math.max(0, event.clientY - preview.height - 12);
+    preview.style.left = `${x}px`;
+    preview.style.top = `${y}px`;
+    if (!preview.isConnected) document.body.append(preview);
+  }, options);
+  window.addEventListener('dragleave', event => { if (!event.relatedTarget) preview.remove(); }, options);
+  window.addEventListener('dragend', clear, options);
+  window.addEventListener('drop', clear, options);
+  window.addEventListener('keydown', event => { if (event.key === 'Escape') clear(); }, options);
+  return clear;
 }
 
 function textPreview(text: string) {
@@ -66,7 +99,8 @@ function textPreview(text: string) {
   const inset = 10;
   const lineHeight = 18;
   const lineLimit = 5;
-  const font = '13px system-ui, sans-serif';
+  const webView2 = windowsWebView();
+  const font = webView2 ? '500 14px system-ui, sans-serif' : '13px system-ui, sans-serif';
   const context = canvas.getContext('2d')!;
   context.font = font;
   const lines = [''];
@@ -87,7 +121,7 @@ function textPreview(text: string) {
   canvas.width = measured + 2 * inset;
   canvas.height = lines.length * lineHeight + 2 * inset;
 
-  context.fillStyle = 'rgba(24, 28, 37, 0.86)';
+  context.fillStyle = webView2 ? 'rgba(24, 28, 37, 0.92)' : 'rgba(24, 28, 37, 0.86)';
   context.beginPath();
   context.roundRect(0, 0, canvas.width, canvas.height, 6);
   context.fill();

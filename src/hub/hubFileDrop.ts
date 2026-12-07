@@ -1,25 +1,24 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
-import { watchFileDrop } from './composerFileDrop';
+import { watchFileDrop, type DropItems, type DropPosition } from './composerFileDrop';
 import type { RunnerReferenceSelection } from './referenceSelection';
 
 type Destination = { key: string; selection: RunnerReferenceSelection; disabled: () => boolean };
 export type VideoDropDestination = {
-  hover: (paths?: string[]) => void;
+  hover: (items?: DropItems) => void;
   drop: (paths: string[]) => void;
 };
-type DropPosition = { x: number; y: number };
 const blockingSurface = '[role="dialog"], .application-menu-panel';
 
 function pointIn(element: Element, position: DropPosition) {
   const rect = element.getBoundingClientRect();
-  const x = position.x / window.devicePixelRatio, y = position.y / window.devicePixelRatio;
+  const { x, y } = position;
   return x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom ? { x, y } : undefined;
 }
 
 export function useHubFileDrop(host: RefObject<HTMLDivElement>, destination: Destination | undefined) {
   const current = useRef(destination);
   const videoDrop = useRef<VideoDropDestination>();
-  const draggedPaths = useRef<string[]>();
+  const draggedItems = useRef<DropItems>();
   useLayoutEffect(() => { current.current = destination; });
   const [hovered, setHovered] = useState<Destination>();
   const [unavailable, setUnavailable] = useState(false);
@@ -39,7 +38,7 @@ export function useHubFileDrop(host: RefObject<HTMLDivElement>, destination: Des
     observer.observe(root, { subtree: true, childList: true, attributes: true, attributeFilter: ['open'] });
     const cancel = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
-        draggedPaths.current = undefined;
+        draggedItems.current = undefined;
         setHovered(undefined);
         videoDrop.current?.hover();
       }
@@ -59,23 +58,34 @@ export function useHubFileDrop(host: RefObject<HTMLDivElement>, destination: Des
       const dialog = host.current?.querySelector('dialog.video-editor[open]');
       if (!dialog || !position) return false;
       const point = pointIn(dialog, position);
-      return !!point && dialog.contains(document.elementFromPoint(point.x, point.y));
+      if (point && dialog.contains(document.elementFromPoint(point.x, point.y))) return dialog;
     };
     void Promise.resolve().then(() => {
       if (disposed) return;
-      return watchFileDrop((paths, position) => {
+      return watchFileDrop(position => {
         if (disposed) return;
         if (videoDrop.current) {
-          if (inEditor(position)) videoDrop.current.drop(paths);
-          return;
+          const dialog = inEditor(position);
+          if (dialog) return paths => {
+            if (!disposed && inEditor(position) === dialog) videoDrop.current?.drop(paths);
+          };
+        } else {
+          const target = targetAt(position);
+          if (target) return paths => {
+            const active = targetAt(position);
+            if (!disposed && !videoDrop.current && active?.key === target.key && active.selection === target.selection) {
+              target.selection.select([...new Set(paths)]);
+            }
+          };
         }
-        targetAt(position)?.selection.select([...new Set(paths)]);
-      }, (position, paths) => {
+      }, (position, items) => {
         if (disposed) return;
-        if (!position || paths) draggedPaths.current = paths;
+        if (!position || items) draggedItems.current = items;
         const editor = videoDrop.current;
         setHovered(editor ? undefined : targetAt(position));
-        editor?.hover(inEditor(position) ? draggedPaths.current : undefined);
+        editor?.hover(inEditor(position) ? draggedItems.current : undefined);
+      }, unavailable => {
+        if (!disposed) setUnavailable(unavailable);
       });
     }).then(unlisten => { if (disposed) unlisten?.(); else stop = unlisten; })
       .catch(() => { if (!disposed) setUnavailable(true); });

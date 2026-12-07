@@ -152,9 +152,12 @@ and is secured here by test-only compilation and local runtime isolation, not AC
 ## Windows file-drop acceptance boundary
 
 The debug WebDriver build has no OLE source plugin or source-startup command.
-Genuine Windows file-drop acceptance requires an OS file drag into non-composer Hub
-content with Runner and Single Entry active separately, observing the native Tauri
-event, original-path thumbnail, exactly one staged copy and unchanged inactive owners.
+Windows file-drop acceptance uses ordinary Explorer drags into non-composer Hub
+content with Runner and Single Entry active separately. Exercise a single item and
+a mixed selection of multiple files and folders. Compare the WebView2 native
+reply with the selected absolute paths, verify one staged entry per distinct path
+and confirm inactive selections stay isolated. Shell IDList Array-only sources
+are outside this ingress contract.
 Authenticated preflight is a separate evidence status. Scripted event emission
 establishes only fixture integration and cannot establish either native transfer.
 Historical OLE source/capture failure evidence remains in the retained task reports;
@@ -167,6 +170,11 @@ rejected input preserving the source and timeline, and hover clearance without
 layout movement. Check attachment isolation while the editor is open and ordinary
 Hub routing after closure. The [editor renderer tests](../../tests/e2e/video-editor.spec.mjs)
 emit scripted Tauri events and cover the renderer routing and feedback boundary.
+
+For log text, perform browser-native drags from both log surfaces in the owned
+Windows Hub. Observe the exact caret insertion, history and retained source selection.
+Check external plain-text transfer, drag image readability, native cursor feedback
+and Escape cancellation separately from scripted renderer interaction.
 
 ## Windows process, window and observation
 

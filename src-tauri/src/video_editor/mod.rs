@@ -11,7 +11,7 @@ use std::{
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, atomic::{AtomicBool, AtomicU64, Ordering}},
 };
-use tauri::{AppHandle, Builder, DragDropEvent, Manager, Runtime, State, WebviewWindow, Window, WindowEvent, http::StatusCode};
+use tauri::{AppHandle, Builder, Manager, Runtime, State, WebviewWindow, Window, WindowEvent, http::StatusCode};
 use tauri_plugin_dialog::DialogExt;
 
 #[derive(Default)]
@@ -29,17 +29,11 @@ struct DropSelection {
 }
 
 impl DropSelection {
-    fn record(&mut self, event: &DragDropEvent) {
-        match event {
-            DragDropEvent::Drop { paths, .. } => {
-                self.path = match paths.as_slice() {
-                    [path] if path.is_absolute() => Some(path.clone()),
-                    _ => None,
-                };
-            }
-            DragDropEvent::Enter { .. } | DragDropEvent::Leave => self.path = None,
-            _ => {}
-        }
+    fn record(&mut self, paths: &[PathBuf]) {
+        self.path = match paths {
+            [path] if path.is_absolute() => Some(path.clone()),
+            _ => None,
+        };
     }
 
     fn take(&mut self, id: &str, requested: &std::path::Path) -> Option<PathBuf> {
@@ -93,6 +87,12 @@ pub enum Action {
 }
 
 impl Editor {
+    pub(crate) fn record_file_drop(&self, paths: &[PathBuf]) {
+        if let Some(selection) = self.drop_selection.lock().unwrap().as_mut() {
+            selection.record(paths);
+        }
+    }
+
     fn active(&self, id: &str) -> Result<MutexGuard<'_, Option<Session>>, Failure> {
         let session = self.session.lock().unwrap();
         self.ensure_running()?;
@@ -301,13 +301,6 @@ pub fn on_window_event<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
     if window.label() != "main" { return; }
     let editor = window.state::<Arc<Editor>>();
     match event {
-        WindowEvent::DragDrop(event) => {
-            // This native event attests the selection. The Hub renderer still owns destination routing.
-            // Keep its short lock separate from the session lock held during media inspection.
-            if let Some(selection) = editor.drop_selection.lock().unwrap().as_mut() {
-                selection.record(event);
-            }
-        }
         WindowEvent::Destroyed => {
             let editor = editor.inner().clone();
             editor.stopping.store(true, Ordering::Release);
