@@ -1,10 +1,10 @@
-import { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { HubLog, formatHubRecord, formatHubTimestamp } from './HubLog';
 import { useHubTranslation } from './i18n';
 import { bindLogTextDrag } from './logTextDrag';
 import './hubLog.css';
 
-export function HubLogView({ log }: { log: HubLog }) {
+export function HubLogView({ log, bookmark }: { log: HubLog; bookmark?: ReactNode }) {
   const { t } = useHubTranslation();
   useSyncExternalStore(log.subscribe, log.getSnapshot);
   const records = log.history;
@@ -44,34 +44,37 @@ export function HubLogView({ log }: { log: HubLog }) {
   return <section className="runner-terminal hub-log" aria-label={t('hubLog.label')}>
     {log.loading && <p role="status">{t('hubLog.loading')}</p>}
     {log.issue && <p role="alert">{t('hubLog.storageFailed', { code: log.issue })}</p>}
-    <div className="hub-log-records" tabIndex={0} ref={viewport} onScroll={() => {
-      const node = viewport.current!;
-      if (restoredTop.current !== null) {
-        const restored = Math.abs(node.scrollTop - restoredTop.current) < 0.5;
-        restoredTop.current = null;
-        if (restored) return;
-      }
-      following.current = node.scrollHeight - node.scrollTop - node.clientHeight <= 2;
-      const row = [...node.querySelectorAll<HTMLElement>('[data-sequence]')]
-        .find(item => item.getBoundingClientRect().bottom > node.getBoundingClientRect().top);
-      anchor.current = row ? { sequence: row.dataset.sequence!, offset: row.getBoundingClientRect().top - node.getBoundingClientRect().top } : null;
-      if (node.scrollTop <= 0 && !following.current && !expanding.current) {
-        const index = records.findIndex(record => record.sequence === visible[0]?.sequence);
-        if (index > 0) {
-          expanding.current = true;
-          setFirst(records[Math.max(0, index - 200)].sequence);
+    <div className="hub-log-viewport">
+      <div className="hub-log-records" tabIndex={0} ref={viewport} onScroll={() => {
+        const node = viewport.current!;
+        if (restoredTop.current !== null) {
+          const restored = Math.abs(node.scrollTop - restoredTop.current) < 0.5;
+          restoredTop.current = null;
+          if (restored) return;
         }
-      }
-    }}>
-      {visible.map(record => {
-        const presentation = formatHubRecord(record);
-        return <div className="hub-log-row" key={record.sequence} data-sequence={record.sequence}>
-          <time className="hub-log-time">{formatHubTimestamp(record.timestamp)}</time>
-          <span className="hub-log-category">{presentation.category}</span>
-          <span className={`hub-log-message ${presentation.tone}`}>{presentation.message}</span>
-        </div>;
-      })}
-      {!log.loading && !records.length && <p>{t('hubLog.empty')}</p>}
+        following.current = node.scrollHeight - node.scrollTop - node.clientHeight <= 2;
+        const row = [...node.querySelectorAll<HTMLElement>('[data-sequence]')]
+          .find(item => item.getBoundingClientRect().bottom > node.getBoundingClientRect().top);
+        anchor.current = row ? { sequence: row.dataset.sequence!, offset: row.getBoundingClientRect().top - node.getBoundingClientRect().top } : null;
+        if (node.scrollTop <= 0 && !following.current && !expanding.current) {
+          const index = records.findIndex(record => record.sequence === visible[0]?.sequence);
+          if (index > 0) {
+            expanding.current = true;
+            setFirst(records[Math.max(0, index - 200)].sequence);
+          }
+        }
+      }}>
+        {visible.map(record => {
+          const presentation = formatHubRecord(record);
+          return <div className="hub-log-row" key={record.sequence} data-sequence={record.sequence}>
+            <time className="hub-log-time">{formatHubTimestamp(record.timestamp)}</time>
+            <span className="hub-log-category">{presentation.category}</span>
+            <span className={`hub-log-message ${presentation.tone}`}>{presentation.message}</span>
+          </div>;
+        })}
+        {!log.loading && !records.length && <p>{t('hubLog.empty')}</p>}
+      </div>
+      {bookmark}
     </div>
   </section>;
 }

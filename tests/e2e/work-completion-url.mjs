@@ -28,6 +28,8 @@ export function registerWorkCompletionUrl({ test, expect, transport, configure, 
     await transport(page);
     await configure(page);
     await expect(button(page)).toHaveCount(0);
+    const hubViewport = page.locator('.hub-log-records');
+    const hubGeometry = await hubViewport.boundingBox();
     await settings(page);
     const toggle = appItem(page, 'work-completion-url');
     await expect(toggle).toHaveAttribute('aria-checked', 'false');
@@ -35,6 +37,8 @@ export function registerWorkCompletionUrl({ test, expect, transport, configure, 
     await toggle.click();
     await dismissMenu(page);
     await expect(button(page)).toBeVisible();
+    await expect(page.locator('.hub-log-viewport > .work-url-bookmark')).toBeVisible();
+    expect(await hubViewport.boundingBox()).toEqual(hubGeometry);
     await expect(button(page)).not.toHaveClass(/configured/);
     await button(page).click();
     await expect(trigger(page)).toHaveValue('none');
@@ -43,6 +47,7 @@ export function registerWorkCompletionUrl({ test, expect, transport, configure, 
     await create(page);
     const viewport = () => page.locator('.terminal-host').boundingBox();
     const original = await viewport();
+    await expect(page.locator('.runner-log-viewport > .work-url-bookmark')).toBeVisible();
     await configureUrl(page, projectConversation, 'send-revision');
     await expect(button(page)).toHaveClass(/configured/);
     await expect(button(page)).toHaveAttribute('title', projectConversation);

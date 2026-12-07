@@ -1,5 +1,5 @@
 import { i18n, useHubTranslation, msg, t } from './i18n';
-import { useId, useState } from 'react';
+import { useId, useState, type ReactNode } from 'react';
 import type { RunnerSession } from './RunnerSessions';
 import { failureDiagnostic, replacementDiagnostic, truncatedOutputNotice } from './RunnerTabRestoration';
 import { RunnerHeaderMessages, type RunnerHeaderMessage } from './RunnerHeaderMessages';
@@ -8,8 +8,8 @@ import { RunnerLogViewport } from './RunnerLogViewport';
 
 export type FailureActions = { retry: () => void; dismiss: () => void };
 
-export function RunnerTerminal({ session, failureActions, recover }: {
-  session: RunnerSession; failureActions?: FailureActions; recover?: () => void;
+export function RunnerTerminal({ session, failureActions, recover, bookmark }: {
+  session: RunnerSession; failureActions?: FailureActions; recover?: () => void; bookmark?: ReactNode;
 }) {
   useHubTranslation();
   const [showCrash, setShowCrash] = useState(false);
@@ -59,10 +59,13 @@ export function RunnerTerminal({ session, failureActions, recover }: {
         {t('lifecycle.dismissLog')}
       </button>
     </div>}
-    {showingSavedOutput && crash ? <section className="runner-failure-output" aria-label={t('lifecycle.crashOutput')}>
-      <div>{t('lifecycle.crashOutput')}</div>
-      <pre tabIndex={0}>{showingSavedOutput}</pre>
-    </section> : <RunnerLogViewport key={session.view.id} session={session} />}
+    {showingSavedOutput && crash ? <div className="runner-log-viewport">
+      <section className="runner-failure-output" aria-label={t('lifecycle.crashOutput')}>
+        <div>{t('lifecycle.crashOutput')}</div>
+        <pre tabIndex={0}>{showingSavedOutput}</pre>
+      </section>
+      {bookmark}
+    </div> : <RunnerLogViewport key={session.view.id} session={session} bookmark={bookmark} />}
     {confirmRestart?.session === session && <RunnerRecoveryConfirmation invoker={confirmRestart.invoker}
       onCancel={() => setConfirmRestart(undefined)} onConfirm={() => {
         setConfirmRestart(undefined);

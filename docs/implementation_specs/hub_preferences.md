@@ -94,7 +94,7 @@ Workload export completion uses the same popup setting, configured monitor and q
 
 ### Work Completion URL Integration
 
-The Windows setting defaults to disabled. Enabling it adds a bookmark to the upper-right of the Runner terminal and Single Entry output. Both use the same URL dialog. None opens an HTTP or HTTPS URL. Send Revision accepts ChatGPT conversation URLs, including Project conversations. Reset clears the draft URL and Save applies it. Cancel discards unsaved edits.
+The Windows setting defaults to disabled. Enabling it overlays a bookmark in the upper-right of the Runner and Single Entry log viewports. The bookmark stays fixed while the logs scroll, and leaves room for the operation panel and Runner log search without resizing the log. Both use the same URL dialog. None opens an HTTP or HTTPS URL. Send Revision accepts ChatGPT conversation URLs, including Project conversations. Reset clears the draft URL and Save applies it. Cancel discards unsaved edits.
 
 Each owner is initialized once from the last explicitly saved trigger, initially None. An initialized owner can have an empty URL. Hub preferences retain the enabled flag, last saved trigger and Single Entry configuration. The workspace stores Runner configuration on each stable tab record, including across process replacement. Deleting the tab removes its configuration. Disabling the feature hides its controls and suppresses its popup action while retaining the saved values.
 
@@ -104,7 +104,9 @@ The Runner popup reads the originating tab's URL and trigger when clicked and us
 
 Admitted browser actions run one at a time. Each keeps its captured URL and revision while waiting, and the next action can proceed after the active one succeeds or fails.
 
-The Windows adapter reuses a reliably identified selected Chrome conversation or opens the URL in installed Chrome with the normal profile. For Send Revision it verifies the accessible document URL and an empty, writable composer before entering text. After entry it checks fresh composer text and waits for Send to be enabled, then invokes Send once. Browser failures enter the Hub notification log with a stage-specific diagnostic. If Chrome cannot prove the target or message, Hub stops the action.
+The [Windows Chrome adapter](../../src-tauri/src/work_completion_url/chrome.rs) checks selected addresses and can select inactive tabs through the native Chrome tab strip to read their addresses. Both triggers activate a matching tab, or open the URL in the normal Chrome profile after confirming absence. Incomplete discovery, including unresolved tabs hidden by a collapsed group, stops the action with a tab diagnostic.
+
+For Send Revision, the selected address and loaded document must identify the intended conversation. Hub writes to a positively empty, writable composer, confirms the revision through the editor's accessible text, and invokes enabled Send once. Browser failures enter the Hub notification log with a stage-specific diagnostic. An uncertain result does not trigger another submission.
 
 ## Single Entry boundary and reuse
 

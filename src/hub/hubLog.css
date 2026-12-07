@@ -1,3 +1,4 @@
+.hub-log-viewport { position: relative; isolation: isolate; display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .hub-log-records { flex: 1; min-height: 0; min-width: 0; overflow: auto; overflow-anchor: none; background: var(--inset); color: var(--text); padding: 10px; }
 .hub-log-row { display: grid; grid-template-columns: 19ch 8ch minmax(0, 1fr); gap: 0 12px; font-family: ui-monospace, Consolas, monospace; font-size: 12px; line-height: 1.5; margin-bottom: 6px; }
 .hub-log-time { color: var(--muted); }

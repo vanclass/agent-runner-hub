@@ -209,11 +209,19 @@
 .setting { display: flex; flex-direction: column; gap: 7px; min-width: 0; font-size: 11px; color: var(--muted); }
 .control-status { font-size: 11px; margin: 8px 0 0; }
 .output { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; padding: 18px 28px; }
-.output:has(> .work-url-bookmark) { position: relative; }
-.work-url-bookmark { position: absolute; z-index: 2; inset: 4px 5px auto auto; width: 25px; height: 25px;
+.runner-log-viewport, .hub-log-viewport {
+  --bookmark-size: 25px;
+  --bookmark-right: max(16px, calc(var(--hub-operation-width, 0px) - 6px));
+}
+.work-url-bookmark { position: absolute; z-index: 2; top: 6px; right: var(--bookmark-right);
+  width: var(--bookmark-size); height: var(--bookmark-size);
   display: grid; place-items: center; padding: 0; border: 1px solid var(--border); border-radius: 4px;
   background: var(--surface); color: var(--muted); }
 .work-url-bookmark.configured { color: var(--accent); }
+.work-url-bookmark ~ .runner-log-search {
+  right: calc(var(--bookmark-right) + var(--bookmark-size) + 4px);
+  max-width: calc(100% - var(--bookmark-right) - var(--bookmark-size) - 10px);
+}
 .work-url-dialog form { display: grid; gap: 12px; }
 .work-url-dialog label { display: grid; gap: 4px; }
 .work-url-dialog input { width: 100%; }

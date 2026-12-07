@@ -267,7 +267,7 @@ export function registerLogViewport({ test, expect, transport, configure, create
     await context.grantPermissions(['clipboard-read', 'clipboard-write']);
     await page.addInitScript(() => localStorage.setItem('agent-runner-hub.preferences.v1',
       JSON.stringify({ version: 1, language: 'en', theme: 'light', singleEntry: {},
-        shortcuts: { assign: 'Enter', entry: 'F3', runner: 'Ctrl+Digit' } })));
+        workCompletionUrlEnabled: true, shortcuts: { assign: 'Enter', entry: 'F3', runner: 'Ctrl+Digit' } })));
     await configure(page); await create(page);
     const owner = await activePty(page);
     await create(page);
@@ -287,6 +287,9 @@ export function registerLogViewport({ test, expect, transport, configure, create
     const count = page.locator('.runner-log-search output');
     await expect(rows).toContainText('row-179');
     const box = await host.boundingBox();
+    const bookmark = page.locator('.runner-log-viewport > .work-url-bookmark');
+    await expect(bookmark).toBeVisible();
+    const bookmarkBox = await bookmark.boundingBox();
     await terminal.press('Control+a'); await terminal.press('Control+c');
     const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
     await expect.poll(clipboard).toContain('row-179');
@@ -303,6 +306,7 @@ export function registerLogViewport({ test, expect, transport, configure, create
     await expect(rows).toContainText('row-4 search-marker');
     await expect(host.locator('.xterm-decoration').first()).toBeVisible();
     expect(await host.boundingBox()).toEqual(box);
+    expect(await bookmark.boundingBox()).toEqual(bookmarkBox);
     await query.press('Enter'); await expect(count).toHaveText('2 of 2');
     await expect(rows).toContainText('row-84 search-marker');
     await query.press('Shift+Enter'); await expect(count).toHaveText('1 of 2');

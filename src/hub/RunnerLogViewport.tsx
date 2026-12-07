@@ -1,11 +1,11 @@
-import { useLayoutEffect, useRef, useSyncExternalStore } from 'react';
+import { useLayoutEffect, useRef, useSyncExternalStore, type ReactNode } from 'react';
 import type { RunnerSession } from './RunnerSessions';
 import { t } from './i18n';
 import { bindLogTextDrag } from './logTextDrag';
 import { logKeyAction, logKeyContext } from './runnerLogKeys';
 import { searchHighlightLimit, type RunnerLogSearch } from './runnerLogSearch';
 
-export function RunnerLogViewport({ session }: { session: RunnerSession }) {
+export function RunnerLogViewport({ session, bookmark }: { session: RunnerSession; bookmark?: ReactNode }) {
   const host = useRef<HTMLDivElement>(null);
   const { logViewport, terminal } = session;
   const away = useSyncExternalStore(logViewport.subscribeScroll, logViewport.awayFromLatest);
@@ -35,6 +35,7 @@ export function RunnerLogViewport({ session }: { session: RunnerSession }) {
       event.stopPropagation();
       logViewport.scrollPage(event.clientY < thumb.top ? -1 : 1);
     }} />
+    {bookmark}
     <RunnerLogSearchOverlay search={logViewport.search} />
     {away && <button type="button" className="runner-log-latest" title={t('terminal.jumpToLatest')}
       aria-label={t('terminal.jumpToLatest')} onClick={() => {

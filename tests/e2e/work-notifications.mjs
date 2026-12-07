@@ -108,6 +108,9 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
   test('active Issue Run can export without management and the ZIP notification survives tab removal', async ({ page }) => {
     await exportTransport(page, transport);
     await configure(page);
+    await openAppEntry(page, 'work', 'notification-sounds');
+    await appItem(page, 'work-completion-url').click();
+    await page.locator('.application-menu-shield').click({ position: { x: 1200, y: 620 } });
     await page.evaluate(async () => {
       const { HubWorkNotifications } = await import('/src/hub/HubWorkNotifications.ts');
       const notify = HubWorkNotifications.prototype.notify;
@@ -141,6 +144,15 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     expect(operationId).toMatch(/^workload-export:runner-tab:/);
     await panel.locator('.operation-toggle').click();
     await operation.locator('.operation-row').click();
+    await page.locator('.terminal-host textarea').press('Control+f');
+    const bookmark = page.locator('.runner-log-viewport > .work-url-bookmark');
+    const search = page.locator('.runner-log-search');
+    await expect(search).toBeVisible();
+    const [mark, ops, controls] = await Promise.all([bookmark.boundingBox(), panel.boundingBox(), search.boundingBox()]);
+    expect(mark.x + mark.width).toBeLessThan(ops.x);
+    expect(controls.x + controls.width).toBeLessThan(mark.x);
+    await bookmark.click({ trial: true });
+    await search.getByRole('textbox').press('Escape');
     await expect(operation.locator('.operation-detail')).toContainText('Preparing');
     await expect(operation.locator('.operation-name')).toHaveText('Export ZIP');
     await expect(operation.locator('.operation-target')).toHaveText('Runner 1');
@@ -157,6 +169,10 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     await expect(operation.locator('.operation-detail')).toContainText('ir-17');
     await expect.poll(geometry).toEqual(baseline);
     await page.locator('.nav-row.single-entry').click();
+    const entryBookmark = page.locator('.hub-log-viewport > .work-url-bookmark');
+    await entryBookmark.click({ trial: true });
+    const [entryMark, entryPanel] = await Promise.all([entryBookmark.boundingBox(), panel.boundingBox()]);
+    expect(entryMark.x + entryMark.width).toBeLessThan(entryPanel.x);
     const archive = 'C:\\exports\\exact (2).zip';
     await page.evaluate(path => {
       window.exportFixture.archive = path;

@@ -1,13 +1,14 @@
+.shell-body:has(> .hub-operation-panel) { --hub-operation-width: 32px; }
+.shell-body:has(> .hub-operation-panel[data-expanded='true']) { --hub-operation-width: 240px; }
 .hub-operation-panel {
   position: absolute; top: 0; right: 0; z-index: 12;
-  width: 240px; max-height: 100%; box-sizing: border-box;
+  width: var(--hub-operation-width); max-height: 100%; box-sizing: border-box;
   display: flex; flex-direction: column; overflow: hidden;
   border: 1px solid var(--border); border-radius: 0 0 0 8px;
   background: var(--surface); color: var(--text);
   box-shadow: 0 3px 12px var(--shadow, #0002);
   font-size: 12px;
 }
-.hub-operation-panel[data-expanded='false'] { width: 32px; }
 .operation-toggle {
   flex: none; display: flex; align-items: center; gap: 6px;
   min-height: 32px; padding: 4px 8px; text-align: start;

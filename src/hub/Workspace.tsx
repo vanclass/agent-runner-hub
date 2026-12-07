@@ -29,6 +29,8 @@ export function Workspace({ runner, session, installation, entry, onSelectRunner
   useHubTranslation();
   const singleEntry = !runner;
   const urlOwner = singleEntry ? entry : session;
+  const bookmark = completionUrl && urlOwner
+    ? <WorkCompletionUrlSettings owner={urlOwner} {...completionUrl} /> : undefined;
   const entryStatus = (singleEntry || entry.runnerId === runner?.id)
     ? entry.detail : undefined;
   return <main className={`workspace${fileDropActive ? ' attachment-drop-active' : ''}`} aria-label={singleEntry ? t('workspace.singleLabel') : t('workspace.runnerLabel')}>
@@ -37,9 +39,9 @@ export function Workspace({ runner, session, installation, entry, onSelectRunner
     </div>}
     {fileDropUnavailable && <p className="attachment-drop-hint" role="alert">{t('attachments.fallback')}</p>}
     <section className="output" aria-label={t('workspace.outputLabel')}>
-      {completionUrl && urlOwner && <WorkCompletionUrlSettings owner={urlOwner} {...completionUrl} />}
-      {singleEntry && <HubLogView log={hubLog} />}
-      {session ? <RunnerTerminal session={session} failureActions={failureActions} recover={recover} /> : !singleEntry && <div className="empty-workspace">
+      {singleEntry && <HubLogView log={hubLog} bookmark={bookmark} />}
+      {session ? <RunnerTerminal session={session} failureActions={failureActions} recover={recover}
+        bookmark={bookmark} /> : !singleEntry && <div className="empty-workspace">
         <div className="workspace-symbol" aria-hidden="true">›_</div>
         <h2>{t('workspace.connection')}</h2>
         <p>{t('workspace.noStream')}</p>

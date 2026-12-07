@@ -1,4 +1,4 @@
-use super::{conversation, web_url, BrowserFailure, Conversation};
+use super::{conversation, web_url, BrowserFailure};
 use std::{
     ffi::OsString, os::windows::ffi::OsStringExt, path::{Path, PathBuf}, process::Command,
     thread, time::{Duration, Instant},
@@ -16,7 +16,7 @@ use windows::{
         },
         UI::{
             Accessibility::*,
-            WindowsAndMessaging::{GetForegroundWindow, IsIconic, SetForegroundWindow, ShowWindowAsync, SW_RESTORE},
+            WindowsAndMessaging::{GetForegroundWindow, IsIconic, IsWindowVisible, SetForegroundWindow, ShowWindowAsync, SW_RESTORE},
         },
     },
 };
@@ -53,17 +53,18 @@ fn open(url: &Url) -> Result<(), BrowserFailure> {
     Ok(())
 }
 
-fn chrome_process(pid: u32) -> bool {
+fn chrome_process(pid: u32) -> Option<bool> {
     unsafe {
         let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
-            return false;
+            return None;
         };
         let mut path = [0u16; 1024];
         let mut size = path.len() as u32;
         let queried = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(path.as_mut_ptr()), &mut size);
         let _ = CloseHandle(process);
-        queried.is_ok() && Path::new(&OsString::from_wide(&path[..size as usize])).file_name()
-            .is_some_and(|name| name.eq_ignore_ascii_case("chrome.exe"))
+        queried.ok()?;
+        Some(Path::new(&OsString::from_wide(&path[..size as usize])).file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case("chrome.exe")))
     }
 }
 
@@ -88,7 +89,7 @@ fn value(element: &IUIAutomationElement) -> Option<String> {
     unsafe { String::try_from(&value_pattern(element).ok()?.CurrentValue().ok()?).ok() }
 }
 
-fn composer_text(composer: &IUIAutomationElement) -> Option<String> {
+fn range_text(composer: &IUIAutomationElement) -> Option<String> {
     unsafe {
         let pattern: IUIAutomationTextPattern = composer.GetCurrentPatternAs(UIA_TextPatternId).ok()?;
         let text = pattern.DocumentRange().ok()?.GetText(-1).ok()?;
@@ -97,7 +98,20 @@ fn composer_text(composer: &IUIAutomationElement) -> Option<String> {
 }
 
 fn same_text(actual: &str, expected: &str) -> bool {
-    actual == expected || actual.replace("\r\n", "\n") == expected.replace("\r\n", "\n")
+    let logical_lines = |text: &str| text.replace("\r\n", "\n").replace('\r', "\n");
+    actual == expected || logical_lines(actual) == logical_lines(expected)
+}
+
+fn matches_revision(observed: Option<&str>, read_range: impl FnOnce() -> Option<String>, expected: &str) -> bool {
+    if let Some(observed) = observed {
+        if same_text(observed, expected) { return true; }
+        // A flat Value projection can lose paragraph separators. Let the editor's
+        // Text range verify those boundaries, but reject conflicting characters.
+        if observed.contains(['\r', '\n']) || observed != expected.replace(['\r', '\n'], "") {
+            return false;
+        }
+    }
+    read_range().is_some_and(|text| same_text(&text, expected))
 }
 
 fn wait<T>(deadline: Instant, mut observe: impl FnMut() -> Option<T>) -> Option<T> {
@@ -110,11 +124,63 @@ fn wait<T>(deadline: Instant, mut observe: impl FnMut() -> Option<T>) -> Option<
     None
 }
 
+fn activate_window(hwnd: HWND, deadline: Instant) -> bool {
+    if Instant::now() >= deadline { return false; }
+    unsafe {
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindowAsync(hwnd, SW_RESTORE);
+            if wait(deadline, || (!IsIconic(hwnd).as_bool()).then_some(())).is_none() {
+                return false;
+            }
+        }
+        if GetForegroundWindow() != hwnd { let _ = SetForegroundWindow(hwnd); }
+        wait(deadline, || (GetForegroundWindow() == hwnd).then_some(())).is_some()
+    }
+}
+
+fn is_target(observed: &Url, target: &Url) -> bool {
+    match conversation(target) {
+        Some(chat) => conversation(observed) == Some(chat),
+        None => observed == target,
+    }
+}
+
+fn displayed_address_matches(address: &str, target: &Url) -> Option<bool> {
+    if address.is_empty() || address.starts_with("about:") || address.starts_with("view-source:")
+        || ["chrome://", "chrome-extension://", "devtools://", "file://", "data:"]
+            .iter().any(|prefix| address.starts_with(prefix)) {
+        return Some(false);
+    }
+    if address.contains('…') { return None; }
+    let explicit_scheme = address.starts_with("http://") || address.starts_with("https://");
+    let url = if explicit_scheme { web_url(address)? } else { web_url(&format!("https://{address}"))? };
+    let host = |url: &Url| url.host_str().map(|host| host.trim_start_matches("www.").to_owned());
+    if host(&url) != host(target) { return Some(false); }
+    // Chrome may hide the scheme, trivial subdomain, or path. Check the loaded URL
+    // when the displayed text cannot distinguish these from the configured destination.
+    if (explicit_scheme || conversation(target).is_some()) && is_target(&url, target) {
+        return Some(true);
+    }
+    let same_location = url.path() == target.path() && url.query() == target.query()
+        && url.fragment() == target.fragment();
+    if (url.path() == "/" && target.path() != "/")
+        || (same_location && (!explicit_scheme || url.host_str() != target.host_str())) {
+        return None;
+    }
+    Some(false)
+}
+
 const UIA_FAILED: BrowserFailure = BrowserFailure::new(
     "WORK_POPUP_BROWSER_UIA", "Windows UI Automation could not be initialized",
 );
 const TARGET_FAILED: BrowserFailure = BrowserFailure::new(
     "WORK_POPUP_BROWSER_TARGET", "Could not verify the active Chrome conversation",
+);
+const TAB_UNAVAILABLE: BrowserFailure = BrowserFailure::new(
+    "WORK_POPUP_BROWSER_TAB", "Could not determine whether the URL is already open in Chrome",
+);
+const ACTIVATE_FAILED: BrowserFailure = BrowserFailure::new(
+    "WORK_POPUP_BROWSER_ACTIVATE", "Could not activate the matching Chrome window",
 );
 const NOT_READY: BrowserFailure = BrowserFailure::new(
     "WORK_POPUP_BROWSER_READY", "The conversation composer did not become ready",
@@ -126,18 +192,16 @@ const MESSAGE_MISMATCH: BrowserFailure = BrowserFailure::new(
     "WORK_POPUP_BROWSER_MESSAGE_MISMATCH", "Could not verify the exact revision in the composer",
 );
 
-fn button_name(button: &IUIAutomationElement) -> String {
-    unsafe { button.CurrentName().map(|name| name.to_string()).unwrap_or_default() }
+const SEND_LABELS: &[&str] = &["Send prompt", "프롬프트 보내기", "프롬프트 전송", "Send", "보내기", "전송"];
+const DISCOVERY_WAIT: Duration = Duration::from_secs(15);
+const SELECTION_WAIT: Duration = Duration::from_millis(1200);
+
+fn selected(tab: &IUIAutomationSelectionItemPattern) -> Option<bool> {
+    unsafe { Some(tab.CurrentIsSelected().ok()?.as_bool()) }
 }
 
-const STOP_LABELS: &[&str] = &["Stop generating", "Stop streaming", "응답 생성 중지", "생성 중지", "응답 중지", "스트리밍 중지"];
-const SEND_LABELS: &[&str] = &["Send prompt", "프롬프트 보내기", "프롬프트 전송"];
-
-fn is_send(button: &IUIAutomationElement) -> bool {
-    if !visible(button) || !enabled(button) { return false; }
-    let name = button_name(button);
-    let composer_submit = unsafe { button.CurrentAutomationId().is_ok_and(|id| id == "composer-submit-button") };
-    SEND_LABELS.contains(&name.as_str()) || composer_submit && matches!(name.as_str(), "Send" | "보내기" | "전송")
+fn select_tab(tab: &IUIAutomationSelectionItemPattern) -> Option<()> {
+    unsafe { tab.Select().ok() }
 }
 
 struct Apartment;
@@ -183,98 +247,188 @@ impl Automation {
         unsafe { self.client.CompareElements(a, b).is_ok_and(|same| same.as_bool()) }
     }
 
-    fn outer_document(&self, document: &IUIAutomationElement, window: &IUIAutomationElement) -> bool {
-        let scan = || -> windows::core::Result<bool> { unsafe {
-            let walker = self.client.RawViewWalker()?;
-            let mut parent = document.clone();
+    fn native_branch(&self, element: &IUIAutomationElement, window: &IUIAutomationElement,
+        toolbar_only: bool) -> Option<bool> {
+        unsafe {
+            let walker = self.client.RawViewWalker().ok()?;
+            let mut parent = element.clone();
+            let mut toolbar = false;
             for _ in 0..32 {
-                parent = walker.GetParentElement(&parent)?;
-                if self.same(&parent, window) {
-                    return Ok(true);
+                parent = walker.GetParentElement(&parent).ok()?;
+                if self.client.CompareElements(&parent, window).ok()?.as_bool() {
+                    return Some(!toolbar_only || toolbar);
                 }
-                if parent.CurrentControlType()? == UIA_DocumentControlTypeId {
-                    return Ok(false);
+                let kind = parent.CurrentControlType().ok()?;
+                if kind == UIA_DocumentControlTypeId {
+                    return Some(false);
                 }
+                toolbar |= kind == UIA_ToolBarControlTypeId;
             }
-            Ok(false)
-        } };
-        scan().unwrap_or(false)
+            None
+        }
     }
 
-    fn by_id(&self, root: &IUIAutomationElement, id: &str) -> windows::core::Result<Vec<IUIAutomationElement>> {
-        self.find(root, TreeScope_Descendants, UIA_AutomationIdPropertyId, VARIANT::from(BSTR::from(id)))
+    fn controls_of_type(&self, root: &IUIAutomationElement, kind: UIA_CONTROLTYPE_ID)
+        -> windows::core::Result<Vec<IUIAutomationElement>> {
+        self.find(root, TreeScope_Descendants, UIA_ControlTypePropertyId, VARIANT::from(kind.0))
     }
 
-    fn chrome_windows(&self) -> windows::core::Result<Vec<(HWND, IUIAutomationElement)>> {
-        let root = unsafe { self.client.GetRootElement()? };
-        Ok(self.find(&root, TreeScope_Children, UIA_ClassNamePropertyId,
-            VARIANT::from(BSTR::from("Chrome_WidgetWin_1")))?.into_iter().filter_map(|window| unsafe {
-            let hwnd = window.CurrentNativeWindowHandle().ok()?;
-            let pid = u32::try_from(window.CurrentProcessId().ok()?).ok()?;
-            (!hwnd.is_invalid() && chrome_process(pid)).then_some((hwnd, window))
-        }).collect())
-    }
-
-    fn matching_window(&self, target: Conversation<'_>) -> Option<(HWND, IUIAutomationElement)> {
+    fn chrome_windows(&self) -> Option<Vec<(HWND, IUIAutomationElement)>> {
+        let root = unsafe { self.client.GetRootElement().ok()? };
+        let candidates = self.find(&root, TreeScope_Children, UIA_ClassNamePropertyId,
+            VARIANT::from(BSTR::from("Chrome_WidgetWin_1"))).ok()?;
+        let mut windows = Vec::new();
+        for window in candidates {
+            let hwnd = unsafe { window.CurrentNativeWindowHandle().ok()? };
+            if hwnd.is_invalid() || !unsafe { IsWindowVisible(hwnd).as_bool() } { continue; }
+            let pid = u32::try_from(unsafe { window.CurrentProcessId().ok()? }).ok()?;
+            if chrome_process(pid)? { windows.push((hwnd, window)); }
+        }
         let foreground = unsafe { GetForegroundWindow() };
-        let mut other = Vec::new();
-        for (hwnd, window) in self.chrome_windows().ok()? {
-            if self.document(&window, target).is_some() {
-                if hwnd == foreground {
-                    return Some((hwnd, window));
-                }
-                other.push((hwnd, window));
+        windows.sort_by_key(|(hwnd, _)| *hwnd != foreground);
+        Some(windows)
+    }
+
+    fn matching_window(&self, url: &Url) -> Result<Option<(HWND, IUIAutomationElement)>, BrowserFailure> {
+        let windows = self.chrome_windows().ok_or(TAB_UNAVAILABLE)?;
+        let deadline = Instant::now() + DISCOVERY_WAIT;
+        for (hwnd, window) in &windows {
+            if Instant::now() >= deadline { return Err(TAB_UNAVAILABLE); }
+            if self.address_matches(window, url) == Some(true) {
+                return Ok(Some((*hwnd, window.clone())));
             }
         }
-        unique(other.into_iter())
+        let mut complete = true;
+        for (hwnd, window) in windows {
+            if Instant::now() >= deadline { return Err(TAB_UNAVAILABLE); }
+            match self.scan_tabs(hwnd, &window, url, deadline) {
+                Some(true) => return Ok(Some((hwnd, window))),
+                Some(false) => {}
+                None => complete = false,
+            }
+        }
+        if complete { Ok(None) } else { Err(TAB_UNAVAILABLE) }
     }
 
-    fn document(&self, window: &IUIAutomationElement, target: Conversation<'_>) -> Option<IUIAutomationElement> {
-        let roots = self.by_id(window, "RootWebArea").ok()?;
-        let document = unique(roots.into_iter().filter(|candidate| unsafe {
-            candidate.CurrentControlType().is_ok_and(|kind| kind == UIA_DocumentControlTypeId)
-                && visible(candidate) && self.outer_document(candidate, window)
-        }))?;
-        // The native pattern getter returns the renderer document URL. The generic value
-        // property reports value attributes and is not equivalent on Chromium documents.
-        let url = web_url(&value(&document)?)?;
-        if conversation(&url) != Some(target) {
+    fn document(&self, window: &IUIAutomationElement) -> Option<IUIAutomationElement> {
+        unique(self.controls_of_type(window, UIA_DocumentControlTypeId).ok()?.into_iter()
+            .filter(|candidate| visible(candidate) && self.native_branch(candidate, window, false) == Some(true)))
+    }
+
+    fn omnibox(&self, window: &IUIAutomationElement) -> Option<(String, bool)> {
+        let edits = self.controls_of_type(window, UIA_EditControlTypeId).ok()?;
+        let bar = unique(edits.into_iter().filter(|edit| self.native_branch(edit, window, true) == Some(true)))?;
+        Some((value(&bar)?, unsafe { bar.CurrentHasKeyboardFocus().ok()?.as_bool() }))
+    }
+
+    fn address_matches(&self, window: &IUIAutomationElement, target: &Url) -> Option<bool> {
+        let (address, editing) = self.omnibox(window)?;
+        let displayed = displayed_address_matches(&address, target);
+        if !editing {
+            if displayed.is_some() { return displayed; }
+        } else if !address.is_empty() && displayed != Some(true) {
             return None;
         }
-        // The omnibox can show a pending navigation. Use it only to veto known conflicts.
-        if let Ok(bars) = self.by_id(window, "view_1012") {
-            if let Some(bar) = unique(bars.into_iter().filter(|bar| self.outer_document(bar, window))) {
-                if unsafe { bar.CurrentHasKeyboardFocus().is_ok_and(|focused| focused.as_bool()) } {
-                    return None;
-                }
-                if let Some(address) = value(&bar).filter(|text| !text.is_empty()) {
-                    let address = if address.contains("://") { address } else { format!("https://{address}") };
-                    if let Some(url) = web_url(&address) {
-                        if url.host_str() != Some("chatgpt.com")
-                            || (url.path() != "/" && conversation(&url) != Some(target)) {
-                            return None;
-                        }
+        let loaded = Url::parse(&value(&self.document(window)?)?).ok()?;
+        let matches = is_target(&loaded, target);
+        if editing && !address.is_empty() && !matches { return None; }
+        Some(matches)
+    }
+
+    fn selected_window(&self, target: &Url) -> Option<(HWND, IUIAutomationElement)> {
+        self.chrome_windows()?.into_iter().find(|(_, window)| self.address_matches(window, target) == Some(true))
+    }
+
+    fn native_tab_controls(&self, window: &IUIAutomationElement, kind: UIA_CONTROLTYPE_ID)
+        -> Option<Vec<IUIAutomationElement>> {
+        let mut native = Vec::new();
+        for control in self.controls_of_type(window, kind).ok()? {
+            if self.native_branch(&control, window, false)? { native.push(control); }
+        }
+        Some(native)
+    }
+
+    fn scan_tabs(&self, hwnd: HWND, window: &IUIAutomationElement, target: &Url, deadline: Instant)
+        -> Option<bool> {
+        if !activate_window(hwnd, deadline.min(Instant::now() + SELECTION_WAIT)) { return None; }
+        let active_matches = self.address_matches(window, target);
+        if active_matches == Some(true) { return Some(true); }
+
+        let mut tabs = Vec::new();
+        let mut complete = active_matches.is_some();
+        for tab in self.native_tab_controls(window, UIA_TabItemControlTypeId)? {
+            let pattern: windows::core::Result<IUIAutomationSelectionItemPattern> =
+                unsafe { tab.GetCurrentPatternAs(UIA_SelectionItemPatternId) };
+            match pattern.ok().and_then(|pattern| Some((selected(&pattern)?, pattern))) {
+                Some(tab) => tabs.push(tab),
+                None => complete = false,
+            }
+        }
+        self.scan_unselected(hwnd, window, target, deadline, &tabs, complete)
+    }
+
+    fn scan_unselected(&self, hwnd: HWND, window: &IUIAutomationElement, target: &Url, deadline: Instant,
+        tabs: &[(bool, IUIAutomationSelectionItemPattern)], mut complete: bool) -> Option<bool> {
+        // Chrome can report multiple selected members. Select on such a member does
+        // not establish which tab is active or let us reliably restore it.
+        let (_, original) = unique(tabs.iter().filter(|(is_selected, _)| *is_selected))?;
+        for (_, tab) in tabs.iter().filter(|(is_selected, _)| !is_selected) {
+            if Instant::now() >= deadline || unsafe { GetForegroundWindow() } != hwnd {
+                complete = false;
+                break;
+            }
+            let matches = select_tab(tab).and_then(|()| {
+                wait(deadline.min(Instant::now() + SELECTION_WAIT), || {
+                    if selected(tab) != Some(true) || unsafe { GetForegroundWindow() } != hwnd { return None; }
+                    let matches = self.address_matches(window, target)?;
+                    (selected(tab) == Some(true)).then_some(matches)
+                })
+            });
+            if matches == Some(true) { return Some(true); }
+            complete &= matches.is_some();
+        }
+        if selected(original) != Some(true) {
+            if unsafe { GetForegroundWindow() } != hwnd { return None; }
+            select_tab(original)?;
+            if selected(original) != Some(true) { return None; }
+        }
+        // A collapsed group can hide members from the accessible tab strip.
+        (complete && !self.has_collapsed_group(window)?).then_some(false)
+    }
+
+    fn has_collapsed_group(&self, window: &IUIAutomationElement) -> Option<bool> {
+        for group in self.native_tab_controls(window, UIA_TabControlTypeId)? {
+            unsafe {
+                if let Ok(pattern) = group.GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId) {
+                    if pattern.CurrentExpandCollapseState().ok()? == ExpandCollapseState_Collapsed {
+                        return Some(true);
                     }
                 }
             }
         }
-        Some(document)
+        Some(false)
     }
 
-    fn composer(&self, document: &IUIAutomationElement) -> Option<IUIAutomationElement> {
-        unique(self.by_id(document, "prompt-textarea").ok()?.into_iter()
-            .filter(|composer| visible(composer) && enabled(composer)))
+    fn composer(&self, document: &IUIAutomationElement) -> Option<(IUIAutomationElement, IUIAutomationValuePattern)> {
+        let mut editors = self.controls_of_type(document, UIA_EditControlTypeId).ok()?.into_iter()
+            .filter(|edit| visible(edit) && enabled(edit))
+            .filter_map(|edit| {
+                let pattern = value_pattern(&edit).ok()?;
+                (!unsafe { pattern.CurrentIsReadOnly().ok()?.as_bool() }).then_some((edit, pattern))
+            });
+        let first = editors.next()?;
+        let Some(second) = editors.next() else { return Some(first); };
+        unique([first, second].into_iter().chain(editors).filter(|(edit, _)| unsafe {
+            edit.CurrentAutomationId().is_ok_and(|id| id == "prompt-textarea")
+        }))
     }
 
-    fn controls(&self, document: &IUIAutomationElement, labels: &[&str], include_submit_id: bool)
+    fn send_buttons(&self, document: &IUIAutomationElement)
         -> windows::core::Result<Vec<IUIAutomationElement>> {
         unsafe {
-            let create = |property, text| self.client.CreatePropertyCondition(property, &VARIANT::from(BSTR::from(text)));
-            let mut matches: Vec<_> = labels.iter().map(|label| create(UIA_NamePropertyId, *label).map(Some))
-                .collect::<windows::core::Result<_>>()?;
-            if include_submit_id {
-                matches.push(Some(create(UIA_AutomationIdPropertyId, "composer-submit-button")?));
-            }
+            let matches: Vec<_> = SEND_LABELS.iter().map(|label| {
+                self.client.CreatePropertyCondition(UIA_NamePropertyId, &VARIANT::from(BSTR::from(*label))).map(Some)
+            }).collect::<windows::core::Result<_>>()?;
             let names = self.client.CreateOrConditionFromNativeArray(&matches)?;
             let buttons = self.client.CreatePropertyCondition(UIA_ControlTypePropertyId,
                 &VARIANT::from(UIA_ButtonControlTypeId.0))?;
@@ -283,88 +437,86 @@ impl Automation {
         }
     }
 
-    fn generating(&self, document: &IUIAutomationElement) -> Option<bool> {
-        Some(self.controls(document, STOP_LABELS, false).ok()?.iter().any(visible))
+    fn target_address(&self, hwnd: HWND, window: &IUIAutomationElement, url: &Url) -> bool {
+        if unsafe { GetForegroundWindow() } != hwnd { return false; }
+        self.omnibox(window).is_some_and(|(address, _)| displayed_address_matches(&address, url) == Some(true))
+    }
+
+    fn target_document(&self, hwnd: HWND, window: &IUIAutomationElement, url: &Url)
+        -> Option<IUIAutomationElement> {
+        if !self.target_address(hwnd, window, url) {
+            return None;
+        }
+        let document = self.document(window)?;
+        // The omnibox may already show a pending navigation while Chrome still exposes
+        // the previous renderer document.
+        let loaded = web_url(&value(&document)?)?;
+        is_target(&loaded, url).then_some(document)
     }
 }
 
 pub(super) fn run(url: &Url, revision: Option<&str>) -> Result<(), BrowserFailure> {
-    let Some(target) = conversation(url) else { return open(url); };
-    let Ok(uia) = Automation::connect() else {
+    let uia = Automation::connect().map_err(|_| UIA_FAILED)?;
+    let (hwnd, window) = if let Some(existing) = uia.matching_window(url)? { existing } else {
         open(url)?;
-        return if revision.is_some() { Err(UIA_FAILED) } else { Ok(()) };
+        if revision.is_none() { return Ok(()); }
+        wait(Instant::now() + DISCOVERY_WAIT, || uia.selected_window(url)).ok_or(TARGET_FAILED)?
     };
-    let existing = uia.matching_window(target);
-    let Some(revision) = revision else {
-        if let Some((hwnd, _)) = existing.filter(|(_, window)| uia.document(window, target).is_some()) {
-            if unsafe { GetForegroundWindow() } == hwnd {
-                return Ok(());
-            }
-            unsafe {
-                if IsIconic(hwnd).as_bool() { let _ = ShowWindowAsync(hwnd, SW_RESTORE); }
-                if SetForegroundWindow(hwnd).as_bool() { return Ok(()); }
-            }
-        }
-        return open(url);
-    };
-    let window = if let Some((_, window)) = existing { window } else {
-        open(url)?;
-        wait(Instant::now() + Duration::from_secs(15), || uia.matching_window(target))
-            .map(|(_, window)| window).ok_or(TARGET_FAILED)?
-    };
-    submit(&uia, &window, target, revision)
+    if !activate_window(hwnd, Instant::now() + SELECTION_WAIT) { return Err(ACTIVATE_FAILED); }
+    if let Some(revision) = revision {
+        submit(&uia, hwnd, &window, url, revision)
+    } else if uia.address_matches(&window, url) == Some(true) {
+        Ok(())
+    } else {
+        Err(TAB_UNAVAILABLE)
+    }
 }
 
-fn submit(uia: &Automation, window: &IUIAutomationElement, target: Conversation<'_>, revision: &str)
+fn submit(uia: &Automation, hwnd: HWND, window: &IUIAutomationElement, url: &Url, revision: &str)
     -> Result<(), BrowserFailure> {
-    let (document, composer, pattern, has_draft) = wait(Instant::now() + Duration::from_secs(30), || {
-        let document = uia.document(window, target)?;
-        let composer = uia.composer(&document)?;
-        let pattern = value_pattern(&composer).ok()?;
-        if unsafe { pattern.CurrentIsReadOnly().ok()?.as_bool() } { return None; }
-        let has_draft = !composer_text(&composer)?.is_empty() || !value(&composer)?.is_empty();
-        if !has_draft && uia.generating(&document)? { return None; }
-        let current = uia.document(window, target)?;
-        if !uia.same(&document, &current) || !uia.same(&composer, &uia.composer(&current)?) { return None; }
-        Some((document, composer, pattern, has_draft))
-    }).ok_or(NOT_READY)?;
-    if has_draft { return Err(HAS_DRAFT); }
+    let mut waiting = TARGET_FAILED;
+    let composer = wait(Instant::now() + Duration::from_secs(30), || {
+        waiting = TARGET_FAILED;
+        let document = uia.target_document(hwnd, window, url)?;
+        waiting = NOT_READY;
+        let (composer, _) = uia.composer(&document)?;
+        Some(composer)
+    }).ok_or(waiting)?;
 
-    // Check again at the write boundary. A stale or unreadable draft is never overwritten.
-    if !composer_text(&composer).is_some_and(|text| text.is_empty())
-        || !value(&composer).is_some_and(|text| text.is_empty()) {
-        return Err(HAS_DRAFT);
-    }
-    let current = uia.document(window, target).ok_or(TARGET_FAILED)?;
-    if !uia.same(&document, &current)
-        || !uia.composer(&current).is_some_and(|edit| uia.same(&composer, &edit)) {
-        return Err(TARGET_FAILED);
-    }
+    // Chrome can expose the editor before it has focus. Refresh the write target
+    // afterwards so that focusing the editor cannot authorize a stale document.
+    let _ = unsafe { composer.SetFocus() };
+    let document = uia.target_document(hwnd, window, url).ok_or(TARGET_FAILED)?;
+    let (edit, pattern) = uia.composer(&document).ok_or(NOT_READY)?;
+    if !uia.same(&composer, &edit) { return Err(NOT_READY); }
+    let has_send = uia.send_buttons(&document).map_err(|_| NOT_READY)?
+        .iter().any(|button| visible(button) && enabled(button));
+    let draft = unsafe { pattern.CurrentValue().map_err(|_| NOT_READY)? };
+    if !draft.is_empty() || has_send { return Err(HAS_DRAFT); }
     unsafe { pattern.SetValue(&BSTR::from(revision)) }.map_err(|_| BrowserFailure::new(
         "WORK_POPUP_BROWSER_INPUT", "Chrome rejected the revision input",
     ))?;
-    invoke_send(uia, window, target, &document, &composer, revision)
+    invoke_send(uia, hwnd, window, url, revision)
 }
 
-fn invoke_send(uia: &Automation, window: &IUIAutomationElement, target: Conversation<'_>,
-    document: &IUIAutomationElement, composer: &IUIAutomationElement, revision: &str)
+fn invoke_send(uia: &Automation, hwnd: HWND, window: &IUIAutomationElement, url: &Url, revision: &str)
     -> Result<(), BrowserFailure> {
     let mut waiting = MESSAGE_MISMATCH;
     let send = wait(Instant::now() + Duration::from_secs(25), || {
         waiting = TARGET_FAILED;
-        let current = uia.document(window, target)?;
-        let edit = uia.composer(&current)?;
-        if !uia.same(document, &current) || !uia.same(composer, &edit) { return None; }
-        waiting = MESSAGE_MISMATCH;
-        if !same_text(&composer_text(&edit)?, revision) { return None; }
+        let document = uia.target_document(hwnd, window, url)?;
         waiting = NOT_READY;
-        if uia.generating(&current)? { return None; }
-        let button = unique(uia.controls(&current, SEND_LABELS, true).ok()?.into_iter().filter(is_send))?;
-        let invoke: IUIAutomationInvokePattern = unsafe { button.GetCurrentPatternAs(UIA_InvokePatternId).ok()? };
-        let current = uia.document(window, target)?;
-        if !uia.same(document, &current) || !uia.same(composer, &uia.composer(&current)?) || !is_send(&button) { return None; }
+        let (edit, _) = uia.composer(&document)?;
+        let invoke = unique(uia.send_buttons(&document).ok()?.into_iter()
+            .filter(|button| visible(button) && enabled(button)))
+            .and_then(|button| unsafe { button.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId).ok() });
         waiting = MESSAGE_MISMATCH;
-        same_text(&composer_text(&edit)?, revision).then_some(invoke)
+        let value = value(&edit);
+        if !matches_revision(value.as_deref(), || range_text(&edit), revision) { return None; }
+        waiting = TARGET_FAILED;
+        if invoke.is_some() && !uia.target_address(hwnd, window, url) { return None; }
+        waiting = NOT_READY;
+        invoke
     }).ok_or(waiting)?;
     unsafe { send.Invoke() }.map_err(|_| BrowserFailure::new(
         "WORK_POPUP_BROWSER_SUBMIT", "Chrome did not confirm Send invocation",
@@ -373,14 +525,38 @@ fn invoke_send(uia: &Automation, window: &IUIAutomationElement, target: Conversa
 
 #[cfg(test)]
 mod tests {
-    use super::same_text;
+    use super::{displayed_address_matches, matches_revision, same_text, web_url};
 
     #[test]
     fn composer_readback_preserves_spaces_unicode_and_terminal_breaks() {
         assert!(same_text("  exact  ", "  exact  "));
         assert!(same_text("hello\r\n\r\n  세계\n", "hello\n\n  세계\n"));
+        assert!(same_text("hello\rworld", "hello\nworld"));
         assert!(!same_text("revision\n", "revision"));
         assert!(!same_text("revision", " revision"));
         assert!(!same_text("revision\0", "revision"));
+    }
+
+    #[test]
+    fn readback_falls_back_only_when_value_cannot_represent_the_lines() {
+        let expected = "revision\n on two lines\n";
+        assert!(matches_revision(Some(expected), || panic!("Value already verified the text"), expected));
+        assert!(matches_revision(None, || Some(expected.into()), expected));
+        assert!(matches_revision(Some("revision on two lines"), || Some(expected.into()), expected));
+        assert!(!matches_revision(Some("revision on two lines"), || Some(expected.trim_end().into()), expected));
+        assert!(!matches_revision(Some("another draft"), || Some(expected.into()), expected));
+        assert!(!matches_revision(Some("revision\n on two lines\n\n"), || Some(expected.into()), expected));
+    }
+
+    #[test]
+    fn displayed_address_distinguishes_match_miss_and_incomplete_observation() {
+        let chat = web_url("https://chatgpt.com/c/target").unwrap();
+        assert_eq!(displayed_address_matches("chatgpt.com/c/target", &chat), Some(true));
+        assert_eq!(displayed_address_matches("chatgpt.com/c/other", &chat), Some(false));
+        assert_eq!(displayed_address_matches("chatgpt.com", &chat), None);
+        assert_eq!(displayed_address_matches("chrome://newtab/", &chat), Some(false));
+        let page = web_url("http://example.org/finished").unwrap();
+        assert_eq!(displayed_address_matches("example.org/finished", &page), None);
+        assert_eq!(displayed_address_matches("http://example.org/finished", &page), Some(true));
     }
 }
