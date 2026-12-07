@@ -3,24 +3,13 @@ private var hubDragFixture: HubDragFixture?
 
 private final class HubDragFixture {
     private let view: WKWebView
-    private let sourceWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 125, height: 140),
-                                        styleMask: [.titled], backing: .buffered, defer: false)
-    private let source = DragSource(frame: NSRect(x: 32, y: 35, width: 65, height: 70))
     private var failures: [String] = []
-    private var coreFinished = false
-    private var appKitOperation: NSDragOperation?
 
     init(_ view: WKWebView) {
         self.view = view
-        sourceWindow.title = "Hub drag experiment source"
-        sourceWindow.contentView?.addSubview(source)
     }
 
     private func fail(_ reason: String) -> Never {
-        if coreFinished {
-            record(["stage": "escape", "status": "unverified", "reason": reason])
-            exit(failures.isEmpty ? 0 : 1)
-        }
         record(["stage": "hub-blocked", "reason": reason, "failures": failures])
         exit(1)
     }
@@ -62,29 +51,29 @@ private final class HubDragFixture {
         guard let target = view.window else { fail("owned Hub window unavailable") }
         guard let screen = NSScreen.screens.first else { fail("primary display unavailable") }
         let frame = screen.visibleFrame.insetBy(dx: 8, dy: 8)
-        let width = min(target.frame.width, frame.width - sourceWindow.frame.width)
+        // Preserve the Hub frame used in the earlier acceptance run.
+        let reservedWidth: CGFloat = 125
+        let width = min(target.frame.width, frame.width - reservedWidth)
         let height = min(target.frame.height, frame.height)
-        guard width >= 720, height >= 475 else { fail("primary display is too small for both owned windows") }
-        let x = frame.midX - (width + sourceWindow.frame.width) / 2
+        guard width >= 720, height >= 475 else { fail("primary display is too small for the owned Hub window") }
+        let x = frame.midX - (width - reservedWidth) / 2
         let y = frame.midY - height / 2
-        target.setFrame(NSRect(x: x + sourceWindow.frame.width, y: y, width: width, height: height), display: true)
-        sourceWindow.setFrameOrigin(NSPoint(x: x, y: y + height / 2 - sourceWindow.frame.height / 2))
+        target.setFrame(NSRect(x: x, y: y, width: width, height: height), display: true)
         target.orderFront(nil)
         observe("ready()") { ready in
             record(["stage": "hub-ready", "pid": getpid(), "renderer": ready])
             guard CGPreflightPostEventAccess() else { self.fail("native event posting unavailable") }
-            self.sourceWindow.orderFront(nil)
             target.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
-            self.surface("single-entry")
+            self.prepareRunner()
         }
     }
 
-    private func surface(_ name: String) {
-        view.evaluateJavaScript("window.hubDragObservation.selectSurface('\(name)')") { _, error in
+    private func prepareRunner() {
+        view.evaluateJavaScript("window.hubDragObservation.selectRunner()") { _, error in
             if let error { self.fail(error.localizedDescription) }
             self.after {
-                self.observe("prepare('\(name)')") { setup in self.text(name, setup) }
+                self.observe("prepareRunner()") { setup in self.text("runner", setup) }
             }
         }
     }
@@ -126,28 +115,16 @@ private final class HubDragFixture {
                                    y: view.isFlipped ? content.minY + dy : content.maxY - dy), in: view)
     }
 
-    private func gesture(from start: CGPoint, to end: CGPoint, fromAppKit: Bool,
-                         escape: Bool = false, captureName: String? = nil, then: @escaping (Bool) -> Void) {
+    private func gesture(from start: CGPoint, to end: CGPoint,
+                         captureName: String, then: @escaping () -> Void) {
         guard let target = view.window else { fail("owned Hub window disappeared") }
-        let began = fromAppKit ? DispatchSemaphore(value: 0) : nil
-        let ended = DispatchSemaphore(value: 0)
-        appKitOperation = nil
-        source.began = { began?.signal() }
-        source.ended = { operation in
-            record(["stage": "appkit-drag-ended", "operation": operation.rawValue])
-            self.appKitOperation = operation
-            ended.signal()
-        }
-        let owned = Set([sourceWindow.windowNumber, target.windowNumber])
-        let capture = captureName.flatMap { _ in CGWindowID(exactly: target.windowNumber) }
+        let owned = Set([target.windowNumber])
+        let capture = CGWindowID(exactly: target.windowNumber)
         record(["stage": "pointer-geometry", "from": [start.x, start.y], "to": [end.x, end.y]])
         DispatchQueue.global(qos: .userInitiated).async {
-            var endedWhileHeld = false
-            postDrag(from: start, to: end, owned: owned, began: began, ended: ended,
-                     cancel: escape, capture: capture, captureName: captureName ?? "textarea-hover.png",
-                     escapeObserved: { endedWhileHeld = $0 })
-            let observation = endedWhileHeld
-            self.after { then(observation) }
+            postDrag(from: start, to: end, owned: owned, began: nil, ended: DispatchSemaphore(value: 0),
+                     cancel: false, capture: capture, captureName: captureName)
+            self.after { then() }
         }
     }
 
@@ -158,8 +135,8 @@ private final class HubDragFixture {
               let text = setup["text"] as? String, let expected = setup["expected"] as? String,
               let initial = setup["initial"] as? String else { fail("incomplete observed composer geometry") }
         let end = clientPoint(client, viewport: viewport)
-        gesture(from: clientPoint(source, viewport: viewport), to: end, fromAppKit: false,
-                captureName: "\(name)-hover.png") { _ in
+        gesture(from: clientPoint(source, viewport: viewport), to: end,
+                captureName: "\(name)-hover.png") {
             self.observe("state()") { state in
                 record(["stage": "\(name)-text-state", "renderer": state])
                 let events = state["events"] as? [[String: Any]] ?? []
@@ -169,6 +146,8 @@ private final class HubDragFixture {
                         && abs(($0["y"] as? Double ?? -.infinity) - source["y"]!) <= 3
                 } ?? false
                 self.check(hitSource, "\(name)-trusted-source-press")
+                self.check(press?["button"] as? Int == 0 && press?["buttons"] as? Int == 1
+                           && press?["modified"] as? Bool == false, "\(name)-unmodified-primary-press")
                 let starts = events.filter { $0["type"] as? String == "dragstart" }
                 let drops = events.filter { $0["type"] as? String == "drop" }
                 let landed = drops.first.map { drop in
@@ -190,20 +169,20 @@ private final class HubDragFixture {
     private func history(_ name: String, initial: String, expected: String, state: [String: Any]) {
         guard state["focused"] as? Bool == true, state["value"] as? String == expected, key(6) else {
             check(false, "\(name)-undo-redo")
-            return finishText(name, state: state)
+            return finishText()
         }
         after(0.3) {
             self.observe("state()") { undo in
                 let undone = undo["value"] as? String == initial
                 guard self.key(16) else {
                     self.check(false, "\(name)-undo-redo")
-                    return self.finishText(name, state: undo)
+                    return self.finishText()
                 }
                 self.after(0.3) {
                     self.observe("state()") { redo in
                         record(["stage": "\(name)-history-state", "undo": undo, "redo": redo])
                         self.check(undone && redo["value"] as? String == expected, "\(name)-undo-redo")
-                        self.finishText(name, state: redo)
+                        self.finishText()
                     }
                 }
             }
@@ -224,39 +203,18 @@ private final class HubDragFixture {
         return true
     }
 
-    private func finishText(_ name: String, state: [String: Any]) {
-        if name == "single-entry" {
-            surface("runner")
-            return
-        }
+    private func finishText() {
         let result: [String: Any] = ["stage": "core-text", "passed": failures.isEmpty, "failures": failures]
         record(result)
         do {
             try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])
                 .write(to: URL(fileURLWithPath: "core-result.json"), options: [.atomic])
         } catch { fail("core evidence could not be saved: \(error.localizedDescription)") }
-        coreFinished = true
+        record(["stage": "escape", "status": "unverified",
+                "reason": "the Runner-only experiment does not perform the separate cancellation gesture"])
         record(["stage": "external-preview", "status": "unverified",
                 "reason": "owned Hub window captures do not show the full compositor preview in an external app"])
-        observe("target()") { target in self.escape(target, before: state) }
-    }
-
-    private func escape(_ geometry: [String: Any], before: [String: Any]) {
-        guard let viewport = geometry["viewport"] as? [String: Double],
-              let client = geometry["client"] as? [String: Double] else { fail("Escape target geometry unavailable") }
-        source.makeItems = { [NSString(string: fixtureText)] }
-        let start = screenPoint(NSPoint(x: source.bounds.midX, y: source.bounds.midY), in: source)
-        gesture(from: start, to: clientPoint(client, viewport: viewport), fromAppKit: true, escape: true) { held in
-            self.observe("state()") { after in
-                let unchanged = before["value"] as? String == after["value"] as? String
-                    && before["paths"] as? [String] == after["paths"] as? [String]
-                    && (before["nativeDrops"] as? [[String: Any]])?.count == (after["nativeDrops"] as? [[String: Any]])?.count
-                let cancelled = held && self.appKitOperation == NSDragOperation() && unchanged
-                record(["stage": "escape", "status": cancelled ? "verified" : "unverified",
-                        "endedWhileHeld": held, "unchanged": unchanged, "renderer": after])
-                exit(self.failures.isEmpty ? 0 : 1)
-            }
-        }
+        exit(failures.isEmpty ? 0 : 1)
     }
 }
 

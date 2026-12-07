@@ -306,10 +306,10 @@ The [Hub development workflow](../../.github/workflows/hub.yml) offers the manua
 [Apple Silicon experiment](../../tests/native/macos_drag_fixture/run-hub.mjs)
 stages the actual Hub with its ordinary desktop features, an isolated app data
 directory, and the existing AppKit input driver. The [Runner fixture transport](../../tests/fixtures/runner-transport.mjs)
-supplies the Runner session and log output. The experiment exercises text
-dragging on both Hub surfaces through their actual WKWebView editing paths.
-The Actions artifact retains the stages reached in the log, the text acceptance
-result when available, and scoped hover images.
+supplies the Runner session and log output. The experiment exercises the
+remaining Runner log text drag through the actual WKWebView editing path.
+The Actions artifact retains the trace, the text acceptance result when
+available, and the Runner hover image.
 
 The native driver presents the owned Hub before waiting for renderer readiness.
 It waits for the real Tauri drop listener and the mounted fixture PTY, then
@@ -317,8 +317,10 @@ checks composer and selection geometry on the surface being exercised. A
 readiness timeout identifies the first prerequisite still pending in the log.
 The [native driver](../../tests/native/macos_drag_fixture/HubDrag.swift) maps
 renderer client coordinates from the window's content layout inside the visible
-WKWebView. The trusted press and drop coordinates provide a check of the
-selected text and composer targets. [Report 549](../../reports/report_549.md#4-validation-evidence)
+WKWebView. The driver posts the Runner mouse gesture with clear modifier flags
+before sending any history shortcuts. The trace checks the trusted unmodified
+primary press and the drop coordinates against the existing selection and
+composer targets. [Report 549](../../reports/report_549.md#4-validation-evidence)
 retains the successful mixed-path and attachment ownership observations. The
 regular WebDriver DOM drag supplies synthetic events and cannot establish
 WKWebView default editing or native file delivery.
@@ -326,11 +328,11 @@ WKWebView default editing or native file delivery.
 [Apple Silicon acceptance evidence](../../reports/report_553.md#4-validation-evidence)
 verifies trusted drag initiation, insertion at the intended caret, source
 selection preservation through the drop, and Undo/Redo in Single Entry. The
-Runner hover capture shows a native context menu over the selected log text.
-The Runner trace has no trusted source press, drag start, or composer drop,
-so the candidate remains experimental. The Escape gesture reached the
-composer without a drop, but the drag was still active while the mouse was
-held. External preview requires an observation beyond the owned Hub window.
+same run's Runner trace lacked a trusted source press, drag start, and composer
+drop. The Wry correction remains experimental pending Runner acceptance.
+The Runner probe excludes the separate Escape gesture. Cancellation while
+held remains unverified. External preview requires an observation beyond the
+owned Hub window.
 
 The experiment uses the
 [file-only Wry patch](../../tests/native/macos_drag_fixture/wry-file-only.patch)

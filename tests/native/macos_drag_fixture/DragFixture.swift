@@ -217,6 +217,7 @@ private func postDrag(from start: CGPoint, to end: CGPoint, owned: Set<Int>,
     func foreground() -> Bool { NSWorkspace.shared.frontmostApplication?.processIdentifier == getpid() }
     func post(_ type: CGEventType, _ point: CGPoint) {
         let event = CGEvent(mouseEventSource: eventSource, mouseType: type, mouseCursorPosition: point, mouseButton: .left)
+        event?.flags = []
         event?.setIntegerValueField(.eventSourceUserData, value: eventMarker)
         event?.post(tap: .cghidEventTap)
     }

@@ -113,7 +113,7 @@ try {
   assert.equal(core.stage, 'core-text');
   assert.equal(core.passed, true, 'The actual Hub did not pass native text drag acceptance');
 } finally {
-  for (const name of ['core-result.json', 'single-entry-hover.png', 'runner-hover.png']) {
+  for (const name of ['core-result.json', 'runner-hover.png']) {
     await fs.copyFile(path.join(attempt, name), path.join(output, name)).catch(error => {
       if (error.code !== 'ENOENT') throw error;
     });

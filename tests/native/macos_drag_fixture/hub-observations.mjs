@@ -12,7 +12,6 @@ const events = [];
 const nativeDrops = [];
 let startupError;
 let listening = false;
-let surface;
 let created = false;
 let tab;
 
@@ -27,6 +26,10 @@ for (const type of ['pointerdown', 'dragstart', 'dragover', 'drop', 'dragend', '
     if (type === 'dragover' && events.at(-1)?.type === type) events.pop();
     events.push({ type, editor, x: event.clientX, y: event.clientY, inputType: event.inputType,
       dropEffect: event.dataTransfer?.dropEffect, types: [...(event.dataTransfer?.types ?? [])],
+      ...(type === 'pointerdown' ? {
+        button: event.button, buttons: event.buttons,
+        modified: event.ctrlKey || event.shiftKey || event.altKey || event.metaKey,
+      } : {}),
       ...(type === 'dragstart' || type === 'drop' ? { text: event.dataTransfer.getData('text/plain') } : {}) });
   });
 }
@@ -57,14 +60,6 @@ function caret(editor) {
     viewport: { width, height, offsetLeft, offsetTop, scale, innerWidth, innerHeight, dpr: devicePixelRatio } };
 }
 
-function selection() {
-  return surface === 'runner' ? runner('drag-selection') : getSelection().toString();
-}
-
-const selectSurface = name => (name === 'runner'
-  ? find(`.runner-row[data-runner-id="${CSS.escape(tab)}"] .nav-row`)
-  : find('.single-entry')).click();
-
 window.hubDragObservation = {
   ready() {
     if (startupError) return { error: 'Tauri drop listener: ' + startupError };
@@ -83,45 +78,24 @@ window.hubDragObservation = {
     window.__nativeFixture.emit(session, '\r\n' + runnerLine + ' trailing text\r\n');
     return { ready: true, tab, session, transport: 'Runner fixture; native Tauri drag and Hub log' };
   },
-  selectSurface,
-  target: () => caret(composer()),
-  prepare(name) {
-    surface = name;
+  selectRunner: () => find(`.runner-row[data-runner-id="${CSS.escape(tab)}"] .nav-row`).click(),
+  prepareRunner() {
     const editor = composer();
-    const host = find(name === 'runner' ? '.runner-composer textarea' : '.hub-log-records');
     if (find('dialog[open]')) return { pending: 'a Hub dialog is blocking the composer' };
     if (!editor || editor.disabled || editor.readOnly) return { pending: 'the composer is not writable' };
-    if (!host) return { pending: 'the log surface is not mounted' };
+    if (!find('.runner-composer textarea')) return { pending: 'the Runner composer is not mounted' };
     if (!editor.value) {
       editor.focus();
       document.execCommand('insertText', false, initial);
     }
     if (editor.value !== initial) throw new Error('Could not seed the live composer');
     const geometry = caret(editor);
-    let source, text;
-    if (name === 'runner') {
-      text = runner('drag-selection', runnerLine);
-      const box = find('.terminal-host .xterm-selection > div')?.getBoundingClientRect();
-      if (text !== runnerLine) return { pending: 'fixture output is not selectable in the Runner viewport' };
-      if (!box) return { pending: 'Runner selection geometry is unavailable' };
-      source = point(box);
-      if (!hit(source, '.terminal-host .xterm-screen')) return { pending: 'Runner selection is outside the drag surface' };
-    } else {
-      const message = [...host.querySelectorAll('.hub-log-message')].reverse().find(node => {
-        const box = node.getBoundingClientRect();
-        return node.firstChild?.nodeType === Node.TEXT_NODE && node.firstChild.length >= 6
-          && hit({ x: box.left + 1, y: box.top + box.height / 2 }, '.hub-log-message');
-      });
-      if (!message) return { pending: 'no visible Hub log message is available for selection' };
-      const range = document.createRange();
-      range.setStart(message.firstChild, 0);
-      range.setEnd(message.firstChild, 6);
-      getSelection().removeAllRanges();
-      getSelection().addRange(range);
-      text = getSelection().toString();
-      source = point(range.getClientRects()[0]);
-      if (!text.trim() || !hit(source, '.hub-log-message')) return { pending: 'Hub log selection is outside the drag surface' };
-    }
+    const text = runner('drag-selection', runnerLine);
+    const box = find('.terminal-host .xterm-selection > div')?.getBoundingClientRect();
+    if (text !== runnerLine) return { pending: 'fixture output is not selectable in the Runner viewport' };
+    if (!box) return { pending: 'Runner selection geometry is unavailable' };
+    const source = point(box);
+    if (!hit(source, '.terminal-host .xterm-screen')) return { pending: 'Runner selection is outside the drag surface' };
     events.length = 0;
     nativeDrops.length = 0;
     return { source, geometry, text, initial, expected: prefix + text + initial.slice(prefix.length) };
@@ -129,7 +103,7 @@ window.hubDragObservation = {
   state() {
     const editor = composer();
     return { value: editor.value, caret: [editor.selectionStart, editor.selectionEnd],
-      focused: document.activeElement === editor, selection: selection(),
+      focused: document.activeElement === editor, selection: runner('drag-selection'),
       owner: find('.runner-row.active')?.dataset.runnerId ?? 'single-entry',
       paths: [...document.querySelectorAll('.attachment-composer .attachment-open')].map(button => button.title),
       nativeDrops: [...nativeDrops], events: [...events] };
