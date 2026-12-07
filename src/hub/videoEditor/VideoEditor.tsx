@@ -5,6 +5,7 @@ import { msg, useHubTranslation, type HubText, type MessageKey } from '../i18n';
 import type { RunnerInstallation } from '../runnerInstallation';
 import { EditedVideo, type SelectedVideo } from './EditedVideo';
 import { ExportResult } from './ExportControls';
+import { PreviewLoading } from './PreviewLoading';
 import { ShortcutList } from './shortcuts';
 import { VideoMedia, videoEditorAvailable, type ExportSelection, type MediaDiagnostic, type MediaExport, type MediaOpen, type MediaReply } from './mediaService';
 import { duration, timeLabel } from './timeline';
@@ -14,8 +15,8 @@ type Stage = 'checking' | 'installing' | 'opening' | 'saving';
 type Issue = { text: HubText; diagnostics: MediaDiagnostic[] };
 const stageText = {
   checking: 'videoEditor.checking', installing: 'videoEditor.installing',
-  opening: 'videoEditor.opening', saving: 'videoEditor.saving',
-} as const satisfies Record<Stage, MessageKey>;
+  opening: 'videoEditor.opening',
+} as const satisfies Record<Exclude<Stage, 'saving'>, MessageKey>;
 
 const messages: Record<string, MessageKey> = {
   DESTINATION_EXISTS: 'videoEditor.destinationExists',
@@ -176,6 +177,7 @@ export function VideoEditor({ installation, videoDrop, onClose }: {
   }
 
   const busy = !!stage || !!closeState;
+  const loadingMessage = stage && stage !== 'saving' ? t(stageText[stage]) : undefined;
   const canOpen = available && readiness === 'ready' && !busy;
   const extensionList = extensions.map(extension => `.${extension}`).join(', ');
   const supportsPath = (path: string) => extensions.includes(/\.([^.\\/]+)$/.exec(path)?.[1].toLowerCase() ?? '');
@@ -212,7 +214,7 @@ export function VideoEditor({ installation, videoDrop, onClose }: {
     <div className="video-editor-status" role="status">
       {closeState === 'waiting' || closeState === 'closing' ? t('videoEditor.closing')
         : closeState === 'review' ? t('videoEditor.settleResult')
-        : stage ? t(stageText[stage]) : ''}
+        : stage === 'saving' ? t('videoEditor.saving') : ''}
       {result && <ExportResult result={result} />}
     </div>
     {(dropIssue || issue) && <div className="video-editor-issue" role="alert">
@@ -246,17 +248,18 @@ export function VideoEditor({ installation, videoDrop, onClose }: {
       <span className="video-editor-source" title={source.name}>{source.name}</span>
       <span className="video-editor-length">{t('videoEditor.sourceDuration', { duration: timeLabel(duration(source.probe.source_range)) })}</span>
     </div>}
-    {source ? <EditedVideo key={source.assetKey} source={source} busy={busy} save={save}
+    {source ? <EditedVideo key={source.assetKey} source={source} busy={busy} save={save} loadingMessage={loadingMessage}
       tools={tools} feedback={feedback} fullscreen={fullscreen} toggleFullscreen={() => void toggleFullscreen()} />
       : <div className="video-editor-stage video-editor-empty">
-        {!available ? <p>{t(videoEditorAvailable() ? 'videoEditor.unavailable' : 'videoEditor.unsupported')}</p>
+        <PreviewLoading message={loadingMessage} />
+        {!loadingMessage && (!available ? <p>{t(videoEditorAvailable() ? 'videoEditor.unavailable' : 'videoEditor.unsupported')}</p>
           : readiness === 'installation_required' ? <div>
             <p>{t('videoEditor.installRequired')}</p>
             <button type="button" onClick={install} disabled={busy}>{t('videoEditor.install')}</button>
           </div> : readiness === 'ready' && <div>
             <p>{t('videoEditor.empty')}</p>
             <p className="video-editor-drop-formats">{extensionList}</p>
-          </div>}
+          </div>)}
       </div>}
     {!source && <>{feedback}{tools}</>}
   </HubDialog>;

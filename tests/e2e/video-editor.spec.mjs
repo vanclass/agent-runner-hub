@@ -12,10 +12,24 @@ async function simulateMedia(page, status = 'ready', originalStreamCopy = false,
       return clocks.get(element);
     };
     Object.defineProperties(media, {
-      currentTime: { get() { return clock(this).time; }, set(value) { clock(this).time = value; } },
+      currentTime: { get() { return clock(this).time; }, set(value) {
+        clock(this).time = value;
+        clock(this).seeking = window.holdPreview && !clock(this).initialSeekSettled
+          && this.matches('.video-editor-stage video');
+      } },
       paused: { get() { return clock(this).paused; } },
+      seeking: { get() { return !!clock(this).seeking; } },
       readyState: { get() { return 4; } },
-      src: { set() { queueMicrotask(() => this.dispatchEvent(new Event('loadeddata'))); } },
+      src: { set() {
+        if (window.holdPreview && this.matches('.video-editor-stage video')) {
+          window.previewLoaded = () => this.dispatchEvent(new Event('loadeddata'));
+          window.previewSeeked = () => {
+            clock(this).seeking = false;
+            clock(this).initialSeekSettled = true;
+            this.dispatchEvent(new Event('seeked'));
+          };
+        } else queueMicrotask(() => this.dispatchEvent(new Event('loadeddata')));
+      } },
     });
     media.play = async function() {
       clock(this).paused = false;
@@ -98,6 +112,28 @@ async function position(video, time) {
   }, time);
 }
 
+async function holdMedia(page, ...kinds) {
+  await page.evaluate(kinds => {
+    const bridge = window.__TAURI_INTERNALS__;
+    const invoke = bridge.invoke;
+    window.finishMedia = {};
+    bridge.invoke = (command, args) => command === 'video_editor' && kinds.includes(args.action.kind)
+      ? new Promise((resolve, reject) => {
+        window.finishMedia[args.action.kind] = outcome => {
+          delete window.finishMedia[args.action.kind];
+          if (outcome === 'cancel') resolve(null);
+          else if (outcome === 'fail') reject({ code: 'SOURCE_INVALID' });
+          else resolve(invoke(command, args));
+        };
+      }) : invoke(command, args);
+  }, kinds);
+}
+
+async function finishMedia(page, kind, outcome) {
+  await page.waitForFunction(kind => !!window.finishMedia[kind], kind);
+  await page.evaluate(({ kind, outcome }) => window.finishMedia[kind](outcome), { kind, outcome });
+}
+
 test('Video Editor uses its own timeline, retains source order and preserves a published result with cleanup errors', async ({ page }) => {
   await page.setViewportSize({ width: 1000, height: 700 });
   await simulateMedia(page, 'ready', false, true);
@@ -178,6 +214,67 @@ test('Video Editor uses its own timeline, retains source order and preserves a p
   await expect(page.locator('.runner-row')).toHaveCount(runnerRows);
 });
 
+test('chooser loading waits for playback preparation and preserves edits when acquisition does not commit', async ({ page }) => {
+  await simulateMedia(page);
+  await holdMedia(page, 'status', 'open');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.evaluate(() => { window.holdPreview = true; });
+  await openAppEntry(page, 'tools', 'video-editor');
+  const dialog = page.locator('.video-editor');
+  const loader = dialog.locator('.video-editor-loading');
+  const open = dialog.getByRole('button', { name: 'Open video…' });
+  const play = dialog.getByRole('button', { name: 'Play', exact: true });
+  const video = dialog.locator('video');
+  const segments = dialog.locator('.video-editor-track button');
+  await expect(loader).toHaveText('Checking media tools…');
+  await expect(loader).toBeVisible();
+  await expect(loader.locator('.video-editor-spinner')).toHaveCSS('animation-name', 'none');
+  await expect(open).toBeDisabled();
+  await finishMedia(page, 'status');
+  await expect(loader).toBeHidden();
+  await open.click();
+  await expect(loader).toHaveText('Opening video…');
+  await expect(loader).toBeVisible();
+  await expect(dialog.locator('.video-editor-drop-formats')).toHaveCount(0);
+  await expect(dialog.locator('.video-editor-status')).toBeEmpty();
+  await finishMedia(page, 'open');
+  await expect(video).toBeVisible();
+  await expect(play).toBeDisabled();
+  await expect(loader).toBeVisible();
+  await page.waitForFunction(() => !!window.previewLoaded);
+  await page.evaluate(() => window.previewLoaded());
+  await expect(play).toBeDisabled();
+  await expect(loader).toBeVisible();
+  await page.evaluate(() => window.previewSeeked());
+  await expect(play).toBeEnabled();
+  await expect(loader).toBeHidden();
+
+  await position(video, 9.2);
+  await dialog.getByRole('button', { name: 'Split', exact: true }).click();
+  await play.click();
+  const retainedFrame = await video.evaluate(element => element.currentTime);
+  for (const outcome of ['cancel', 'fail']) {
+    await open.click();
+    await expect(loader).toBeVisible();
+    await expect(video).toHaveJSProperty('paused', true);
+    await expect(video).toHaveJSProperty('currentTime', retainedFrame);
+    await expect(segments).toHaveCount(2);
+    await finishMedia(page, 'open', outcome);
+    await expect(loader).toBeHidden();
+    await expect(video).toHaveJSProperty('currentTime', retainedFrame);
+    await expect(segments).toHaveCount(2);
+  }
+  await expect(dialog.getByRole('alert')).toContainText('could not be opened');
+  await open.click();
+  await finishMedia(page, 'open');
+  await expect(segments).toHaveCount(1);
+  await expect(loader).toBeVisible();
+  await video.dispatchEvent('error');
+  await expect(loader).toBeHidden();
+  await expect(dialog.getByRole('alert')).toContainText('Try a local H.264 MP4');
+  await expect(play).toBeDisabled();
+});
+
 test('scripted Tauri file drops exclusively reach the editor and preserve edits after rejection', async ({ page }) => {
   await simulateMedia(page, 'ready', false, true);
   await openAppEntry(page, 'tools', 'video-editor');
@@ -185,6 +282,7 @@ test('scripted Tauri file drops exclusively reach the editor and preserve edits 
   const preview = dialog.locator('.video-editor-stage');
   const active = page.locator('.video-editor-drop-active');
   const first = ['C:/Selected/FIRST.MP4'];
+  const loader = dialog.locator('.video-editor-loading');
   await expect(preview).toContainText('.mp4, .m4v, .mov, .mkv, .webm');
   const bounds = await preview.boundingBox();
   await scriptedDropEvent(preview, 'enter', first);
@@ -192,7 +290,13 @@ test('scripted Tauri file drops exclusively reach the editor and preserve edits 
   expect(await preview.boundingBox()).toEqual(bounds);
   await scriptedDropEvent(preview, 'leave');
   await expect(active).toHaveCount(0);
+  await holdMedia(page, 'open_drop');
   await scriptedDropEvent(preview, 'drop', first);
+  await expect(loader).toBeVisible();
+  await expect(preview.locator('.video-editor-drop-formats')).toHaveCount(0);
+  expect(await preview.boundingBox()).toEqual(bounds);
+  await finishMedia(page, 'open_drop');
+  await expect(loader).toBeHidden();
   await expect(dialog.locator('.video-editor-source')).toHaveText('FIRST.MP4');
   const video = dialog.locator('video');
   await dialog.getByRole('button', { name: 'Play', exact: true }).click();
@@ -208,6 +312,7 @@ test('scripted Tauri file drops exclusively reach the editor and preserve edits 
   await scriptedDropEvent(track, 'drop', ['C:/Selected/file.txt']);
   await expect(dialog.getByRole('alert')).toContainText('Drop a supported local video file');
   await scriptedDropEvent(track, 'drop', ['C:/Selected/broken.mp4']);
+  await finishMedia(page, 'open_drop');
   await expect(dialog.getByRole('alert')).toContainText('could not be opened');
   await expect(track.locator('button')).toHaveCount(2);
   await expect(dialog.locator('.video-editor-source')).toHaveText('FIRST.MP4');
@@ -218,9 +323,20 @@ test('scripted Tauri file drops exclusively reach the editor and preserve edits 
   await expect(active).toBeVisible();
   await scriptedDropEvent(tools, 'drop', ['C:/Selected/second.mkv']);
   await expect(active).toHaveCount(0);
+  await expect(loader).toBeVisible();
+  await expect(loader).toHaveText('Opening video…');
+  await expect(loader.locator('.video-editor-spinner')).toHaveCSS('animation-duration', '0.9s');
+  await expect(track.locator('button')).toHaveCount(2);
+  await expect(dialog.locator('.video-editor-source')).toHaveText('FIRST.MP4');
+  await page.evaluate(() => { window.holdPreview = true; });
+  await finishMedia(page, 'open_drop');
   await expect(track.locator('button')).toHaveCount(1);
   await expect(page.locator('.video-editor-fullscreen')).toBeVisible();
-  await expect(dialog.getByRole('button', { name: 'Play', exact: true })).toBeVisible();
+  await expect(loader).toBeVisible();
+  await page.waitForFunction(() => !!window.previewLoaded);
+  await page.evaluate(() => { window.previewLoaded(); window.previewSeeked(); });
+  await expect(dialog.getByRole('button', { name: 'Play', exact: true })).toBeEnabled();
+  await expect(loader).toBeHidden();
   await page.keyboard.press('Escape');
   await expect(dialog.locator('.video-editor-source')).toHaveText('second.mkv');
   await dialog.getByRole('button', { name: 'Close', exact: true }).click();
@@ -234,6 +350,7 @@ test('compact Tools opens the localized editor and install requires an explicit 
   // Initialize on the desktop layout, then exercise the compact entry.
   await page.setViewportSize({ width: 800, height: 620 });
   await simulateMedia(page, 'installation_required', false, true);
+  await holdMedia(page, 'install');
   await chooseAppPreference(page, 'settings', 'language', 'ko');
   await page.setViewportSize({ width: 390, height: 620 });
   await openAppEntry(page, 'tools', 'video-editor');
@@ -248,7 +365,12 @@ test('compact Tools opens the localized editor and install requires an explicit 
   await expect(dialog.getByRole('alert')).toContainText(await dialog.locator('.video-editor-stage p').innerText());
   expect(await page.evaluate(() => window.mediaCalls.map(call => call.kind))).toEqual(['status']);
   await install.click();
+  const loader = dialog.locator('.video-editor-loading');
+  await expect(loader).toHaveText('미디어 도구 설치 중…');
+  await expect(loader).toBeVisible();
+  await finishMedia(page, 'install');
   await expect(dialog.getByRole('button', { name: '비디오 열기…' })).toBeEnabled();
+  await expect(loader).toBeHidden();
   expect(await page.evaluate(() => window.mediaCalls.find(call => call.kind === 'install').authorized)).toBe(true);
   await page.keyboard.press('Escape');
   await expect(appTrigger(page, 'compact')).toBeFocused();

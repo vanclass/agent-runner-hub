@@ -53,7 +53,12 @@ export function useEditedPlayer(assetKey: string, probe: MediaProbe, ranges: rea
     }
     offset.current = offsetSeconds;
     if (element.currentTime !== start) seekSource(bounds.start);
-    setReady(true);
+    if (!element.seeking) setReady(true);
+  }
+
+  function seeked() {
+    if (!ready && offset.current !== undefined) setReady(true);
+    sync();
   }
 
   function sync() {
@@ -133,7 +138,7 @@ export function useEditedPlayer(assetKey: string, probe: MediaProbe, ranges: rea
 
   const elementProps = {
     ref: video, onLoadedData: loaded, onError: () => setIssue('videoEditor.playbackFailed'),
-    onTimeUpdate: sync, onSeeked: sync, onPlaying: () => { setPlaying(true); sync(); },
+    onTimeUpdate: sync, onSeeked: seeked, onPlaying: () => { setPlaying(true); sync(); },
     onPlay: () => setPlaying(true),
     onPause: () => { setPlaying(false); sync(); }, onEnded: () => { setPlaying(false); sync(); },
     onSeeking: () => window.clearTimeout(cut.current), onWaiting: () => window.clearTimeout(cut.current),
