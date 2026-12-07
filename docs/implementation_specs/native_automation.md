@@ -306,15 +306,19 @@ The [Hub development workflow](../../.github/workflows/hub.yml) offers the manua
 [Apple Silicon experiment](../../tests/native/macos_drag_fixture/run-hub.mjs)
 stages the actual Hub with its ordinary desktop features, an isolated app data
 directory, and the existing AppKit input driver. The [Runner fixture transport](../../tests/fixtures/runner-transport.mjs)
-supplies the Runner session and log output. The experiment exercises the
-remaining Runner log text drag through the actual WKWebView editing path.
-Its fixture build keeps the xterm source draggable through the native drag
-for comparison with the immediate cleanup in report 555. The trace records
-whether the driver posted the full path and release, whether the composer
-received trusted hover before release, and whether the source was cleaned up.
-Posting the path alone leaves AppKit drag delivery unverified.
-The Actions artifact retains the trace, the text acceptance result when
-available, and the Runner hover image.
+supplies the Runner session and log output. One run compares a browser text
+selection, an HTML draggable and the existing xterm source in the same
+WKWebView. The HTML and xterm sources each run with a browser-default image
+and a detached canvas image. The xterm comparison uses the shared drag
+handler and its ordinary cleanup. The probe suppresses only its
+`setDragImage` call for the default-image case.
+
+The trace distinguishes posted input, tagged AppKit events observed by a
+local monitor, non-file drag callbacks forwarded by staged Wry, and trusted
+renderer events. Input posting does not establish delivery. AppKit drag
+tracking can consume events outside the local monitor. The Actions artifact
+retains the trace, per-case text acceptance results when available and owned
+window hover captures. Preview readability still requires visual evidence.
 
 The native driver presents the owned Hub before waiting for renderer readiness.
 It waits for the real Tauri drop listener and the mounted fixture PTY, then

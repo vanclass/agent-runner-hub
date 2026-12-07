@@ -3,14 +3,17 @@ private var hubDragFixture: HubDragFixture?
 
 private final class HubDragFixture {
     private let view: WKWebView
+    private let cases = ["selection-default", "html-default", "html-custom", "runner-custom", "runner-default"]
+    private var results: [String: [String]] = [:]
     private var failures: [String] = []
+    private var nativeInput: [[String: Any]] = []
 
     init(_ view: WKWebView) {
         self.view = view
     }
 
     private func fail(_ reason: String) -> Never {
-        record(["stage": "hub-blocked", "reason": reason, "failures": failures])
+        record(["stage": "hub-blocked", "reason": reason, "failures": failures, "cases": results])
         exit(1)
     }
 
@@ -73,9 +76,16 @@ private final class HubDragFixture {
         view.evaluateJavaScript("window.hubDragObservation.selectRunner()") { _, error in
             if let error { self.fail(error.localizedDescription) }
             self.after {
-                self.observe("prepareRunner()") { setup in self.text("runner", setup) }
+                self.nextCase()
             }
         }
+    }
+
+    private func nextCase() {
+        guard results.count < cases.count else { return finishText() }
+        let name = cases[results.count]
+        failures.removeAll()
+        observe("prepareCase('\(name)')") { setup in self.text(name, setup) }
     }
 
     private func screenPoint(_ point: NSPoint, in local: NSView) -> CGPoint {
@@ -120,6 +130,16 @@ private final class HubDragFixture {
         guard let target = view.window else { fail("owned Hub window disappeared") }
         let owned = Set([target.windowNumber])
         let capture = CGWindowID(exactly: target.windowNumber)
+        nativeInput.removeAll()
+        // AppKit may consume events inside drag tracking before local monitors see them.
+        let monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]) { event in
+            if event.window === target,
+               event.cgEvent?.getIntegerValueField(.eventSourceUserData) == eventMarker {
+                let point = event.locationInWindow
+                self.nativeInput.append(["type": event.type.rawValue, "x": point.x, "y": point.y])
+            }
+            return event
+        }
         record(["stage": "pointer-geometry", "from": [start.x, start.y], "to": [end.x, end.y]])
         DispatchQueue.global(qos: .userInitiated).async {
             var releaseAt: Double?
@@ -132,7 +152,12 @@ private final class HubDragFixture {
                      })
             record(["stage": "runner-release", "postedAt": releaseAt.map { $0 as Any } ?? NSNull(),
                     "pathPosted": pathPosted])
-            self.after { [releaseAt, pathPosted] in then(releaseAt, pathPosted) }
+            self.after { [releaseAt, pathPosted] in
+                if let monitor { NSEvent.removeMonitor(monitor) }
+                record(["stage": "appkit-local-input", "capture": captureName,
+                        "monitorInstalled": monitor != nil, "observed": self.nativeInput])
+                then(releaseAt, pathPosted)
+            }
         }
     }
 
@@ -153,7 +178,7 @@ private final class HubDragFixture {
                     abs(($0["x"] as? Double ?? -.infinity) - source["x"]!) <= 3
                         && abs(($0["y"] as? Double ?? -.infinity) - source["y"]!) <= 3
                 } ?? false
-                self.check(hitSource, "\(name)-trusted-source-press")
+                self.check(hitSource && press?["sourceHit"] as? Bool == true, "\(name)-trusted-source-press")
                 self.check(press?["button"] as? Int == 0 && press?["buttons"] as? Int == 1
                            && press?["modified"] as? Bool == false, "\(name)-unmodified-primary-press")
                 let starts = events.filter { $0["type"] as? String == "dragstart" }
@@ -161,26 +186,42 @@ private final class HubDragFixture {
                 let ends = events.filter { $0["type"] as? String == "dragend" }
                 let heldOverComposer = events.contains {
                     $0["type"] as? String == "dragover" && $0["editor"] as? Bool == true
-                        && $0["sourceArmed"] as? Bool == true
                         && ($0["observedAt"] as? Double ?? .infinity) < (releaseAt ?? 0)
                 }
                 self.check(pathPosted && releaseAt != nil && heldOverComposer && ends.count == 1
                            && (ends.first?["observedAt"] as? Double ?? 0) >= (releaseAt ?? .infinity)
                            && (drops.first?["observedAt"] as? Double ?? 0) >= (releaseAt ?? .infinity),
                            "\(name)-held-through-release")
-                self.check(starts.first?["sourceArmed"] as? Bool == true && state["sourceArmed"] as? Bool == false,
-                           "\(name)-temporary-source-cleanup")
+                let runner = name.hasPrefix("runner-")
+                let images = starts.first?["imageCalls"] as? [[String: Any]] ?? []
+                let imageMatches = name.hasSuffix("-custom") || name == "runner-default"
+                    ? images.count == 1 && images.first?["tag"] as? String == "CANVAS"
+                        && images.first?["suppressed"] as? Bool == (name == "runner-default")
+                    : images.isEmpty
+                let types = starts.first?["types"] as? [String] ?? []
+                self.check(starts.count == 1 && starts.first?["sourceHit"] as? Bool == true
+                           && starts.first?["defaultPrevented"] as? Bool == false
+                           && starts.first?["text"] as? String == text && imageMatches
+                           && (name == "selection-default" ? types.contains("text/plain") : types == ["text/plain"]),
+                           "\(name)-drag-source-and-image")
+                if runner {
+                    self.check(starts.first?["sourceArmedAtStart"] as? Bool == true
+                               && state["sourceArmed"] as? Bool == false, "\(name)-temporary-source-cleanup")
+                }
                 let landed = drops.first.map { drop in
                     abs((drop["x"] as? Double ?? -.infinity) - client["x"]!) <= 3
                         && abs((drop["y"] as? Double ?? -.infinity) - client["y"]!) <= 3
                 } ?? false
-                self.check(starts.count == 1 && starts.first?["text"] as? String == text
-                           && starts.first?["types"] as? [String] == ["text/plain"]
-                           && drops.count == 1 && drops.first?["editor"] as? Bool == true && landed
+                let edited = events.contains { $0["type"] as? String == "input" && $0["inputType"] as? String == "insertFromDrop" }
+                self.check(drops.count == 1 && drops.first?["editor"] as? Bool == true && landed
+                           && edited && drops.first?["text"] as? String == text
                            && state["value"] as? String == expected && state["focused"] as? Bool == true
-                           && state["selection"] as? String == text
                            && (state["nativeDrops"] as? [[String: Any]])?.isEmpty == true,
-                           "\(name)-intended-insertion-and-selection")
+                           "\(name)-intended-insertion")
+                if runner || name == "selection-default" {
+                    self.check(state["selection"] as? String == text, "\(name)-preserved-selection")
+                }
+                guard pathPosted, releaseAt != nil else { self.fail("\(name): native gesture delivery was incomplete") }
                 self.history(name, initial: initial, expected: expected, state: state)
             }
         }
@@ -189,20 +230,20 @@ private final class HubDragFixture {
     private func history(_ name: String, initial: String, expected: String, state: [String: Any]) {
         guard state["focused"] as? Bool == true, state["value"] as? String == expected, key(6) else {
             check(false, "\(name)-undo-redo")
-            return finishText()
+            return finishCase(name)
         }
         after(0.3) {
             self.observe("state()") { undo in
                 let undone = undo["value"] as? String == initial
                 guard self.key(16) else {
                     self.check(false, "\(name)-undo-redo")
-                    return self.finishText()
+                    return self.finishCase(name)
                 }
                 self.after(0.3) {
                     self.observe("state()") { redo in
                         record(["stage": "\(name)-history-state", "undo": undo, "redo": redo])
                         self.check(undone && redo["value"] as? String == expected, "\(name)-undo-redo")
-                        self.finishText()
+                        self.finishCase(name)
                     }
                 }
             }
@@ -223,18 +264,25 @@ private final class HubDragFixture {
         return true
     }
 
+    private func finishCase(_ name: String) {
+        results[name] = failures
+        nextCase()
+    }
+
     private func finishText() {
-        let result: [String: Any] = ["stage": "core-text", "passed": failures.isEmpty, "failures": failures]
+        let passingRunnerCases = cases.filter { $0.hasPrefix("runner-") && results[$0]?.isEmpty == true }
+        let result: [String: Any] = ["stage": "core-text", "passed": !passingRunnerCases.isEmpty,
+                                     "cases": results, "passingRunnerCases": passingRunnerCases]
         record(result)
         do {
             try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])
                 .write(to: URL(fileURLWithPath: "core-result.json"), options: [.atomic])
         } catch { fail("core evidence could not be saved: \(error.localizedDescription)") }
         record(["stage": "escape", "status": "unverified",
-                "reason": "the Runner-only experiment does not perform the separate cancellation gesture"])
+                "reason": "the comparison does not perform the separate cancellation gesture"])
         record(["stage": "external-preview", "status": "unverified",
                 "reason": "owned Hub window captures do not show the full compositor preview in an external app"])
-        exit(failures.isEmpty ? 0 : 1)
+        exit(0)
     }
 }
 

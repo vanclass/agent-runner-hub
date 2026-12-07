@@ -68,6 +68,12 @@ async function build(attempt) {
   const candidate = path.join(attempt, 'wry');
   await fs.cp(path.dirname(ordinary.manifest_path), candidate, { recursive: true });
   await run('git', ['apply', '--directory', path.relative(root, candidate), path.join(here, 'wry-file-only.patch')], root);
+  // Trace the existing native destination forwarding in the disposable crate.
+  const dragDrop = path.join(candidate, 'src/wkwebview/drag_drop.rs');
+  for (const callback of ['draggingEntered', 'draggingUpdated', 'performDragOperation', 'draggingExited']) {
+    const forward = `    return unsafe { objc2::msg_send![super(this), ${callback}: drag_info] };`;
+    await replace(dragDrop, forward, `    eprintln!("hub-drag-wry: ${callback}");\n${forward}`);
+  }
   const manifest = path.join(backend, 'Cargo.toml');
   await replace(manifest, '[patch.crates-io]\n', '[patch.crates-io]\nwry = { path = "../wry" }\n');
   const patched = await graph(environment.cargo, backend, env, targetTriple, config.build.features, false);
@@ -111,12 +117,12 @@ try {
   await run(binary, [], attempt, { quiet: false }, 100_000);
   const core = JSON.parse(await fs.readFile(path.join(attempt, 'core-result.json'), 'utf8'));
   assert.equal(core.stage, 'core-text');
-  assert.equal(core.passed, true, 'The actual Hub did not pass native text drag acceptance');
+  assert.equal(core.passed, true, 'Neither Runner source passed native text drag acceptance');
 } finally {
-  for (const name of ['core-result.json', 'runner-hover.png']) {
-    await fs.copyFile(path.join(attempt, name), path.join(output, name)).catch(error => {
-      if (error.code !== 'ENOENT') throw error;
-    });
+  for (const name of await fs.readdir(attempt)) {
+    if (name === 'core-result.json' || name.endsWith('-hover.png')) {
+      await fs.copyFile(path.join(attempt, name), path.join(output, name));
+    }
   }
   await fs.rm(attempt, { force: true, recursive: true });
 }
