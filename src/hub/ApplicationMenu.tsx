@@ -8,7 +8,9 @@ import { VideoEditor } from './videoEditor/VideoEditor';
 import type { VideoDropDestination } from './hubFileDrop';
 import { ShortcutSettings } from './ShortcutSettings';
 import { RetentionPopover } from './RetentionPopover';
-import { NotificationSoundSettings, type NotificationSoundSettingsProps } from './NotificationSoundSettings';
+import { NotificationPopupSettings, NotificationSoundSettings,
+  type NotificationPopupSettingsProps, type NotificationSoundSettingsProps } from './NotificationSoundSettings';
+import { desktopNotificationsAvailable } from './desktopNotifications';
 import type { RunnerInstallation } from './runnerInstallation';
 import type { HubCloseBehavior, HubLanguage } from './preferences';
 import type { TerminalThemePreference } from './terminalTheme';
@@ -34,6 +36,7 @@ export type ApplicationPreferences = {
   closeBehavior?: HubCloseBehavior; onCloseBehavior: (value: HubCloseBehavior) => void;
   retentionDays: number; onRetentionDays: (value: number) => void;
   shortcuts: ShortcutMap; onShortcutsSave: (value: ShortcutMap) => HubText;
+  notificationPopups: NotificationPopupSettingsProps;
   notificationSounds: NotificationSoundSettingsProps;
 };
 
@@ -43,7 +46,8 @@ type Group = keyof typeof groupLabels;
 const groups = Object.keys(groupLabels) as Group[];
 type Trigger = Group | 'compact';
 type Editor = 'installation' | 'shortcuts' | 'preview' | 'video-editor';
-type Submenu = 'allocation' | 'theme' | 'terminal-theme' | 'domain' | 'language' | 'close-behavior' | 'retention' | 'notification-sounds';
+type Submenu = 'allocation' | 'theme' | 'terminal-theme' | 'domain' | 'language' | 'close-behavior' | 'retention'
+  | 'notification-sounds' | 'desktop-notification-settings';
 type MenuPath = {
   trigger: Trigger; group?: Group; submenu?: Submenu; focusItem?: string;
   mouse?: 'click' | 'hover'; flyout?: Submenu;
@@ -288,6 +292,9 @@ export function ApplicationMenu({ workspace, projectStatus, videoDrop, onRestart
       {projectIssue && <p role="alert">{tr(projectIssue)}</p>}
     </>,
     work: () => <>
+      <MenuItem id="desktop-notification-settings" label={t('desktopNotifications.title')} submenu
+        disabled={!desktopNotificationsAvailable()} expanded={path?.flyout === 'desktop-notification-settings'}
+        onSelect={event => openBranch(event, 'desktop-notification-settings')} />
       <MenuItem id="notification-sounds" label={t('notificationSounds.title')} submenu expanded={path?.flyout === 'notification-sounds'}
         onSelect={event => openBranch(event, 'notification-sounds')} />
       <MenuItem id="workloads" label={t('menu.workHistory')} disabled={!workloadsAvailable}
@@ -312,6 +319,8 @@ export function ApplicationMenu({ workspace, projectStatus, videoDrop, onRestart
   };
 
   function renderSubmenu(id: Submenu, flyout = false) {
+    if (id === 'desktop-notification-settings') return <NotificationPopupSettings {...props.notificationPopups}
+      onBack={goBack} flyout={flyout} />;
     if (id === 'notification-sounds') return <NotificationSoundSettings {...props.notificationSounds} onBack={goBack} flyout={flyout} />;
     if (id === 'retention') return <RetentionPopover value={props.retentionDays}
       onApply={value => { props.onRetentionDays(value); goBack(); }} onCancel={goBack} />;

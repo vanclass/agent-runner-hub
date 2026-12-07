@@ -215,7 +215,7 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       const hub = new HubActions(browser);
       if (partial || diagnostic) {
         await hub.settings.openMenu('work');
-        await hub.dom.click('[data-menu-item="notification-sounds"]');
+        await hub.dom.click('[data-menu-item="desktop-notification-settings"]');
         await hub.dom.click('[data-menu-item="notification-popups"]');
         await hub.dom.click('.application-menu-shield');
       }

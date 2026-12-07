@@ -168,7 +168,7 @@ export class HubPreferences {
         ...(value.closeBehavior !== undefined ? { closeBehavior: value.closeBehavior } : {}),
         ...(value.terminalTheme !== undefined ? { terminalTheme: value.terminalTheme } : {}),
         ...(value.hubLogRetentionDays !== undefined ? { hubLogRetentionDays: value.hubLogRetentionDays as number } : {}),
-        ...(value.notificationSounds !== undefined ? { notificationSounds: restoreNotificationSounds(value.notificationSounds) } : {}),
+        notificationSounds: restoreNotificationSounds(value.notificationSounds),
         ...(typeof value.desktopWorkPopups === 'boolean' ? { desktopWorkPopups: value.desktopWorkPopups } : {}),
         ...(validDesktopWorkDisplay(value.desktopWorkDisplay) ? { desktopWorkDisplay: value.desktopWorkDisplay } : {}),
         ...(validDesktopWorkDisplayName(value.desktopWorkDisplayName) ? { desktopWorkDisplayName: value.desktopWorkDisplayName } : {}),
@@ -214,7 +214,7 @@ export class HubPreferences {
   }
   get logRetentionDays() { return this.value.hubLogRetentionDays ?? defaultRetentionDays; }
   get terminalTheme() { return this.value.terminalTheme ?? 'follow'; }
-  get notificationSounds() { return this.value.notificationSounds ?? {}; }
+  get notificationSounds() { return this.value.notificationSounds ?? restoreNotificationSounds(undefined); }
   get desktopNotificationPopups() { return this.value.desktopWorkPopups ?? false; }
   get desktopNotificationDisplay() { return this.value.desktopWorkDisplay ?? null; }
   get desktopNotificationDisplayName() { return this.value.desktopWorkDisplayName ?? null; }

@@ -42,7 +42,8 @@ async function observeWorkHistory(hub) {
   const entries = await browser.execute(() =>
     [...document.querySelectorAll('#application-menu-panel [data-menu-item]')]
       .map(item => [item.dataset.menuItem, item.getAttribute('aria-label')]));
-  assert.deepEqual(entries, [['notification-sounds', '알림'], ['workloads', '작업 이력']]);
+  assert.deepEqual(entries, [['desktop-notification-settings', '알림 팝업'], ['notification-sounds', '알림음'],
+    ['workloads', '작업 이력']]);
   if (process.platform !== 'win32') {
     await dom.click('.application-menu-shield');
     return { entries };

@@ -438,8 +438,7 @@
   "desktopNotifications": {
     "exportCompleted": "워크로드 내보내기 완료",
     "showExportedFile": "클릭하여 탐색기에서 파일 보기",
-    "title": "데스크톱 알림",
-    "sounds": "알림음",
+    "title": "알림 팝업",
     "popup": "알림 팝업",
     "copyRevision": "Task Run 리비전 복사",
     "activateHub": "Hub를 활성화하고 해당 Runner 탭 선택",
@@ -453,11 +452,13 @@
     "missing": "{{display}}을(를) 사용할 수 없어 주 디스플레이에 표시합니다."
   },
   "notificationSounds": {
-    "title": "알림",
+    "title": "알림음",
+    "runner": "Runner",
     "userRequest": "사용자 요청",
     "workCompleted": "작업 완료",
     "taskPublished": "작업 게시 완료",
     "workInterrupted": "작업 중단",
+    "workFailed": "작업 실패",
     "selectorTitle": "{{category}} 알림음",
     "silent": "무음",
     "openFolder": "알림음 폴더 열기",

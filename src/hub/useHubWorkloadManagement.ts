@@ -1,13 +1,13 @@
-import { useCallback, useEffect } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { emitTo, listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import type { HubLog } from './HubLog';
 import type { ReviseHubOperation } from './HubOperations';
 import { useWorkloadManagementFeed } from './WorkloadManagementPresentation';
-import type { DesktopNotificationQueue } from './desktopNotifications';
+import type { DesktopNotification } from './desktopNotifications';
 import { errorText, t, tr } from './i18n';
-import type { HubWorkNotifications } from './HubWorkNotifications';
+import type { DispatchNotification } from './notificationDispatch';
 import { projectManagementAvailable, type Appearance } from './projectManagement';
 import { actionError, RunnerWorkloadAction } from './RunnerWorkloadAction';
 import type { RunnerSessions } from './RunnerSessions';
@@ -15,10 +15,10 @@ import { methodLabels, mainWindow, syncWorkloadAppearance, workloadActionInput, 
   workloadActionUpdate, workloadActionWindow, workloadResultEvent, type WorkloadActionInput,
   type WorkloadActionStart, type WorkloadActionUpdate, type WorkloadResultNotice } from './workloadManagement';
 
-export function useHubWorkloadManagement(log: HubLog, sound: HubWorkNotifications,
-  { show }: DesktopNotificationQueue, { language, theme }: Appearance,
+export function useHubWorkloadManagement(log: HubLog, dispatch: DispatchNotification, { language, theme }: Appearance,
   sessions: Pick<RunnerSessions, 'deliverWorkloadAction'>, select: (tab: string) => void, revise: ReviseHubOperation) {
   useWorkloadManagementFeed(revise);
+  const delivered = useRef(new Set<string>());
   useEffect(() => {
     if (projectManagementAvailable()) void syncWorkloadAppearance({ language, theme }).catch(() => {});
   }, [language, theme]);
@@ -31,13 +31,18 @@ export function useHubWorkloadManagement(log: HubLog, sound: HubWorkNotification
       const success = ['success', 'settled', 'removed', 'already_absent', 'recovered'].includes(payload.outcome);
       void log.record({ component: 'workload', operation: payload.method, runner: '', target: '',
         expected: 'confirmed-outcome', actual: payload.outcome, code, nextAction: 'inspect-workload-management-log' });
-      if (!['skipped', 'cancelled', 'allocated'].includes(payload.outcome)) sound.notify(success ? 'workCompleted' : 'workInterrupted');
-      const { archive, operationId, requestId, sourceTabName } = payload;
-      if (payload.method !== 'export.start' || payload.outcome !== 'success' || !operationId
-        || typeof archive !== 'string' || !archive.trim()) return;
-      const filename = archive.split(/[\\/]/).at(-1);
-      if (!filename) return;
-      show({
+      if (['skipped', 'cancelled', 'allocated'].includes(payload.outcome)) return;
+      const { archive, operationId, requestId, sourceTabName, deliveryId } = payload;
+      function fresh(channel: 'popup' | 'sound') {
+        if (!operationId && !deliveryId) return true;
+        const key = JSON.stringify([channel, payload.method, operationId || deliveryId, requestId, payload.outcome]);
+        if (delivered.current.has(key)) return false;
+        delivered.current.add(key);
+        return true;
+      }
+      const filename = payload.method === 'export.start' && payload.outcome === 'success'
+        && typeof archive === 'string' && archive.trim() ? archive.split(/[\\/]/).at(-1) : undefined;
+      const popup: DesktopNotification | undefined = filename && archive && operationId && fresh('popup') ? {
         id: JSON.stringify(['workload-export', operationId, requestId]), source: 'workload-export', completedAt: Date.now(),
         content: () => ({
           marker: 'idle', heading: t('desktopNotifications.exportCompleted'), title: filename,
@@ -47,10 +52,12 @@ export function useHubWorkloadManagement(log: HubLog, sound: HubWorkNotification
           try { await invoke('workload_management_select_archive', { path: archive }); }
           catch (error) { report({ operation: 'select-archive', code: 'WORKLOAD_ARCHIVE_OPEN_FAILED', cause: tr(errorText(error)) }); }
         },
-      });
+      } : undefined;
+      if (fresh('sound')) dispatch({ popup, sound: success ? 'workloadCompleted' : 'workloadFailed' });
+      else if (popup) dispatch({ popup });
     }, { target: { kind: 'WebviewWindow', label: 'main' } });
     return () => { live = false; void subscription.then(stop => stop()).catch(() => {}); };
-  }, [log, show, sound]);
+  }, [log, dispatch]);
   useEffect(() => {
     if (!projectManagementAvailable()) return;
     const active = new Map<string, RunnerWorkloadAction>();

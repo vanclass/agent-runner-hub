@@ -438,8 +438,7 @@
   "desktopNotifications": {
     "exportCompleted": "Workload Export Complete",
     "showExportedFile": "Click to show in File Explorer",
-    "title": "Desktop Notifications",
-    "sounds": "Notification sounds",
+    "title": "Notification Popups",
     "popup": "Notification Popups",
     "copyRevision": "Copy Task Run revision",
     "activateHub": "Activate Hub and select originating Runner tab",
@@ -453,11 +452,13 @@
     "missing": "{{display}} is unavailable. Using the primary display."
   },
   "notificationSounds": {
-    "title": "Notifications",
+    "title": "Notification Sounds",
+    "runner": "Runner",
     "userRequest": "User Request",
     "workCompleted": "Work Completed",
     "taskPublished": "Task Published",
     "workInterrupted": "Work Interrupted",
+    "workFailed": "Work Failed",
     "selectorTitle": "{{category}} Sound",
     "silent": "Silent",
     "openFolder": "Open Sound Folder",

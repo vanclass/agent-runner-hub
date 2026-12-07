@@ -18,14 +18,15 @@ async function checkExportNotification(page, row, notice, expect) {
   const cards = () => page.evaluate(() => window.exportFixture.cards);
   await send(notice);
   expect(await cards()).toEqual([]);
-  await openAppEntry(page, 'work', 'notification-sounds');
+  await openAppEntry(page, 'work', 'desktop-notification-settings');
   await appItem(page, 'notification-popups').click();
   await appItem(page, 'work-display-2').click();
   await appItem(page, 'work-copy-revision').click();
   await page.locator('.application-menu-shield').click({ position: { x: 1200, y: 620 } });
   for (const outcome of ['failure', 'cancelled', 'rejected', 'outcome_unknown']) await send({ ...notice, outcome });
-  await send({ ...notice, archive: ' ' });
-  await send(notice);
+  const later = { ...notice, operationId: notice.operationId + '-later' };
+  await send({ ...later, archive: ' ' });
+  await send(later);
   await expect.poll(cards).toMatchObject([{ heading: 'Workload Export Complete', title: 'exact (2).zip',
     context: 'Runner 1 · Click to show in File Explorer' }]);
   await expect.poll(() => page.evaluate(() => window.exportFixture.settings)).toMatchObject({ enabled: true, display: 2 });
@@ -107,17 +108,23 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
   registerWorkCompletionUrl({ test, expect, transport: page => exportTransport(page, transport), configure, create });
   test('active Issue Run can export without management and the ZIP notification survives tab removal', async ({ page }) => {
     await exportTransport(page, transport);
+    await page.addInitScript(() => {
+      localStorage.setItem('agent-runner-hub.preferences.v1', JSON.stringify({
+        version: 1, language: 'en', theme: 'light', singleEntry: {}, notificationSounds: {
+          workCompleted: 'runner.wav', workloadCompleted: 'export.wav', workloadFailed: 'export-failed.wav',
+        },
+      }));
+    });
     await configure(page);
-    await openAppEntry(page, 'work', 'notification-sounds');
+    await openAppEntry(page, 'work', 'desktop-notification-settings');
     await appItem(page, 'work-completion-url').click();
     await page.locator('.application-menu-shield').click({ position: { x: 1200, y: 620 } });
     await page.evaluate(async () => {
-      const { HubWorkNotifications } = await import('/src/hub/HubWorkNotifications.ts');
-      const notify = HubWorkNotifications.prototype.notify;
-      window.exportFixture.soundCategories = [];
-      HubWorkNotifications.prototype.notify = function (category) {
-        window.exportFixture.soundCategories.push(category);
-        return notify.call(this, category);
+      const { NotificationSoundPlayer } = await import('/src/hub/notificationSoundPlayback.ts');
+      window.exportFixture.sounds = [];
+      NotificationSoundPlayer.prototype.notify = async function (sound) {
+        window.exportFixture.sounds.push(sound);
+        return true;
       };
     });
     await create(page);
@@ -181,7 +188,7 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     await expect.poll(result).toMatchObject({ archive, outcome: 'success', operationId: 'exact-operation',
       requestId: expect.any(String), sourceTabName: 'Runner 1' });
     await expect(panel).toHaveCount(0);
-    await expect.poll(() => page.evaluate(() => window.exportFixture.soundCategories)).toEqual(['workCompleted']);
+    await expect.poll(() => page.evaluate(() => window.exportFixture.sounds)).toEqual(['export.wav']);
     await expect.poll(() => page.evaluate(() => window.__nativeFixture.logRecords.filter(record =>
       record.component === 'workload' && record.operation === 'export.start').map(record => record.actual))).toEqual(['success']);
     expect(await page.evaluate(() => window.exportFixture.requests.filter(item => item.method.startsWith('export.'))))
@@ -370,6 +377,11 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
   test('Project attention uses the desktop popup and exact operation destination', async ({ page }) => {
     await transport(page, undefined, { work: true, auto: true, captureHubLog: true });
     await page.addInitScript(() => {
+      localStorage.setItem('agent-runner-hub.preferences.v1', JSON.stringify({
+        version: 1, language: 'en', theme: 'light', singleEntry: {},
+        notificationSounds: { userRequest: 'runner-request.wav', workInterrupted: 'runner-interrupted.wav',
+          projectRequest: 'project-request.wav', projectFailed: 'project-failed.wav' },
+      }));
       Object.defineProperty(navigator, 'userAgent', { value: 'Windows desktop fixture' });
       const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
       window.projectWorkActions = [];
@@ -392,7 +404,15 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
       };
     });
     await configure(page);
-    await openAppEntry(page, 'work', 'notification-sounds');
+    await page.evaluate(async () => {
+      const { NotificationSoundPlayer } = await import('/src/hub/notificationSoundPlayback.ts');
+      window.projectSounds = [];
+      NotificationSoundPlayer.prototype.notify = async function (sound) {
+        window.projectSounds.push(sound);
+        return true;
+      };
+    });
+    await openAppEntry(page, 'work', 'desktop-notification-settings');
     await appItem(page, 'notification-popups').click();
     await page.keyboard.press('Tab');
     const draft = page.locator('.composer textarea');
@@ -452,8 +472,7 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     await update([]);
     await expect.poll(cards).toEqual([]);
     await chooseAppPreference(page, 'settings', 'language', 'ko');
-    await openAppEntry(page, 'work', 'notification-sounds');
-    await expect(page.getByRole('group', { name: '데스크톱 알림', exact: true })).toBeVisible();
+    await openAppEntry(page, 'work', 'desktop-notification-settings');
     await expect(appItem(page, 'notification-popups')).toHaveAccessibleName('알림 팝업');
     await appItem(page, 'notification-popups').click();
     await update([{ ...result, operationId: 'disabled-project', outcome: 'failed' }]);
@@ -462,6 +481,133 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     await appItem(page, 'notification-popups').click();
     await update([{ ...result, operationId: 'disabled-project', outcome: 'failed' }]);
     await expect.poll(cards).toEqual([]);
+    expect(await page.evaluate(() => window.projectSounds)).toEqual([
+      'project-failed.wav', 'project-failed.wav', 'project-failed.wav', 'project-request.wav', 'project-failed.wav',
+    ]);
+  });
+
+  test('TaskRun interruption notification follows each suspension and keeps its own click action', async ({ page }) => {
+    await exportTransport(page, transport);
+    await configure(page);
+    await openAppEntry(page, 'work', 'desktop-notification-settings');
+    await appItem(page, 'notification-popups').click();
+    await appItem(page, 'work-copy-revision').click();
+    await appItem(page, 'work-completion-url').click();
+    await page.keyboard.press('Tab');
+    await create(page);
+    const id = await activeFixtureSession(page);
+    await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
+    const work = (event, state, outcome, owner) => publishExportWork(page, id, event, state, {
+      run_mode: 'task-run', work_id: { kind: 'task', id: 'interruption-case' },
+      outcome, owner, result: { revision: 'candidate' },
+    });
+    const cards = () => page.evaluate(() => window.exportFixture.cards);
+    await work(1, 'active', 'pending', 'execution_turn');
+    await work(2, 'suspended', 'pending', 'task_suspension');
+    await work(3, 'suspended', 'interrupted', 'task_suspension');
+    await work(4, 'suspended', 'interrupted', 'task_suspension');
+    await expect.poll(async () => (await cards()).map(card => card.heading)).toEqual(['Work Interrupted']);
+    const [first] = await cards();
+    await page.evaluate(id => window.exportEvent('desktop-notification-clicked', {
+      id, generation: window.exportFixture.settings.generation,
+    }), first.id);
+    await expect.poll(() => page.evaluate(() => window.exportFixture.actions.map(([command]) => command))).toEqual(['activate_hub']);
+    await expect(page.locator('.runner-row.active')).toContainText('Runner 1');
+    await work(5, 'active', 'pending', 'execution_turn');
+    await work(6, 'suspended', 'interrupted', 'task_suspension');
+    await expect.poll(async () => (await cards()).map(card => card.heading)).toEqual(['Work Interrupted']);
+    expect((await cards())[0].id).not.toBe(first.id);
+  });
+
+  test('IssueRun notification uses committed typed Run receipts and deduplicates matching Work', async ({ page }) => {
+    await exportTransport(page, transport);
+    await configure(page);
+    await openAppEntry(page, 'work', 'desktop-notification-settings');
+    await appItem(page, 'notification-popups').click();
+    await page.keyboard.press('Tab');
+    await create(page);
+    const id = await activeFixtureSession(page);
+    await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
+    const run = (revision, fields) => page.evaluate(({ id, revision, fields }) => {
+      window.__nativeFixture.notify(id, 'run.changed', { run: {
+        revision, state_revision: revision, invocation_request_id: 1, request_status: 'accepted',
+        initiation_status: 'started', dispatch_status: 'dispatching', issue_run_id: 'typed-issue',
+        authority_digest: 'a'.repeat(64), lifecycle_status: 'running', lifecycle_terminal: false,
+        terminal_reason: '', outcome: '', owner_status: '', outcome_unknown: false, ...fields,
+      } });
+    }, { id, revision, fields });
+    const cards = () => page.evaluate(() => window.exportFixture.cards);
+    await run(1, { outcome: 'completed', owner_status: 'SUCCESS' });
+    await run(2, { invocation_request_id: 2, issue_run_id: 'partial-issue', lifecycle_status: 'finalized',
+      lifecycle_terminal: true, terminal_reason: 'issue_run_partial' });
+    expect(await cards()).toEqual([]);
+    const terminal = { lifecycle_status: 'finalized', lifecycle_terminal: true, terminal_reason: 'issue_run_finalized' };
+    await run(3, terminal);
+    await expect.poll(cards).toMatchObject([{ heading: 'Work Completed', context: 'Issue Run' }]);
+    await expect(page.locator('.runner-row .unread-completion')).toBeVisible();
+    await run(4, { ...terminal, dispatch_status: 'returned' });
+    await publishExportWork(page, id, 1, 'succeeded', { run_mode: 'issue-run', work_id: { kind: 'issue', id: 'typed-issue' },
+      terminal: true, outcome: 'succeeded' });
+    await expect.poll(cards).toHaveLength(1);
+    await run(5, { invocation_request_id: 3, issue_run_id: 'reconciled-issue' });
+    await page.evaluate(async ({ id, terminal }) => {
+      const { RunFixture } = await import('/tests/fixtures/run.ts');
+      const fixture = window.__nativeFixture, session = fixture.sessions.get(id);
+      const owner = new RunFixture(session.feature.features, 'preserve-receipt');
+      session.run = owner;
+      owner.run = { ...terminal,
+        invocation_request_id: 3, state_revision: 6, request_status: 'accepted', initiation_status: 'started',
+        dispatch_status: 'returned', issue_run_id: 'reconciled-issue', authority_digest: 'a'.repeat(64),
+        outcome: '', owner_status: '', outcome_unknown: false };
+      // The status reply carries the next producer revision after the gap.
+      const status = owner.submit.bind(owner);
+      owner.submit = async request => {
+        const result = await status(request);
+        session.feature.features.results.at(-1).reply.run.revision = 6;
+        await fixture.publish(id);
+        return result;
+      };
+      Object.assign(session, { subscription: null, incomplete: true });
+      await fixture.publish(id);
+      Object.assign(session, { subscription: 2, incomplete: false });
+      await fixture.publish(id);
+      await fixture.publish(id);
+    }, { id, terminal });
+    await expect.poll(cards).toHaveLength(2);
+    expect(await page.evaluate(id => window.__nativeFixture.sessions.get(id).run.requests, id)).toEqual([
+      { operation: 'run.status', api_version: 1, invocation_request_id: 3 },
+    ]);
+  });
+
+  test('SubagentRun notifications follow invocation binding and scoped attention', async ({ page }) => {
+    await exportTransport(page, transport);
+    await configure(page);
+    await openAppEntry(page, 'work', 'desktop-notification-settings');
+    await appItem(page, 'notification-popups').click();
+    await page.keyboard.press('Tab');
+    await create(page);
+    const id = await activeFixtureSession(page);
+    const update = (event, fields) => publishExportWork(page, id, event, 'active',
+      { run_mode: 'subagent-run', ...fields });
+    const bound = { kind: 'subagent_turn', id: 'role-run', role_id: 'worker', original_session_id: 'original' };
+    await update(1, { owner: 'subagent_turn', state: 'instruction_admitted', started_event_id: 0, execution_id: '',
+      work_id: { kind: 'subagent_turn', id: 'invocation' } });
+    await update(2, { owner: 'subagent_turn', state: 'instruction_admitted', started_event_id: 0, execution_id: '', work_id: bound });
+    await update(3, { work_id: bound, owner: 'subagent_native_turn', started_event_id: 3, execution_id: 'invocation' });
+    const attention = (phase, invocation_id) => page.evaluate(async ({ id, phase, invocation_id }) => {
+      const f = window.__nativeFixture, session = f.sessions.get(id);
+      session.feature.config.current.run_mode = 'subagent-run';
+      session.control.observation.subagent_run = { session_state: phase, invocation_id, subagent_run_id: 'role-run' };
+      await f.publish(id);
+    }, { id, phase, invocation_id });
+    await attention('interrupted_ready', 'other-invocation');
+    await attention('interrupted_ready', 'invocation');
+    await attention('interrupted_ready', 'invocation');
+    await attention('output_correction_required', 'invocation');
+    await update(4, { work_id: bound, owner: 'subagent_acceptance', started_event_id: 3, execution_id: 'invocation',
+      state: 'succeeded', terminal: true, outcome: 'succeeded' });
+    await expect.poll(() => page.evaluate(() => window.exportFixture.cards.map(card => card.heading)))
+      .toEqual(['Work Interrupted', 'User Request', 'Work Completed']);
   });
 
   test('work notifications follow live authoritative events across inactive tabs and reconnects', async ({ page }) => {
@@ -529,8 +675,7 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     }, [...fixtureWav()]);
 
     await configure(page);
-    await openAppEntry(page, 'work', 'notification-sounds');
-    await expect(page.getByRole('group', { name: 'Desktop Notifications', exact: true })).toBeVisible();
+    await openAppEntry(page, 'work', 'desktop-notification-settings');
     await expect(appItem(page, 'notification-popups')).toHaveAccessibleName('Notification Popups');
     await expect(appItem(page, 'notification-popups')).toContainText('Do not show');
     await appItem(page, 'notification-popups').click();
@@ -547,7 +692,7 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     expect(second).not.toBe(first);
     const reads = () => page.evaluate(() => window.soundReads);
     const started = () => page.evaluate(() => window.soundStarts);
-    const toastCards = () => page.evaluate(() => window.toastCards);
+    const toastCards = () => page.evaluate(() => window.toastCards.filter(card => card.marker === 'idle'));
     const firstRow = page.locator('.runner-row').nth(0);
     const secondRow = page.locator('.runner-row').nth(1);
     const firstUnread = firstRow.locator('.unread-completion');
@@ -735,6 +880,8 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     await expect.poll(started).toBe(9);
 
     await save('workCompleted', 'success-test.wav');
+    await page.keyboard.press('Tab');
+    await openAppEntry(page, 'work', 'desktop-notification-settings');
     const popup = appItem(page, 'notification-popups');
     const display = appItem(page, 'work-display-1');
     const copyRevision = appItem(page, 'work-copy-revision');
@@ -794,7 +941,7 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     await firstRow.locator('.nav-row').click();
     await expect(firstUnread).toHaveCount(0);
     await home.click();
-    await openAppEntry(page, 'work', 'notification-sounds');
+    await openAppEntry(page, 'work', 'desktop-notification-settings');
     await page.evaluate(() => {
       window.displayOptions = [{ number: 1, primary: false, name: 'DISPLAY6' }, { number: 2, primary: true, name: 'DISPLAY1' }];
       return window.toastEvent('desktop-notification-displays-changed');

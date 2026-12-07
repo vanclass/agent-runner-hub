@@ -29,7 +29,8 @@ def main():
     assert args.command == "run"
     os.environ.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
                       GIT_ALLOW_PROTOCOL="file", GIT_TERMINAL_PROMPT="0")
-    git = Path(json.loads((installation / "signals/toolchain.json").read_bytes())["git"])
+    toolchain = json.loads((installation / "signals/toolchain.json").read_bytes())
+    git = Path(toolchain["git"])
     assert git.is_absolute() and git.is_file()
     os.environ["PATH"] = str(git.parent) + os.pathsep + os.environ["PATH"]
     root = child_root(installation, args.session_id)
@@ -40,6 +41,20 @@ def main():
     harness = InteractiveDiscussionHarness(
         repository.root, target={"owner": "Workspace", "project": "agent-workspace"},
         semantic_outputs=SystemAcceptanceRoleProcess(), session_id=args.session_id)
+    if toolchain.get("completion"):
+        from runner.configuration.issue_run_review import capture_plan_reviewer, persist_plan_reviewer
+        from tests.issue_run.test_reporter import ScriptedFactory
+        persist_plan_reviewer(capture_plan_reviewer(harness.runner.inputs.settings_path), False)
+        coordinator = harness.runner._issue_run_session
+        compose = coordinator._compose
+
+        def compose_with_reporter(*args, **kwargs):
+            runner = compose(*args, **kwargs)
+            finalizer = runner.application.finalizer
+            finalizer.dependencies = replace(finalizer.dependencies, reporter_factory=ScriptedFactory(repository.root))
+            return runner
+
+        coordinator._compose = compose_with_reporter
     profile = role_profiles.selected_execution_profile(repository.root)
     SessionPipeline.update_configuration(harness.state, codex_profile_name=profile.name,
                                          codex_home=str(profile.home.resolve()))

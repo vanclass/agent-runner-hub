@@ -1,7 +1,7 @@
 import { msg, type HubText } from './i18n';
 import type { ControlSnapshot } from './runnerControl';
 import { record, type ConfigIdentity, type FeatureAdmission } from './runnerConfigContract';
-import { isRunObservation, isRunReceipt, type RunObservation, type RunRequest } from './runnerRunContract';
+import { isRunObservation, isRunReceipt, supportsRun, type RunObservation, type RunRequest } from './runnerRunContract';
 
 // Match native slash-command admission when typed Run uses feature transport.
 export const slashCommandMaxBytes = 4096;
@@ -20,7 +20,10 @@ type Attempt = {
 export class RunnerTypedRun {
   private readonly observations = new Map<number, RunObservation>();
   private connection?: number;
+  private runSubscription?: number;
+  private needsReconciliation = false;
   observation(id: number) { return this.observations.get(id); }
+  get observedRuns() { return this.observations.values(); }
   startedIssue(issueId: string) {
     let latest: RunObservation | undefined;
     for (const run of this.observations.values()) {
@@ -44,7 +47,7 @@ export class RunnerTypedRun {
   get uncertain() { return [...this.attempts].some(attempt => attempt.settlement?.state === 'unknown'); }
 
   constructor(
-    private readonly current: () => { session?: string; snapshot: ControlSnapshot },
+    private readonly current: () => { session?: string; snapshot: ControlSnapshot; closing?: boolean },
     private readonly invoke: (id: string, request: RunRequest) => Promise<FeatureAdmission>,
     private readonly completionMs: number,
     private readonly changed: () => void,
@@ -79,14 +82,30 @@ export class RunnerTypedRun {
   }
 
   observe() {
-    const { session, snapshot } = this.current();
+    const { session, snapshot, closing } = this.current();
     if (this.connection !== snapshot.presentationGeneration) {
       this.connection = snapshot.presentationGeneration;
       this.observations.clear();
+      this.runSubscription = undefined;
+      this.needsReconciliation = false;
     }
     for (const result of snapshot.features?.results ?? [])
       if (result.feature === 'run' && result.state === 'accepted' && result.phase === 'completed' && record(result.reply)
         && (result.operation === 'run.status' || isRunReceipt(result.reply, result.id))) this.receive(result.reply.run, false);
+    const subscription = !snapshot.deliveryIncomplete && snapshot.coverage?.includes('run.changed')
+      ? snapshot.subscription ?? undefined : undefined;
+    if (this.runSubscription !== undefined && subscription !== this.runSubscription) this.needsReconciliation = true;
+    this.runSubscription = subscription;
+    if (this.needsReconciliation && !closing && subscription !== undefined && session
+      && supportsRun(snapshot.features?.run, 'run.status')) {
+      this.needsReconciliation = false;
+      // Reconcile only outstanding invocation identities when authenticated event coverage returns.
+      for (const run of this.observations.values()) {
+        if (run.initiation_status !== 'started' || run.lifecycle_terminal) continue;
+        void this.invoke(session, { operation: 'run.status', api_version: 1,
+          invocation_request_id: run.invocation_request_id }).catch(() => {});
+      }
+    }
     for (const attempt of this.attempts) {
       if (session !== attempt.identity.session || snapshot.features?.generation !== attempt.identity.generation) {
         this.unknown(attempt);

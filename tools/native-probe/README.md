@@ -150,6 +150,18 @@ evidence includes the exact native build, marker shape, color and computed
 accessible name, IssueRun/Thread/Turn correlation, and owned settlement. Results
 apply to the scripted App Server peer and background WebView2 composition.
 
+`issue-completion-toast` uses that isolation boundary with the supplied
+producer checkout's committed HEAD. It submits through the Hub Brief composer,
+waits for the committed typed Run terminal receipt and reads the visible
+Windows popup. Role and Reporter outputs come from the existing controlled
+peers. The fixture uses local publication and records the producer revision.
+
+`task-interruption-toast` uses the installed Runner, real TaskRun interruption
+and resume commands, and the visible Windows popup. Provide an exact disposable
+Project through `--task-target` or let the probe create and retire an isolated
+registration with a local Git peer. The automatic fixture checks for configured
+Telegram settlement before allocating work.
+
 ## Existing Runner installation prerequisites
 
 Supply `--runner-root` with the existing normally configured Runner Workspace root containing

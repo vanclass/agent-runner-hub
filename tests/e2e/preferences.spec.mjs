@@ -199,7 +199,7 @@ test('missing preferences start in English independently of browser language and
 });
 
 test('desktop notification popup settings restore and default within version 1 preferences', async ({ page }) => {
-  const legacy = { ...defaults, notificationSounds: { workCompleted: 'Chime.wav' } };
+  const legacy = { ...defaults, notificationSounds: { workCompleted: 'Chime.wav', workInterrupted: 'Alert.wav', userRequest: null } };
   await seed(page, JSON.stringify(legacy));
   await page.goto('/');
   const result = await page.evaluate(async key => {
@@ -220,20 +220,27 @@ test('desktop notification popup settings restore and default within version 1 p
     preferences.update({ desktopWorkPopups: true, desktopWorkDisplay: null,
       desktopWorkCopyRevision: false, desktopWorkActivateHub: true });
     const reset = snapshot(new HubPreferences());
+    preferences.saveNotificationSound('workInterrupted', 'Runner.wav');
+    preferences.saveNotificationSound('workloadFailed', null);
+    const independentSounds = new HubPreferences().notificationSounds;
     const malformed = ['desktopWorkCopyRevision', 'desktopWorkActivateHub'].map(field => {
       localStorage.setItem(key, JSON.stringify({ ...persisted, [field]: null }));
       return !!new HubPreferences().issue;
     });
-    return { before, copyOnly, persisted, restored, rejected, reset, malformed };
+    return { before, copyOnly, persisted, restored, rejected, reset, malformed, independentSounds };
   }, key);
   expect(result.before).toEqual({ enabled: false, display: null, copyRevision: false, activateHub: true, issue: '' });
   expect(result.copyOnly).toEqual({ ...result.before, enabled: false, display: 2, copyRevision: true });
   expect(result.persisted).toEqual({ ...legacy, desktopWorkPopups: false, desktopWorkDisplay: 2,
+    notificationSounds: { ...legacy.notificationSounds, workloadCompleted: 'Chime.wav',
+      workloadFailed: 'Alert.wav', projectRequest: null, projectFailed: 'Alert.wav' },
     desktopWorkCopyRevision: true, desktopWorkActivateHub: false });
   expect(result.restored).toEqual({ ...result.copyOnly, activateHub: false });
   expect(result.rejected).toEqual(result.restored);
   expect(result.reset).toEqual({ ...result.before, enabled: true });
   expect(result.malformed).toEqual([true, true]);
+  expect(result.independentSounds).toEqual({ workCompleted: 'Chime.wav', userRequest: null, workInterrupted: 'Runner.wav',
+    workloadCompleted: 'Chime.wav', workloadFailed: null, projectRequest: null, projectFailed: 'Alert.wav' });
 });
 test('saved Korean is ready for the first rendered shell and survives a new page', async ({ page, context }, testInfo) => {
   await seed(page, JSON.stringify({ ...defaults, language: 'ko', theme: 'black' }));

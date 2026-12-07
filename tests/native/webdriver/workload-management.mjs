@@ -18,7 +18,7 @@ const fixture = fileURLToPath(new URL('./workload-management-fixture.py', import
 const discovery = '.workload-filters select[aria-label="Discovery"]';
 const warning = 'details.workload-incomplete';
 
-function workloadFixture(root) {
+export function workloadFixture(root) {
   const identity = 'hub-probe-' + randomUUID().replaceAll('-', '') + '-long-workload-identity';
   const python = root && path.join(root, 'local/runtime/python-env/Scripts/python.exe');
   return async (operation, ...args) => JSON.parse((await exec(

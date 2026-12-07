@@ -124,6 +124,9 @@ export function mountedRunner(browser, operation, argument) {
           return control.work.current?.work?.work_id?.id === 'fixture-turn';
         }
         case 'configuration': return identity.session === argument ? session.control.config.actual : null;
+        case 'typed-run-observation': return identity.session === argument.session
+          && session.control.snapshot.features?.generation === argument.generation
+          ? [...session.control.typedRun.observedRuns] : null;
         case 'submission-state': return identity.session === (argument?.session ?? argument) ? {
           generation: session.control.snapshot.features?.generation,
           detail: session.view.detail, draft: session.view.draft, submitting: session.view.submitting,

@@ -15,6 +15,7 @@ import { HubPreferences } from './preferences';
 import { AccountAvatarProvider } from './AccountAvatar';
 import type { AccountAvatarAppearance } from './accountAvatars';
 import { NotificationSoundPlayer } from './notificationSoundPlayback';
+import { createNotificationDispatcher } from './notificationDispatch';
 import { HubWorkNotifications } from './HubWorkNotifications';
 import { useDesktopNotifications } from './desktopNotifications';
 import { useWorkNotificationPopups } from './useWorkNotificationPopups';
@@ -108,17 +109,18 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
     if (projectManagementAvailable()) void syncProjectManagementAppearance({ language, theme }).catch(() => {});
   }, [language, theme]);
   const desktopNotifications = useDesktopNotifications(theme, language, preferences, hubLog);
-  const showWorkPopup = useWorkNotificationPopups(desktopNotifications, liveRunners, sessions, setSelectedId, preferences);
-  const [workNotifications] = useState(() => new HubWorkNotifications(
-    () => preferences.notificationSounds, sound => soundPlayer.notify(sound), showWorkPopup));
+  const workCard = useWorkNotificationPopups(desktopNotifications.dismiss, liveRunners, sessions, setSelectedId, preferences);
+  const [dispatchNotification] = useState(() => createNotificationDispatcher(
+    desktopNotifications.show, () => preferences.notificationSounds, sound => soundPlayer.notify(sound)));
+  const [workNotifications] = useState(() => new HubWorkNotifications(dispatchNotification, workCard));
   useEffect(() => workNotifications.subscribe(sessions), [sessions, workNotifications]);
-  const projectStatus = useHubProjectManagement(hubLog, workNotifications, desktopNotifications,
+  const projectStatus = useHubProjectManagement(hubLog, dispatchNotification, desktopNotifications.dismiss,
     destination => installation ?
       showProjectManagement(installation, { language, theme }, destination, true) :
       Promise.reject(new Error(t('project.connectionProblem'))));
   useEffect(() => sessions.retain(), [sessions]);
-  const settleWorkloads = useHubWorkloadManagement(hubLog, workNotifications,
-    desktopNotifications, { language, theme }, sessions, setSelectedId, operations.revise);
+  const settleWorkloads = useHubWorkloadManagement(hubLog, dispatchNotification,
+    { language, theme }, sessions, setSelectedId, operations.revise);
   const { exportRecent, dialog: workloadExport } = useHubWorkloadExport(operations.revise);
   const settleManagement = useCallback(async () => {
     await Promise.all([projectStatus.settle(), settleWorkloads()]);
@@ -168,14 +170,15 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
     installation, theme, terminalTheme, confirmRemoval, domainDisplay, retentionDays, shortcuts,
     closeBehavior: trayAvailable ? closeBehavior : undefined,
     onCloseBehavior: value => { preferences.update({ closeBehavior: value }); refreshPreferences(revision => revision + 1); },
-    notificationSounds: { desktopNotifications, preferences, selections: soundSelections, player: soundPlayer,
+    notificationPopups: { desktopNotifications, preferences,
       onCompletionUrlEnabled: enabled => {
         preferences.update({ workCompletionUrlEnabled: enabled });
         refreshPreferences(revision => revision + 1);
-      }, onSave: (category, sound) => {
-      preferences.saveNotificationSound(category, sound);
-      setSoundSelections(preferences.notificationSounds);
-    } },
+      } },
+    notificationSounds: { selections: soundSelections, player: soundPlayer, onSave: (category, sound) => {
+        preferences.saveNotificationSound(category, sound);
+        setSoundSelections(preferences.notificationSounds);
+      } },
     allocationPolicy: sessions.entry.allocationPolicy,
     onAllocationPolicy: value => sessions.entry.setDefault('allocationPolicy', value),
     onShortcutsSave: value => {

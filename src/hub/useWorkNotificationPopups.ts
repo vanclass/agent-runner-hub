@@ -2,7 +2,7 @@ import { useCallback, useEffect } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 import type { DesktopNotification, DesktopNotificationQueue } from './desktopNotifications';
-import type { WorkCompletion } from './HubWorkNotifications';
+import type { RunnerNotice } from './HubWorkNotifications';
 import { t } from './i18n';
 import type { RunnerView } from './model';
 import type { HubPreferences } from './preferences';
@@ -11,7 +11,7 @@ import { runModeLabel } from './runModeLabel';
 
 const source = 'runner-work';
 
-export function useWorkNotificationPopups({ show, dismiss }: DesktopNotificationQueue, runners: readonly RunnerView[],
+export function useWorkNotificationPopups(dismiss: DesktopNotificationQueue['dismiss'], runners: readonly RunnerView[],
   sessions: Pick<RunnerSessions, 'get'>, select: (id: string) => void,
   preferences: Pick<HubPreferences, 'desktopWorkCopyRevision' | 'desktopWorkActivateHub' | 'workCompletionUrlEnabled'>) {
   useEffect(() => {
@@ -19,26 +19,27 @@ export function useWorkNotificationPopups({ show, dismiss }: DesktopNotification
     dismiss(notice => notice.source === source && notice.runner !== undefined && !open.has(notice.runner));
   }, [dismiss, runners]);
 
-  return useCallback((work: WorkCompletion) => {
-    const { tabId, workId, completedAt, tabName, runMode, project, revision } = work;
+  return useCallback((work: RunnerNotice): DesktopNotification => {
+    const { tabId, eventId, tabName, runMode, project, revision, category } = work;
+    const completion = category === 'workCompleted';
     const notice: DesktopNotification = {
-      id: JSON.stringify(['work', tabId, workId]),
+      id: JSON.stringify(['work', tabId, eventId]),
       source,
       runner: tabId,
-      completedAt,
+      completedAt: Date.now(),
       content: () => ({
-        marker: 'idle',
-        heading: t(runMode === 'task-run' ? 'notificationSounds.taskPublished' : 'notificationSounds.workCompleted'),
+        marker: completion ? 'idle' : 'attention',
+        heading: completion && runMode === 'task-run' ? t('notificationSounds.taskPublished') : t(`notificationSounds.${category}`),
         title: tabName,
         titleTooltip: tabName,
         context: [runModeLabel(runMode), project].filter(Boolean).join(' · '),
       }),
       async onClick({ report, isCurrent }) {
         const { desktopWorkCopyRevision, desktopWorkActivateHub } = preferences;
-        const config = preferences.workCompletionUrlEnabled ? sessions.get(tabId)?.workCompletionUrl : undefined;
+        const config = completion && preferences.workCompletionUrlEnabled ? sessions.get(tabId)?.workCompletionUrl : undefined;
         const sendRevision = config?.url && config.trigger === 'send-revision' ? revision : undefined;
         let copied = false;
-        if ((desktopWorkCopyRevision || sendRevision) && revision) {
+        if (completion && (desktopWorkCopyRevision || sendRevision) && revision) {
           try { await writeText(revision); copied = true; }
           catch {
             report({ operation: 'copy-revision', code: 'WORK_POPUP_CLIPBOARD_FAILED', cause: 'Clipboard write rejected' });
@@ -48,7 +49,7 @@ export function useWorkNotificationPopups({ show, dismiss }: DesktopNotification
           await invoke('activate_hub').catch(() => report({
             operation: 'activate-hub', code: 'WORK_POPUP_ACTIVATE_FAILED', cause: 'Could not restore Hub window',
           }));
-          if (sessions.get(tabId)) select(tabId);
+          if (isCurrent() && sessions.get(tabId)) select(tabId);
         }
         if (config?.url && (!sendRevision || copied)) {
           // The browser waits independently of the card's dismissal.
@@ -60,6 +61,6 @@ export function useWorkNotificationPopups({ show, dismiss }: DesktopNotification
         }
       },
     };
-    show(notice);
-  }, [preferences, select, sessions, show]);
+    return notice;
+  }, [preferences, select, sessions]);
 }

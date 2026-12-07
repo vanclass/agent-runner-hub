@@ -48,7 +48,7 @@ def registration(root, project, source, *, remove=False):
         dump_json(path, registry)
 
 
-def seed(root, identity, *, include_settlement):
+def seed(root, identity, *, include_settlement, project_only=False):
     storage = RunnerStoragePaths(root)
     project = "HubActions" + identity[10:22]
     target = {"owner": "Project", "project": project}
@@ -82,6 +82,8 @@ def seed(root, identity, *, include_settlement):
     registration(root, project, source)
     record["registered"] = True
     dump_json(scratch / "fixture.json", record)
+    if project_only:
+        return record
     if include_settlement:
         closed.state, payload, _ = native.start(identity)
         worktree = Path(payload["worktree_path"])
@@ -202,6 +204,9 @@ def run(root, identity, operation, args):
         return
     if operation == "selected-actions":
         print(json.dumps(seed(root, identity, include_settlement=args == ["workload-actions"])))
+        return
+    if operation == "notification-project":
+        print(json.dumps(seed(root, identity, include_settlement=False, project_only=True)))
         return
     if operation == "seed-recover-warning":
         print(json.dumps(seed_recover_warning(root, identity)))

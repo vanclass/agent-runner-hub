@@ -136,6 +136,35 @@ for (const navigation of ['hover', 'click']) {
   });
 }
 
+test('notification dispatch isolates delivery settings and errors', async ({ page }) => {
+  await page.goto('/');
+  const calls = await page.evaluate(async () => {
+    const { createNotificationDispatcher } = await import('/src/hub/notificationDispatch.ts');
+    const calls = [];
+    let show = false, selected = null, failPopup = false, failSound = false;
+    const dispatch = createNotificationDispatcher(() => {
+      if (!show) return;
+      calls.push('popup');
+      if (failPopup) throw new Error('fixture window failure');
+    }, () => ({ workCompleted: selected }), async sound => {
+      calls.push(sound);
+      if (failSound) throw new Error('fixture playback failure');
+      return true;
+    });
+    const event = { popup: {}, sound: 'workCompleted' };
+    const observed = [];
+    const deliver = () => { dispatch(event); observed.push(calls.splice(0)); };
+    deliver();
+    show = true; deliver();
+    selected = 'chime.wav'; show = false; deliver();
+    show = true; deliver();
+    failPopup = true; deliver();
+    failSound = true; failPopup = false; deliver();
+    return observed;
+  });
+  expect(calls).toEqual([[], ['popup'], ['chime.wav'], ...Array(3).fill(['popup', 'chime.wav'])]);
+});
+
 test('notification sound discovery, fixed geometry and category persistence through Work', async ({ page }) => {
   await installSoundTransport(page);
   await openSettings(page);
@@ -189,13 +218,14 @@ test('notification sound discovery, fixed geometry and category persistence thro
   await expect(list.getByRole('option', { selected: true })).toHaveText('Silent');
   await page.keyboard.press('Enter');
   await expect(dialog).toHaveCount(0);
-  expect(await selections(page)).toEqual({ workCompleted: 'My chime.WAV', workInterrupted: null });
+  expect(await selections(page)).toEqual({ workCompleted: 'My chime.WAV', workInterrupted: null,
+    workloadCompleted: null, workloadFailed: null, projectRequest: null, projectFailed: null });
 
   await appItem(page, 'workCompleted').click();
   await list.getByRole('option', { name: 'Silent' }).click();
   await page.mouse.click(10, 10);
   await expect(dialog).toHaveCount(0);
-  expect(await selections(page)).toEqual({ workCompleted: 'My chime.WAV', workInterrupted: null });
+  expect(await selections(page)).toMatchObject({ workCompleted: 'My chime.WAV', workInterrupted: null });
 
   await page.reload();
   await openSettings(page);

@@ -5,6 +5,8 @@ import { HubActions } from './hub-actions.mjs';
 import { mountedRunner } from './mounted-runner.mjs';
 import { planRequest, readConfigRequest, readyInstalledHub, stopWatching, visibleConnection } from './runner-flow.mjs';
 import { executionReleased, observeSession, workSubmissions } from './runner-observations.mjs';
+import { prepareRunnerToast, verifyRunnerToast } from './desktop-work-toasts.mjs';
+import { workloadFixture } from './workload-management.mjs';
 
 const pastCompletionDeadlineMs = 65_000;
 export const reportOnly = 'Complete the required Runner task report and leave every other file and setting unchanged. '
@@ -190,18 +192,32 @@ async function verifyTaskExportPanel(browser, hub, tab, taskNumber) {
 
 export function taskInterruptCase(runnerRoot, project, tabMenu = false) {
   const replacement = tabMenu === 'replacement';
+  const notification = tabMenu === 'notification';
+  const fixture = notification && !project ? workloadFixture(runnerRoot) : undefined;
+  let fixtureStarted = false;
   return defineNativeCase({
-    id: replacement ? 'task-restart-recent-export' : tabMenu ? 'task-tab-interrupt-resume' : 'task-interrupt-resume',
+    id: notification ? 'task-interruption-toast'
+      : replacement ? 'task-restart-recent-export' : tabMenu ? 'task-tab-interrupt-resume' : 'task-interrupt-resume',
     presentation: 'background',
-    ready(browser) {
-      if (!project) throw new BlockedPrerequisite('Select an exact registered disposable TaskRun target using --task-target.');
-      return readyInstalledHub(browser, runnerRoot);
+    configuredRunnerProfile: notification,
+    async ready(browser) {
+      if (!project && !fixture) throw new BlockedPrerequisite('Select an exact registered disposable TaskRun target using --task-target.');
+      await readyInstalledHub(browser, runnerRoot);
+      if (fixture) {
+        if ((await fixture('check-settlement-notifications')).configured)
+          throw new BlockedPrerequisite('The installed Runner can send Telegram settlement notifications.');
+        fixtureStarted = true;
+        project = (await fixture('notification-project')).project;
+      }
     },
+    async afterOwnedExit() { if (fixtureStarted) return fixture('cleanup-actions'); },
     async run(browser) {
       const hub = new HubActions(browser);
       try {
         await hub.addRunner();
         const connection = await visibleConnection(browser, runnerRoot);
+        const toast = notification ? await prepareRunnerToast(browser, hub, 'background', true) : undefined;
+        const tabName = toast ? await browser.execute(() => document.querySelector('.runner-row.active .runner-name')?.textContent) : undefined;
         const evidence = {};
         const observe = async () => {
           const snapshot = await observeSession(browser, connection.session);
@@ -262,6 +278,12 @@ export function taskInterruptCase(runnerRoot, project, tabMenu = false) {
         const interrupt = await interruptTask(hub, observe);
         await record('suspended', 'suspended', s => s.observation.execution.lifecycle_state === 'TASK_SUSPENDED');
         console.log('TaskRun request IDs:', JSON.stringify({ work: first.id, interrupt: interrupt.id }));
+        if (toast) {
+          const firstCard = await verifyRunnerToast(browser, toast, { tabName, heading: 'Work Interrupted' });
+          const resumed = await interruptResumedTask(hub, connection, observe, waitFor);
+          const secondCard = await verifyRunnerToast(browser, toast, { tabName, heading: 'Work Interrupted', count: 2 });
+          return { ...resumed, firstCard, secondCard };
+        }
         if (replacement) return await restartSuspendedForExport(browser, hub, connection, project, runnerRoot);
         if (tabMenu) return await interruptResumedTask(hub, connection, observe, waitFor);
         const suspensionStart = performance.now();

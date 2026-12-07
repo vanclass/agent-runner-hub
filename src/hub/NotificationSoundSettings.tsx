@@ -15,16 +15,19 @@ import {
   type NotificationSound, type NotificationSoundSelections,
 } from './notificationSounds';
 
-export type NotificationSoundSettingsProps = {
+export type NotificationPopupSettingsProps = {
   desktopNotifications: Pick<ReturnType<typeof useDesktopNotifications>, 'settings' | 'setEnabled' | 'setDisplay'>;
   preferences: Pick<HubPreferences, 'desktopWorkCopyRevision' | 'desktopWorkActivateHub' | 'workCompletionUrlEnabled' | 'update'>;
   onCompletionUrlEnabled: (enabled: boolean) => void;
+};
+
+export type NotificationSoundSettingsProps = {
   selections: NotificationSoundSelections;
   player: NotificationSoundPlayer;
   onSave: (category: NotificationCategory, sound: NotificationSound) => void;
 };
 
-export function NotificationSoundSettings({ desktopNotifications, preferences, onCompletionUrlEnabled, selections, player, onSave, onBack, flyout }: NotificationSoundSettingsProps & {
+export function NotificationSoundSettings({ selections, player, onSave, onBack, flyout }: NotificationSoundSettingsProps & {
   onBack: () => void; flyout?: boolean;
 }) {
   const { t } = useHubTranslation();
@@ -40,28 +43,31 @@ export function NotificationSoundSettings({ desktopNotifications, preferences, o
   return <>
     <MenuPanel label={t('notificationSounds.title')} flyout={flyout}>
       <MenuItem id="back" label={t('menu.back')} icon="‹" onSelect={onBack} />
-      {desktopNotificationsAvailable() && <DesktopNotificationSettings {...desktopNotifications}
-        preferences={preferences} onCompletionUrlEnabled={onCompletionUrlEnabled} />}
-      {desktopNotificationsAvailable() && <div className="notification-menu-heading">{t('desktopNotifications.sounds')}</div>}
-      {notificationSoundCategories.map(item => {
-        const sound = selectedNotificationSound(selections, item.id);
-        return <MenuItem key={item.id} id={item.id} label={t(item.label)} value={sound ?? t('notificationSounds.silent')}
-          title={sound ?? undefined} dialog onSelect={() => setCategory(item)} />;
-      })}
+      {[...new Set(notificationSoundCategories.map(item => item.group))].map(group =>
+        <div key={group} role="group" aria-label={t(group)}>
+          <div className="notification-menu-heading">{t(group)}</div>
+          {notificationSoundCategories.filter(item => item.group === group).map(item => {
+            const sound = selectedNotificationSound(selections, item.id);
+            return <MenuItem key={item.id} id={item.id} label={t(item.label)} value={sound ?? t('notificationSounds.silent')}
+              title={sound ?? undefined} dialog onSelect={() => setCategory(item)} />;
+          })}
+        </div>)}
       {!transientHub && <MenuItem id="open-sound-folder" label={t('notificationSounds.openFolder')} icon="⌂"
         onSelect={() => { void openFolder(); }} />}
       {folderFailed && <div role="status" className="notification-sound-menu-status">{t('notificationSounds.folderFailed')}</div>}
     </MenuPanel>
-    {category && <NotificationSoundSelector title={t('notificationSounds.selectorTitle', { category: t(category.label) })}
+    {category && <NotificationSoundSelector title={t('notificationSounds.selectorTitle', {
+      category: 'previous' in category ? t(category.group) + ' · ' + t(category.label) : t(category.label),
+    })}
       saved={selectedNotificationSound(selections, category.id)} player={player}
       onSelect={sound => onSave(category.id, sound)} onClose={() => setCategory(undefined)} />}
   </>;
 }
 
-function DesktopNotificationSettings({ settings, setEnabled, setDisplay, preferences, onCompletionUrlEnabled }:
-  NotificationSoundSettingsProps['desktopNotifications'] & Pick<NotificationSoundSettingsProps, 'preferences' | 'onCompletionUrlEnabled'>) {
+export function NotificationPopupSettings({ desktopNotifications, preferences, onCompletionUrlEnabled, onBack, flyout }:
+  NotificationPopupSettingsProps & { onBack: () => void; flyout?: boolean }) {
+  const { settings, setEnabled, setDisplay } = desktopNotifications;
   const { t } = useHubTranslation();
-  const heading = useId();
   const monitorLabel = useId();
   const [displays, setDisplays] = useState<DesktopDisplay[] | null>();
   const { enabled, display, displayName } = settings;
@@ -70,6 +76,7 @@ function DesktopNotificationSettings({ settings, setEnabled, setDisplay, prefere
   const selected = (option: DesktopDisplay) => display !== null
     && (displayName ? option.name === displayName : option.number === display);
   useEffect(() => {
+    if (!desktopNotificationsAvailable()) return;
     let active = true;
     let request = 0;
     async function refresh() {
@@ -86,8 +93,8 @@ function DesktopNotificationSettings({ settings, setEnabled, setDisplay, prefere
     };
   }, []);
 
-  return <div role="group" aria-labelledby={heading}>
-    <div id={heading} className="notification-menu-heading">{t('desktopNotifications.title')}</div>
+  return <MenuPanel label={t('desktopNotifications.title')} flyout={flyout}>
+    <MenuItem id="back" label={t('menu.back')} icon="‹" onSelect={onBack} />
     <MenuItem id="notification-popups" label={t('desktopNotifications.popup')} checked={enabled}
       value={t(enabled ? 'desktopNotifications.show' : 'desktopNotifications.hide')} onSelect={() => setEnabled(!enabled)} />
     <MenuItem id="work-copy-revision" label={t('desktopNotifications.copyRevision')} checked={copyRevision}
@@ -116,5 +123,5 @@ function DesktopNotificationSettings({ settings, setEnabled, setDisplay, prefere
           {t('desktopNotifications.missing', { display: displayName ?? t('desktopNotifications.display', { number: display }) })}
         </div>}
     </div>
-  </div>;
+  </MenuPanel>;
 }

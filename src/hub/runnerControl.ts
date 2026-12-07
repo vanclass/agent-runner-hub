@@ -58,6 +58,8 @@ export type RunnerObservation = {
   configured_startup_agent_id?: 'codex' | 'claude' | 'none' | null;
   issue_run_user_action?: IssueRunUserAction | null;
   issue_run_activity_groups?: IssueRunActivityGroups;
+  subagent_run?: { session_state: 'interrupted_ready' | 'output_correction_required'; subagent_run_id: string;
+    invocation_id: string };
   issue_run_execution?: {
     schema_version: 'issue-run-execution-v1'; status: 'running' | 'idle' | 'unknown' | 'unsupported';
     issue_run_id: string; state_revision: number | null;
@@ -183,7 +185,7 @@ export class RunnerControl {
     const changed = this.changed;
     const run = (id: string, request: RunRequest) =>
       invoke<FeatureAdmission>('runner_feature', { id, request: { feature: 'run', request } });
-    this.typedRun = new RunnerTypedRun(() => ({ session: this.id, snapshot: this.snapshot }),
+    this.typedRun = new RunnerTypedRun(() => ({ session: this.id, snapshot: this.snapshot, closing: this.tabClosing }),
       run, controlTiming.completionMs, changed);
     this.recovery = new RunnerRecovery(undefined, false, {
       completionMs: controlTiming.completionMs,

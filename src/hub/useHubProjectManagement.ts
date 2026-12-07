@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { captureProjectResults } from './HubLogCapture';
 import type { HubLog } from './HubLog';
-import type { HubWorkNotifications } from './HubWorkNotifications';
+import type { DispatchNotification } from './notificationDispatch';
 import { projectManagementAvailable, type ManagementDestination } from './projectManagement';
 import { projectFailure, projectResultKey, projectResultText, projectUpdateEvent, type ProjectAttention, type ProjectUpdate } from './projectManagementResults';
 import type { DesktopNotificationQueue } from './desktopNotifications';
@@ -11,8 +11,8 @@ import { t } from './i18n';
 
 const notificationId = (identity: string) => JSON.stringify(['project', identity]);
 
-export function useHubProjectManagement(log: HubLog, sound: HubWorkNotifications,
-  { show, dismiss }: DesktopNotificationQueue,
+export function useHubProjectManagement(log: HubLog, dispatch: DispatchNotification,
+  dismiss: DesktopNotificationQueue['dismiss'],
   open: (destination: ManagementDestination) => Promise<void>) {
   const [capture] = useState(() => captureProjectResults(log));
   const [status, setStatus] = useState<{ active: number; attention: ProjectAttention[] }>({ active: 0, attention: [] });
@@ -46,12 +46,12 @@ export function useHubProjectManagement(log: HubLog, sound: HubWorkNotifications
           if (delivered.current.has(item.identity)) return;
           delivered.current.add(item.identity);
           attention.current.set(item.identity, item);
-          sound.notify(item.outcome === 'required' ? 'userRequest' : 'workInterrupted');
-          show({ id: notificationId(item.identity), source: 'project-management', completedAt: Date.now(), content: () => ({
+          dispatch({ sound: item.outcome === 'required' ? 'projectRequest' : 'projectFailed',
+            popup: { id: notificationId(item.identity), source: 'project-management', completedAt: Date.now(), content: () => ({
             heading: t('project.title'), title: projectResultText(item.effect, item.project, item.outcome),
             marker: item.outcome === 'unverified' ? 'unknown'
               : ['required', 'partial'].includes(item.outcome) ? 'attention' : 'failed',
-          }), onClick: () => { void select(item.identity).catch(() => {}); } });
+          }), onClick: () => { void select(item.identity).catch(() => {}); } } });
         }
         const waiting = new Set(payload.requests.map(item => item.identity));
         const requestFailures = new Set(payload.requestFailures.map(item => item.requestNoticeId));
@@ -82,7 +82,7 @@ export function useHubProjectManagement(log: HubLog, sound: HubWorkNotifications
       disposed = true;
       void subscription.then(stop => stop()).catch(() => {});
     };
-  }, [capture, dismissNotice, select, show, sound]);
+  }, [capture, dismissNotice, select, dispatch]);
   const settle = useCallback(async () => {
     if (!projectManagementAvailable()) return;
     const stopped = await invoke<boolean | null>('project_management_settle');

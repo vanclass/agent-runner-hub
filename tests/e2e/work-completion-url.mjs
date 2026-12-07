@@ -15,7 +15,7 @@ const runner = (page, index) => row(page, index).locator('.nav-row').click();
 const storedTabs = page => page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).tabs);
 const dismissMenu = page => page.locator('.application-menu-shield').click({ position: { x: 1200, y: 620 } });
 
-async function settings(page) { await openAppEntry(page, 'work', 'notification-sounds'); }
+async function settings(page) { await openAppEntry(page, 'work', 'desktop-notification-settings'); }
 
 async function configureUrl(page, url, mode) {
   await button(page).click();

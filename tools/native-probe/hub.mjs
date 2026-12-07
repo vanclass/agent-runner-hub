@@ -76,6 +76,7 @@ export async function runProbe(args, { smoke = false } = {}) {
   cases.push(singleEntryIssueCase(runnerRoot, values.get('--issue-target'), true));
   cases.push(issueSidebarLifecycle(values.get('--producer-source')));
   cases.push(issueSidebarLifecycle(values.get('--producer-source'), true));
+  if (process.platform === 'win32') cases.push(issueSidebarLifecycle(values.get('--producer-source'), 'completion'));
   cases.push(attachmentWorkCase(runnerRoot, root));
   cases.push(backgroundWorkspace(runnerRoot), runnerPoolCase(runnerRoot), domainLocalAdd(runnerRoot));
   cases.push(parallelRecoveryCase(runnerRoot, root));
@@ -89,6 +90,7 @@ export async function runProbe(args, { smoke = false } = {}) {
   cases.push(taskTargetRelease(runnerRoot, values.get('--task-target'), values.get('--task-next-target')));
   cases.push(taskInterruptCase(runnerRoot, values.get('--task-target'), true));
   cases.push(taskInterruptCase(runnerRoot, values.get('--task-target'), 'replacement'));
+  if (process.platform === 'win32') cases.push(taskInterruptCase(runnerRoot, values.get('--task-target'), 'notification'));
   cases.push(terminalGeometryCase(runnerRoot, values.get('--task-target')));
   cases.push(terminalGeometryCase(runnerRoot, values.get('--task-target'), true));
   cases.push(runnerIssueSubmission(runnerRoot, false, false, values.get('--issue-target')),

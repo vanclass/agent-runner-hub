@@ -59,7 +59,7 @@ export type Effect = { status: string; workload?: Identity | null; archive?: str
 export type Operation = { operation_id: string; kind: string; state: string; can_cancel?: boolean; position?: number;
   total?: number; completed?: number; result?: Effect; results?: Effect[]; discovery_complete?: boolean };
 export type WorkloadResultNotice = { method: string; outcome: string; code?: string; archive?: string;
-  operationId?: string; requestId?: string; sourceTabName?: string };
+  operationId?: string; requestId?: string; sourceTabName?: string; deliveryId?: string };
 export type WorkloadLink = { id: number; methods: string[] };
 export type Connection = WorkloadLink & { catalog: Catalog };
 export type WorkloadChange =

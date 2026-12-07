@@ -130,7 +130,7 @@ export async function prepareRunnerToast(browser, hub, mode, completionOnly = fa
     assert.ok(monitor, 'Hub display option must name an active GDI desktop surface');
   }
   await hub.settings.openMenu('work');
-  await hub.dom.click('[data-menu-item="notification-sounds"]');
+  await hub.dom.click('[data-menu-item="desktop-notification-settings"]');
   if (mode !== 'disabled') {
     await hub.dom.click('[data-menu-item="notification-popups"]');
     if (display) {
@@ -175,16 +175,19 @@ export async function verifyRunnerToast(browser, { monitor, display, mode, compl
   const position = completionOnly ? undefined : await placement(browser, monitor);
   await browser.switchToWindow(toast);
   try {
-    if (completionOnly) await browser.waitUntil(() => browser.execute(() => !!document.querySelector('.work-toast-card')),
+    if (completionOnly) await browser.waitUntil(() => browser.execute(count =>
+      [...document.querySelectorAll('.work-toast-card:not(.dismissing)')].length === count, completion.count ?? 1),
       { timeout: commandMs, timeoutMsg: 'Visible popup did not render a Work card' });
     const cards = await browser.execute(() => [...document.querySelectorAll('.work-toast-card')].map(card => ({
       name: card.querySelector('.work-toast-name').textContent,
+      heading: card.querySelector('.work-toast-heading > span:nth-child(2)').textContent,
       height: card.getBoundingClientRect().height
     })));
-    assert.equal(cards.length, 1, 'Exactly one card for the confirmed Work');
+    assert.equal(cards.length, completion.count ?? 1, 'Expected one card for each confirmed event');
     assert.equal(cards[0].name, completion.tabName);
+    if (completion.heading) assert.ok(cards.every(card => card.heading === completion.heading));
     assert.ok(cards[0].height > 0);
-    return { main, display, position, cardCount: cards.length, cardName: cards[0].name, visible: true };
+    return { main, display, position, cardCount: cards.length, cardName: cards[0].name, heading: cards[0].heading, visible: true };
   } finally {
     await browser.switchToWindow('main');
   }

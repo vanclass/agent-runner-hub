@@ -41,6 +41,7 @@ export function useWorkloadOperations(connection?: WorkloadLink, onChange?: (cha
   const [bulkReservations, setBulkReservations] = useState<{ connectionId: number; rows: Reservation[] }>();
   const active = useRef(new Map<number, Activity>());
   const sequence = useRef(0);
+  const notificationScope = useRef<string>();
   const change = useRef(onChange);
   change.current = onChange;
   const [observing, setObserving] = useState(false);
@@ -71,6 +72,7 @@ export function useWorkloadOperations(connection?: WorkloadLink, onChange?: (cha
       const archive = item.method === 'export.start' && item.operation?.state === 'settled'
         && item.operation.result?.status === 'success' ? item.operation.result.archive : undefined;
       void announceWorkloadResult({ method: item.method, outcome: item.outcome,
+        deliveryId: (notificationScope.current ??= crypto.randomUUID()) + ':' + item.id,
         code: item.diagnostic?.failure_code ?? effect?.failure_code, archive,
         operationId: item.operation?.operation_id,
         requestId: item.sourceTabName != null ? item.requestId : undefined, sourceTabName: item.sourceTabName }).catch(() => {});

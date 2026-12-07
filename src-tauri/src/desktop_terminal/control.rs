@@ -133,6 +133,15 @@ fn startup_provider<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Opti
     Ok(serde_json::from_value(Value::deserialize(decoder)?).ok())
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct SubagentRunAttention {
+    pub session_state: String, pub subagent_run_id: String, pub invocation_id: String,
+}
+fn subagent_attention<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Option<SubagentRunAttention>, D::Error> {
+    Ok(serde_json::from_value::<SubagentRunAttention>(Value::deserialize(decoder)?).ok().filter(|item|
+        matches!(item.session_state.as_str(), "interrupted_ready" | "output_correction_required")
+            && !item.subagent_run_id.is_empty() && !item.invocation_id.is_empty()))
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Observation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_exhaustion: Option<bool>,
@@ -150,6 +159,8 @@ pub struct Observation {
     pub issue_run_execution: Option<IssueRunExecution>,
     #[serde(default, deserialize_with = "activity_groups", skip_serializing_if = "Option::is_none")]
     pub issue_run_activity_groups: Option<IssueRunActivityGroups>,
+    #[serde(default, deserialize_with = "subagent_attention", skip_serializing_if = "Option::is_none")]
+    pub subagent_run: Option<SubagentRunAttention>,
     pub run_mode: String, pub target: Target, pub selection: Selection,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_location: Option<ContextLocation>,

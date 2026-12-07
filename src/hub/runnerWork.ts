@@ -446,10 +446,15 @@ export class RunnerWork {
       this.attempts.push(attempt);
     }
     const previous = attempt.work;
+    const bindingSubagent = previous?.owner === 'subagent_turn' && previous.state === 'instruction_admitted'
+      && previous.work_id?.kind === 'subagent_turn' && !previous.work_id.role_id && !previous.started_event_id
+      && work.run_mode === 'subagent-run' && work.work_id?.kind === 'subagent_turn'
+      && !!work.work_id.role_id && !!work.work_id.original_session_id
+      && (!work.execution_id || work.execution_id === previous.work_id.id);
     if (previous && work.event_id < previous.event_id) return;
     if (previous && (previous.started_event_id > 0 && work.started_event_id !== previous.started_event_id
       || previous.admission === 'admitted' && work.admission !== 'admitted' || work.owner_revision < previous.owner_revision
-      || previous.work_id && !same(previous.work_id, work.work_id)
+      || previous.work_id && !same(previous.work_id, work.work_id) && !bindingSubagent
       || previous.work_id?.kind === 'issue_input' && work.owner_revision !== previous.owner_revision
       || isInputDelivery(previous) && previous.terminal && previous.state !== work.state
       || work.event_id === previous.event_id && !same(work, previous))) {
@@ -484,10 +489,19 @@ export class RunnerWork {
       : !settledSuccess) return;
 
     const workId = workKey(attempt, work);
-    if (this.notifiedSuccesses.has(workId)) return;
+    if (!this.recordSuccess(workId)) return;
+    return revision === undefined ? { workId } : { workId, revision };
+  }
+
+  observeIssueSuccess(workId: string) {
+    if (this.recordSuccess(workId)) this.changed();
+  }
+
+  private recordSuccess(workId: string) {
+    if (this.notifiedSuccesses.has(workId)) return false;
     this.notifiedSuccesses.add(workId);
     this.unread ||= !this.viewed;
-    return revision === undefined ? { workId } : { workId, revision };
+    return true;
   }
 
   private request(request: WorkRequest, attempt?: WorkAttempt, attachmentLease?: symbol): Promise<FeatureResult> {

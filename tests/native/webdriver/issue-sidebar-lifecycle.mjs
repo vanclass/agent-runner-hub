@@ -6,10 +6,12 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { BlockedPrerequisite, UnverifiedObservation, defineNativeCase } from '../../../tools/native-probe/case.mjs';
-import { pollMs, startupMs, commandMs } from '../../../tools/native-probe/limits.mjs';
+import { pollMs, startupMs, commandMs, subagentCompletionMs } from '../../../tools/native-probe/limits.mjs';
 import { readyInstalledHub, stopWatching, visibleConnection } from './runner-flow.mjs';
 import { observeConnection } from './runner-observations.mjs';
 import { HubActions } from './hub-actions.mjs';
+import { prepareRunnerToast, verifyRunnerToast } from './desktop-work-toasts.mjs';
+import { mountedRunner } from './mounted-runner.mjs';
 
 const producerRevision = 'ab3f4bd4523e13916ab6ccfe6b617b397e9e7822';
 const exactReply = 'Continue the same fixture Discussion.';
@@ -38,7 +40,7 @@ for name in ("prompt_toolkit", "tzlocal", "tzdata", "wcwidth"):
 print(json.dumps(versions))
 `;
 
-async function stageProducer(source, root) {
+async function stageProducer(source, root, completion) {
   if (!source || process.platform !== 'win32') throw new BlockedPrerequisite(
     'The isolated Discussion fixture requires Windows and --producer-source with the accepted local Git object.');
   const opts = { timeout: startupMs, windowsHide: true, env: {
@@ -52,7 +54,8 @@ async function stageProducer(source, root) {
     const located = await command('where.exe', ['git.exe'], opts);
     const git = located.stdout.trim().split(/\r?\n/)[0];
     assert.ok(path.isAbsolute(git));
-    await command(git, ['-C', source, 'archive', '-o', archive, producerRevision, ...selection], opts);
+    const revision = completion ? (await command(git, ['-C', source, 'rev-parse', 'HEAD'], opts)).stdout.trim() : producerRevision;
+    await command(git, ['-C', source, 'archive', '-o', archive, revision, ...selection], opts);
     const archiveSha256 = digest(await fs.readFile(archive));
     await command('tar.exe', ['-xf', archive, '-C', root], opts);
     await fs.unlink(archive);
@@ -60,7 +63,7 @@ async function stageProducer(source, root) {
     await command(git, ['-C', root, 'init', '-b', 'main', '--template='], opts);
     await command(git, ['-C', root, 'config', 'core.longpaths', 'true'], opts);
     await command(git, ['-C', root, '-c', 'core.autocrlf=false', 'add', '-f', '--', ...selection], opts);
-    await fs.writeFile(path.join(root, 'signals/toolchain.json'), JSON.stringify({ git }), { flag: 'wx' });
+    await fs.writeFile(path.join(root, 'signals/toolchain.json'), JSON.stringify({ git, completion }), { flag: 'wx' });
     await command('python', ['-I', '-m', 'venv', '--without-pip', envRoot], opts);
     const packages = path.join(envRoot, 'Lib/site-packages');
     const dependencies = await command('python', ['-I', '-c', copyDependencies, packages], opts);
@@ -69,7 +72,7 @@ async function stageProducer(source, root) {
     const bootstrap = await fs.readFile(new URL('./issue-sidebar-bootstrap.py', import.meta.url));
     // Only the disposable installation's entry-point composition is overlaid.
     await fs.writeFile(path.join(root, 'src/runner/__main__.py'), bootstrap);
-    return { revision: producerRevision, archiveSha256, bootstrapSha256: digest(bootstrap),
+    return { revision, archiveSha256, bootstrapSha256: digest(bootstrap),
       installation: root, envRoot, dependencies: JSON.parse(dependencies.stdout) };
   } catch (error) {
     throw new BlockedPrerequisite('Staging the accepted local producer failed: ' + (error.stderr || error.message));
@@ -167,13 +170,15 @@ async function releasePeer(ready) {
 }
 
 export function issueSidebarLifecycle(source, removalPresentation = false) {
+  const completion = removalPresentation === 'completion';
+  if (completion) removalPresentation = false;
   let installation, producer, executableSha256;
   return defineNativeCase({
-    id: removalPresentation ? 'runner-removal-presentation' : 'issue-sidebar-lifecycle',
+    id: completion ? 'issue-completion-toast' : removalPresentation ? 'runner-removal-presentation' : 'issue-sidebar-lifecycle',
     presentation: removalPresentation ? 'nonactivating' : 'background',
     async ready(browser, { profile, executable }) {
       installation = path.join(profile, 'issue-sidebar');
-      producer = await stageProducer(source, installation);
+      producer = await stageProducer(source, installation, completion);
       const hash = createHash('sha256');
       for await (const chunk of createReadStream(executable)) hash.update(chunk);
       executableSha256 = hash.digest('hex');
@@ -217,6 +222,24 @@ export function issueSidebarLifecycle(source, removalPresentation = false) {
           s.marker.state.includes('idle'));
         const binding = { tab: connection.tab, session: connection.session, generation: connection.generation };
         observed('before-work', { executableSha256, producer, isolation: ready, binding, idle });
+
+        if (completion) {
+          const hub = new HubActions(browser);
+          const toast = await prepareRunnerToast(browser, hub, 'background', true);
+          const tabName = await browser.execute(() => document.querySelector('.runner-row.active .runner-name').textContent);
+          await hub.draft('runner', 'Implement the fixture goal.');
+          await hub.submit('runner', { brief: true });
+          let final;
+          await hub.wait(async () => {
+            const runs = await mountedRunner(browser, 'typed-run-observation', binding);
+            final = runs?.find(run => run.initiation_status === 'started' && run.lifecycle_terminal);
+            return !!final;
+          }, 'Missing committed IssueRun terminal receipt', subagentCompletionMs);
+          assert.equal(final.lifecycle_status, 'finalized');
+          assert.equal(final.terminal_reason, 'issue_run_finalized');
+          const card = await verifyRunnerToast(browser, toast, { tabName, heading: 'Work Completed' });
+          return { executableSha256, producer, binding, final, card };
+        }
 
         const initial = await workResult(browser, connection, {
           operation: 'work.submit', api_version: 1, instruction: 'Discuss the fixture goal.',
