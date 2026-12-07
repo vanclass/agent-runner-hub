@@ -5,11 +5,11 @@ import { RunnerLogViewportState } from './runnerLogViewportState';
 import { RunnerPtyProvenance } from './runnerPtyProvenance';
 import { terminalPalettes, type TerminalTheme } from './terminalTheme';
 import '@xterm/xterm/css/xterm.css';
-import { RunnerHeaderDismissals } from './RunnerHeaderMessages';
+import { RunnerStatusNotifications } from './RunnerStatusNotifications';
 
 // A logical tab keeps this presentation when its RunnerProcess is replaced.
 export class RunnerTerminalPresentation {
-  headerDismissals = new RunnerHeaderDismissals();
+  readonly notifications = new RunnerStatusNotifications();
   readonly usesConPty = /\bWindows\b/.test(navigator.userAgent);
   readonly terminal = new Terminal({
     cursorBlink: false,

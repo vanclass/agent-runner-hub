@@ -278,7 +278,7 @@ export function registerComposerSubmission({ test, expect, transport, configure,
       await input.fill(instruction);
       await input.press('Enter');
       await publishSubmissionOutcome(page, session);
-      await expect(header).toContainText('TARGET_BINDING_MISMATCH');
+      await expect(header.last()).toContainText('TARGET_BINDING_MISMATCH');
       return instruction;
     };
     const print = async (instruction, count) => {
@@ -290,9 +290,9 @@ export function registerComposerSubmission({ test, expect, transport, configure,
     };
     await submit('Earlier draft with missing output');
     await print(await submit('Earlier draft with missing output'), 1);
-    await expect(header).toContainText('TARGET_BINDING_MISMATCH');
+    await expect(header).toHaveText([/TARGET_BINDING_MISMATCH/, /TARGET_BINDING_MISMATCH/]);
     await print(await submit('A different draft with attributable output'), 2);
-    await expect(header).toHaveCount(0);
+    await expect(header).toHaveText([/TARGET_BINDING_MISMATCH/, /TARGET_BINDING_MISMATCH/]);
   });
 
   for (const mode of ['Pure Direct Run', 'Direct Run', 'Issue Run', 'Subagent Run']) {

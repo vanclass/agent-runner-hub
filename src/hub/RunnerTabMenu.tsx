@@ -3,7 +3,7 @@ import { ConfirmationDialog } from './ConfirmationDialog';
 import { HubContextMenu, type ContextMenuAnchor, type ContextMenuItem } from './HubContextMenu';
 import { t, type MessageKey } from './i18n';
 import type { RunnerSession, RunnerSessions } from './RunnerSessions';
-import { RunnerRecoveryConfirmation } from './RunnerTerminal';
+import { RunnerRecoveryConfirmation } from './RunnerRecoveryAction';
 import { interruptContext, runTabWork, tabWorkActions } from './runnerTabWork';
 import { projectManagementAvailable } from './projectManagement';
 import type { ExportRequest } from './workloadManagement';

@@ -1,4 +1,5 @@
-import { msg } from './i18n';
+import { msg, type HubText } from './i18n';
+import type { RunnerStatusNotifications } from './RunnerStatusNotifications';
 import { isInputDelivery, type WorkAttempt } from './runnerWork';
 import type { RunnerControl, RunnerObservation, CommandAttempt } from './runnerControl';
 import type { BriefResult } from './RunnerBrief';
@@ -222,6 +223,26 @@ export function submissionOutcome(control: RunnerControl, receipt: SubmissionRec
 }
 
 /** One FIFO per composer owner. Items can settle later in their feature owners. */
+export function presentSubmission(notifications: RunnerStatusNotifications, source: object,
+  detail: HubText | undefined, uncertainInput = false) {
+  if (typeof detail === 'object') {
+    if (detail.key === 'work.rejected') {
+      notifications.publish(source, { text: msg('lifecycle.submissionRejected', { code: detail.values?.code }) });
+      return;
+    }
+    if (['lifecycle.submissionBlocked', 'lifecycle.submissionResult', 'work.inputRejected',
+      'runtime.session.deliveryFailure'].includes(detail.key)) {
+      notifications.publish(source, { text: detail });
+      return;
+    }
+    if (uncertainInput && detail.key === 'work.retained' && detail.values?.state === 'unknown') {
+      notifications.publish(source, { text: msg('lifecycle.submissionUnverified') });
+      return;
+    }
+  }
+  notifications.remove(source);
+}
+
 export class SubmissionQueue {
   private tail?: Promise<void>;
   get pending() { return !!this.tail; }

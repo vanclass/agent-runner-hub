@@ -30,58 +30,53 @@
 .runner-location p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
 .runner-location [role='alert'], .runner-error { color: var(--attention); overflow-wrap: anywhere; }
 .runner-terminal { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; margin-top: 10px; overflow: hidden; }
-.runner-output-diagnostics { display: grid; gap: 6px; flex: 0 1 auto; max-height: 40%; overflow: auto; padding-bottom: 6px; }
-.runner-output-diagnostics > div {
-  display: flex; align-items: start; justify-content: space-between; gap: 8px;
-  border: 1px solid var(--border); border-radius: 5px; background: var(--inset); padding: 6px 8px;
+.runner-failure-output pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.runner-output-diagnostics {
+  display: grid; gap: 6px; flex: 0 1 auto; max-height: 40%; overflow: auto;
+  scrollbar-gutter: stable; padding-bottom: 6px;
 }
-.runner-output-diagnostic { color: var(--attention); }
-.runner-output-status { color: var(--muted); }
-.runner-header-copy { min-width: 0; line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere; }
-.runner-header-detail { color: var(--muted); margin-top: 3px; }
-.runner-header-dismiss {
-  flex: none; display: grid; place-items: center; min-width: 24px; min-height: 24px;
-  border: 1px solid transparent; border-radius: 4px; background: transparent;
+.runner-output-status {
+  color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--inset); padding: 6px 10px;
 }
-.runner-header-dismiss:hover { background: var(--hover); }
-.runner-header-dismiss:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
-.runner-termination-header {
-  position: relative; flex: none; height: 40px; box-sizing: border-box; margin-bottom: 6px;
+.runner-status-header {
+  position: relative; height: 40px; box-sizing: border-box;
   border: 1px solid var(--border); border-radius: 8px; background: var(--inset);
 }
-.runner-termination-header button {
-  height: 100%; border: 0; border-radius: 7px; background: transparent;
-}
-.runner-termination-header button:hover { background: var(--hover); }
-.runner-termination-header button:focus-visible { outline-offset: -2px; }
-.runner-termination-toggle {
+.runner-status-header button { height: 100%; border: 0; border-radius: 7px; background: transparent; }
+.runner-status-header button:hover { background: var(--hover); }
+.runner-status-header button:focus-visible { outline-offset: -2px; }
+.runner-status-toggle {
   display: flex; align-items: center; gap: 8px; width: 100%; padding: 0 38px 0 10px;
   text-align: left;
 }
-.runner-termination-toggle[aria-expanded='true'] { padding-right: 76px; }
-.runner-termination-toggle > span:not(.runner-termination-code) {
-  overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 600;
+.runner-status-toggle[aria-expanded='true'] { padding-right: 76px; }
+.runner-status-title, .runner-status-summary {
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
 }
-.runner-termination-code { flex: none; color: var(--muted); font-size: 12px; }
-.runner-termination-header svg {
+.runner-status-title { font-weight: 600; }
+.runner-status-code { flex: none; }
+.runner-status-summary, .runner-status-code { color: var(--muted); font-size: 12px; }
+.runner-status-header svg {
   flex: none; width: 16px; height: 16px; fill: none; stroke: currentColor;
   stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round;
 }
-.runner-termination-icon { color: var(--termination); }
-.runner-termination-header[data-previous='true'] .runner-termination-icon { color: var(--previous-termination); }
-.runner-termination-chevron { position: absolute; right: 10px; color: var(--muted); }
-.runner-termination-header .runner-termination-dismiss {
+.runner-status-icon { color: var(--termination); }
+.runner-status-header[data-tone='previous'] .runner-status-icon { color: var(--previous-termination); }
+.runner-status-header[data-tone='result'] .runner-status-icon { color: var(--muted); }
+.runner-status-chevron { position: absolute; right: 10px; color: var(--muted); }
+.runner-status-header .runner-status-dismiss {
   position: absolute; inset-block: 4px; right: 38px; display: grid; place-items: center;
   width: 30px; height: auto; padding: 0; border-radius: 5px; color: var(--muted);
 }
-.runner-termination-dismiss::after {
+.runner-status-dismiss::after {
   content: ''; position: absolute; right: -3px; width: 1px; height: 16px; background: var(--border);
 }
-.runner-termination-detail {
-  flex: 0 1 auto; max-height: 20%; overflow: auto; margin: 0 8px 6px; color: var(--muted);
+.runner-status-detail {
+  margin: 6px 8px; color: var(--muted);
   white-space: pre-wrap; overflow-wrap: anywhere;
 }
-.runner-failure-output { flex: 1; min-height: 0; overflow: auto; padding: 0.5rem; }
+.runner-failure-output { padding: 0.5rem 0; }
 .runner-failure-output pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .terminal-tools { display: flex; align-items: center; flex-shrink: 0; gap: 6px; padding-bottom: 8px; font-size: 10px; }
 .runner-log-viewport { position: relative; display: flex; flex: 1; min-width: 0; min-height: 0; isolation: isolate; }

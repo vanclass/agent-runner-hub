@@ -1,5 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import type { Terminal } from '@xterm/xterm';
+import { msg } from './i18n';
+import type { RunnerStatusNotifications } from './RunnerStatusNotifications';
 
 type Size = { cols: number; rows: number };
 type Exchange = (operation: string, fields: Record<string, number | string>) => Promise<Reply>;
@@ -56,6 +58,18 @@ export class RunnerGeometry {
   private readonly marker;
   private suspended?: { stage: GeometrySuspension; transition?: Transition };
   get suspension() { return this.suspended; }
+  private notifiedSuspension?: object;
+
+  presentSuspension(notifications: RunnerStatusNotifications, running: boolean) {
+    const suspension = running ? this.suspended : undefined;
+    if (suspension) {
+      this.notifiedSuspension = suspension;
+      notifications.publish(suspension, { text: msg('lifecycle.geometrySuspended', { stage: suspension.stage }) });
+    } else if (this.notifiedSuspension) {
+      notifications.remove(this.notifiedSuspension);
+      this.notifiedSuspension = undefined;
+    }
+  }
 
   constructor(private readonly terminal: Terminal, private readonly resize: (cols: number, rows: number) => void) {
     this.marker = terminal.parser.registerOscHandler(6973, text => {

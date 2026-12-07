@@ -1,3 +1,6 @@
+import { i18n, msg } from './i18n';
+import type { RunnerView } from './model';
+
 const newline = 0x0a;
 const objectStart = 0x7b;
 const escape = 0x1b;
@@ -7,6 +10,13 @@ const provenancePrefix = new TextEncoder().encode('\x1b]6975;');
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 type CacheWait = { elapsedMs?: number };
+
+export function startupProgress(wait: CacheWait | undefined, status: RunnerView['status'], connecting: boolean) {
+  if (wait) return msg('lifecycle.startupCacheWait', { elapsed: wait.elapsedMs === undefined ? undefined
+    : msg('lifecycle.startupCacheElapsed', { seconds: new Intl.NumberFormat(i18n.language).format(wait.elapsedMs / 1000) }) });
+  if (status === 'starting') return msg('lifecycle.starting');
+  if (status === 'running' && connecting) return msg('lifecycle.connecting');
+}
 
 function recognize(line: Uint8Array): CacheWait | undefined {
   try {

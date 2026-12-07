@@ -3,9 +3,8 @@ import type { IMarker } from '@xterm/xterm';
 import { RunnerTerminalPresentation } from './RunnerTerminalPresentation';
 import type { Pty, PtyExit, PtyProvenance } from '../../.project-config/managed/web-app-desktop/terminal/bridge';
 import { RunnerProcess } from './RunnerProcess';
-import { RunnerStartupOutput } from './runnerStartupOutput';
+import { RunnerStartupOutput, startupProgress } from './runnerStartupOutput';
 import { RunnerTabRestoration } from './RunnerTabRestoration';
-import type { RunnerHeaderMessage } from './RunnerHeaderMessages';
 import { RunnerInput } from './runnerInput';
 import { RunnerGeometry } from './runnerGeometry';
 import { RunnerControl, commandNamed, isRunnerCommand, isWorkDeliveryCommand, typedRunArguments, type ControlSnapshot, type RunnerObservation } from './runnerControl';
@@ -14,10 +13,10 @@ import type { RunnerRemovalRisk, RunnerRemovalTarget, RunnerView } from './model
 import { SingleEntry, idleReason, type EntryCompletionUrlSettings, type EntryDefaults } from './singleEntry';
 import type { WorkCompletionUrl } from './workCompletionUrl';
 import { FailedSubmissionDrafts, hasSubmissionRejectionDiagnostic, instructionCardKey,
-  SubmissionQueue, submissionOutcome, submissionOutputRows, submissionRejectionCode,
+  presentSubmission, SubmissionQueue, submissionOutcome, submissionOutputRows, submissionRejectionCode,
   type SubmissionReceipt } from './runnerSubmission';
 import { RunnerWorkspace, type RunnerTabRecord } from './RunnerWorkspace';
-import type { RecoveryOutcome } from './RunnerRecovery';
+import { recoveryDetail } from './RunnerRecovery';
 import { RunnerNavigation, type DomainDisplay, type RunnerDrop, type RunMode } from './RunnerNavigation';
 import { RunnerPool, type PoolEvent } from './RunnerPool';
 import { RunnerRestarts, type RestartTarget, type RestartOutcome, type RestartProblem } from './RunnerRestarts';
@@ -53,15 +52,6 @@ function processExitDetail(event: PtyExit) {
     : msg(event.code !== null ? 'lifecycle.exit' : event.settled ? 'lifecycle.exitUnknown' : 'lifecycle.streamEnded',
       { code: event.code ?? undefined, diagnostic: event.error ?? '' });
 }
-
-const recoveryMessages = {
-  absent: 'lifecycle.recoveryOutcome.absent',
-  blocked: 'lifecycle.recoveryOutcome.blocked',
-  identity_conflict: 'lifecycle.recoveryOutcome.identity_conflict',
-  interaction_required: 'lifecycle.recoveryOutcome.interaction_required',
-  unverified: 'lifecycle.recoveryOutcome.unverified',
-  partial: 'lifecycle.recoveryOutcome.partial',
-} as const satisfies Record<Exclude<RecoveryOutcome, 'recovered'>, string>;
 
 export class RunnerSession {
   readonly instructionHistory = new InstructionHistory();
@@ -110,8 +100,12 @@ export class RunnerSession {
   private geometryObservation?: number;
   private geometryReadiness?: string;
   private disposed = false;
-  recoveringCrash = false;
-  private crashRecoveryFailure?: RunnerHeaderMessage;
+  private crashRecoveryActive = false;
+  get recoveringCrash() { return this.crashRecoveryActive; }
+  set recoveringCrash(active: boolean) {
+    this.crashRecoveryActive = active;
+    this.refreshProgress();
+  }
   private failureCapture?: Promise<void>;
   private readonly observedAdmissions = new WeakSet<WorkAttempt>();
   private subsequentWorkAdmitted = false;
@@ -148,7 +142,6 @@ export class RunnerSession {
     return !!this.tabRecord && (this.view.status === 'failed' ||
       this.view.status === 'running' && this.control.connectionFailed);
   }
-  get failure() { return this.tabRecord?.failure; }
   get canCompose() {
     return !this.disposed && !this.view.closing
       && (this.view.status === 'starting' || this.view.status === 'running');
@@ -164,6 +157,8 @@ export class RunnerSession {
     const prior = this.tabRecord;
     if (!prior) return false;
     this.retainConnectionFailure();
+    const failure = this.tabRecord?.failure;
+    if (failure) this.restoration.collapse(this.presentation.notifications, failure);
     this.tabRecord = this.restoration.request(this.tab);
     this.recoveringCrash = true;
     if (this.changed() !== false) {
@@ -181,64 +176,38 @@ export class RunnerSession {
     this.tabRecord = { ...tab, launchOnOpen: true };
   }
   get recoveryFailureDetail() {
-    return this.recoveryDetail(this.control.recovery.failure);
-  }
-  recoveryDetail(failure: typeof this.control.recovery.failure) {
-    if (!failure) return;
-    const cause = failure.code === 'RECOVERY_DISCOVERY_INCOMPLETE' ? 'lifecycle.recoveryDiscoveryIncomplete'
-      : failure.code === 'RECOVERY_IN_USE' ? 'lifecycle.recoveryInUse' : recoveryMessages[failure.outcome];
-    return msg('lifecycle.recovery', {
-      cause: msg(cause),
-      code: failure.evidenceCode ? msg('lifecycle.recoveryEvidence', {
-        code: failure.code, evidence: failure.evidenceCode,
-      }) : failure.code,
-    });
+    return recoveryDetail(this.control.recovery.failure);
   }
   get communicationDiagnostic() {
     if (this.view.status === 'running' && !this.view.closing && !this.control.connectionFailed)
       return this.control.communicationDiagnostic;
   }
-  private get connectionDiagnostic(): RunnerHeaderMessage | undefined {
-    if (this.view.status !== 'running' || this.view.closing || !this.control.connectionFailed) return;
-    const { state, detail, observationFailure, features } = this.control.snapshot;
-    const failure = state === 'ready' ? observationFailure : undefined;
-    const source = failure ? this.presentation.headerDismissals.requestFailure(this.control,
-      `${features?.generation}:${failure.requestId}`) : this.control;
-    const diagnostic = failure
-      ? msg('lifecycle.observationDiagnostic', { request: failure.requestId, code: failure.code ?? failure.status })
-      : typeof detail === 'object' && detail.key === 'runtime.control.compatibility' ? detail.values?.detail : detail;
-    return { source, text: msg('lifecycle.connection', { diagnostic, location: this.installationRoot }) };
+  private get connectionDiagnostic() {
+    return this.control.connectionNotice(this.view.status === 'running' && !this.view.closing, this.installationRoot);
   }
-  get diagnostics(): RunnerHeaderMessage[] {
-    const recovery = this.control.recovery;
-    const detail = this.view.detail;
-    const rejectedWork = typeof detail === 'object' && detail.key === 'work.rejected';
-    const uncertainInput = typeof detail === 'object' && detail.key === 'work.retained' && detail.values?.state === 'unknown'
-      && [...this.receipts].find(([receipt, submission]) => submission.detail === detail && 'notSent' in receipt);
-    const messages: RunnerHeaderMessage[] = [];
-    const add = (text: HubText | undefined, source: object) => { if (text) messages.push({ source, text }); };
-    if (rejectedWork) {
-      const output = this.submissionOutput;
-      if (output?.detail !== detail || !output.receipt || !this.confirmedSubmissionOutput.has(output.receipt))
-        add(msg('lifecycle.submissionRejected', { code: detail.values?.code }), detail);
-    }
-    else if (typeof detail === 'object' && ['lifecycle.submissionBlocked', 'lifecycle.submissionResult',
-      'work.inputRejected', 'runtime.session.deliveryFailure'].includes(detail.key)) add(detail, detail);
-    else if (detail && ['failed', 'exited'].includes(this.view.status))
-      add(detail, typeof detail === 'object' ? detail : this.process);
-    if (uncertainInput) add(msg('lifecycle.submissionUnverified'), uncertainInput[0]);
+  private refreshNotifications() {
+    if (!this.view.id || this.presentationTransferred) return;
+    const notifications = this.presentation.notifications;
     const connection = this.connectionDiagnostic;
-    if (connection) messages.push(connection);
-    if (this.connected && !this.view.closing && recovery.warning) add(this.recoveryFailureDetail, recovery.warning);
-    if (this.crashRecoveryFailure) messages.push(this.crashRecoveryFailure);
-    const history = recovery.historyWarning;
-    add(history === 'incomplete' ? msg('lifecycle.historyIncomplete')
-      : history === 'unverified' ? msg('lifecycle.historyUnverified') : undefined, recovery);
-    const termination = this.terminationIssue;
-    if (termination) add(termination, typeof termination === 'object' ? termination : this.process);
-    const suspension = this.view.status === 'running' && this.geometry?.suspension;
-    if (suspension) add(msg('lifecycle.geometrySuspended', { stage: suspension.stage }), suspension);
-    return messages;
+    if (connection) notifications.publish(connection.source, { text: connection.text });
+    if (this.tabRecord?.failure)
+      this.restoration.present(notifications, this.tabRecord.failure, this.view.status === 'running');
+    this.control.recovery.presentNotices(notifications, this.connected && !this.view.closing);
+    this.process.presentTerminationIssue(notifications);
+    this.geometry?.presentSuspension(notifications, this.view.status === 'running');
+    this.refreshProgress();
+  }
+
+  private refreshProgress() {
+    if (!this.view.id || this.presentationTransferred) return;
+    const { recovery, snapshot } = this.control;
+    this.presentation.notifications.setProgress(this.recoveringCrash || recovery.busy && snapshot.state === 'ready'
+      ? msg('lifecycle.recovering') : startupProgress(this.cacheWait, this.view.status, snapshot.state === 'connecting'));
+  }
+
+  private changed() {
+    this.refreshNotifications();
+    return this.onChanged();
   }
   get submissionUncertain() {
     return this.control.commandUnresolved || this.control.brief.blocked || this.control.typedRun.uncertain
@@ -277,7 +246,7 @@ export class RunnerSession {
       this.control.recovery.connectedReference, this.references.prepared]);
   }
   retireTab(changed: () => void) {
-    this.changed = changed;
+    this.onChanged = changed;
     this.control.tabClosing = true;
     this.control.recovery.discard();
     this.control.work.suspendDiscovery();
@@ -299,7 +268,7 @@ export class RunnerSession {
     return this.safeIdle(preserveDraft);
   }
   constructor(tab: RunnerTabRecord | Pick<RunnerTabRecord, 'installationRoot'>,
-    private changed: () => boolean | void, restored = false, catalogs?: RunnerOptionCatalogs,
+    private onChanged: () => boolean | void, restored = false, catalogs?: RunnerOptionCatalogs,
     observeAccountUsage?: (payload: unknown) => void, readonly verifiedInstallation?: Readonly<RunnerInstallation>,
     observationApplied?: WorkObservationListener,
     retainedPresentation?: RunnerTerminalPresentation, private readonly startupWaitChanged?: () => void) {
@@ -348,6 +317,7 @@ export class RunnerSession {
       else consumed();
       if (wait && !this.startupWaitRetired && (!this.cacheWait || this.cacheWait.elapsedMs !== wait.elapsedMs)) {
         this.cacheWait = wait;
+        this.refreshProgress();
         this.startupWaitChanged?.();
       }
     }, reason => this.error(reason));
@@ -367,6 +337,7 @@ export class RunnerSession {
       this.protocolChanged();
       if (this.confirmSubmissionDiagnostic()) this.changed();
     });
+    this.refreshNotifications();
   }
   private writeProcessOutput(bytes: Uint8Array, consumed?: () => void) {
     if (this.replacementOutputPending) {
@@ -402,7 +373,6 @@ export class RunnerSession {
     if (this.recoveringCrash) return;
     if (admitted) {
       recovery.acceptSubsequentWork();
-      this.crashRecoveryFailure = undefined;
       if (!this.subsequentWorkAdmitted) {
         this.subsequentWorkAdmitted = true;
         this.quick.finishRestoration();
@@ -432,8 +402,11 @@ export class RunnerSession {
     if (!this.disposed && !this.process.exited && !this.view.closing) this.update({ detail: errorText(reason) });
   }
   private submissionBlocked(reason: unknown) {
-    if (!this.disposed && !this.process.exited && !this.view.closing && this.view.status !== 'failed')
-      this.update({ detail: msg('lifecycle.submissionBlocked', { reason: errorText(reason) }) });
+    if (!this.disposed && !this.process.exited && !this.view.closing && this.view.status !== 'failed') {
+      const detail = msg('lifecycle.submissionBlocked', { reason: errorText(reason) });
+      presentSubmission(this.presentation.notifications, {}, detail);
+      this.update({ detail });
+    }
   }
   get foregroundInteraction() {
     return this.control.observationFresh && !!this.control.snapshot.observation?.attention.foreground_interaction_active
@@ -590,9 +563,8 @@ export class RunnerSession {
     this.quick.finishRestoration();
     if (this.tabRecord && !this.view.closing) {
       const tab = this.restoration.failed(this.tabRecord, this.control.recovery.busy, this.connected);
-      this.tabRecord = { ...tab, failure: this.restoration.launchFailed(tab, detail,
-        typeof detail === 'object' ? detail : this.process) };
-    }
+      this.tabRecord = { ...tab, failure: this.restoration.launchFailed(tab, detail, {}) };
+    } else if (this.view.id) this.presentation.notifications.publish({}, { text: detail });
     this.control.stop(msg('runtime.control.launchFailed'));
     this.update({ status: 'failed', detail });
   }
@@ -619,6 +591,10 @@ export class RunnerSession {
         this.changed();
       });
     } else if (this.tabRecord && !closing) this.tabRecord = { ...this.tabRecord, launchOnOpen: false };
+    if (this.view.id && !unexpected && !detail && event.code === 0 && !closing)
+      this.presentation.notifications.publish({}, { text: msg('lifecycle.normalExit'), tone: 'result' });
+    else if (this.view.id && detail && !closing && !this.tabRecord)
+      this.presentation.notifications.publish({}, { text: detail });
     const status = unexpected ? 'failed' : 'exited';
     this.view = { ...this.view, status, canSubmit: false, exitCode: event.code, detail };
     this.control.stop(msg('runtime.control.processExited'), event.control);
@@ -632,7 +608,7 @@ export class RunnerSession {
     const snapshot = this.control.snapshot;
     this.tabIdentity.observe(tab.id, this.installationRoot,
       this.control.observationFresh ? snapshot : { ...snapshot, observation: undefined });
-    this.changed = changed;
+    this.onChanged = changed;
     this.control.recovery.restore(undefined, false);
     this.captureVerified();
     this.update({ id: tab.id, name: tab.name, createdOrder: tab.createdOrder, detail: undefined });
@@ -688,6 +664,7 @@ export class RunnerSession {
     const lines = submissionOutputRows(this.terminal.buffer.normal, output.marker.line);
     if (!hasSubmissionRejectionDiagnostic(lines, output.instruction, code)) return false;
     this.confirmedSubmissionOutput.add(receipt);
+    this.presentation.notifications.remove(receipt);
     output.marker.dispose();
     return true;
   }
@@ -695,6 +672,8 @@ export class RunnerSession {
     for (const [receipt, submission] of this.receipts) {
       const { selection, restore } = submission;
       const { state, detail } = this.submissionResult(receipt);
+      if (!('notSent' in receipt) || !this.confirmedSubmissionOutput.has(receipt))
+        presentSubmission(this.presentation.notifications, receipt, detail, 'notSent' in receipt);
       if (state === 'pending' || state === 'unknown') {
         if (state === 'unknown' && this.view.detail === submission.detail && !same(detail, submission.detail)) {
           submission.detail = detail;
@@ -818,6 +797,7 @@ export class RunnerSession {
     }
     const { detail } = this.submissionResult(receipt);
     this.receipts.set(receipt, { selection, restore, detail });
+    presentSubmission(this.presentation.notifications, receipt, detail, 'notSent' in receipt);
     this.update({ detail });
     this.observeSubmission();
   }
@@ -869,14 +849,19 @@ export class RunnerSession {
     if (!this.disposed) this.changed();
     return settled;
   }
-  closeFailure(reason: unknown) { this.update({ detail: errorText(reason) }); }
+  closeFailure(reason: unknown) {
+    const detail = errorText(reason);
+    if (['failed', 'exited'].includes(this.view.status) && detail)
+      this.presentation.notifications.publish({}, { text: detail });
+    this.update({ detail });
+  }
   showCrashRecoveryFailure(detail: ReturnType<typeof errorText>) {
     const connection = this.connectionDiagnostic;
     const diagnostic = connection ?? { source: {}, text: detail };
-    this.crashRecoveryFailure = connection ? undefined : diagnostic;
     if (this.tabRecord) this.tabRecord = {
       ...this.tabRecord, failure: this.restoration.launchFailed(this.tabRecord, diagnostic.text, diagnostic.source),
     };
+    else this.presentation.notifications.publish(diagnostic.source, { text: diagnostic.text });
     this.changed();
   }
   private scheduleFit() {
@@ -1266,8 +1251,8 @@ export class RunnerSessions {
     if (busy) return;
     if (restorationResult === 'recovered') return 'context-restored';
     const uncertain = !restorationResult || ['partial', 'unverified'].includes(restorationResult.outcome);
-    const detail = session.recoveryDetail(restorationResult) ?? msg('lifecycle.recovery', {
-      cause: msg(recoveryMessages.unverified), code: 'RECOVERY_RECEIPT_UNVERIFIED',
+    const detail = recoveryDetail(restorationResult) ?? msg('lifecycle.recovery', {
+      cause: msg('lifecycle.recoveryOutcome.unverified'), code: 'RECOVERY_RECEIPT_UNVERIFIED',
     });
     return { state: uncertain ? 'restoration-uncertain' : 'restoration-failed',
       detail: msg(uncertain ? 'restart.restorationUncertain' : 'restart.restorationFailed', { detail }) };

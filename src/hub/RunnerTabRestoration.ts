@@ -2,14 +2,17 @@ import type { Terminal } from '@xterm/xterm';
 import { msg, tr, type HubText } from './i18n';
 import type { RunnerTabRecord } from './RunnerWorkspace';
 import type { RunnerRecovery } from './RunnerRecovery';
-import type { RunnerHeaderMessage } from './RunnerHeaderMessages';
+import type { RunnerStatusNotifications } from './RunnerStatusNotifications';
+import { publishTermination } from './RunnerTerminationNotice';
+
+type FailureEvidence = { source: object; text: HubText; launch?: boolean };
 
 export type RunnerFailure = { exitCode: number | null; diagnostic: string; output: string; truncated: boolean;
   replacementDiagnostic?: string };
 
-const originalMessages = new WeakMap<RunnerFailure, RunnerHeaderMessage>();
-const replacementMessages = new WeakMap<RunnerFailure, RunnerHeaderMessage>();
-const truncatedOutputMessages = new WeakMap<object, RunnerHeaderMessage>();
+const originalEvidence = new WeakMap<RunnerFailure, FailureEvidence>();
+const replacementEvidence = new WeakMap<RunnerFailure, FailureEvidence>();
+const truncationSources = new WeakMap<object, object>();
 
 // Bound the retained display tail in the existing instance workspace store.
 const maxOutputCharacters = 64 * 1024;
@@ -43,7 +46,7 @@ export class RunnerTabRestoration {
     return { ...tab, launchOnOpen: retryOnOpen, manualRecoveryRequired: true as const };
   }
 
-  capture(terminal: Terminal, exitCode: number | null, diagnostic: RunnerHeaderMessage, start = 0): RunnerFailure {
+  capture(terminal: Terminal, exitCode: number | null, diagnostic: FailureEvidence, start = 0): RunnerFailure {
     const buffer = terminal.buffer.active;
     const lines: string[] = [];
     let remaining = maxOutputCharacters;
@@ -65,48 +68,53 @@ export class RunnerTabRestoration {
       }
     }
     const failure = { exitCode, diagnostic: tr(diagnostic.text), output: lines.reverse().join('\n'), truncated };
-    originalMessages.set(failure, diagnostic);
+    originalEvidence.set(failure, diagnostic);
     return failure;
   }
 
   launchFailed(tab: RunnerTabRecord, detail: HubText, source: object): RunnerFailure {
     const previous = tab.failure;
-    const diagnostic = { source, text: detail };
+    const diagnostic = { source, text: detail, launch: true };
     if (!previous) {
       const failure = { exitCode: null, diagnostic: tr(detail), output: '', truncated: false };
-      originalMessages.set(failure, diagnostic);
+      originalEvidence.set(failure, diagnostic);
       return failure;
     }
     const failure = { ...previous, replacementDiagnostic: tr(detail) };
-    originalMessages.set(failure, failureDiagnostic(previous));
-    replacementMessages.set(failure, diagnostic);
+    originalEvidence.set(failure, failureDiagnostic(previous));
+    replacementEvidence.set(failure, { ...diagnostic, source: source === failureDiagnostic(previous).source ? {} : source });
     return failure;
+  }
+
+  present(notifications: RunnerStatusNotifications, failure: RunnerFailure, previous: boolean) {
+    const { source, text, launch } = failureDiagnostic(failure);
+    publishTermination(notifications, source, failure, text, previous, !!launch);
+    if (failure.truncated) {
+      let truncation = truncationSources.get(source);
+      if (!truncation) truncationSources.set(source, truncation = {});
+      notifications.publish(truncation, { text: msg('lifecycle.crashOutputTruncated'), tone: 'result' });
+    }
+    const replacement = replacementDiagnostic(failure);
+    if (replacement) notifications.publish(replacement.source, { text: replacement.text });
+  }
+
+  collapse(notifications: RunnerStatusNotifications, failure: RunnerFailure) {
+    notifications.collapse(failureDiagnostic(failure).source);
   }
 }
 
-export function failureDiagnostic(failure: RunnerFailure): RunnerHeaderMessage {
-  return originalMessages.get(failure) ?? { source: failure, text: failure.diagnostic
+function failureDiagnostic(failure: RunnerFailure): FailureEvidence {
+  return originalEvidence.get(failure) ?? { source: failure, text: failure.diagnostic
     || (failure.exitCode === null ? msg('lifecycle.failureDetailsUnavailable')
       : msg('lifecycle.exit', { code: failure.exitCode, diagnostic: '' })) };
 }
 
-export function replacementDiagnostic(failure: RunnerFailure): RunnerHeaderMessage | undefined {
+function replacementDiagnostic(failure: RunnerFailure): FailureEvidence | undefined {
   if (!failure.replacementDiagnostic) return;
-  let message = replacementMessages.get(failure);
-  if (!message) {
-    message = { source: {}, text: failure.replacementDiagnostic };
-    replacementMessages.set(failure, message);
+  let evidence = replacementEvidence.get(failure);
+  if (!evidence) {
+    evidence = { source: {}, text: failure.replacementDiagnostic };
+    replacementEvidence.set(failure, evidence);
   }
-  return message;
-}
-
-export function truncatedOutputNotice(failure: RunnerFailure): RunnerHeaderMessage | undefined {
-  if (!failure.truncated) return;
-  const incident = failureDiagnostic(failure).source;
-  let message = truncatedOutputMessages.get(incident);
-  if (!message) {
-    message = { source: {}, text: msg('lifecycle.crashOutputTruncated'), result: true };
-    truncatedOutputMessages.set(incident, message);
-  }
-  return message;
+  return evidence;
 }

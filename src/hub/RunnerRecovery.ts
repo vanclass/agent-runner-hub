@@ -1,4 +1,6 @@
 import { copy, record, same, type FeatureAdmission, type FeatureResult, type FeatureSnapshot } from './runnerConfigContract';
+import { msg, type HubText } from './i18n';
+import type { RunnerStatusNotifications } from './RunnerStatusNotifications';
 
 const connectedModes = ['pure-direct-run', 'direct-run', 'task-run', 'issue-run'] as const;
 export type ConnectedRunMode = typeof connectedModes[number];
@@ -61,6 +63,27 @@ interface RecoveryTransport {
   completionMs: number;
   matchesAdmittedWork?(mode: ConnectedRunMode, reference: RecoveryReference): boolean;
 }
+const recoveryMessages = {
+  absent: 'lifecycle.recoveryOutcome.absent',
+  blocked: 'lifecycle.recoveryOutcome.blocked',
+  identity_conflict: 'lifecycle.recoveryOutcome.identity_conflict',
+  interaction_required: 'lifecycle.recoveryOutcome.interaction_required',
+  unverified: 'lifecycle.recoveryOutcome.unverified',
+  partial: 'lifecycle.recoveryOutcome.partial',
+} as const satisfies Record<Exclude<RecoveryOutcome, 'recovered'>, string>;
+
+export function recoveryDetail(failure: RunnerRecovery['failure']): HubText | undefined {
+  if (!failure) return;
+  const cause = failure.code === 'RECOVERY_DISCOVERY_INCOMPLETE' ? 'lifecycle.recoveryDiscoveryIncomplete'
+    : failure.code === 'RECOVERY_IN_USE' ? 'lifecycle.recoveryInUse' : recoveryMessages[failure.outcome];
+  return msg('lifecycle.recovery', {
+    cause: msg(cause),
+    code: failure.evidenceCode ? msg('lifecycle.recoveryEvidence', {
+      code: failure.code, evidence: failure.evidenceCode,
+    }) : failure.code,
+  });
+}
+
 export class RunnerRecovery {
   saved?: RecoveryRecord;
   outcome?: RecoveryOutcome | 'waiting' | 'recovering';
@@ -86,6 +109,27 @@ export class RunnerRecovery {
   private retiredHistory?: RunnerRecovery['history'];
   get warning() { return this.failure === this.retiredFailure ? undefined : this.failure; }
   get historyWarning() { return this.history === this.retiredHistory ? undefined : this.history; }
+  private warningSource?: object;
+  private historySource?: object;
+
+  presentNotices(notifications: RunnerStatusNotifications, connected: boolean) {
+    const detail = recoveryDetail(this.warning);
+    if (detail && connected) notifications.publish(this.warningSource ??= {}, { text: detail });
+    if (!detail && this.warningSource) {
+      notifications.remove(this.warningSource);
+      this.warningSource = undefined;
+    }
+    const history = this.historyWarning;
+    if (history === 'incomplete' || history === 'unverified') {
+      notifications.publish(this.historySource ??= {}, {
+        text: msg(history === 'incomplete' ? 'lifecycle.historyIncomplete' : 'lifecycle.historyUnverified'),
+      });
+    } else if (this.historySource) {
+      notifications.remove(this.historySource);
+      this.historySource = undefined;
+    }
+  }
+
   acceptSubsequentWork() {
     this.retiredFailure = this.failure;
     this.retiredHistory = this.history;

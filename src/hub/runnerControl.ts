@@ -269,6 +269,24 @@ export class RunnerControl {
     return this.snapshot.state === 'disconnected' || (this.snapshot.state === 'ready'
       && !this.snapshot.observation && !!this.snapshot.observationFailure);
   }
+  private connectionOccurrence?: { key: string; source: object };
+
+  connectionNotice(active: boolean, installationRoot: string) {
+    if (!active || !this.connectionFailed) {
+      this.connectionOccurrence = undefined;
+      return;
+    }
+    const { state, detail, observationFailure, features } = this.snapshot;
+    const failure = state === 'ready' ? observationFailure : undefined;
+    const key = failure ? `${features?.generation}:${failure.requestId}` : 'disconnected';
+    if (this.connectionOccurrence?.key !== key) this.connectionOccurrence = { key, source: {} };
+    const diagnostic = failure
+      ? msg('lifecycle.observationDiagnostic', { request: failure.requestId, code: failure.code ?? failure.status })
+      : typeof detail === 'object' && detail.key === 'runtime.control.compatibility' ? detail.values?.detail : detail;
+    return { source: this.connectionOccurrence.source,
+      text: msg('lifecycle.connection', { diagnostic, location: installationRoot }) };
+  }
+
   get observationFailed() { return !this.snapshot.observationCurrent && !!this.snapshot.observationFailure; }
   receive(message: unknown) {
     if (this.stopped || !this.id) return;

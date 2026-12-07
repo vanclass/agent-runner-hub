@@ -135,9 +135,9 @@ export function registerStartupWaiting({ test, expect, transport, configure, cre
         n.exit(id, exitCode);
       }, { id, exitCode });
       await expect(progress).toHaveCount(0);
-      await expect(page.locator(exitCode ? '.runner-termination-header' : '.runner-output-result'))
+      await expect(page.locator(exitCode ? '.runner-output-diagnostic' : '.runner-output-result'))
         .toContainText(exitCode ? 'Exit code 23' : 'Runner exited normally.');
-      if (exitCode) await page.locator('.runner-termination-toggle').click();
+      if (exitCode) await page.getByRole('button', { name: /Runner terminated.*Exit code 23/ }).click();
       await expect(page.locator('.xterm-rows')).toContainText('{ordinary at EOF');
     });
   }

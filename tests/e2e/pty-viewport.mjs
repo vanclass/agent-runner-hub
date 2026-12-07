@@ -208,7 +208,7 @@ async function exerciseCoordinatedFits(page, expect) {
   const recoveredColumns = burst.find(item => item.op === 'finish').cols;
   await expect.poll(() => page.evaluate(async () => {
     const { tr } = await import('/src/hub/i18n.ts');
-    return window.__geometry.session.diagnostics.map(message => tr(message.text));
+    return window.__geometry.session.presentation.notifications.entries.map(message => tr(message.text));
   })).toContain('Terminal resizing is paused. Some live output may be out of view.\nnative-readback');
   const uncertain = await trace();
   const readbacks = uncertain.filter(item => item.op === 'status');
@@ -380,7 +380,8 @@ export function registerPtyViewport({ test, expect, transport, configure, create
     await page.goto('/');
     await page.evaluate(async () => {
       const { RunnerSession } = await import('/src/hub/RunnerSessions.ts');
-      const session = new RunnerSession({ installationRoot: '/fixture/install' }, () => {});
+      const session = new RunnerSession({ id: 'geometry-tab', name: 'Geometry', createdOrder: 1,
+        installationRoot: '/fixture/install', launchOnOpen: true }, () => {});
       const host = document.createElement('div');
       host.style.cssText = 'position:fixed; width:800px; height:400px;';
       document.body.append(host);

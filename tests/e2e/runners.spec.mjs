@@ -1397,6 +1397,7 @@ test('process exit retains final output without restoring command controls', asy
   });
   const result = page.locator('.runner-output-result');
   await expect(result).toContainText('Runner exited normally.');
+  await result.getByRole('button', { name: 'Runner exited normally.' }).click();
   await result.getByRole('button', { name: /^Dismiss message/ }).click();
   await expect(page.locator('.runner-output-diagnostics')).toHaveCount(0);
   await expect(page.locator('textarea[data-instruction]')).toBeDisabled();
@@ -1501,11 +1502,11 @@ test('configuration failure, launch failure and unexpected exit stay local to th
   });
   await page.getByRole('button', { name: 'New Runner', exact: true }).click();
   await expect(page.locator('.runner-row').last().locator('.status-dot.failed')).toBeVisible();
-  await expect(page.locator('.runner-termination-detail')).toContainText('fixture process launch failed');
+  await expect(page.locator('.runner-output-diagnostic')).toContainText('fixture process launch failed');
   await page.locator(`[data-runner-id="${firstId}"] .nav-row`).click();
   await expect(page.locator('.terminal-host .xterm-screen')).toBeVisible();
   await page.evaluate(() => window.__nativeFixture.exit('pty-1', 23));
-  await expect(page.locator('.runner-termination-header')).toContainText('Exit code 23');
+  await expect(page.getByRole('button', { name: /Runner terminated.*Exit code 23/ })).toBeVisible();
   await expect(page.getByRole('textbox', { name: 'Runner instructions', exact: true })).toBeDisabled();
   expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual(['pty-2']);
 });

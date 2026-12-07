@@ -168,6 +168,9 @@ export function instanceStorage(runnerRoot) {
         && (await tabList(hub)).some(tab => tab.id === before.tab && tab.name === 'Persistent fixture'),
       'New owner did not restore the saved installation and tab');
       await hub.tabs.select(before.tab);
+      const toggle = '.runner-output-diagnostic .runner-status-toggle';
+      assert.equal(await browser.execute(selector => document.querySelector(selector).getAttribute('aria-expanded'), toggle), 'false');
+      await hub.dom.click(toggle);
       assert.equal((await hub.dom.state('.runner-failure-output pre')).text, 'Persistent failed terminal fixture');
       assert.match((await hub.dom.state('.runner-output-diagnostic')).text, /31.*Fixture process failure/);
       assert.equal((await hub.settings.appearance()).theme, before.savedPreference);

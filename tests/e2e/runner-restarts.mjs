@@ -944,7 +944,7 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
     const retained = await page.evaluate(() => {
       const o = window.__restartOwner, s = o.get(window.__originals[0].view.id);
       return { same: s === window.__originals[0], failures: o.failures.length,
-        detail: JSON.stringify(s.diagnostics.map(message => message.text)),
+        detail: JSON.stringify(s.presentation.notifications.entries.map(message => message.text)),
         log: Array.from({ length: s.terminal.buffer.active.length }, (_, i) => s.terminal.buffer.active.getLine(i).translateToString()).join('\n') };
     });
     expect(retained.same).toBe(true); expect(retained.detail).toContain('cleanup failed');

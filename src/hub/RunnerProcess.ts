@@ -1,6 +1,7 @@
 import { openPty, type Pty, type PtyExit, type PtyOutput, type PtyRequest } from '../../.project-config/managed/web-app-desktop/terminal/bridge';
 import { errorText, HubError, msg, type HubText } from './i18n';
 import { launchFailure } from './runnerInstallation';
+import type { RunnerStatusNotifications } from './RunnerStatusNotifications';
 
 type ProcessEvent = { kind: 'started' } | { kind: 'exit'; exit: PtyExit }
   | { kind: 'launch-failed'; detail: HubText };
@@ -19,6 +20,16 @@ export class RunnerProcess {
   launchIssue?: Readonly<{ definitive: boolean; detail: HubText }>;
   exit?: PtyExit;
   terminationIssue?: HubText;
+  private terminationNotice?: object;
+
+  presentTerminationIssue(notifications: RunnerStatusNotifications) {
+    if (this.terminationIssue) {
+      notifications.publish(this.terminationNotice ??= {}, { text: this.terminationIssue });
+    } else if (this.terminationNotice) {
+      notifications.remove(this.terminationNotice);
+      this.terminationNotice = undefined;
+    }
+  }
   terminationFailed = false;
 
   constructor(private control: { start(id: string): void; receive(update: unknown): void },
