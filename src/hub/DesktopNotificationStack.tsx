@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { initializeHubLanguage } from './i18n';
+import { initializeHubLanguage, t } from './i18n';
 import { StatusMarker } from './RunnerTabAppearance';
 import { toastState, toastWindow, type DesktopNotificationCard, type DesktopToastState } from './desktopNotifications';
 import './desktopNotifications.css';
@@ -14,16 +14,23 @@ const gap = 8;
 const radius = 6;
 
 const empty: DesktopToastState = {
-  theme: 'light', language: 'en', cards: [], generation: 0,
+  theme: 'light', language: 'en', cards: [], generation: 0, action: null,
 };
 const stackStyle = { '--toast-height': cardHeight + 'px', '--toast-radius': radius + 'px' } as CSSProperties;
 const viewport = () => ({ height: innerHeight, scale: devicePixelRatio });
 
-function visibleCards(previous: DesktopNotificationCard[], cards: readonly DesktopNotificationCard[], capacity: number) {
-  const active = new Map(cards.map(card => [card.id, card]));
+function visibleCards(previous: DesktopNotificationCard[], cards: readonly DesktopNotificationCard[], capacity: number,
+  processingId?: string | null) {
+  const byId = new Map(cards.map(card => [card.id, card]));
   const retained = previous.slice(0, capacity);
-  return retained.some(card => !active.has(card.id))
-    ? retained.map(card => active.get(card.id) ?? card) : cards.slice(0, capacity);
+  const visible = retained.some(card => !byId.has(card.id))
+    ? retained.map(card => byId.get(card.id) ?? card) : cards.slice(0, capacity);
+  const processing = processingId ? byId.get(processingId) : undefined;
+  if (processing && visible.length && !visible.includes(processing)) {
+    // Keep the active card visible if changing displays reduces the available slots.
+    return [...visible.slice(0, -1), processing];
+  }
+  return visible;
 }
 
 function reportClientFailure(failure: 'listen' | 'ready' | 'region' | 'click') {
@@ -57,7 +64,9 @@ function useCardRegions(host: React.RefObject<HTMLElement>, generation: number) 
           dispatchFailed.current = true;
         });
       }
-      if (element.getAnimations({ subtree: true }).some(animation => animation.pending || animation.playState === 'running')) {
+      const animatedBounds = element.querySelectorAll('.work-toast-slot, .work-toast-card');
+      if (Array.from(animatedBounds).some(item => item.getAnimations()
+        .some(animation => animation.pending || animation.playState === 'running'))) {
         frame = requestAnimationFrame(update);
       }
     }
@@ -95,6 +104,7 @@ function ToastCards({ state }: { state: DesktopToastState }) {
   const [shown, setShown] = useState<DesktopNotificationCard[]>([]);
   const host = useRef<HTMLDivElement>(null);
   const capacity = Math.max(0, Math.floor((height + gap) / (cardHeight + gap)));
+  const processingId = state.action?.cardId;
   const time = new Intl.DateTimeFormat(state.language, { hour: 'numeric', minute: '2-digit' });
 
   useEffect(() => {
@@ -109,8 +119,8 @@ function ToastCards({ state }: { state: DesktopToastState }) {
   }, [scale]);
 
   useLayoutEffect(() => {
-    setShown(current => visibleCards(current, state.cards, capacity));
-  }, [state.cards, capacity]);
+    setShown(current => visibleCards(current, state.cards, capacity, processingId));
+  }, [state.cards, capacity, processingId]);
   useCardRegions(host, state.generation);
 
   function click(id: string) {
@@ -121,16 +131,22 @@ function ToastCards({ state }: { state: DesktopToastState }) {
   return <div ref={host} className="hub work-toast-stack" data-theme={state.theme} style={stackStyle}>
     {shown.map((card, index) => {
       const dismissing = !state.cards.some(item => item.id === card.id);
+      const processing = processingId === card.id;
+      const unavailable = Boolean(state.action) && !processing;
+      const presentation = processing ? ' processing' : unavailable ? ' unavailable' : '';
       return <div className="work-toast-slot" key={card.id} style={{ bottom: index * (cardHeight + gap) }}>
-        <button type="button" className={'work-toast-card' + (dismissing ? ' dismissing' : '')}
-          disabled={dismissing} onClick={() => click(card.id)}
-          onAnimationEnd={() => {
-            if (dismissing) setShown(current => visibleCards(current.filter(item => item.id !== card.id), state.cards, capacity));
+        <button type="button" className={'work-toast-card' + presentation + (dismissing ? ' dismissing' : '')}
+          disabled={dismissing || Boolean(state.action)} onClick={() => click(card.id)}
+          onAnimationEnd={event => {
+            if (dismissing && event.target === event.currentTarget) {
+              setShown(current => visibleCards(current.filter(item => item.id !== card.id), state.cards, capacity, processingId));
+            }
           }}>
           <span className="work-toast-heading">
-            <span aria-hidden="true"><StatusMarker state={card.marker} /></span>
+            <span aria-hidden="true">{processing ? <span className="work-toast-spinner" /> : <StatusMarker state={card.marker} />}</span>
             <span>{card.heading}</span>
-            <time dateTime={new Date(card.completedAt).toISOString()}>{time.format(card.completedAt)}</time>
+            {processing ? <span className="work-toast-processing-label">{t('desktopNotifications.processing')}</span>
+              : <time dateTime={new Date(card.completedAt).toISOString()}>{time.format(card.completedAt)}</time>}
           </span>
           <strong className="work-toast-name" title={card.titleTooltip}>{card.title}</strong>
           {card.context && <span className="work-toast-context" title={card.context}>{card.context}</span>}

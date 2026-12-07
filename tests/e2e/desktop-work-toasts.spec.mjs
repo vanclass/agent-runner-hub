@@ -9,6 +9,7 @@ test('desktop notification cards stay stacked, promote overflow and dismiss by s
     let state;
     window.toastFixture = {
       ready: false, clicks: [], regions: [],
+      processing(cardId) { this.update({ ...state, action: cardId ? { cardId } : null }); },
       useKorean() {
         this.update({ ...state, language: 'ko',
           cards: state.cards.map(card => ({ ...card, heading: card.id === 'project' ? '프로젝트 관리' : '작업 완료' })) });
@@ -62,10 +63,52 @@ test('desktop notification cards stay stacked, promote overflow and dismiss by s
   await expect(cards.first().locator('.status-dot.idle')).toBeVisible();
   await expect(cards.first().locator('time')).toHaveAttribute('datetime', new Date(completedAt).toISOString());
   await expect(cards.first()).toHaveCSS('background-color', 'rgb(17, 18, 20)');
-  await expect.poll(() => page.evaluate(() => window.toastFixture.regions))
-    .toEqual([{ left: 0, top: 105, right: 320, bottom: 195, radius: 6 },
-      { left: 0, top: 7, right: 320, bottom: 97, radius: 6 }]);
+  const originalBorder = await cards.first().evaluate(card => getComputedStyle(card).borderColor);
+  const regions = () => page.evaluate(() => window.toastFixture.regions);
+  const stableRegions = [{ left: 0, top: 105, right: 320, bottom: 195, radius: 6 },
+    { left: 0, top: 7, right: 320, bottom: 97, radius: 6 }];
+  await expect.poll(regions).toEqual(stableRegions);
 
+  await page.evaluate(() => window.toastFixture.processing('work-1'));
+  const spinner = cards.first().locator('.work-toast-spinner');
+  await expect(spinner).toHaveCSS('animation-name', 'work-toast-spin');
+  await expect(cards.first().locator('time')).toHaveCount(0);
+  await expect(cards.first()).toContainText('Processing');
+  await expect(cards.first()).toHaveClass(/\bprocessing\b/);
+  await expect(cards.last()).toHaveClass(/\bunavailable\b/);
+  await expect(cards.first()).toBeDisabled();
+  await expect(cards.last()).toBeDisabled();
+  await expect(cards.first()).not.toHaveCSS('background-color', 'rgb(17, 18, 20)');
+  await expect(cards.first()).not.toHaveCSS('border-top-color', originalBorder);
+  await cards.last().hover();
+  await expect(cards.last()).toHaveCSS('background-color', 'rgb(21, 22, 25)');
+  await cards.evaluateAll(elements => elements.forEach(card => card.click()));
+  expect(await page.evaluate(() => window.toastFixture.clicks)).toEqual([]);
+  await expect.poll(positions).toEqual([105, 7]);
+  await expect.poll(regions).toEqual(stableRegions);
+  expect(await page.evaluate(async () => {
+    const nativeBounds = HTMLButtonElement.prototype.getBoundingClientRect;
+    let measured = 0;
+    HTMLButtonElement.prototype.getBoundingClientRect = function () { measured++; return nativeBounds.call(this); };
+    try {
+      for (let frame = 0; frame < 5; frame++) await new Promise(requestAnimationFrame);
+      return measured;
+    } finally { delete HTMLButtonElement.prototype.getBoundingClientRect; }
+  })).toBe(0);
+  await page.evaluate(() => window.toastFixture.useKorean());
+  await expect(cards.first()).toContainText('처리 중');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await expect(spinner).toHaveCSS('animation-name', 'none');
+  await page.evaluate(() => window.toastFixture.processing('project'));
+  await page.setViewportSize({ width: 320, height: 100 });
+  await expect(cards).toHaveCount(1);
+  await expect(cards.first()).toContainText('프로젝트 관리');
+  await expect(cards.first()).toContainText('처리 중');
+  await page.setViewportSize({ width: 320, height: 195 });
+  await expect.poll(positions).toEqual([105, 7]);
+  await page.evaluate(() => window.toastFixture.processing(null));
+  await expect(cards.first().locator('time')).toBeVisible();
+  await expect(cards.last()).toBeEnabled();
   await cards.first().click();
   await expect.poll(positions).toEqual([105, 7]);
   await expect(cards.last()).toContainText('Review');

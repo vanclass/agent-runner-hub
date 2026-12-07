@@ -52,8 +52,7 @@ export function useWorkNotificationPopups(dismiss: DesktopNotificationQueue['dis
           if (isCurrent() && sessions.get(tabId)) select(tabId);
         }
         if (config?.url && (!sendRevision || copied)) {
-          // The browser waits independently of the card's dismissal.
-          void invoke('work_completion_url', { url: config.url, revision: sendRevision }).catch(failure => {
+          await invoke('work_completion_url', { url: config.url, revision: sendRevision }).catch(failure => {
             if (failure && typeof failure.code === 'string' && typeof failure.cause === 'string') {
               report({ operation: 'completion-url', code: failure.code, cause: failure.cause });
             } else report({ operation: 'completion-url', code: 'WORK_POPUP_BROWSER_FAILED', cause: 'Browser action rejected' });

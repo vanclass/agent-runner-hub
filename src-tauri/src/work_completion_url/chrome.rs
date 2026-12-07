@@ -102,6 +102,12 @@ fn same_text(actual: &str, expected: &str) -> bool {
     actual == expected || logical_lines(actual) == logical_lines(expected)
 }
 
+fn empty_composer(value: &str, read_range: impl FnOnce() -> Option<String>) -> bool {
+    // Chrome can expose the empty editor's placeholder line break as text.
+    value.is_empty() || (matches!(value, "\n" | "\r\n")
+        && read_range().is_some_and(|text| matches!(text.as_str(), "" | "\n" | "\r\n")))
+}
+
 fn matches_revision(observed: Option<&str>, read_range: impl FnOnce() -> Option<String>, expected: &str) -> bool {
     if let Some(observed) = observed {
         if same_text(observed, expected) { return true; }
@@ -569,7 +575,8 @@ fn submit(uia: &Automation, hwnd: HWND, window: &IUIAutomationElement, url: &Url
     }).ok_or(waiting)?;
 
     let draft = unsafe { pattern.CurrentValue().map_err(|_| NOT_READY)? };
-    if !draft.is_empty() || uia.send_buttons(&document).map_err(|_| NOT_READY)?
+    let draft = String::try_from(&draft).map_err(|_| NOT_READY)?;
+    if !empty_composer(&draft, || range_text(&edit)) || uia.send_buttons(&document).map_err(|_| NOT_READY)?
         .iter().any(|button| visible(button) && enabled(button)) {
         return Err(HAS_DRAFT);
     }
@@ -610,9 +617,22 @@ fn invoke_send(uia: &Automation, hwnd: HWND, window: &IUIAutomationElement, url:
 #[cfg(test)]
 mod tests {
     use super::{
-        displayed_address_matches, identify_renderer, matches_revision, same_text,
+        displayed_address_matches, empty_composer, identify_renderer, matches_revision, same_text,
         selected_address_matches, web_url, Url,
     };
+
+    #[test]
+    fn empty_composer_accepts_one_placeholder_line_break() {
+        assert!(empty_composer("", || panic!("Empty Value needs no fallback")));
+        assert!(empty_composer("\n", || Some("\n".into())));
+        assert!(empty_composer("\r\n", || Some("".into())));
+        assert!(!empty_composer("\n", || None));
+        assert!(!empty_composer("\n", || Some("draft\n".into())));
+        assert!(!empty_composer("\n", || Some("\n\n".into())));
+        for value in ["draft", " ", "\n\n", "\u{200b}"] {
+            assert!(!empty_composer(value, || Some("".into())));
+        }
+    }
 
     #[test]
     fn submission_document_prefers_the_matching_renderer_among_visible_documents() {

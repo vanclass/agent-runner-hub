@@ -440,6 +440,7 @@
     "invalidConversation": "Enter a ChatGPT conversation URL, including a conversation inside a Project."
   },
   "desktopNotifications": {
+    "processing": "Processing",
     "exportCompleted": "Workload Export Complete",
     "showExportedFile": "Click to show in File Explorer",
     "title": "Notification Popups",

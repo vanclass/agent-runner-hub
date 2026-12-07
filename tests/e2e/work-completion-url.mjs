@@ -256,7 +256,26 @@ export function registerWorkCompletionUrl({ test, expect, transport, configure, 
     const revision = '  exact-revision  ';
     await completion(40, revision);
     await runner(page, 1);
-    await clickAndCheck([copy(revision), activate, browser(conversation, revision)]);
+    await page.evaluate(() => { window.exportFixture.holdAction = 'work_completion_url'; });
+    const click = () => page.evaluate(() => {
+      const { cards, settings } = window.exportFixture;
+      return window.exportEvent('desktop-notification-clicked', { id: cards[0].id, generation: settings.generation });
+    });
+    const [running] = await cards();
+    const expected = [copy(revision), activate, browser(conversation, revision)];
+    await click();
+    await expect.poll(actions).toEqual(expected);
+    await expect.poll(() => page.evaluate(() => window.exportFixture.action)).toEqual({ cardId: running.id });
+    await click();
+    expect(await cards()).toEqual([running]);
+    expect(await actions()).toEqual(expected);
+    await page.evaluate(() => {
+      window.exportFixture.holdAction = null;
+      window.exportFixture.finishAction();
+    });
+    await expect.poll(cards).toEqual([]);
+    await expect.poll(() => page.evaluate(() => window.exportFixture.action)).toBeNull();
+    await page.evaluate(() => { window.exportFixture.actions = []; });
     await page.evaluate(() => { window.exportFixture.clipboardRejected = true; });
     await completion(50, 'clipboard-failure');
     await clickAndCheck([copy('clipboard-failure'), activate]);

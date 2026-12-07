@@ -32,7 +32,7 @@ export type DesktopNotification = {
   completedAt: number;
   runner?: string;
   content: () => NotificationContent;
-  onClick: (click: { report: (failure: PopupFailure) => void; isCurrent: () => boolean }) => void | Promise<void>;
+  onClick: (click: { report: (failure: PopupFailure) => void; isCurrent: () => boolean }) => Promise<void>;
 };
 
 export type DesktopNotificationQueue = {
@@ -41,12 +41,14 @@ export type DesktopNotificationQueue = {
 };
 
 type ToastClick = { id: string; generation: number };
+type QueueState = { cards: readonly DesktopNotification[]; executing: DesktopNotification | null };
 
 export type DesktopToastState = {
   theme: 'light' | 'black';
   language: 'en' | 'ko';
   generation: number;
   cards: readonly DesktopNotificationCard[];
+  action: { cardId: string | null } | null;
 };
 
 export function desktopNotificationsAvailable() {
@@ -56,7 +58,14 @@ export function desktopNotificationsAvailable() {
 export function useDesktopNotifications(theme: DesktopToastState['theme'], language: DesktopToastState['language'],
   preferences: Pick<HubPreferences, 'desktopNotificationPopups' | 'desktopNotificationDisplay' |
     'desktopNotificationDisplayName' | 'setDesktopNotificationPopups' | 'setDesktopNotificationDisplay'>, log: HubLog) {
-  const [cards, setCards] = useState<DesktopNotification[]>([]);
+  const [queue, setQueue] = useState<QueueState>({ cards: [], executing: null });
+  const currentQueue = useRef(queue);
+  const updateQueue = useCallback((next: QueueState) => {
+    // Native clicks can arrive between React commits.
+    currentQueue.current = next;
+    setQueue(next);
+  }, []);
+  const { cards, executing } = queue;
   const [listening, setListening] = useState(false);
   const [ready, setReady] = useState(false);
   const [opened, setOpened] = useState(false);
@@ -67,12 +76,13 @@ export function useDesktopNotifications(theme: DesktopToastState['theme'], langu
     displayName: preferences.desktopNotificationDisplayName, generation: 0,
   }));
   const applied = useRef<Promise<boolean>>();
-  const context = useRef({ cards, settings });
-  context.current = { cards, settings };
+  const currentSettings = useRef(settings);
+  currentSettings.current = settings;
   const failures = useRef(new Map<string, string>());
   const report = useCallback((failure: PopupFailure, native = false, clicked?: DesktopNotification) => {
     const { operation, code, cause, monitor } = failure;
-    const { cards, settings } = context.current;
+    const { cards } = currentQueue.current;
+    const settings = currentSettings.current;
     const card = clicked ?? cards[0];
     const destination = ['Display', (native ? failure.display : settings.display) ?? 'primary',
       monitor ?? settings.displayName].filter(Boolean).join('/');
@@ -85,17 +95,15 @@ export function useDesktopNotifications(theme: DesktopToastState['theme'], langu
   }, [log]);
 
   const dismiss = useCallback<DesktopNotificationQueue['dismiss']>(matches => {
-    setCards(current => {
-      const retained = current.filter(card => !matches(card));
-      return retained.length === current.length ? current : retained;
-    });
-  }, []);
+    const { cards, executing } = currentQueue.current;
+    const retained = cards.filter(card => card === executing || !matches(card));
+    if (retained.length !== cards.length) updateQueue({ cards: retained, executing });
+  }, [updateQueue]);
 
   useEffect(() => {
     if (!desktopNotificationsAvailable()) return;
     let active = true;
     const main = { target: { kind: 'WebviewWindow', label: 'main' } } as const;
-    const clicks = new WeakSet<DesktopNotification>();
     const listeners = [
       listen<PopupFailure>(toastFailure, ({ payload }) => { if (active) report(payload, true); }, main),
       listen(toastReady, () => {
@@ -106,19 +114,20 @@ export function useDesktopNotifications(theme: DesktopToastState['theme'], langu
         setReady(true);
       }, main),
       listen<ToastClick>(toastClicked, async ({ payload }) => {
-        const isCurrent = () => active && context.current.settings.enabled
-          && payload.generation === context.current.settings.generation;
-        if (!isCurrent()) return;
-        const card = context.current.cards.find(card => card.id === payload.id);
-        if (!card || clicks.has(card)) return;
-        clicks.add(card);
+        const isCurrent = () => active && currentSettings.current.enabled
+          && payload.generation === currentSettings.current.generation;
+        const { cards, executing } = currentQueue.current;
+        if (executing || !isCurrent()) return;
+        const card = cards.find(card => card.id === payload.id);
+        if (!card) return;
+        updateQueue({ cards, executing: card });
         const reportClick = (failure: PopupFailure) => report(failure, false, card);
         try {
           await card.onClick({ report: reportClick, isCurrent });
         } catch {
           reportClick({ operation: 'handle-click', code: 'WORK_POPUP_CLICK_ACTION_FAILED', cause: 'Notification action rejected' });
         } finally {
-          if (active) dismiss(item => item === card);
+          updateQueue({ cards: currentQueue.current.cards.filter(item => item !== card), executing: null });
         }
       }, main),
     ];
@@ -135,7 +144,7 @@ export function useDesktopNotifications(theme: DesktopToastState['theme'], langu
       readyTimer.current = undefined;
       for (const listener of listeners) void listener.then(stop => stop()).catch(() => {});
     };
-  }, [dismiss, report]);
+  }, [report, updateQueue]);
 
   useEffect(() => {
     if (!listening) return;
@@ -154,6 +163,7 @@ export function useDesktopNotifications(theme: DesktopToastState['theme'], langu
       if (!active || !configured) return;
       if (ready && opened) {
         const state: DesktopToastState = { theme, language, generation: settings.generation,
+          action: executing ? { cardId: cards.includes(executing) ? executing.id : null } : null,
           cards: cards.map(({ id, completedAt, content }) => ({ id, completedAt, ...content() })) };
         void emitTo({ kind: 'WebviewWindow', label: toastWindow }, toastState, state).then(() => {
           failures.current.delete('send-cards');
@@ -162,7 +172,7 @@ export function useDesktopNotifications(theme: DesktopToastState['theme'], langu
         opening.current = true;
         readyTimer.current = window.setTimeout(() => {
           readyTimer.current = undefined;
-          if (preferences.desktopNotificationPopups && context.current.cards.length) report({
+          if (preferences.desktopNotificationPopups && currentQueue.current.cards.length) report({
             operation: 'await-ready', code: 'WORK_POPUP_NOT_READY', cause: 'Toast renderer did not acknowledge readiness',
           });
         }, readyDeadlineMs);
@@ -178,19 +188,20 @@ export function useDesktopNotifications(theme: DesktopToastState['theme'], langu
       }
     });
     return () => { active = false; };
-  }, [cards, theme, language, listening, opened, ready, settings, preferences, report]);
+  }, [cards, executing, theme, language, listening, opened, ready, settings, preferences, report]);
 
   const show = useCallback<DesktopNotificationQueue['show']>(notice => {
     if (desktopNotificationsAvailable() && preferences.desktopNotificationPopups) {
-      setCards(current => current.some(card => card.id === notice.id) ? current : [...current, notice]);
+      const { cards, executing } = currentQueue.current;
+      if (!cards.some(card => card.id === notice.id)) updateQueue({ cards: [...cards, notice], executing });
     }
-  }, [preferences]);
+  }, [preferences, updateQueue]);
   return {
     show, dismiss, settings,
     setEnabled(enabled: boolean) {
       if (enabled === preferences.desktopNotificationPopups) return;
       preferences.setDesktopNotificationPopups(enabled);
-      if (!enabled) setCards([]);
+      if (!enabled) updateQueue({ ...currentQueue.current, cards: [] });
       setSettings(current => ({
         ...current, enabled: preferences.desktopNotificationPopups, generation: current.generation + (enabled ? 0 : 1),
       }));

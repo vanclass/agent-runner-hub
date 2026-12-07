@@ -51,7 +51,7 @@ export function useHubProjectManagement(log: HubLog, dispatch: DispatchNotificat
             heading: t('project.title'), title: projectResultText(item.effect, item.project, item.outcome),
             marker: item.outcome === 'unverified' ? 'unknown'
               : ['required', 'partial'].includes(item.outcome) ? 'attention' : 'failed',
-          }), onClick: () => { void select(item.identity).catch(() => {}); } } });
+          }), onClick: () => select(item.identity) } });
         }
         const waiting = new Set(payload.requests.map(item => item.identity));
         const requestFailures = new Set(payload.requestFailures.map(item => item.requestNoticeId));

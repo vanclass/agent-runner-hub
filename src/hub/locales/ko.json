@@ -440,6 +440,7 @@
     "invalidConversation": "ChatGPT 대화 URL을 입력하세요. 프로젝트 내 대화도 사용할 수 있습니다."
   },
   "desktopNotifications": {
+    "processing": "처리 중",
     "exportCompleted": "워크로드 내보내기 완료",
     "showExportedFile": "클릭하여 탐색기에서 파일 보기",
     "title": "알림 팝업",
