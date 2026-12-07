@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { startProtocol } from '../protocol.mjs';
 import { BlockedPrerequisite } from '../case.mjs';
+import { startupMs } from '../limits.mjs';
 import { command } from '../../../.project-config/managed/web-app-tauri/native/process.mjs';
 
 export function isolatedEnvironment(attempt, port, presentation = 'background') {
@@ -37,7 +38,7 @@ export async function startOwner(root, executable, attempt, port, budgetMs, pres
   catch {
     const built = await command('/usr/bin/xcrun', ['swiftc', '-swift-version', '5',
       path.join(root, 'tools/native-probe/platforms/macos-owner.swift'), '-o', binary],
-    attempt, AbortSignal.timeout(budgetMs), {});
+    attempt, AbortSignal.timeout(startupMs), {});
     if (built.code) throw new BlockedPrerequisite('Xcode Swift native owner compilation failed: ' + built.output);
   }
   const owner = await startProtocol(binary, [executable, String(port), String(budgetMs), presentation, attempt],
