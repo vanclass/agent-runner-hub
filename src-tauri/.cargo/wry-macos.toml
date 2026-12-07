@@ -1,0 +1,3 @@
+# Keep the WKWebView file-only drag patch out of the Windows dependency graph.
+[patch.crates-io]
+wry = { path = "vendor/wry" }

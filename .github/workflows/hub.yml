@@ -62,7 +62,7 @@ jobs:
           cache: npm
       - name: Install locked frontend dependencies
         run: npm ci --no-audit --no-fund
-      - name: Build and exercise the actual Hub with the isolated Wry candidate
+      - name: Build and exercise the Hub with the macOS Wry patch
         timeout-minutes: 38
         run: |
           set -o pipefail

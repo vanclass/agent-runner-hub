@@ -51,9 +51,14 @@ export function bindLogTextDrag(host: HTMLElement, readSelection: (event: MouseE
     transfer.setData('text/plain', text);
     transfer.effectAllowed = 'copy';
     clearPreview?.();
-    const preview = textPreview(text);
-    transfer.setDragImage(preview, 6, 6);
-    if (windowsWebView()) clearPreview = followTextDrag(preview);
+    // An element drag with a detached canvas ends early in WKWebView.
+    const nativeRunnerImage = armed.source && (window as Window & { __HUB_NATIVE_RUNNER_DRAG_IMAGE__?: boolean })
+      .__HUB_NATIVE_RUNNER_DRAG_IMAGE__;
+    if (!nativeRunnerImage) {
+      const preview = textPreview(text);
+      transfer.setDragImage(preview, 6, 6);
+      if (windowsWebView()) clearPreview = followTextDrag(preview);
+    }
     // The browser owns the payload and bitmap after dragstart.
     reset();
   }, options);

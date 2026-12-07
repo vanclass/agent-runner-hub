@@ -339,21 +339,20 @@ WKWebView default editing or native file delivery.
 [Apple Silicon acceptance evidence](../../reports/report_553.md#4-validation-evidence)
 verifies trusted drag initiation, insertion at the intended caret, source
 selection preservation through the drop, and Undo/Redo in Single Entry. The
-[Runner comparison](../../reports/report_560.md#4-validation-evidence)
-verifies the same editing behavior for the staged Wry candidate with
-Runner's detached canvas suppressed. The detached canvas case ended early.
-The earlier independent-window captures leave moving preview readability
-unverified. The Wry correction remains experimental.
-The probe covers the display region over the owned Hub. External preview,
-Escape cancellation while held, and Finder ingress require separate evidence.
+[Runner evidence](../../reports/report_562.md#4-validation-evidence) verifies
+the same editing behavior with the native default image. The probe exercises
+the production image selection and separately attempts held display crops.
+The owned-window images may omit the native drag layer, and a refused crop
+leaves display evidence unavailable. Readability, translucency and held
+cursor badges require compositor observation. External preview, Escape
+cancellation while held, and Finder ingress require separate evidence.
 
-The experiment uses the
-[file-only Wry patch](../../tests/native/macos_drag_fixture/wry-file-only.patch)
-applied to a disposable copy of the resolved Wry crate. Keep its upstream
-license files with the copy. Apply the Cargo source override only in the
-macOS validation invocation and resolve the ordinary Windows graph separately.
-Dependency resolution for both Darwin targets establishes source selection.
-Compilation and interaction require native evidence.
+The production [file-only Wry patch](../../src-tauri/vendor/wry/src/wkwebview/drag_drop.rs)
+is applied to vendored Wry 0.57.4 alongside the upstream licenses. The
+[Cargo override](../../src-tauri/.cargo/wry-macos.toml) is selected by macOS
+backend staging and the macOS portable BuildWeave CI consumer. Windows keeps
+registry Wry. Dependency resolution establishes source selection. Compilation
+and interaction require native evidence.
 
 For text placement, record the real instruction textarea's viewport rectangle,
 the trusted drag coordinates in that rectangle's coordinate system, and the

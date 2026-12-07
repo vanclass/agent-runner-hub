@@ -3,7 +3,7 @@ private var hubDragFixture: HubDragFixture?
 
 private final class HubDragFixture {
     private let view: WKWebView
-    private let cases = ["runner-default", "runner-connected"]
+    private let cases = ["runner-default"]
     private var results: [String: [String]] = [:]
     private var failures: [String] = []
 
@@ -182,19 +182,14 @@ private final class HubDragFixture {
                            && (drops.first?["observedAt"] as? Double ?? 0) >= (releaseAt ?? .infinity),
                            "\(name)-held-through-release")
                 let images = starts.first?["imageCalls"] as? [[String: Any]] ?? []
-                let defaults = name == "runner-default"
-                let imageMatches = images.count == 1 && images.first?["tag"] as? String == "CANVAS"
-                    && images.first?["suppressed"] as? Bool == defaults
-                    && images.first?["connected"] as? Bool == !defaults
                 let types = starts.first?["types"] as? [String] ?? []
                 self.check(starts.count == 1 && starts.first?["sourceHit"] as? Bool == true
                            && starts.first?["defaultPrevented"] as? Bool == false
-                           && starts.first?["text"] as? String == text && imageMatches
+                           && starts.first?["text"] as? String == text && images.isEmpty
                            && types == ["text/plain"],
                            "\(name)-drag-source-and-image")
                 self.check(starts.first?["sourceArmedAtStart"] as? Bool == true
-                           && state["sourceArmed"] as? Bool == false
-                           && state["connectedImage"] as? Bool == false, "\(name)-temporary-source-cleanup")
+                           && state["sourceArmed"] as? Bool == false, "\(name)-temporary-source-cleanup")
                 let landed = drops.first.map { drop in
                     abs((drop["x"] as? Double ?? -.infinity) - client["x"]!) <= 3
                         && abs((drop["y"] as? Double ?? -.infinity) - client["y"]!) <= 3

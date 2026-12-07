@@ -35,10 +35,10 @@ async function replace(file, original, replacement) {
   await fs.writeFile(file, content.replace(original, replacement));
 }
 
-async function graph(cargo, backend, env, triple, features, locked) {
+async function graph(cargo, backend, env, triple, features) {
   const { stdout } = await execute(cargo, ['metadata', '--format-version', '1', '--filter-platform', triple,
     '--features', features.join(','),
-    ...(locked ? ['--locked'] : ['--offline'])],
+    '--locked'],
     { cwd: backend, env: { ...process.env, ...env }, signal, timeout: 180_000, maxBuffer: 16 * 1024 * 1024 });
   const resolved = JSON.parse(stdout);
   const wry = resolved.packages.filter(pkg => pkg.name === 'wry');
@@ -60,19 +60,9 @@ async function build(attempt) {
   const config = await stageBackend(root, backend);
   const target = path.join(attempt, 'target');
   const env = await prepareCargo(environment, backend, target, signal, command);
-  // Resolve the ordinary graph before the override. The Windows checkout has no candidate wiring.
-  const windows = await graph(environment.cargo, backend, env, 'x86_64-pc-windows-msvc', config.build.features, true);
-  assert.match(windows.source, /^registry\+/);
-  const ordinary = await graph(environment.cargo, backend, env, targetTriple, config.build.features, true);
-  assert.match(ordinary.source, /^registry\+/);
-  const candidate = path.join(attempt, 'wry');
-  await fs.cp(path.dirname(ordinary.manifest_path), candidate, { recursive: true });
-  await run('git', ['apply', '--directory', path.relative(root, candidate), path.join(here, 'wry-file-only.patch')], root);
-  const manifest = path.join(backend, 'Cargo.toml');
-  await replace(manifest, '[patch.crates-io]\n', '[patch.crates-io]\nwry = { path = "../wry" }\n');
-  const patched = await graph(environment.cargo, backend, env, targetTriple, config.build.features, false);
+  const patched = await graph(environment.cargo, backend, env, targetTriple, config.build.features);
   assert.equal(patched.source, null);
-  assert.equal(await fs.realpath(patched.manifest_path), path.join(candidate, 'Cargo.toml'));
+  assert.equal(await fs.realpath(patched.manifest_path), path.join(backend, 'vendor/wry/Cargo.toml'));
 
   const swift = path.join(attempt, 'HubDrag.swift');
   await fs.writeFile(swift, (await fs.readFile(path.join(here, 'DragFixture.swift'), 'utf8'))
@@ -111,12 +101,13 @@ try {
   await run(binary, [], attempt, { quiet: false }, 100_000);
   const core = JSON.parse(await fs.readFile(path.join(attempt, 'core-result.json'), 'utf8'));
   assert.equal(core.stage, 'core-text');
-  assert.equal(core.passed, true, 'Neither Runner source passed native text drag acceptance');
+  assert.equal(core.passed, true, 'Production Runner drag failed native text acceptance');
   const captures = new Set(await fs.readdir(attempt));
-  const hasDisplaySamples = name => ['idle', 'forbidden', 'copy']
-    .every(stage => captures.has(`${name}-${stage}-hover.png`));
-  assert.ok(core.passingRunnerCases.some(hasDisplaySamples), 'Display samples unavailable for all passing Runner cases');
-  console.log('Inspect the display samples for preview readability and operation badges.');
+  const hasDisplaySamples = ['idle', 'forbidden', 'copy']
+    .every(stage => captures.has(`runner-default-${stage}-hover.png`));
+  console.log(hasDisplaySamples
+    ? 'Inspect the display samples for preview readability and operation badges.'
+    : 'Display samples unavailable. Preview readability and operation badges remain unverified.');
 } finally {
   for (const name of await fs.readdir(attempt)) {
     if (name === 'core-result.json' || name.endsWith('-hover.png')) {

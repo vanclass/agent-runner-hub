@@ -38,6 +38,11 @@ export async function stageBackend(root, destination, { platform = process.platf
     }
   }
   await copy(source, destination);
+  if (platform === 'macos') {
+    const configFolder = path.join(destination, '.cargo');
+    const wry = await fs.readFile(path.join(configFolder, 'wry-macos.toml'), 'utf8');
+    await fs.appendFile(path.join(configFolder, 'config.toml'), '\n' + wry);
+  }
   let config = JSON.parse(await fs.readFile(path.join(destination, 'tauri.conf.json'), 'utf8'));
   if (platform !== 'android') {
     const overlay = path.join(destination, platform === 'macos' ? 'tauri.macos.conf.json' : 'tauri.windows.conf.json');

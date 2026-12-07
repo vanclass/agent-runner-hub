@@ -86,6 +86,10 @@ pub fn run() {
                     window = window.disable_drag_drop_handler()
                         .initialization_script("window.__HUB_WEBVIEW2_FILE_DROP__ = true;");
                 }
+                #[cfg(target_os = "macos")]
+                if config.label == "main" {
+                    window = window.initialization_script("window.__HUB_NATIVE_RUNNER_DRAG_IMAGE__ = true;");
+                }
                 if config.label == "main" && instance.is_transient() {
                     window = window.title(instance.title("AgentRunnerHub", "en"));
                 }

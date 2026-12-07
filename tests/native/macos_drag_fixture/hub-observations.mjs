@@ -18,7 +18,6 @@ let tab;
 let trial;
 let imageCalls;
 let sourceArmedAtStart;
-let connectedImage;
 
 const sourceHit = target => target instanceof Element && !!target.closest('.terminal-host .xterm-screen');
 
@@ -28,22 +27,9 @@ window.addEventListener('dragstart', event => {
   const transfer = event.dataTransfer;
   const setDragImage = transfer.setDragImage;
   transfer.setDragImage = function (image, x, y) {
-    const suppressed = trial === 'runner-default';
-    if (!suppressed) {
-      image.setAttribute('aria-hidden', 'true');
-      Object.assign(image.style, { position: 'fixed', zIndex: '1000', pointerEvents: 'none',
-        left: Math.max(0, Math.min(event.clientX - x, innerWidth - image.width)) + 'px',
-        top: Math.max(0, Math.min(event.clientY - y, innerHeight - image.height)) + 'px' });
-      document.body.append(image);
-      connectedImage = image;
-    }
-    imageCalls.push({ suppressed, connected: image.isConnected, tag: image.tagName });
-    if (!suppressed) setDragImage.call(this, image, x, y);
+    imageCalls.push({ connected: image.isConnected, tag: image.tagName });
+    setDragImage.call(this, image, x, y);
   };
-}, { capture: true });
-window.addEventListener('dragend', () => {
-  connectedImage?.remove();
-  connectedImage = undefined;
 }, { capture: true });
 
 getCurrentWindow().onDragDropEvent(event => {
@@ -117,8 +103,6 @@ window.hubDragObservation = {
   selectRunner: () => find(`.runner-row[data-runner-id="${CSS.escape(tab)}"] .nav-row`).click(),
   prepareCase(name) {
     trial = undefined;
-    connectedImage?.remove();
-    connectedImage = undefined;
     const editor = composer();
     if (find('dialog[open]')) return { pending: 'a Hub dialog is blocking the composer' };
     if (!editor || editor.disabled || editor.readOnly) return { pending: 'the composer is not writable' };
@@ -154,7 +138,6 @@ window.hubDragObservation = {
       focused: document.activeElement === editor,
       selection: runner('drag-selection'),
       sourceArmed: runnerSourceArmed(),
-      connectedImage: !!connectedImage?.isConnected,
       owner: find('.runner-row.active')?.dataset.runnerId ?? 'single-entry',
       paths: [...document.querySelectorAll('.attachment-composer .attachment-open')].map(button => button.title),
       nativeDrops: [...nativeDrops], events: [...events] };

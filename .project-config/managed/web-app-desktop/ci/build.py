@@ -1,12 +1,15 @@
 """Consume the reviewed portable package and archive the exact CI publication."""
 import argparse
+from contextlib import nullcontext
 import hashlib
 import json
 import os
 from pathlib import Path
+from shutil import which
 import subprocess
 import sys
 import tarfile
+from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
 
@@ -36,11 +39,30 @@ def install(root, package, project_id, target):
 def build(root, target):
     command = [sys.executable, "-B", str(APP / "run.pyz"),
                "--build", "web-app", "--target", target, "--prepare", "--json"]
-    # communicate() closes stdin before settlement, which requests cancellation.
-    with subprocess.Popen(command, cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
-        output = child.stdout.read()
-        if child.wait():
-            raise subprocess.CalledProcessError(child.returncode, command)
+    cargo_shim = TemporaryDirectory(prefix="hub-macos-cargo-") if target == "macos-tauri" else nullcontext()
+    with cargo_shim as directory:
+        env = None
+        if directory is not None:
+            cargo = which("cargo")
+            if cargo is None:
+                raise RuntimeError("The macOS CI build requires Cargo on PATH.")
+            # Portable BuildWeave owns its backend staging. Resolve the patch from that copy.
+            shim = Path(directory) / "cargo"
+            shim.write_text(
+                '#!/bin/sh\n'
+                'if [ -f .cargo/wry-macos.toml ]; then\n'
+                '  exec "$HUB_CI_CARGO" --config "$PWD/.cargo/wry-macos.toml" "$@"\n'
+                'fi\n'
+                'exec "$HUB_CI_CARGO" "$@"\n',
+                encoding="utf-8", newline="\n",
+            )
+            shim.chmod(0o700)
+            env = {**os.environ, "HUB_CI_CARGO": cargo, "PATH": directory + os.pathsep + os.environ["PATH"]}
+        # communicate() closes stdin before settlement, which requests cancellation.
+        with subprocess.Popen(command, cwd=root, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+            output = child.stdout.read()
+            if child.wait():
+                raise subprocess.CalledProcessError(child.returncode, command)
     return json.loads(output)
 
 
