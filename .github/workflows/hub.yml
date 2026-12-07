@@ -1,12 +1,18 @@
 name: Hub development checks
 on:
   workflow_dispatch:
+    inputs:
+      macos_drag_probe:
+        description: Run only the Apple Silicon macOS drag feasibility probe
+        type: boolean
+        default: false
   push:
   pull_request:
 permissions:
   contents: read
 jobs:
   hub:
+    if: ${{ !inputs.macos_drag_probe }}
     strategy:
       fail-fast: false
       matrix:
@@ -42,3 +48,41 @@ jobs:
       - name: Check Hub native integration
         timeout-minutes: 30
         run: node tools/hub-native.mjs test
+  macos-drag:
+    if: ${{ inputs.macos_drag_probe }}
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        id: checkout
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Observe owned WKWebView startup and renderer
+        timeout-minutes: 20
+        run: |
+          set -o pipefail
+          mkdir -p temp/native-probe
+          npm run test:native:probe -- --case renderer-probe 2>&1 | tee temp/native-probe/macos-drag-hub.log
+      - name: Record revision, desktop capability and named pasteboard results
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        timeout-minutes: 5
+        run: |
+          set -o pipefail
+          mkdir -p temp/native-probe
+          {
+            git rev-parse HEAD
+            sw_vers
+            uname -m
+            xcrun swift tests/native/macos_drag_preflight.swift
+          } 2>&1 | tee temp/native-probe/macos-drag-host.log
+      - name: Retain macOS drag feasibility evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-drag-${{ github.run_id }}-${{ github.run_attempt }}
+          path: temp/native-probe/
+          retention-days: 7
+          if-no-files-found: error

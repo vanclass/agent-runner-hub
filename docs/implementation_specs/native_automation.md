@@ -301,6 +301,14 @@ session owner retains its shutdown responsibility. macOS compilation, launch,
 persistence isolation, foreground behavior and native runtime acceptance remain
 unverified until exercised on macOS; Windows fixture/source checks cannot establish them.
 
+The [Hub development workflow](../../.github/workflows/hub.yml) offers the manual
+`macos_drag_probe` input on a published ref containing the experiment. It selects
+only Apple Silicon. The job runs the owned nonactivating renderer probe and
+[records desktop permission preflights and named pasteboard results](../../tests/native/macos_drag_preflight.swift).
+The Actions artifact retains the host and build logs and any probe evidence.
+The pasteboard check exercises AppKit file URL reads. Foreground input, Finder
+and WKWebView drop handling require a native drag session.
+
 The evaluated bounded Windows alternative is existing Playwright 1.56.1 over an
 owned WebView2 CDP endpoint with a unique profile and verified loopback listener.
 It has lower protocol fidelity and no stronger nonactivation guarantee. It was not
