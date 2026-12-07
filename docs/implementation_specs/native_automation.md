@@ -308,16 +308,22 @@ stages the actual Hub with its ordinary desktop features, an isolated app data
 directory, and the existing AppKit input driver. The [Runner fixture transport](../../tests/fixtures/runner-transport.mjs)
 supplies the Runner session and log output. Hub log storage, WKWebView editing,
 and Tauri file events use their actual Hub paths. The Actions artifact retains
-trusted drag coordinates, composer and history states, attachment paths and
-owners, and available scoped hover images.
+the stages reached in the log and any resulting core result and scoped hover
+images.
 
 The native driver presents the owned Hub before waiting for renderer readiness.
 It waits for the real Tauri drop listener and the mounted fixture PTY, then
 checks composer and selection geometry on the surface being exercised. A
 readiness timeout identifies the first prerequisite still pending in the log.
-The [previous Apple Silicon run](../../reports/report_543.md#4-validation-evidence)
-compiled the candidate and stopped before input. Native text placement, edit
-history and attachment delivery require evidence from the gesture sequence.
+The [Apple Silicon candidate](../../reports/report_546.md#4-validation-evidence)
+has build and Hub readiness evidence. The native driver reached Single Entry
+selection and composer geometry, then stopped before posting input because
+the WKWebView bounds and DOM viewport failed its coordinate alignment check.
+Native text placement, edit history and attachment delivery still require
+evidence from native gestures. Direct targeting of the visible controls in an
+owned candidate Hub on an interactive Mac can avoid the fixture's coordinate
+conversion. The regular WebDriver DOM drag supplies synthetic events and
+cannot establish WKWebView default editing or native file delivery.
 
 The experiment uses the
 [file-only Wry patch](../../tests/native/macos_drag_fixture/wry-file-only.patch)
