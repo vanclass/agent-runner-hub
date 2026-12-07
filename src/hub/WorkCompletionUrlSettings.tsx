@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { HubDialog } from './HubDialog';
 import { useHubTranslation } from './i18n';
 import { isWorkCompletionTrigger, normalizeWorkCompletionUrl, type WorkCompletionTrigger, type WorkCompletionUrl } from './workCompletionUrl';
@@ -11,6 +11,11 @@ export function WorkCompletionUrlSettings({ owner, lastTrigger, saveTrigger }: {
   const { t } = useHubTranslation();
   const [draft, setDraft] = useState<WorkCompletionUrl>();
   const [invalid, setInvalid] = useState(false);
+  const urlInput = useRef<HTMLInputElement>(null);
+  const focusUrlInput = useCallback(() => {
+    urlInput.current?.focus();
+    urlInput.current?.select();
+  }, []);
   const label = t('completionUrl.title');
   const saved = owner.workCompletionUrl;
   const triggerLabel = (trigger: WorkCompletionTrigger) =>
@@ -23,6 +28,12 @@ export function WorkCompletionUrlSettings({ owner, lastTrigger, saveTrigger }: {
     setDraft(value);
   }
 
+  function close() {
+    // Close while the modal is still mounted so the browser restores opener focus.
+    urlInput.current?.closest('dialog')?.close();
+    setDraft(undefined);
+  }
+
   return <>
     <button type="button" className={`work-url-bookmark${saved?.url ? ' configured' : ''}`}
       aria-label={label} aria-haspopup="dialog" title={saved?.url ? `${saved.url}\n${triggerLabel(saved.trigger)}` : label}
@@ -31,17 +42,18 @@ export function WorkCompletionUrlSettings({ owner, lastTrigger, saveTrigger }: {
         <path d="M4 2.5h8v11L8 11l-4 2.5z" stroke="currentColor" strokeLinejoin="round" fill="none" />
       </svg>
     </button>
-    {draft && <HubDialog className="work-url-dialog" title={label} onClose={() => setDraft(undefined)}>
+    {draft && <HubDialog className="work-url-dialog" title={label} showCloseButton={false}
+      initialFocus={focusUrlInput} onClose={close}>
       <form noValidate onSubmit={event => {
         event.preventDefault();
         const url = normalizeWorkCompletionUrl(draft.url, draft.trigger);
         if (url === undefined) { setInvalid(true); return; }
         owner.setWorkCompletionUrl({ url, trigger: draft.trigger });
         saveTrigger(draft.trigger);
-        setDraft(undefined);
+        close();
       }}>
         <label>{t('completionUrl.url')}
-          <input type="url" value={draft.url} aria-invalid={invalid} spellCheck={false}
+          <input ref={urlInput} type="url" value={draft.url} aria-invalid={invalid} spellCheck={false}
             aria-describedby={invalid ? 'work-url-error' : undefined}
             onChange={event => { setInvalid(false); setDraft({ ...draft, url: event.target.value }); }} />
         </label>
@@ -58,10 +70,13 @@ export function WorkCompletionUrlSettings({ owner, lastTrigger, saveTrigger }: {
           {t(draft.trigger === 'send-revision' ? 'completionUrl.invalidConversation' : 'completionUrl.invalidUrl')}
         </p>}
         <div className="retention-actions">
-          <button type="button" onClick={() => { setInvalid(false); setDraft({ ...draft, url: '' }); }}>
+          <button type="button" onClick={() => {
+            setInvalid(false);
+            setDraft({ ...draft, url: '' });
+            urlInput.current?.focus();
+          }}>
             {t('completionUrl.reset')}
           </button>
-          <button type="button" onClick={() => setDraft(undefined)}>{t('menu.cancel')}</button>
           <button type="submit">{t('completionUrl.save')}</button>
         </div>
       </form>

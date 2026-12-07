@@ -3,9 +3,10 @@ import { t } from './i18n';
 import { useDialogBackdropDismiss } from './useDialogBackdropDismiss';
 
 export function HubDialog({ className, title, description, headingVisual, required = false, dismissible = true,
-  children, onClose, onKeyDown }: {
+  showCloseButton = true, initialFocus, children, onClose, onKeyDown }: {
   className: string; title: string; description?: string; headingVisual?: ReactNode;
   required?: boolean; dismissible?: boolean; children: ReactNode; onClose: () => void;
+  showCloseButton?: boolean; initialFocus?: () => void;
   onKeyDown?: KeyboardEventHandler<HTMLDialogElement>;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -13,9 +14,10 @@ export function HubDialog({ className, title, description, headingVisual, requir
   useEffect(() => {
     const element = dialog.current!;
     element.showModal();
-    element.querySelector<HTMLElement>(required ? 'input' : '.settings-close')?.focus();
+    if (initialFocus) initialFocus();
+    else element.querySelector<HTMLElement>(required ? 'input' : '.settings-close')?.focus();
     return () => { element.close(); };
-  }, [required]);
+  }, [initialFocus, required]);
 
   const heading = <>
     <h1 id="hub-dialog-title">{title}</h1>
@@ -36,7 +38,7 @@ export function HubDialog({ className, title, description, headingVisual, requir
       else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
     }}>
     {required && <div className="installation-brand"><span className="brand-mark" aria-hidden="true">A</span><strong>AgentRunnerHub</strong></div>}
-    {!required && <button type="button" className="settings-close" aria-label={t('menu.close')} disabled={!dismissible} onClick={onClose}>×</button>}
+    {!required && showCloseButton && <button type="button" className="settings-close" aria-label={t('menu.close')} disabled={!dismissible} onClick={onClose}>×</button>}
     {headingVisual ? <header className="hub-dialog-heading">{headingVisual}<div>{heading}</div></header> : heading}
     {children}
   </dialog>;

@@ -323,8 +323,13 @@ impl Automation {
     }
 
     fn document(&self, window: &IUIAutomationElement) -> Option<IUIAutomationElement> {
-        unique(self.controls_of_type(window, UIA_DocumentControlTypeId).ok()?.into_iter()
-            .filter(|candidate| visible(candidate) && self.native_branch(candidate, window, false) == Some(true)))
+        unique(self.visible_documents(window)?)
+    }
+
+    fn visible_documents<'a>(&'a self, window: &'a IUIAutomationElement)
+        -> Option<impl Iterator<Item = IUIAutomationElement> + 'a> {
+        Some(self.controls_of_type(window, UIA_DocumentControlTypeId).ok()?.into_iter()
+            .filter(move |candidate| visible(candidate) && self.native_branch(candidate, window, false) == Some(true)))
     }
 
     fn omnibox(&self, window: &IUIAutomationElement) -> Option<(String, bool)> {
@@ -459,16 +464,26 @@ impl Automation {
         if !self.target_address(hwnd, window, url) {
             return Err(TARGET_FAILED);
         }
-        let document = self.document(window).ok_or(DOCUMENT_NOT_READY)?;
-        // Chrome can expose the active web contents through a document wrapper with
-        // no URL of its own. Use the selected address and reject a conflicting loaded URL
-        // when the provider exposes one, for example during pending navigation.
-        if value(&document).and_then(|value| Url::parse(&value).ok())
-            .is_some_and(|loaded| !is_target(&loaded, url)) {
+        let documents = self.visible_documents(window).ok_or(DOCUMENT_NOT_READY)?;
+        submission_document(documents, |document| value(document).and_then(|value| Url::parse(&value).ok()), url)
+    }
+}
+
+fn submission_document<T>(documents: impl Iterator<Item = T>, renderer_url: impl Fn(&T) -> Option<Url>, target: &Url)
+    -> Result<T, BrowserFailure> {
+    let mut documents = documents.peekable();
+    let first = documents.next().ok_or(DOCUMENT_NOT_READY)?;
+    // A single Chrome document wrapper may have no address of its own.
+    if documents.peek().is_none() {
+        if renderer_url(&first).is_some_and(|loaded| !is_target(&loaded, target)) {
             return Err(TARGET_FAILED);
         }
-        Ok(document)
+        return Ok(first);
     }
+    // Ancillary Chrome documents can be visible beside the selected renderer.
+    unique(std::iter::once(first).chain(documents)
+        .filter(|document| renderer_url(document).is_some_and(|loaded| is_target(&loaded, target))))
+        .ok_or(DOCUMENT_NOT_READY)
 }
 
 pub(super) fn run(url: &Url, revision: Option<&str>) -> Result<(), BrowserFailure> {
@@ -552,7 +567,25 @@ fn invoke_send(uia: &Automation, hwnd: HWND, window: &IUIAutomationElement, url:
 
 #[cfg(test)]
 mod tests {
-    use super::{displayed_address_matches, matches_revision, same_text, web_url};
+    use super::{displayed_address_matches, matches_revision, same_text, submission_document, web_url, Url};
+
+    #[test]
+    fn submission_document_prefers_the_matching_renderer_among_visible_documents() {
+        let target = web_url("https://chatgpt.com/g/g-p-example/c/target").unwrap();
+        let renderer = "https://chatgpt.com/g/g-p-example/c/target/";
+        let other = "https://chatgpt.com/g/g-p-other/c/target";
+        let select = |documents: Vec<&'static str>| {
+            submission_document(documents.into_iter(), |address| Url::parse(address).ok(), &target)
+        };
+
+        assert_eq!(select(vec!["chrome://find/", renderer]).ok(), Some(renderer));
+        assert_eq!(select(vec![other, renderer]).ok(), Some(renderer));
+        assert_eq!(select(vec![""]).ok(), Some(""));
+        assert_eq!(select(vec![other]).err().unwrap().code, "WORK_POPUP_BROWSER_TARGET");
+        for ambiguous in [vec![], vec!["", ""], vec![renderer, renderer], vec![other, ""]] {
+            assert_eq!(select(ambiguous).err().unwrap().code, "WORK_POPUP_BROWSER_DOCUMENT");
+        }
+    }
 
     #[test]
     fn composer_readback_preserves_spaces_unicode_and_terminal_breaks() {

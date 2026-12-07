@@ -53,7 +53,13 @@ export function registerWorkCompletionUrl({ test, expect, transport, configure, 
     await expect(button(page)).toHaveCSS('transform', 'matrix(1, 0, 0, 1, 0, -1)');
     await button(page).click();
     await expect(trigger(page)).toHaveValue('none');
-    await dialog(page).getByRole('button', { name: 'Cancel' }).click();
+    await expect(dialog(page).getByRole('button')).toHaveText(['Reset', 'Save']);
+    await expect(field(page)).toBeFocused();
+    await page.keyboard.type(ordinary);
+    await expect(field(page)).toHaveValue(ordinary);
+    await page.keyboard.press('Escape');
+    await expect(dialog(page)).toHaveCount(0);
+    await expect(button(page)).toBeFocused();
 
     await create(page);
     const viewport = () => page.locator('.terminal-host').boundingBox();
@@ -84,15 +90,28 @@ export function registerWorkCompletionUrl({ test, expect, transport, configure, 
     await home(page);
     await button(page).click();
     await expect(trigger(page)).toHaveValue('none');
-    await dialog(page).getByRole('button', { name: 'Cancel' }).click();
+    await expect(field(page)).toHaveValue('');
+    await page.keyboard.press('Escape');
     await configureUrl(page, ordinary, 'none');
     await runner(page, 1);
     await button(page).click();
     await expect(trigger(page)).toHaveValue('send-revision');
     await expect(field(page)).toHaveValue('');
-    await dialog(page).getByRole('button', { name: 'Cancel' }).click();
+    await page.keyboard.press('Escape');
 
     await runner(page, 0);
+    await button(page).click();
+    await expect(field(page)).toBeFocused();
+    await page.keyboard.type('replacement');
+    await expect(field(page)).toHaveValue('replacement');
+    await page.keyboard.press('Shift+Tab');
+    await expect(dialog(page).getByRole('button', { name: 'Save' })).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(field(page)).toBeFocused();
+    await page.mouse.click(5, 5);
+    await expect(dialog(page)).toHaveCount(0);
+    await expect(button(page)).toBeFocused();
+    await expect(button(page)).toHaveAttribute('title', revisionTooltip);
     await settings(page);
     await toggle.click();
     await dismissMenu(page);
@@ -121,9 +140,19 @@ export function registerWorkCompletionUrl({ test, expect, transport, configure, 
     await expect(button(page)).toHaveCSS('color', 'rgb(166, 202, 255)');
     await button(page).click();
     await expect(trigger(page).locator('option')).toHaveText(['없음', '리비전 보내기']);
+    await expect(field(page)).toBeFocused();
+    await page.keyboard.insertText(conversation);
+    await expect(field(page)).toHaveValue(conversation);
+    await trigger(page).selectOption('send-revision');
     await dialog(page).getByRole('button', { name: '초기화' }).click();
     await expect(field(page)).toHaveValue('');
+    await expect(trigger(page)).toHaveValue('send-revision');
+    await expect(field(page)).toBeFocused();
+    await page.keyboard.type(ordinary);
+    await expect(field(page)).toHaveValue(ordinary);
+    await dialog(page).getByRole('button', { name: '초기화' }).click();
     await dialog(page).getByRole('button', { name: '저장' }).click();
+    await expect(button(page)).toBeFocused();
     await expect(button(page)).not.toHaveClass(/configured/);
     await expect(button(page)).toHaveCSS('color', 'rgb(166, 170, 178)');
 
@@ -153,7 +182,7 @@ export function registerWorkCompletionUrl({ test, expect, transport, configure, 
     await expect(button(page)).not.toHaveClass(/configured/);
     await button(page).click();
     await expect(trigger(page)).toHaveValue('send-revision');
-    await dialog(page).getByRole('button', { name: 'Cancel' }).click();
+    await page.keyboard.press('Escape');
 
     await create(page);
     await configureUrl(page, ordinary, 'none');
