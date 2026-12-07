@@ -3,7 +3,7 @@ import { useHubTranslation } from '../i18n';
 import { ExportControls } from './ExportControls';
 import { type ExportMode, type ExportSelection, type MediaProbe, type MediaRange } from './mediaService';
 import { Transport, useEditedPlayer } from './player';
-import { PreviewLoading } from './PreviewLoading';
+import { PreviewLoading, type PreviewActivity } from './PreviewLoading';
 import { editorShortcut } from './shortcuts';
 import { TimelineView } from './TimelineView';
 import { contiguousSelection, duration, fastProjection, formatsFor, joinedRanges,
@@ -14,10 +14,10 @@ type Edit = { mode: ExportMode; segments: MediaRange[] };
 type Selection = { starts: ReadonlySet<number>; anchor: number | undefined };
 type EditIssue = 'fastBoundary' | 'fastJoin' | 'fastUnavailable';
 
-export function EditedVideo({ source, busy, loadingMessage, fullscreen, toggleFullscreen, tools, feedback, save }: {
+export function EditedVideo({ source, busy, activity, fullscreen, toggleFullscreen, tools, feedback, save }: {
   source: SelectedVideo;
   busy: boolean;
-  loadingMessage?: string;
+  activity?: PreviewActivity | null;
   fullscreen: boolean;
   toggleFullscreen: () => void;
   tools: ReactNode;
@@ -44,7 +44,8 @@ export function EditedVideo({ source, busy, loadingMessage, fullscreen, toggleFu
 
   const joined = useMemo(() => joinedRanges(segments), [segments]);
   const player = useEditedPlayer(source.assetKey, probe, joined, busy);
-  const previewMessage = loadingMessage ?? (!player.ready && !player.issue ? t('videoEditor.opening') : undefined);
+  const previewActivity = activity === undefined && !player.ready && !player.issue
+    ? { message: t('videoEditor.opening') } : activity ?? undefined;
   const points = useMemo(() => mode === 'fast' ? probe.fast.boundaries.map(edge => edge.time)
     : probe.video_frame_pts, [mode, probe]);
   const enabled = player.ready && !player.issue && !busy && !pending;
@@ -143,7 +144,7 @@ export function EditedVideo({ source, busy, loadingMessage, fullscreen, toggleFu
     <div className="video-editor-stage">
       <video {...player.elementProps} preload="auto" playsInline crossOrigin="anonymous" aria-label={source.name}
         hidden={!segments.length} />
-      <PreviewLoading message={previewMessage} />
+      <PreviewLoading activity={previewActivity} />
     </div>
     {player.issue && <p role="alert" className="video-editor-issue">{t(player.issue)}</p>}
     <Transport player={player} enabled={playable} fullscreen={fullscreen} toggleFullscreen={toggleFullscreen} />

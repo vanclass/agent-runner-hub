@@ -11,12 +11,18 @@ import { VideoMedia, videoEditorAvailable, type ExportSelection, type MediaDiagn
 import { duration, timeLabel } from './timeline';
 import './videoEditor.css';
 
-type Stage = 'checking' | 'installing' | 'opening' | 'saving';
+type Operation = { stage: 'checking' | 'installing' | 'opening' }
+  | { stage: 'saving'; mode: ExportSelection['mode'] };
 type Issue = { text: HubText; diagnostics: MediaDiagnostic[] };
 const stageText = {
   checking: 'videoEditor.checking', installing: 'videoEditor.installing',
-  opening: 'videoEditor.opening',
-} as const satisfies Record<Exclude<Stage, 'saving'>, MessageKey>;
+  opening: 'videoEditor.opening', saving: 'videoEditor.saving',
+} as const satisfies Record<Operation['stage'], MessageKey>;
+const closeText = {
+  waitingForSave: 'videoEditor.waitingForSave',
+  waiting: 'videoEditor.waitingForOperation',
+  closing: 'videoEditor.closing',
+} as const satisfies Record<string, MessageKey>;
 
 const messages: Record<string, MessageKey> = {
   DESTINATION_EXISTS: 'videoEditor.destinationExists',
@@ -67,10 +73,11 @@ export function VideoEditor({ installation, videoDrop, onClose }: {
   const [media] = useState(() => new VideoMedia());
   const available = videoEditorAvailable() && !!installation;
   const started = useRef(false);
-  const pending = useRef<{ stage: Stage; task: Promise<void> }>();
+  const pending = useRef<{ stage: Operation['stage']; task: Promise<void> }>();
   const closing = useRef(false);
-  const [stage, setStage] = useState<Stage>();
-  const [closeState, setCloseState] = useState<'waiting' | 'review' | 'closing'>();
+  const [operation, setOperation] = useState<Operation>();
+  const [closeState, setCloseState] = useState<keyof typeof closeText | 'review'>();
+  const stage = operation?.stage;
   const [readiness, setReadiness] = useState<string>();
   const [extensions, setExtensions] = useState<string[]>([]);
   const [dropHighlighted, setDropHighlighted] = useState(false);
@@ -81,23 +88,23 @@ export function VideoEditor({ installation, videoDrop, onClose }: {
   const [fullscreen, setFullscreen] = useState(false);
   const transitioning = useRef(false);
 
-  function perform(next: Stage, action: () => Promise<void>) {
+  function perform(next: Operation, action: () => Promise<void>) {
     if (pending.current || closing.current) return;
-    setStage(next);
+    setOperation(next);
     setIssue(undefined);
     setDropIssue(undefined);
     setDropHighlighted(false);
     const task = action().catch(error => setIssue(nativeIssue(error))).finally(() => {
       pending.current = undefined;
-      setStage(undefined);
+      setOperation(undefined);
     });
-    pending.current = { stage: next, task };
+    pending.current = { stage: next.stage, task };
   }
 
   useEffect(() => {
     if (!available || started.current) return;
     started.current = true;
-    perform('checking', async () => {
+    perform({ stage: 'checking' }, async () => {
       const reply = await media.status(installation!.root);
       setExtensions(reply.supported_extensions);
       const status = reply.result?.status;
@@ -107,7 +114,7 @@ export function VideoEditor({ installation, videoDrop, onClose }: {
   }, [available, installation, media]);
 
   function install() {
-    perform('installing', async () => {
+    perform({ stage: 'installing' }, async () => {
       const reply = await media.install();
       if (reply.result) setReadiness(reply.result.status);
       setIssue(mediaIssue(reply, reply.result?.readiness_error));
@@ -115,7 +122,7 @@ export function VideoEditor({ installation, videoDrop, onClose }: {
   }
 
   function acquire(open: () => Promise<MediaOpen | null>) {
-    perform('opening', async () => {
+    perform({ stage: 'opening' }, async () => {
       const opened = await open();
       if (!opened) return;
       const { media: reply, preview } = opened;
@@ -128,7 +135,7 @@ export function VideoEditor({ installation, videoDrop, onClose }: {
   }
 
   function save(assetKey: string, selection: ExportSelection) {
-    perform('saving', async () => {
+    perform({ stage: 'saving', mode: selection.mode }, async () => {
       setResult(undefined);
       const reply = await media.save(t('videoEditor.saveTitle'), assetKey, selection);
       if (!reply) return;
@@ -156,7 +163,7 @@ export function VideoEditor({ installation, videoDrop, onClose }: {
     const running = pending.current;
     try {
       if (running) {
-        setCloseState('waiting');
+        setCloseState(running.stage === 'saving' ? 'waitingForSave' : 'waiting');
         await running.task;
         if (running.stage === 'saving') {
           // Let the user see the destination or uncertainty even if Close was pressed during export.
@@ -177,7 +184,13 @@ export function VideoEditor({ installation, videoDrop, onClose }: {
   }
 
   const busy = !!stage || !!closeState;
-  const loadingMessage = stage && stage !== 'saving' ? t(stageText[stage]) : undefined;
+  const activity = closeState === 'review' ? null
+    : closeState ? { message: t(closeText[closeState]) }
+    : operation ? {
+      message: t(stageText[operation.stage]),
+      secondary: operation.stage === 'saving'
+        ? t(operation.mode === 'fast' ? 'videoEditor.savingFast' : 'videoEditor.savingExact') : undefined,
+    } : undefined;
   const canOpen = available && readiness === 'ready' && !busy;
   const extensionList = extensions.map(extension => `.${extension}`).join(', ');
   const supportsPath = (path: string) => extensions.includes(/\.([^.\\/]+)$/.exec(path)?.[1].toLowerCase() ?? '');
@@ -212,9 +225,7 @@ export function VideoEditor({ installation, videoDrop, onClose }: {
   </div>;
   const feedback = <>
     <div className="video-editor-status" role="status">
-      {closeState === 'waiting' || closeState === 'closing' ? t('videoEditor.closing')
-        : closeState === 'review' ? t('videoEditor.settleResult')
-        : stage === 'saving' ? t('videoEditor.saving') : ''}
+      {closeState === 'review' && t('videoEditor.settleResult')}
       {result && <ExportResult result={result} />}
     </div>
     {(dropIssue || issue) && <div className="video-editor-issue" role="alert">
@@ -248,11 +259,11 @@ export function VideoEditor({ installation, videoDrop, onClose }: {
       <span className="video-editor-source" title={source.name}>{source.name}</span>
       <span className="video-editor-length">{t('videoEditor.sourceDuration', { duration: timeLabel(duration(source.probe.source_range)) })}</span>
     </div>}
-    {source ? <EditedVideo key={source.assetKey} source={source} busy={busy} save={save} loadingMessage={loadingMessage}
+    {source ? <EditedVideo key={source.assetKey} source={source} busy={busy} save={save} activity={activity}
       tools={tools} feedback={feedback} fullscreen={fullscreen} toggleFullscreen={() => void toggleFullscreen()} />
       : <div className="video-editor-stage video-editor-empty">
-        <PreviewLoading message={loadingMessage} />
-        {!loadingMessage && (!available ? <p>{t(videoEditorAvailable() ? 'videoEditor.unavailable' : 'videoEditor.unsupported')}</p>
+        <PreviewLoading activity={activity ?? undefined} />
+        {!activity && (!available ? <p>{t(videoEditorAvailable() ? 'videoEditor.unavailable' : 'videoEditor.unsupported')}</p>
           : readiness === 'installation_required' ? <div>
             <p>{t('videoEditor.installRequired')}</p>
             <button type="button" onClick={install} disabled={busy}>{t('videoEditor.install')}</button>

@@ -78,6 +78,7 @@
 }
 .video-editor-loading[data-active="true"] { opacity: 1; visibility: visible; transition: none; }
 .video-editor-empty .video-editor-loading { background: var(--inset); color: var(--text); }
+.video-editor-loading-detail { display: block; }
 .video-editor-spinner {
   box-sizing: border-box;
   width: 36px;
