@@ -5,6 +5,7 @@ const ordinary = 'https://example.org/finished';
 const conversation = 'https://chatgpt.com/c/12345678-1234-1234-1234-123456789abc';
 const projectConversation = conversation.replace('/c/', '/g/g-p-disposable/c/');
 const button = page => page.locator('.work-url-bookmark');
+const revisionTooltip = `${projectConversation}\nSend Revision`;
 const dialog = page => page.locator('.work-url-dialog[open]');
 const field = page => dialog(page).locator('input');
 const trigger = page => dialog(page).locator('select');
@@ -40,6 +41,16 @@ export function registerWorkCompletionUrl({ test, expect, transport, configure, 
     await expect(page.locator('.hub-log-viewport > .work-url-bookmark')).toBeVisible();
     expect(await hubViewport.boundingBox()).toEqual(hubGeometry);
     await expect(button(page)).not.toHaveClass(/configured/);
+    await expect(button(page).locator('path')).toHaveAttribute('fill', 'none');
+    await expect(button(page)).toHaveAttribute('title', 'Work Completion URL Integration');
+    const hubBookmark = await button(page).boundingBox();
+    expect(hubBookmark).toMatchObject({ width: 30, height: 30 });
+    await expect(button(page)).toHaveCSS('border-radius', '9px');
+    const hubContentRight = await hubViewport.evaluate(node => node.getBoundingClientRect().left + node.clientWidth);
+    expect(hubContentRight - hubBookmark.x - hubBookmark.width).toBeCloseTo(12);
+    expect(hubBookmark.y - hubGeometry.y).toBeCloseTo(12);
+    await button(page).hover();
+    await expect(button(page)).toHaveCSS('transform', 'matrix(1, 0, 0, 1, 0, -1)');
     await button(page).click();
     await expect(trigger(page)).toHaveValue('none');
     await dialog(page).getByRole('button', { name: 'Cancel' }).click();
@@ -50,7 +61,14 @@ export function registerWorkCompletionUrl({ test, expect, transport, configure, 
     await expect(page.locator('.runner-log-viewport > .work-url-bookmark')).toBeVisible();
     await configureUrl(page, projectConversation, 'send-revision');
     await expect(button(page)).toHaveClass(/configured/);
-    await expect(button(page)).toHaveAttribute('title', projectConversation);
+    await expect(button(page)).toHaveAttribute('title', revisionTooltip);
+    await expect(button(page).locator('path')).toHaveAttribute('fill', 'none');
+    await page.mouse.move(0, 0);
+    const runnerBookmark = await button(page).boundingBox();
+    const track = await page.locator('.terminal-host .scrollbar.vertical').boundingBox();
+    expect(runnerBookmark).toMatchObject({ width: 30, height: 30 });
+    expect(track.x - runnerBookmark.x - runnerBookmark.width).toBeCloseTo(12);
+    expect(runnerBookmark.y - original.y).toBeCloseTo(12);
 
     await create(page);
     await button(page).click();
@@ -86,25 +104,28 @@ export function registerWorkCompletionUrl({ test, expect, transport, configure, 
     await toggle.click();
     await dismissMenu(page);
     await runner(page, 0);
-    await expect(button(page)).toHaveAttribute('title', projectConversation);
+    await expect(button(page)).toHaveAttribute('title', revisionTooltip);
     const originalPty = await activeFixtureSession(page);
     await tabAction(row(page), 'ready');
     await expect.poll(() => activeFixtureSession(page)).not.toBe(originalPty);
-    await expect(button(page)).toHaveAttribute('title', projectConversation);
+    await expect(button(page)).toHaveAttribute('title', revisionTooltip);
     await home(page);
-    await expect(button(page)).toHaveAttribute('title', ordinary);
+    await expect(button(page)).toHaveAttribute('title', `${ordinary}\nNone`);
 
     await chooseAppPreference(page, 'view', 'theme', 'black');
     await chooseAppPreference(page, 'settings', 'language', 'ko');
     await dismissMenu(page);
     await expect(page.locator('.hub')).toHaveAttribute('data-theme', 'black');
     await expect(button(page)).toHaveAccessibleName('작업 완료 URL 연동');
+    await expect(button(page)).toHaveAttribute('title', `${ordinary}\n없음`);
+    await expect(button(page)).toHaveCSS('color', 'rgb(166, 202, 255)');
     await button(page).click();
     await expect(trigger(page).locator('option')).toHaveText(['없음', '리비전 보내기']);
     await dialog(page).getByRole('button', { name: '초기화' }).click();
     await expect(field(page)).toHaveValue('');
     await dialog(page).getByRole('button', { name: '저장' }).click();
     await expect(button(page)).not.toHaveClass(/configured/);
+    await expect(button(page)).toHaveCSS('color', 'rgb(166, 170, 178)');
 
     const [first, second] = await storedTabs(page);
     await tabAction(row(page), 'close');
@@ -215,12 +236,12 @@ export function registerWorkCompletionUrl({ test, expect, transport, configure, 
 
     await page.evaluate(() => {
       window.exportFixture.clipboardRejected = false;
-      window.exportFixture.browserFailure = { code: 'WORK_POPUP_BROWSER_TARGET', cause: 'Target unavailable' };
+      window.exportFixture.browserFailure = { code: 'WORK_POPUP_BROWSER_FOCUS', cause: 'Chrome rejected the composer focus request' };
     });
     await completion(60, 'target-unavailable');
     await clickAndCheck([copy('target-unavailable'), activate, browser(conversation, 'target-unavailable')]);
     await expect.poll(() => page.evaluate(() => window.__nativeFixture.logRecords.some(
-      record => record.code === 'WORK_POPUP_BROWSER_TARGET' && record.actual === 'Target unavailable'))).toBe(true);
+      record => record.code === 'WORK_POPUP_BROWSER_FOCUS' && record.actual === 'Chrome rejected the composer focus request'))).toBe(true);
 
     await completion(70, 'disabled');
     await settings(page);

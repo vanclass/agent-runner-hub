@@ -182,14 +182,26 @@ const TAB_UNAVAILABLE: BrowserFailure = BrowserFailure::new(
 const ACTIVATE_FAILED: BrowserFailure = BrowserFailure::new(
     "WORK_POPUP_BROWSER_ACTIVATE", "Could not activate the matching Chrome window",
 );
+const DOCUMENT_NOT_READY: BrowserFailure = BrowserFailure::new(
+    "WORK_POPUP_BROWSER_DOCUMENT", "Chrome did not expose the active conversation document",
+);
 const NOT_READY: BrowserFailure = BrowserFailure::new(
     "WORK_POPUP_BROWSER_READY", "The conversation composer did not become ready",
+);
+const FOCUS_NOT_ACQUIRED: BrowserFailure = BrowserFailure::new(
+    "WORK_POPUP_BROWSER_FOCUS", "The conversation composer did not acquire keyboard focus",
+);
+const FOCUS_REJECTED: BrowserFailure = BrowserFailure::new(
+    "WORK_POPUP_BROWSER_FOCUS", "Chrome rejected the composer focus request",
 );
 const HAS_DRAFT: BrowserFailure = BrowserFailure::new(
     "WORK_POPUP_BROWSER_DRAFT", "The conversation already contains a draft",
 );
 const MESSAGE_MISMATCH: BrowserFailure = BrowserFailure::new(
     "WORK_POPUP_BROWSER_MESSAGE_MISMATCH", "Could not verify the exact revision in the composer",
+);
+const SEND_NOT_READY: BrowserFailure = BrowserFailure::new(
+    "WORK_POPUP_BROWSER_SEND_READY", "The conversation Send button did not become available and enabled",
 );
 
 const SEND_LABELS: &[&str] = &["Send prompt", "프롬프트 보내기", "프롬프트 전송", "Send", "보내기", "전송"];
@@ -439,19 +451,23 @@ impl Automation {
 
     fn target_address(&self, hwnd: HWND, window: &IUIAutomationElement, url: &Url) -> bool {
         if unsafe { GetForegroundWindow() } != hwnd { return false; }
-        self.omnibox(window).is_some_and(|(address, _)| displayed_address_matches(&address, url) == Some(true))
+        self.address_matches(window, url) == Some(true)
     }
 
     fn target_document(&self, hwnd: HWND, window: &IUIAutomationElement, url: &Url)
-        -> Option<IUIAutomationElement> {
+        -> Result<IUIAutomationElement, BrowserFailure> {
         if !self.target_address(hwnd, window, url) {
-            return None;
+            return Err(TARGET_FAILED);
         }
-        let document = self.document(window)?;
-        // The omnibox may already show a pending navigation while Chrome still exposes
-        // the previous renderer document.
-        let loaded = web_url(&value(&document)?)?;
-        is_target(&loaded, url).then_some(document)
+        let document = self.document(window).ok_or(DOCUMENT_NOT_READY)?;
+        // Chrome can expose the active web contents through a document wrapper with
+        // no URL of its own. Use the selected address and reject a conflicting loaded URL
+        // when the provider exposes one, for example during pending navigation.
+        if value(&document).and_then(|value| Url::parse(&value).ok())
+            .is_some_and(|loaded| !is_target(&loaded, url)) {
+            return Err(TARGET_FAILED);
+        }
+        Ok(document)
     }
 }
 
@@ -475,24 +491,35 @@ pub(super) fn run(url: &Url, revision: Option<&str>) -> Result<(), BrowserFailur
 fn submit(uia: &Automation, hwnd: HWND, window: &IUIAutomationElement, url: &Url, revision: &str)
     -> Result<(), BrowserFailure> {
     let mut waiting = TARGET_FAILED;
-    let composer = wait(Instant::now() + Duration::from_secs(30), || {
-        waiting = TARGET_FAILED;
-        let document = uia.target_document(hwnd, window, url)?;
+    let mut focus_requested = None;
+    let (document, edit, pattern) = wait(Instant::now() + Duration::from_secs(30), || {
+        let document = uia.target_document(hwnd, window, url).map_err(|failure| waiting = failure).ok()?;
         waiting = NOT_READY;
-        let (composer, _) = uia.composer(&document)?;
-        Some(composer)
+        let (edit, pattern) = uia.composer(&document)?;
+        if unsafe { edit.CurrentHasKeyboardFocus() }.is_ok_and(|focused| focused.as_bool()) {
+            return Some((document, edit, pattern));
+        }
+
+        waiting = FOCUS_NOT_ACQUIRED;
+        // Give Chrome time to apply focus. A replacement editor can get its own request.
+        if !focus_requested.as_ref().is_some_and(|previous| uia.same(previous, &edit)) {
+            match unsafe { edit.SetFocus() } {
+                Ok(()) => focus_requested = Some(edit),
+                Err(_) => waiting = FOCUS_REJECTED,
+            }
+        }
+        None
     }).ok_or(waiting)?;
 
-    // Chrome can expose the editor before it has focus. Refresh the write target
-    // afterwards so that focusing the editor cannot authorize a stale document.
-    let _ = unsafe { composer.SetFocus() };
-    let document = uia.target_document(hwnd, window, url).ok_or(TARGET_FAILED)?;
-    let (edit, pattern) = uia.composer(&document).ok_or(NOT_READY)?;
-    if !uia.same(&composer, &edit) { return Err(NOT_READY); }
-    let has_send = uia.send_buttons(&document).map_err(|_| NOT_READY)?
-        .iter().any(|button| visible(button) && enabled(button));
     let draft = unsafe { pattern.CurrentValue().map_err(|_| NOT_READY)? };
-    if !draft.is_empty() || has_send { return Err(HAS_DRAFT); }
+    if !draft.is_empty() || uia.send_buttons(&document).map_err(|_| NOT_READY)?
+        .iter().any(|button| visible(button) && enabled(button)) {
+        return Err(HAS_DRAFT);
+    }
+    if !uia.target_address(hwnd, window, url) { return Err(TARGET_FAILED); }
+    if !unsafe { edit.CurrentHasKeyboardFocus() }.is_ok_and(|focused| focused.as_bool()) {
+        return Err(FOCUS_NOT_ACQUIRED);
+    }
     unsafe { pattern.SetValue(&BSTR::from(revision)) }.map_err(|_| BrowserFailure::new(
         "WORK_POPUP_BROWSER_INPUT", "Chrome rejected the revision input",
     ))?;
@@ -503,20 +530,20 @@ fn invoke_send(uia: &Automation, hwnd: HWND, window: &IUIAutomationElement, url:
     -> Result<(), BrowserFailure> {
     let mut waiting = MESSAGE_MISMATCH;
     let send = wait(Instant::now() + Duration::from_secs(25), || {
-        waiting = TARGET_FAILED;
-        let document = uia.target_document(hwnd, window, url)?;
+        let document = uia.target_document(hwnd, window, url).map_err(|failure| waiting = failure).ok()?;
         waiting = NOT_READY;
         let (edit, _) = uia.composer(&document)?;
-        let invoke = unique(uia.send_buttons(&document).ok()?.into_iter()
-            .filter(|button| visible(button) && enabled(button)))
-            .and_then(|button| unsafe { button.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId).ok() });
         waiting = MESSAGE_MISMATCH;
         let value = value(&edit);
         if !matches_revision(value.as_deref(), || range_text(&edit), revision) { return None; }
+        waiting = SEND_NOT_READY;
+        let button = unique(uia.send_buttons(&document).ok()?.into_iter()
+            .filter(|button| visible(button) && enabled(button)))?;
+        let invoke = unsafe { button.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId) }.ok()?;
         waiting = TARGET_FAILED;
-        if invoke.is_some() && !uia.target_address(hwnd, window, url) { return None; }
-        waiting = NOT_READY;
-        invoke
+        if !uia.target_address(hwnd, window, url) { return None; }
+        waiting = SEND_NOT_READY;
+        enabled(&button).then_some(invoke)
     }).ok_or(waiting)?;
     unsafe { send.Invoke() }.map_err(|_| BrowserFailure::new(
         "WORK_POPUP_BROWSER_SUBMIT", "Chrome did not confirm Send invocation",

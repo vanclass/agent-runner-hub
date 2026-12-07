@@ -10,6 +10,22 @@ export function HubLogView({ log, bookmark }: { log: HubLog; bookmark?: ReactNod
   const records = log.history;
   const [first, setFirst] = useState<number | null>(null);
   const viewport = useRef<HTMLDivElement>(null);
+  const hasBookmark = Boolean(bookmark);
+  useLayoutEffect(() => {
+    if (!hasBookmark) return;
+    const records = viewport.current!;
+    const overlay = records.parentElement!;
+    const updateInset = () => {
+      overlay.style.setProperty('--log-scrollbar-width', `${records.offsetWidth - records.clientWidth}px`);
+    };
+    const observer = new ResizeObserver(updateInset);
+    observer.observe(records);
+    updateInset();
+    return () => {
+      observer.disconnect();
+      overlay.style.removeProperty('--log-scrollbar-width');
+    };
+  }, [hasBookmark]);
   useLayoutEffect(() => {
     const node = viewport.current!;
     return bindLogTextDrag(node, event => {

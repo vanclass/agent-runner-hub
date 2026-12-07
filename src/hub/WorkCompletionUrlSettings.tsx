@@ -13,6 +13,8 @@ export function WorkCompletionUrlSettings({ owner, lastTrigger, saveTrigger }: {
   const [invalid, setInvalid] = useState(false);
   const label = t('completionUrl.title');
   const saved = owner.workCompletionUrl;
+  const triggerLabel = (trigger: WorkCompletionTrigger) =>
+    t(trigger === 'send-revision' ? 'completionUrl.sendRevision' : 'completionUrl.none');
 
   function open() {
     const value = saved ?? { url: '', trigger: lastTrigger };
@@ -23,9 +25,10 @@ export function WorkCompletionUrlSettings({ owner, lastTrigger, saveTrigger }: {
 
   return <>
     <button type="button" className={`work-url-bookmark${saved?.url ? ' configured' : ''}`}
-      aria-label={label} aria-haspopup="dialog" title={saved?.url || label} onClick={open}>
+      aria-label={label} aria-haspopup="dialog" title={saved?.url ? `${saved.url}\n${triggerLabel(saved.trigger)}` : label}
+      onClick={open}>
       <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true">
-        <path d="M4 2.5h8v11L8 11l-4 2.5z" stroke="currentColor" fill={saved?.url ? 'currentColor' : 'none'} />
+        <path d="M4 2.5h8v11L8 11l-4 2.5z" stroke="currentColor" strokeLinejoin="round" fill="none" />
       </svg>
     </button>
     {draft && <HubDialog className="work-url-dialog" title={label} onClose={() => setDraft(undefined)}>
@@ -47,8 +50,8 @@ export function WorkCompletionUrlSettings({ owner, lastTrigger, saveTrigger }: {
             const trigger = event.target.value;
             if (isWorkCompletionTrigger(trigger)) { setInvalid(false); setDraft({ ...draft, trigger }); }
           }}>
-            <option value="none">{t('completionUrl.none')}</option>
-            <option value="send-revision">{t('completionUrl.sendRevision')}</option>
+            <option value="none">{triggerLabel('none')}</option>
+            <option value="send-revision">{triggerLabel('send-revision')}</option>
           </select>
         </label>
         {invalid && <p id="work-url-error" role="alert">

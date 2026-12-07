@@ -208,19 +208,46 @@
 .composer-area { flex-shrink: 0; }
 .setting { display: flex; flex-direction: column; gap: 7px; min-width: 0; font-size: 11px; color: var(--muted); }
 .control-status { font-size: 11px; margin: 8px 0 0; }
-.output { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; padding: 18px 28px; }
+.output { --output-inline-inset: 28px; flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; padding: 18px var(--output-inline-inset); }
 .runner-log-viewport, .hub-log-viewport {
-  --bookmark-size: 25px;
-  --bookmark-right: max(16px, calc(var(--hub-operation-width, 0px) - 6px));
+  --bookmark-size: 30px;
+  --bookmark-inset: 12px;
+  --bookmark-control-gap: 4px;
+  --bookmark-right: max(
+    calc(var(--bookmark-inset) + var(--log-scrollbar-width, 0px)),
+    calc(var(--hub-operation-width, 0px) - var(--output-inline-inset) + var(--bookmark-control-gap))
+  );
 }
-.work-url-bookmark { position: absolute; z-index: 2; top: 6px; right: var(--bookmark-right);
+.runner-log-viewport:has(> .terminal-host) {
+  /* xterm's default overview ruler has a reserved 14px track. */
+  --log-scrollbar-width: 14px;
+}
+.work-url-bookmark {
+  --bookmark-background: var(--sidebar);
+  position: absolute; z-index: 2; top: var(--bookmark-inset); right: var(--bookmark-right);
   width: var(--bookmark-size); height: var(--bookmark-size);
-  display: grid; place-items: center; padding: 0; border: 1px solid var(--border); border-radius: 4px;
-  background: var(--surface); color: var(--muted); }
-.work-url-bookmark.configured { color: var(--accent); }
+  display: grid; place-items: center; padding: 0; border: 1px solid var(--border); border-radius: 9px;
+  background: color-mix(in srgb, var(--bookmark-background) 90%, transparent);
+  box-shadow: 0 2px 6px #0002;
+}
+.hub .work-url-bookmark { color: var(--muted); }
+.hub .work-url-bookmark.configured {
+  --bookmark-background: color-mix(in srgb, var(--selected) 60%, var(--surface));
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
+}
+.work-url-bookmark:hover {
+  background: color-mix(in srgb, var(--bookmark-background) 90%, white 6%);
+  transform: translateY(-1px);
+}
+.work-url-bookmark:active {
+  transform: translateY(0);
+  box-shadow: 0 1px 3px #0002;
+}
 .work-url-bookmark ~ .runner-log-search {
-  right: calc(var(--bookmark-right) + var(--bookmark-size) + 4px);
-  max-width: calc(100% - var(--bookmark-right) - var(--bookmark-size) - 10px);
+  --search-right: calc(var(--bookmark-right) + var(--bookmark-size) + var(--bookmark-control-gap));
+  right: var(--search-right);
+  max-width: calc(100% - var(--search-right) - 6px);
 }
 .work-url-dialog form { display: grid; gap: 12px; }
 .work-url-dialog label { display: grid; gap: 4px; }
