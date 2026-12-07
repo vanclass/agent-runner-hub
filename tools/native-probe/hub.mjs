@@ -19,7 +19,7 @@ import { claudeResumptionCase } from '../../tests/native/webdriver/claude-resump
 import { singleEntryIssueCase } from '../../tests/native/webdriver/single-entry-issue.mjs';
 import { issueSidebarLifecycle } from '../../tests/native/webdriver/issue-sidebar-lifecycle.mjs';
 import { domInteractions } from '../../tests/native/webdriver/dom-interactions.mjs';
-import { attachmentWorkCase } from '../../tests/native/webdriver/attachment-work.mjs';
+import { attachmentWorkCase, videoReferenceCase } from '../../tests/native/webdriver/attachment-work.mjs';
 import { backgroundWorkspace } from '../../tests/native/webdriver/background-workspace.mjs';
 import { runnerPoolCase } from '../../tests/native/webdriver/runner-pool.mjs';
 import { runnerTabMenu } from '../../tests/native/webdriver/runner-tab-menu.mjs';
@@ -39,7 +39,7 @@ export async function runProbe(args, { smoke = false } = {}) {
   const ids = [], values = new Map();
   for (let i = 0; !help && i < args.length; i += 2) {
     const flag = args[i], value = args[i + 1];
-    if (!['--case', '--runner-root', '--target-dir', '--issue-target', '--task-target', '--task-next-target', '--producer-source', '--direct-root'].includes(flag) || !value) throw new Error('Use --help');
+    if (!['--case', '--runner-root', '--target-dir', '--issue-target', '--task-target', '--task-next-target', '--producer-source', '--direct-root', '--attachment-video'].includes(flag) || !value) throw new Error('Use --help');
     if (flag === '--case') ids.push(value);
     else {
       const project = ['--issue-target', '--task-target', '--task-next-target'].includes(flag);
@@ -79,6 +79,7 @@ export async function runProbe(args, { smoke = false } = {}) {
   if (process.platform === 'win32') cases.push(issueSidebarLifecycle(values.get('--producer-source'), 'completion'));
   if (process.platform === 'win32') cases.push(issueSidebarLifecycle(values.get('--producer-source'), 'sound'));
   cases.push(attachmentWorkCase(runnerRoot, root));
+  cases.push(videoReferenceCase(runnerRoot, values.get('--attachment-video')));
   cases.push(backgroundWorkspace(runnerRoot), runnerPoolCase(runnerRoot), domainLocalAdd(runnerRoot));
   cases.push(parallelRecoveryCase(runnerRoot, root));
   cases.push(replayProvenanceCase(runnerRoot));

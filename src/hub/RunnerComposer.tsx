@@ -17,6 +17,8 @@ export function RunnerComposer({ session }: { session: RunnerSession }) {
       <InstructionTextarea key={session.view.id} aria-label={t(session.requestedRunMode === 'issue-run' ? 'brief.input' : 'composer.runnerInstructions')} value={text} rows={3}
         disabled={!session.canCompose}
         history={session.instructionHistory} edit={value => session.setDraft(value)}
+        terminalKey={(event) => session.foregroundInteraction
+          && (event.key === 'Escape' || !text) && session.input.foregroundKey(event)}
         submit={briefRun => void submit(briefRun)}
         placeholder={t('composer.placeholder')} />
     </ComposerAttachments>

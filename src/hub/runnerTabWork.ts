@@ -37,12 +37,11 @@ export function interruptContext(session: RunnerSession) {
 }
 
 export async function runTabWork(session: RunnerSession, action: TabWorkAction) {
-  if (!tabWorkActions(session)?.[action]) return;
   if (action === 'configure') return session.quick.configureAutoResume();
   const { control, quick } = session;
   const generation = control.snapshot.features?.generation;
   try {
-    const attempt = await control.tabCommand(commands[action]);
+    const attempt = await control.command(commands[action]);
     if (attempt.state === 'pending') {
       await control.when(() => attempt.state !== 'pending' || undefined, controlTiming.completionMs);
     }

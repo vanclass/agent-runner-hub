@@ -916,11 +916,10 @@ async function create(page) {
 }
 async function foreground(page, id, active) {
   await page.evaluate(({ id, active }) => {
-    window.__nativeFixture.sessions.get(id).control.observation.attention.foreground_interaction_active = active;
+    const fixture = window.__nativeFixture;
+    fixture.sessions.get(id).control.observation.attention.foreground_interaction_active = active;
+    return fixture.publish(id);
   }, { id, active });
-  await page.waitForFunction(({ id, active }) => JSON.parse(window.__nativeFixture.observed.get(id))
-    .observation.attention.foreground_interaction_active === active, { id, active });
-  await page.waitForTimeout(600);
 }
 async function createWork(page) {
   await create(page);
@@ -944,15 +943,6 @@ async function createPrepared(page) {
 
 
 
-test('unsupported foreground blocks composer replies and preserves the draft without PTY input', async ({ page }) => {
-  await transport(page, undefined, { auto: true }); await configure(page); await create(page);
-  await page.getByLabel('Runner instructions', { exact: true }).fill('One uncertain ordinary delivery');
-  await foreground(page, 'pty-1', true);
-  await expect(page.getByLabel('Runner interaction', { exact: true })).toHaveCount(0);
-  await expect(page.getByLabel('Runner instructions', { exact: true })).toHaveValue('One uncertain ordinary delivery');
-  await expect(page.getByRole('textbox', { name: 'Runner instructions', exact: true })).toBeDisabled();
-  expect(await page.evaluate(() => window.__nativeFixture.writes)).toHaveLength(0);
-});
 
 
 
@@ -1379,16 +1369,22 @@ test('Single Entry reserves authenticated command admission once across tabs', a
   await testInfo.attach('single-entry-delivered', { body: await page.screenshot(), contentType: 'image/png' });
 });
 
-test('unsupported foreground replies stay blocked across tab switches', async ({ page }) => {
+test('foreground composer keeps the draft and delivers only to its originating session', async ({ page }) => {
   await transport(page); await configure(page); await create(page); await create(page);
   await page.locator('.runner-row').first().locator('.nav-row').click();
   await page.getByRole('textbox', { name: 'Runner instructions', exact: true }).fill('answer');
   await foreground(page, 'pty-1', true);
-  await expect(page.getByRole('textbox', { name: 'Runner instructions', exact: true })).toBeDisabled();
+  await expect(page.getByRole('textbox', { name: 'Runner instructions', exact: true })).toBeEnabled();
   await expect(page.getByRole('textbox', { name: 'Runner instructions', exact: true })).toHaveValue('answer');
   expect(await page.evaluate(() => window.__nativeFixture.writes)).toEqual([]);
   expect(await page.evaluate(() => window.__nativeFixture.commands)).toEqual([]);
   await page.locator('.runner-row').nth(1).locator('.nav-row').click();
+  await page.locator('.runner-row').first().locator('.nav-row').click();
+  const composer = page.getByRole('textbox', { name: 'Runner instructions', exact: true });
+  await composer.fill('9');
+  await composer.press('Enter');
+  await expect.poll(async () => records(await page.evaluate(() => window.__nativeFixture.writes), 'pty-1'))
+    .toEqual([{ vk: 0, char: 57, down: true, modifiers: 0 }]);
   await expect(page.locator('.task-panel .command-button, .task-panel .shortcut-bar')).toHaveCount(0);
 });
 
@@ -1446,13 +1442,12 @@ test('two terminal sessions survive keyed views and keep independent output, inp
   }
   await page.locator(`[data-runner-id="${firstId}"] .nav-row`).click();
   await foreground(page, 'pty-1', true);
-  await expect(composer).toBeDisabled();
+  await expect(composer).toBeEnabled();
   await page.locator(`[data-runner-id="${secondId}"] .nav-row`).click();
   await expect(composer).toBeEnabled();
   await page.locator(`[data-runner-id="${firstId}"] .nav-row`).click();
   await expect(composer).toHaveValue('first line\n안녕 🌍');
-  await expect(composer).toBeDisabled();
-  await expect(page.getByRole('textbox', { name: 'Runner instructions', exact: true })).toBeDisabled();
+  await expect(composer).toBeEnabled();
   await expect(composer).toHaveValue('first line\n안녕 🌍');
   const sent = records(await page.evaluate(() => window.__nativeFixture.writes), 'pty-1').filter(record => record.down);
   expect(sent).toEqual([]);

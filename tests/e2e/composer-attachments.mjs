@@ -371,13 +371,29 @@ export function registerComposerAttachments({ test, expect, transport, configure
     }, { index, state });
     await finish(0, 'pending-interaction');
     await expect(page.getByRole('button', { name: 'Continue attachment in Runner' })).toBeVisible();
-    expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
+    const composer = page.locator('.runner-composer textarea');
+    await composer.fill('1');
+    await composer.press('Enter');
+    await composer.press('ArrowDown');
+    await composer.press('Escape');
+    await composer.press('Control+c');
+    await composer.fill(' 00:01.250 ');
+    await composer.press('Enter');
+    await composer.press('Enter');
+    await expect.poll(() => page.evaluate(() => window.__nativeFixture.writes.map(({ id, bytes }) =>
+      [id, new TextDecoder().decode(new Uint8Array(bytes))]))).toEqual([
+      ['pty-1', '\x1b[0;0;49;1;0;1_'], ['pty-1', '\x1b[B'],
+      ['pty-1', '\x1b[27;0;27;1;0;1_'], ['pty-1', '\x1b[67;0;3;1;8;1_'],
+      ['pty-1', '\x1b[200~ 00:01.250 \x1b[201~'], ['pty-1', '\x1b[13;0;13;1;0;1_'],
+    ]);
+    expect(await page.evaluate(() => window.__nativeFixture.deliveredSets.filter(item => !item.bytes))).toEqual([]);
     expect(await requests(page)).toHaveLength(1);
     await finish(0, 'registered');
     await expect.poll(async () => (await requests(page)).length).toBe(2);
     expect((await requests(page))[1].request).toEqual({ operation: 'references.register', path: '/fixture/source.ts' });
     await finish(1, 'registered');
-    await expect.poll(() => page.evaluate(() => window.__nativeFixture.deliveredSets.map(item => item.ids.length))).toEqual([2]);
+    await expect.poll(() => page.evaluate(() => window.__nativeFixture.deliveredSets
+      .filter(item => !item.bytes).map(item => item.ids.length))).toEqual([2]);
   });
   test('composer attachments inventory mismatch blocks work and keeps final selections', async ({ page }) => {
     await ready(page); await drop(page, ['/fixture/image.png']);

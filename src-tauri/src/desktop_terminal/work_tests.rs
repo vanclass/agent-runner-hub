@@ -64,7 +64,7 @@ fn evidence(original: u64, state: &str, event: u64, started: u64) -> Value {
         "code":"","owner":"input_consumer","owner_revision":0})
 }
 #[test]
-fn capability_and_request_validation_preserve_v1_and_terminal_commands() {
+fn work_frames_exact_text_and_checks_only_capability_and_request_shape() {
     let mut p = ready(); assert!(p.feature_request(submit(), "key").is_err());
     for field in ["version","operations","run_modes","observation_lifetime","automatic_retry"] {
         let mut bad=cap(); bad[field]=json!(99);
@@ -72,12 +72,16 @@ fn capability_and_request_validation_preserve_v1_and_terminal_commands() {
         assert!(p.feature_request(submit(), "key").is_err());
     }
     for value in [json!({"operation":"work.submit","api_version":true,"instruction":"x"}),
-        json!({"operation":"work.submit","api_version":1,"instruction":"\0"}),
-        json!({"operation":"work.submit","api_version":1,"instruction":"/status"}),
         json!({"operation":"work.status","api_version":1,"submission_request_id":0}),
         json!({"operation":"work.status","api_version":1,"submission_request_id":2,"extra":true})] {
         let parsed=serde_json::from_value::<work::Request>(value);
         assert!(parsed.is_err() || parsed.unwrap().validate().is_err());
+    }
+    let mut p = configured();
+    for instruction in [" \n\t ", "\0", "/status"] {
+        let request = features::Request::Work(work::Request::Submit { api_version:1, instruction:instruction.into() });
+        let wire: Value = serde_json::from_slice(&p.feature_request(request, "key").unwrap()).unwrap();
+        assert_eq!(wire["instruction"], instruction);
     }
     assert!(p.request(Some("/status".into()),"key").is_ok());
 }

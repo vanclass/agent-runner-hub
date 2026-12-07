@@ -10,8 +10,8 @@ pub enum Request {
 }
 impl Request {
     pub fn validate(&self) -> Result<(), &'static str> {
-        let Self::Stage { api_version, body } = self;
-        if *api_version == 1 && !body.trim().is_empty() { Ok(()) } else { Err("INVALID_BRIEF_REQUEST") }
+        let Self::Stage { api_version, .. } = self;
+        if *api_version == 1 { Ok(()) } else { Err("INVALID_BRIEF_REQUEST") }
     }
     pub fn response(&self, packet: &Value) -> Result<Response, &'static str> {
         let reply: Response = serde_json::from_value(packet.clone()).map_err(|_| "Malformed Brief receipt")?;

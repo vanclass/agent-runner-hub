@@ -87,8 +87,9 @@ export function useHubShortcuts(shortcuts: ShortcutMap, runnerIds: readonly stri
         state.actions.select(order[next]); return;
       }
       const logContext = logKeyContext(event.target);
-      if (logContext && logKeyAction(event, logContext)) return;
       const action = shortcutAction(event, state.shortcuts);
+      const logAction = logContext && logKeyAction(event, logContext);
+      if (logAction && (!action || logAction !== 'lineUp' && logAction !== 'lineDown')) return;
       if (!action) return;
       if (action === 'assign' && (!(event.target instanceof HTMLTextAreaElement)
         || event.target !== document.activeElement || !event.target.dataset.instruction || event.target.disabled)) return;

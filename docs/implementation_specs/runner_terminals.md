@@ -60,9 +60,9 @@ The displayed case changes Account through authenticated Quick Settings after ch
 
 `runnerLogSearch.ts` uses the official xterm SearchAddon on each tab's retained buffer, including off-screen lines. It keeps query, search visibility and results per tab. Active and other hits have distinct decorations. The count shows 1000+ when the addon's 1,000-result tracking limit is reached, and a dash when the active result has no tracked index. Navigation can still reach matches beyond the tracked set. Passive result refreshes preserve the viewing position.
 
-With the log focused, arrows move one row, PageUp/PageDown move one viewport, and Home/End with or without Ctrl go to the oldest/latest row. Ctrl+A selects all retained content and Ctrl+C copies the xterm selection through the desktop clipboard or browser clipboard. Ctrl+F opens and focuses search, and F3/Shift+F3 navigate matches in log or search focus. Enter/Shift+Enter navigate matches from the search field. Escape closes search and returns focus to xterm, or clears the log selection when search is closed.
+With the log focused, Ctrl+ArrowUp/ArrowDown move one row, Ctrl+PageUp/PageDown move one viewport, and Ctrl+Home/End go to the oldest/latest row. Bare navigation keys go to Runner. Ctrl+A selects all retained content. Ctrl+C copies a log selection or reaches Runner when there is no selection. Ctrl+F opens and focuses search, and F3/Shift+F3 navigate matches. Enter/Shift+Enter navigate matches from the search field. Escape closes search or clears a log selection when present. Otherwise it reaches Runner.
 
-A primary press on empty xterm scrollbar track above or below the thumb moves one page in that direction, bounded by the oldest and latest rows. Track presses and PageUp/PageDown share the current terminal row count through `RunnerLogViewportState`. The Runner log intercepts empty track presses before xterm's jump-to-pointer action. Thumb presses and dragging stay with xterm.
+A primary press on empty xterm scrollbar track above or below the thumb moves one page in that direction, bounded by the oldest and latest rows. Track presses and Ctrl+PageUp/PageDown share the current terminal row count through `RunnerLogViewportState`. Thumb presses and dragging stay with xterm.
 
 Focused Chromium coverage in `tests/e2e/log-viewport.mjs` exercises pointer track paging, thumb dragging, viewport movement and layout, composer admission, both overlays, off-screen search, selection and clipboard contents, and tab isolation. The `terminal-commands` native case checks pointer track paging and viewport and search behavior on the installed Runner's rendered log through WebView2. Physical keyboard and system clipboard delivery require native input evidence.
 
@@ -202,13 +202,13 @@ Syntactically transportable slash commands from the composer go unchanged to Run
 
 Both composers leave staged attachments in their editor when dispatching a slash command. Command dispatch neither registers those attachments nor transfers them to its destination Runner. The next instruction still owns the staged files.
 
-Command delivery advances on native request admission. Typed Run keeps the matching `request_accepted` as proof of delivery. Later rejections and uncertain effects remain tied to the original item without automatic resubmission. A bare `/run` is held while the staged Brief's original delivery is unconfirmed. The editor and independent commands remain available.
+Command delivery advances on native request admission. Typed Run keeps the matching `request_accepted` as proof of delivery. Rejections and uncertain effects remain tied to the original item. Runner decides the outcome of any new explicit `/run`.
 
 ### Independent Brief staging and Run
 
 Enter delivers ordinary instruction text unchanged through Runner's Work API. IssueRun sends Discussion to its Interpreter. IssueRun Ctrl+Enter stages the exact draft as Brief, including text beginning with `/run`. Empty input, repeated keys, IME composition, disabled inputs and open dialogs retain their existing submission behavior.
 
-The Runner-tab composer forwards both shortcuts to `RunnerSession.submit`. Fresh evidence for attached work preserves the specific session and destination, including the Run Mode and Target or Root. Attachment delivery retains its execution-context and reference checks. Unrelated configuration edits can settle while the instruction waits. Navigation affinity does not retarget a submission.
+The Runner-tab composer binds work to the originating session and retains destination and reference ownership checks for attached work. Authenticated slash commands send the original draft without a Hub command-availability check. Foreground input goes directly to the session PTY. Navigation never retargets a submission.
 
 Single Entry option loading and destination allocation can overlap editing. Work delivery still needs the applicable captured settings and their configuration receipts.
 
@@ -216,7 +216,7 @@ Single Entry option loading and destination allocation can overlap editing. Work
 
 A verified staging receipt or exact `brief.changed` event permits the dependent argument-free `run.invoke`. The Run receipt advances the FIFO. `RunnerBrief` retains the correlated initiation outcome, using the existing bounded `run.status` lookup if push coverage is unavailable. A verified late start retires that submission's attachment lease and assignment without touching the current draft.
 
-The Brief workflow requires both `run.invoke` and `run.status` before staging or invocation. Ordinary Send uses `work.submit` independently. Unresolved Brief staging or invocation fences another Brief or typed Run that could interact with it. After a definitive Run rejection or non-start, a new explicit `/run` reaches Runner without restaging the original Brief. Runner decides whether to execute it. The attachment lease fences operations that could affect the verified pending reference set.
+The Brief workflow requires both `run.invoke` and `run.status` before staging or invocation. Ordinary work uses `work.submit`. A new explicit `/run` reaches Runner without restaging the original Brief. The attachment lease protects the verified pending reference set.
 
 Pending initiation, explicit non-start, returned owner, attention and uncertain effects remain distinguishable. Rejected or unavailable staging prevents invocation. If Run capability disappears after staging, the staged receipt is preserved. Uncertainty retains its original request evidence and does not trigger restaging or replay.
 
@@ -290,7 +290,7 @@ Tab retirement pauses scheduled work discovery while the owning Runner terminate
 
 Work actions use the current authenticated command catalog and the existing command delivery owner. Interrupt opens a Yes/No confirmation naming the invoked Runner, with No focused. Yes rechecks the session, applicable work context and command availability before sending `/interrupt`. Resume Work sends `/resume` when Runner enables it. The composer keeps its draft through these actions.
 
-An acknowledged queued command can await completion while Runner permits a different tab work action. This includes a receipt that retains the `queued` phase with state `outcome-unknown` and code `CONTROL_COMPLETION_TIMEOUT`. For example, an active resumed TaskRun can expose Interrupt both before and after the local `/resume` completion deadline. Completion remains unresolved and the control owner reconciles each final receipt independently. Commands still entering admission, uncertain delivery, duplicate unresolved commands, disconnected sessions, active foreground interactions, and tab closing, recovery or other conflicting Hub operations continue to block tab work delivery.
+An acknowledged queued command can await completion while Runner permits a different tab work action. This includes a receipt that retains the `queued` phase with state `outcome-unknown` and code `CONTROL_COMPLETION_TIMEOUT`. For example, an active resumed TaskRun can expose Interrupt before and after the local `/resume` completion deadline. The tab menu presents available actions from Runner observations and local action context. An invoked action uses the shared command transport, and the control owner correlates each final receipt independently.
 
 The native observation owner projects optional `account_exhaustion` and `auto_resume.enabled`, `phase` and `mode` from authenticated observations, including `runner.observation.changed`. Missing and null values are unavailable. When exhaustion is confirmed, Auto Resume is off and the applicable catalog entry and interaction are available, Auto Resume opens `/auto-resume` in the existing [structured foreground interaction](#structured-foreground-interactions). The invoked Runner becomes selected so its choices are visible. When Auto Resume is enabled and the catalog entry with ID `auto_resume` is available, Cancel Auto Resume sends `/auto-resume off` without confirmation. Success requires a completed accepted receipt with `owner_status` of `SUCCESS` and a current observation confirming Off.
 
@@ -376,11 +376,9 @@ The standalone build passes a relative frontend directory to Tauri so Windows dr
 
 ## Input and process observations
 
-`runnerInput.ts` forwards printable text, completed IME composition and plain-text paste from the focused xterm to its session's existing `RunnerSession.queue → Pty.write → pty_write` path. Buffered startup input joins the same per-PTY write order before the session reports running. The key handler permits text from Shift and AltGraph. The helper textarea blocks default edits from excluded keys outside composition and excludes follow-on text insertion from a blocked keyboard event. Browser copy/paste, tab navigation and Hub shortcuts keep their existing entry points.
+`runnerInput.ts` sends terminal keys, completed IME composition, clipboard text and foreground composer input through the same session's `RunnerProcess`, `Pty.write` and `pty_write`. Buffered startup input joins that PTY's write order. The pinned xterm origin flag distinguishes user input from terminal replies. Clipboard and composer text cannot inject terminal protocol records. Negotiated Win32 records preserve physical Escape, Enter and Ctrl+C, and negotiated bracketed paste frames literal text.
 
-The pinned xterm 6 origin flag distinguishes user input from internal protocol replies. The browser paste event supplies plain text to xterm once, including tabs and line breaks. Only the paste path may add xterm's negotiated bracketed-paste framing. User text containing terminal controls is rejected. With negotiated Win32 input mode, the relay converts accepted text to UTF-16 input records with the same semantics as the native `win32_text` acceptance helper. With Win32 mode off, it forwards VT text and the negotiated paste framing. Internal replies and focus notifications continue through the protocol path. Native search remains WebView-owned.
-
-The Runner TUI owns the meaning of direct terminal text, including while a foreground menu is active. Authenticated composer commands reach the Runner command queue when transport and Hub ownership allow delivery. Foreground attention still governs instruction attachment ownership and exact structured responses to the current prompt.
+With Runner foreground input active, Enter in the lower composer sends a one-character draft as one terminal key. For longer drafts, Enter pastes the exact text and a separate Enter on the empty composer confirms it. This keeps a single terminal shortcut from triggering a second action after Runner changes screens. An empty foreground composer also relays navigation and cancellation keys. The PTY path runs independently of authenticated Work, Brief/Run and attachment settlement. Runner determines the result, and Hub never retries uncertain input on another transport.
 
 The UI reports starting, successful process launch, launch failure, and observed exit/code or transport errors. Terminal text never establishes task readiness, work completion, or assignment state. Launch and unexpected-exit failures affect only that session. Single Entry assignment uses the authenticated evidence above. Workspace restoration never restores its pending assignments.
 
@@ -390,9 +388,9 @@ Startup mode negotiation and terminal query replies emit protocol records, not `
 
 When quick settings report required confirmation, the user can explicitly enter the applicable advertised Runner command. The quick settings surface uses `interaction.observe` and `interaction.respond` for supported owners of that command, presenting the actual prompt, consequences, enabled choices and allowed actions. Responses carry the observed interaction identity and the user's explicit action. The command's completed receipt and fresh observation establish the outcome.
 
-Unsupported owners are reported explicitly. The native bridge verifies the observed prompt, action and choice identity. Runner evaluates the live eligibility of that response and returns its result. Users can still edit and queue drafts during a foreground interaction. Agent dialogue and the Subagent role picker retain their existing boundaries.
+The native bridge verifies the observed prompt, action and choice identity. Runner evaluates the live eligibility of that response and returns its result. Foreground owners without structured controls remain reachable over the existing PTY from the terminal and lower composer.
 
-Focused browser evidence in `tests/e2e/runner-interactions.mjs` covers direct terminal text and its origin boundary alongside the separate foreground and pending-command guards. The Windows focus-required case in `tests/native/webdriver/terminal-presentation.mjs` observes a real Runner menu transition after native keyboard input. Authenticated interaction transport checks live in `interaction_tests.rs` and `tests/control_handles.rs`.
+Browser checks in `tests/e2e/runner-interactions.mjs` and `tests/e2e/composer-attachments.mjs` cover exact PTY transport, including replies during pending registration. The Windows `video-reference-input` probe observes the installed Runner through the lower composer. Authenticated transport checks live in `interaction_tests.rs` and `tests/control_handles.rs`.
 
 ## Local control and reference boundaries
 
@@ -431,7 +429,7 @@ Terminal scrolling stays inside xterm. `ComposerPresentation.tsx` owns both comp
 
 Account usage notifications and exact-profile usage operations use the same authenticated channel. See [Account Usage](account_usage.md) for the in-memory store and refresh and redemption contracts.
 
-Both composers share the Runner Python-whitespace classifier. Windows `Client.command` validates the slash envelope, single-line text and 4096-byte limit. Runner resolves command and alias identity, eligibility and arguments. The original text travels once through authenticated command control. Hub consumes the correlated result and its observation when present, and displays Runner output through the original terminal stream. Hub-side dispatch and communication failures appear in Activity.
+Both composers use the leading slash to select the authenticated command operation. The original text travels once through the authenticated command envelope and its shared frame-size boundary. Runner resolves command identity, aliases, eligibility and arguments. Hub displays correlated results and terminal output. Delivery failures appear in Activity.
 
 Transport validation may return not-sent before allocating a request ID. Submitted admission advances the delivery queue and preserves the exact connection and request IDs for later accepted, rejected, failed or uncertain results. Missing receipts never authorize implicit replay. Focused tests use `tests/e2e/slash-commands.mjs`, `control_tests.rs` and the authenticated synthetic-pipe cases in `src-tauri/tests/control_handles.rs`. The Windows native `terminal-commands` case exercises the installed Runner separately.
 

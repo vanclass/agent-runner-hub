@@ -196,13 +196,13 @@ export function registerLogViewport({ test, expect, transport, configure, create
     await expect(latest).toBeVisible();
     const firstRow = rows.locator(':scope > div').first();
     const first = await firstRow.textContent();
-    await terminal.press('ArrowDown');
+    await terminal.press('Control+ArrowDown');
     await expect(firstRow).not.toHaveText(first);
-    await terminal.press('ArrowUp');
+    await terminal.press('Control+ArrowUp');
     await expect(firstRow).toHaveText(first);
-    await terminal.press('PageDown');
+    await terminal.press('Control+PageDown');
     await expect(rows).not.toContainText('history-0');
-    await terminal.press('PageUp');
+    await terminal.press('Control+PageUp');
     await expect(firstRow).toHaveText(first);
     const track = page.locator('.terminal-host .xterm-scrollable-element > .scrollbar.vertical');
     const thumb = track.locator(':scope > .slider');
@@ -212,13 +212,13 @@ export function registerLogViewport({ test, expect, transport, configure, create
         : (slider.y + slider.height + bar.y + bar.height) / 2;
       await page.mouse.click(bar.x + bar.width / 2, y);
     }
-    for (let i = 0; i < 8; i++) await terminal.press('ArrowDown');
+    for (let i = 0; i < 8; i++) await terminal.press('Control+ArrowDown');
     await expect(firstRow).not.toHaveText(first);
     await trackClick(-1);
     await expect(firstRow).toHaveText(first);
-    await terminal.press('PageDown');
+    await terminal.press('Control+PageDown');
     const secondPage = await firstRow.textContent();
-    await terminal.press('PageDown');
+    await terminal.press('Control+PageDown');
     const thirdPage = await firstRow.textContent();
     await trackClick(-1);
     await expect(firstRow).toHaveText(secondPage);
@@ -236,11 +236,11 @@ export function registerLogViewport({ test, expect, transport, configure, create
     await expect(latest).toBeVisible();
     await latest.click();
     await expect(latest).toHaveCount(0);
-    for (let i = 0; i < 8; i++) await terminal.press('ArrowUp');
+    for (let i = 0; i < 8; i++) await terminal.press('Control+ArrowUp');
     await expect(latest).toBeVisible();
     await trackClick(1);
     await expect(latest).toHaveCount(0);
-    await terminal.press('PageUp');
+    await terminal.press('Control+PageUp');
     const historical = await rows.textContent();
     const acknowledgements = () => page.evaluate(owner =>
       window.__nativeFixture.acknowledgements.filter(ack => ack.id === owner).length, owner);
@@ -248,7 +248,7 @@ export function registerLogViewport({ test, expect, transport, configure, create
     await emit('historical follow-up\r\n');
     await expect.poll(acknowledgements).toBeGreaterThan(before);
     await expect(rows).toHaveText(historical);
-    await input.fill('   '); await input.press('Enter');
+    await input.fill('   ');
     await expect(latest).toBeVisible();
     await input.fill('admitted viewport instruction');
     await expect(latest).toBeVisible();
@@ -257,10 +257,8 @@ export function registerLogViewport({ test, expect, transport, configure, create
     await expect(latest).toHaveCount(0);
     await emit('following again\r\n');
     await expect(rows).toContainText('following again');
-    await terminal.press('Home'); await expect(latest).toBeVisible();
+    await terminal.press('Control+Home'); await expect(latest).toBeVisible();
     await terminal.press('Control+End'); await expect(latest).toHaveCount(0);
-    await terminal.press('Home'); await expect(latest).toBeVisible();
-    await terminal.press('End'); await expect(latest).toHaveCount(0);
   });
   test('Runner log search and copy use retained scrollback with per-tab shortcut context', async ({ page, context }, info) => {
     await transport(page, undefined, { work: true, auto: true });

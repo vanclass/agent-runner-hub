@@ -20,7 +20,8 @@ fn brief_capability_is_authenticated_and_validated_without_build_gates() {
         assert!(p.feature_request(request("text"), "private").is_err());
     }
     p.snapshot.features.discover(&json!({"brief":capability()}));
-    assert!(p.feature_request(request(" \n\t"), "private").is_err());
+    let wire: Value = serde_json::from_slice(&p.feature_request(request(" \n\t"), "private").unwrap()).unwrap();
+    assert_eq!(wire["body"], " \n\t");
     assert!(serde_json::from_value::<brief::Request>(json!({"operation":"brief.stage","api_version":1,"body":"x","extra":0})).is_err());
 }
 #[test]

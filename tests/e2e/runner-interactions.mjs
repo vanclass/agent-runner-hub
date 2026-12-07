@@ -1,4 +1,4 @@
-// Canonical foreground attention defers dispatch while the composer remains editable.
+// Foreground input and parser replies share the exact session PTY.
 const writes = page => page.evaluate(() => window.__nativeFixture.writes.map(({ id, bytes }) =>
   [id, new TextDecoder().decode(new Uint8Array(bytes))]));
 
@@ -16,8 +16,8 @@ function modes(page, sequence, owner = 'pty-1') {
 }
 
 export function registerRunnerInteractions({ test, expect, transport, configure, create, activePty }) {
-  for (const state of ['active', 'pending-command', 'disconnected']) {
-    test('Runner workspace preserves canonical foreground guards: ' + state, async ({ page }) => {
+  for (const state of ['active', 'pending-command']) {
+    test('Runner composer delivers independently through its PTY: ' + state, async ({ page }) => {
       await transport(page, undefined, { work: true, auto: true }); await configure(page); await create(page);
       await expect(page.getByRole('textbox', { name: 'Runner instructions', exact: true })).toBeEnabled();
       await expect(page.locator('.runner-interaction, .runner-work-status, .runner-instructions, .terminal-tools')).toHaveCount(0);
@@ -25,23 +25,39 @@ export function registerRunnerInteractions({ test, expect, transport, configure,
         const fixture = window.__nativeFixture, s = fixture.sessions.get('pty-1');
         s.control.observation.attention.foreground_interaction_active = state === 'active';
         s.control.results = state === 'pending-command' ? [{ id: 8000, command: '/run', state: 'pending-interaction' }] : [];
-        if (state === 'disconnected') s.control.state = 'disconnected';
         await fixture.publish('pty-1');
       }, state);
       const input = page.locator('textarea[data-instruction]');
       await expect(input).toBeEditable();
-      await input.fill('Queued work, never a foreground reply');
+      await input.fill('1');
       await input.press('Enter');
+      const owner = await activePty(page);
+      await expect.poll(() => writes(page)).toEqual([[owner, '\x1b[0;0;49;1;0;1_']]);
       expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests
         .filter(r => r.operation === 'work.submit'))).toEqual([]);
       expect(await page.locator('.workspace > *').evaluateAll(nodes => nodes.map(n => n.className)))
         .toEqual(['output', 'workspace-context', 'runner-quick-settings', 'composer-area runner-composer', 'hub-activity']);
       await expect(page.locator('.runner-interaction, .runner-work-status, .runner-instructions, .terminal-tools')).toHaveCount(0);
-      expect(await page.evaluate(() => window.__nativeFixture.writes)).toEqual([]);
       expect(await page.evaluate(() => [...window.__nativeFixture.sessions.values()].flatMap(s => s.feature.requests)
         .filter(r => r.operation.startsWith('interaction.')))).toEqual([]);
     });
   }
+  test('unavailable control delivery retains the draft and does not replay on the PTY', async ({ page }) => {
+    await transport(page, undefined, { work: true, auto: true }); await configure(page); await create(page);
+    const owner = await activePty(page);
+    await page.evaluate(async owner => {
+      const fixture = window.__nativeFixture;
+      fixture.sessions.get(owner).control.state = 'disconnected';
+      await fixture.publish(owner);
+    }, owner);
+    const input = page.locator('.runner-composer textarea');
+    await input.fill('/status');
+    await input.press('Enter');
+    await expect(input).toHaveValue('/status');
+    await expect(page.locator('.runner-output-diagnostic').filter({ hasText: 'Instruction not sent' })).toBeVisible();
+    expect(await writes(page)).toEqual([]);
+    expect(await page.evaluate(() => window.__nativeFixture.commands)).toEqual([]);
+  });
   test('terminal text reaches the owned PTY in negotiated Win32 mode', async ({ page }) => {
     await transport(page, undefined, { work: true, auto: true }); await configure(page); await create(page);
     const input = page.locator('.terminal-host textarea');
@@ -72,7 +88,7 @@ export function registerRunnerInteractions({ test, expect, transport, configure,
     await expect.poll(() => writes(page)).toEqual(expected);
     await ime.detach();
     await paste(input, 'x\r\n나\ty');
-    expected.push([owner, record(120) + '\x1b[13;0;13;1;16;1_' + record(45208) + record(9) + record(121)]);
+    expected.push([owner, '\x1b[200~x\r나\ty\x1b[201~']);
     await page.keyboard.insertText('한🌍');
     expected.push([owner, record(54620) + record(55356) + record(57101)]);
     await expect.poll(() => writes(page)).toEqual(expected);
@@ -112,7 +128,7 @@ export function registerRunnerInteractions({ test, expect, transport, configure,
     expect(await page.evaluate(owner => window.__nativeFixture.sessions.get(owner).control.results, owner)).toEqual([]);
   });
 
-  test('terminal input excludes special keys and pasted controls while preserving internal replies and Hub shortcuts', async ({ page }) => {
+  test('terminal forwards special keys and keeps pasted controls separate from protocol replies', async ({ page }) => {
     await transport(page, undefined, { work: true, auto: true }); await configure(page); await create(page);
     const input = page.locator('.terminal-host textarea');
     const owner = await activePty(page);
@@ -120,12 +136,10 @@ export function registerRunnerInteractions({ test, expect, transport, configure,
     const expected = [[owner, '\x1b[?9001;1$y']];
     await expect.poll(() => writes(page)).toEqual(expected);
     await input.focus();
-    for (const key of ['Enter', 'Escape', 'Backspace', 'Delete', 'ArrowDown', 'PageUp', 'Home',
-      'F2', 'Control+c', 'Control+Alt+2', 'Alt+b', 'Meta+a', 'Shift+Enter']) {
-      await page.keyboard.press(key);
-    }
-    await input.press('Tab');
-    await input.focus();
+    for (const key of ['Enter', 'Escape', 'ArrowDown', 'Control+c']) await page.keyboard.press(key);
+    expected.push([owner, '\x1b[13;0;13;1;0;1_'], [owner, '\x1b[27;0;27;1;0;1_'],
+      [owner, '\x1b[B'], [owner, '\x1b[67;0;3;1;8;1_']);
+    await expect.poll(() => writes(page)).toEqual(expected);
     await paste(input, '\x1b[0n');
     await paste(input, '\x1b[201~\x1b[?9001;1$y\x1b[200~');
     await paste(input, 'a\u009bb');
@@ -158,7 +172,7 @@ export function registerRunnerInteractions({ test, expect, transport, configure,
     expect(await writes(page)).toEqual(expected);
   });
 
-  test('blocked terminal keys leave the helper intact and cannot leak through input', async ({ page }) => {
+  test('terminal edit keys go through xterm and IME keeps its own composition', async ({ page }) => {
     await transport(page, undefined, { work: true, auto: true }); await configure(page); await create(page);
     const input = page.locator('.terminal-host textarea');
     const owner = await activePty(page);
@@ -173,22 +187,8 @@ export function registerRunnerInteractions({ test, expect, transport, configure,
     await page.keyboard.press('Enter');
     await input.evaluate(el => el.setSelectionRange(0, 0));
     await page.keyboard.press('Delete');
-    await expect(input).toHaveValue('seed');
-
-    await page.keyboard.down('Alt');
-    await page.keyboard.down('b');
-    const cancelled = await input.evaluate(el => {
-      const data = { data: 'b', inputType: 'insertText', bubbles: true };
-      const prevented = !el.dispatchEvent(new InputEvent('beforeinput', { ...data, cancelable: true }));
-      el.dispatchEvent(new InputEvent('input', data));
-      return prevented;
-    });
-    expect(cancelled).toBe(true);
-    await page.keyboard.up('b');
-    await page.keyboard.up('Alt');
-    expect(await writes(page)).toEqual(expected);
-
-    await page.keyboard.press('Control+a');
+    expected.push([owner, '\x7f'], [owner, '\r'], [owner, '\x1b[3~']);
+    await expect.poll(() => writes(page)).toEqual(expected);
     const ime = await page.context().newCDPSession(page);
     await ime.send('Input.imeSetComposition', { text: 'ㅎ', selectionStart: 1, selectionEnd: 1 });
     await ime.send('Input.imeSetComposition', { text: '한', selectionStart: 1, selectionEnd: 1 });

@@ -13,6 +13,7 @@ import type { FeatureSnapshot, FeatureAdmission, InteractionRequest, ObservedCon
 import { sameInstallation, type FeatureResult } from './runnerConfigContract';
 import { refreshUsage, type AccountIdentity, type UsageOperation, type UsageReply, type UsageRequest } from './accountUsageContract';
 import { controlUpdate, type RunnerNotification } from './RunnerEvents';
+import { SubmissionQueue } from './runnerSubmission';
 
 // Hub observation and delivery policy; native FIFO deadlines remain native-owned.
 // Python str.isspace(), including its extra information separators and excluding BOM.
@@ -107,6 +108,7 @@ export class RunnerControl {
   readonly recovery: RunnerRecovery;
   snapshot: ControlSnapshot = { state: 'connecting', results: [] };
   sending = false;
+  private readonly commandAdmissions = new SubmissionQueue();
   private assignment = false;
   private closing = false;
   get assignmentLocked() { return this.assignment; }
@@ -169,8 +171,7 @@ export class RunnerControl {
   ownsAttachments(lease?: symbol) { return !!lease && lease === this.attachmentLease; }
   reserveAttachments() {
     if (this.stopped || this.tabClosing || this.snapshot.state !== 'ready'
-      || this.assignmentLocked || this.attachmentLocked || this.config.busy || this.recovery.busy
-      || this.snapshot.observation?.attention.foreground_interaction_active)
+      || this.assignmentLocked || this.attachmentLocked)
       throw new HubError(msg('runtime.control.finishAttachments'));
     this.attachmentLease = Symbol('attachment submission');
     this.changed();
@@ -196,8 +197,7 @@ export class RunnerControl {
       identity: () => this.id && this.snapshot.features
         ? { session: this.id, generation: this.snapshot.features.generation } : undefined,
       available: (lease, statusOnly) => !this.stopped && !this.tabClosing && this.snapshot.state === 'ready'
-        && (statusOnly || !this.assignmentLocked && !this.recovery.busy && !this.config.busy
-          && !this.snapshot.observation?.attention.foreground_interaction_active)
+        && (statusOnly || !this.assignmentLocked)
         && (!this.attachmentLease || this.attachmentLease === lease),
       stage: (id, body) => invoke<FeatureAdmission>('runner_feature', { id,
         request: { feature: 'brief', request: { operation: 'brief.stage', api_version: 1, body } } }),
@@ -224,12 +224,10 @@ export class RunnerControl {
       identity: () => this.id && this.snapshot.features
         ? { session: this.id, generation: this.snapshot.features.generation } : undefined,
       available: (operation, lease) => !this.stopped && (!this.tabClosing || operation === 'work.list') && this.snapshot.state === 'ready'
-        && (operation !== 'work.list' || this.snapshot.observation?.selection.agent_id !== 'none')
-        && !this.recovery.busy
-        && (operation === 'work.submit' ? (!this.attachmentLease || this.ownsAttachments(lease))
-          && !this.snapshot.observation?.attention.foreground_interaction_active
-          : operation !== 'work.list' || !this.otherControlBusy && !this.assignmentLocked)
-        && !this.config.busy && (operation === 'work.submit' || !this.images.busy || this.tabClosing && operation === 'work.list'),
+        && (operation === 'work.submit' ? !this.attachmentLease || this.ownsAttachments(lease)
+          : !this.recovery.busy && !this.config.busy && (!this.images.busy || this.tabClosing && operation === 'work.list')
+            && (operation !== 'work.list' || !this.otherControlBusy && !this.assignmentLocked
+              && this.snapshot.observation?.selection.agent_id !== 'none')),
       submit: (id, request) => invoke<FeatureAdmission>('runner_feature', { id, request: { feature: 'work', request } }),
     }, changed, observationApplied);
   }
@@ -418,32 +416,30 @@ export class RunnerControl {
     [ordered[index], ordered[next]] = [ordered[next], ordered[index]];
     this.order = ordered; this.changed();
   }
-  private commandSession(composer = false) {
-    if (this.stopped || !this.id || this.snapshot.state !== 'ready') throw new HubError(msg('runtime.control.unavailable'));
-    if (composer ? this.tabClosing || this.recovery.busy || this.attachmentLocked : this.busy)
-      throw new HubError(msg('runtime.control.finishPending'));
+  private commandSession() {
+    if (this.stopped || this.tabClosing || !this.id || this.snapshot.state !== 'ready')
+      throw new HubError(msg('runtime.control.unavailable'));
     return this.id;
   }
-  runTyped(draft: string, text: string) {
-    const session = this.commandSession(true);
-    if (!text && this.brief.blocked)
-      throw new HubError(this.brief.detail || msg('runtime.session.deliveryUnknown'));
+  get canRunTyped() { return supportsRun(this.snapshot.features?.run); }
+  runTyped(text: string) {
+    const session = this.commandSession();
     const features = this.snapshot.features;
-    // This feature path bypasses native slash-command admission.
-    if (!features || !supportsRun(features.run) || /[\x00-\x08\n\r\x0e-\x1b\x7f-\x84\x86-\x9f]/.test(draft))
+    if (!features || !this.canRunTyped)
       throw new HubError(msg('runtime.control.unavailable'));
     // Runner applies the live Run gate, including its fresh IssueRun text admission.
-    return this.typedRun.submit({ session, generation: features.generation }, draft, text);
+    return this.typedRun.submit({ session, generation: features.generation }, text);
   }
-  async command(text: string, composer = false) {
-    return this.sendCommand(this.commandSession(composer), text);
-  }
-  async tabCommand(text: string) {
-    if (!this.canRunTabCommand(text) || !this.id) throw new HubError(msg('runtime.control.finishPending'));
-    return this.sendCommand(this.id, text);
-  }
-  private async sendCommand(id: string, text: string) {
+  async command(text: string) {
+    const id = this.commandSession();
     const generation = this.snapshot.features?.generation;
+    return this.commandAdmissions.enqueue(() => {
+      if (this.commandSession() !== id || generation !== this.snapshot.features?.generation)
+        throw new HubError(msg('runtime.session.ownershipChanged'));
+      return this.admitCommand(id, generation, text);
+    });
+  }
+  private async admitCommand(id: string, generation: number | undefined, text: string) {
     const workDelivery = isWorkDeliveryCommand(text);
     if (workDelivery) this.workCommandsSending++;
     this.sending = true; this.changed();
@@ -555,8 +551,7 @@ export class RunnerControl {
   }
   async stageImage(blob: Blob, lease?: symbol) {
     const id = this.id;
-    const blocked = () => this.tabClosing || this.recovery.busy || this.config.busy || this.assignmentLocked
-      || this.snapshot.observation?.attention.foreground_interaction_active;
+    const blocked = () => this.tabClosing || this.assignmentLocked;
     if (this.stopped || !id || blocked()
       || this.attachmentLease !== lease || !this.snapshot.clipboardStaging || !this.snapshot.references?.capability)
       throw new HubError(msg('runtime.control.clipboardRequires'));
@@ -575,8 +570,6 @@ export class RunnerControl {
     const id = this.id;
     if (this.tabClosing && request.operation !== 'references.list')
       throw new HubError(msg('tabs.closing'));
-    if (this.recovery.busy && request.operation !== 'references.list')
-      throw new HubError(msg('runtime.control.finishPending'));
     if (owningSession && owningSession !== id)
       return { state: 'failure', detail: msg('runtime.control.ownerChanged') };
     if (this.stopped || !id || this.snapshot.state !== 'ready' || !this.snapshot.references?.capability)

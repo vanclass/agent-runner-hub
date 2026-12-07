@@ -226,13 +226,14 @@ export class SubmissionQueue {
   private tail?: Promise<void>;
   get pending() { return !!this.tail; }
 
-  enqueue(deliver: () => Promise<void>) {
+  enqueue<T>(deliver: () => Promise<T>) {
     const previous = this.tail ?? Promise.resolve();
-    const next = previous.then(deliver, deliver).finally(() => {
+    const result = previous.then(deliver);
+    const next = result.then(() => {}, () => {}).finally(() => {
       if (this.tail === next) this.tail = undefined;
     });
     this.tail = next;
-    return next;
+    return result;
   }
 }
 

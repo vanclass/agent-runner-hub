@@ -132,7 +132,7 @@ export class SingleEntry {
   }
   async submit(location?: string, focus: (id: string) => void = () => {}, brief = false) {
     const text = this.draft;
-    if (!text.trim()) return;
+    if (!text) return;
     const defaults = copy(this.defaults), command = !brief && isRunnerCommand(text);
     let selection: RunnerReferenceSelection | undefined;
     try {

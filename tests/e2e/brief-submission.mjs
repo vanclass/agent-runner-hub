@@ -135,12 +135,13 @@ export function registerBriefSubmission({ test, expect, transport, configure, cr
     const applies = () => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.config.requests
       .filter(r => r.operation === 'session_config.apply').length);
     const priorApplies = await applies();
-    await input(page).fill('Use the existing Target');
+    const instruction = '  Use the existing Target\n    안녕 🌍 !@#$%^&*()\t \n';
+    await input(page).fill(instruction);
     await input(page).press('Enter');
     await expect(input(page)).toHaveValue('');
     await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests
       .filter(r => r.operation === 'work.submit'))).toMatchObject([
-      { instruction: 'Use the existing Target' },
+      { instruction },
     ]);
     expect(await applies()).toBe(priorApplies);
   });

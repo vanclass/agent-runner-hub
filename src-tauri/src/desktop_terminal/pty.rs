@@ -143,12 +143,8 @@ impl Session {
         #[cfg(windows)] {
             let snapshot = self.control_snapshot()?;
             let ready = snapshot.state == "ready" && cfg!(feature = "native-io")
-                && self.job.lock().unwrap().is_some() && snapshot.references.capability.is_some()
-                && snapshot.observation.as_ref().is_some_and(|o| !o.attention.foreground_interaction_active
-                    && o.commands.iter().any(|c| c.text == "/files" && c.visible && c.enabled));
-            let pending = snapshot.results.iter().any(|r| matches!(r.state.as_str(), "sending" | "queued" | "pending-interaction"))
-                || snapshot.references.results.iter().any(|r| matches!(r.state.as_str(), "sending" | "queued" | "pending-interaction"));
-            if !ready || pending { return Err("Clipboard staging requires an available authenticated Runner".into()); }
+                && self.job.lock().unwrap().is_some() && snapshot.references.capability.is_some();
+            if !ready { return Err("Clipboard staging requires an available authenticated Runner".into()); }
             let mut files = self.clipboard.lock().map_err(|_| "Clipboard staging is unavailable")?;
             if self.closing.load(Ordering::Acquire) { return Err("Runner session is closing".into()); }
             return files.stage(png, root);

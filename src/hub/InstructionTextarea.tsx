@@ -7,9 +7,10 @@ type Props = Omit<ComponentPropsWithoutRef<'textarea'>, 'value' | 'onChange'> & 
   history: InstructionHistory;
   edit: (value: string) => void;
   submit: (briefRun: boolean) => void;
+  terminalKey?: (event: KeyboardEvent) => boolean;
 };
 
-export function InstructionTextarea({ history, value, edit, submit, ...props }: Props) {
+export function InstructionTextarea({ history, value, edit, submit, terminalKey, ...props }: Props) {
   useLayoutEffect(() => () => history.finishComposition(), [history]);
   return <textarea {...props} data-instruction="true" value={value}
     onChange={event => {
@@ -26,10 +27,14 @@ export function InstructionTextarea({ history, value, edit, submit, ...props }: 
     }}
     onBlur={() => history.finishComposition()}
     onKeyDown={event => {
-      if (props.readOnly || history.composing) return;
+      if (props.readOnly || history.composing || event.defaultPrevented
+        || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
       instructionKey(event, submit, action => {
         const next = history.move(action, value);
         if (next !== undefined) edit(next);
       });
+      if (!event.defaultPrevented && event.currentTarget === document.activeElement
+        && !document.querySelector('dialog[open]') && terminalKey?.(event.nativeEvent))
+        event.preventDefault();
     }} />;
 }

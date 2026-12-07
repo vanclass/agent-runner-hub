@@ -100,7 +100,6 @@ impl Client {
     pub fn observe(&self) -> Result<(), String> {
         self.submit(Request::Observe).map(|_| ()).map_err(|error| error.detail)
     }
-    fn runner_whitespace(c: char) -> bool { c.is_whitespace() || matches!(c, '\u{1c}'..='\u{1f}') }
     pub fn snapshot(&self) -> Snapshot {
         let (mut snapshot, observed_at) = self.state.lock().unwrap().clone();
         snapshot.observation_age_ms = observed_at.map(|time| time.elapsed().as_millis() as u64);
@@ -146,11 +145,6 @@ impl Client {
     }
     pub fn command(&self, command: String) -> Result<super::features::Admission, String> {
         let snapshot = self.snapshot();
-        let candidate = command.trim_start_matches(Self::runner_whitespace);
-        if command.len() > 4096 || !candidate.starts_with('/')
-            || command.chars().any(|c| matches!(c, '\r' | '\n' | '\0') || c.is_control() && !Self::runner_whitespace(c)) {
-            return Ok(super::features::Admission::NotSent { detail: "Enter a single Runner slash command within the v1 size limit".into() });
-        }
         let generation = snapshot.features.generation;
         Ok(match self.submit(Request::Command(command)) {
             Ok(id) => super::features::Admission::Submitted { id, generation },

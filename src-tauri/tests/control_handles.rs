@@ -172,14 +172,14 @@ while True:
         send(request_id=request_id,status='accepted',phase='completed',**image,offset=offset,data_base64=base64.b64encode(png[offset:end]).decode(),next_offset=end if end<len(png) else None)
         continue
     if packet['operation']=='command':
-        if packet['command'] in ['/unknown','/briefly','/disabled','/d arg']:
-            send(request_id=request_id,status='rejected',phase='completed',code='COMMAND_UNAVAILABLE')
-            continue
         if reject_observation and packet['command']=='/live-after-observe-failure':
             send(request_id=request_id,status='accepted',phase='completed')
             continue
         if reject_observation:
             break
+        if packet['command'] not in json.loads(os.environ['HUB_SLASH_COMMANDS']) and packet['command'] not in ('/target', '/status'):
+            send(request_id=request_id,status='rejected',phase='completed',code='COMMAND_UNAVAILABLE')
+            continue
         if packet['command'] in json.loads(os.environ['HUB_SLASH_COMMANDS']):
             assert packet['command'] not in seen_commands, 'duplicate command request'
             seen_commands.append(packet['command'])
@@ -342,16 +342,11 @@ fn authenticated_roundtrip(observation_failure: bool) {
         }
         assert!(Instant::now() < deadline); thread::sleep(Duration::from_millis(10));
     }
-    for text in ["/brief\rbody", "/brief\nbody", "/brief\0body", "/brief\u{1b}body", "/brief\u{7f}body",
-        "/brief\u{84}body", "\u{feff}/status", "prefix /status"] {
-        let before = serde_json::to_string(&client.snapshot().results).unwrap();
-        assert!(matches!(client.command(text.into()).unwrap(), control::features::Admission::NotSent { .. }));
-        assert_eq!(serde_json::to_string(&client.snapshot().results).unwrap(), before);
-    }
-    assert!(matches!(client.command(format!("/brief {}", "x".repeat(4096))).unwrap(), control::features::Admission::NotSent { .. }));
-    for text in ["/unknown", "/briefly", "/disabled", "/d arg"] {
+    let long = format!("/brief {}", "x".repeat(4096));
+    for text in ["/unknown", "/briefly", "/disabled", "/d arg", "/brief\rbody", "/brief\nbody", "/brief\0body",
+        "/brief\u{1b}body", "/brief\u{7f}body", "/brief\u{84}body", "\u{feff}/status", "prefix /status", &long] {
         let control::features::Admission::Submitted { id, .. } = client.command(text.into()).unwrap() else { panic!("Command not delivered") };
-        while !client.snapshot().results.iter().any(|r| r.id == id && r.state == "rejected") {
+        while !client.snapshot().results.iter().any(|r| r.id == id && r.state == "rejected" && r.command == text) {
             assert!(Instant::now() < deadline); thread::sleep(Duration::from_millis(10));
         }
     }

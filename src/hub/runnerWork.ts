@@ -183,8 +183,8 @@ export class RunnerWork {
   private more = false;
   private discoveryFailed = false;
   private discoveryDisabled = false;
-  private waiting?: { id?: number; request: WorkRequest; finish: (result: FeatureResult) => void;
-    timer: ReturnType<typeof setTimeout> };
+  private readonly waiting = new Map<'delivery' | 'query', { id?: number; request: WorkRequest;
+    finish: (result: FeatureResult) => void; timer: ReturnType<typeof setTimeout> }>();
   private readonly requests = new Map<number, WorkRequest>();
   private readonly seen = new Map<number, FeatureResult>();
   private readonly confirmedStarts = new WeakSet<WorkAttempt>();
@@ -305,8 +305,8 @@ export class RunnerWork {
     this.inventoryVerified = true;
     this.inventoryUnverified = false;
   }
-  get busy() { return !!this.waiting; }
-  get writing() { return this.waiting?.request.operation === 'work.submit'; }
+  get busy() { return this.waiting.size > 0; }
+  get writing() { return this.waiting.has('delivery'); }
   get activity(): WorkActivity {
     return this.inventoryUnverified ? 'unknown' : this.observedActivity;
   }
@@ -360,14 +360,18 @@ export class RunnerWork {
     this.capability = state === 'ready' ? snapshot?.work ?? undefined : undefined;
     if (this.identity && snapshot?.generation === this.identity.generation)
       for (const result of snapshot.results) this.consume(result);
-    const wait = this.waiting;
-    const receipt = snapshot?.results.find(r => r.id === wait?.id && r.feature === 'work' && r.operation === wait?.request.operation);
-    if (receipt) { this.progress = copy(receipt); if (settled(receipt)) wait?.finish(copy(receipt)); }
+    for (const [slot, wait] of this.waiting) {
+      const receipt = snapshot?.results.find(r => r.id === wait.id && r.feature === 'work' && r.operation === wait.request.operation);
+      if (!receipt) continue;
+      if (slot === 'delivery' || !this.writing) this.progress = copy(receipt);
+      if (settled(receipt)) wait.finish(copy(receipt));
+    }
     if (state === 'disconnected') this.close();
   }
   receive(payload: Record<string, unknown>) {
     if (!this.identity || !['created', 'updated'].includes(String(payload.change)) || !isWork(payload.work)) return;
-    if (payload.work.origin === 'api' && this.writing && !this.waiting?.id) {
+    const delivery = this.waiting.get('delivery');
+    if (payload.work.origin === 'api' && delivery && delivery.id === undefined) {
       this.deferredWork.push(payload.work);
       return;
     }
@@ -507,28 +511,31 @@ export class RunnerWork {
   private request(request: WorkRequest, attempt?: WorkAttempt, attachmentLease?: symbol): Promise<FeatureResult> {
     const identity = this.transport.identity();
     const mode = request.operation === 'work.submit' ? null : this.runMode;
+    const slot = request.operation === 'work.submit' ? 'delivery' : 'query';
     if (!this.supports(request.operation, mode) || !identity || !same(identity, this.identity)
-      || !this.transport.available(request.operation, attachmentLease) || this.waiting
+      || !this.transport.available(request.operation, attachmentLease) || this.waiting.has(slot)
       || request.operation === 'work.list' && !this.discoverySupported)
       throw new HubError(msg('work.unavailable'));
     return new Promise(resolve => {
-      const unknown = (id = this.waiting?.id ?? 0): FeatureResult => ({ id, feature: 'work', operation: request.operation,
+      const unknown = (id = wait.id ?? 0): FeatureResult => ({ id, feature: 'work', operation: request.operation,
         state: 'outcome-unknown', admission: 'unconfirmed', code: 'WORK_RECEIPT_UNAVAILABLE' });
       const finish = (result: FeatureResult) => {
-        if (this.waiting?.finish !== finish) return;
-        clearTimeout(this.waiting.timer);
-        this.waiting = undefined;
-        this.progress = result;
+        if (this.waiting.get(slot) !== wait) return;
+        clearTimeout(wait.timer);
+        this.waiting.delete(slot);
+        if (slot === 'delivery' || !this.writing) this.progress = result;
         this.consume(result);
-        this.flushDeferred();
+        if (slot === 'delivery') this.flushDeferred();
         this.changed();
         resolve(result);
       };
-      this.waiting = { request, finish, timer: setTimeout(() => finish(unknown()), deliveryTimeoutMs) };
-      this.progress = { ...unknown(), state: 'sending' };
+      const wait: { id?: number; request: WorkRequest; finish: typeof finish; timer: ReturnType<typeof setTimeout> } =
+        { request, finish, timer: setTimeout(() => finish(unknown()), deliveryTimeoutMs) };
+      this.waiting.set(slot, wait);
+      if (slot === 'delivery' || !this.writing) this.progress = { ...unknown(), state: 'sending' };
       this.changed();
       void this.transport.submit(identity.session, request).then(admission => {
-        if (this.waiting?.finish !== finish) return;
+        if (this.waiting.get(slot) !== wait) return;
         if (admission.state !== 'submitted') {
           finish({ ...unknown(), state: admission.state, admission: admission.state === 'not-sent' ? 'not-sent' : 'unconfirmed', code: admission.detail });
           return;
@@ -537,12 +544,12 @@ export class RunnerWork {
           attempt!.submissionId = admission.id;
           attempt!.notSent = false;
         }
-        this.waiting.id = admission.id;
+        wait.id = admission.id;
         if (!same(identity, this.transport.identity()) || admission.generation !== identity.generation) {
           finish(unknown(admission.id)); return;
         }
         if (request.operation !== 'work.submit') this.requests.set(admission.id, copy(request));
-        this.flushDeferred();
+        if (slot === 'delivery') this.flushDeferred();
         // A snapshot can arrive before the native admission promise resolves.
         this.observe(identity.session, 'ready', this.snapshot);
       }, () => finish(unknown()));
@@ -611,8 +618,7 @@ export class RunnerWork {
     if (this.closed) return;
     this.closed = true;
     this.capability = undefined;
-    const wait = this.waiting;
-    if (wait) wait.finish({ id: wait.id ?? 0, feature: 'work', operation: wait.request.operation,
+    for (const wait of this.waiting.values()) wait.finish({ id: wait.id ?? 0, feature: 'work', operation: wait.request.operation,
       state: 'outcome-unknown', admission: 'unconfirmed', code: 'WORK_SESSION_EXITED' });
     for (const attempt of this.attempts) {
       if (!attempt.notSent && !rejectedBeforeWork(attempt.submission) && !attempt.work?.terminal)

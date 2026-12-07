@@ -619,8 +619,6 @@
     "observationDiagnostic": "Observation request {{request}}\n{{code}}",
     "submissionRejected": "Instruction was not accepted. Draft retained.\n{{code}}",
     "submissionBlocked": "Instruction not sent. {{reason}}",
-    "submissionForeground": "Finish the active Runner interaction before sending again.",
-    "submissionSettings": "Wait for Runner settings to finish applying before sending again.",
     "submissionResult": "{{detail}}",
     "submissionUnverified": "Instruction delivery is unconfirmed. Check the Runner before sending it again.",
     "recovery": "Workload recovery\n{{cause}}\n{{code}}",
@@ -731,7 +729,6 @@
     "providerNone": "None",
     "testAccountFailed": "{{diagnostic}}. Configure the test account under Settings > Test settings in the opened Runner installation.",
     "confirmation": "Use the supported Runner interaction controls for explicit confirmation, then inspect and plan again. Unsupported owners block input.",
-    "partial": "Some settings committed. Earlier successful receipts are preserved; no rollback was attempted.",
     "receiptUnknown": "Completion is unconfirmed. Do not repeat this apply, even if a later value matches. Review this Runner's final receipts and logs.",
     "identityChanged": "Runner or account identity is invalid or changed. Discard the list and inspect again.",
     "requestFailed": "Runner rejected or failed the request: {{code}}",
@@ -793,7 +790,6 @@
       "finishAttachments": "Finish the current Runner interaction before sending attachments.",
       "freshUnavailable": "Fresh authenticated Runner readiness is unavailable. Instruction unsent.",
       "unavailable": "Runner control is unavailable.",
-      "slashCommandTooLong": "Command unsent. Runner slash commands are limited to {{maxBytes}} UTF-8 bytes. Draft retained.",
       "finishPending": "Finish the pending interaction using supported Hub controls. Unsupported owners block input.",
       "clipboardRequires": "Clipboard staging requires an available authenticated Windows Runner.",
       "clipboardUnsupported": "Clipboard conversion did not produce a supported PNG (maximum 64 MiB).",
@@ -812,6 +808,7 @@
     "session": {
       "ownershipChanged": "Runner input ownership changed. Instruction unsent.",
       "inputUnavailable": "Runner input is unavailable. Instruction unsent.",
+      "framingUnavailable": "The Runner terminal cannot carry this draft as literal input.",
       "deliveryUnknown": "Run delivery is unconfirmed. Check the Runner terminal for the outcome.",
       "reservationFailed": "New Runner reservation failed.",
       "deliveryFailure": "Delivery outcome unknown: {{diagnostic}}. Not retried."
@@ -896,8 +893,7 @@
     "pending": "Pending attachments",
     "remove": "Remove attachment {{name}}",
     "reconcile": "Reconcile registration",
-    "fallback": "Native file/folder drop is unavailable here. Image paste requires PNG data in the paste event.",
-    "instructionOnly": "Attachments require a new work instruction. Remove them before sending commands or terminal replies."
+    "fallback": "Native file/folder drop is unavailable here. Image paste requires PNG data in the paste event."
   },
   "brief": {
     "input": "Brief",

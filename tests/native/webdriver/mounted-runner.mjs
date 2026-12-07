@@ -17,6 +17,12 @@ export function mountedRunner(browser, operation, argument) {
       const identity = { tab, session: session.control.sessionId };
       switch (operation) {
         case 'identity': return identity;
+        case 'stage-reference-fixtures':
+          if (identity.tab !== argument.tab || identity.session !== argument.session
+            || session.control.snapshot.features?.generation !== argument.generation
+            || !session.references.available) return false;
+          session.references.select(argument.paths);
+          return true;
         case 'drag-selection': {
           if (argument) {
             const buffer = terminal.buffer.active;

@@ -11,13 +11,11 @@ export function registerSlashCommands({ test, expect, transport, configure, crea
     await page.evaluate(async owner => {
       const fixture = window.__nativeFixture, session = fixture.sessions.get(owner);
       session.control.observation.execution.owned_execution_alive = true;
-      session.control.observation.attention.foreground_interaction_active = true;
       fixture.emit(owner, '\x1b[?9001l\x1b[?2004l');
       const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
       bridge.invoke = async (command, args) => {
         if (command !== 'runner_command') return invoke(command, args);
         fixture.commands.push(args);
-        if (args.command.includes('\n')) return { state: 'not-sent', detail: 'Enter a single Runner slash command within the v1 size limit' };
         const id = 7000 + fixture.commands.length;
         session.control.results.push({ id, command: args.command, state: 'queued', phase: 'queued' });
         await fixture.publish(args.id);
@@ -204,7 +202,7 @@ export function registerSlashCommands({ test, expect, transport, configure, crea
   }
 
   for (const [kind, args] of [['ASCII', 'a'.repeat(4089)], ['multibyte', '한'.repeat(1363)]]) {
-    test(`typed Run applies the complete UTF-8 command limit to ${kind} text`, async ({ page }) => {
+    test(`typed Run forwards ${kind} text beyond the old command limit`, async ({ page }) => {
       const input = await typedRun(page);
       const atLimit = ' \t/run\t' + args;
       const oversized = atLimit + ' ';
@@ -212,21 +210,9 @@ export function registerSlashCommands({ test, expect, transport, configure, crea
       expect(Buffer.byteLength(oversized)).toBe(4097);
       await input.fill(oversized);
       await input.press('Enter');
-      await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
-      await expect(page.locator('.hub-log-records')).toContainText(
-        'Command unsent. Runner slash commands are limited to 4096 UTF-8 bytes. Draft retained.');
-      await page.locator('.runner-row .nav-row').click();
-      await expect(page.locator('.runner-output-diagnostic')).toContainText('4096 UTF-8 bytes');
-      await input.press('Control+z');
-      await expect(input).toHaveValue(oversized);
-      await expect(input).toBeEditable();
-      expect(await requestTrace(page)).toEqual({ requests: [], staged: [], commands: [], writes: [] });
-
-      await input.fill(atLimit);
-      await input.press('Enter');
       await expect(input).toHaveValue('');
       await expect.poll(() => requestTrace(page)).toEqual({
-        requests: [{ operation: 'run.invoke', api_version: 1, text: args }], staged: [], commands: [], writes: [],
+        requests: [{ operation: 'run.invoke', api_version: 1, text: args + ' ' }], staged: [], commands: [], writes: [],
       });
     });
   }

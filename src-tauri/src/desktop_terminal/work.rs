@@ -23,9 +23,7 @@ impl Request {
     }
     pub fn validate(&self) -> Result<(), &'static str> {
         let valid = match self {
-            Self::Submit { api_version, instruction } => *api_version == 1
-                && !instruction.trim().is_empty() && !instruction.contains('\0')
-                && !instruction.trim_start().starts_with('/'),
+            Self::Submit { api_version, .. } => *api_version == 1,
             Self::Status { api_version, submission_request_id } => *api_version == 1 && *submission_request_id > 0,
             Self::List { api_version, after_event_id, limit } => *api_version == 1
                 && *after_event_id <= MAX_EVENT && (1..=100).contains(limit),

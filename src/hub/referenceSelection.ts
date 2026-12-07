@@ -433,8 +433,6 @@ export class RunnerReferenceSelection {
     if (new Set(intended).size !== intended.length || intended.some(id => !after.some(item => item.reference_id === id))
       || identity(after) !== expected.join(',') || after.some(item => excluded.includes(item.reference_id)))
       throw new HubError(msg('runtime.references.finalMismatch'));
-    if (selected.length && this.control.snapshot.observation?.attention.foreground_interaction_active)
-      await this.control.fresh();
     this.submission.verified = true;
   }
   assertReadyForDelivery() {

@@ -619,8 +619,6 @@
     "observationDiagnostic": "관측 요청 {{request}}\n{{code}}",
     "submissionRejected": "지시문이 접수되지 않았습니다. 초안은 유지됩니다.\n{{code}}",
     "submissionBlocked": "지시문을 보내지 못했습니다. {{reason}}",
-    "submissionForeground": "진행 중인 Runner 상호작용을 마친 후 다시 보내세요.",
-    "submissionSettings": "Runner 설정 적용이 끝난 후 다시 보내세요.",
     "submissionResult": "{{detail}}",
     "submissionUnverified": "지시문 전송 여부를 확인할 수 없습니다. 다시 보내기 전에 Runner에서 결과를 확인하세요.",
     "recovery": "작업 복구\n{{cause}}\n{{code}}",
@@ -731,7 +729,6 @@
     "providerNone": "없음",
     "testAccountFailed": "{{diagnostic}}. 현재 Runner 설치의 설정 > 테스트 설정에서 테스트 계정을 설정하세요.",
     "confirmation": "지원되는 Runner 상호작용 제어에서 명시적으로 확인한 뒤 다시 조회하고 계획하세요. 미지원 소유자는 입력을 차단합니다.",
-    "partial": "일부 설정이 적용되었습니다. 앞서 성공한 영수증을 보존하며 임의로 롤백하지 않았습니다.",
     "receiptUnknown": "완료 결과가 미확인입니다. 이후 값이 같더라도 이 적용 요청을 반복하지 마세요. 이 Runner의 최종 응답과 로그를 확인하세요.",
     "identityChanged": "Runner 또는 계정 identity가 잘못되었거나 변경되었습니다. 후보 목록을 폐기하고 다시 조회하세요.",
     "requestFailed": "Runner가 요청을 거부했거나 처리에 실패했습니다: {{code}}",
@@ -793,7 +790,6 @@
       "finishAttachments": "첨부를 전송하기 전에 현재 Runner 상호작용을 마치세요.",
       "freshUnavailable": "최신 인증된 Runner 준비 상태를 확인할 수 없습니다. 지시문은 전송하지 않았습니다.",
       "unavailable": "Runner 제어를 사용할 수 없습니다.",
-      "slashCommandTooLong": "명령을 전송하지 않았습니다. Runner 슬래시 명령은 UTF-8 기준 최대 {{maxBytes}}바이트입니다. 입력한 내용은 유지됩니다.",
       "finishPending": "지원되는 Hub 제어로 대기 중인 상호작용을 마치세요. 미지원 소유자는 입력을 차단합니다.",
       "clipboardRequires": "클립보드 임시 저장에는 연결되어 인증된 Windows Runner가 필요합니다.",
       "clipboardUnsupported": "클립보드 변환 결과가 지원되는 PNG가 아닙니다(최대 64 MiB).",
@@ -812,6 +808,7 @@
     "session": {
       "ownershipChanged": "Runner 입력 소유권이 변경되었습니다. 지시문은 전송하지 않았습니다.",
       "inputUnavailable": "Runner 입력을 사용할 수 없습니다. 지시문은 전송하지 않았습니다.",
+      "framingUnavailable": "Runner 터미널에서 이 초안을 입력한 그대로 전달할 수 없습니다.",
       "deliveryUnknown": "Run 전달 여부가 확인되지 않았습니다. Runner 터미널에서 결과를 확인하세요.",
       "reservationFailed": "새 Runner 예약에 실패했습니다.",
       "deliveryFailure": "전달 결과가 불확실합니다: {{diagnostic}}. 재시도하지 않았습니다."
@@ -896,8 +893,7 @@
     "pending": "제출 대기 첨부",
     "remove": "첨부 {{name}} 제거",
     "reconcile": "등록 결과 대조",
-    "fallback": "현재 네이티브 파일·폴더 끌어 놓기를 사용할 수 없습니다. 이미지 붙여넣기는 붙여넣기 이벤트의 PNG 데이터가 필요합니다.",
-    "instructionOnly": "첨부는 새 작업 지시문에만 사용할 수 있습니다. 명령이나 터미널 응답을 보내려면 첨부를 제거하세요."
+    "fallback": "현재 네이티브 파일·폴더 끌어 놓기를 사용할 수 없습니다. 이미지 붙여넣기는 붙여넣기 이벤트의 PNG 데이터가 필요합니다."
   },
   "brief": {
     "input": "브리프",

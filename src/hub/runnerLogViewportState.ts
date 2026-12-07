@@ -61,13 +61,17 @@ export class RunnerLogViewportState {
       case 'pageUp': this.scrollPage(-1); break;
       case 'pageDown': this.scrollPage(1); break;
       case 'selectAll': this.terminal.selectAll(); break;
-      case 'copy': void this.copy(); break;
+      case 'copy':
+        if (!this.terminal.hasSelection()) return false;
+        void this.copy();
+        break;
       case 'openSearch': this.search.open(); break;
       case 'nextMatch': this.search.navigate(); break;
       case 'previousMatch': this.search.navigate(true); break;
       case 'escape':
         if (this.search.snapshot().open) this.search.close();
-        else this.terminal.clearSelection();
+        else if (this.terminal.hasSelection()) this.terminal.clearSelection();
+        else return false;
         break;
       default: return false;
     }

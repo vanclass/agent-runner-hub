@@ -1,6 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
 import { i18n, t, type MessageKey } from './i18n';
-import { slashCommandMaxBytes } from './RunnerTypedRun';
 import { modeAssignmentCode, modeAssignmentMessages, type ModeAssignmentFailure } from './RunnerQuickConfig';
 import { runModes } from './runnerWork';
 import { runModeLabel } from './runModeLabel';
@@ -76,18 +75,14 @@ export function formatHubRecord(record: HubEvent) {
       return { category: t('hubLog.categories.settings'), message: [runner, detail, target].filter(Boolean).join(' · '), tone };
     }
   }
-  const oversizedTypedRun = record.component === 'delivery' && record.operation === 'typed-run'
-    && record.actual === 'not-sent' && record.code === 'runtime.control.slashCommandTooLong';
-  const modern = oversizedTypedRun
-    || ['system', 'task', 'settings'].includes(record.component) && record.expected === 'confirmed-outcome';
+  const modern = ['system', 'task', 'settings'].includes(record.component) && record.expected === 'confirmed-outcome';
   const category = record.component === 'settings' || record.component === 'configuration' ? 'settings'
     : record.component === 'task' || record.component === 'work' ? 'task' : 'system';
   const label = eventLabels[record.operation];
   const cancelledApply = record.operation === 'configuration-apply' && record.actual === 'cancelled';
   const outcome = cancelledApply ? 'quick.cancelled' : outcomeLabels[record.actual] ?? 'hubLog.outcomes.unknown';
   const contextual = ['runner-lifecycle', 'connection', 'work-outcome', 'work-submission', 'configuration-apply'].includes(record.operation);
-  let message = oversizedTypedRun ? t('runtime.control.slashCommandTooLong', { maxBytes: slashCommandMaxBytes })
-    : modern && label ? t(label) : t('hubLog.events.other');
+  let message = modern && label ? t(label) : t('hubLog.events.other');
   if (modern && contextual) message += ` · ${t(outcome)}`;
   if (!modern) {
     const component = ['assignment', 'allocation', 'restoration', 'runner', 'connection', 'configuration', 'work', 'delivery',

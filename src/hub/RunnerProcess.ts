@@ -1,5 +1,5 @@
 import { openPty, type Pty, type PtyExit, type PtyOutput, type PtyRequest } from '../../.project-config/managed/web-app-desktop/terminal/bridge';
-import { errorText, msg, type HubText } from './i18n';
+import { errorText, HubError, msg, type HubText } from './i18n';
 import { launchFailure } from './runnerInstallation';
 
 type ProcessEvent = { kind: 'started' } | { kind: 'exit'; exit: PtyExit }
@@ -27,7 +27,8 @@ export class RunnerProcess {
     private error: (reason: unknown) => void) {}
 
   write(bytes: Uint8Array) {
-    if (this.closing || this.exited) return;
+    if (this.closing || this.exited || this.launchIssue)
+      throw new HubError(msg('runtime.session.inputUnavailable'));
     if (!this.handle) this.pendingInput.push(bytes);
     else void this.handle.write(bytes).catch(this.error);
   }

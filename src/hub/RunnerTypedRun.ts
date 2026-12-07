@@ -3,9 +3,6 @@ import type { ControlSnapshot } from './runnerControl';
 import { record, type ConfigIdentity, type FeatureAdmission } from './runnerConfigContract';
 import { isRunObservation, isRunReceipt, supportsRun, type RunObservation, type RunRequest } from './runnerRunContract';
 
-// Match native slash-command admission when typed Run uses feature transport.
-export const slashCommandMaxBytes = 4096;
-
 type Settlement =
   | { state: 'accepted' }
   | { state: 'not-sent' | 'rejected' | 'unknown'; detail: HubText };
@@ -53,14 +50,9 @@ export class RunnerTypedRun {
     private readonly changed: () => void,
   ) {}
 
-  async submit(identity: ConfigIdentity, draft: string, text: string) {
+  async submit(identity: ConfigIdentity, text: string) {
     const attempt: Attempt = { identity };
     this.latest = attempt;
-    if (new TextEncoder().encode(draft).length > slashCommandMaxBytes) {
-      this.finish(attempt, { state: 'not-sent',
-        detail: msg('runtime.control.slashCommandTooLong', { maxBytes: slashCommandMaxBytes }) });
-      return attempt;
-    }
     this.attempts.add(attempt);
     attempt.timer = setTimeout(() => this.unknown(attempt), this.completionMs);
     this.changed();

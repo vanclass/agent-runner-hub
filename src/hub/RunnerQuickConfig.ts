@@ -10,7 +10,7 @@ type Choice = { choice_id: string; label: string; description: string; enabled: 
 type Interaction = { interaction_id: string; state: 'active'; prompt: string; context: string;
   actions: InteractionAction['action'][]; choices: Choice[]; consequences?: { text: string; role: string; details: string[] }[] };
 type Control = Pick<RunnerControl, 'snapshot' | 'config' | 'work' | 'assignmentLocked' | 'busy'
-  | 'observationFresh' | 'commandUnresolved' | 'fresh' | 'command' | 'tabCommand' | 'interaction' | 'when'>;
+  | 'observationFresh' | 'commandUnresolved' | 'fresh' | 'command' | 'interaction' | 'when'>;
 const applyOutcomes = { partial: 'quick.partial', rejected: 'quick.rejected', cancelled: 'quick.cancelled',
   failed: 'quick.failed', unknown: 'quick.unknown' } as const;
 
@@ -395,8 +395,7 @@ export class RunnerQuickConfig {
     const provider = this.control.config.observedAgentId;
     this.interactionBusy = true; this.interactionUnknown = false; this.detail = ''; this.changed();
     try {
-      const attempt = command === '/auto-resume'
-        ? await this.control.tabCommand(command) : await this.control.command(command);
+      const attempt = await this.control.command(command);
       if (attempt.admission.state !== 'submitted') throw new HubError(msg('config.requestFailed', { code: attempt.admission.detail }));
       this.continuation = { command, attempt, provider };
       await this.readInteraction();

@@ -101,6 +101,12 @@ startup account and model. The separately selected `semantic-work-presentation`
 and `single-entry-work-presentation` repeat the corresponding work to check xterm
 output, instruction retention and composer layout.
 
+`video-reference-input` uses the installed Runner and the configured Runner profile.
+Pass `--attachment-video <absolute fixture MP4 path>` with a video longer than one second.
+The probe stages fixture paths through the selected Hub tab's attachment selection,
+uses the lower composer for full selection, range entry and cancellation, and checks
+the original Runner receipts. Physical Windows drag-and-drop has separate coverage.
+
 Presentation cases click the ordinary Add Runner action before waiting for a connection. A hidden Spare is optional. Read-only renderer inspection binds the active sidebar tab and mounted xterm to their existing RunnerSession control identity; native observations and command receipts must match that exact PTY and generation. Unavailable renderer identity is unverified, never permission to assume the first observed session is the destination.
 
 Work cases submit their declared instruction directly after native/configuration readiness; they do not require an unrelated `/help` command to produce PTY text. The separate command case retains that observation and its own failure boundary.
