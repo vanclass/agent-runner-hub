@@ -102,6 +102,8 @@ When enabled, Single Entry snapshots the configuration with the instruction and 
 
 The Runner popup reads the originating tab's URL and trigger when clicked and uses the revision captured by the card. Send Revision without a publication opens the URL. With a publication it copies the captured revision even if the independent copy toggle is off. If that copy fails, the click still follows the existing activation and dismissal behavior. The browser receives the captured revision directly after the existing click actions, and the card can dismiss while the browser waits.
 
+Admitted browser actions run one at a time. Each keeps its captured URL and revision while waiting, and the next action can proceed after the active one succeeds or fails.
+
 The Windows adapter reuses a reliably identified selected Chrome conversation or opens the URL in installed Chrome with the normal profile. For Send Revision it verifies the accessible document URL and an empty, writable composer before entering text. After entry it checks fresh composer text and waits for Send to be enabled, then invokes Send once. Browser failures enter the Hub notification log with a stage-specific diagnostic. If Chrome cannot prove the target or message, Hub stops the action.
 
 ## Single Entry boundary and reuse

@@ -1,9 +1,9 @@
 mod chrome;
 
-use std::sync::Mutex;
+use tauri::async_runtime::{spawn_blocking, Mutex};
 use tauri::{Runtime, Url, WebviewWindow};
 
-static BROWSER_ACTION: Mutex<()> = Mutex::new(());
+static BROWSER_ACTION: Mutex<()> = Mutex::const_new(());
 
 #[derive(serde::Serialize)]
 pub struct BrowserFailure {
@@ -37,11 +37,17 @@ pub async fn work_completion_url<R: Runtime>(
             return Err(BrowserFailure::new("WORK_POPUP_BROWSER_MESSAGE", "Invalid publication text"));
         }
     }
-    tauri::async_runtime::spawn_blocking(move || {
-        let _action = BROWSER_ACTION.try_lock().map_err(|_| BrowserFailure::new(
-            "WORK_POPUP_BROWSER_BUSY", "A work-completion browser action is already active",
-        ))?;
-        chrome::run(&url, revision.as_deref())
+    run_browser_action(move || chrome::run(&url, revision.as_deref())).await
+}
+
+async fn run_browser_action(
+    action: impl FnOnce() -> Result<(), BrowserFailure> + Send + 'static,
+) -> Result<(), BrowserFailure> {
+    let guard = BROWSER_ACTION.lock().await;
+    spawn_blocking(move || {
+        // Keep Chrome exclusive until the worker exits, even if its caller drops the reply.
+        let _guard = guard;
+        action()
     })
     .await
     .map_err(|_| BrowserFailure::new("WORK_POPUP_BROWSER_FAILED", "Browser worker did not complete"))?
@@ -96,6 +102,49 @@ fn path_id(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlapping_browser_actions_keep_their_payloads_and_continue_after_failure() {
+        use std::{
+            future::{poll_fn, Future},
+            pin::pin,
+            sync::mpsc,
+            task::Poll,
+            time::Duration,
+        };
+
+        tauri::async_runtime::block_on(async {
+            let first = ("https://chatgpt.com/c/first".to_owned(), "first revision".to_owned());
+            let second = ("https://chatgpt.com/c/second".to_owned(), "second revision".to_owned());
+            let (processed, actions) = mpsc::channel();
+            let (started, first_started) = mpsc::channel();
+            let (release, finish_first) = mpsc::channel();
+            let first_action = tauri::async_runtime::spawn(run_browser_action({
+                let (payload, processed) = (first.clone(), processed.clone());
+                move || {
+                    started.send(()).unwrap();
+                    finish_first.recv_timeout(Duration::from_secs(5)).unwrap();
+                    processed.send(payload).unwrap();
+                    Err(BrowserFailure::new("TEST_FAILURE", "First browser action failed"))
+                }
+            }));
+            first_started.recv_timeout(Duration::from_secs(5)).unwrap();
+            let payload = second.clone();
+            let mut second_action = pin!(run_browser_action(move || {
+                processed.send(payload).unwrap();
+                Ok(())
+            }));
+            poll_fn(|cx| {
+                assert!(second_action.as_mut().poll(cx).is_pending());
+                Poll::Ready(())
+            })
+            .await;
+            release.send(()).unwrap();
+            assert_eq!(first_action.await.unwrap().unwrap_err().code, "TEST_FAILURE");
+            assert!(second_action.await.is_ok());
+            assert_eq!(actions.try_iter().collect::<Vec<_>>(), [first, second]);
+        });
+    }
 
     #[test]
     fn chat_targets_match_complete_conversation_and_project_identity() {
