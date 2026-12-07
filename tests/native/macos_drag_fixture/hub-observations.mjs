@@ -14,9 +14,7 @@ let startupError;
 let listening = false;
 let surface;
 let created = false;
-let session;
 let tab;
-let seeded = false;
 
 getCurrentWindow().onDragDropEvent(event => {
   if (event.payload.type === 'drop') nativeDrops.push(event.payload);
@@ -68,18 +66,20 @@ const selectSurface = name => (name === 'runner'
 
 window.hubDragObservation = {
   ready() {
-    if (startupError) return { error: startupError };
+    if (startupError) return { error: 'Tauri drop listener: ' + startupError };
+    if (!listening) return { pending: 'Tauri drop listener registration' };
+    if (find('dialog[open]')) return { pending: 'a Hub dialog is blocking Runner setup' };
     const add = find('.add-runner:not(:disabled)');
-    if (!listening || !add || find('dialog[open]')) return null;
-    if (!created) { created = true; add.click(); return null; }
-    const identity = runner('identity');
-    if (!identity?.session || !composer() || composer().disabled) return null;
-    ({ session, tab } = identity);
-    if (!seeded) {
-      seeded = true;
-      window.__nativeFixture.emit(session, '\r\n' + runnerLine + ' trailing text\r\n');
+    if (!created) {
+      if (!add) return { pending: 'Runner Add is unavailable' };
+      created = true;
+      add.click();
     }
-    if (!find('.xterm-rows')?.textContent.includes(runnerLine)) return null;
+    const identity = runner('identity');
+    if (!identity?.session) return { pending: 'the selected Runner has no mounted PTY session' };
+    const { session } = identity;
+    tab = identity.tab;
+    window.__nativeFixture.emit(session, '\r\n' + runnerLine + ' trailing text\r\n');
     return { ready: true, tab, session, transport: 'Runner fixture; native Tauri drag and Hub log' };
   },
   selectSurface,
@@ -88,7 +88,9 @@ window.hubDragObservation = {
     surface = name;
     const editor = composer();
     const host = find(name === 'runner' ? '.runner-composer textarea' : '.hub-log-records');
-    if (!host || !editor || editor.disabled || editor.readOnly || find('dialog[open]')) return null;
+    if (find('dialog[open]')) return { pending: 'a Hub dialog is blocking the composer' };
+    if (!editor || editor.disabled || editor.readOnly) return { pending: 'the composer is not writable' };
+    if (!host) return { pending: 'the log surface is not mounted' };
     if (!editor.value) {
       editor.focus();
       document.execCommand('insertText', false, initial);
@@ -99,16 +101,17 @@ window.hubDragObservation = {
     if (name === 'runner') {
       text = runner('drag-selection', runnerLine);
       const box = find('.terminal-host .xterm-selection > div')?.getBoundingClientRect();
-      if (!box || text !== runnerLine) return null;
+      if (text !== runnerLine) return { pending: 'fixture output is not selectable in the Runner viewport' };
+      if (!box) return { pending: 'Runner selection geometry is unavailable' };
       source = point(box);
-      if (!hit(source, '.terminal-host .xterm-screen')) return null;
+      if (!hit(source, '.terminal-host .xterm-screen')) return { pending: 'Runner selection is outside the drag surface' };
     } else {
       const message = [...host.querySelectorAll('.hub-log-message')].reverse().find(node => {
         const box = node.getBoundingClientRect();
         return node.firstChild?.nodeType === Node.TEXT_NODE && node.firstChild.length >= 6
           && hit({ x: box.left + 1, y: box.top + box.height / 2 }, '.hub-log-message');
       });
-      if (!message) return null;
+      if (!message) return { pending: 'no visible Hub log message is available for selection' };
       const range = document.createRange();
       range.setStart(message.firstChild, 0);
       range.setEnd(message.firstChild, 6);
@@ -116,7 +119,7 @@ window.hubDragObservation = {
       getSelection().addRange(range);
       text = getSelection().toString();
       source = point(range.getClientRects()[0]);
-      if (!text.trim() || !hit(source, '.hub-log-message')) return null;
+      if (!text.trim() || !hit(source, '.hub-log-message')) return { pending: 'Hub log selection is outside the drag surface' };
     }
     events.length = 0;
     nativeDrops.length = 0;

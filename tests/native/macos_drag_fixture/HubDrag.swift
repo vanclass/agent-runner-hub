@@ -36,15 +36,22 @@ private final class HubDragFixture {
     private func observe(_ expression: String, timeout: TimeInterval = 12,
                          then: @escaping ([String: Any]) -> Void) {
         let deadline = Date().addingTimeInterval(timeout)
+        var pending = "renderer observation module unavailable"
         func read() {
             view.evaluateJavaScript("window.hubDragObservation?." + expression + " ?? null") { value, error in
                 if let error { self.fail("\(expression): \(error.localizedDescription)") }
                 if let observation = value as? [String: Any] {
-                    if let error = observation["error"] as? String { self.fail(error) }
-                    then(observation)
-                } else if Date() < deadline {
+                    if let error = observation["error"] as? String { self.fail("\(expression): \(error)") }
+                    if let reason = observation["pending"] as? String {
+                        pending = reason
+                    } else {
+                        then(observation)
+                        return
+                    }
+                }
+                if Date() < deadline {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { read() }
-                } else { self.fail("timed out observing \(expression)") }
+                } else { self.fail("timed out observing \(expression): \(pending)") }
             }
         }
         read()
@@ -55,21 +62,22 @@ private final class HubDragFixture {
     }
 
     func start() {
+        guard let target = view.window else { fail("owned Hub window unavailable") }
+        guard let screen = NSScreen.screens.first else { fail("primary display unavailable") }
+        let frame = screen.visibleFrame.insetBy(dx: 8, dy: 8)
+        let width = min(target.frame.width, frame.width - sourceWindow.frame.width)
+        let height = min(target.frame.height, frame.height)
+        guard width >= 720, height >= 475 else { fail("primary display is too small for both owned windows") }
+        let x = frame.midX - (width + sourceWindow.frame.width) / 2
+        let y = frame.midY - height / 2
+        target.setFrame(NSRect(x: x + sourceWindow.frame.width, y: y, width: width, height: height), display: true)
+        sourceWindow.setFrameOrigin(NSPoint(x: x, y: y + height / 2 - sourceWindow.frame.height / 2))
+        target.orderFront(nil)
         observe("ready()") { ready in
             record(["stage": "hub-ready", "pid": getpid(), "renderer": ready])
-            guard let target = self.view.window, let screen = NSScreen.screens.first,
-                  let owner = ready["tab"] as? String, CGPreflightPostEventAccess() else {
-                self.fail("owned Hub window, primary display or event posting unavailable")
-            }
+            guard let owner = ready["tab"] as? String else { self.fail("Runner tab owner unavailable") }
+            guard CGPreflightPostEventAccess() else { self.fail("native event posting unavailable") }
             self.owner = owner
-            let frame = screen.visibleFrame.insetBy(dx: 8, dy: 8)
-            let width = min(target.frame.width, frame.width - self.sourceWindow.frame.width)
-            let height = min(target.frame.height, frame.height)
-            guard width >= 720, height >= 475 else { self.fail("primary display is too small for both owned windows") }
-            let x = frame.midX - (width + self.sourceWindow.frame.width) / 2
-            let y = frame.midY - height / 2
-            target.setFrame(NSRect(x: x + self.sourceWindow.frame.width, y: y, width: width, height: height), display: true)
-            self.sourceWindow.setFrameOrigin(NSPoint(x: x, y: y + height / 2 - self.sourceWindow.frame.height / 2))
             self.sourceWindow.orderFront(nil)
             target.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
