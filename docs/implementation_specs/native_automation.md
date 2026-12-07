@@ -337,10 +337,13 @@ selection preservation through the drop, and Undo/Redo in Single Entry. The
 verifies a trusted, unmodified primary press on the xterm selection and a
 trusted `dragstart` with the selected plain text. The drag ended at the first
 movement point with no composer hover or drop. The source selection remained
-intact after the attempt. The trace leaves open whether the fixture input
-sustains the native drag session and whether WKWebView receives the drag at
-the composer. Runner insertion and Undo/Redo remain unverified, and the Wry
-correction remains experimental.
+intact after the attempt. The
+[source-retention comparison](../../reports/report_558.md#4-validation-evidence)
+reproduced that early termination with the temporary source still draggable at
+`dragstart`. The fixture reported a complete posted path and a mouse release
+after `dragend`, and the temporary state cleared. This leaves native drag-session
+continuity between initiation and composer hover unresolved. Runner insertion
+and Undo/Redo remain unverified, and the Wry correction remains experimental.
 The Runner probe excludes the separate Escape gesture. Cancellation while
 held remains unverified. External preview requires an observation beyond the
 owned Hub window.
