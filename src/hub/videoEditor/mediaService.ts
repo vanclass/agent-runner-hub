@@ -57,13 +57,16 @@ export class VideoMedia {
   }
 
   status(location: string) {
-    return this.request<MediaReply<MediaStatus>>({ kind: 'status', location });
+    return this.request<MediaReply<MediaStatus> & { supported_extensions: string[] }>({ kind: 'status', location });
   }
   install() {
     return this.request<MediaReply<MediaStatus>>({ kind: 'install', authorized: true });
   }
   open(title: string, filter: string) {
     return this.request<MediaOpen | null>({ kind: 'open', title, filter });
+  }
+  openDrop(path: string) {
+    return this.request<MediaOpen>({ kind: 'open_drop', path });
   }
   save(title: string, assetKey: string, selection: ExportSelection) {
     return this.request<MediaReply<MediaExport> | null>({

@@ -60,10 +60,19 @@
 .video-editor-stage video { width: 100%; height: 100%; object-fit: contain; }
 .video-editor-stage video[hidden] { display: none; }
 .video-editor-stage.video-editor-empty {
-  place-content: center;
+  place-items: center;
   text-align: center;
   background: var(--inset);
   padding: 12px;
+}
+.video-editor-drop-formats { color: var(--muted); }
+.video-editor-drop-active::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: 2px solid var(--accent);
+  border-radius: inherit;
+  pointer-events: none;
 }
 .video-editor input[type="range"] { accent-color: var(--accent); }
 .video-editor-seek { flex: 1; min-width: 40px; }

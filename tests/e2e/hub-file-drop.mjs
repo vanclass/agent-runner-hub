@@ -72,6 +72,36 @@ export function registerHubFileDrop({ test, expect, transport, configure, create
     await expect(page.locator('.attachment-chip')).toHaveCount(5);
     expect(await page.evaluate(() => window.__nativeFixture.referenceRequests.filter(r => r.request.operation !== 'references.list'))).toEqual([]);
   });
+  test('Hub video drop routing takes priority over the active Runner composer', async ({ page }) => {
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'userAgent', { value: 'Windows Hub renderer fixture' });
+    });
+    await ready(page);
+    await page.evaluate(() => {
+      const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
+      window.videoDropCalls = [];
+      bridge.invoke = async (command, args) => {
+        if (command !== 'video_editor') return invoke(command, args);
+        const { action } = args;
+        if (action.kind === 'status') return { ok: true, result: { status: 'ready' },
+          cleanup_errors: [], supported_extensions: ['mp4'] };
+        if (action.kind === 'close') return null;
+        window.videoDropCalls.push(action);
+        throw { code: 'SOURCE_INVALID' };
+      };
+    });
+    await event(page, 'drop', '.toolbar');
+    await expect(page.locator('.attachment-chip')).toHaveCount(1);
+    await openAppEntry(page, 'tools', 'video-editor');
+    await expect(page.getByRole('button', { name: 'Open video…' })).toBeEnabled();
+    await event(page, 'drop', '.video-editor-tools', ['C:/Selected/video.mp4']);
+    await expect(page.locator('.video-editor-issue')).toContainText('could not be opened');
+    await expect(page.locator('.attachment-chip')).toHaveCount(1);
+    expect(await page.evaluate(() => window.videoDropCalls)).toEqual([{ kind: 'open_drop', path: 'C:/Selected/video.mp4' }]);
+    await page.locator('.video-editor .settings-close').click();
+    await event(page, 'drop', '.toolbar', ['/fixture/another.png']);
+    await expect(page.locator('.attachment-chip')).toHaveCount(2);
+  });
   for (const single of [false, true]) test(`Hub deduplicates paths within one drop for ${single ? 'Single Entry' : 'Runner'}`, async ({ page }) => {
     await ready(page);
     if (single) await page.getByRole('button', { name: 'Single Entry', exact: true }).click();

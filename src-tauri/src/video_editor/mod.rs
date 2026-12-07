@@ -11,15 +11,41 @@ use std::{
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, atomic::{AtomicBool, AtomicU64, Ordering}},
 };
-use tauri::{AppHandle, Builder, Manager, Runtime, State, WebviewWindow, Window, WindowEvent, http::StatusCode};
+use tauri::{AppHandle, Builder, DragDropEvent, Manager, Runtime, State, WebviewWindow, Window, WindowEvent, http::StatusCode};
 use tauri_plugin_dialog::DialogExt;
 
 #[derive(Default)]
 pub struct Editor {
     session: Mutex<Option<Session>>,
+    drop_selection: Mutex<Option<DropSelection>>,
     asset: Mutex<Option<PlaybackAsset>>,
     revision: AtomicU64,
     stopping: AtomicBool,
+}
+
+struct DropSelection {
+    session_id: String,
+    path: Option<PathBuf>,
+}
+
+impl DropSelection {
+    fn record(&mut self, event: &DragDropEvent) {
+        match event {
+            DragDropEvent::Drop { paths, .. } => {
+                self.path = match paths.as_slice() {
+                    [path] if path.is_absolute() => Some(path.clone()),
+                    _ => None,
+                };
+            }
+            DragDropEvent::Enter { .. } | DragDropEvent::Leave => self.path = None,
+            _ => {}
+        }
+    }
+
+    fn take(&mut self, id: &str, requested: &std::path::Path) -> Option<PathBuf> {
+        if self.session_id != id { return None; }
+        self.path.take().filter(|path| path.as_os_str() == requested.as_os_str())
+    }
 }
 
 struct Session {
@@ -60,6 +86,7 @@ pub enum Action {
     Status { location: String },
     Install { authorized: bool },
     Open { title: String, filter: String },
+    OpenDrop { path: PathBuf },
     Save { title: String, asset_key: String, ranges: Vec<Range>, mode: ExportMode, output_format: String },
     Fullscreen { enabled: bool },
     Close,
@@ -83,6 +110,7 @@ impl Editor {
     }
 
     fn clear(&self, session: &mut Option<Session>) {
+        *self.drop_selection.lock().unwrap() = None;
         *self.asset.lock().unwrap() = None;
         *session = None;
     }
@@ -96,16 +124,20 @@ impl Editor {
                     return Err(Failure::new("EDITOR_ALREADY_OPEN", "Close the other video editor before opening a new one."));
                 }
                 if session.is_none() {
-                    *session = Some(Session { id, service: Service::resolve(&location)?, source: None, previous_fullscreen: None });
+                    let service = Service::resolve(&location)?;
+                    *self.drop_selection.lock().unwrap() = Some(DropSelection { session_id: id.clone(), path: None });
+                    *session = Some(Session { id, service, source: None, previous_fullscreen: None });
                 }
-                serialize(session.as_ref().unwrap().service.run(Operation::Status)?)
+                let mut reply = serialize(session.as_ref().unwrap().service.run(Operation::Status)?)?;
+                reply["supported_extensions"] = json!(asset::EXTENSIONS);
+                Ok(reply)
             }
             Action::Install { authorized } => {
                 let session = self.active(&id)?;
                 serialize(session.as_ref().unwrap().service.run(Operation::Install { authorized })?)
             }
             Action::Open { title, filter } => {
-                // The native chooser owns selection. No caller-supplied source path reaches the asset handler.
+                // The native chooser owns selection.
                 drop(self.active(&id)?);
                 let selection = window.app_handle().dialog().file().set_parent(window)
                     .set_title(title).add_filter(filter, asset::EXTENSIONS).blocking_pick_file();
@@ -113,6 +145,13 @@ impl Editor {
                 let path = selection.into_path().map_err(|error| Failure::new("SOURCE_INVALID", error.to_string()))?;
                 let mut session = self.active(&id)?;
                 self.open(session.as_mut().unwrap(), path)
+            }
+            Action::OpenDrop { path } => {
+                let mut session = self.active(&id)?;
+                let selected = self.drop_selection.lock().unwrap().as_mut()
+                    .and_then(|drop| drop.take(&id, &path))
+                    .ok_or_else(|| Failure::new("DROP_NOT_ADMITTED", "Drop the video file into the active editor again."))?;
+                self.open(session.as_mut().unwrap(), selected)
             }
             Action::Save { title, asset_key, ranges, mode, output_format } =>
                 self.save(window, &id, title, &asset_key, &ranges, mode, &output_format),
@@ -137,7 +176,7 @@ impl Editor {
         let asset = PlaybackAsset::open(&path, revision)
             .map_err(|error| Failure::new("SOURCE_INVALID", error.to_string()))?;
         let reply = session.service.run(Operation::Probe { source: &path })?;
-        let preview = if let Some(result) = &reply.result {
+        let preview = if let Some(result) = reply.result.as_ref().filter(|_| reply.ok) {
             if !result.get("video_frame_pts").is_some_and(Value::is_array)
                 || !result.get("fast").is_some_and(Value::is_object) {
                 return Err(Failure::new("MEDIA_INSPECTION_UNSUPPORTED", "The Runner media service lacks frame and Fast inspection fields."));
@@ -259,10 +298,22 @@ pub async fn video_editor<R: Runtime>(
 }
 
 pub fn on_window_event<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
-    if window.label() == "main" && matches!(event, WindowEvent::Destroyed) {
-        let editor = window.state::<Arc<Editor>>().inner().clone();
-        editor.stopping.store(true, Ordering::Release);
-        tauri::async_runtime::spawn_blocking(move || editor.shutdown());
+    if window.label() != "main" { return; }
+    let editor = window.state::<Arc<Editor>>();
+    match event {
+        WindowEvent::DragDrop(event) => {
+            // This native event attests the selection. The Hub renderer still owns destination routing.
+            // Keep its short lock separate from the session lock held during media inspection.
+            if let Some(selection) = editor.drop_selection.lock().unwrap().as_mut() {
+                selection.record(event);
+            }
+        }
+        WindowEvent::Destroyed => {
+            let editor = editor.inner().clone();
+            editor.stopping.store(true, Ordering::Release);
+            tauri::async_runtime::spawn_blocking(move || editor.shutdown());
+        }
+        _ => {}
     }
 }
 

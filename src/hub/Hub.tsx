@@ -210,7 +210,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
     <AccountAvatarProvider overrides={preferences.value.accountAvatars} commit={commitAvatar}>
     <header className="toolbar">
       {!setupRequired &&
-        <ApplicationMenu {...appPreferences} workspace={workspace} projectStatus={projectStatus}
+        <ApplicationMenu {...appPreferences} workspace={workspace} projectStatus={projectStatus} videoDrop={fileDrop.videoDrop}
           onRestart={() => sessions.restartAll()} />}
     </header>
     {preferences.issue && <p role="alert" className="runner-error preferences-error">{tr(preferences.issue)}</p>}

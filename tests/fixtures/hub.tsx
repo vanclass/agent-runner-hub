@@ -1,5 +1,6 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
+import { mockIPC, mockWindows } from '@tauri-apps/api/mocks';
 import { Hub } from '../../src/hub/Hub';
 import type { RunnerView } from '../../src/hub/model';
 import '../../src/style.css';
@@ -12,6 +13,12 @@ Object.assign(window, { isTauri: true, __TAURI_INTERNALS__: {
     throw new Error('Shell fixture has no native process');
   },
 } });
+
+if (new URLSearchParams(location.search).has('drag')) {
+  const invoke = window.__TAURI_INTERNALS__.invoke;
+  mockWindows('main');
+  mockIPC(invoke, { shouldMockEvents: true });
+}
 
 const runners: readonly RunnerView[] = Object.freeze([
   Object.freeze({ id: 'second', projectId: 'project-b', sessionId: 'session-b', createdOrder: 2,

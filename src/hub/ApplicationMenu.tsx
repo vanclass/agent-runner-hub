@@ -1,10 +1,11 @@
-import { useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent, type RefObject } from 'react';
+import { useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type MutableRefObject, type PointerEvent, type RefObject } from 'react';
 import { errorText, i18n, useHubTranslation, type HubText, type MessageKey } from './i18n';
 import { allocationOptions, domainOptions } from './applicationChoices';
 import { MenuItem, MenuPanel } from './MenuPanel';
 import { InstallationDialog } from './InstallationDialog';
 import { PreviewHelp } from './PreviewHelp';
 import { VideoEditor } from './videoEditor/VideoEditor';
+import type { VideoDropDestination } from './hubFileDrop';
 import { ShortcutSettings } from './ShortcutSettings';
 import { RetentionPopover } from './RetentionPopover';
 import { NotificationSoundSettings, type NotificationSoundSettingsProps } from './NotificationSoundSettings';
@@ -63,8 +64,9 @@ function isMouseClick(event: MouseEvent<HTMLButtonElement>) {
   return event.detail > 0 && (!pointerType || pointerType === 'mouse');
 }
 
-export function ApplicationMenu({ workspace, projectStatus, onRestart, ...props }: ApplicationPreferences & {
+export function ApplicationMenu({ workspace, projectStatus, videoDrop, onRestart, ...props }: ApplicationPreferences & {
   workspace: RefObject<HTMLDivElement>;
+  videoDrop: MutableRefObject<VideoDropDestination | undefined>;
   projectStatus: { active: number; attention: ProjectAttention[]; select: (identity: string) => Promise<void> };
   onRestart: () => void;
 }) {
@@ -365,6 +367,6 @@ export function ApplicationMenu({ workspace, projectStatus, onRestart, ...props 
     {editor?.kind === 'installation' && <InstallationDialog installation={props.installation} onVerified={props.onVerified} onClose={close} />}
     {editor?.kind === 'shortcuts' && <ShortcutSettings value={props.shortcuts} onSave={props.onShortcutsSave} onClose={close} />}
     {editor?.kind === 'preview' && <PreviewHelp onClose={close} />}
-    {editor?.kind === 'video-editor' && <VideoEditor installation={props.installation} onClose={close} />}
+    {editor?.kind === 'video-editor' && <VideoEditor installation={props.installation} videoDrop={videoDrop} onClose={close} />}
   </nav>;
 }

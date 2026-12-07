@@ -160,6 +160,14 @@ establishes only fixture integration and cannot establish either native transfer
 Historical OLE source/capture failure evidence remains in the retained task reports;
 it does not establish Hub-window ingress or attachment delivery.
 
+Video Editor acceptance uses a native file drag from Explorer or a trusted OS file
+source into the owned Hub fixture with its normally installed Runner. Observe
+playback after the drop, replacement in windowed and fullscreen presentations,
+rejected input preserving the source and timeline, and hover clearance without
+layout movement. Check attachment isolation while the editor is open and ordinary
+Hub routing after closure. The [editor renderer tests](../../tests/e2e/video-editor.spec.mjs)
+emit scripted Tauri events and cover the renderer routing and feedback boundary.
+
 ## Windows process, window and observation
 
 [`owner.mjs`](../../tools/native-probe/owner.mjs) selects a platform adapter;

@@ -1,11 +1,12 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type MutableRefObject } from 'react';
 import { HubDialog } from '../HubDialog';
+import type { VideoDropDestination } from '../hubFileDrop';
 import { msg, useHubTranslation, type HubText, type MessageKey } from '../i18n';
 import type { RunnerInstallation } from '../runnerInstallation';
 import { EditedVideo, type SelectedVideo } from './EditedVideo';
 import { ExportResult } from './ExportControls';
 import { ShortcutList } from './shortcuts';
-import { VideoMedia, videoEditorAvailable, type ExportSelection, type MediaDiagnostic, type MediaExport, type MediaReply } from './mediaService';
+import { VideoMedia, videoEditorAvailable, type ExportSelection, type MediaDiagnostic, type MediaExport, type MediaOpen, type MediaReply } from './mediaService';
 import { duration, timeLabel } from './timeline';
 import './videoEditor.css';
 
@@ -23,6 +24,7 @@ const messages: Record<string, MessageKey> = {
   SOURCE_DESTINATION_CONFLICT: 'videoEditor.destinationInvalid',
   SOURCE_CHANGED: 'videoEditor.sourceChanged',
   SOURCE_INVALID: 'videoEditor.sourceInvalid',
+  DROP_NOT_ADMITTED: 'videoEditor.dropRetry',
   VIDEO_REQUIRED: 'videoEditor.sourceInvalid',
   STREAMS_UNSUPPORTED: 'videoEditor.sourceInvalid',
   TIMING_UNPROVEN: 'videoEditor.timingUnsupported',
@@ -55,7 +57,11 @@ function nativeIssue(error: unknown): Issue {
   };
 }
 
-export function VideoEditor({ installation, onClose }: { installation: RunnerInstallation | null; onClose: () => void }) {
+export function VideoEditor({ installation, videoDrop, onClose }: {
+  installation: RunnerInstallation | null;
+  videoDrop: MutableRefObject<VideoDropDestination | undefined>;
+  onClose: () => void;
+}) {
   const { t, tr } = useHubTranslation();
   const [media] = useState(() => new VideoMedia());
   const available = videoEditorAvailable() && !!installation;
@@ -65,6 +71,9 @@ export function VideoEditor({ installation, onClose }: { installation: RunnerIns
   const [stage, setStage] = useState<Stage>();
   const [closeState, setCloseState] = useState<'waiting' | 'review' | 'closing'>();
   const [readiness, setReadiness] = useState<string>();
+  const [extensions, setExtensions] = useState<string[]>([]);
+  const [dropHighlighted, setDropHighlighted] = useState(false);
+  const [dropIssue, setDropIssue] = useState<HubText>();
   const [source, setSource] = useState<SelectedVideo>();
   const [issue, setIssue] = useState<Issue>();
   const [result, setResult] = useState<MediaExport>();
@@ -75,6 +84,8 @@ export function VideoEditor({ installation, onClose }: { installation: RunnerIns
     if (pending.current || closing.current) return;
     setStage(next);
     setIssue(undefined);
+    setDropIssue(undefined);
+    setDropHighlighted(false);
     const task = action().catch(error => setIssue(nativeIssue(error))).finally(() => {
       pending.current = undefined;
       setStage(undefined);
@@ -87,6 +98,7 @@ export function VideoEditor({ installation, onClose }: { installation: RunnerIns
     started.current = true;
     perform('checking', async () => {
       const reply = await media.status(installation!.root);
+      setExtensions(reply.supported_extensions);
       const status = reply.result?.status;
       setReadiness(status);
       setIssue(mediaIssue(reply, status === 'installation_required' ? undefined : reply.result?.readiness_error));
@@ -101,9 +113,9 @@ export function VideoEditor({ installation, onClose }: { installation: RunnerIns
     });
   }
 
-  function open() {
+  function acquire(open: () => Promise<MediaOpen | null>) {
     perform('opening', async () => {
-      const opened = await media.open(t('videoEditor.openTitle'), t('videoEditor.videos'));
+      const opened = await open();
       if (!opened) return;
       const { media: reply, preview } = opened;
       setIssue(mediaIssue(reply));
@@ -164,9 +176,29 @@ export function VideoEditor({ installation, onClose }: { installation: RunnerIns
   }
 
   const busy = !!stage || !!closeState;
+  const canOpen = available && readiness === 'ready' && !busy;
+  const extensionList = extensions.map(extension => `.${extension}`).join(', ');
+  const supportsPath = (path: string) => extensions.includes(/\.([^.\\/]+)$/.exec(path)?.[1].toLowerCase() ?? '');
+  useLayoutEffect(() => {
+    if (!canOpen) setDropHighlighted(false);
+    videoDrop.current = {
+      hover: paths => setDropHighlighted(canOpen && !pending.current && !closing.current
+        && paths?.length === 1 && supportsPath(paths[0])),
+      drop: paths => {
+        if (closeState || closing.current) setDropIssue(msg('videoEditor.dropClosing'));
+        else if (stage || pending.current) setDropIssue(msg('videoEditor.dropBusy'));
+        else if (!canOpen) setDropIssue(msg(readiness === 'installation_required'
+          ? 'videoEditor.installRequired' : 'videoEditor.dropUnavailable'));
+        else if (paths.length > 1) setDropIssue(msg('videoEditor.dropMultiple'));
+        else if (!paths[0] || !supportsPath(paths[0])) setDropIssue(msg('videoEditor.dropUnsupported', { extensions: extensionList }));
+        else acquire(() => media.openDrop(paths[0]));
+      },
+    };
+  });
+  useLayoutEffect(() => () => { videoDrop.current = undefined; }, [videoDrop]);
   const tools = <div className="video-editor-tools">
     <button type="button" aria-label={t('videoEditor.open')} title={t('videoEditor.open')}
-      disabled={readiness !== 'ready' || busy} onClick={open}>
+      disabled={!canOpen} onClick={() => acquire(() => media.open(t('videoEditor.openTitle'), t('videoEditor.videos')))}>
       <span aria-hidden="true">📂</span><span className="video-editor-open-label">{t('videoEditor.open')}</span>
     </button>
     <ShortcutList />
@@ -178,9 +210,10 @@ export function VideoEditor({ installation, onClose }: { installation: RunnerIns
         : stage ? t(stageText[stage]) : ''}
       {result && <ExportResult result={result} />}
     </div>
-    {issue && <div className="video-editor-issue" role="alert">
-      {tr(issue.text)}
-      {!!issue.diagnostics.length && <details>
+    {(dropIssue || issue) && <div className="video-editor-issue" role="alert">
+      {dropIssue && <div>{tr(dropIssue)}</div>}
+      {issue && tr(issue.text)}
+      {!!issue?.diagnostics.length && <details>
         <summary>{t('videoEditor.details')}</summary>
         <ul>{issue.diagnostics.map((item, index) => <li key={index}>
           <strong>{item.code}</strong> · {item.phase}
@@ -191,7 +224,8 @@ export function VideoEditor({ installation, onClose }: { installation: RunnerIns
       </details>}
     </div>}
   </>;
-  return <HubDialog className={'video-editor' + (fullscreen ? ' video-editor-fullscreen' : '')}
+  return <HubDialog className={'video-editor' + (fullscreen ? ' video-editor-fullscreen' : '')
+    + (dropHighlighted ? ' video-editor-drop-active' : '')}
     title={t('videoEditor.title')} onClose={() => void (fullscreen ? toggleFullscreen() : close())}
     onKeyDown={event => {
       if (event.defaultPrevented || event.nativeEvent.isComposing) return;
@@ -214,7 +248,10 @@ export function VideoEditor({ installation, onClose }: { installation: RunnerIns
           : readiness === 'installation_required' ? <div>
             <p>{t('videoEditor.installRequired')}</p>
             <button type="button" onClick={install} disabled={busy}>{t('videoEditor.install')}</button>
-          </div> : readiness === 'ready' && <p>{t('videoEditor.empty')}</p>}
+          </div> : readiness === 'ready' && <div>
+            <p>{t('videoEditor.empty')}</p>
+            <p className="video-editor-drop-formats">{extensionList}</p>
+          </div>}
       </div>}
     {!source && <>{feedback}{tools}</>}
   </HubDialog>;

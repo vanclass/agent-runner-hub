@@ -2,11 +2,15 @@
 
 ## Entry and ownership
 
-Tools > Video Editor is available from both application menu layouts. The dialog uses Hub styling and the English and Korean catalogs. Closing it returns focus to the application-menu trigger. The editor owns one transient source and timeline. File selection and keyboard input remain within the dialog. Media operations run independently of Runner tabs, the standby pool, and Runner input and attachment handling.
+Tools > Video Editor is available from both application menu layouts. The dialog uses Hub styling and the English and Korean catalogs. Closing it returns focus to the application-menu trigger. The editor owns one transient source and timeline. Keyboard input remains within the dialog. Media operations run independently of Runner tabs, the standby pool, and Runner input and attachment handling.
+
+The shared Hub native drop router gives the active editor exclusive ownership. The preview, timeline, toolbar and other visible editor surfaces accept drops in windowed and borderless fullscreen modes. Drops on the backdrop are ignored. A ready empty editor displays the supported extensions alongside the drop hint, and Open video remains available. Eligible drags highlight the editor without changing its layout. Leave, cancellation, drop, closure and loss of eligibility clear the highlight. Rejected drops show localized feedback.
 
 ## Playback and source coordinates
 
-On Windows x64, the native file chooser admits a single video. The main WebView loads it with HTML5 Video over a Tauri asset URL. The editor's handler serves bounded byte ranges from the selected file handle. The URL uses a per-selection key, and the handler resolves that key only against the current selection. Source replacement and closure revoke the URL and release the handle. The built-in global filesystem asset scope stays disabled, including for unrelated file drops and dialogs.
+On Windows x64, Open video and a drop of one supported local video converge on the same source inspection and replacement path. The native editor admits a dropped path only when it matches the single-file selection from the main window's native drag event for the active editor session. Admission is single-use. Successful inspection replaces the current source and resets the timeline and playback. Rejected input and failed inspection preserve the current source and timeline.
+
+The main WebView loads the video with HTML5 Video over a Tauri asset URL. The editor's handler serves bounded byte ranges from the selected file handle. The URL uses a per-selection key, and the handler resolves that key only against the current selection. Source replacement and closure revoke the URL and release the handle. The built-in global filesystem asset scope stays disabled, including for unrelated file drops and dialogs.
 
 Runner probe supplies source SHA-256, container timing, the absolute video presentation interval, decoded video frame timestamps and Fast capabilities. Hub retains this response for the selected asset key. The initial WebView2 clock and the container origin establish the offset from source PTS, including when audio starts before video. The timeline owns one ordered set of retained segments in absolute source PTS and one selection of segment starts. The playhead, ruler, seek slider and edited duration use the joined sequence. Playback skips gaps by seeking the same video element.
 
