@@ -19,7 +19,7 @@ import { claudeResumptionCase } from '../../tests/native/webdriver/claude-resump
 import { singleEntryIssueCase } from '../../tests/native/webdriver/single-entry-issue.mjs';
 import { issueSidebarLifecycle } from '../../tests/native/webdriver/issue-sidebar-lifecycle.mjs';
 import { domInteractions } from '../../tests/native/webdriver/dom-interactions.mjs';
-import { attachmentWorkCase, videoReferenceCase } from '../../tests/native/webdriver/attachment-work.mjs';
+import { attachmentTileCase, attachmentWorkCase, videoReferenceCase } from '../../tests/native/webdriver/attachment-work.mjs';
 import { backgroundWorkspace } from '../../tests/native/webdriver/background-workspace.mjs';
 import { runnerPoolCase } from '../../tests/native/webdriver/runner-pool.mjs';
 import { runnerTabMenu } from '../../tests/native/webdriver/runner-tab-menu.mjs';
@@ -79,7 +79,8 @@ export async function runProbe(args, { smoke = false } = {}) {
   if (process.platform === 'win32') cases.push(issueSidebarLifecycle(values.get('--producer-source'), 'completion'));
   if (process.platform === 'win32') cases.push(issueSidebarLifecycle(values.get('--producer-source'), 'sound'));
   cases.push(attachmentWorkCase(runnerRoot, root));
-  cases.push(videoReferenceCase(runnerRoot, values.get('--attachment-video')));
+  if (process.platform === 'win32') cases.push(attachmentTileCase(runnerRoot));
+  cases.push(videoReferenceCase(runnerRoot, values.get('--attachment-video'), root));
   cases.push(backgroundWorkspace(runnerRoot), runnerPoolCase(runnerRoot), domainLocalAdd(runnerRoot));
   cases.push(parallelRecoveryCase(runnerRoot, root));
   cases.push(replayProvenanceCase(runnerRoot));

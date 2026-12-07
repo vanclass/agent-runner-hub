@@ -2,7 +2,8 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 
 export type DropPosition = { x: number; y: number };
 export type DropItems = { paths: string[] } | { types: string[] };
-type PrepareDrop = (position: DropPosition) => ((paths: string[]) => void) | undefined;
+type DeliverDrop = (paths: string[], folders?: ReadonlySet<string>) => void;
+type PrepareDrop = (position: DropPosition) => DeliverDrop | undefined;
 type Hover = (position?: DropPosition, items?: DropItems) => void;
 type WebViewBridge = EventTarget & {
   postMessage(message: string): void;
@@ -35,7 +36,7 @@ function watchWebViewDrop(bridge: WebViewBridge, prepare: PrepareDrop, onHover: 
   onUnavailable: (unavailable: boolean) => void) {
   const listeners = new AbortController();
   const options = { capture: true, signal: listeners.signal };
-  const pending = new Map<number, { deliver: (paths: string[]) => void; timeout: number }>();
+  const pending = new Map<number, { deliver: DeliverDrop; timeout: number; directoryIndexes: number[] }>();
   let sequence = 0, hovering = false;
   const point = (event: DragEvent) => ({ x: event.clientX, y: event.clientY });
   const filesFrom = (event: DragEvent) => event.isTrusted && event.dataTransfer?.types.includes('Files')
@@ -74,12 +75,17 @@ function watchWebViewDrop(bridge: WebViewBridge, prepare: PrepareDrop, onHover: 
     if (!deliver) { clearSelection(); return; }
     const files = Array.from(transfer.files);
     if (!files.length) { onUnavailable(true); return; }
+    const entries = Array.from(transfer.items).filter(item => item.kind === 'file');
+    const directoryIndexes = entries.length === files.length ? entries.flatMap((item, index) => {
+      const entry = item.webkitGetAsEntry?.();
+      return entry?.isDirectory && entry.name === files[index].name ? [index] : [];
+    }) : [];
     const id = ++sequence;
     const timeout = window.setTimeout(() => {
       pending.delete(id);
       onUnavailable(true);
     }, 2000);
-    pending.set(id, { deliver, timeout });
+    pending.set(id, { deliver, timeout, directoryIndexes });
     try { bridge.postMessageWithAdditionalObjects(JSON.stringify({ kind: 'hub-file-drop', id }), files); }
     catch {
       window.clearTimeout(timeout);
@@ -99,7 +105,8 @@ function watchWebViewDrop(bridge: WebViewBridge, prepare: PrepareDrop, onHover: 
       return;
     }
     onUnavailable(false);
-    request.deliver(data.paths);
+    const paths: string[] = data.paths;
+    request.deliver(paths, new Set(request.directoryIndexes.map(index => paths[index]).filter(Boolean)));
   }, options);
   return () => {
     listeners.abort();

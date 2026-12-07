@@ -166,10 +166,11 @@ export function registerComposerAttachments({ test, expect, transport, configure
     expect(await page.evaluate(() => window.__nativeFixture.deliveredSets.length)).toBe(1);
   });
   for (const kind of ['image', 'file', 'mixed']) for (const single of [false, true]) test(`attachment wheel regions ${single ? 'Single Entry' : 'Runner'} ${kind}`, async ({ page }) => {
+    if (kind === 'image') await page.setViewportSize({ width: 800, height: 800 });
     await ready(page);
     if (single) await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
     if (kind !== 'image') await drop(page, Array.from({ length: 80 }, (_, i) => `/fixture/scroll-${i}.txt`));
-    if (kind !== 'file') for (let i = 0; i < (kind === 'image' ? 12 : 2); i++)
+    if (kind !== 'file') for (let i = 0; i < (kind === 'image' ? 16 : 2); i++)
       await paste(page, single ? 'single-entry' : 'runner');
     const input = page.locator('textarea[data-instruction]');
     await input.fill('editable line\n'.repeat(100));
@@ -183,6 +184,7 @@ export function registerComposerAttachments({ test, expect, transport, configure
     await expect.poll(() => references.evaluate(n => n.scrollTop)).toBeGreaterThan(100);
     expect(await page.locator('.composer-area').evaluate(n => n.scrollTop)).toBe(0);
     const before = await page.locator('.attachment-chip').count();
+    await page.locator('.attachment-tile').first().hover();
     await page.locator('.attachment-remove').first().click();
     await expect(page.locator('.attachment-chip')).toHaveCount(before - 1);
   });
@@ -350,7 +352,7 @@ export function registerComposerAttachments({ test, expect, transport, configure
     await expect(page.locator('.attachment-chip').first().locator('[role=status]')).toHaveCount(0);
     expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
   });
-  test('composer waits for one media registration before delivering mixed attachments', async ({ page }) => {
+  test('composer waits for full video registration before delivering the original instruction with mixed attachments', async ({ page }) => {
     await ready(page, { auto: false });
     await page.evaluate(async () => {
       const fixture = window.__nativeFixture;
@@ -359,41 +361,45 @@ export function registerComposerAttachments({ test, expect, transport, configure
       };
       await fixture.publish('pty-1');
     });
-    await drop(page, ['/fixture/video.mp4', '/fixture/source.ts']);
+    await drop(page, ['/fixture/video.mp4', '/fixture/source.ts', '/fixture/folder.mp4/']);
+    await expect(page.locator('.attachment-chip select')).toHaveCount(0);
     await send(page);
     await expect.poll(async () => (await requests(page)).map(item => item.request)).toEqual([
-      { operation: 'references.register', path: '/fixture/video.mp4', media_selection: 'interactive' },
+      { operation: 'references.register', path: '/fixture/video.mp4', media_selection: 'full' },
     ]);
     const finish = (index, state) => page.evaluate(({ index, state }) => {
       const fixture = window.__nativeFixture;
       const item = fixture.referenceRequests.filter(item => item.request.operation === 'references.register')[index];
       fixture.finishReference(item.id, item.requestId, state);
     }, { index, state });
-    await finish(0, 'pending-interaction');
-    await expect(page.getByRole('button', { name: 'Continue attachment in Runner' })).toBeVisible();
-    const composer = page.locator('.runner-composer textarea');
-    await composer.fill('1');
-    await composer.press('Enter');
-    await composer.press('ArrowDown');
-    await composer.press('Escape');
-    await composer.press('Control+c');
-    await composer.fill(' 00:01.250 ');
-    await composer.press('Enter');
-    await composer.press('Enter');
-    await expect.poll(() => page.evaluate(() => window.__nativeFixture.writes.map(({ id, bytes }) =>
-      [id, new TextDecoder().decode(new Uint8Array(bytes))]))).toEqual([
-      ['pty-1', '\x1b[0;0;49;1;0;1_'], ['pty-1', '\x1b[B'],
-      ['pty-1', '\x1b[27;0;27;1;0;1_'], ['pty-1', '\x1b[67;0;3;1;8;1_'],
-      ['pty-1', '\x1b[200~ 00:01.250 \x1b[201~'], ['pty-1', '\x1b[13;0;13;1;0;1_'],
-    ]);
+    await expect(page.getByRole('button', { name: 'Continue attachment in Runner' })).toHaveCount(0);
     expect(await page.evaluate(() => window.__nativeFixture.deliveredSets.filter(item => !item.bytes))).toEqual([]);
     expect(await requests(page)).toHaveLength(1);
     await finish(0, 'registered');
     await expect.poll(async () => (await requests(page)).length).toBe(2);
     expect((await requests(page))[1].request).toEqual({ operation: 'references.register', path: '/fixture/source.ts' });
     await finish(1, 'registered');
+    await expect.poll(async () => (await requests(page)).length).toBe(3);
+    expect((await requests(page))[2].request).toEqual({ operation: 'references.register', path: '/fixture/folder.mp4/' });
+    await finish(2, 'registered');
     await expect.poll(() => page.evaluate(() => window.__nativeFixture.deliveredSets
-      .filter(item => !item.bytes).map(item => item.ids.length))).toEqual([2]);
+      .map(item => [item.instruction, item.ids.length]))).toEqual([['submit final attachments', 3]]);
+  });
+  test('rejected full-media attachment never retries as an ordinary file or delivers the draft', async ({ page }) => {
+    await ready(page, { auto: false });
+    await drop(page, ['/fixture/video.mp4']);
+    await send(page);
+    await expect.poll(async () => (await requests(page)).map(item => item.request)).toEqual([
+      { operation: 'references.register', path: '/fixture/video.mp4', media_selection: 'full' },
+    ]);
+    await page.evaluate(() => {
+      const f = window.__nativeFixture;
+      const item = f.referenceRequests.find(item => item.request.operation === 'references.register');
+      f.finishReference(item.id, item.requestId, 'rejected');
+    });
+    await expect(page.locator('.attachment-chip [role=status]')).toContainText('Rejected');
+    expect(await requests(page)).toHaveLength(1);
+    expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
   });
   test('composer attachments inventory mismatch blocks work and keeps final selections', async ({ page }) => {
     await ready(page); await drop(page, ['/fixture/image.png']);

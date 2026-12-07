@@ -101,11 +101,14 @@ startup account and model. The separately selected `semantic-work-presentation`
 and `single-entry-work-presentation` repeat the corresponding work to check xterm
 output, instruction retention and composer layout.
 
-`video-reference-input` uses the installed Runner and the configured Runner profile.
-Pass `--attachment-video <absolute fixture MP4 path>` with a video longer than one second.
-The probe stages fixture paths through the selected Hub tab's attachment selection,
-uses the lower composer for full selection, range entry and cancellation, and checks
-the original Runner receipts. Physical Windows drag-and-drop has separate coverage.
+`video-reference-input` uses the installed Runner and its startup account.
+Pass `--attachment-video <absolute fixture MP4 path>`. The probe stages a video
+and a TypeScript file, then checks full-media and ordinary reference receipts and
+the original Pure Direct instruction's completion.
+
+`attachment-tiles-presentation` on Windows stages mixed attachments in both
+composers and observes the real WebView's thumbnails, icons, dimensions, filenames
+and theme colors. Physical Windows drag-and-drop has separate coverage.
 
 Presentation cases click the ordinary Add Runner action before waiting for a connection. A hidden Spare is optional. Read-only renderer inspection binds the active sidebar tab and mounted xterm to their existing RunnerSession control identity; native observations and command receipts must match that exact PTY and generation. Unavailable renderer identity is unverified, never permission to assume the first observed session is the destination.
 

@@ -6,13 +6,13 @@ import { PNG } from 'pngjs';
 import { defineNativeCase, BlockedPrerequisite, UnverifiedObservation } from '../../../tools/native-probe/case.mjs';
 import { subagentCompletionMs } from '../../../tools/native-probe/limits.mjs';
 import { HubActions } from './hub-actions.mjs';
-import { readyInstalledHub, stopWatching, visibleConfiguration, visibleConnection } from './runner-flow.mjs';
+import { inspection, readyInstalledHub, stopWatching, visibleConfiguration, visibleConnection } from './runner-flow.mjs';
 import { workObservations, workSubmissions } from './runner-observations.mjs';
 import { mountedRunner } from './mounted-runner.mjs';
 
-export function videoReferenceCase(runnerRoot, video) {
+export function videoReferenceCase(runnerRoot, video, workRoot) {
   return defineNativeCase({
-    id: 'video-reference-input', presentation: 'background', configuredRunnerProfile: true,
+    id: 'video-reference-input', presentation: 'background',
     async ready(browser) {
       if (!video || !path.isAbsolute(video)) throw new BlockedPrerequisite('Supply an absolute --attachment-video fixture.');
       await readyInstalledHub(browser, runnerRoot);
@@ -23,21 +23,33 @@ export function videoReferenceCase(runnerRoot, video) {
       try {
         await hub.addRunner();
         const connection = await visibleConnection(browser, runnerRoot);
-        const references = async () => (await hub.observations.snapshot(connection)).references.results;
-        const snapshot = await hub.observations.snapshot(connection);
-        if (!snapshot.references.mediaCapability?.media_selections.includes('interactive'))
-          throw new BlockedPrerequisite('Installed Runner does not advertise interactive media registration');
-        const paths = ['full.mp4', 'range.mp4', 'cancel.mp4'].map(name => path.join(fixtures, name));
-        await Promise.all(paths.map(file => fs.copyFile(video, file)));
+        const { result: { reply: config } } = await inspection(browser, connection);
+        await hub.selectProviderAccount(config.effective.agent_id, config.current.account);
+        await hub.edit('mode', 'pure-direct-run').catch(error => { throw new BlockedPrerequisite(error.message); });
+        await hub.edit('directRoot', workRoot);
+        const observe = () => hub.observations.snapshot(connection);
+        await hub.wait(async () => {
+          const { observation } = await observe();
+          const location = observation?.context_location;
+          return observation?.run_mode === 'pure-direct-run' && location?.kind === 'direct_root'
+            && path.normalize(location.path).toLowerCase() === path.normalize(workRoot).toLowerCase();
+        }, 'Runner did not confirm the requested Pure Direct mode and root');
+        const before = await observe();
+        const paths = [path.join(fixtures, 'full.mp4'), path.join(fixtures, 'source.ts')];
+        await fs.copyFile(video, paths[0]);
+        await fs.writeFile(paths[1], 'export const fixture = true;\n');
         const { tab, session, generation } = connection;
         assert.equal(await mountedRunner(browser, 'stage-reference-fixtures', { tab, session, generation, paths }), true);
         assert.equal((await hub.attachments.inventory(surface)).items.length, paths.length);
-        await hub.draft(surface, 'Reply with the word VIDEO. Do not use tools or change files.');
+        const instruction = 'Reply with the exact word VIDEO. Do not use tools or change files.';
+        await hub.draft(surface, instruction);
+        assert.equal((await hub.instructionState(surface)).value, instruction);
         await hub.submit(surface);
-        try { return await exerciseVideoInput(hub, references, connection); }
+        try { return await observeVideoDelivery(hub, observe, before, connection, instruction); }
         catch (error) {
+          if (error instanceof BlockedPrerequisite || error instanceof UnverifiedObservation) throw error;
           const status = await mountedRunner(browser, 'submission-state', connection);
-          const receipts = (await references()).map(({ id, operation, state, code }) => [id, operation, state, code]);
+          const receipts = (await observe()).references.results.map(({ id, operation, state, code }) => [id, operation, state, code]);
           throw new Error(`${error.message}. Hub: ${JSON.stringify(status?.detail ?? null)}. Runner receipts: ${JSON.stringify(receipts)}`);
         }
       } finally {
@@ -48,59 +60,105 @@ export function videoReferenceCase(runnerRoot, video) {
   });
 }
 
-async function exerciseVideoInput(hub, references, connection) {
-  const submit = async text => {
-    await hub.draft('runner', text);
-    await hub.submit('runner');
-  };
-  const register = async (after, state, id) => {
-    let receipt;
-    await hub.wait(async () => {
-      receipt = (await references()).find(item => item.operation === 'references.register' && item.id > after
-        && (id === undefined || item.id === id));
-      if (receipt && receipt.state !== state && ['failure', 'rejected', 'outcome-unknown', 'registered'].includes(receipt.state))
+async function observeVideoDelivery(hub, observe, before, { session }, instruction) {
+  const priorReferences = new Set(before.references.results.map(result => result.id));
+  await hub.wait(async () => (await observe()).references.results.some(result =>
+    result.operation === 'references.register' && !priorReferences.has(result.id)), 'Video registration was not admitted');
+  let registrations, attempt, work;
+  await hub.wait(async () => {
+    const snapshot = await observe();
+    registrations = snapshot.references.results.filter(result =>
+      result.operation === 'references.register' && !priorReferences.has(result.id));
+    for (const receipt of registrations) {
+      assert.notEqual(receipt.state, 'pending-interaction', 'Full media must bypass the chooser');
+      if (['failure', 'rejected', 'outcome-unknown'].includes(receipt.state))
         throw new Error(`Registration ${receipt.state}: ${receipt.code}`);
-      return receipt?.state === state;
-    }, `Runner registration did not reach ${state}`);
-    return receipt;
-  };
-  const videoMenu = file => hub.wait(async () => {
-    const { visible } = await hub.terminal.buffer();
-    return /Video reference|영상 참조/.test(visible) && visible.includes(file);
-  }, `Runner did not display the chooser for ${file}`);
-  const full = await register(0, 'pending-interaction');
-  await videoMenu('full.mp4');
-  await submit('1');
-  const original = await register(0, 'registered', full.id);
-  assert.equal(original.reference.media_kind, 'video');
-  assert.equal(original.reference.display_name, 'full.mp4');
-  console.log('Installed Runner registered the full video from lower-composer input, request ' + full.id);
-  const range = await register(full.id, 'pending-interaction');
-  await videoMenu('range.mp4');
-  await submit('2');
-  await enterRange(hub, submit);
-  const trim = await register(full.id, 'registered', range.id);
-  assert.equal(trim.reference.media_kind, 'video');
-  console.log('Installed Runner registered the selected range, request ' + range.id);
-  const cancel = await register(range.id, 'pending-interaction');
-  await videoMenu('cancel.mp4');
-  await hub.dom.key('.runner-composer textarea', 'Escape', { code: 'Escape' });
-  const cancelled = await register(range.id, 'rejected', cancel.id);
-  assert.equal(cancelled.code, 'REFERENCE_SELECTION_CANCELLED');
-  assert.deepEqual(workSubmissions(await hub.observations.snapshot(connection)), []);
-  return { session: connection.session, full: original.reference, range: trim.reference, cancelled: cancelled.id };
+    }
+    const presentation = await mountedRunner(hub.browser, 'submission-state', { session, instruction });
+    const submissions = presentation?.work ?? [];
+    assert.ok(submissions.length <= 1, 'Only the original instruction should be submitted');
+    attempt = submissions[0];
+    if (attempt) assert.ok(attempt.matchesInstruction);
+    if (attempt?.receiptState === 'rejected') throw new BlockedPrerequisite('Work rejected: ' + attempt.receiptCode);
+    if (attempt?.uncertain) throw new UnverifiedObservation('Original Work outcome unknown');
+    work = attempt?.evidence;
+    return work?.terminal && work.submission_request_id === attempt.requestId;
+  }, 'Original video instruction did not reach an authoritative terminal observation', subagentCompletionMs);
+  assert.deepEqual(registrations.map(({ state, reference }) => [state, reference.display_name, reference.media_kind]),
+    [['registered', 'full.mp4', 'video'], ['registered', 'source.ts', null]]);
+  assert.ok(work.started_event_id > 0);
+  assert.equal(work.outcome, 'succeeded');
+  await hub.wait(async () => /^\s*VIDEO[.!]?\s*$/m.test((await hub.terminal.buffer()).full), 'Provider reply missing');
+  return { session, registrations: registrations.map(({ id }) => id), requestId: attempt.requestId,
+    startedEventId: work.started_event_id, outcome: work.outcome };
 }
 
-async function enterRange(hub, submit) {
-  const prompt = title => hub.wait(async () => title.test((await hub.terminal.buffer()).visible), `Runner prompt missing: ${title}`);
-  await prompt(/Trim start|구간 시작/);
-  await submit('0.0');
-  await submit('');
-  await prompt(/Trim end|구간 끝/);
-  await submit('1.0');
-  await submit('');
-  await prompt(/Cut mode|자르기 방식/);
-  await submit('2');
+export function attachmentTileCase(runnerRoot) {
+  const names = ['image.png', 'paper.pdf', 'movie.mp4', 'a-very-long-attachment-name-that-needs-an-ellipsis.txt',
+    'data.json', 'source.ts', 'files.zip', 'generic.bin', 'table.csv'];
+  return defineNativeCase({
+    id: 'attachment-tiles-presentation', presentation: 'nonactivating',
+    ready: browser => readyInstalledHub(browser, runnerRoot),
+    observe: browser => observeTiles(browser, names),
+    async run(browser) {
+      const hub = new HubActions(browser);
+      const fixtures = await fs.mkdtemp(path.join(os.tmpdir(), 'hub-attachment-tiles-'));
+      try {
+        const paths = names.map(name => path.join(fixtures, name));
+        await fs.writeFile(paths[0], PNG.sync.write({ width: 32, height: 16,
+          data: Buffer.alloc(32 * 16 * 4, Buffer.from([32, 88, 202, 255])) }));
+        await Promise.all(paths.slice(1).map(file => fs.writeFile(file, 'Attachment tile fixture\n')));
+        await hub.addRunner();
+        await visibleConnection(browser, runnerRoot);
+        const observations = {};
+        for (const surface of ['runner', 'single-entry']) {
+          if (surface === 'single-entry') await hub.selectSingleEntry();
+          assert.equal(await hub.attachments.stageFixturePaths(surface, paths), true);
+          await hub.wait(async () => (await hub.attachments.inventory(surface))?.items[0]?.thumbnail?.width === 32,
+            'Native attachment thumbnail did not load');
+          await hub.settings.setTheme('light');
+          const light = await observeTiles(browser, names);
+          await hub.settings.setTheme('black');
+          const dark = await observeTiles(browser, names);
+          assert.notEqual(light.background, dark.background);
+          observations[surface] = { light, dark };
+        }
+        return observations;
+      } finally {
+        await stopWatching(browser);
+        await fs.rm(fixtures, { recursive: true, force: true });
+      }
+    },
+  });
+}
+
+async function observeTiles(browser, names) {
+  const { entries, background } = await browser.execute(() => {
+    const tiles = Array.from(document.querySelectorAll('.attachment-tile'));
+    return {
+      background: getComputedStyle(tiles[0].querySelector('.attachment-open')).backgroundColor,
+      entries: tiles.map(tile => {
+        const opener = tile.querySelector('.attachment-open'), name = tile.querySelector('.attachment-name');
+        const bounds = tile.getBoundingClientRect(), icon = tile.querySelector('svg');
+        return {
+          name: name.title, type: icon?.dataset.fileType ?? 'image', truncated: name.scrollWidth > name.clientWidth,
+          size: [bounds.width, bounds.height], radius: getComputedStyle(opener).borderRadius,
+          filenameGap: bounds.bottom - name.getBoundingClientRect().bottom,
+          iconCenter: icon && [icon.getBoundingClientRect().x - bounds.x, icon.getBoundingClientRect().y - bounds.y],
+        };
+      }),
+    };
+  });
+  assert.deepEqual(entries.map(tile => tile.name), names);
+  assert.deepEqual(entries.map(tile => tile.type), ['image', 'pdf', 'video', 'text', 'json', 'source', 'archive', 'file', 'spreadsheet']);
+  for (const tile of entries) {
+    assert.ok(tile.size.every(size => Math.abs(size - 112) < 0.5));
+    assert.equal(tile.radius, '14px');
+    assert.ok(Math.abs(tile.filenameGap - 9) < 0.5);
+    if (tile.iconCenter) assert.ok(tile.iconCenter.every(offset => Math.abs(offset - 36) < 0.5));
+  }
+  assert.equal(entries[3].truncated, true);
+  return { entries, background };
 }
 
 export function attachmentWorkCase(runnerRoot, workRoot) {

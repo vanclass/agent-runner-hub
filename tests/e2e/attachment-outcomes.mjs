@@ -145,6 +145,7 @@ export function registerAttachmentOutcomes({ test, expect, ready, paste, request
       await expect(page.locator('.attachment-open')).toHaveAttribute('title', '/fixture/next.txt');
       await input.fill('');
       await expect(restore).toBeDisabled();
+      await page.locator('.attachment-tile').hover();
       await page.getByRole('button', { name: 'Remove attachment /fixture/next.txt', exact: true }).click();
       await restore.click();
       await expect(input).toHaveValue(failed);

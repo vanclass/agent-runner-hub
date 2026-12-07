@@ -325,6 +325,7 @@ export function registerRunnerDiscovery({ test, expect, transport, configure, cr
     await page.getByRole('button', { name: 'Refresh images', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Refresh images', exact: true })).toBeEnabled();
     await expect(page.getByRole('list', { name: 'Pending attachments', exact: true }).locator('.attachment-open > span')).toHaveText('image.png');
+    await page.locator('.attachment-tile').hover();
     await page.getByRole('button', { name: 'Remove attachment /fixture/image.png', exact: true }).click();
     await expect(page.getByRole('textbox', { name: 'Runner instructions', exact: true })).toBeEnabled();
     expect(await page.evaluate(() => window.__nativeFixture.referenceRequests.filter(r => r.id === 'pty-1'))).toEqual([]);

@@ -15,6 +15,10 @@ type PreviewFormat = {
 export const previewFormats: readonly PreviewFormat[] = catalog as PreviewFormat[];
 export const attachmentName = (path: string) => path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path;
 
+// .ts remains a source file because its suffix alone cannot identify a transport stream.
+export const isVideoAttachment = (path: string) =>
+  /\.(?:mp4|m4v|mov|mkv|webm|avi|mpg|mpeg|wmv|mts|m2ts|ogv)$/i.test(attachmentName(path));
+
 const asciiLower = (name: string) => name.replace(/[A-Z]/g, char => char.toLowerCase());
 const extensions = new Map<string, PreviewFormat>();
 const filenames = new Map<string, PreviewFormat>();

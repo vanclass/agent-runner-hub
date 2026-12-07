@@ -71,10 +71,10 @@ export function useHubFileDrop(host: RefObject<HTMLDivElement>, destination: Des
           };
         } else {
           const target = targetAt(position);
-          if (target) return paths => {
+          if (target) return (paths, folders) => {
             const active = targetAt(position);
             if (!disposed && !videoDrop.current && active?.key === target.key && active.selection === target.selection) {
-              target.selection.select([...new Set(paths)]);
+              target.selection.select([...new Set(paths)], folders);
             }
           };
         }

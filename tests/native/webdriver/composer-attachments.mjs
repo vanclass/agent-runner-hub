@@ -48,6 +48,22 @@ export class ComposerAttachments {
     return this.dom.paste(instructionSelector(surface), text);
   }
 
+  // Stage fixtures on the mounted selection for checks that do not exercise OS drop.
+  stageFixturePaths(surface, paths) {
+    return this.dom.browser.execute(({ selector, paths }) => {
+      const node = document.querySelector(selector);
+      let fiber = node?.[Object.keys(node).find(key => key.startsWith('__reactFiber$'))];
+      for (; fiber; fiber = fiber.return) {
+        const selection = fiber.memoizedProps?.selection;
+        if (selection?.available && typeof selection.select === 'function') {
+          selection.select(paths);
+          return true;
+        }
+      }
+      return false;
+    }, { selector: attachmentSelector(surface), paths });
+  }
+
   pasteImage(surface, { bytes, name, type }) {
     return this.dom.paste(instructionSelector(surface), { bytes: Array.from(bytes), name, type });
   }

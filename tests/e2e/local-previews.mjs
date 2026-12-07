@@ -76,27 +76,64 @@ export function registerLocalPreviews({ test, expect, ready, paste, requests, dr
       await info.attach('exact-url-lifetimes', { body: JSON.stringify(await page.evaluate(() => ({
         allocated: window.__localPreview.allocated, revoked: window.__nativeFixture.revokedUrls, reads: window.__localPreview.reads }))), contentType: 'application/json' });
     });
-    test('local preview ' + label + ' responsive contained tiles', async ({ page }, info) => {
+    test('local preview ' + label + ' themed mixed attachment tiles wrap and reveal only their own remove control', async ({ page }, info) => {
       await setup(page);
-      await drop(page, Array.from({ length: 12 }, (_, i) => `/fixture/tile-${i}.png`));
-      await expect(page.locator('.attachment-chip img')).toHaveCount(12);
+      const long = 'a-very-long-filename-that-must-fit-on-a-single-line.txt';
+      await drop(page, ['image.png', 'paper.pdf', 'video.mp4', long, 'data.json', 'source.ts', 'table.csv',
+        'archive.zip', 'generic.bin', 'folder.mp4/', 'another.txt', 'last.txt'].map(name => '/fixture/' + name));
+      const tiles = page.locator('.attachment-tile');
+      await expect(tiles).toHaveCount(12);
+      await expect(tiles.locator('img')).toHaveJSProperty('naturalWidth', 2);
+      expect(await tiles.locator('[data-file-type]').evaluateAll(nodes => nodes.map(node => node.dataset.fileType)))
+        .toEqual(['pdf', 'video', 'text', 'json', 'source', 'spreadsheet', 'archive', 'file', 'folder', 'text', 'text']);
+      expect(await page.evaluate(() => window.__localPreview.reads)).toEqual(['/fixture/image.png']);
       const columns = [];
-      for (const width of [1280, 1440, 1920]) {
+      for (const width of [800, 1080, 1440]) {
         await page.setViewportSize({ width, height: 900 });
-        const tiles = await page.locator('.attachment-chip').evaluateAll(items => items.map(item => {
-          const box = item.getBoundingClientRect(), image = item.querySelector('img');
-          return { x: box.x, y: box.y, width: box.width, imageHeight: image.getBoundingClientRect().height,
-            fit: getComputedStyle(image).objectFit, right: box.right };
+        const boxes = await tiles.evaluateAll(items => items.map(item => {
+          const tile = item.getBoundingClientRect(), opener = item.querySelector('.attachment-open');
+          const icon = item.querySelector('svg')?.getBoundingClientRect(), name = item.querySelector('.attachment-name');
+          return { width: tile.width, height: tile.height, y: tile.y, right: tile.right,
+            radius: getComputedStyle(opener).borderRadius, bottomGap: tile.bottom - name.getBoundingClientRect().bottom,
+            icon: icon && [icon.width, icon.height, icon.x + icon.width / 2 - tile.x, icon.y + icon.height / 2 - tile.y],
+            truncated: name.scrollWidth > name.clientWidth, name: name.title };
         }));
-        columns.push(tiles.filter(tile => tile.y === tiles[0].y).length);
-        for (const tile of tiles) {
-          expect(tile.width).toBeCloseTo(144, 0); expect(tile.imageHeight).toBe(120);
-          expect(tile.fit).toBe('contain'); expect(tile.right).toBeLessThanOrEqual(width);
+        columns.push(boxes.filter(tile => tile.y === boxes[0].y).length);
+        for (const tile of boxes) {
+          expect([tile.width, tile.height, tile.radius, tile.bottomGap]).toEqual([112, 112, '14px', 9]);
+          if (tile.icon) expect(tile.icon).toEqual([40, 40, 56, 56]);
+          expect(tile.right).toBeLessThanOrEqual(width);
         }
-        await info.attach(`tiles-${width}`, { body: await page.screenshot(), contentType: 'image/png' });
+        expect(boxes[3]).toMatchObject({ truncated: true, name: long });
       }
       expect(columns[0]).toBeLessThan(columns[1]); expect(columns[1]).toBeLessThan(columns[2]);
-      await info.attach('responsive-columns', { body: JSON.stringify(columns), contentType: 'application/json' });
+      await expect(tiles.locator('img')).toHaveCSS('object-fit', 'contain');
+      const hub = new HubActions(testBrowser(page, expect));
+      const opener = tiles.first().locator('.attachment-open');
+      await hub.settings.setTheme('light');
+      const light = await opener.evaluate(node => getComputedStyle(node).backgroundColor);
+      for (const theme of ['light', 'black']) {
+        await hub.settings.setTheme(theme);
+        if (theme === 'black') await expect(opener).not.toHaveCSS('background-color', light);
+        await info.attach(`tiles-${theme}`, { body: await page.screenshot(), contentType: 'image/png' });
+      }
+      const removers = tiles.locator('.attachment-remove');
+      const visible = () => removers.evaluateAll(nodes => nodes.flatMap((node, i) => getComputedStyle(node).opacity === '1' ? [i] : []));
+      const toRemove = tiles.nth(1);
+      const originalBounds = await toRemove.boundingBox();
+      await page.locator('textarea[data-instruction]').hover();
+      expect(await visible()).toEqual([]);
+      await toRemove.hover();
+      expect(await visible()).toEqual([1]);
+      expect(await toRemove.boundingBox()).toEqual(originalBounds);
+      await page.locator('textarea[data-instruction]').hover();
+      expect(await visible()).toEqual([]);
+      await removers.nth(1).focus();
+      expect(await visible()).toEqual([1]);
+      await removers.nth(1).click();
+      await expect(tiles).toHaveCount(11);
+      await expect(tiles.locator('.attachment-name')).not.toContainText(['paper.pdf']);
+      await expect(page.locator('dialog[open]')).toHaveCount(0);
     });
     test('local preview ' + label + ' cancellation fences delayed native reads', async ({ page }) => {
       await setup(page);
