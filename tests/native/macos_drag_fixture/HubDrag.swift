@@ -103,13 +103,28 @@ private final class HubDragFixture {
     }
 
     private func clientPoint(_ point: [String: Double], viewport: [String: Double]) -> CGPoint {
-        guard let x = point["x"], let y = point["y"], let width = viewport["width"], let height = viewport["height"],
-              viewport["scale"] == 1, abs(width - Double(view.bounds.width)) <= 2,
-              abs(height - Double(view.bounds.height)) <= 2,
-              x >= 0, x < width, y >= 0, y < height else { fail("WKWebView and DOM viewport geometry do not align") }
         let bounds = view.bounds
-        return screenPoint(NSPoint(x: bounds.minX + CGFloat(x),
-                                   y: view.isFlipped ? bounds.minY + CGFloat(y) : bounds.maxY - CGFloat(y)), in: view)
+        record(["stage": "viewport-mapping", "client": point, "viewport": viewport,
+                "bounds": [bounds.minX, bounds.minY, bounds.width, bounds.height],
+                "visibleSize": [view.visibleRect.width, view.visibleRect.height],
+                "pageZoom": view.pageZoom,
+                "backingScale": view.window?.backingScaleFactor ?? 0])
+        guard let x = point["x"], let y = point["y"],
+              let left = viewport["offsetLeft"], let top = viewport["offsetTop"],
+              let width = viewport["width"], let height = viewport["height"],
+              width.isFinite, height.isFinite, width > 0, height > 0, !bounds.isEmpty else {
+            fail("WKWebView or renderer viewport geometry unavailable")
+        }
+        let relativeX = x - left
+        let relativeY = y - top
+        guard relativeX >= 0, relativeX < width, relativeY >= 0, relativeY < height else {
+            fail("client point is outside the visible renderer viewport")
+        }
+        // Map CSS coordinates into AppKit points before converting to the screen.
+        let dx = CGFloat(relativeX / width) * bounds.width
+        let dy = CGFloat(relativeY / height) * bounds.height
+        return screenPoint(NSPoint(x: bounds.minX + dx,
+                                   y: view.isFlipped ? bounds.minY + dy : bounds.maxY - dy), in: view)
     }
 
     private func gesture(from start: CGPoint, to end: CGPoint, fromAppKit: Bool,

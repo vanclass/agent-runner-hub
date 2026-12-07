@@ -19,7 +19,7 @@ let tab;
 getCurrentWindow().onDragDropEvent(event => {
   if (event.payload.type === 'drop') nativeDrops.push(event.payload);
 }).then(() => { listening = true; }, error => { startupError = String(error); });
-for (const type of ['dragstart', 'dragover', 'drop', 'dragend', 'input']) {
+for (const type of ['pointerdown', 'dragstart', 'dragover', 'drop', 'dragend', 'input']) {
   document.addEventListener(type, event => {
     const editor = event.target === composer();
     if (!event.isTrusted || ((type === 'dragover' || type === 'input') && !editor)) return;
@@ -52,8 +52,9 @@ function caret(editor) {
     y: rect.top + editor.clientTop + pixels('paddingTop') + lineHeight / 2 - editor.scrollTop,
   };
   if (!lineHeight || !hit(client, 'textarea[data-instruction]')) throw new Error('Text-line target is outside the composer');
+  const { width, height, offsetLeft, offsetTop, scale } = visualViewport;
   return { client, rect: rect.toJSON(), lineHeight, font: canvas.font,
-    viewport: { width: innerWidth, height: innerHeight, scale: visualViewport.scale, dpr: devicePixelRatio } };
+    viewport: { width, height, offsetLeft, offsetTop, scale, innerWidth, innerHeight, dpr: devicePixelRatio } };
 }
 
 function selection() {
