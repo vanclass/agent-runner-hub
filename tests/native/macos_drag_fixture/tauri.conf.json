@@ -1,0 +1,7 @@
+{
+  "productName": "Hub Drag Fixture",
+  "version": "0.0.0",
+  "identifier": "com.runner.hub-drag-fixture",
+  "build": { "frontendDist": "page" },
+  "app": { "windows": [] }
+}

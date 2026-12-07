@@ -1,0 +1,39 @@
+--- a/src/wkwebview/drag_drop.rs
++++ b/src/wkwebview/drag_drop.rs
+@@ -70,6 +70,9 @@
+   this: &WryWebView,
+   drag_info: &ProtocolObject<dyn NSDraggingInfo>,
+ ) -> NSDragOperation {
+   let paths = unsafe { collect_paths(drag_info) };
++  if paths.is_empty() {
++    return unsafe { objc2::msg_send![super(this), draggingEntered: drag_info] };
++  }
+   let dl = drag_info.draggingLocation();
+   let frame: NSRect = this.frame();
+@@ -88,6 +91,9 @@
+   this: &WryWebView,
+   drag_info: &ProtocolObject<dyn NSDraggingInfo>,
+ ) -> NSDragOperation {
++  if unsafe { collect_paths(drag_info) }.is_empty() {
++    return unsafe { objc2::msg_send![super(this), draggingUpdated: drag_info] };
++  }
+   let dl = drag_info.draggingLocation();
+   let frame: NSRect = this.frame();
+   let position = (dl.x as i32, (frame.size.height - dl.y) as i32);
+@@ -117,5 +123,8 @@
+ ) -> Bool {
+   let paths = unsafe { collect_paths(drag_info) };
++  if paths.is_empty() {
++    return unsafe { objc2::msg_send![super(this), performDragOperation: drag_info] };
++  }
+   let dl = drag_info.draggingLocation();
+   let frame: NSRect = this.frame();
+   let position = (dl.x as i32, (frame.size.height - dl.y) as i32);
+@@ -132,4 +141,7 @@
+ pub(crate) fn dragging_exited(this: &WryWebView, drag_info: &ProtocolObject<dyn NSDraggingInfo>) {
++  if unsafe { collect_paths(drag_info) }.is_empty() {
++    return unsafe { objc2::msg_send![super(this), draggingExited: drag_info] };
++  }
+   let listener = &this.ivars().drag_drop_handler;
+   if !listener(DragDropEvent::Leave) {
+     // Reject the Wry drop (invoke the OS default behaviour)

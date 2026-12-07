@@ -302,12 +302,16 @@ persistence isolation, foreground behavior and native runtime acceptance remain
 unverified until exercised on macOS; Windows fixture/source checks cannot establish them.
 
 The [Hub development workflow](../../.github/workflows/hub.yml) offers the manual
-`macos_drag_probe` input on a published ref containing the experiment. It selects
-only Apple Silicon. The job runs the owned nonactivating renderer probe and
-[records desktop permission preflights and named pasteboard results](../../tests/native/macos_drag_preflight.swift).
-The Actions artifact retains the host and build logs and any probe evidence.
-The pasteboard check exercises AppKit file URL reads. Foreground input, Finder
-and WKWebView drop handling require a native drag session.
+`macos_drag_probe` input on a published ref containing the experiment. Its
+[Apple Silicon fixture](../../tests/native/macos_drag_fixture/run.py) gates the
+comparison on a native AppKit transfer between owned views. Baseline and
+candidate use the same Tauri and WKWebView fixture with nonpersistent data stores.
+The candidate patch applies only to the fixture's disposable Wry copy.
+The Actions artifact records source completion, textarea state, original
+paths received by Tauri and any available scoped hover images. These
+observations have fixture scope. Hub attachment
+routing uses the existing composer and Video Editor owners and needs separate
+acceptance evidence for a native Finder drop.
 
 The evaluated bounded Windows alternative is existing Playwright 1.56.1 over an
 owned WebView2 CDP endpoint with a unique profile and verified loopback listener.

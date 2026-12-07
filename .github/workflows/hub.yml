@@ -54,21 +54,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-        id: checkout
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
-      - run: npm ci --no-audit --no-fund
-      - name: Observe owned WKWebView startup and renderer
-        timeout-minutes: 20
-        run: |
-          set -o pipefail
-          mkdir -p temp/native-probe
-          npm run test:native:probe -- --case renderer-probe 2>&1 | tee temp/native-probe/macos-drag-hub.log
-      - name: Record revision, desktop capability and named pasteboard results
-        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
-        timeout-minutes: 5
+      - name: Compare native AppKit and Tauri WKWebView drag delivery
+        timeout-minutes: 25
         run: |
           set -o pipefail
           mkdir -p temp/native-probe
@@ -76,8 +63,8 @@ jobs:
             git rev-parse HEAD
             sw_vers
             uname -m
-            xcrun swift tests/native/macos_drag_preflight.swift
-          } 2>&1 | tee temp/native-probe/macos-drag-host.log
+            python3 -u tests/native/macos_drag_fixture/run.py
+          } 2>&1 | tee temp/native-probe/macos-drag-comparison.log
       - name: Retain macOS drag feasibility evidence
         if: always()
         uses: actions/upload-artifact@v7
