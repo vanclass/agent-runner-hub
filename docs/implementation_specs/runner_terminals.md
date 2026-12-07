@@ -72,7 +72,7 @@ Focused Chromium coverage in `tests/e2e/log-viewport.mjs` exercises pointer trac
 
 The [Chromium composer checks](../../tests/e2e/log-viewport.mjs) exercise selection, caret insertion and Undo/Redo in both controlled drafts. [Hub log presentation checks](../../tests/e2e/hub-log-presentation.spec.mjs) also verify that dragging preserves the DOM selection. On Windows the main Hub uses the default WebView2 drag target. The controlled instruction textarea keeps browser caret insertion and records the resulting edit in the existing draft history. WebView2 negotiates allowed and forbidden targets and handles cancellation.
 
-On macOS the main window keeps Tauri's native file and directory drop handler. In the resolved Tauri/Wry implementation, the handler claims drag events even when Wry extracts no file paths. A text-only drop that reaches this handler therefore skips WKWebView's default drop operation. Native Finder drops and log text gestures require separate macOS interaction evidence.
+On macOS the main window keeps Tauri's native file and directory drop handler. In the resolved Tauri/Wry implementation, the handler claims drag events even when Wry extracts no file paths. A text-only drop that reaches this handler therefore skips WKWebView's default drop operation. The [macOS native automation boundary](native_automation.md#platform-and-follow-up-boundaries) describes the file-only fixture and the required observations on the actual Hub composer and file-drop route.
 
 ## Hub keyboard navigation
 

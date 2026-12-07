@@ -308,10 +308,31 @@ comparison on a native AppKit transfer between owned views. Baseline and
 candidate use the same Tauri and WKWebView fixture with nonpersistent data stores.
 The candidate patch applies only to the fixture's disposable Wry copy.
 The Actions artifact records source completion, textarea state, original
-paths received by Tauri and any available scoped hover images. These
-observations have fixture scope. Hub attachment
-routing uses the existing composer and Video Editor owners and needs separate
-acceptance evidence for a native Finder drop.
+paths received by Tauri and any available scoped hover images. This workflow
+runs the standalone fixture. It has no mode that launches the Hub with the
+candidate dependency.
+
+Actual Hub acceptance requires a dedicated macOS Hub build with the
+[file-only Wry patch](../../tests/native/macos_drag_fixture/wry-file-only.patch)
+applied to a disposable copy of the resolved Wry crate. Keep its upstream
+license files with the copy. Apply the Cargo source override only in the
+macOS validation invocation and resolve the ordinary Windows graph separately.
+Dependency resolution for both Darwin targets establishes source selection.
+Compilation and interaction require native evidence.
+
+For text placement, record the real instruction textarea's viewport rectangle,
+the trusted drag coordinates in that rectangle's coordinate system, and the
+visible insertion indicator before release. Compare the intended position
+with the indicator and the resulting text. A pointer over textarea padding
+can reach the textarea while missing the intended text line. A result that
+agrees with an indicator at the wrong location leaves pointer targeting and
+WebKit geometry to be checked before diagnosing an insertion defect.
+
+Verify both log sources and composers, preserved selection, and Undo/Redo.
+Record native fixture file transfer and actual Finder-to-Hub acceptance
+separately. Only an observed drag ending in cancellation while the mouse is
+still held establishes Escape cancellation. The original paths and attachment
+destination follow the [shared Hub drop route](runner_terminals.md#structured-foreground-interactions).
 
 The evaluated bounded Windows alternative is existing Playwright 1.56.1 over an
 owned WebView2 CDP endpoint with a unique profile and verified loopback listener.
