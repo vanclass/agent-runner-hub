@@ -323,6 +323,15 @@ retains the successful mixed-path and attachment ownership observations. The
 regular WebDriver DOM drag supplies synthetic events and cannot establish
 WKWebView default editing or native file delivery.
 
+[Apple Silicon acceptance evidence](../../reports/report_553.md#4-validation-evidence)
+verifies trusted drag initiation, insertion at the intended caret, source
+selection preservation through the drop, and Undo/Redo in Single Entry. The
+Runner hover capture shows a native context menu over the selected log text.
+The Runner trace has no trusted source press, drag start, or composer drop,
+so the candidate remains experimental. The Escape gesture reached the
+composer without a drop, but the drag was still active while the mouse was
+held. External preview requires an observation beyond the owned Hub window.
+
 The experiment uses the
 [file-only Wry patch](../../tests/native/macos_drag_fixture/wry-file-only.patch)
 applied to a disposable copy of the resolved Wry crate. Keep its upstream
