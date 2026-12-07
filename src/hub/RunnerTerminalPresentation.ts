@@ -24,15 +24,12 @@ export class RunnerTerminalPresentation {
   private readonly provenance = new RunnerPtyProvenance(this.terminal);
   private readonly fit = new FitAddon();
   private host?: HTMLElement;
-  private outputReceived = false;
-  get hasOutput() { return this.outputReceived; }
 
   constructor() {
     this.terminal.loadAddon(this.fit);
   }
 
   write(bytes: Uint8Array, parsed: () => void, stream?: PtyProvenance) {
-    this.outputReceived = true;
     if (stream) this.provenance.begin(stream);
     this.provenance.write(bytes, parsed);
   }

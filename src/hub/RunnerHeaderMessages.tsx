@@ -23,12 +23,13 @@ export class RunnerHeaderDismissals {
   }
 
   dismiss(source: object) { this.dismissed.add(source); }
+  isDismissed(source: object) { return this.dismissed.has(source); }
 
   visible(messages: readonly RunnerHeaderMessage[]) {
     const seen = new Set<object>();
     return messages.flatMap(message => {
       const { source } = message;
-      if (seen.has(source) || this.dismissed.has(source)) return [];
+      if (seen.has(source) || this.isDismissed(source)) return [];
       seen.add(source);
       let key = this.keys.get(source);
       if (key === undefined) this.keys.set(source, key = this.nextKey++);

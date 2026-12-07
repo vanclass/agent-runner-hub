@@ -228,7 +228,7 @@ test('runner removal retires tab before delayed close and isolates neighbor', as
     await transport(page, undefined, { auto: true, work: true }); await configure(page); await create(page);
     await own(page).locator('.nav-row').click();
     await page.evaluate(() => window.__nativeFixture.exit('pty-1', 0, undefined, { error: 'fixture PTY read failed' }));
-    await expect(page.locator('.runner-output-diagnostic')).toContainText('fixture PTY read failed');
+    await expect(page.locator('.runner-termination-detail')).toContainText('fixture PTY read failed');
     await confirm(page);
     await expect(own(page)).toHaveCount(0);
     expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual([]);

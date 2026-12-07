@@ -1991,11 +1991,11 @@ test('configuration failure, launch failure and unexpected exit stay local to th
   });
   await page.getByRole('button', { name: 'New Runner', exact: true }).click();
   await expect(page.locator('.runner-row').last().locator('.status-dot.failed')).toBeVisible();
-  await expect(page.locator('.runner-output-diagnostic')).toContainText('fixture process launch failed');
+  await expect(page.locator('.runner-termination-detail')).toContainText('fixture process launch failed');
   await page.locator(`[data-runner-id="${firstId}"] .nav-row`).click();
   await expect(page.locator('.terminal-host .xterm-screen')).toBeVisible();
   await page.evaluate(() => window.__nativeFixture.exit('pty-1', 23));
-  await expect(page.locator('.runner-output-diagnostic')).toContainText('Runner exited with code 23.');
+  await expect(page.locator('.runner-termination-header')).toContainText('Exit code 23');
   await expect(page.getByRole('textbox', { name: 'Runner instructions', exact: true })).toBeDisabled();
   expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual(['pty-2']);
 });

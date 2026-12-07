@@ -5,6 +5,7 @@ import { failureDiagnostic, replacementDiagnostic, truncatedOutputNotice } from 
 import { RunnerHeaderMessages, type RunnerHeaderMessage } from './RunnerHeaderMessages';
 import { ConfirmationDialog } from './ConfirmationDialog';
 import { RunnerLogViewport } from './RunnerLogViewport';
+import { RunnerTerminationHeader } from './RunnerTerminationHeader';
 
 export type FailureActions = { retry: () => void; dismiss: () => void };
 
@@ -12,11 +13,17 @@ export function RunnerTerminal({ session, failureActions, recover, bookmark }: {
   session: RunnerSession; failureActions?: FailureActions; recover?: () => void; bookmark?: ReactNode;
 }) {
   useHubTranslation();
-  const [showCrash, setShowCrash] = useState(false);
+  const [expansion, setExpansion] = useState<{ session: RunnerSession; incident: object; expanded: boolean }>();
   const [confirmRestart, setConfirmRestart] = useState<{ session: RunnerSession; invoker: HTMLElement }>();
   const crash = session.failure;
-  const showingCrash = !!crash && (session.view.status !== 'running' || session.recoveringCrash || showCrash);
-  const showingSavedOutput = showingCrash && (!session.presentation.hasOutput || showCrash) && crash.output;
+  const dismissals = session.presentation.headerDismissals;
+  const termination = crash && failureDiagnostic(crash);
+  const incident = termination?.source;
+  const visibleTermination = !!incident && !dismissals.isDismissed(incident);
+  const previous = session.view.status === 'running';
+  const showingCrash = visibleTermination && (expansion?.session === session && expansion.incident === incident
+    ? expansion.expanded : !previous);
+  const showingSavedOutput = showingCrash && crash?.output;
   const messages: RunnerHeaderMessage[] = [];
   const { recovery, snapshot } = session.control;
   const { status, exitCode, detail } = session.view;
@@ -29,27 +36,29 @@ export function RunnerTerminal({ session, failureActions, recover, bookmark }: {
   if (progress) messages.push({ source: session, text: progress, progress: true });
   if (status === 'exited' && exitCode === 0 && !detail)
     messages.push({ source: session, text: msg('lifecycle.normalExit'), result: true });
-  if (showingCrash && crash && status === 'running') messages.push(failureDiagnostic(crash));
-  messages.push(...session.diagnostics);
-  if (showingCrash && crash) {
+  messages.push(...session.diagnostics.filter(message => message.source !== incident));
+  if (crash) {
     const replacement = replacementDiagnostic(crash);
-    if (replacement) messages.push(replacement);
-    if (status !== 'running') messages.push(failureDiagnostic(crash));
+    if (replacement && (!previous || showingCrash)) messages.push(replacement);
     const truncated = showingSavedOutput && truncatedOutputNotice(crash);
     if (truncated) messages.push(truncated);
   }
   const canOfferRecovery = !session.recoveringCrash && session.showRecover && recover;
-  const canShowCrashOutput = crash?.output && status === 'running' && !session.recoveringCrash;
   return <section className="runner-terminal" aria-label={t('terminal.label')}>
-    <RunnerHeaderMessages messages={messages} dismissals={session.presentation.headerDismissals} />
-    {(canOfferRecovery || canShowCrashOutput) && <div className="terminal-tools runner-header-actions">
-      {canOfferRecovery && <button type="button" disabled={!session.canRecover} onClick={event => {
-          setShowCrash(false);
+    {visibleTermination && crash && termination && <RunnerTerminationHeader
+      previous={previous} expanded={showingCrash} exitCode={crash.exitCode} diagnostic={termination.text}
+      onToggle={() => setExpansion({ session, incident: termination.source, expanded: !showingCrash })}
+      onDismiss={() => {
+        dismissals.dismiss(termination.source);
+        setExpansion({ session, incident: termination.source, expanded: false });
+      }} />}
+    <RunnerHeaderMessages messages={messages} dismissals={dismissals} />
+    {canOfferRecovery && <div className="terminal-tools">
+      <button type="button" disabled={!session.canRecover} onClick={event => {
+          setExpansion(undefined);
           if (session.view.status === 'running') setConfirmRestart({ session, invoker: event.currentTarget });
           else recover();
-        }}>{t('lifecycle.recover')}</button>}
-      {canShowCrashOutput && <button type="button" aria-pressed={showingCrash}
-        onClick={() => setShowCrash(!showingCrash)}>{t('lifecycle.crashOutput')}</button>}
+        }}>{t('lifecycle.recover')}</button>
     </div>}
     {failureActions && <div className="tab-close-actions">
       {session.canRetryTermination && <button type="button" onClick={failureActions.retry}>
@@ -59,9 +68,8 @@ export function RunnerTerminal({ session, failureActions, recover, bookmark }: {
         {t('lifecycle.dismissLog')}
       </button>
     </div>}
-    {showingSavedOutput && crash ? <div className="runner-log-viewport">
-      <section className="runner-failure-output" aria-label={t('lifecycle.crashOutput')}>
-        <div>{t('lifecycle.crashOutput')}</div>
+    {showingSavedOutput ? <div className="runner-log-viewport">
+      <section className="runner-failure-output" aria-label={t('lifecycle.terminationOutput')}>
         <pre tabIndex={0}>{showingSavedOutput}</pre>
       </section>
       {bookmark}
