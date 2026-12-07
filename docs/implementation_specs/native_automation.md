@@ -302,15 +302,12 @@ persistence isolation, foreground behavior and native runtime acceptance remain
 unverified until exercised on macOS; Windows fixture/source checks cannot establish them.
 
 The [Hub development workflow](../../.github/workflows/hub.yml) offers the manual
-`macos_drag_probe` input on a published ref containing the experiment. The
-[Apple Silicon experiment](../../tests/native/macos_drag_fixture/run-hub.mjs)
-stages the actual Hub with its ordinary desktop features, an isolated app data
-directory, and the existing AppKit input driver. The [Runner fixture transport](../../tests/fixtures/runner-transport.mjs)
-supplies the Runner session and log output. The preview comparison uses the
-same xterm source, shared drag handler, and ordinary cleanup for both cases.
-One case suppresses the shared handler's `setDragImage` call. The other
-attaches the handler's canvas to the document before forwarding that call,
-so a fallback candidate can be evaluated from the same run if needed.
+`macos_drag_probe` input on a published ref. The
+[Apple Silicon probe](../../tests/native/macos_drag_fixture/run-hub.mjs)
+stages the Hub with production desktop features, isolated app data, and the
+AppKit input driver. The [Runner fixture transport](../../tests/native/macos_drag_fixture/hub-transport.mjs)
+supplies the session and log output. The probe exercises the production xterm
+drag path and checks that it uses the native WKWebView image.
 
 The trace records posted input and trusted renderer events, including composer
 hover before release and drop after release. The Actions artifact retains text
@@ -321,6 +318,8 @@ requesting access. Compare the idle composer, held hover over the noneditable
 log, and held hover over the composer. Inspect moving text readability,
 translucency, and each operation badge independently of text acceptance.
 Missing drag pixels are inconclusive if the capture omits transient layers.
+Unavailable crops leave the display observations open. The workflow gates
+native text acceptance on the retained core result.
 
 The native driver presents the owned Hub before waiting for renderer readiness.
 It waits for the real Tauri drop listener and the mounted fixture PTY, then
@@ -339,9 +338,9 @@ WKWebView default editing or native file delivery.
 [Apple Silicon acceptance evidence](../../reports/report_553.md#4-validation-evidence)
 verifies trusted drag initiation, insertion at the intended caret, source
 selection preservation through the drop, and Undo/Redo in Single Entry. The
-[Runner evidence](../../reports/report_562.md#4-validation-evidence) verifies
-the same editing behavior with the native default image. The probe exercises
-the production image selection and separately attempts held display crops.
+[Production Runner probe](../../reports/report_563.md#4-validation-evidence)
+verifies the same editing behavior with the native default image on Apple
+Silicon. The probe separately attempts held display crops.
 The owned-window images may omit the native drag layer, and a refused crop
 leaves display evidence unavailable. Readability, translucency and held
 cursor badges require compositor observation. External preview, Escape
@@ -350,9 +349,17 @@ cancellation while held, and Finder ingress require separate evidence.
 The production [file-only Wry patch](../../src-tauri/vendor/wry/src/wkwebview/drag_drop.rs)
 is applied to vendored Wry 0.57.4 alongside the upstream licenses. The
 [Cargo override](../../src-tauri/.cargo/wry-macos.toml) is selected by macOS
-backend staging and the macOS portable BuildWeave CI consumer. Windows keeps
-registry Wry. Dependency resolution establishes source selection. Compilation
-and interaction require native evidence.
+backend staging for the Hub native build, checks, launcher, development entry,
+and drag probe. Windows staging resolves registry Wry. The
+[Hub matrix](../../.github/workflows/hub.yml) compiles the staged configuration
+on Windows x64, Apple Silicon, and Intel macOS.
+
+The [portable BuildWeave CI consumer](../../.project-config/managed/web-app-desktop/ci/build.py)
+passes the same override through a Cargo wrapper for macOS packaging. Its
+end-to-end package build requires authorized private delivery. The Tauri staging
+hook and the CI wrapper are local changes to managed resources. Both differ
+from the distributed templates, and Review/Apply checks their deployed content
+before allowing replacement.
 
 For text placement, record the real instruction textarea's viewport rectangle,
 the trusted drag coordinates in that rectangle's coordinate system, and the
