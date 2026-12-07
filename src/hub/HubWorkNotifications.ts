@@ -86,15 +86,16 @@ export class HubWorkNotifications {
           } else if (run.lifecycle_status === 'aborted') this.interrupt(session, 'issue-run', key);
         }
         const evidence = current?.work;
-        if (!current || !evidence || evidence.run_mode === 'subagent-run' || evidence.terminal || !work.isPresented(current)
+        if (!current || !evidence || evidence.terminal || !work.isPresented(current)
           || !work.hasLiveObservation(current) || !work.hasConfirmedStart(current)) continue;
         const reason = observation?.attention.awaiting_user_command_reason;
-        const interrupted = !current.uncertain && ['incomplete', 'suspended'].includes(evidence.state)
+        const interrupted = evidence.run_mode !== 'subagent-run' && !current.uncertain
+          && ['incomplete', 'suspended'].includes(evidence.state)
           && evidence.outcome === 'incomplete' && evidence.run_mode === observation?.run_mode
           && (reason === 'interrupt_exec_run_exited' || reason === 'interrupt_exec_run_survived');
         const abnormalExit = (view.status === 'failed' || view.status === 'exited')
           && typeof view.exitCode === 'number' && view.exitCode !== 0;
-        // A process exit can settle a previously started Work without another Work observation.
+        // Abnormal exit can justify a notification while authoritative Work is still pending.
         if (interrupted || abnormalExit && ['execution_started', 'active'].includes(evidence.state) && evidence.outcome === 'pending')
           this.interrupt(session, evidence.run_mode, workKey(current, evidence));
       }

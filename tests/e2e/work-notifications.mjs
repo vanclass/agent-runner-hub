@@ -608,12 +608,12 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     const sounds = () => page.evaluate(() => window.exportFixture.sounds);
     await expect.poll(() => page.evaluate(id => window.__nativeFixture.sessions.get(id).feature.requests
       .some(request => request.operation === 'work.list'), id)).toBe(true);
-    const attention = (phase, invocation_id) => page.evaluate(async ({ id, phase, invocation_id }) => {
+    const attention = (phase, invocation_id, sessionId = id) => page.evaluate(async ({ id, phase, invocation_id }) => {
       const f = window.__nativeFixture, session = f.sessions.get(id);
       session.feature.config.current.run_mode = 'subagent-run';
       session.control.observation.subagent_run = { session_state: phase, invocation_id, subagent_run_id: 'role-run' };
       await f.publish(id);
-    }, { id, phase, invocation_id });
+    }, { id: sessionId, phase, invocation_id });
     await attention('interrupted_ready', 'invocation-1');
     await update(1, 1, 1);
     await attention('interrupted_ready', 'invocation-1');
@@ -659,6 +659,43 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     await update(5, 9, 10, { ...settle, state: 'failed', outcome: 'failed' });
     await expect.poll(sounds).toEqual(['request.wav', 'interrupt.wav', 'interrupt.wav', 'interrupt.wav']);
     expect((await cards()).slice(1)).toEqual(Array(3).fill('Work Interrupted'));
+
+    await update(6, 11, 11);
+    await attention('interrupted_ready', 'invocation-6');
+    expect((await cards()).slice(1)).toEqual(Array(3).fill('Work Interrupted'));
+    const exit = () => page.evaluate(id => window.__nativeFixture.exit(id, 7), id);
+    await exit();
+    const expectedSounds = ['request.wav', ...Array(4).fill('interrupt.wav')];
+    await expect.poll(sounds).toEqual(expectedSounds);
+    await expect.poll(cards).toEqual(['User Request', ...Array(4).fill('Work Interrupted')]);
+    await exit();
+    expect(await sounds()).toEqual(expectedSounds);
+    expect((await cards()).slice(1)).toEqual(Array(4).fill('Work Interrupted'));
+
+    for (const end of ['normal', 'settled', 'close']) {
+      await create(page);
+      const other = await activeFixtureSession(page);
+      await expect.poll(() => page.evaluate(id => window.__nativeFixture.sessions.get(id).feature.requests
+        .some(request => request.operation === 'work.list'), other)).toBe(true);
+      const fields = { run_mode: 'subagent-run', work_id: bound, execution_id: 'suppression-' + end,
+        owner: 'subagent_native_turn' };
+      await attention('interrupted_ready', fields.execution_id, other);
+      await publishExportWork(page, other, 1, 'active', fields);
+      if (end === 'settled') {
+        await publishExportWork(page, other, 2, 'incomplete', {
+          ...fields, terminal: true, outcome: 'incomplete', owner: 'subagent_settlement',
+        });
+      }
+      if (end === 'close') {
+        await tabAction(page.locator('.runner-row.active'), 'close');
+        await page.locator('.tab-close-dialog .tab-close-actions button').last().click();
+      } else {
+        await page.evaluate(({ id, code }) => window.__nativeFixture.exit(id, code),
+          { id: other, code: end === 'normal' ? 0 : 7 });
+      }
+      expect(await sounds()).toEqual(expectedSounds);
+      expect((await cards()).slice(1)).toEqual(Array(4).fill('Work Interrupted'));
+    }
   });
 
   test('work notifications follow live authoritative events across inactive tabs and reconnects', async ({ page }) => {
