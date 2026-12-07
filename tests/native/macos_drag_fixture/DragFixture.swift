@@ -211,15 +211,19 @@ private func topWindow(at point: CGPoint) -> Int? {
 
 private func postDrag(from start: CGPoint, to end: CGPoint, owned: Set<Int>,
                       began: DispatchSemaphore?, ended: DispatchSemaphore, cancel: Bool, capture: CGWindowID?,
-                      captureName: String = "textarea-hover.png", escapeObserved: ((Bool) -> Void)? = nil) {
+                      captureName: String = "textarea-hover.png", escapeObserved: ((Bool) -> Void)? = nil,
+                      releasePosted: ((Double, Bool) -> Void)? = nil) {
     guard let eventSource = CGEventSource(stateID: .combinedSessionState) else { return }
     func permits(_ point: CGPoint) -> Bool { topWindow(at: point).map(owned.contains) ?? false }
     func foreground() -> Bool { NSWorkspace.shared.frontmostApplication?.processIdentifier == getpid() }
-    func post(_ type: CGEventType, _ point: CGPoint) {
-        let event = CGEvent(mouseEventSource: eventSource, mouseType: type, mouseCursorPosition: point, mouseButton: .left)
-        event?.flags = []
-        event?.setIntegerValueField(.eventSourceUserData, value: eventMarker)
-        event?.post(tap: .cghidEventTap)
+    @discardableResult
+    func post(_ type: CGEventType, _ point: CGPoint) -> Bool {
+        guard let event = CGEvent(mouseEventSource: eventSource, mouseType: type,
+                                  mouseCursorPosition: point, mouseButton: .left) else { return false }
+        event.flags = []
+        event.setIntegerValueField(.eventSourceUserData, value: eventMarker)
+        event.post(tap: .cghidEventTap)
+        return true
     }
 
     guard foreground(), permits(start), permits(end) else {
@@ -229,14 +233,18 @@ private func postDrag(from start: CGPoint, to end: CGPoint, owned: Set<Int>,
     post(.mouseMoved, start)
     Thread.sleep(forTimeInterval: 0.1)
     guard foreground(), permits(start), permits(end) else { return }
-    post(.leftMouseDown, start)
+    guard post(.leftMouseDown, start) else { return }
     var last = start
-    defer { post(.leftMouseUp, last) }
+    var pathPosted = false
+    defer {
+        let releaseAt = (Date().timeIntervalSince1970 * 1_000).rounded(.down)
+        if post(.leftMouseUp, last) { releasePosted?(releaseAt, pathPosted) }
+    }
     // Give WKWebView time to arm an existing text selection before moving.
     Thread.sleep(forTimeInterval: began == nil ? 0.25 : 0.10)
     let threshold = CGPoint(x: start.x, y: start.y - 12)
     guard foreground(), permits(threshold) else { return }
-    post(.leftMouseDragged, threshold)
+    guard post(.leftMouseDragged, threshold) else { return }
     last = threshold
     if let began, began.wait(timeout: .now() + 2) != .success {
         record(["stage": "input-blocked", "reason": "AppKit did not start the posted drag"])
@@ -253,9 +261,10 @@ private func postDrag(from start: CGPoint, to end: CGPoint, owned: Set<Int>,
             record(["stage": "input-blocked", "reason": "fixture lost pointer path"])
             return
         }
-        post(.leftMouseDragged, point)
+        guard post(.leftMouseDragged, point) else { return }
         last = point
     }
+    pathPosted = true
     Thread.sleep(forTimeInterval: 0.45)
     if let capture, foreground(), permits(end) {
         captureHover(windowID: capture, filename: captureName)

@@ -8,6 +8,7 @@ const dom = { execute: (fn, ...args) => fn(...args) };
 const runner = (operation, argument) => mountedRunner(dom, operation, argument);
 const find = selector => document.querySelector(selector);
 const composer = () => find('textarea[data-instruction]');
+const runnerSourceArmed = () => !!find('.terminal-host .xterm-screen[draggable]');
 const events = [];
 const nativeDrops = [];
 let startupError;
@@ -22,15 +23,16 @@ for (const type of ['pointerdown', 'dragstart', 'dragover', 'drop', 'dragend', '
   document.addEventListener(type, event => {
     const editor = event.target === composer();
     if (!event.isTrusted || ((type === 'dragover' || type === 'input') && !editor)) return;
-    // Keep the last hover coordinates without flooding the retained trace.
-    if (type === 'dragover' && events.at(-1)?.type === type) events.pop();
-    events.push({ type, editor, x: event.clientX, y: event.clientY, inputType: event.inputType,
+    // Keep the first and last hover coordinates without flooding the retained trace.
+    if (type === 'dragover' && events.at(-1)?.type === type && events.at(-2)?.type === type) events.pop();
+    events.push({ type, editor, observedAt: Date.now(), x: event.clientX, y: event.clientY, inputType: event.inputType,
       dropEffect: event.dataTransfer?.dropEffect, types: [...(event.dataTransfer?.types ?? [])],
       ...(type === 'pointerdown' ? {
         button: event.button, buttons: event.buttons,
         modified: event.ctrlKey || event.shiftKey || event.altKey || event.metaKey,
       } : {}),
-      ...(type === 'dragstart' || type === 'drop' ? { text: event.dataTransfer.getData('text/plain') } : {}) });
+      ...(type === 'dragstart' || type === 'drop' ? { text: event.dataTransfer.getData('text/plain') } : {}),
+      ...(type === 'dragstart' || type === 'dragover' ? { sourceArmed: runnerSourceArmed() } : {}) });
   });
 }
 
@@ -104,6 +106,7 @@ window.hubDragObservation = {
     const editor = composer();
     return { value: editor.value, caret: [editor.selectionStart, editor.selectionEnd],
       focused: document.activeElement === editor, selection: runner('drag-selection'),
+      sourceArmed: runnerSourceArmed(),
       owner: find('.runner-row.active')?.dataset.runnerId ?? 'single-entry',
       paths: [...document.querySelectorAll('.attachment-composer .attachment-open')].map(button => button.title),
       nativeDrops: [...nativeDrops], events: [...events] };

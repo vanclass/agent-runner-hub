@@ -308,6 +308,11 @@ stages the actual Hub with its ordinary desktop features, an isolated app data
 directory, and the existing AppKit input driver. The [Runner fixture transport](../../tests/fixtures/runner-transport.mjs)
 supplies the Runner session and log output. The experiment exercises the
 remaining Runner log text drag through the actual WKWebView editing path.
+Its fixture build keeps the xterm source draggable through the native drag
+for comparison with the immediate cleanup in report 555. The trace records
+whether the driver posted the full path and release, whether the composer
+received trusted hover before release, and whether the source was cleaned up.
+Posting the path alone leaves AppKit drag delivery unverified.
 The Actions artifact retains the trace, the text acceptance result when
 available, and the Runner hover image.
 

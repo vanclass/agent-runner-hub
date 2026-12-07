@@ -116,15 +116,23 @@ private final class HubDragFixture {
     }
 
     private func gesture(from start: CGPoint, to end: CGPoint,
-                         captureName: String, then: @escaping () -> Void) {
+                         captureName: String, then: @escaping (Double?, Bool) -> Void) {
         guard let target = view.window else { fail("owned Hub window disappeared") }
         let owned = Set([target.windowNumber])
         let capture = CGWindowID(exactly: target.windowNumber)
         record(["stage": "pointer-geometry", "from": [start.x, start.y], "to": [end.x, end.y]])
         DispatchQueue.global(qos: .userInitiated).async {
+            var releaseAt: Double?
+            var pathPosted = false
             postDrag(from: start, to: end, owned: owned, began: nil, ended: DispatchSemaphore(value: 0),
-                     cancel: false, capture: capture, captureName: captureName)
-            self.after { then() }
+                     cancel: false, capture: capture, captureName: captureName,
+                     releasePosted: { timestamp, completedPath in
+                         releaseAt = timestamp
+                         pathPosted = completedPath
+                     })
+            record(["stage": "runner-release", "postedAt": releaseAt.map { $0 as Any } ?? NSNull(),
+                    "pathPosted": pathPosted])
+            self.after { [releaseAt, pathPosted] in then(releaseAt, pathPosted) }
         }
     }
 
@@ -136,7 +144,7 @@ private final class HubDragFixture {
               let initial = setup["initial"] as? String else { fail("incomplete observed composer geometry") }
         let end = clientPoint(client, viewport: viewport)
         gesture(from: clientPoint(source, viewport: viewport), to: end,
-                captureName: "\(name)-hover.png") {
+                captureName: "\(name)-hover.png") { releaseAt, pathPosted in
             self.observe("state()") { state in
                 record(["stage": "\(name)-text-state", "renderer": state])
                 let events = state["events"] as? [[String: Any]] ?? []
@@ -150,6 +158,18 @@ private final class HubDragFixture {
                            && press?["modified"] as? Bool == false, "\(name)-unmodified-primary-press")
                 let starts = events.filter { $0["type"] as? String == "dragstart" }
                 let drops = events.filter { $0["type"] as? String == "drop" }
+                let ends = events.filter { $0["type"] as? String == "dragend" }
+                let heldOverComposer = events.contains {
+                    $0["type"] as? String == "dragover" && $0["editor"] as? Bool == true
+                        && $0["sourceArmed"] as? Bool == true
+                        && ($0["observedAt"] as? Double ?? .infinity) < (releaseAt ?? 0)
+                }
+                self.check(pathPosted && releaseAt != nil && heldOverComposer && ends.count == 1
+                           && (ends.first?["observedAt"] as? Double ?? 0) >= (releaseAt ?? .infinity)
+                           && (drops.first?["observedAt"] as? Double ?? 0) >= (releaseAt ?? .infinity),
+                           "\(name)-held-through-release")
+                self.check(starts.first?["sourceArmed"] as? Bool == true && state["sourceArmed"] as? Bool == false,
+                           "\(name)-temporary-source-cleanup")
                 let landed = drops.first.map { drop in
                     abs((drop["x"] as? Double ?? -.infinity) - client["x"]!) <= 3
                         && abs((drop["y"] as? Double ?? -.infinity) - client["y"]!) <= 3
