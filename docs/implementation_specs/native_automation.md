@@ -328,8 +328,14 @@ WKWebView default editing or native file delivery.
 [Apple Silicon acceptance evidence](../../reports/report_553.md#4-validation-evidence)
 verifies trusted drag initiation, insertion at the intended caret, source
 selection preservation through the drop, and Undo/Redo in Single Entry. The
-same run's Runner trace lacked a trusted source press, drag start, and composer
-drop. The Wry correction remains experimental pending Runner acceptance.
+[Runner-only evidence](../../reports/report_555.md#4-validation-evidence)
+verifies a trusted, unmodified primary press on the xterm selection and a
+trusted `dragstart` with the selected plain text. The drag ended at the first
+movement point with no composer hover or drop. The source selection remained
+intact after the attempt. The trace leaves open whether the fixture input
+sustains the native drag session and whether WKWebView receives the drag at
+the composer. Runner insertion and Undo/Redo remain unverified, and the Wry
+correction remains experimental.
 The Runner probe excludes the separate Escape gesture. Cancellation while
 held remains unverified. External preview requires an observation beyond the
 owned Hub window.
