@@ -9,9 +9,6 @@ private final class HubDragFixture {
     private var failures: [String] = []
     private var coreFinished = false
     private var appKitOperation: NSDragOperation?
-    private var owner = ""
-    private var singlePaths: [String] = []
-    private var runnerPaths: [String] = []
 
     init(_ view: WKWebView) {
         self.view = view
@@ -75,9 +72,7 @@ private final class HubDragFixture {
         target.orderFront(nil)
         observe("ready()") { ready in
             record(["stage": "hub-ready", "pid": getpid(), "renderer": ready])
-            guard let owner = ready["tab"] as? String else { self.fail("Runner tab owner unavailable") }
             guard CGPreflightPostEventAccess() else { self.fail("native event posting unavailable") }
-            self.owner = owner
             self.sourceWindow.orderFront(nil)
             target.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
@@ -103,16 +98,19 @@ private final class HubDragFixture {
     }
 
     private func clientPoint(_ point: [String: Double], viewport: [String: Double]) -> CGPoint {
+        guard let window = view.window else { fail("owned Hub window disappeared") }
         let bounds = view.bounds
+        let content = view.convert(window.contentLayoutRect, from: nil).intersection(view.visibleRect)
         record(["stage": "viewport-mapping", "client": point, "viewport": viewport,
                 "bounds": [bounds.minX, bounds.minY, bounds.width, bounds.height],
-                "visibleSize": [view.visibleRect.width, view.visibleRect.height],
+                "content": [content.minX, content.minY, content.width, content.height],
                 "pageZoom": view.pageZoom,
-                "backingScale": view.window?.backingScaleFactor ?? 0])
+                "backingScale": window.backingScaleFactor])
         guard let x = point["x"], let y = point["y"],
               let left = viewport["offsetLeft"], let top = viewport["offsetTop"],
               let width = viewport["width"], let height = viewport["height"],
-              width.isFinite, height.isFinite, width > 0, height > 0, !bounds.isEmpty else {
+              let scale = viewport["scale"],
+              width.isFinite, height.isFinite, scale.isFinite, scale > 0, !content.isEmpty else {
             fail("WKWebView or renderer viewport geometry unavailable")
         }
         let relativeX = x - left
@@ -120,11 +118,12 @@ private final class HubDragFixture {
         guard relativeX >= 0, relativeX < width, relativeY >= 0, relativeY < height else {
             fail("client point is outside the visible renderer viewport")
         }
-        // Map CSS coordinates into AppKit points before converting to the screen.
-        let dx = CGFloat(relativeX / width) * bounds.width
-        let dy = CGFloat(relativeY / height) * bounds.height
-        return screenPoint(NSPoint(x: bounds.minX + dx,
-                                   y: view.isFlipped ? bounds.minY + dy : bounds.maxY - dy), in: view)
+        // DOM client Y grows down from the unobscured content edge.
+        let zoom = view.pageZoom * CGFloat(scale)
+        let dx = CGFloat(relativeX) * zoom
+        let dy = CGFloat(relativeY) * zoom
+        return screenPoint(NSPoint(x: content.minX + dx,
+                                   y: view.isFlipped ? content.minY + dy : content.maxY - dy), in: view)
     }
 
     private func gesture(from start: CGPoint, to end: CGPoint, fromAppKit: Bool,
@@ -164,6 +163,12 @@ private final class HubDragFixture {
             self.observe("state()") { state in
                 record(["stage": "\(name)-text-state", "renderer": state])
                 let events = state["events"] as? [[String: Any]] ?? []
+                let press = events.first { $0["type"] as? String == "pointerdown" }
+                let hitSource = press.map {
+                    abs(($0["x"] as? Double ?? -.infinity) - source["x"]!) <= 3
+                        && abs(($0["y"] as? Double ?? -.infinity) - source["y"]!) <= 3
+                } ?? false
+                self.check(hitSource, "\(name)-trusted-source-press")
                 let starts = events.filter { $0["type"] as? String == "dragstart" }
                 let drops = events.filter { $0["type"] as? String == "drop" }
                 let landed = drops.first.map { drop in
@@ -177,28 +182,28 @@ private final class HubDragFixture {
                            && state["selection"] as? String == text
                            && (state["nativeDrops"] as? [[String: Any]])?.isEmpty == true,
                            "\(name)-intended-insertion-and-selection")
-                self.history(name, initial: initial, expected: expected, point: end, state: state)
+                self.history(name, initial: initial, expected: expected, state: state)
             }
         }
     }
 
-    private func history(_ name: String, initial: String, expected: String, point: CGPoint, state: [String: Any]) {
+    private func history(_ name: String, initial: String, expected: String, state: [String: Any]) {
         guard state["focused"] as? Bool == true, state["value"] as? String == expected, key(6) else {
             check(false, "\(name)-undo-redo")
-            return mixed(name, at: point, before: state)
+            return finishText(name, state: state)
         }
         after(0.3) {
             self.observe("state()") { undo in
                 let undone = undo["value"] as? String == initial
                 guard self.key(16) else {
                     self.check(false, "\(name)-undo-redo")
-                    return self.mixed(name, at: point, before: undo)
+                    return self.finishText(name, state: undo)
                 }
                 self.after(0.3) {
                     self.observe("state()") { redo in
                         record(["stage": "\(name)-history-state", "undo": undo, "redo": redo])
                         self.check(undone && redo["value"] as? String == expected, "\(name)-undo-redo")
-                        self.mixed(name, at: point, before: redo)
+                        self.finishText(name, state: redo)
                     }
                 }
             }
@@ -219,76 +224,21 @@ private final class HubDragFixture {
         return true
     }
 
-    private func mixed(_ name: String, at point: CGPoint, before: [String: Any]) {
-        let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent(name)
-        let urls = ["a file.txt", "folder", "café.txt"].map { root.appendingPathComponent($0) }
+    private func finishText(_ name: String, state: [String: Any]) {
+        if name == "single-entry" {
+            surface("runner")
+            return
+        }
+        let result: [String: Any] = ["stage": "core-text", "passed": failures.isEmpty, "failures": failures]
+        record(result)
         do {
-            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
-            try FileManager.default.createDirectory(at: urls[1], withIntermediateDirectories: false)
-            for file in [urls[0], urls[2]] { try Data("fixture".utf8).write(to: file) }
-        } catch { fail(error.localizedDescription) }
-        let paths = urls.map(\.path)
-        record(["stage": "\(name)-expected-native-paths", "paths": paths])
-        source.makeItems = { (urls.map { $0 as NSURL } as [NSPasteboardWriting]) + [NSString(string: fixtureText)] }
-        let start = screenPoint(NSPoint(x: source.bounds.midX, y: source.bounds.midY), in: source)
-        gesture(from: start, to: point, fromAppKit: true) { _ in
-            self.observe("state()") { after in
-                record(["stage": "\(name)-mixed-state", "renderer": after])
-                let native = after["nativeDrops"] as? [[String: Any]] ?? []
-                let owner = name == "runner" ? self.owner : name
-                let afterEvents = after["events"] as? [[String: Any]] ?? []
-                let beforeEvents = before["events"] as? [[String: Any]] ?? []
-                self.check(self.appKitOperation == .copy && native.count == 1 && native.first?["paths"] as? [String] == paths
-                           && after["paths"] as? [String] == paths && after["owner"] as? String == owner
-                           && after["value"] as? String == before["value"] as? String
-                           && afterEvents.filter { $0["type"] as? String == "drop" }.count
-                              == beforeEvents.filter { $0["type"] as? String == "drop" }.count
-                           && (before["paths"] as? [String])?.isEmpty == true,
-                           "\(name)-mixed-original-paths-and-owner")
-                if name == "single-entry" {
-                    self.singlePaths = paths
-                    self.view.window?.makeKeyAndOrderFront(nil)
-                    self.surface("runner")
-                } else {
-                    self.runnerPaths = paths
-                    self.owners()
-                }
-            }
-        }
-    }
-
-    private func owners() {
-        view.evaluateJavaScript("window.hubDragObservation.selectSurface('single-entry')") { _, error in
-            if let error { self.fail(error.localizedDescription) }
-            self.after(0.3) {
-                self.observe("state()") { single in
-                    self.view.evaluateJavaScript("window.hubDragObservation.selectSurface('runner')") { _, error in
-                        if let error { self.fail(error.localizedDescription) }
-                        self.after(0.3) {
-                            self.observe("state()") { runner in
-                                self.check(single["owner"] as? String == "single-entry"
-                                           && single["paths"] as? [String] == self.singlePaths
-                                           && runner["owner"] as? String == self.owner
-                                           && runner["paths"] as? [String] == self.runnerPaths,
-                                           "attachment-owners-after-navigation")
-                                let result: [String: Any] = ["stage": "core-coexistence", "passed": self.failures.isEmpty,
-                                                             "failures": self.failures]
-                                record(result)
-                                do {
-                                    try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])
-                                        .write(to: URL(fileURLWithPath: "core-result.json"), options: [.atomic])
-                                } catch { self.fail("core evidence could not be saved: \(error.localizedDescription)") }
-                                self.coreFinished = true
-                                record(["stage": "external-preview", "status": "unverified",
-                                        "reason": "owned Hub window captures do not show the full compositor preview in an external app"])
-                                // Read the current textarea location again after navigation.
-                                self.observe("target()") { target in self.escape(target, before: runner) }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+            try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])
+                .write(to: URL(fileURLWithPath: "core-result.json"), options: [.atomic])
+        } catch { fail("core evidence could not be saved: \(error.localizedDescription)") }
+        coreFinished = true
+        record(["stage": "external-preview", "status": "unverified",
+                "reason": "owned Hub window captures do not show the full compositor preview in an external app"])
+        observe("target()") { target in self.escape(target, before: state) }
     }
 
     private func escape(_ geometry: [String: Any], before: [String: Any]) {

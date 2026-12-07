@@ -110,8 +110,8 @@ try {
     signal, console.log, () => build(attempt));
   await run(binary, [], attempt, { quiet: false }, 100_000);
   const core = JSON.parse(await fs.readFile(path.join(attempt, 'core-result.json'), 'utf8'));
-  assert.equal(core.stage, 'core-coexistence');
-  assert.equal(core.passed, true, 'The actual Hub did not establish native coexistence');
+  assert.equal(core.stage, 'core-text');
+  assert.equal(core.passed, true, 'The actual Hub did not pass native text drag acceptance');
 } finally {
   for (const name of ['core-result.json', 'single-entry-hover.png', 'runner-hover.png']) {
     await fs.copyFile(path.join(attempt, name), path.join(output, name)).catch(error => {

@@ -306,24 +306,22 @@ The [Hub development workflow](../../.github/workflows/hub.yml) offers the manua
 [Apple Silicon experiment](../../tests/native/macos_drag_fixture/run-hub.mjs)
 stages the actual Hub with its ordinary desktop features, an isolated app data
 directory, and the existing AppKit input driver. The [Runner fixture transport](../../tests/fixtures/runner-transport.mjs)
-supplies the Runner session and log output. Hub log storage, WKWebView editing,
-and Tauri file events use their actual Hub paths. The Actions artifact retains
-the stages reached in the log and any resulting core result and scoped hover
-images.
+supplies the Runner session and log output. The experiment exercises text
+dragging on both Hub surfaces through their actual WKWebView editing paths.
+The Actions artifact retains the stages reached in the log, the text acceptance
+result when available, and scoped hover images.
 
 The native driver presents the owned Hub before waiting for renderer readiness.
 It waits for the real Tauri drop listener and the mounted fixture PTY, then
 checks composer and selection geometry on the surface being exercised. A
 readiness timeout identifies the first prerequisite still pending in the log.
-The [Apple Silicon candidate](../../reports/report_546.md#4-validation-evidence)
-has build and Hub readiness evidence. The native driver reached Single Entry
-selection and composer geometry, then stopped before posting input because
-the WKWebView bounds and DOM viewport failed its coordinate alignment check.
-Native text placement, edit history and attachment delivery still require
-evidence from native gestures. Direct targeting of the visible controls in an
-owned candidate Hub on an interactive Mac can avoid the fixture's coordinate
-conversion. The regular WebDriver DOM drag supplies synthetic events and
-cannot establish WKWebView default editing or native file delivery.
+The [native driver](../../tests/native/macos_drag_fixture/HubDrag.swift) maps
+renderer client coordinates from the window's content layout inside the visible
+WKWebView. The trusted press and drop coordinates provide a check of the
+selected text and composer targets. [Report 549](../../reports/report_549.md#4-validation-evidence)
+retains the successful mixed-path and attachment ownership observations. The
+regular WebDriver DOM drag supplies synthetic events and cannot establish
+WKWebView default editing or native file delivery.
 
 The experiment uses the
 [file-only Wry patch](../../tests/native/macos_drag_fixture/wry-file-only.patch)
