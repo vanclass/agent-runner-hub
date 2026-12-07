@@ -307,7 +307,7 @@ private func captureHover(windowID: CGWindowID) {
 }
 
 @_cdecl("run_hub_drag_fixture")
-func runHubDragFixture(_ pointer: UnsafeMutableRawPointer) {
+public func runHubDragFixture(_ pointer: UnsafeMutableRawPointer) {
     let view = Unmanaged<WKWebView>.fromOpaque(pointer).takeUnretainedValue()
     do {
         fixture = try DragFixture(view)
