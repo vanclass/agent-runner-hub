@@ -212,7 +212,8 @@ private func topWindow(at point: CGPoint) -> Int? {
 private func postDrag(from start: CGPoint, to end: CGPoint, owned: Set<Int>,
                       began: DispatchSemaphore?, ended: DispatchSemaphore, cancel: Bool, capture: CGWindowID?,
                       captureName: String = "textarea-hover.png", escapeObserved: ((Bool) -> Void)? = nil,
-                      releasePosted: ((Double, Bool) -> Void)? = nil) {
+                      releasePosted: ((Double, Bool) -> Void)? = nil,
+                      forbidden: CGPoint? = nil, observeHover: ((CGPoint, String) -> Void)? = nil) {
     guard let eventSource = CGEventSource(stateID: .combinedSessionState) else { return }
     func permits(_ point: CGPoint) -> Bool { topWindow(at: point).map(owned.contains) ?? false }
     func foreground() -> Bool { NSWorkspace.shared.frontmostApplication?.processIdentifier == getpid() }
@@ -229,6 +230,10 @@ private func postDrag(from start: CGPoint, to end: CGPoint, owned: Set<Int>,
     guard foreground(), permits(start), permits(end) else {
         record(["stage": "input-blocked", "reason": "source or target is obscured"])
         return
+    }
+    if let observeHover, post(.mouseMoved, end) {
+        observeHover(end, "idle")
+        guard foreground(), permits(start), permits(end) else { return }
     }
     post(.mouseMoved, start)
     Thread.sleep(forTimeInterval: 0.1)
@@ -250,22 +255,33 @@ private func postDrag(from start: CGPoint, to end: CGPoint, owned: Set<Int>,
         record(["stage": "input-blocked", "reason": "AppKit did not start the posted drag"])
         return
     }
-    for step in 1...20 {
-        Thread.sleep(forTimeInterval: 0.035)
-        let progress = CGFloat(step) / 20
-        let point = CGPoint(x: threshold.x + (end.x - threshold.x) * progress,
-                            y: threshold.y + (end.y - threshold.y) * progress)
-        // Crossing the gap is part of a native drag. Stop before crossing an unrelated window.
-        let recipient = topWindow(at: point)
-        guard foreground(), permits(end), recipient.map(owned.contains) ?? true else {
-            record(["stage": "input-blocked", "reason": "fixture lost pointer path"])
-            return
+    func moveDrag(to destination: CGPoint) -> Bool {
+        let origin = last
+        for step in 1...20 {
+            Thread.sleep(forTimeInterval: 0.035)
+            let progress = CGFloat(step) / 20
+            let point = CGPoint(x: origin.x + (destination.x - origin.x) * progress,
+                                y: origin.y + (destination.y - origin.y) * progress)
+            // Crossing the gap is part of a native drag. Stop before crossing an unrelated window.
+            let recipient = topWindow(at: point)
+            guard foreground(), permits(destination), recipient.map(owned.contains) ?? true else {
+                record(["stage": "input-blocked", "reason": "fixture lost pointer path"])
+                return false
+            }
+            guard post(.leftMouseDragged, point) else { return false }
+            last = point
         }
-        guard post(.leftMouseDragged, point) else { return }
-        last = point
+        return true
     }
+    if let forbidden {
+        guard moveDrag(to: forbidden) else { return }
+        Thread.sleep(forTimeInterval: 0.45)
+        if foreground(), permits(forbidden) { observeHover?(forbidden, "forbidden") }
+    }
+    guard moveDrag(to: end) else { return }
     pathPosted = true
     Thread.sleep(forTimeInterval: 0.45)
+    if foreground(), permits(end) { observeHover?(end, "copy") }
     if let capture, foreground(), permits(end) {
         captureHover(windowID: capture, filename: captureName)
     }

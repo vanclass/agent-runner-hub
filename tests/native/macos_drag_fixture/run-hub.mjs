@@ -68,12 +68,6 @@ async function build(attempt) {
   const candidate = path.join(attempt, 'wry');
   await fs.cp(path.dirname(ordinary.manifest_path), candidate, { recursive: true });
   await run('git', ['apply', '--directory', path.relative(root, candidate), path.join(here, 'wry-file-only.patch')], root);
-  // Trace the existing native destination forwarding in the disposable crate.
-  const dragDrop = path.join(candidate, 'src/wkwebview/drag_drop.rs');
-  for (const callback of ['draggingEntered', 'draggingUpdated', 'performDragOperation', 'draggingExited']) {
-    const forward = `    return unsafe { objc2::msg_send![super(this), ${callback}: drag_info] };`;
-    await replace(dragDrop, forward, `    eprintln!("hub-drag-wry: ${callback}");\n${forward}`);
-  }
   const manifest = path.join(backend, 'Cargo.toml');
   await replace(manifest, '[patch.crates-io]\n', '[patch.crates-io]\nwry = { path = "../wry" }\n');
   const patched = await graph(environment.cargo, backend, env, targetTriple, config.build.features, false);
@@ -118,6 +112,11 @@ try {
   const core = JSON.parse(await fs.readFile(path.join(attempt, 'core-result.json'), 'utf8'));
   assert.equal(core.stage, 'core-text');
   assert.equal(core.passed, true, 'Neither Runner source passed native text drag acceptance');
+  const captures = new Set(await fs.readdir(attempt));
+  const hasDisplaySamples = name => ['idle', 'forbidden', 'copy']
+    .every(stage => captures.has(`${name}-${stage}-hover.png`));
+  assert.ok(core.passingRunnerCases.some(hasDisplaySamples), 'Display samples unavailable for all passing Runner cases');
+  console.log('Inspect the display samples for preview readability and operation badges.');
 } finally {
   for (const name of await fs.readdir(attempt)) {
     if (name === 'core-result.json' || name.endsWith('-hover.png')) {

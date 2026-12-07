@@ -306,19 +306,21 @@ The [Hub development workflow](../../.github/workflows/hub.yml) offers the manua
 [Apple Silicon experiment](../../tests/native/macos_drag_fixture/run-hub.mjs)
 stages the actual Hub with its ordinary desktop features, an isolated app data
 directory, and the existing AppKit input driver. The [Runner fixture transport](../../tests/fixtures/runner-transport.mjs)
-supplies the Runner session and log output. One run compares a browser text
-selection, an HTML draggable and the existing xterm source in the same
-WKWebView. The HTML and xterm sources each run with a browser-default image
-and a detached canvas image. The xterm comparison uses the shared drag
-handler and its ordinary cleanup. The probe suppresses only its
-`setDragImage` call for the default-image case.
+supplies the Runner session and log output. The preview comparison uses the
+same xterm source, shared drag handler, and ordinary cleanup for both cases.
+One case suppresses the shared handler's `setDragImage` call. The other
+attaches the handler's canvas to the document before forwarding that call,
+so a fallback candidate can be evaluated from the same run if needed.
 
-The trace distinguishes posted input, tagged AppKit events observed by a
-local monitor, non-file drag callbacks forwarded by staged Wry, and trusted
-renderer events. Input posting does not establish delivery. AppKit drag
-tracking can consume events outside the local monitor. The Actions artifact
-retains the trace, per-case text acceptance results when available and owned
-window hover captures. Preview readability still requires visual evidence.
+The trace records posted input and trusted renderer events, including composer
+hover before release and drop after release. The Actions artifact retains text
+acceptance results and cropped display samples with the cursor requested.
+The crop stays over the visible, unobscured fixture window. The probe uses
+existing Screen Recording access and records unavailable captures without
+requesting access. Compare the idle composer, held hover over the noneditable
+log, and held hover over the composer. Inspect moving text readability,
+translucency, and each operation badge independently of text acceptance.
+Missing drag pixels are inconclusive if the capture omits transient layers.
 
 The native driver presents the owned Hub before waiting for renderer readiness.
 It waits for the real Tauri drop listener and the mounted fixture PTY, then
@@ -337,20 +339,13 @@ WKWebView default editing or native file delivery.
 [Apple Silicon acceptance evidence](../../reports/report_553.md#4-validation-evidence)
 verifies trusted drag initiation, insertion at the intended caret, source
 selection preservation through the drop, and Undo/Redo in Single Entry. The
-[Runner-only evidence](../../reports/report_555.md#4-validation-evidence)
-verifies a trusted, unmodified primary press on the xterm selection and a
-trusted `dragstart` with the selected plain text. The drag ended at the first
-movement point with no composer hover or drop. The source selection remained
-intact after the attempt. The
-[source-retention comparison](../../reports/report_558.md#4-validation-evidence)
-reproduced that early termination with the temporary source still draggable at
-`dragstart`. The fixture reported a complete posted path and a mouse release
-after `dragend`, and the temporary state cleared. This leaves native drag-session
-continuity between initiation and composer hover unresolved. Runner insertion
-and Undo/Redo remain unverified, and the Wry correction remains experimental.
-The Runner probe excludes the separate Escape gesture. Cancellation while
-held remains unverified. External preview requires an observation beyond the
-owned Hub window.
+[Runner comparison](../../reports/report_560.md#4-validation-evidence)
+verifies the same editing behavior for the staged Wry candidate with
+Runner's detached canvas suppressed. The detached canvas case ended early.
+The earlier independent-window captures leave moving preview readability
+unverified. The Wry correction remains experimental.
+The probe covers the display region over the owned Hub. External preview,
+Escape cancellation while held, and Finder ingress require separate evidence.
 
 The experiment uses the
 [file-only Wry patch](../../tests/native/macos_drag_fixture/wry-file-only.patch)

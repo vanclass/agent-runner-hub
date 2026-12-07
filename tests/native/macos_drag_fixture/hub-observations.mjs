@@ -16,12 +16,11 @@ let listening = false;
 let created = false;
 let tab;
 let trial;
-let control;
 let imageCalls;
 let sourceArmedAtStart;
+let connectedImage;
 
-const sourceSelector = () => trial.startsWith('runner-') ? '.terminal-host .xterm-screen' : '#drag-source-control';
-const sourceHit = target => target instanceof Element && !!target.closest(sourceSelector());
+const sourceHit = target => target instanceof Element && !!target.closest('.terminal-host .xterm-screen');
 
 window.addEventListener('dragstart', event => {
   if (!trial || !event.isTrusted || !sourceHit(event.target) || !event.dataTransfer) return;
@@ -30,9 +29,21 @@ window.addEventListener('dragstart', event => {
   const setDragImage = transfer.setDragImage;
   transfer.setDragImage = function (image, x, y) {
     const suppressed = trial === 'runner-default';
-    imageCalls.push({ suppressed, tag: image.tagName, width: image.width, height: image.height });
+    if (!suppressed) {
+      image.setAttribute('aria-hidden', 'true');
+      Object.assign(image.style, { position: 'fixed', zIndex: '1000', pointerEvents: 'none',
+        left: Math.max(0, Math.min(event.clientX - x, innerWidth - image.width)) + 'px',
+        top: Math.max(0, Math.min(event.clientY - y, innerHeight - image.height)) + 'px' });
+      document.body.append(image);
+      connectedImage = image;
+    }
+    imageCalls.push({ suppressed, connected: image.isConnected, tag: image.tagName });
     if (!suppressed) setDragImage.call(this, image, x, y);
   };
+}, { capture: true });
+window.addEventListener('dragend', () => {
+  connectedImage?.remove();
+  connectedImage = undefined;
 }, { capture: true });
 
 getCurrentWindow().onDragDropEvent(event => {
@@ -65,48 +76,6 @@ function point(rect) {
 
 function hit({ x, y }, selector) {
   return !!document.elementFromPoint(x, y)?.closest(selector);
-}
-
-function controlSource(name, box, text) {
-  const node = document.createElement('div');
-  node.id = 'drag-source-control';
-  node.style.cssText = 'position:fixed;z-index:999;display:grid;place-items:center;user-select:text;'
-    + '-webkit-user-select:text;color:white;background:#242830;font:13px system-ui';
-  Object.assign(node.style, { left: box.left + 'px', top: box.top + 'px',
-    width: box.width + 'px', height: box.height + 'px' });
-  const label = document.createElement('span');
-  label.textContent = text;
-  node.append(label);
-  document.body.append(node);
-  if (name === 'selection-default') {
-    const range = document.createRange();
-    range.selectNodeContents(label);
-    window.getSelection().removeAllRanges();
-    window.getSelection().addRange(range);
-    return node;
-  }
-  node.draggable = true;
-  node.addEventListener('dragstart', event => {
-    event.dataTransfer.setData('text/plain', text);
-    event.dataTransfer.effectAllowed = 'copy';
-    if (name === 'html-custom') event.dataTransfer.setDragImage(controlPreview(text), 6, 6);
-  });
-  return node;
-}
-
-function controlPreview(text) {
-  const canvas = document.createElement('canvas');
-  const context = canvas.getContext('2d');
-  context.font = '13px system-ui';
-  canvas.width = Math.ceil(context.measureText(text).width) + 20;
-  canvas.height = 38;
-  context.fillStyle = '#242830';
-  context.fillRect(0, 0, canvas.width, canvas.height);
-  context.font = '13px system-ui';
-  context.fillStyle = 'white';
-  context.textBaseline = 'top';
-  context.fillText(text, 10, 10);
-  return canvas;
 }
 
 function caret(editor) {
@@ -148,8 +117,8 @@ window.hubDragObservation = {
   selectRunner: () => find(`.runner-row[data-runner-id="${CSS.escape(tab)}"] .nav-row`).click(),
   prepareCase(name) {
     trial = undefined;
-    control?.remove();
-    control = undefined;
+    connectedImage?.remove();
+    connectedImage = undefined;
     const editor = composer();
     if (find('dialog[open]')) return { pending: 'a Hub dialog is blocking the composer' };
     if (!editor || editor.disabled || editor.readOnly) return { pending: 'the composer is not writable' };
@@ -167,23 +136,25 @@ window.hubDragObservation = {
     if (!box) return { pending: 'Runner selection geometry is unavailable' };
     const source = point(box);
     if (!hit(source, '.terminal-host .xterm-screen')) return { pending: 'Runner selection is outside the drag surface' };
-    if (!name.startsWith('runner-')) {
-      control = controlSource(name, box, text);
-      if (!hit(source, '#drag-source-control')) throw new Error('Control is outside the drag surface');
+    const screen = find('.terminal-host .xterm-screen').getBoundingClientRect();
+    const forbidden = { x: source.x, y: screen.top + screen.height / 2 };
+    if (!hit(forbidden, '.terminal-host .xterm-screen') || (box.top <= forbidden.y && forbidden.y <= box.bottom)) {
+      throw new Error('Forbidden hover point must be outside the selected text');
     }
     trial = name;
     imageCalls = [];
     sourceArmedAtStart = false;
     events.length = 0;
     nativeDrops.length = 0;
-    return { source, geometry, text, initial, expected: prefix + text + initial.slice(prefix.length) };
+    return { source, forbidden, geometry, text, initial, expected: prefix + text + initial.slice(prefix.length) };
   },
   state() {
     const editor = composer();
     return { value: editor.value, caret: [editor.selectionStart, editor.selectionEnd],
       focused: document.activeElement === editor,
-      selection: trial.startsWith('runner-') ? runner('drag-selection') : window.getSelection().toString(),
+      selection: runner('drag-selection'),
       sourceArmed: runnerSourceArmed(),
+      connectedImage: !!connectedImage?.isConnected,
       owner: find('.runner-row.active')?.dataset.runnerId ?? 'single-entry',
       paths: [...document.querySelectorAll('.attachment-composer .attachment-open')].map(button => button.title),
       nativeDrops: [...nativeDrops], events: [...events] };
