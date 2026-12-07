@@ -1,0 +1,37 @@
+# Session Report
+
+## 1. Task Info
+- Task Number: 560
+- Task Title: Evaluate the published macOS Runner text drag comparison
+- Task Title (KR): 공개된 macOS Runner 텍스트 드래그 비교 평가
+- Summary: Evaluate the five native drag-source cases and integrate the minimal production correction only if Runner acceptance and preview readability are demonstrated.
+- Summary (KR): 네이티브 드래그 소스 다섯 가지를 비교하고 Runner 검증과 미리보기 가독성이 확인된 경우에만 최소 수정 사항을 제품에 반영한다.
+
+## 2. Work Plan
+- Reuse Task 559 and its retained native evidence. Check the published revision and look for a matching CI run before dispatching the existing Apple Silicon workflow.
+- Review each case and its available preview capture. Trace posted input, AppKit and Wry observations, and trusted renderer events through held hover, drop, text insertion, source selection, and Undo/Redo.
+- If a Runner case demonstrates acceptance and a readable preview, integrate the minimal correction and the file-only Wry patch, then check affected platform builds. Preserve shared owners, upstream licensing, and Windows dependency isolation. Record Escape, external preview, and Finder limits separately.
+
+## 3. Work Summary
+- Verified that published `main` matched Task 559 at `d9feab63790e0b1b40c6efe4b95f4072d79833d7`. The exact-commit workflow-dispatch search returned no matching run. Dispatched the existing `hub.yml` workflow once with `macos_drag_probe=true` and evaluated the trace, per-case result, and all five hover captures. [Actions run 47821204832](https://github.com/vanclass/agent-runner-hub/actions/runs/47821204832)
+- Suppressing the detached canvas image is a demonstrated Runner text-transfer correction on the staged Apple Silicon Hub. The captures leave the readability of the moving text preview unverified. Production integration requires both observations, so this task changed only the report. Post-integration platform builds did not apply.
+
+## 4. Validation Evidence
+- **Execution.** Attempt 1 built and exercised the isolated Hub on Apple Silicon, macOS 15.8.2 (24H232). The trace echoed the published SHA. The ZIP matched GitHub's SHA-256 `8b1cdc55ca40eff937524130fff2b2fd4877fedc980f3d3ee0fe1e48fea290bd`. The native job succeeded because `runner-default` was the sole passing Runner case. The ordinary platform matrix was skipped by the workflow. [Run artifact 16058899422](https://github.com/vanclass/agent-runner-hub/actions/runs/47821204832/artifacts/16058899422)
+- **Browser selection with default image.** A trusted unmodified press reached the source, and AppKit observed the full mouse sequence. The renderer recorded ordinary pointer movement and release in the composer. The selection changed, with no trusted drag start, Wry forwarding, composer drop, insertion, or history check. The capture shows selection highlighting and an I-beam.
+- **HTML element with default image.** Trusted source press and plain-text drag start led to Wry enter, update, and perform callbacks. Trusted composer hover began 579 ms before posted release, followed by a drop at `(291, 544)` and `insertFromDrop`. Undo restored `LEFT|RIGHT` and Redo restored `LEFTRunnerDrag|RIGHT`. The hover capture shows a copy badge and readable text at the source. This case establishes the HTML control transfer.
+- **HTML element with custom canvas.** AppKit observed the full mouse sequence. The renderer trace lacked a trusted source pointerdown but recorded a trusted, uncancelled drag start with the canvas call. Drag end followed 1 ms later and 2,439 ms before posted release. Wry recorded no forwarding. The composer received ordinary pointer movement and release, with no drag hover, drop, insertion, or history check. The capture shows selection highlighting and an I-beam.
+- **Runner with custom canvas.** The trusted press hit the existing xterm selection. An uncancelled drag start exposed `RunnerDrag` as `text/plain` with the canvas call active. Drag end followed 17 ms later at the first movement point and 2,411 ms before posted release. AppKit observed the full mouse sequence and the renderer received ordinary movement and release in the composer. Wry recorded no forwarding. There was no composer drag hover, drop, insertion, or history check. The xterm selection survived and the temporary draggable state cleared. The capture shows selection highlighting and an I-beam.
+- **Runner with default image.** The fixture suppressed only the canvas image call. The trusted unmodified press and drag start hit the armed xterm source. Wry forwarded enter, 28 updates, and perform. Trusted composer hover began 560 ms before posted release. Trusted drop came 11 ms after release posting at `(291, 544)`, followed by `insertFromDrop` and drag end with Copy. The composer inserted exactly `LEFTRunnerDrag|RIGHT`. The xterm selection remained `RunnerDrag`, the temporary draggable state cleared, and Undo/Redo restored `LEFT|RIGHT` and `LEFTRunnerDrag|RIGHT`. No Tauri file drop was emitted. The capture shows the insertion point, a copy badge, and readable text at the source.
+- **Input and preview limits.** All five gestures reported full path and release posting. The AppKit monitor observed down, 21 drags, and up in the browser selection and both canvas cases. It observed down and 1 drag for HTML default and down and 12 drags for Runner default, with no local mouse-up in either passing transfer. The forwarded native destination callbacks and trusted pre-release hover and post-release drop establish continuity in those two cases. All five capture requests settled before release. The owned-window images show no readable moving text preview for either default-image transfer and cannot establish what the compositor drew outside the captured window layer. The canvas cases positively show early ending despite continued mouse delivery. The comparison implicates the detached canvas call on this WKWebView path and leaves the underlying WebKit cause unresolved.
+- **Reused evidence.** Task 553 verifies native Single Entry insertion, selection preservation, and Undo/Redo. Task 549 verifies ordered mixed file and directory delivery and attachment ownership through the AppKit fixture. Tasks 538 and 558 retain upstream license and dependency evidence. The new staging run also resolved registry Wry 0.57.4 for Windows x64 and the path-patched crate for the isolated Apple Silicon build. [Single Entry](report_553.md#4-validation-evidence) · [File delivery](report_549.md#4-validation-evidence) · [Licensing and dependency graphs](report_538.md#4-validation-evidence) · [Source retention](report_558.md#4-validation-evidence)
+- **Escape while held** remains unverified. The published comparison excludes the cancellation gesture.
+- **External preview** remains unverified. The captures are of the owned Hub window and the run contains no cross-app drag.
+- **Finder ingress** remains unverified. The retained native file transfer came from the AppKit fixture.
+
+## 5. User Verification Message
+- The published comparison verified Runner text transfer with the default image. The remaining production gate is a readable moving preview observed during that same working native drag. The capture shows copy feedback and the source selection, leaving preview readability unverified. Production source was left untouched.
+
+<!-- TASK_END_RUNTIME_METADATA_BEGIN -->
+artifact_ref_json: {"repository_namespace":"project-d095b183621fc82fa74029d3","task_number":"560","task_workload_id":"e1c763136f954e8fa19df0d49966c007"}
+<!-- TASK_END_RUNTIME_METADATA_END -->
