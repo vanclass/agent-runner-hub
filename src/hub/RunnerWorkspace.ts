@@ -3,6 +3,7 @@ import { hubStorage } from './hubStorage';
 import { emptyPresentation, type NavigationPresentation, type RunMode } from './RunnerNavigation';
 import { runModes } from './runnerWork';
 import { recoveryRecord, type RecoveryRecord } from './RunnerRecovery';
+import { statusIncidents, type StatusIncident } from './RunnerStatusNotifications';
 import { failureRecord, type RunnerFailure } from './RunnerTabRestoration';
 import { restoreWorkCompletionUrl, type WorkCompletionUrl } from './workCompletionUrl';
 export type VerifiedContext = {
@@ -21,6 +22,8 @@ export type RunnerTabRecord = {
   recoveryHint?: VerifiedContext;
   recovery?: RecoveryRecord;
   failure?: RunnerFailure;
+  incidents?: StatusIncident[];
+  retiredRecoveryTargets?: string[];
   workCompletionUrl?: WorkCompletionUrl;
 };
 export const runnerWorkspaceKey = 'agent-runner-hub.workspace.v1';
@@ -45,11 +48,16 @@ function record(value: unknown): RunnerTabRecord | undefined {
   if (value.recoveryHint !== undefined && !recoveryHint) return;
   // Explicit projection: process/control identities, drafts and instructions never cross this boundary.
   // Recovery validates the committed mode and reference as one record, independently of presentation metadata.
-  const failure = failureRecord(value.failure);
+  const incidents = statusIncidents(value.incidents);
+  const failure = incidents === undefined ? failureRecord(value.failure) : undefined;
   const workCompletionUrl = restoreWorkCompletionUrl(value.workCompletionUrl);
+  const retiredRecoveryTargets = Array.isArray(value.retiredRecoveryTargets)
+    ? [...new Set(value.retiredRecoveryTargets.filter((key): key is string => typeof key === 'string'))] : [];
   return { id: value.id, name: value.name, createdOrder: value.createdOrder as number,
     installationRoot: value.installationRoot, launchOnOpen: value.launchOnOpen,
     ...(failure ? { failure } : {}),
+    ...(incidents ? { incidents } : {}),
+    ...(retiredRecoveryTargets.length ? { retiredRecoveryTargets } : {}),
     ...(workCompletionUrl ? { workCompletionUrl } : {}),
     ...(value.manualRecoveryRequired === true ? { manualRecoveryRequired: true as const } : {}),
     ...(lastVerified ? { lastVerified } : {}), ...(recoveryHint ? { recoveryHint } : {}),
@@ -102,7 +110,7 @@ export class RunnerWorkspace {
           return;
         }
         // Keep legacy presentation metadata separate from authenticated restoration context.
-        const recoveryHint = tab.recoveryHint ?? tab.lastVerified;
+        const recoveryHint = tab.recoveryHint ?? (tab.incidents === undefined ? tab.lastVerified : undefined);
         ids.add(tab.id.toLowerCase()); orders.add(tab.createdOrder);
         tabs.push({ ...tab, ...(recoveryHint ? { recoveryHint } : {}) });
       });

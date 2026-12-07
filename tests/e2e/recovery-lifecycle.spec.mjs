@@ -33,6 +33,45 @@ test('Direct successor retains the outstanding recovery receipt through startup'
     saved: { reference: observed.reference, runMode: 'pure-direct-run', state: 'eligible' } });
 });
 
+test('retiring the historical target fences a late successful recovery receipt', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { RunnerRecovery } = await import('/src/hub/RunnerRecovery.ts');
+    const { RunnerStatusNotifications } = await import('/src/hub/RunnerStatusNotifications.ts');
+    const reference = { version: 1, family: 'task-run', repository_namespace: 'project-fixture',
+      task_number: '1', task_workload_id: 'retired-fixture' };
+    const notices = new RunnerStatusNotifications();
+    const snapshot = { generation: 7, recovery: { version: 1, operations: ['recovery.recover'],
+      families: ['task-run'] }, results: [] };
+    const requests = [];
+    const recovery = new RunnerRecovery({ reference, runMode: 'task-run', state: 'unverified',
+      code: 'RECOVERY_DISCOVERY_INCOMPLETE' }, true, {
+      completionMs: 1000, submit: async request => {
+        requests.push(request);
+        return { state: 'submitted', generation: 7, id: 12 };
+      },
+    }, () => true);
+    recovery.presentNotices(notices, true);
+    notices.bindDismissal(incident => recovery.retire(incident, () => true));
+    recovery.observe(snapshot, true, true);
+    await Promise.resolve();
+    const attempted = recovery.saved?.state;
+    notices.dismiss(notices.entries[0].id);
+    const results = [{ id: 12, feature: 'recovery', operation: 'recovery.recover',
+      state: 'accepted', phase: 'completed', reply: { reference, recovery_status: 'recovered',
+        outcome_unknown: false, run_mode: 'task-run' } }];
+    recovery.observe({ ...snapshot, results }, true, true);
+    await Promise.resolve();
+    recovery.presentNotices(notices, true);
+    return { attempted, requests, saved: recovery.saved, busy: recovery.busy, notices: notices.entries };
+  });
+  expect(result.attempted).toBe('attempting');
+  expect(result.requests).toHaveLength(1);
+  expect(result.busy).toBe(false);
+  expect(result.saved).toBeUndefined();
+  expect(result.notices).toEqual([]);
+});
+
 test('connected observations retain verified state through conflict, storage failure and stale completion', async ({ page }) => {
   await page.goto('/');
   const observed = await page.evaluate(async () => {
@@ -67,12 +106,10 @@ test('connected observations retain verified state through conflict, storage fai
     const nonblocking = !recovery.busy;
     await reply('identity_conflict');
     const conflict = recovery.saved;
-    const warning = recovery.warning;
-    recovery.acceptSubsequentWork();
-    const retired = recovery.warning;
+    const warning = recovery.failure;
     start();
     await reply('identity_conflict');
-    const repeated = recovery.warning;
+    const repeated = recovery.failure;
     const replacement = { ...reference, task_workload_id: 'replacement' };
     start();
     await reply('present', replacement);
@@ -114,14 +151,13 @@ test('connected observations retain verified state through conflict, storage fai
     publish({});
     recovery.close();
     const closed = recovery.connectedLifecycle;
-    return { saved, replacement, nonblocking, conflict, warning, retired, repeated, replaced, reconciled,
+    return { saved, replacement, nonblocking, conflict, warning, repeated, replaced, reconciled,
       projection, dirty, invalidatedByEvent, failed, stale, cleared, wrongGeneration, closed,
       mismatched, unknown, unverified, contradictory, validEvent };
   });
   expect(observed.nonblocking).toBe(true);
   expect(observed.conflict).toEqual(observed.saved);
   expect(observed.warning).toEqual({ outcome: 'identity_conflict', code: 'RECOVERY_CURRENT_UNVERIFIED' });
-  expect(observed.retired).toBeUndefined();
   expect(observed.repeated).toEqual(observed.warning);
   expect(observed.replaced.reference).toEqual(observed.replacement);
   expect(observed.reconciled).toBe(true);

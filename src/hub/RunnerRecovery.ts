@@ -1,6 +1,6 @@
 import { copy, record, same, type FeatureAdmission, type FeatureResult, type FeatureSnapshot } from './runnerConfigContract';
 import { msg, type HubText } from './i18n';
-import type { RunnerStatusNotifications } from './RunnerStatusNotifications';
+import type { RunnerStatusNotifications, StatusIncident } from './RunnerStatusNotifications';
 
 const connectedModes = ['pure-direct-run', 'direct-run', 'task-run', 'issue-run'] as const;
 export type ConnectedRunMode = typeof connectedModes[number];
@@ -37,6 +37,11 @@ const fields = {
   'task-run': ['repository_namespace', 'task_number', 'task_workload_id'],
   'issue-run': ['issue_run_id', 'created_by_runner_session_id', 'creation_provenance_digest'],
 };
+function referenceKey(reference?: RecoveryReference): string | undefined {
+  if (!reference) return;
+  const values = reference as unknown as Record<string, string>;
+  return [reference.family, ...fields[reference.family].map(field => values[field])].join(':');
+}
 export function isRecoveryReference(v: unknown): v is RecoveryReference {
   if (!record(v) || v.version !== 1 || !Object.hasOwn(fields, String(v.family))) return false;
   const keys = fields[v.family as keyof typeof fields];
@@ -105,36 +110,86 @@ export class RunnerRecovery {
   failure?: Readonly<{ outcome: Exclude<RecoveryOutcome, 'recovered'>; code: string; evidenceCode?: string }>;
   private restorationFailed = false;
   restorationResult?: 'recovered' | NonNullable<RunnerRecovery['failure']>;
-  private retiredFailure?: RunnerRecovery['failure'];
-  private retiredHistory?: RunnerRecovery['history'];
-  get warning() { return this.failure === this.retiredFailure ? undefined : this.failure; }
-  get historyWarning() { return this.history === this.retiredHistory ? undefined : this.history; }
-  private warningSource?: object;
-  private historySource?: object;
+  readonly retiredTargets = new Set<string>();
+  private failureTarget?: string;
+  private migratedFailure?: RunnerRecovery['failure'];
+  private migratedIncident?: string;
+  private failureIncident?: string;
+  private startupTarget?: string;
+  private startupEligible = false;
+  restorationRetired = false;
+  get restoredTargetReplaced() {
+    return !this.startupTarget || this.startupTarget !== referenceKey(this.saved?.reference);
+  }
+  private replay?: { status: 'displayed' | 'incomplete' | 'unverified' };
+  get history() { return this.replay?.status; }
 
   presentNotices(notifications: RunnerStatusNotifications, connected: boolean) {
-    const detail = recoveryDetail(this.warning);
-    if (detail && connected) notifications.publish(this.warningSource ??= {}, { text: detail });
-    if (!detail && this.warningSource) {
-      notifications.remove(this.warningSource);
-      this.warningSource = undefined;
+    const detail = recoveryDetail(this.failure);
+    if (this.failure && detail && (connected || this.failure === this.migratedFailure)) {
+      const target = this.failureTarget;
+      const prior = target ? notifications.entries.find(entry => entry.recoveryTarget === target
+        && (this.failure === this.migratedFailure || this.restorationResult === this.failure && same(entry.text, detail)))
+        : undefined;
+      const notice = {
+        kind: 'recovery', recoveryTarget: target, text: detail,
+      } as const;
+      const migrated = this.migratedFailure;
+      const refinable = target && this.restorationResult === this.failure
+        && migrated?.code === this.failure.code && migrated.outcome === this.failure.outcome
+        && notifications.entries.some(entry => entry.id === this.migratedIncident && entry.recoveryTarget === target);
+      if (!prior && refinable && this.migratedIncident) {
+        notifications.update(this.migratedIncident, notice);
+        this.failureIncident = this.migratedIncident;
+      } else {
+        this.failureIncident = prior?.id ?? notifications.publish(this.failure, notice);
+        if (!prior && this.failure === migrated) this.migratedIncident = this.failureIncident;
+      }
     }
-    const history = this.historyWarning;
-    if (history === 'incomplete' || history === 'unverified') {
-      notifications.publish(this.historySource ??= {}, {
-        text: msg(history === 'incomplete' ? 'lifecycle.historyIncomplete' : 'lifecycle.historyUnverified'),
+    const history = this.replay;
+    if (history && history.status !== 'displayed') {
+      notifications.publish(history, {
+        text: msg(history.status === 'incomplete' ? 'lifecycle.historyIncomplete' : 'lifecycle.historyUnverified'),
       });
-    } else if (this.historySource) {
-      notifications.remove(this.historySource);
-      this.historySource = undefined;
     }
   }
 
-  acceptSubsequentWork() {
-    this.retiredFailure = this.failure;
-    this.retiredHistory = this.history;
+  retire(incident: StatusIncident, save: () => boolean): boolean {
+    const target = incident.recoveryTarget;
+    const prior = this.saved;
+    const matches = !!target && !!prior && (referenceKey(prior.reference) === target
+      || target === 'no-reference' && incident.id === this.failureIncident && !prior.reference && prior.state !== 'eligible');
+    const current = matches && (prior?.state === 'eligible' && !this.protectRetainedReference
+      || this.startupEligible && this.busy && !this.failure && this.startupTarget === target);
+    const retireReference = target && target !== 'no-reference' && !current;
+    const alreadyRetired = retireReference && this.retiredTargets.has(target);
+    if (retireReference) this.retiredTargets.add(target);
+    if (matches && !current) this.saved = undefined;
+    if (!save()) {
+      this.saved = prior;
+      if (retireReference && !alreadyRetired) this.retiredTargets.delete(target);
+      return false;
+    }
+    if (matches && !current) {
+      this.epoch++;
+      this.waiting?.finish();
+      this.capturing = undefined;
+      this.pending = this.restoring = this.protectRetainedReference = false;
+      this.outcome = undefined;
+      this.deferred = this.unmatchedConnected = undefined;
+    }
+    if (retireReference && this.startupTarget === target) {
+      this.startupTarget = undefined;
+      this.restorationRetired = true;
+    }
+    if (this.failureIncident === incident.id) {
+      this.failure = this.migratedFailure = this.code = this.failureTarget = undefined;
+      if (this.restorationResult !== 'recovered') this.restorationResult = undefined;
+      this.restorationFailed = false;
+    }
+    return true;
   }
-  history?: 'displayed' | 'incomplete' | 'unverified';
+
   private waiting?: { id?: number; generation: number; operation: RecoveryRequest['operation'];
     finish: (r?: FeatureResult) => void; timer: ReturnType<typeof setTimeout> };
 
@@ -160,19 +215,32 @@ export class RunnerRecovery {
     return !this.dirty && !this.protectRetainedReference
       && !!this.verifiedContext && same(this.verifiedContext, this.saved);
   }
-  restore(saved: RecoveryRecord | undefined, restore: boolean) {
+  restore(saved: RecoveryRecord | undefined, restore: boolean, retired: readonly string[] = []) {
     this.close();
     this.closed = false;
+    this.retiredTargets.clear();
+    for (const key of retired) this.retiredTargets.add(key);
+    if (saved && this.retiredTargets.has(referenceKey(saved.reference) ?? '')) saved = undefined;
     this.saved = saved && copy(saved);
+    this.startupTarget = referenceKey(saved?.reference);
+    this.startupEligible = saved?.state === 'eligible';
+    this.restorationRetired = false;
     this.pending = restore && !!saved?.reference;
     this.outcome = this.pending ? 'waiting' : undefined;
-    this.code = this.history = undefined;
+    this.code = this.replay = undefined;
     this.protectRetainedReference = false;
     this.failure = undefined;
     this.restorationFailed = false;
     this.restorationResult = undefined;
     this.currentMode = undefined;
-    this.retiredFailure = this.retiredHistory = undefined;
+    this.failureTarget = undefined;
+    this.migratedFailure = undefined;
+    this.migratedIncident = this.failureIncident = undefined;
+    const failed = recoveryOutcomes.find(outcome => outcome !== 'recovered' && outcome === saved?.state);
+    if (failed && failed !== 'recovered' && saved?.code) {
+      this.failureTarget = referenceKey(saved.reference) ?? 'no-reference';
+      this.failure = this.migratedFailure = { outcome: failed, code: saved.code };
+    }
     this.invalidate();
   }
   invalidate() {
@@ -190,7 +258,8 @@ export class RunnerRecovery {
   }
   legacy() {
     this.restorationFailed = true;
-    this.fail('unverified', 'RECOVERY_MODE_UNVERIFIED');
+    this.fail('unverified', 'RECOVERY_MODE_UNVERIFIED', undefined, 'legacy');
+    this.migratedFailure = this.failure;
   }
   observe(snapshot: FeatureSnapshot | undefined, ready: boolean, available: boolean, startupReady = ready,
     interactionRequired = false, runMode?: string) {
@@ -319,6 +388,18 @@ export class RunnerRecovery {
     this.unmatchedConnected = undefined;
     const priorAttempt = this.saved?.state === 'attempting' || this.saved?.state === 'partial';
     const retained = this.saved?.reference;
+    const key = referenceKey(context?.reference);
+    if (key && this.retiredTargets.has(key)) {
+      if (!context?.reference || !this.transport.matchesAdmittedWork?.(context.runMode, context.reference)) {
+        this.unmatchedConnected = connected;
+        return;
+      }
+      this.retiredTargets.delete(key);
+      if (!this.commit(context)) {
+        this.retiredTargets.add(key);
+        return;
+      }
+    }
     const unresolvedReference = retained && (this.protectRetainedReference
       || !this.saved?.runMode || priorAttempt);
     this.verifiedContext = undefined;
@@ -405,13 +486,15 @@ export class RunnerRecovery {
     this.dirty = false;
     return current;
   }
-  private fail(outcome: Exclude<RecoveryOutcome, 'recovered'>, code: string, evidenceCode?: string) {
+  private fail(outcome: Exclude<RecoveryOutcome, 'recovered'>, code: string, evidenceCode?: string,
+    target = this.busy || this.protectRetainedReference ? referenceKey(this.saved?.reference) : undefined) {
     this.outcome = outcome;
     this.code = code;
     this.restorationFailed ||= this.busy || this.protectRetainedReference;
-    if (this.failure === this.retiredFailure || this.failure?.outcome !== outcome || this.failure.code !== code
-      || this.failure.evidenceCode !== evidenceCode)
+    if (this.failure?.outcome !== outcome || this.failure.code !== code
+      || this.failure.evidenceCode !== evidenceCode || this.failureTarget !== target)
       this.failure = { outcome, code, ...(evidenceCode ? { evidenceCode } : {}) };
+    this.failureTarget = target;
     if ((this.busy || this.protectRetainedReference) && !this.restorationResult)
       this.restorationResult = this.failure;
   }
@@ -434,7 +517,7 @@ export class RunnerRecovery {
     if (outcome === 'recovered' && result?.state === 'accepted' && reply?.outcome_unknown === false
       && isConnectedMode(runMode) && familyFor(runMode) === reference.family) {
       const replay = record(reply.historical_replay) ? reply.historical_replay.status : undefined;
-      if (replay === 'displayed' || replay === 'incomplete') this.history = replay;
+      if (replay === 'displayed' || replay === 'incomplete') this.replay = { status: replay };
       const connected = this.connectedResult(this.deferred);
       const context: RecoveryRecord = { reference, runMode, state: 'eligible' };
       this.confirmAdoption(context, same(connected.context, context) ? connected.lifecycle : undefined);
@@ -448,7 +531,7 @@ export class RunnerRecovery {
       if (!this.valid(epoch, generation)) return;
       if (current?.context && !same(current.context.reference, reference)) {
         if (!this.commit(current.context)) return;
-        this.fail('absent', code, evidenceCode);
+        this.fail('absent', code, evidenceCode, referenceKey(reference));
         this.protectRetainedReference = false;
         this.deferred = undefined;
         this.applyConnected(current);
@@ -465,7 +548,7 @@ export class RunnerRecovery {
   private confirmAdoption(connected: RecoveryRecord, lifecycle?: ConnectedLifecycle) {
     if (this.commit(connected)) {
       if (this.busy) this.restorationResult = 'recovered';
-      this.history ??= 'unverified';
+      this.replay ??= { status: 'unverified' };
       this.outcome = 'recovered';
       this.restorationFailed = false;
       this.failure = this.code = undefined;
@@ -476,7 +559,7 @@ export class RunnerRecovery {
       this.protectRetainedReference = false;
     }
   }
-  discard() { this.close(); this.saved = undefined; this.outcome = this.code = this.history = this.failure = undefined; }
+  discard() { this.close(); this.saved = undefined; this.outcome = this.code = this.replay = this.failure = undefined; }
   close() {
     if (this.busy) this.fail(this.restoring ? 'partial' : 'unverified', 'RECOVERY_CONNECTION_ENDED');
     this.epoch++;

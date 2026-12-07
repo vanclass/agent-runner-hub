@@ -1,6 +1,7 @@
 import { useId, useReducer } from 'react';
 import { useHubTranslation } from './i18n';
 import type { RunnerStatusNotifications } from './RunnerStatusNotifications';
+import { RetainedTerminationOutput } from './RunnerTerminationNotice';
 
 type Entry = RunnerStatusNotifications['entries'][number];
 
@@ -39,7 +40,7 @@ function StatusIncident({ entry, toggle, dismiss }: {
       </button>}
     </div>
     <div id={details} className="runner-status-detail" hidden={!expanded}>
-      {diagnostic}{expanded && entry.content}
+      {diagnostic}{expanded && entry.output && <RetainedTerminationOutput output={entry.output} />}
     </div>
   </div>;
 }
@@ -51,8 +52,8 @@ export function RunnerStatusStack({ notifications }: { notifications: RunnerStat
   if (!entries.length && !progress) return null;
   return <div className="runner-output-diagnostics">
     {entries.map(entry => <StatusIncident key={entry.id} entry={entry}
-      toggle={() => { notifications.toggle(entry.source); redraw(); }}
-      dismiss={() => { notifications.dismiss(entry.source); redraw(); }} />)}
+      toggle={() => { notifications.toggle(entry.id); redraw(); }}
+      dismiss={() => { notifications.dismiss(entry.id); redraw(); }} />)}
     {progress && <div className="runner-output-status"><div role="status">{tr(progress)}</div></div>}
   </div>;
 }

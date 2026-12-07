@@ -1,4 +1,3 @@
-import type { ReactNode } from 'react';
 import type { HubText } from './i18n';
 
 type Notice = {
@@ -6,49 +5,99 @@ type Notice = {
   text: HubText;
   status?: HubText;
   tone?: 'error' | 'previous' | 'result';
-  content?: ReactNode;
-  onDismiss?: () => void;
+  kind?: 'termination' | 'truncation' | 'replacement' | 'recovery';
+  output?: string;
+  recoveryTarget?: string;
 };
 
-type Entry = Notice & { id: number; source: object; expanded: boolean };
+export type StatusIncident = Notice & { id: string };
+type Entry = StatusIncident & { expanded: boolean; transient?: true };
+
+function hubText(value: unknown, depth = 0): value is HubText {
+  if (typeof value === 'string') return true;
+  if (!value || typeof value !== 'object' || depth >= 8) return false;
+  const { key, values } = value as { key?: unknown; values?: unknown };
+  return typeof key === 'string' && (values === undefined || !!values && typeof values === 'object'
+    && !Array.isArray(values) && Object.values(values).every(item =>
+      item === undefined || typeof item === 'number' || hubText(item, depth + 1)));
+}
+
+export function statusIncidents(value: unknown): StatusIncident[] | undefined {
+  if (!Array.isArray(value)) return;
+  const incidents = new Map<string, StatusIncident>();
+  for (const candidate of value) {
+    if (!candidate || typeof candidate !== 'object') continue;
+    const { id, text, title, status, tone, kind, output, recoveryTarget } = candidate;
+    if (typeof id !== 'string' || !/^[a-f0-9-]{36}$/i.test(id) || incidents.has(id) || !hubText(text)) continue;
+    incidents.set(id, { id, text,
+      ...(hubText(title) ? { title } : {}), ...(hubText(status) ? { status } : {}),
+      ...(['error', 'previous', 'result'].includes(tone) ? { tone } : {}),
+      ...(['termination', 'replacement', 'truncation', 'recovery'].includes(kind) ? { kind } : {}),
+      ...(kind === 'termination' && typeof output === 'string' ? { output: output.slice(-64 * 1024) } : {}),
+      ...(kind === 'recovery' && typeof recoveryTarget === 'string' ? { recoveryTarget } : {}),
+    });
+  }
+  return [...incidents.values()];
+}
 
 // The terminal presentation carries this store for the lifetime of one logical tab.
 export class RunnerStatusNotifications {
-  private readonly incidents = new Map<object, Entry>();
-  private readonly dismissed = new WeakSet<object>();
-  private nextId = 0;
+  private readonly incidents = new Map<string, Entry>();
+  private readonly sources = new WeakMap<object, string>();
   private currentProgress?: HubText;
+  private dismissing?: string;
+  private saveDismissal?: (incident: StatusIncident) => boolean;
 
-  get entries() { return [...this.incidents.values()]; }
+  get entries() { return [...this.incidents.values()].filter(entry => entry.id !== this.dismissing); }
   get progress() { return this.currentProgress; }
+  get retained(): StatusIncident[] {
+    return this.entries.filter(entry => !entry.transient).map(({ expanded, transient, ...incident }) => incident);
+  }
 
   setProgress(text: HubText | undefined) { this.currentProgress = text; }
 
-  publish(source: object, notice: Notice) {
-    if (this.dismissed.has(source)) return;
-    const current = this.incidents.get(source);
-    this.incidents.set(source, {
-      ...notice, source, id: current?.id ?? this.nextId++, expanded: current?.expanded ?? false,
-    });
+  restore(incidents: readonly StatusIncident[]) {
+    for (const incident of incidents) this.incidents.set(incident.id, { ...incident, expanded: false });
   }
 
-  toggle(source: object) {
-    const entry = this.incidents.get(source);
+  bindDismissal(save: (incident: StatusIncident) => boolean) { this.saveDismissal = save; }
+
+  publish(source: object, notice: Notice, transient?: true) {
+    const known = this.sources.get(source);
+    const id = known ?? crypto.randomUUID();
+    if (!known) this.sources.set(source, id);
+    const current = this.incidents.get(id);
+    if (!known || current && (!current.kind || notice.kind)) this.update(id, notice, transient);
+    return id;
+  }
+
+  update(id: string, notice: Notice, transient?: true) {
+    this.incidents.set(id, { ...notice, id, expanded: this.incidents.get(id)?.expanded ?? false, transient });
+  }
+
+  toggle(id: string) {
+    const entry = this.incidents.get(id);
     if (entry) entry.expanded = !entry.expanded;
   }
 
-  collapse(source: object) {
-    const entry = this.incidents.get(source);
+  collapse(id: string) {
+    const entry = this.incidents.get(id);
     if (entry) entry.expanded = false;
   }
 
-  remove(source: object) { this.incidents.delete(source); }
+  remove(source: object) {
+    const id = this.sources.get(source);
+    if (id && this.incidents.delete(id)) this.sources.delete(source);
+  }
 
-  dismiss(source: object) {
-    const entry = this.incidents.get(source);
+  dismiss(id: string) {
+    const entry = this.incidents.get(id);
     if (!entry) return;
-    this.dismissed.add(source);
-    this.remove(source);
-    entry.onDismiss?.();
+    this.dismissing = id;
+    try {
+      if (entry.transient || this.saveDismissal?.(entry)) this.incidents.delete(id);
+    } finally {
+      this.dismissing = undefined;
+    }
   }
 }

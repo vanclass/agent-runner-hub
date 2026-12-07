@@ -72,7 +72,10 @@ export function instanceStorage(runnerRoot) {
         const id = crypto.randomUUID();
         localStorage.setItem('agent-runner-hub.workspace.v1', JSON.stringify({
           version: 1, tabs: [{ id, name: 'Persistent fixture', createdOrder: 1, installationRoot, launchOnOpen: false,
-            manualRecoveryRequired: true, failure: { exitCode: 31, diagnostic: 'Runner exited with code 31. Fixture process failure.',
+            manualRecoveryRequired: true, recovery: { runMode: 'task-run', state: 'unverified',
+              code: 'RECOVERY_DISCOVERY_INCOMPLETE', reference: { version: 1, family: 'task-run',
+                repository_namespace: 'fixture', task_number: '1', task_workload_id: 'fixture-history' } },
+            failure: { exitCode: 31, diagnostic: 'Runner exited with code 31. Fixture process failure.',
               output: 'Persistent failed terminal fixture', truncated: false } }],
         }));
         return id;
@@ -83,6 +86,14 @@ export function instanceStorage(runnerRoot) {
       assert.ok(sameInstallation((await primary.installationState()).saved, runnerRoot));
       await primary.wait(async () => (await tabList(primary)).some(row => row.id === tab),
         'Persistent Hub did not restore the existing workspace tab');
+      await primary.tabs.select(tab);
+      const recoveryNotice = '.runner-output-diagnostic:nth-child(2)';
+      assert.match((await primary.dom.state(recoveryNotice)).text, /RECOVERY_DISCOVERY_INCOMPLETE/);
+      await primary.dom.click(recoveryNotice + ' .runner-status-toggle');
+      await primary.dom.click(recoveryNotice + ' .runner-status-dismiss');
+      const retired = JSON.parse((await savedHubState(browser)).workspace).tabs.find(record => record.id === tab);
+      assert.equal(retired.recovery, undefined);
+      assert.equal(retired.incidents.length, 1);
       await primary.settings.edit('closeBehavior', 'tray');
       const initialHistory = await appendFixtureEvent(browser, 'PERSISTENT_INSTANCE_FIXTURE');
       assert.equal(initialHistory.issue, null);
@@ -170,7 +181,21 @@ export function instanceStorage(runnerRoot) {
       await hub.tabs.select(before.tab);
       const toggle = '.runner-output-diagnostic .runner-status-toggle';
       assert.equal(await browser.execute(selector => document.querySelector(selector).getAttribute('aria-expanded'), toggle), 'false');
+      assert.equal(await browser.execute(() => document.querySelectorAll('.runner-output-diagnostic').length), 1);
+      const geometry = () => browser.execute(() => {
+        const header = document.querySelector('.runner-status-header');
+        const bounds = selector => header.querySelector(selector)?.getBoundingClientRect().toJSON() ?? null;
+        return { header: header.getBoundingClientRect().toJSON(), chevron: bounds('.runner-status-chevron'),
+          dismiss: bounds('.runner-status-dismiss') };
+      });
+      const collapsed = await geometry();
+      assert.equal(collapsed.dismiss, null);
       await hub.dom.click(toggle);
+      const expanded = await geometry();
+      assert.deepEqual(expanded.chevron, collapsed.chevron);
+      assert.equal(expanded.header.height, collapsed.header.height);
+      assert.ok(expanded.header.right - expanded.chevron.right < 20);
+      assert.ok(expanded.dismiss.right < expanded.chevron.left);
       assert.equal((await hub.dom.state('.runner-failure-output pre')).text, 'Persistent failed terminal fixture');
       assert.match((await hub.dom.state('.runner-output-diagnostic')).text, /31.*Fixture process failure/);
       assert.equal((await hub.settings.appearance()).theme, before.savedPreference);
@@ -181,9 +206,16 @@ export function instanceStorage(runnerRoot) {
           .some(label => label.textContent === 'Persisted account fixture')), false);
       assert.deepEqual((await hub.logs.history()).records.find(row => row.sequence === before.originalLog.sequence),
         before.originalLog);
+      await hub.dom.click('.runner-output-diagnostic .runner-status-dismiss');
+      await hub.dom.click('.terminal-tools button');
+      const replacement = await visibleConnection(browser, runnerRoot);
+      assert.equal(replacement.tab, before.tab);
+      assert.equal(JSON.parse((await savedHubState(browser)).workspace).tabs
+        .find(record => record.id === before.tab).incidents.length, 0);
       return { originalSettingsTabAndLogRestored: true, existingTransientRemainedTransient: true,
         savedCloseBehaviorRestored: true, legacyAccountUsageDiscarded: true,
-        seededFailureEvidenceRestored: true };
+        seededFailureEvidenceRestored: true, retiredRecoveryStayedAbsent: true,
+        fixedChevron: expanded.chevron, expandedDismiss: expanded.dismiss, replacementTab: replacement.tab };
     }
   });
 }

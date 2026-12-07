@@ -387,6 +387,7 @@ export function registerComposerSubmission({ test, expect, transport, configure,
       window.__nativeFixture.failNext();
       window.__releaseTabStartup();
     });
+    await page.getByRole('button', { name: /^Runner launch failed/ }).click();
     await expect(page.getByText(/fixture process launch failed/).first()).toBeVisible();
     await page.getByRole('button', { name: 'Recover', exact: true }).click();
     await page.getByRole('button', { name: 'Restore failed draft', exact: true }).click();

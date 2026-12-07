@@ -24,10 +24,7 @@ export class RunnerProcess {
 
   presentTerminationIssue(notifications: RunnerStatusNotifications) {
     if (this.terminationIssue) {
-      notifications.publish(this.terminationNotice ??= {}, { text: this.terminationIssue });
-    } else if (this.terminationNotice) {
-      notifications.remove(this.terminationNotice);
-      this.terminationNotice = undefined;
+      notifications.publish(this.terminationNotice ??= {}, { kind: 'termination', text: this.terminationIssue });
     }
   }
   terminationFailed = false;
@@ -60,6 +57,7 @@ export class RunnerProcess {
         this.nativeFailure = exit.terminationError;
         this.pendingInput = [];
         this.terminationIssue = exit.settled ? undefined : this.terminationDiagnostic();
+        this.terminationNotice = undefined;
         this.event({ kind: 'exit', exit });
       }, this.error, (id, update) => {
         if (!this.handle) early.push({ id, update });
@@ -95,6 +93,7 @@ export class RunnerProcess {
   }
 
   private async settleClose() {
+    const previousNotice = this.terminationNotice;
     try {
       await this.opening;
       if (!this.settled && this.handle) {
@@ -108,6 +107,7 @@ export class RunnerProcess {
     } catch (reason) {
       if (!this.settled) this.terminationIssue = this.terminationDiagnostic(reason);
     }
+    if (this.terminationNotice === previousNotice) this.terminationNotice = undefined;
     return this.settled;
   }
 }
