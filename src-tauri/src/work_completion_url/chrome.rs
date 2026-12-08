@@ -1,4 +1,5 @@
 use super::{conversation, web_url, BrowserActionOutcome, BrowserFailure, Interruption};
+use crate::window_activation::{ActivationError, Foreground, ACTIVATION_WAIT};
 use std::{
     ffi::OsString, os::windows::ffi::OsStringExt, path::{Path, PathBuf}, process::Command,
     thread, time::{Duration, Instant},
@@ -16,7 +17,7 @@ use windows::{
         },
         UI::{
             Accessibility::*,
-            WindowsAndMessaging::{GetForegroundWindow, IsIconic, IsWindow, IsWindowVisible, SetForegroundWindow, ShowWindowAsync, SW_RESTORE},
+            WindowsAndMessaging::{GetForegroundWindow, IsIconic, IsWindow, IsWindowVisible, ShowWindowAsync, SW_SHOWNOACTIVATE},
         },
     },
 };
@@ -117,17 +118,26 @@ fn poll<T>(deadline: Instant, mut observe: impl FnMut() -> Option<T>) -> Option<
     None
 }
 
-fn activate_window(hwnd: HWND, deadline: Instant) -> bool {
-    if Instant::now() >= deadline { return false; }
-    unsafe {
-        if IsIconic(hwnd).as_bool() {
-            let _ = ShowWindowAsync(hwnd, SW_RESTORE);
-            if wait(deadline, || (!IsIconic(hwnd).as_bool()).then_some(())).is_none() {
-                return false;
+fn activate_window(foreground: &mut Foreground, hwnd: HWND, deadline: Instant) -> Result<bool, BrowserFailure> {
+    let result = (|| {
+        foreground.ready(hwnd.0, deadline)?;
+        if unsafe { IsIconic(hwnd).as_bool() } {
+            if !unsafe { ShowWindowAsync(hwnd, SW_SHOWNOACTIVATE).as_bool() } {
+                if !unsafe { IsWindow(Some(hwnd)).as_bool() } { return Err(ActivationError::Departed); }
+                return Err(ActivationError::Failed("ShowWindowAsync returned 0 while restoring Chrome".into()));
             }
+            foreground.restored(hwnd.0, deadline)?;
         }
-        if GetForegroundWindow() != hwnd { let _ = SetForegroundWindow(hwnd); }
-        wait(deadline, || (GetForegroundWindow() == hwnd).then_some(())).is_some()
+        foreground.activate(hwnd.0, deadline)
+    })();
+    activation_result(result)
+}
+
+fn activation_result(result: Result<(), ActivationError>) -> Result<bool, BrowserFailure> {
+    match result {
+        Ok(()) => Ok(true),
+        Err(ActivationError::Departed) => Ok(false),
+        Err(ActivationError::Failed(detail)) => Err(ACTIVATE_FAILED.with_detail(detail)),
     }
 }
 
@@ -358,22 +368,30 @@ impl Automation {
         Some(windows)
     }
 
-    fn matching_window(&self, url: &Url) -> Result<TabSearch<ChromeDestination>, BrowserFailure> {
+    fn matching_window(&self, url: &Url, foreground: &mut Foreground) -> Result<TabSearch<ChromeDestination>, BrowserFailure> {
         let Some(windows) = self.chrome_windows() else { return Ok(TabSearch::Incomplete); };
         let deadline = Instant::now() + DISCOVERY_WAIT;
         for (hwnd, window) in &windows {
             if Instant::now() >= deadline { return Ok(TabSearch::Incomplete); }
             if let Some(tab) = self.selected_destination(window, url) {
-                if !activate_window(*hwnd, deadline.min(Instant::now() + SELECTION_WAIT)) {
-                    if !unsafe { IsWindow(Some(*hwnd)).as_bool() } { return Ok(TabSearch::Departed); }
-                    return Err(ACTIVATE_FAILED);
+                if !activate_window(foreground, *hwnd, deadline.min(Instant::now() + ACTIVATION_WAIT))? {
+                    return Ok(TabSearch::Departed);
                 }
                 return Ok(TabSearch::Found((*hwnd, window.clone(), tab)));
             }
         }
         let mut complete = true;
+        let mut activation_failure = None;
         for (hwnd, window) in windows {
             if Instant::now() >= deadline { return Ok(TabSearch::Incomplete); }
+            match activate_window(foreground, hwnd, deadline.min(Instant::now() + ACTIVATION_WAIT)) {
+                Ok(true) => {}
+                Ok(false) => return Ok(TabSearch::Departed),
+                Err(failure) => {
+                    activation_failure.get_or_insert(failure);
+                    continue;
+                }
+            }
             match self.scan_tabs(hwnd, &window, url, deadline) {
                 TabSearch::Found(tab) => return Ok(TabSearch::Found((hwnd, window, tab))),
                 TabSearch::Absent => {}
@@ -381,6 +399,7 @@ impl Automation {
                 TabSearch::Departed => return Ok(TabSearch::Departed),
             }
         }
+        if let Some(failure) = activation_failure { return Err(failure); }
         Ok(if complete { TabSearch::Absent } else { TabSearch::Incomplete })
     }
 
@@ -435,10 +454,6 @@ impl Automation {
 
     fn scan_tabs(&self, hwnd: HWND, window: &IUIAutomationElement, target: &Url, deadline: Instant)
         -> TabSearch<ChromeTab> {
-        if !activate_window(hwnd, deadline.min(Instant::now() + SELECTION_WAIT)) {
-            if !unsafe { IsWindow(Some(hwnd)).as_bool() } { return TabSearch::Departed; }
-            return TabSearch::Incomplete;
-        }
         let Some(native_tabs) = self.native_tab_controls(window, UIA_TabItemControlTypeId) else {
             return TabSearch::Incomplete;
         };
@@ -685,22 +700,24 @@ fn identify_renderer<T>(documents: impl Iterator<Item = T>, renderer_url: impl F
         .map_or(RendererDocument::Unavailable, RendererDocument::Matching)
 }
 
-pub(super) fn run(url: &Url, revision: Option<&str>) -> Result<BrowserActionOutcome, BrowserFailure> {
+pub(super) fn run(url: &Url, revision: Option<&str>, expected_foreground: isize)
+    -> Result<BrowserActionOutcome, BrowserFailure> {
+    let mut foreground = Foreground::new(Some(expected_foreground));
     let uia = Automation::connect().map_err(|_| UIA_FAILED)?;
-    let (hwnd, window, tab) = match uia.matching_window(url)? {
+    let (hwnd, window, tab) = match uia.matching_window(url, &mut foreground)? {
         TabSearch::Found(existing) => existing,
         TabSearch::Incomplete => return Err(TAB_UNAVAILABLE),
         TabSearch::Departed => return Ok(BrowserActionOutcome::Interrupted { reason: Interruption::Departed }),
         TabSearch::Absent => {
+            if !activation_result(foreground.confirm_origin(Instant::now() + ACTIVATION_WAIT))? {
+                return Ok(BrowserActionOutcome::Interrupted { reason: Interruption::Departed });
+            }
             open(url)?;
             if revision.is_none() { return Ok(BrowserActionOutcome::Completed); }
             let destination = wait(Instant::now() + DISCOVERY_WAIT, || uia.selected_window(url))
                 .ok_or(TARGET_FAILED)?;
-            if !activate_window(destination.0, Instant::now() + SELECTION_WAIT) {
-                if !unsafe { IsWindow(Some(destination.0)).as_bool() } {
-                    return Ok(BrowserActionOutcome::Interrupted { reason: Interruption::Departed });
-                }
-                return Err(ACTIVATE_FAILED);
+            if !activate_window(&mut foreground, destination.0, Instant::now() + ACTIVATION_WAIT)? {
+                return Ok(BrowserActionOutcome::Interrupted { reason: Interruption::Departed });
             }
             destination
         }

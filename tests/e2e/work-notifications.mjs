@@ -102,7 +102,10 @@ async function exportTransport(page, transport) {
           await new Promise((resolve, reject) => { fixture.finishAction = failure => failure ? reject(failure) : resolve(); });
         }
         if (command === 'plugin:clipboard-manager|write_text' && fixture.clipboardRejected) throw new Error('fixture clipboard failure');
-        if (command === 'activate_hub' && fixture.activationRejected) throw new Error('fixture activation failure');
+        if (command === 'activate_hub') {
+          if (fixture.activationRejected) throw fixture.activationRejected;
+          return fixture.activatedForeground;
+        }
         if (command === 'work_completion_url') {
           if (fixture.browserFailure) throw fixture.browserFailure;
           return fixture.browserOutcome ?? { outcome: 'completed' };

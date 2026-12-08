@@ -11,6 +11,8 @@ mod work_completion_url;
 #[cfg(all(feature = "desktop-terminal", windows))]
 mod hub_window;
 #[cfg(all(feature = "desktop-terminal", windows))]
+mod window_activation;
+#[cfg(all(feature = "desktop-terminal", windows))]
 mod project_management;
 #[cfg(all(feature = "desktop-terminal", windows))]
 mod workload_management;

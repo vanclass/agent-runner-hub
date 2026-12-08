@@ -395,7 +395,7 @@ impl<D: Send + 'static> ManagementWindow<D> {
         }
         secondary.emit(&feature.event("destination"), ()).map_err(|e| e.to_string())?;
         if activate {
-            crate::hub_window::activate(&secondary).and_then(|_| secondary.set_focus()).map_err(|e| e.to_string())?;
+            crate::hub_window::activate(&secondary).map_err(|e| e.to_string())?;
         } else {
             let hwnd = secondary.hwnd().map_err(|e| e.to_string())?;
             unsafe { ShowWindow(hwnd.0, SW_SHOWNOACTIVATE); }

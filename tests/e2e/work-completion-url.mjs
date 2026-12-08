@@ -339,13 +339,13 @@ export function registerWorkCompletionUrl({ test, expect, transport, configure, 
       await expect.poll(cards).toHaveLength(1);
       expect(await actions()).toEqual([]);
     }
-    async function clickAndCheck(expected) {
-      await page.evaluate(() => {
+    async function clickAndCheck(expected, foreground) {
+      await page.evaluate(foreground => {
         const { cards, settings } = window.exportFixture;
         return window.exportEvent('desktop-notification-clicked', {
-          id: cards[0].id, generation: settings.generation, intent: 'execute',
+          id: cards[0].id, generation: settings.generation, intent: 'execute', foreground,
         });
-      });
+      }, foreground);
       await expect.poll(cards).toEqual([]);
       await expect.poll(actions).toEqual(expected);
       await page.evaluate(() => { window.exportFixture.actions = []; });
@@ -358,8 +358,22 @@ export function registerWorkCompletionUrl({ test, expect, transport, configure, 
     await configureUrl(page, ordinary, 'none');
     await completion(20, 'open-only');
     await runner(page, 1);
-    await clickAndCheck([activate, browser(ordinary)]);
+    await page.evaluate(() => { window.exportFixture.activatedForeground = '234'; });
+    await clickAndCheck([
+      ['activate_hub', { foreground: '123' }],
+      ['work_completion_url', { url: ordinary, revision: undefined, foreground: '234' }],
+    ], '123');
+    await page.evaluate(() => { window.exportFixture.activatedForeground = undefined; });
     await expect(row(page).locator('.nav-row')).toHaveAttribute('aria-current', 'page');
+
+    await settings(page);
+    await appItem(page, 'work-activate-hub').click();
+    await dismissMenu(page);
+    await completion(25, 'open-without-hub-activation');
+    await clickAndCheck([['work_completion_url', { url: ordinary, revision: undefined, foreground: '456' }]], '456');
+    await settings(page);
+    await appItem(page, 'work-activate-hub').click();
+    await dismissMenu(page);
 
     await configureUrl(page, conversation, 'send-revision');
     await completion(30, null);
@@ -405,11 +419,11 @@ export function registerWorkCompletionUrl({ test, expect, transport, configure, 
       fixture.actions = [];
       fixture.browserFailure = null;
       fixture.browserOutcome = null;
-      fixture.activationRejected = true;
+      fixture.activationRejected = { cause: 'SetForegroundWindow returned 0 (original window still foreground)', departed: false };
     });
     await clickAndCheck([copy(revision), activate, browser(projectConversation, revision)]);
     await expect.poll(() => page.evaluate(() => window.__nativeFixture.logRecords.some(
-      record => record.code === 'WORK_POPUP_ACTIVATE_FAILED'))).toBe(true);
+      record => record.code === 'WORK_POPUP_ACTIVATE_FAILED' && record.actual.includes('SetForegroundWindow returned 0')))).toBe(true);
     await configureUrl(page, conversation, 'send-revision');
     await page.evaluate(() => {
       window.exportFixture.activationRejected = false;
@@ -427,7 +441,7 @@ export function registerWorkCompletionUrl({ test, expect, transport, configure, 
     await page.evaluate(() => {
       window.exportFixture.actions = [];
       window.exportFixture.clipboardRejected = false;
-      window.exportFixture.browserFailure = { code: 'WORK_POPUP_BROWSER_FOCUS', cause: 'Chrome rejected the composer focus request' };
+      window.exportFixture.browserFailure = { code: 'WORK_POPUP_BROWSER_ACTIVATE', cause: 'SetForegroundWindow returned 0' };
     });
     await completion(60, 'target-unavailable');
     await click();
@@ -439,7 +453,7 @@ export function registerWorkCompletionUrl({ test, expect, transport, configure, 
     await expect.poll(actions).toEqual([...failed, ...failed]);
     await expect.poll(cards).toEqual([failedCard]);
     await expect.poll(() => page.evaluate(() => window.__nativeFixture.logRecords.some(
-      record => record.code === 'WORK_POPUP_BROWSER_FOCUS' && record.actual === 'Chrome rejected the composer focus request'))).toBe(true);
+      record => record.code === 'WORK_POPUP_BROWSER_ACTIVATE' && record.actual === 'SetForegroundWindow returned 0'))).toBe(true);
     await page.evaluate(() => {
       window.exportFixture.browserFailure = {
         code: 'WORK_POPUP_BROWSER_SEND_READY', cause: 'Send did not become ready', submission_uncertain: true,
@@ -466,6 +480,12 @@ export function registerWorkCompletionUrl({ test, expect, transport, configure, 
     await click();
     await expect.poll(actions).toEqual([activate, browser(ordinary)]);
     await expect.poll(cards).toMatchObject([{ result: { outcome: 'failed', reason: 'activationFailed' } }]);
+    await page.evaluate(() => {
+      window.exportFixture.activationRejected = { cause: 'Foreground changed', departed: true };
+    });
+    await click();
+    await expect.poll(actions).toEqual([activate, browser(ordinary), activate]);
+    await expect.poll(cards).toMatchObject([{ result: { outcome: 'interrupted', reason: 'browserDeparted' } }]);
     await click('dismiss');
     await expect.poll(cards).toEqual([]);
     await page.evaluate(() => {

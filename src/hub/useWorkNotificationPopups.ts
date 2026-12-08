@@ -35,7 +35,7 @@ export function useWorkNotificationPopups(dismiss: DesktopNotificationQueue['dis
         titleTooltip: tabName,
         context: [runModeLabel(runMode), project].filter(Boolean).join(' · '),
       }),
-      async onClick({ report, isCurrent }) {
+      async onClick({ report, isCurrent, foreground }) {
         const { desktopWorkCopyRevision, desktopWorkActivateHub } = preferences;
         const config = completion && preferences.workCompletionUrlEnabled ? sessions.get(tabId)?.workCompletionUrl : undefined;
         const sendRevision = config?.url && config.trigger === 'send-revision' ? revision : undefined;
@@ -49,16 +49,27 @@ export function useWorkNotificationPopups(dismiss: DesktopNotificationQueue['dis
             report({ operation: 'copy-revision', code: 'WORK_POPUP_CLIPBOARD_FAILED', cause: 'Clipboard write rejected' });
           }
         }
+        const url = (!sendRevision || !clipboardFailed) ? config?.url : undefined;
         if (desktopWorkActivateHub && isCurrent()) {
-          await invoke('activate_hub').catch(() => {
+          try {
+            const activated = await invoke<string>('activate_hub', url && foreground !== undefined ? { foreground } : {});
+            if (typeof activated === 'string') foreground = activated;
+          } catch (failure) {
+            if (url && failure && typeof failure === 'object' && 'departed' in failure && failure.departed === true) {
+              return { outcome: 'interrupted', reason: 'browserDeparted' };
+            }
             if (!clipboardFailed) localResult = { outcome: 'failed', reason: 'activationFailed' };
-            report({ operation: 'activate-hub', code: 'WORK_POPUP_ACTIVATE_FAILED', cause: 'Could not restore Hub window' });
-          });
+            const cause = failure && typeof failure === 'object' && 'cause' in failure && typeof failure.cause === 'string'
+              ? failure.cause : 'Could not activate the Hub window';
+            report({ operation: 'activate-hub', code: 'WORK_POPUP_ACTIVATE_FAILED', cause });
+          }
           if (isCurrent() && sessions.get(tabId)) select(tabId);
         }
-        if (config?.url && (!sendRevision || !clipboardFailed) && isCurrent()) {
+        if (url && isCurrent()) {
           try {
-            const result = await invoke<BrowserActionOutcome>('work_completion_url', { url: config.url, revision: sendRevision });
+            const result = await invoke<BrowserActionOutcome>('work_completion_url', {
+              url, revision: sendRevision, ...(foreground === undefined ? {} : { foreground }),
+            });
             if (result.outcome === 'completed') return sendRevision ? result : localResult;
             return { outcome: 'interrupted',
               reason: result.reason === 'check_conversation' ? 'checkConversation' : 'browserDeparted' };

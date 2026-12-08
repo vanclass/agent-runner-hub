@@ -1,11 +1,11 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use crate::window_activation::{ActivationError, Foreground, ACTIVATION_WAIT};
+use std::{sync::atomic::{AtomicBool, Ordering}, time::Instant};
 use tauri::{
     image::Image,
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Emitter, EventTarget, Manager, Runtime, State, WebviewWindow, Window, WindowEvent,
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::SetForegroundWindow;
 
 pub const MAIN: &str = "main";
 const TRAY: &str = "hub";
@@ -150,21 +150,52 @@ fn open_hub<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
+#[derive(serde::Serialize)]
+pub struct HubActivationFailure {
+    cause: String,
+    departed: bool,
+}
+
+impl From<ActivationError> for HubActivationFailure {
+    fn from(error: ActivationError) -> Self {
+        Self { cause: error.to_string(), departed: matches!(error, ActivationError::Departed) }
+    }
+}
+
 #[tauri::command]
-pub fn activate_hub<R: Runtime>(window: WebviewWindow<R>) -> Result<(), String> {
-    if window.label() != MAIN { return Err("Expected Hub window".into()); }
-    activate(&window).map_err(|e| e.to_string())
+pub async fn activate_hub<R: Runtime>(window: WebviewWindow<R>, foreground: Option<String>)
+    -> Result<String, HubActivationFailure> {
+    if window.label() != MAIN {
+        return Err(ActivationError::Failed("Expected Hub window".into()).into());
+    }
+    let expected = foreground.as_deref().and_then(|id| id.parse().ok());
+    tauri::async_runtime::spawn_blocking(move || activate_with_foreground(&window, expected))
+        .await.map_err(|_| ActivationError::Failed("Hub activation worker did not complete".into()))?
+        .map_err(Into::into)
 }
 
 pub fn activate<R: Runtime>(window: &WebviewWindow<R>) -> tauri::Result<()> {
-    if !window.is_visible()? {
-        window.show()?;
+    activate_with_foreground(window, None).map(|_| ())
+        .map_err(|error| std::io::Error::other(error.to_string()).into())
+}
+
+fn activate_with_foreground<R: Runtime>(window: &WebviewWindow<R>, expected: Option<isize>)
+    -> Result<String, ActivationError> {
+    let mut foreground = Foreground::new(expected);
+    let deadline = Instant::now() + ACTIVATION_WAIT;
+    let restore_error = |error| ActivationError::Failed(format!("Hub window restoration failed ({error})"));
+    let hwnd = window.hwnd().map_err(restore_error)?.0;
+    foreground.ready(hwnd, deadline)?;
+    if !window.is_visible().map_err(restore_error)? {
+        window.show().map_err(restore_error)?;
     }
-    if window.is_minimized()? {
-        window.unminimize()?;
+    if window.is_minimized().map_err(restore_error)? {
+        foreground.ready(hwnd, deadline)?;
+        window.unminimize().map_err(restore_error)?;
     }
-    unsafe { SetForegroundWindow(window.hwnd()?.0); }
-    Ok(())
+    foreground.restored(hwnd, deadline)?;
+    foreground.activate(hwnd, deadline)?;
+    Ok((hwnd as isize).to_string())
 }
 
 fn report<R: Runtime>(app: &AppHandle<R>, message: String) {

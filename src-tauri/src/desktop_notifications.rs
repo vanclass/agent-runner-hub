@@ -461,8 +461,11 @@ pub fn desktop_notifications_click<R: Runtime>(
         if !settings.enabled || settings.generation != generation { return; }
         let app = toast.app_handle();
         let Some(main) = app.get_webview_window(MAIN) else { return };
-        if main.emit_to(EventTarget::webview_window(MAIN), "desktop-notification-clicked",
-            serde_json::json!({ "id": id, "generation": generation, "intent": intent })).is_err() {
+        let mut click = serde_json::json!({ "id": id, "generation": generation, "intent": intent });
+        if matches!(intent, ToastClickIntent::Execute) {
+            click["foreground"] = crate::window_activation::foreground_id().to_string().into();
+        }
+        if main.emit_to(EventTarget::webview_window(MAIN), "desktop-notification-clicked", click).is_err() {
             emit_failure(app, failure(app, "send-click", "WORK_POPUP_CLICK_EVENT_FAILED", "Toast click event rejected"));
         }
     }).map_err(|e| e.to_string())

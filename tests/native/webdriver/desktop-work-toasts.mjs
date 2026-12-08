@@ -535,7 +535,14 @@ export const desktopWorkToastClickCase = defineNativeCase({
         handler: native.transformCallback(async ({ payload }) => {
           if (payload.intent !== 'execute') return;
           if (payload.id === 'copy') await native.invoke('plugin:clipboard-manager|write_text', { text: revision });
-          if (payload.id === 'activate') await native.invoke('activate_hub');
+          if (payload.id === 'activate') {
+            try {
+              const foreground = await native.invoke('activate_hub', { foreground: payload.foreground });
+              window.toastProbeActivation = { foreground };
+            } catch (failure) {
+              window.toastProbeActivation = failure;
+            }
+          }
           window.toastProbeAction = payload.id;
         }) });
     }, revision);
@@ -572,7 +579,9 @@ export const desktopWorkToastClickCase = defineNativeCase({
     await browser.waitUntil(() => browser.execute(() => window.toastProbeAction === 'copy'), {
       timeout: commandMs, timeoutMsg: 'Clipboard action did not settle in the native Hub listener',
     });
-    assert.deepEqual(await browser.execute(() => window.toastProbeClick), { id: 'copy', generation: 0, intent: 'execute' });
+    const copied = await browser.execute(() => window.toastProbeClick);
+    assert.match(copied.foreground, /^\d+$/);
+    assert.deepEqual(copied, { id: 'copy', generation: 0, intent: 'execute', foreground: copied.foreground });
     assert.equal(await minimized(), true);
     await sendCards(browser, [{ ...card, id: 'activate', title: 'Activate probe' }]);
     await browser.switchToWindow(toast);
@@ -584,11 +593,22 @@ export const desktopWorkToastClickCase = defineNativeCase({
     await browser.waitUntil(() => browser.execute(() => window.toastProbeAction === 'activate'), {
       timeout: commandMs, timeoutMsg: 'Activation action did not settle in the native Hub listener',
     });
-    assert.deepEqual(await browser.execute(() => window.toastProbeClick), { id: 'activate', generation: 0, intent: 'execute' });
+    const activated = await browser.execute(() => window.toastProbeClick);
+    assert.match(activated.foreground, /^\d+$/);
+    assert.deepEqual(activated, { id: 'activate', generation: 0, intent: 'execute', foreground: activated.foreground });
     assert.equal(await minimized(), false);
+    // The synthetic renderer click exercises IPC and restoration without granting
+    // the fixture native mouse input or any special foreground eligibility.
+    const activation = await browser.execute(() => window.toastProbeActivation);
+    if ('foreground' in activation) {
+      assert.match(activation.foreground, /^[1-9]\d*$/);
+    } else {
+      assert.equal(activation.departed, false);
+      assert.match(activation.cause, /SetForegroundWindow returned/);
+    }
     await configure(browser, null, false, 1);
     return { position, bounds, middleAuxclickReachedNativeTransport: true, exactWindowsClipboardReadback: true,
-      remainedMinimized: true, restoredWhenEnabled: true };
+      remainedMinimized: true, restoredWhenEnabled: true, activation };
   },
 });
 

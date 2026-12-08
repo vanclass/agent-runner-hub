@@ -1,5 +1,6 @@
 mod chrome;
 
+use std::borrow::Cow;
 use tauri::async_runtime::{spawn_blocking, Mutex};
 use tauri::{Runtime, Url, WebviewWindow};
 
@@ -22,13 +23,18 @@ pub enum Interruption {
 #[derive(serde::Serialize)]
 pub struct BrowserFailure {
     code: &'static str,
-    cause: &'static str,
+    cause: Cow<'static, str>,
     submission_uncertain: bool,
 }
 
 impl BrowserFailure {
     const fn new(code: &'static str, cause: &'static str) -> Self {
-        Self { code, cause, submission_uncertain: false }
+        Self { code, cause: Cow::Borrowed(cause), submission_uncertain: false }
+    }
+
+    fn with_detail(mut self, detail: String) -> Self {
+        self.cause = format!("{} ({detail})", self.cause).into();
+        self
     }
 
     fn after_entry(mut self) -> Self {
@@ -42,6 +48,7 @@ pub async fn work_completion_url<R: Runtime>(
     window: WebviewWindow<R>,
     url: String,
     revision: Option<String>,
+    foreground: Option<String>,
 ) -> Result<BrowserActionOutcome, BrowserFailure> {
     if window.label() != "main" {
         return Err(BrowserFailure::new("WORK_POPUP_BROWSER_ORIGIN", "Expected the Hub main window"));
@@ -57,7 +64,9 @@ pub async fn work_completion_url<R: Runtime>(
             return Err(BrowserFailure::new("WORK_POPUP_BROWSER_MESSAGE", "Invalid publication text"));
         }
     }
-    run_browser_action(move || chrome::run(&url, revision.as_deref())).await
+    let expected = foreground.as_deref().and_then(|id| id.parse().ok())
+        .unwrap_or_else(crate::window_activation::foreground_id);
+    run_browser_action(move || chrome::run(&url, revision.as_deref(), expected)).await
 }
 
 async fn run_browser_action(
