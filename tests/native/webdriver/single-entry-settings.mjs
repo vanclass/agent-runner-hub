@@ -264,17 +264,32 @@ export function singleEntrySettingsCase(runnerRoot, allocation) {
         const admissionDeadline = performance.now() + startupMs;
         if (targetMismatch) {
           const code = 'TARGET_BINDING_MISMATCH';
+          let rejection;
           await hub.wait(async () => {
             const snapshot = await hub.observations.snapshot(assigned);
             const submissions = workSubmissions(snapshot);
             assert.ok(submissions.length <= 1);
             const request = submissions[0];
-            if (!request) return false;
-            const work = workObservations(snapshot).find(item => item.submission_request_id === request.id);
+            let work = request && workObservations(snapshot).find(item =>
+              item.submission_request_id === request.id && item.terminal);
+            if (!work) {
+              const mounted = await mountedRunner(browser, 'state');
+              if (mounted?.identity.session === assigned.session
+                && mounted.work?.origin === 'api'
+                && (!request || mounted.work.submission_request_id === request.id)) work = mounted.work;
+            }
             assert.ok(!work?.started_event_id, 'Mismatched Target started work');
-            return request.code === code || work?.terminal && work.code === code;
+            if (work?.terminal && work.code === code) {
+              assert.equal(work.admission, 'rejected');
+              assert.equal(work.work_id, null);
+              rejection = { requestId: work.submission_request_id, eventId: work.event_id };
+            } else if (request?.code === code && request.state === 'rejected') {
+              rejection = { requestId: request.id };
+            }
+            return !!rejection;
           }, 'Runner did not report its canonical Target binding mismatch');
-          return { ...evidence, ...await preservation(), mismatch: code };
+          assert.ok(apply.id < rejection.requestId, 'Expected configuration application before mismatch rejection');
+          return { ...evidence, ...await preservation(), mismatch: code, rejection };
         }
         let admitted, completed, release;
         await hub.wait(async () => {
