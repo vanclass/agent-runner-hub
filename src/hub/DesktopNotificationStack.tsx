@@ -42,22 +42,28 @@ function reportClientFailure(failure: 'listen' | 'ready' | 'region' | 'click') {
 function useCardRegions(host: React.RefObject<HTMLElement>, generation: number) {
   // Sync native hit coverage only when the visible card bounds change, including during animations.
   const last = useRef('');
+  const known = useRef(new Set<string>());
   const dispatchFailed = useRef(false);
   useLayoutEffect(() => {
     const element = host.current!;
     let frame = 0;
     function update() {
       const scale = devicePixelRatio;
-      const regions = Array.from(element.querySelectorAll('button'), button => {
+      const buttons = Array.from(element.querySelectorAll('button'));
+      // A newly shown card asks the native window to retake topmost order once, not on animation frames.
+      const ids = buttons.map(button => button.dataset.card ?? '');
+      const entered = ids.some(id => !known.current.has(id));
+      known.current = new Set(ids);
+      const regions = buttons.map(button => {
         const { left, top, right, bottom } = button.getBoundingClientRect();
         return { left: Math.round(left * scale), top: Math.round(top * scale),
           right: Math.round(right * scale), bottom: Math.round(bottom * scale),
           radius: Math.round(radius * scale) };
       });
       const next = JSON.stringify(regions);
-      if (next !== last.current) {
+      if (next !== last.current || entered) {
         last.current = next;
-        void invoke('desktop_notifications_region', { regions, generation }).then(() => {
+        void invoke('desktop_notifications_region', { regions, generation, entered }).then(() => {
           dispatchFailed.current = false;
         }, () => {
           if (!dispatchFailed.current) reportClientFailure('region');
@@ -135,7 +141,7 @@ function ToastCards({ state }: { state: DesktopToastState }) {
       const unavailable = Boolean(state.action) && !processing;
       const presentation = processing ? ' processing' : unavailable ? ' unavailable' : '';
       return <div className="work-toast-slot" key={card.id} style={{ bottom: index * (cardHeight + gap) }}>
-        <button type="button" className={'work-toast-card' + presentation + (dismissing ? ' dismissing' : '')}
+        <button type="button" data-card={card.id} className={'work-toast-card' + presentation + (dismissing ? ' dismissing' : '')}
           disabled={dismissing || Boolean(state.action)} onClick={() => click(card.id)}
           onAnimationEnd={event => {
             if (dismissing && event.target === event.currentTarget) {

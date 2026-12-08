@@ -8,7 +8,7 @@ import { accountUsageReadOnly, domainLocalAdd, runnerReadOnly } from '../../test
 import { rendererProbe } from '../../tests/native/webdriver/probe.mjs';
 import { languageCase } from '../../tests/native/webdriver/language.mjs';
 import { notificationSoundsCase, notificationSoundEventsCase } from '../../tests/native/webdriver/notification-sounds.mjs';
-import { desktopWorkToastsCase, desktopWorkToastClickCase, workloadExportToastCase } from '../../tests/native/webdriver/desktop-work-toasts.mjs';
+import { desktopWorkToastsCase, desktopWorkToastClickCase, desktopWorkToastZOrderCase, workloadExportToastCase } from '../../tests/native/webdriver/desktop-work-toasts.mjs';
 import { hubLogCase } from '../../tests/native/webdriver/hub-log.mjs';
 import { subagentRun } from '../../tests/native/webdriver/subagent.mjs';
 import { terminalCommands } from '../../tests/native/webdriver/terminal-presentation.mjs';
@@ -59,7 +59,7 @@ export async function runProbe(args, { smoke = false } = {}) {
   if (process.platform === 'win32') {
     cases.push(hubModalInteractions(runnerRoot));
     cases.push(accountUsageReadOnly(runnerRoot), runnerTabMenu(runnerRoot), instanceStorage(runnerRoot), desktopWorkToastsCase, desktopWorkToastClickCase,
-      workloadExportToastCase, workloadManagementCase(runnerRoot),
+      desktopWorkToastZOrderCase, workloadExportToastCase, workloadManagementCase(runnerRoot),
       workloadManagementCase(runnerRoot, 'workload-management-settlement'), workloadWarningsCase(runnerRoot),
       workloadActionsCase(runnerRoot), workloadActionsCase(runnerRoot, 'workload-reissue'),
       workloadActionsCase(runnerRoot, 'workload-recovery'), workloadActionsCase(runnerRoot, 'workload-issue-recovery'),

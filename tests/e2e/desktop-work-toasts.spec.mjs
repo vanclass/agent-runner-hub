@@ -8,7 +8,7 @@ test('desktop notification cards stay stacked, promote overflow and dismiss by s
     let next = 0;
     let state;
     window.toastFixture = {
-      ready: false, clicks: [], regions: [],
+      ready: false, clicks: [], regions: [], entered: [],
       processing(cardId) { this.update({ ...state, action: cardId ? { cardId } : null }); },
       useKorean() {
         this.update({ ...state, language: 'ko',
@@ -28,7 +28,11 @@ test('desktop notification cards stay stacked, promote overflow and dismiss by s
         if (name === 'plugin:event|listen') { listeners.set(args.handler, args.event); return args.handler; }
         if (name === 'plugin:event|unlisten') { listeners.delete(args.eventId); return; }
         if (name === 'desktop_notifications_ready') { window.toastFixture.ready = true; return; }
-        if (name === 'desktop_notifications_region') { window.toastFixture.regions = args.regions; return; }
+        if (name === 'desktop_notifications_region') {
+          window.toastFixture.regions = args.regions;
+          if (args.entered) window.toastFixture.entered.push(args.regions.length);
+          return;
+        }
         if (name === 'desktop_notifications_click') {
           window.toastFixture.clicks.push(args);
           window.toastFixture.update({ ...state, cards: state.cards.filter(
@@ -68,6 +72,9 @@ test('desktop notification cards stay stacked, promote overflow and dismiss by s
   const stableRegions = [{ left: 0, top: 105, right: 320, bottom: 195, radius: 6 },
     { left: 0, top: 7, right: 320, bottom: 97, radius: 6 }];
   await expect.poll(regions).toEqual(stableRegions);
+  // Only the dispatch that adds cards requests topmost ordering; animation frames do not.
+  const entered = () => page.evaluate(() => window.toastFixture.entered);
+  expect(await entered()).toEqual([2]);
 
   await page.evaluate(() => window.toastFixture.processing('work-1'));
   const spinner = cards.first().locator('.work-toast-spinner');
@@ -107,12 +114,14 @@ test('desktop notification cards stay stacked, promote overflow and dismiss by s
   await page.setViewportSize({ width: 320, height: 195 });
   await expect.poll(positions).toEqual([105, 7]);
   await page.evaluate(() => window.toastFixture.processing(null));
+  const beforePromotion = (await entered()).length;
   await expect(cards.first().locator('time')).toBeVisible();
   await expect(cards.last()).toBeEnabled();
   await cards.first().click();
   await expect.poll(positions).toEqual([105, 7]);
   await expect(cards.last()).toContainText('Review');
   await expect(cards.last()).toContainText('Direct Run');
+  expect((await entered()).slice(beforePromotion)).toEqual([2]);
   expect(await page.evaluate(() => window.toastFixture.clicks))
     .toEqual([{ id: 'work-1', generation: 0 }]);
   await page.evaluate(() => window.toastFixture.useKorean());

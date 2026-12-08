@@ -69,6 +69,177 @@ const sendCards = (browser, cards) =>
     payload: { theme: 'light', language: 'en', generation: 0, cards },
   });
 
+// Fixture-owned overlapping windows and native observations of the real popup HWND.
+// Coordinates are physical pixels on a per-monitor DPI aware UI thread.
+const zOrderSource = String.raw`
+using System; using System.Collections.Generic; using System.Drawing; using System.Runtime.InteropServices;
+using System.Text; using System.Threading; using System.Windows.Forms;
+public static class ToastZOrder {
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+  [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+  delegate bool EnumProc(IntPtr hwnd, IntPtr data);
+  [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+  [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc proc, IntPtr data);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int count);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+  [DllImport("user32.dll")] static extern IntPtr GetWindowLongPtrW(IntPtr hwnd, int index);
+  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
+  [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hwnd, uint command);
+  [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(POINT point);
+  [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
+  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
+  [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
+  [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr hwnd);
+  class Cover : Form {
+    public bool Quiet;
+    protected override bool ShowWithoutActivation { get { return Quiet; } }
+  }
+  static readonly Dictionary<string, Cover> covers = new Dictionary<string, Cover>();
+  static Control ui;
+  static string Hex(IntPtr hwnd) { return hwnd.ToInt64().ToString(); }
+  static bool Above(IntPtr upper, IntPtr lower) {
+    for (var next = GetWindow(upper, 2); next != IntPtr.Zero; next = GetWindow(next, 2)) if (next == lower) return true;
+    return false;
+  }
+  static IntPtr Root(int x, int y) { return GetAncestor(WindowFromPoint(new POINT { X = x, Y = y }), 2); }
+  static string Pixel(int x, int y) {
+    using (var bitmap = new Bitmap(1, 1)) {
+      using (var graphics = Graphics.FromImage(bitmap)) graphics.CopyFromScreen(x, y, 0, 0, new Size(1, 1));
+      var color = bitmap.GetPixel(0, 0);
+      return color.R + "," + color.G + "," + color.B;
+    }
+  }
+  static string Find(uint pid, long main) {
+    var found = new List<IntPtr>();
+    EnumWindows((hwnd, data) => {
+      uint owner; GetWindowThreadProcessId(hwnd, out owner);
+      var title = new StringBuilder(256); GetWindowText(hwnd, title, 256);
+      if (owner == pid && hwnd.ToInt64() != main && title.ToString() == "AgentRunnerHub") found.Add(hwnd);
+      return true;
+    }, IntPtr.Zero);
+    if (found.Count != 1) throw new Exception("Expected one notification popup HWND, found " + found.Count);
+    return "{\"hwnd\":" + Hex(found[0]) + "}";
+  }
+  static string Show(string name, bool topmost, bool activate, int left, int top, int right, int bottom) {
+    Cover cover;
+    if (!covers.TryGetValue(name, out cover)) {
+      cover = new Cover { FormBorderStyle = FormBorderStyle.None, StartPosition = FormStartPosition.Manual,
+        Text = "Hub popup Z-order fixture " + name, BackColor = topmost ? Color.Cyan : Color.Magenta };
+      covers[name] = cover;
+    }
+    cover.Quiet = !activate;
+    cover.Bounds = new Rectangle(left, top, right - left, bottom - top);
+    cover.Show();
+    if (topmost) SetWindowPos(cover.Handle, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);
+    return Activate(name, activate);
+  }
+  static string Activate(string name, bool activate) {
+    var hwnd = covers[name].Handle;
+    if (activate) { covers[name].Activate(); SetForegroundWindow(hwnd); }
+    else SetWindowPos(hwnd, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);
+    return "{\"hwnd\":" + Hex(hwnd) + ",\"foreground\":" + (GetForegroundWindow() == hwnd ? "true" : "false") + "}";
+  }
+  static string Observe(long value) {
+    var toast = new IntPtr(value);
+    RECT rect; GetWindowRect(toast, out rect);
+    var scale = GetDpiForWindow(toast) / 96.0;
+    var ex = GetWindowLongPtrW(toast, -20).ToInt64();
+    int x = (rect.Left + rect.Right) / 2, y = rect.Bottom - (int)Math.Round(45 * scale), gap = rect.Top + (int)Math.Round(10 * scale);
+    var above = new StringBuilder();
+    foreach (var entry in covers) {
+      if (!entry.Value.Visible) continue;
+      above.Append(above.Length > 0 ? "," : "").Append("\"" + entry.Key + "\":" + (Above(toast, entry.Value.Handle) ? "true" : "false"));
+    }
+    var foreground = GetForegroundWindow();
+    return "{\"visible\":" + (IsWindowVisible(toast) ? "true" : "false")
+      + ",\"topmost\":" + ((ex & 0x8) != 0 ? "true" : "false")
+      + ",\"noactivate\":" + ((ex & 0x08000000) != 0 ? "true" : "false")
+      + ",\"toolwindow\":" + ((ex & 0x80) != 0 ? "true" : "false")
+      + ",\"rect\":[" + rect.Left + "," + rect.Top + "," + rect.Right + "," + rect.Bottom + "]"
+      + ",\"cardHit\":" + (Root(x, y) == toast ? "true" : "false") + ",\"cardPixel\":\"" + Pixel(x, y) + "\""
+      + ",\"besidePixel\":\"" + Pixel(rect.Left - 20, y) + "\""
+      + ",\"gapRoot\":" + Hex(Root(rect.Left + 20, gap)) + ",\"gapPixel\":\"" + Pixel(rect.Left + 20, gap) + "\""
+      + ",\"foreground\":" + Hex(foreground) + ",\"foregroundIsPopup\":" + (foreground == toast ? "true" : "false")
+      + ",\"above\":{" + above + "}}";
+  }
+  static string Execute(string line) {
+    var parts = line.Split(' ');
+    switch (parts[0]) {
+      case "find": return Find(uint.Parse(parts[1]), long.Parse(parts[2]));
+      case "show": return Show(parts[1], parts[2] == "1", parts[3] == "1", int.Parse(parts[4]), int.Parse(parts[5]),
+        int.Parse(parts[6]), int.Parse(parts[7]));
+      case "activate": return Activate(parts[1], parts[2] == "1");
+      case "observe": return Observe(long.Parse(parts[1]));
+      default: throw new Exception("Unknown fixture command");
+    }
+  }
+  public static void Run() {
+    SetThreadDpiAwarenessContext(new IntPtr(-4));
+    ui = new Control(); ui.CreateControl(); var handle = ui.Handle;
+    var reader = new Thread(() => {
+      string line;
+      while ((line = Console.In.ReadLine()) != null && line != "exit") {
+        string reply;
+        try { reply = (string)ui.Invoke(new Func<string>(() => Execute(line))); }
+        catch (Exception error) { reply = "{\"error\":\"" + error.GetBaseException().Message.Replace("\"", "'") + "\"}"; }
+        Console.Out.WriteLine(reply); Console.Out.Flush();
+      }
+      ui.BeginInvoke(new Action(Application.ExitThread));
+    });
+    reader.IsBackground = true;
+    reader.Start();
+    Console.Out.WriteLine("{\"ready\":true}"); Console.Out.Flush();
+    Application.Run();
+    foreach (var cover in covers.Values) cover.Close();
+  }
+}`;
+
+async function zOrderFixture() {
+  const script = `$ErrorActionPreference = 'Stop'
+    Add-Type -TypeDefinition $env:HUB_ZORDER_SOURCE -ReferencedAssemblies System.Windows.Forms, System.Drawing
+    [ToastZOrder]::Run()`;
+  // The exact child handle is the only cleanup target.
+  const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-EncodedCommand',
+    Buffer.from(script, 'utf16le').toString('base64')], {
+    env: { ...process.env, HUB_ZORDER_SOURCE: zOrderSource }, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  const exit = once(child, 'close').then(([code]) => code, () => null);
+  const replies = [];
+  let waiting = null, buffered = '', stderr = '';
+  child.stderr.on('data', chunk => { stderr += chunk; });
+  child.stdout.on('data', chunk => {
+    buffered += chunk;
+    for (let index; (index = buffered.indexOf('\n')) >= 0; buffered = buffered.slice(index + 1)) {
+      replies.push(JSON.parse(buffered.slice(0, index)));
+      if (waiting) { waiting(); waiting = null; }
+    }
+  });
+  async function reply() {
+    const deadline = Date.now() + commandMs * 3;
+    while (!replies.length) {
+      if (child.exitCode !== null || Date.now() > deadline) {
+        throw new BlockedPrerequisite('Native Z-order fixture unavailable: ' + stderr.trim().slice(0, 400));
+      }
+      await new Promise(resolve => { waiting = resolve; setTimeout(resolve, pollMs); });
+    }
+    const value = replies.shift();
+    if (value.error) throw new Error('Native Z-order fixture: ' + value.error);
+    return value;
+  }
+  await reply();
+  const request = line => { child.stdin.write(line + '\n'); return reply(); };
+  return {
+    request,
+    async close() {
+      child.stdin.end('exit\n');
+      const code = await Promise.race([exit, new Promise(resolve => setTimeout(() => resolve('timeout'), commandMs))]);
+      if (code === 'timeout') { child.kill(); await exit; throw new Error('Native Z-order fixture did not exit'); }
+    },
+  };
+}
+
 async function verifyWindowsClipboard(revision, click) {
   // Keep previous clipboard data in the STA process. Only an exact test value permits restoration.
   const script = `
@@ -238,7 +409,7 @@ export const desktopWorkToastsCase = defineNativeCase({
     try {
       for (let left = -300; left < -295; left++) {
         await command(browser, 'desktop_notifications_region', {
-          regions: [{ left, top: 0, right: left + 20, bottom: 20, radius: 6 }], generation: 1,
+          regions: [{ left, top: 0, right: left + 20, bottom: 20, radius: 6 }], generation: 1, entered: false,
         });
       }
     } finally {
@@ -257,7 +428,7 @@ export const desktopWorkToastsCase = defineNativeCase({
     await browser.switchToWindow(toast);
     try {
       const region = (left) => command(browser, 'desktop_notifications_region', {
-        regions: [{ left, top: 0, right: left + 20, bottom: 20, radius: 6 }], generation: 1,
+        regions: [{ left, top: 0, right: left + 20, bottom: 20, radius: 6 }], generation: 1, entered: false,
       });
       await region(0);
       await browser.switchToWindow('main');
@@ -399,5 +570,95 @@ export const desktopWorkToastClickCase = defineNativeCase({
     assert.equal(await minimized(), false);
     await configure(browser, null, false, 1);
     return { position, bounds, exactWindowsClipboardReadback: true, remainedMinimized: true, restoredWhenEnabled: true };
+  },
+});
+
+async function nativeState(fixture, toastHwnd, accept, message) {
+  let state;
+  const deadline = Date.now() + commandMs;
+  do {
+    state = await fixture.request('observe ' + toastHwnd);
+    if (accept(state)) return state;
+    await new Promise(resolve => setTimeout(resolve, pollMs));
+  } while (Date.now() < deadline);
+  throw new Error(message + ': ' + JSON.stringify(state));
+}
+
+export const desktopWorkToastZOrderCase = defineNativeCase({
+  id: 'desktop-work-toast-zorder',
+  presentation: 'nonactivating',
+  ready,
+  async run() {},
+  async observe(browser, snapshot) {
+    const { pid, hwnd: main } = await snapshot();
+    const card = (id, title) => ({ id, title, heading: 'Task Published', marker: 'idle', completedAt: Date.now() });
+    await configure(browser, null);
+    await openToasts(browser);
+    const fixture = await zOrderFixture();
+    try {
+      const { hwnd: toastHwnd } = await fixture.request(`find ${pid} ${main}`);
+      const hidden = await fixture.request('observe ' + toastHwnd);
+      assert.equal(hidden.visible, false, 'Popup must stay hidden before cards');
+      const [left, top, right, bottom] = hidden.rect;
+      const area = `${left - 40} ${top + Math.round((bottom - top) / 2)} ${right + 40} ${bottom + 20}`;
+      // The card pixel must differ from the fixture window composited just beside the popup.
+      const covered = (state, name) => state.visible && state.cardHit && state.above[name] === true
+        && state.cardPixel !== state.besidePixel;
+      const unchanged = (state, previous) => assert.equal(state.foreground, previous, 'Popup display changed the foreground window');
+      const steps = {};
+
+      // An ordinary application window overlaps the popup area and is active before the first card.
+      const ordinary = await fixture.request(`show ordinary 0 1 ${area}`);
+      let foreground = (await fixture.request('observe ' + toastHwnd)).foreground;
+      await sendCards(browser, [card('first', 'Initial display')]);
+      steps.initial = await nativeState(fixture, toastHwnd, state => covered(state, 'ordinary'),
+        'Initial popup display was not above the active application window');
+      unchanged(steps.initial, foreground);
+      assert.deepEqual(steps.initial.rect, hidden.rect, 'Popup geometry changed');
+
+      // Switching between ordinary application windows must not obscure the displayed popup.
+      const other = await fixture.request(`show switch 0 1 ${area}`);
+      const back = await fixture.request('activate ordinary 1');
+      steps.switched = await nativeState(fixture, toastHwnd, state => covered(state, 'ordinary') && state.above.switch === true,
+        'Application switching obscured the popup');
+      steps.activation = { ordinary: ordinary.foreground, switch: other.foreground, back: back.foreground };
+
+      // A topmost-band application window placed above the visible popup, then another card arrives.
+      await fixture.request(`show topmost 1 0 ${area}`);
+      steps.competitor = await fixture.request('observe ' + toastHwnd);
+      assert.equal(steps.competitor.above.topmost, false, 'Fixture topmost window did not cover the popup');
+      foreground = steps.competitor.foreground;
+      await sendCards(browser, [card('first', 'Initial display'), card('second', 'Added card')]);
+      steps.added = await nativeState(fixture, toastHwnd, state => covered(state, 'topmost'),
+        'Added card did not restore topmost ordering for the visible popup');
+      unchanged(steps.added, foreground);
+      assert.deepEqual(steps.added.rect, hidden.rect, 'Added card changed popup geometry');
+
+      // Hide, let the competitor take the top of the band again, then reuse the same window.
+      await sendCards(browser, []);
+      await nativeState(fixture, toastHwnd, state => !state.visible, 'Popup did not hide without cards');
+      await fixture.request('activate topmost 0');
+      foreground = (await fixture.request('observe ' + toastHwnd)).foreground;
+      await sendCards(browser, [card('third', 'Shown again')]);
+      steps.reshown = await nativeState(fixture, toastHwnd, state => covered(state, 'topmost') && state.above.ordinary === true,
+        'Reused popup was not above application windows');
+      unchanged(steps.reshown, foreground);
+      assert.deepEqual(steps.reshown.rect, hidden.rect, 'Reshown popup changed geometry');
+
+      for (const [name, state] of Object.entries(steps)) {
+        if (!state.rect) continue;
+        assert.equal(state.foregroundIsPopup, false, `Popup became foreground at ${name}`);
+        assert.equal(state.noactivate, true, `Popup lost WS_EX_NOACTIVATE at ${name}`);
+        assert.equal(state.toolwindow, true, `Popup lost WS_EX_TOOLWINDOW at ${name}`);
+        if (name !== 'competitor') {
+          assert.equal(state.topmost, true, `Popup lost WS_EX_TOPMOST at ${name}`);
+          assert.notEqual(state.gapRoot, toastHwnd, `Gap above the cards captured input at ${name}`);
+        }
+      }
+      return { toastHwnd, rect: hidden.rect, ...steps };
+    } finally {
+      await fixture.close();
+      await configure(browser, null, false, 1);
+    }
   },
 });

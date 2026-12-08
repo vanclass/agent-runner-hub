@@ -148,7 +148,8 @@ fn position<R: Runtime>(app: &AppHandle<R>, settings: &PopupSettings, toast: HWN
         succeeded(app, "position-window");
         return true;
     }
-    let moved = unsafe { SetWindowPos(toast, HWND_TOPMOST, x, y, width, height, SWP_NOACTIVATE) };
+    // Geometry only; topmost ordering belongs to display and card entry.
+    let moved = unsafe { SetWindowPos(toast, null_mut(), x, y, width, height, SWP_NOACTIVATE | SWP_NOZORDER) };
     if moved == 0 {
         report(app, PopupFailure { operation: "position-window", code: "WORK_POPUP_POSITION_FAILED",
             cause: win32_cause("SetWindowPos"), display, monitor: monitor_name });
@@ -338,7 +339,8 @@ pub fn desktop_notification_displays<R: Runtime>(window: Window<R>) -> Result<Ve
 }
 
 #[tauri::command]
-pub fn desktop_notifications_region<R: Runtime>(window: Window<R>, regions: Vec<CardRect>, generation: u32) -> Result<(), String> {
+pub fn desktop_notifications_region<R: Runtime>(window: Window<R>, regions: Vec<CardRect>, generation: u32,
+    entered: bool) -> Result<(), String> {
     require_toast(&window)?;
     let toast = window.clone();
     window.run_on_main_thread(move || {
@@ -349,11 +351,26 @@ pub fn desktop_notifications_region<R: Runtime>(window: Window<R>, regions: Vec<
             failed(app, "apply-region", "WORK_POPUP_HWND_UNAVAILABLE", "Toast window handle unavailable");
             return;
         };
-        if unsafe { IsWindowVisible(hwnd.0) } == 0 && !regions.is_empty() {
+        let shown = unsafe { IsWindowVisible(hwnd.0) } != 0;
+        if !shown && !regions.is_empty() {
             if !position(app, &settings, hwnd.0) { return; }
         }
+        // Showing orders the window itself; a card entering a visible stack needs one explicit raise.
+        let raise = shown && entered && !regions.is_empty();
         apply_shape(app, hwnd.0, regions, settings.display);
+        if raise { order_topmost(app, hwnd.0, settings.display); }
     }).map_err(|e| e.to_string())
+}
+
+fn order_topmost<R: Runtime>(app: &AppHandle<R>, hwnd: HWND, display: Option<u32>) {
+    if unsafe { SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE) } != 0 {
+        succeeded(app, "order-window");
+        return;
+    }
+    let monitor = app.get_webview_window(TOASTS).and_then(|win| win.current_monitor().ok().flatten())
+        .and_then(|monitor| monitor.name().and_then(|name| displays::display_name(name)));
+    report(app, PopupFailure { operation: "order-window", code: "WORK_POPUP_ZORDER_FAILED",
+        cause: win32_cause("SetWindowPos topmost"), display, monitor });
 }
 
 fn apply_shape<R: Runtime>(app: &AppHandle<R>, hwnd: HWND, regions: Vec<CardRect>, display: Option<u32>) {
@@ -416,10 +433,11 @@ fn shape(hwnd: HWND, cards: Vec<CardRect>) -> Result<(), String> {
         }
         SWP_SHOWWINDOW | SWP_FRAMECHANGED
     } else {
-        SWP_HIDEWINDOW
+        SWP_HIDEWINDOW | SWP_NOZORDER
     };
-    if unsafe { SetWindowPos(hwnd, null_mut(), 0, 0, 0, 0,
-        SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | visibility) } == 0 {
+    // Each display, including reuse after hiding, re-enters the top of the topmost band.
+    if unsafe { SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+        SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | visibility) } == 0 {
         return Err(win32_cause(if visible { "SetWindowPos show" } else { "SetWindowPos hide" }));
     }
     result
