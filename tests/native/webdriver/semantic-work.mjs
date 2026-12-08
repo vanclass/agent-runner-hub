@@ -70,10 +70,11 @@ async function geometry(browser) {
 }
 
 // One explicit harmless Provider instruction; inherit the verified startup account/model.
-async function semanticWork(browser, hub, connection, workRoot, route, presentation, popupMode, completionOnly = false) {
+async function semanticWork(browser, hub, connection, workRoot, route, presentation, popupMode,
+  { primaryDisplayOnly = false, expectedOutcome = 'succeeded', preconfigured = false, snapshot: nativeSnapshot } = {}) {
   const { terminal } = hub;
   const single = route === 'single-entry';
-  const backgroundToast = popupMode === 'background' && !completionOnly;
+  const backgroundToast = popupMode === 'background';
   const quick = route === 'runner-quick';
   const surface = single ? 'single-entry' : 'runner';
   let canonicalConfig;
@@ -82,9 +83,9 @@ async function semanticWork(browser, hub, connection, workRoot, route, presentat
       canonicalConfig = await mountedRunner(browser, 'quick-state', connection.session);
       return canonicalConfig?.current?.account && canonicalConfig.model_catalog_status === 'available';
     }, 'The assigned-work probe needs the startup Account and Model catalog from Hub');
-  } else ({ result: { reply: canonicalConfig } } = await inspection(browser, connection));
+  } else if (!preconfigured) ({ result: { reply: canonicalConfig } } = await inspection(browser, connection));
   const quickSettings = quick ? await quickDirect(browser, hub, connection, workRoot) : undefined;
-  if (!quick) {
+  if (!quick && !preconfigured) {
     await hub.selectProviderAccount(canonicalConfig.effective.agent_id, canonicalConfig.current.account);
     let mode;
     await hub.wait(async () => {
@@ -118,7 +119,7 @@ async function semanticWork(browser, hub, connection, workRoot, route, presentat
     const { observation } = await hub.observations.snapshot(connection);
     assert.equal(observation.selection.next_reasoning_effort ?? observation.selection.reasoning_effort, model.reasoning_effort);
   }
-  const instruction = completionOnly
+  const instruction = primaryDisplayOnly
     ? 'Reply with exactly HUB_CLAUDE_WORK_OK. Do not use tools or change files or settings.'
     : single
     ? 'Reply HUB_SINGLE_ENTRY_ACCEPTANCE. No tools or file/settings changes.'
@@ -136,7 +137,7 @@ async function semanticWork(browser, hub, connection, workRoot, route, presentat
   const priorSnapshots = await Promise.all(observedSessions.map(id => observeSession(browser, id)));
   const priorBySession = new Map(observedSessions.map((id, index) =>
     [id, new Set(workSubmissions(priorSnapshots[index]).map(result => result.id))]));
-  const checkSidebar = !single && !quick && !presentation && !completionOnly && !backgroundToast;
+  const checkSidebar = !single && !quick && !presentation && !primaryDisplayOnly && !backgroundToast;
   if (checkSidebar) await browser.execute(tab => {
     const row = [...document.querySelectorAll('.runner-row')].find(row => row.dataset.runnerId === tab);
     const states = [];
@@ -149,10 +150,11 @@ async function semanticWork(browser, hub, connection, workRoot, route, presentat
     observer.observe(row, { subtree: true, attributes: true, childList: true, attributeFilter: ['class'] });
     window.__sidebarWork = { states, observer };
   }, connection.tab);
-  const popup = popupMode ? await prepareRunnerToast(browser, hub, popupMode, completionOnly) : undefined;
+  const popup = popupMode ? await prepareRunnerToast(browser, hub, popupMode, primaryDisplayOnly) : undefined;
   const tabName = popup ? await browser.execute(id => [...document.querySelectorAll('.runner-row')]
     .find(row => row.dataset.runnerId === id)?.querySelector('.runner-name').textContent, connection.tab) : undefined;
   const originatingTab = connection.tab;
+  const foregroundBefore = await nativeSnapshot?.();
   await hub.submit(surface);
   const entered = presentation ? await geometry(browser) : undefined;
   connection = await visibleConnection(browser);
@@ -205,9 +207,9 @@ async function semanticWork(browser, hub, connection, workRoot, route, presentat
     throw new UnverifiedObservation(error.message);
   });
   if (!submitted) throw new UnverifiedObservation('Original work admission was not observed; do not resubmit');
-  assert.equal(completed.outcome, 'succeeded', 'Actual read-only Provider work must succeed');
+  assert.equal(completed.outcome, expectedOutcome, 'Unexpected authoritative Work outcome');
   const settlement = { originalRequestId: submitted.id, started: completed.started_event_id,
-    outcome: completed.outcome, identity };
+    outcome: completed.outcome, workId: completed.work_id, identity };
   if (popup) {
     try {
       let unreadCompletion;
@@ -223,13 +225,24 @@ async function semanticWork(browser, hub, connection, workRoot, route, presentat
             'Popup title must uniquely identify the originating Runner tab');
           unreadCompletion = { tab: origin.id, selectedView: 'single-entry', selector: '.unread-completion' };
           return true;
-        }, 'Inactive originating Runner did not display its unread completion marker');
+        }, 'Inactive originating Runner did not display its unread Work marker');
       }
-      const observedPopup = await verifyRunnerToast(browser, popup, { tabName });
-      return { ...settlement, ...(unreadCompletion && { unreadCompletion, workId: completed.work_id }), popup: observedPopup };
+      const language = primaryDisplayOnly ? await browser.execute(() => document.documentElement.lang) : undefined;
+      const headings = language === 'ko' ? ['작업 완료', '작업 중단'] : ['Work Completed', 'Work Interrupted'];
+      const heading = primaryDisplayOnly ? headings[expectedOutcome === 'failed' ? 1 : 0] : undefined;
+      const observedPopup = await verifyRunnerToast(browser, popup, { tabName, heading });
+      const after = await nativeSnapshot?.();
+      if (foregroundBefore) {
+        assert.ok(foregroundBefore.foreground && foregroundBefore.foregroundAbove,
+          'A foreground application must be above the Hub before submission');
+        assert.equal(after.foreground, foregroundBefore.foreground, 'The foreground application changed during Work');
+        assert.equal(after.activationObserved, false, 'A Hub window acquired foreground activation');
+      }
+      return { ...settlement, unreadCompletion, popup: observedPopup,
+        ...(foregroundBefore && { foregroundPreserved: after.foreground }) };
     } catch (error) {
-      if (!completionOnly) throw error;
-      throw new UnverifiedObservation('Work succeeded but popup observation failed: '
+      if (!primaryDisplayOnly) throw error;
+      throw new UnverifiedObservation('Work settled but popup observation failed: '
         + JSON.stringify(settlement) + '. ' + error.message);
     }
   }
@@ -329,9 +342,9 @@ async function semanticWork(browser, hub, connection, workRoot, route, presentat
     accountAndModel: single ? 'explicit Single Entry choices verified before admission' : 'inherited from verified canonical startup configuration' };
 }
 
-export function runnerToastCase(runnerRoot, workRoot, mode, provider, directRoot) {
+export function runnerToastCase(runnerRoot, workRoot, mode, provider, directRoot, expectedOutcome = 'succeeded') {
   const displayed = mode !== 'disabled';
-  const exercise = async browser => {
+  const exercise = async (browser, snapshot) => {
     const hub = new HubActions(browser);
     try {
       await hub.addRunner();
@@ -346,7 +359,12 @@ export function runnerToastCase(runnerRoot, workRoot, mode, provider, directRoot
       try {
         const savedRootValid = preference && await stat(preference.root).then(info => info.isDirectory(), () => false);
         const root = directRoot ?? (savedRootValid ? preference.root : workRoot);
-        if (preference) {
+        const { observation } = await hub.observations.snapshot(connection);
+        const location = observation?.context_location;
+        const preconfigured = savedRootValid && root === preference.root && observation?.run_mode === 'pure-direct-run'
+          && location?.kind === 'direct_root'
+          && location.path.replaceAll('\\', '/').toLowerCase() === root.replaceAll('\\', '/').toLowerCase();
+        if (preference && !preconfigured) {
           const { result } = await planRequest(browser, connection, { run_mode: 'pure-direct-run', root });
           const plan = result.reply;
           const impact = plan?.impact?.direct_root_preference;
@@ -356,12 +374,13 @@ export function runnerToastCase(runnerRoot, workRoot, mode, provider, directRoot
           }
           if (impact !== 'unchanged' && !(impact === 'official_owner_update' && root === preference.root)) {
             throw new BlockedPrerequisite('Runner did not plan a preference-preserving selection for ' + root
-              + ' (direct_root_preference: ' + impact + '). In Hub Quick Settings, select Pure Direct Run '
-              + 'and apply an existing directory you want to keep as the Direct Root.');
+              + ' (direct_root_preference: ' + impact + '). Use an isolated Runner with this Root already configured.');
           }
           assert.deepEqual(await readFile(preference.file), preference.bytes, 'Shared Direct Root preference changed during preflight');
         }
-        const evidence = await semanticWork(browser, hub, connection, root, 'runner', false, mode, provider === 'claude');
+        const evidence = await semanticWork(browser, hub, connection, root, 'runner', false, mode,
+          { primaryDisplayOnly: provider === 'claude', expectedOutcome, preconfigured,
+            snapshot: provider === 'claude' ? snapshot : undefined });
         return { ...evidence, provider: selection.agent_id, runMode: 'pure-direct-run' };
       } finally {
         if (preference) assert.deepEqual(await readFile(preference.file), preference.bytes, 'Shared Direct Root preference changed');
