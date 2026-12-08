@@ -66,6 +66,8 @@ Standby promotion and eligible idle reuse filter candidates by the requested Pro
 
 The assignment holds the configuration lock through immediate Provider selection, plan/apply, and verification. Explicit settings must match authenticated observations before references are admitted. Confirmation, partial application, unknown outcomes and mismatches keep the instruction recoverable and unsent. Runner owns consent and any Direct Root preference commit. Task and Issue Run instructions retain their original text, including Target metadata, for Runner admission. Commands and Brief keep their existing delivery paths.
 
+The [Windows Single Entry settings probes](../../tools/native-probe/README.md#actual-hub-cases-and-explicit-selection) check the exact assigned session, its captured settings and its completed apply receipt before work dispatch. They exercise fresh launch with an ineligible standby and promotion of a compatible standby. The separate `single-entry-work` case covers idle reuse.
+
 ## Restoring saved Runner tabs
 
 Initial Hub startup gives each automatically opened saved tab one opportunity to restore its non-Target requests, provided the tab has no retained workload reference. This opportunity belongs to the first process and connection. Runner launch outside that startup pass, reconnect, replacement, promotion and work submission carry no restoration authority. Explicit work or configuration supersedes pending startup restoration.

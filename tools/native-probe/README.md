@@ -103,6 +103,17 @@ completed configuration receipt with work admission. The separately selected `se
 and `single-entry-work-presentation` repeat the corresponding work to check xterm
 output, instruction retention and composer layout.
 
+On Windows, select `single-entry-settings-fresh` and
+`single-entry-settings-promotion` with the same `--runner-root` argument.
+Both use the configured startup Provider, Account and Model, an advertised
+alternate reasoning effort, and the existing saved Direct Root. The Root must
+be a usable directory. The fresh case requests a different Direct-family mode so
+the ready standby is ineligible. The promotion case requires a Direct-family
+startup mode so the matching standby can accept the read-only instruction.
+Each probe checks allocation identity, the completed configuration receipt
+before work dispatch, canonical work start and successful release, and settings
+isolation. Missing prerequisites block submission.
+
 `video-reference-input` uses the installed Runner and its startup account.
 Pass `--attachment-video <absolute fixture MP4 path>`. The probe stages a video
 and a TypeScript file, then checks full-media and ordinary reference receipts and

@@ -17,6 +17,7 @@ import { parallelRecoveryCase, runnerToastCase, semanticWorkCase } from '../../t
 import { replayProvenanceCase } from '../../tests/native/webdriver/runner-replay-provenance.mjs';
 import { claudeResumptionCase } from '../../tests/native/webdriver/claude-resumption.mjs';
 import { singleEntryIssueCase } from '../../tests/native/webdriver/single-entry-issue.mjs';
+import { singleEntrySettingsCase } from '../../tests/native/webdriver/single-entry-settings.mjs';
 import { issueSidebarLifecycle } from '../../tests/native/webdriver/issue-sidebar-lifecycle.mjs';
 import { domInteractions } from '../../tests/native/webdriver/dom-interactions.mjs';
 import { attachmentTileCase, attachmentWorkCase, videoReferenceCase } from '../../tests/native/webdriver/attachment-work.mjs';
@@ -57,6 +58,7 @@ export async function runProbe(args, { smoke = false } = {}) {
     hubLogCase(runnerRoot), hubLogCase(runnerRoot, true), subagentRun(runnerRoot), terminalCommands(runnerRoot), terminalCommands(runnerRoot, true),
     configurationPresentation(runnerRoot), domInteractions, notificationSoundsCase, notificationSoundEventsCase(runnerRoot)];
   if (process.platform === 'win32') {
+    cases.push(...['fresh', 'promotion'].map(path => singleEntrySettingsCase(runnerRoot, path)));
     cases.push(hubModalInteractions(runnerRoot));
     cases.push(accountUsageReadOnly(runnerRoot), runnerTabMenu(runnerRoot), instanceStorage(runnerRoot), desktopWorkToastsCase, desktopWorkToastClickCase,
       desktopWorkToastZOrderCase, workloadExportToastCase, workloadManagementCase(runnerRoot),
