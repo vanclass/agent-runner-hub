@@ -131,6 +131,12 @@ fn activate_window(hwnd: HWND, deadline: Instant) -> bool {
     }
 }
 
+fn foreground_matches(hwnd: HWND) -> Option<bool> {
+    let foreground = unsafe { GetForegroundWindow() };
+    if !unsafe { IsWindow(Some(hwnd)).as_bool() } { return Some(false); }
+    (!foreground.is_invalid()).then_some(foreground == hwnd)
+}
+
 fn is_target(observed: &Url, target: &Url) -> bool {
     match conversation(target) {
         Some(chat) => conversation(observed) == Some(chat),
@@ -169,6 +175,7 @@ fn selected_address_matches(
     target: &Url,
     renderer_matches: impl FnOnce() -> Option<bool>,
 ) -> Option<bool> {
+    if !editing && temporary_address(address) { return None; }
     let displayed = displayed_address_matches(address, target);
     if !editing {
         return displayed.or_else(renderer_matches);
@@ -181,6 +188,10 @@ fn selected_address_matches(
         return renderer_matches().filter(|matches| *matches);
     }
     None
+}
+
+fn temporary_address(address: &str) -> bool {
+    matches!(address, "" | "about:blank") || address.starts_with("chrome-error:")
 }
 
 const UIA_FAILED: BrowserFailure = BrowserFailure::new(
@@ -225,6 +236,21 @@ fn selected(tab: &IUIAutomationSelectionItemPattern) -> Option<bool> {
 fn select_tab(tab: &IUIAutomationSelectionItemPattern) -> Option<()> {
     unsafe { tab.Select().ok() }
 }
+
+#[derive(Clone)]
+struct ChromeTab {
+    element: IUIAutomationElement,
+    selection: IUIAutomationSelectionItemPattern,
+}
+
+enum TabSearch<T> {
+    Found(T),
+    Absent,
+    Incomplete,
+    Departed,
+}
+
+type ChromeDestination = (HWND, IUIAutomationElement, ChromeTab);
 
 struct Apartment;
 impl Drop for Apartment {
@@ -311,25 +337,29 @@ impl Automation {
         Some(windows)
     }
 
-    fn matching_window(&self, url: &Url) -> Result<Option<(HWND, IUIAutomationElement)>, BrowserFailure> {
-        let windows = self.chrome_windows().ok_or(TAB_UNAVAILABLE)?;
+    fn matching_window(&self, url: &Url) -> Result<TabSearch<ChromeDestination>, BrowserFailure> {
+        let Some(windows) = self.chrome_windows() else { return Ok(TabSearch::Incomplete); };
         let deadline = Instant::now() + DISCOVERY_WAIT;
         for (hwnd, window) in &windows {
-            if Instant::now() >= deadline { return Err(TAB_UNAVAILABLE); }
-            if self.address_matches(window, url) == Some(true) {
-                return Ok(Some((*hwnd, window.clone())));
+            if Instant::now() >= deadline { return Ok(TabSearch::Incomplete); }
+            if let Some(tab) = self.selected_destination(window, url) {
+                if !activate_window(*hwnd, deadline.min(Instant::now() + SELECTION_WAIT)) {
+                    return Err(ACTIVATE_FAILED);
+                }
+                return Ok(TabSearch::Found((*hwnd, window.clone(), tab)));
             }
         }
         let mut complete = true;
         for (hwnd, window) in windows {
-            if Instant::now() >= deadline { return Err(TAB_UNAVAILABLE); }
+            if Instant::now() >= deadline { return Ok(TabSearch::Incomplete); }
             match self.scan_tabs(hwnd, &window, url, deadline) {
-                Some(true) => return Ok(Some((hwnd, window))),
-                Some(false) => {}
-                None => complete = false,
+                TabSearch::Found(tab) => return Ok(TabSearch::Found((hwnd, window, tab))),
+                TabSearch::Absent => {}
+                TabSearch::Incomplete => complete = false,
+                TabSearch::Departed => return Ok(TabSearch::Departed),
             }
         }
-        if complete { Ok(None) } else { Err(TAB_UNAVAILABLE) }
+        Ok(if complete { TabSearch::Absent } else { TabSearch::Incomplete })
     }
 
     fn visible_documents<'a>(&'a self, window: &'a IUIAutomationElement)
@@ -359,8 +389,17 @@ impl Automation {
         })
     }
 
-    fn selected_window(&self, target: &Url) -> Option<(HWND, IUIAutomationElement)> {
-        self.chrome_windows()?.into_iter().find(|(_, window)| self.address_matches(window, target) == Some(true))
+    fn selected_destination(&self, window: &IUIAutomationElement, target: &Url) -> Option<ChromeTab> {
+        let tab = self.active_tab(window)?;
+        (self.address_matches(window, target) == Some(true) && selected(&tab.selection) == Some(true))
+            .then_some(tab)
+    }
+
+    fn selected_window(&self, target: &Url) -> Option<ChromeDestination> {
+        self.chrome_windows()?.into_iter().find_map(|(hwnd, window)| {
+            let tab = self.selected_destination(&window, target)?;
+            Some((hwnd, window, tab))
+        })
     }
 
     fn native_tab_controls(&self, window: &IUIAutomationElement, kind: UIA_CONTROLTYPE_ID)
@@ -373,51 +412,93 @@ impl Automation {
     }
 
     fn scan_tabs(&self, hwnd: HWND, window: &IUIAutomationElement, target: &Url, deadline: Instant)
-        -> Option<bool> {
-        if !activate_window(hwnd, deadline.min(Instant::now() + SELECTION_WAIT)) { return None; }
-        let active_matches = self.address_matches(window, target);
-        if active_matches == Some(true) { return Some(true); }
-
+        -> TabSearch<ChromeTab> {
+        if !activate_window(hwnd, deadline.min(Instant::now() + SELECTION_WAIT)) {
+            return TabSearch::Incomplete;
+        }
+        let Some(native_tabs) = self.native_tab_controls(window, UIA_TabItemControlTypeId) else {
+            return TabSearch::Incomplete;
+        };
         let mut tabs = Vec::new();
-        let mut complete = active_matches.is_some();
-        for tab in self.native_tab_controls(window, UIA_TabItemControlTypeId)? {
+        let mut complete = true;
+        for element in native_tabs {
             let pattern: windows::core::Result<IUIAutomationSelectionItemPattern> =
-                unsafe { tab.GetCurrentPatternAs(UIA_SelectionItemPatternId) };
-            match pattern.ok().and_then(|pattern| Some((selected(&pattern)?, pattern))) {
+                unsafe { element.GetCurrentPatternAs(UIA_SelectionItemPatternId) };
+            match pattern.ok().and_then(|selection| Some((selected(&selection)?, ChromeTab { element, selection }))) {
                 Some(tab) => tabs.push(tab),
                 None => complete = false,
             }
         }
-        self.scan_unselected(hwnd, window, target, deadline, &tabs, complete)
+        self.scan_unselected(hwnd, window, target, deadline, tabs, complete)
     }
 
     fn scan_unselected(&self, hwnd: HWND, window: &IUIAutomationElement, target: &Url, deadline: Instant,
-        tabs: &[(bool, IUIAutomationSelectionItemPattern)], mut complete: bool) -> Option<bool> {
-        // Chrome can report multiple selected members. Select on such a member does
-        // not establish which tab is active or let us reliably restore it.
-        let (_, original) = unique(tabs.iter().filter(|(is_selected, _)| *is_selected))?;
-        for (_, tab) in tabs.iter().filter(|(is_selected, _)| !is_selected) {
-            if Instant::now() >= deadline || unsafe { GetForegroundWindow() } != hwnd {
-                complete = false;
-                break;
+        tabs: Vec<(bool, ChromeTab)>, mut complete: bool) -> TabSearch<ChromeTab> {
+        let Some((original_index, _)) = unique(tabs.iter().enumerate().filter(|(_, (active, _))| *active))
+        else { return TabSearch::Incomplete; };
+        let original = &tabs[original_index].1;
+        let active_matches = self.address_matches(window, target);
+        match self.tab_is_active(window, original, hwnd) {
+            Some(true) if active_matches == Some(true) => return TabSearch::Found(original.clone()),
+            Some(true) => complete &= active_matches.is_some(),
+            Some(false) => return TabSearch::Departed,
+            None => return TabSearch::Incomplete,
+        }
+        let mut current = original;
+        for (was_selected, tab) in &tabs {
+            if *was_selected { continue; }
+            if Instant::now() >= deadline { complete = false; break; }
+            match self.tab_is_active(window, current, hwnd) {
+                Some(true) => {}
+                Some(false) => return TabSearch::Departed,
+                None => return TabSearch::Incomplete,
             }
-            let matches = select_tab(tab).and_then(|()| {
-                wait(deadline.min(Instant::now() + SELECTION_WAIT), || {
-                    if selected(tab) != Some(true) || unsafe { GetForegroundWindow() } != hwnd { return None; }
-                    let matches = self.address_matches(window, target)?;
-                    (selected(tab) == Some(true)).then_some(matches)
-                })
-            });
-            if matches == Some(true) { return Some(true); }
-            complete &= matches.is_some();
+            if select_tab(&tab.selection).is_none() { return TabSearch::Incomplete; }
+            match self.observe_selected_tab(hwnd, window, tab, target, deadline) {
+                TabSearch::Found(()) => return TabSearch::Found(tab.clone()),
+                TabSearch::Absent => current = tab,
+                TabSearch::Incomplete => {
+                    complete = false;
+                    if self.tab_is_active(window, tab, hwnd) == Some(true) { current = tab; }
+                    else if Instant::now() < deadline && self.tab_is_active(window, current, hwnd) == Some(true) {
+                        continue;
+                    }
+                    break;
+                }
+                TabSearch::Departed => return TabSearch::Departed,
+            }
         }
-        if selected(original) != Some(true) {
-            if unsafe { GetForegroundWindow() } != hwnd { return None; }
-            select_tab(original)?;
-            if selected(original) != Some(true) { return None; }
+        match self.tab_is_active(window, current, hwnd) {
+            Some(true) => {}
+            Some(false) => return TabSearch::Departed,
+            None => return TabSearch::Incomplete,
         }
-        // A collapsed group can hide members from the accessible tab strip.
-        (complete && !self.has_collapsed_group(window)?).then_some(false)
+        if !std::ptr::eq(current, original) && (select_tab(&original.selection).is_none()
+            || selected(&original.selection) != Some(true)) { return TabSearch::Incomplete; }
+        if complete && self.has_collapsed_group(window) == Some(false) { TabSearch::Absent }
+        else { TabSearch::Incomplete }
+    }
+
+    fn observe_selected_tab(&self, hwnd: HWND, window: &IUIAutomationElement, tab: &ChromeTab,
+        target: &Url, deadline: Instant) -> TabSearch<()> {
+        let selection_deadline = deadline.min(Instant::now() + SELECTION_WAIT);
+        match poll(selection_deadline, || {
+            if foreground_matches(hwnd) == Some(false) { return Some(TabSearch::Departed); }
+            (selected(&tab.selection) == Some(true)).then_some(TabSearch::Found(()))
+        }) {
+            Some(TabSearch::Found(())) => {}
+            Some(TabSearch::Departed) => return TabSearch::Departed,
+            _ => return TabSearch::Incomplete,
+        }
+
+        // Native selection can settle before Chrome can expose the tab's address.
+        poll(deadline, || {
+            if !self.tab_is_active(window, tab, hwnd)? { return Some(TabSearch::Departed); }
+            let matches = self.address_matches(window, target)?;
+            if !self.tab_is_active(window, tab, hwnd)? { return Some(TabSearch::Departed); }
+            if Instant::now() >= deadline { return Some(TabSearch::Incomplete); }
+            Some(if matches { TabSearch::Found(()) } else { TabSearch::Absent })
+        }).unwrap_or(TabSearch::Incomplete)
     }
 
     fn has_collapsed_group(&self, window: &IUIAutomationElement) -> Option<bool> {
@@ -462,23 +543,31 @@ impl Automation {
     }
 
     fn active_tab(&self, window: &IUIAutomationElement)
-        -> Option<(IUIAutomationElement, IUIAutomationSelectionItemPattern)> {
+        -> Option<ChromeTab> {
         let mut active = None;
         for tab in self.native_tab_controls(window, UIA_TabItemControlTypeId)? {
             let pattern = unsafe { tab.GetCurrentPatternAs(UIA_SelectionItemPatternId).ok()? };
             if selected(&pattern)? {
                 if active.is_some() { return None; }
-                active = Some((tab, pattern));
+                active = Some(ChromeTab { element: tab, selection: pattern });
             }
         }
         active
+    }
+
+    fn tab_is_active(&self, window: &IUIAutomationElement, tab: &ChromeTab, hwnd: HWND) -> Option<bool> {
+        if !foreground_matches(hwnd)? { return Some(false); }
+        selected(&tab.selection).or_else(|| {
+            let active = self.active_tab(window)?;
+            unsafe { self.client.CompareElements(&tab.element, &active.element).ok().map(|same| same.as_bool()) }
+        })
     }
 }
 
 enum RendererDocument<T> {
     Matching(T),
     Addressless(T),
-    Conflicting,
+    Conflicting(Url),
     Unavailable,
 }
 
@@ -486,17 +575,35 @@ impl<T> RendererDocument<T> {
     fn address_matches(&self) -> Option<bool> {
         match self {
             Self::Matching(_) => Some(true),
-            Self::Conflicting => Some(false),
+            Self::Conflicting(_) => Some(false),
             Self::Addressless(_) | Self::Unavailable => None,
         }
     }
+}
 
-    fn submission_document(self) -> Result<T, BrowserFailure> {
-        match self {
-            Self::Matching(document) | Self::Addressless(document) => Ok(document),
-            Self::Conflicting => Err(TARGET_FAILED),
-            Self::Unavailable => Err(DOCUMENT_NOT_READY),
+fn submission_document<T>(address: &str, editing: bool, target: &Url, renderer: RendererDocument<T>,
+    renderer_confirmed: bool) -> Result<Option<T>, BrowserFailure> {
+    if !editing && temporary_address(address) { return Err(DOCUMENT_NOT_READY); }
+    let address_matches = selected_address_matches(address, editing, target, || renderer.address_matches());
+    match (address_matches, renderer) {
+        (Some(true), RendererDocument::Matching(document) | RendererDocument::Addressless(document)) =>
+            Ok(Some(document)),
+        (Some(false), RendererDocument::Conflicting(loaded)) if !editing => {
+            // A different loaded page can confirm a navigation. A lone omnibox
+            // change while the renderer is absent or still on the target cannot.
+            let without_scheme = loaded.as_str().split_once("://").map(|(_, rest)| rest);
+            let agrees = address == loaded.as_str()
+                || (matches!(loaded.scheme(), "http" | "https") && without_scheme.is_some_and(|rest| {
+                    let rest = rest.strip_prefix("www.").unwrap_or(rest);
+                    address == rest || rest.strip_suffix('/') == Some(address)
+                }))
+                || (!address.contains('…') && displayed_address_matches(address, &loaded)
+                    .unwrap_or(renderer_confirmed));
+            if agrees { Ok(None) } else { Err(DOCUMENT_NOT_READY) }
         }
+        (Some(true), _) | (_, RendererDocument::Unavailable | RendererDocument::Conflicting(_)) =>
+            Err(DOCUMENT_NOT_READY),
+        _ => Err(TARGET_FAILED),
     }
 }
 
@@ -508,7 +615,8 @@ fn identify_renderer<T>(documents: impl Iterator<Item = T>, renderer_url: impl F
     if documents.peek().is_none() {
         return match renderer_url(&first) {
             Some(loaded) if is_target(&loaded, target) => RendererDocument::Matching(first),
-            Some(_) => RendererDocument::Conflicting,
+            Some(loaded) if temporary_address(loaded.as_str()) => RendererDocument::Unavailable,
+            Some(loaded) => RendererDocument::Conflicting(loaded),
             None => RendererDocument::Addressless(first),
         };
     }
@@ -520,15 +628,26 @@ fn identify_renderer<T>(documents: impl Iterator<Item = T>, renderer_url: impl F
 
 pub(super) fn run(url: &Url, revision: Option<&str>) -> Result<(), BrowserFailure> {
     let uia = Automation::connect().map_err(|_| UIA_FAILED)?;
-    let (hwnd, window) = if let Some(existing) = uia.matching_window(url)? { existing } else {
-        open(url)?;
-        if revision.is_none() { return Ok(()); }
-        wait(Instant::now() + DISCOVERY_WAIT, || uia.selected_window(url)).ok_or(TARGET_FAILED)?
+    let (hwnd, window, tab) = match uia.matching_window(url)? {
+        TabSearch::Found(existing) => existing,
+        TabSearch::Incomplete => return Err(TAB_UNAVAILABLE),
+        TabSearch::Departed => return Ok(()),
+        TabSearch::Absent => {
+            open(url)?;
+            if revision.is_none() { return Ok(()); }
+            let destination = wait(Instant::now() + DISCOVERY_WAIT, || uia.selected_window(url))
+                .ok_or(TARGET_FAILED)?;
+            if !activate_window(destination.0, Instant::now() + SELECTION_WAIT) {
+                return Err(ACTIVATE_FAILED);
+            }
+            destination
+        }
     };
-    if !activate_window(hwnd, Instant::now() + SELECTION_WAIT) { return Err(ACTIVATE_FAILED); }
     if let Some(revision) = revision {
-        submit(&uia, hwnd, &window, url, revision)
-    } else if uia.address_matches(&window, url) == Some(true) {
+        let target = SubmissionTarget { hwnd, window: &window, url, tab, renderer_confirmed: false };
+        submit(&uia, target, revision)
+    } else if uia.tab_is_active(&window, &tab, hwnd) == Some(false)
+        || uia.address_matches(&window, url) == Some(true) {
         Ok(())
     } else {
         Err(TAB_UNAVAILABLE)
@@ -559,62 +678,30 @@ struct SubmissionTarget<'a> {
     hwnd: HWND,
     window: &'a IUIAutomationElement,
     url: &'a Url,
-    tab: Option<(IUIAutomationElement, IUIAutomationSelectionItemPattern)>,
+    tab: ChromeTab,
     renderer_confirmed: bool,
 }
 
 impl SubmissionTarget<'_> {
     fn is_foreground(&self) -> Result<bool, BrowserFailure> {
-        let foreground = unsafe { GetForegroundWindow() };
-        if !unsafe { IsWindow(Some(self.hwnd)).as_bool() }
-            || (!foreground.is_invalid() && foreground != self.hwnd) {
-            return Ok(false);
-        }
-        if foreground != self.hwnd { Err(TARGET_FAILED) } else { Ok(true) }
+        foreground_matches(self.hwnd).ok_or(TARGET_FAILED)
     }
 
     fn document(&mut self, uia: &Automation) -> Result<Option<IUIAutomationElement>, BrowserFailure> {
-        if !self.is_foreground()? { return Ok(None); }
-        let tab_verified = if let Some((tab, pattern)) = &self.tab {
-            match selected(pattern) {
-                Some(false) => return Ok(None),
-                Some(true) => true,
-                None => {
-                    if let Some((active, _)) = uia.active_tab(self.window) {
-                        // The old tab may be unavailable because it was closed.
-                        if unsafe { uia.client.CompareElements(tab, &active) }
-                            .is_ok_and(|same| !same.as_bool()) {
-                            return Ok(None);
-                        }
-                    }
-                    false
-                }
-            }
-        } else {
-            self.tab = uia.active_tab(self.window);
-            self.tab.is_some()
-        };
-
-        let (address, editing) = uia.omnibox(self.window).ok_or(TARGET_FAILED)?;
-        if address.is_empty() && !editing { return Err(TARGET_FAILED); }
-        if !editing && displayed_address_matches(&address, self.url) == Some(false) {
+        if !uia.tab_is_active(self.window, &self.tab, self.hwnd).ok_or(TARGET_FAILED)? {
             return Ok(None);
         }
+        let (address, editing) = uia.omnibox(self.window).ok_or(TARGET_FAILED)?;
         let renderer = uia.renderer_document(self.window, self.url);
-        match selected_address_matches(&address, editing, self.url, || renderer.address_matches()) {
-            Some(true) => {}
-            Some(false) if self.renderer_confirmed && !editing => return Ok(None),
-            _ => return Err(TARGET_FAILED),
-        }
-        if !tab_verified { return Err(TARGET_FAILED); }
-        self.renderer_confirmed |= matches!(renderer, RendererDocument::Matching(_));
-        renderer.submission_document().map(Some)
+        let renderer_matches = matches!(renderer, RendererDocument::Matching(_));
+        let document = submission_document(&address, editing, self.url, renderer, self.renderer_confirmed)?;
+        self.renderer_confirmed |= renderer_matches && document.is_some();
+        Ok(document)
     }
 }
 
-fn submit(uia: &Automation, hwnd: HWND, window: &IUIAutomationElement, url: &Url, revision: &str)
+fn submit(uia: &Automation, mut target: SubmissionTarget<'_>, revision: &str)
     -> Result<(), BrowserFailure> {
-    let mut target = SubmissionTarget { hwnd, window, url, tab: None, renderer_confirmed: false };
     let mut focus_requested = None;
     let input = wait_for_submission(Instant::now() + Duration::from_secs(30), || {
         let Some(document) = target.document(uia)? else { return Ok(None); };
@@ -698,8 +785,8 @@ fn invoke_send(uia: &Automation, target: &mut SubmissionTarget<'_>)
 mod tests {
     use super::{
         displayed_address_matches, empty_composer, identify_renderer,
-        selected_address_matches, wait_for_submission, web_url, Duration, Instant, Url,
-        DOCUMENT_NOT_READY, SEND_NOT_READY,
+        selected_address_matches, submission_document, wait_for_submission, web_url, Duration, Instant, Url,
+        DOCUMENT_NOT_READY, SEND_NOT_READY, TARGET_FAILED,
     };
 
     #[test]
@@ -732,14 +819,15 @@ mod tests {
         let renderer = "https://chatgpt.com/g/g-p-example/c/target/";
         let other = "https://chatgpt.com/g/g-p-other/c/target";
         let select = |documents: Vec<&'static str>| {
-            identify_renderer(documents.into_iter(), |address| Url::parse(address).ok(), &target)
-                .submission_document()
+            let document = identify_renderer(documents.into_iter(), |address| Url::parse(address).ok(), &target);
+            submission_document(target.as_str(), false, &target, document, false)
+                .map(|document| document.unwrap())
         };
 
         assert_eq!(select(vec!["chrome://find/", renderer]).ok(), Some(renderer));
         assert_eq!(select(vec![other, renderer]).ok(), Some(renderer));
         assert_eq!(select(vec![""]).ok(), Some(""));
-        assert_eq!(select(vec![other]).err().unwrap().code, "WORK_POPUP_BROWSER_TARGET");
+        assert_eq!(select(vec![other]).err().unwrap().code, DOCUMENT_NOT_READY.code);
         for ambiguous in [vec![], vec!["", ""], vec![renderer, renderer], vec![other, ""]] {
             assert_eq!(select(ambiguous).err().unwrap().code, "WORK_POPUP_BROWSER_DOCUMENT");
         }
@@ -767,6 +855,29 @@ mod tests {
         for unavailable in [&[][..], &[""], &[renderer, renderer], &[other, ancillary]] {
             assert_eq!(check("chatgpt.com", false, unavailable), None);
         }
+    }
+
+    #[test]
+    fn submission_waits_for_restored_identity_and_cancels_on_confirmed_navigation() {
+        let target = web_url("https://chatgpt.com/c/target").unwrap();
+        let other = "https://chatgpt.com/c/other";
+        let observe = |address, editing, documents: &[&'static str], confirmed| {
+            let renderer = identify_renderer(documents.iter().copied(), |url| Url::parse(url).ok(), &target);
+            submission_document(address, editing, &target, renderer, confirmed)
+                .map_err(|failure| failure.code)
+        };
+
+        for address in ["", "about:blank", "chrome-error://chromewebdata/", other] {
+            assert_eq!(observe(address, false, &[], false), Err(DOCUMENT_NOT_READY.code));
+        }
+        assert_eq!(observe(other, false, &["https://chatgpt.com/c/target"], true), Err(TARGET_FAILED.code));
+        assert_eq!(observe("chatgpt.com", false, &[other], false), Err(DOCUMENT_NOT_READY.code));
+        assert_eq!(observe(other, false, &[other], false), Ok(None));
+        assert_eq!(observe("example.org", false, &["https://www.example.org/"], false), Ok(None));
+        assert_eq!(observe(other, true, &[other], true), Err(DOCUMENT_NOT_READY.code));
+        assert_eq!(observe("chrome://settings/", false, &["chrome://settings/"], true), Ok(None));
+        assert_eq!(observe("chatgpt.com", false, &["https://chatgpt.com/c/target/"], false),
+            Ok(Some("https://chatgpt.com/c/target/")));
     }
 
     #[test]
