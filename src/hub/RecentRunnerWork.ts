@@ -17,6 +17,7 @@ type Recent = {
   event: number;
   terminal?: boolean;
   connectedKey?: string;
+  connectedDetached?: boolean;
   mode: string;
   target?: Target;
   selection?: ExportSelection;
@@ -157,6 +158,7 @@ export class RecentRunnerWork {
     this.tabs.set(tab, { root, key, identified: work.work_id !== null, observation: work.observation_id, session, generation,
       terminal: work.terminal,
       connectedKey: sameConnection ? previous.connectedKey : undefined,
+      connectedDetached: sameConnection ? retained?.connectedDetached : undefined,
       runInvocation: sameConnection ? previous.runInvocation : undefined,
       start: sameConnection && sameWork ? Math.max(previous.start, start) : start, event: work.event_id, mode, target, conflicted,
       selection: conflicted ? undefined : selection ?? resolved });
@@ -204,9 +206,16 @@ export class RecentRunnerWork {
   private observeConnected(tab: string, control: WorkEvidence, observation: RunnerObservation, root: string, start: number) {
     const { connectedReference: reference, connectedLifecycle: lifecycle, connectedRunMode, outcome } = control.recovery;
     const session = control.sessionId, generation = control.snapshot.features?.generation;
+    const mode = observation.run_mode;
+    const current = this.tabs.get(tab);
+    const sameConnection = current?.root === root && current.session === session && current.generation === generation;
+    if (sameConnection && current.mode === mode && current.selection && current.connectedKey === current.key
+      && control.recovery.contextReconciled && control.recovery.saved?.runMode === mode && !control.recovery.saved.reference) {
+      // Runner verified the connected slot is empty. Retain the last export while idle.
+      current.connectedDetached = true;
+    }
     if (!session || generation === undefined || !reference || (lifecycle?.terminal && outcome !== 'recovered')
       || (!lifecycle && outcome !== 'recovered')) return;
-    const mode = observation.run_mode;
     if (connectedRunMode !== mode) return;
     const target = mode === 'task-run' ? boundTarget(observation) : undefined;
     const selection = reference.family === 'task-run' && target && this.taskTargetMatches(target, reference.repository_namespace)
@@ -218,23 +227,23 @@ export class RecentRunnerWork {
     const key = reference.family === 'task-run' ? JSON.stringify(['task', reference.task_workload_id, ''])
       : reference.family === 'issue-run' ? JSON.stringify(['issue', reference.issue_run_id, ''])
       : JSON.stringify(['direct_turn', reference.source_exec_run_id, '']);
-    const current = this.tabs.get(tab);
-    const sameConnection = current?.root === root && current.session === session && current.generation === generation;
     if (sameConnection && current.key !== key) {
       if (current.connectedKey === key) return;
-      if (outcome !== 'recovered' && (!current.terminal || !current.selection
+      const recoveredAfterDetach = current.connectedDetached && current.selection && lifecycle && selection;
+      if (outcome !== 'recovered' && !recoveredAfterDetach && (!current.terminal || !current.selection
         || control.work.presentedAttempts.some(attempt => attempt.work && workKey(attempt, attempt.work) === key))) return;
     }
     if (current?.root === root && current.key === key && current.selection) {
       if (!same(current.selection, selection)) return;
       if (sameConnection) {
         current.connectedKey = key;
+        current.connectedDetached = false;
         return;
       }
     }
     if (sameConnection && current.key === key && current.observation) return;
     this.tabs.set(tab, { root, key, mode, target, session, generation, identified: true,
-      start, event: 0, connectedKey: key, conflicted: false, selection,
+      start: sameConnection ? Math.max(current.start, start) : start, event: 0, connectedKey: key, conflicted: false, selection,
       runInvocation: sameConnection ? current.runInvocation : undefined });
   }
 

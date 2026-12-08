@@ -1,5 +1,56 @@
 import { test, expect } from '../../.project-config/managed/web-app-testing/fixture.mjs';
 
+for (const mode of ['task-run', 'issue-run', 'direct-run', 'pure-direct-run']) {
+  test(`ordinary ${mode} recovery replaces detached nonterminal Work without a receipt`, async ({ page }) => {
+    await page.goto('/');
+    const result = await page.evaluate(async mode => {
+      const { RecentRunnerWork } = await import('/src/hub/RecentRunnerWork.ts');
+      const { RunnerRecovery } = await import('/src/hub/RunnerRecovery.ts');
+      const { RunnerWork } = await import('/src/hub/runnerWork.ts');
+      const { terminalWork } = await import('/tests/fixtures/work.ts');
+      const recent = new RecentRunnerWork(), identity = { session: 'runner', generation: 1 };
+      const task = mode === 'task-run', issue = mode === 'issue-run';
+      const snapshot = { features: { generation: 1, results: [] }, runnerSessionId: 'original-1',
+        observation: { run_mode: mode, target: { binding_state: 'bound', owner: 'Project', project: 'First' } } };
+      const reconcile = () => recent.reconcile('tab', control, 'root');
+      const work = new RunnerWork({ identity: () => identity }, reconcile);
+      const recovery = new RunnerRecovery(undefined, false, {}, reconcile);
+      const control = { sessionId: identity.session, observationFresh: true, snapshot, work, recovery };
+      work.observe(identity.session, 'ready', snapshot.features, mode);
+      const ref = n => ({ version: 1, family: task || issue ? mode : 'direct-run',
+        ...(task ? { repository_namespace: 'project-historical', task_workload_id: 'task-' + n, task_number: String(n) }
+          : issue ? { issue_run_id: 'ir-' + n, created_by_runner_session_id: 'creator', creation_provenance_digest: 'digest' }
+            : { session_id: 'original-' + n, source_exec_run_id: 'exec-' + n,
+              generation_id: 'generation-' + n, thread_id: 'thread-' + n, resume_id: '' }) });
+      const send = event => work.receive({ change: 'updated', work: terminalWork(1, event, {
+        run_mode: mode, started_event_id: 1, terminal: false, state: 'suspended', outcome: 'interrupted',
+        work_id: task ? { kind: 'task', id: 'task-1' } : issue ? { kind: 'issue', id: 'ir-1' }
+          : { kind: 'direct_turn', id: 'exec-1', original_session_id: 'original-1' },
+      }) });
+      const receive = reference => recovery.receive({ connected_version: 1, run_mode: mode,
+        reference_status: reference ? 'present' : 'absent', reference,
+        lifecycle: reference ? { lifecycle_version: 1, run_mode: mode, reference, authoritative: true,
+          disposition: 'in_use', terminal: false, eligibility: 'eligible', ownership: 'in_use' } : null });
+      const read = () => {
+        reconcile();
+        const selection = recent.eligible('tab')?.selection;
+        return selection?.taskNumber ?? selection?.selector?.workload.identity.split('-').at(-1) ?? null;
+      };
+      send(1);
+      receive(ref(1));
+      const suspended = read();
+      receive(null);
+      const detached = read();
+      if (task) snapshot.observation.target.project = 'Second';
+      receive(ref(2));
+      const recovered = read();
+      send(9);
+      return { suspended, detached, recovered, delayed: read(), outcome: recovery.outcome };
+    }, mode);
+    expect(result).toEqual({ suspended: '1', detached: '1', recovered: '2', delayed: '2', outcome: undefined });
+  });
+}
+
 test('a late update from older Work cannot withhold the new running Task recovery reference', async ({ page }) => {
   await page.goto('/');
   const result = await page.evaluate(async () => {
@@ -109,7 +160,6 @@ test('replacement lifecycle reconciles the exact Task and its frozen Target', as
     delete control.snapshot.observation.execution;
     const unresolved = eligible();
     control.snapshot.observation.execution = execution;
-    const absent = receive(null);
     const wrongNamespace = receive('in_use', { ...reference, repository_namespace: 'project-other' });
     const wrongNumber = receive('in_use', { ...reference, task_number: '18' });
     const wrongWorkload = receive('in_use', { ...reference, task_workload_id: 'other' });
@@ -117,6 +167,7 @@ test('replacement lifecycle reconciles the exact Task and its frozen Target', as
     const wrongTarget = receive('in_use');
     control.snapshot.observation.target.project = 'Original';
     const terminal = receive('completed');
+    const absent = receive(null);
     control.recovery.invalidate();
     const dirty = eligible();
     send(2, 5, { ...suspended, state: 'active', work_id: { kind: 'task', id: 'new-work' } });
@@ -174,6 +225,7 @@ test('a recovered Subagent workload supplies its exact selector without a Work e
   await page.goto('/');
   const result = await page.evaluate(async () => {
     const { RecentRunnerWork } = await import('/src/hub/RecentRunnerWork.ts');
+    const { terminalWork } = await import('/tests/fixtures/work.ts');
     const owner = new RecentRunnerWork();
     const observation = { run_mode: 'subagent-run' };
     const snapshot = { features: { generation: 1 }, runnerSessionId: 'successor', observation };
@@ -189,13 +241,23 @@ test('a recovered Subagent workload supplies its exact selector without a Work e
     const draft = read();
     observation.subagent_run = { ...live, runner_session_id: 'retired' };
     const retired = read();
+    observation.subagent_run = { ...live, subagent_run_id: 'previous', workload_name: 'Reviewer_2' };
+    owner.observe('tab', { identity: { session: control.sessionId, generation: 1 },
+      work: terminalWork(1, 1, { run_mode: 'subagent-run', state: 'suspended', outcome: 'interrupted',
+        execution_id: live.invocation_id, work_id: { kind: 'subagent_turn', id: 'previous',
+          role_id: 'reviewer', workload_name: 'Reviewer_2' } }) }, control, 'root');
+    const previous = read();
+    delete observation.subagent_run;
+    const idle = read();
     observation.subagent_run = live;
     const recovered = read();
     delete observation.subagent_run;
-    return { draft, retired, recovered, detached: read() };
+    return { draft, retired, previous, idle, recovered, detached: read() };
   });
   expect(result.draft).toBeNull();
   expect(result.retired).toBeNull();
+  expect(result.previous).toMatchObject({ selector: { workload: { identity: 'Reviewer_2', run_id: 'previous' } } });
+  expect(result.idle).toEqual(result.previous);
   expect(result.recovered).toMatchObject({ selector: { scope: { role_id: 'reviewer' },
     workload: { identity: 'Reviewer_3', run_id: 'run' } } });
   expect(result.detached).toEqual(result.recovered);

@@ -155,7 +155,7 @@ async function cancelFiles(hub, connection, commandId) {
   'Independent Files request did not settle');
 }
 
-async function selectedRecovery({ hub, root, open, python, tab, snapshots }) {
+async function selectedRecovery({ hub, root, open, python, tab, snapshots, exportProbe }) {
   const { browser } = hub;
   await hub.tabs.select(tab);
   let existing;
@@ -167,6 +167,8 @@ async function selectedRecovery({ hub, root, open, python, tab, snapshots }) {
   const identity = 'hub-probe-' + randomUUID().replaceAll('-', '') + '-long-workload-identity';
   const record = JSON.parse((await exec(python, ['-I', '-B', fixture, root, identity, account.profile_name],
     { timeout: startupMs, windowsHide: true })).stdout);
+  const archives = exportProbe ? [record.archive, record.archive.replace(/\.zip$/, '-2.zip')] : [];
+  for (const archive of archives) await assert.rejects(fs.stat(archive), { code: 'ENOENT' });
   let safeToClean = true;
   let failure;
   let cancelled = false;
@@ -240,16 +242,18 @@ async function selectedRecovery({ hub, root, open, python, tab, snapshots }) {
     assert.equal(independent.results.find(result => result.id === activeFiles.id)?.state, 'pending-interaction');
     await cancelFiles(hub, independentConnection, activeFiles.id);
     const adoptedTab = await hub.tabs.active();
+    const exportResult = exportProbe && await exportProbe(hub, root, adoptedTab, identity, archives);
     await hub.tabs.requestRemoval(adoptedTab);
     if (await hub.tabs.removalPrompt()) await hub.tabs.confirmRemoval();
     await hub.wait(() => hub.observations.exited(adopted.session), 'Recovered probe Runner did not exit');
     safeToClean = true;
-    return { cancelled, recovered: true, independentRunner: 'same connection, binding and active Files request', automaticExecution: false };
+    return { cancelled, recovered: true, independentRunner: 'same connection, binding and active Files request',
+      automaticExecution: false, exportResult };
   } catch (error) {
     failure = error;
     throw error;
   } finally {
-    if (safeToClean) await removeOwned(root, identity, [record.session, record.workload]).catch(cleanup => {
+    if (safeToClean) await removeOwned(root, identity, [record.session, record.workload, ...archives]).catch(cleanup => {
       if (!failure) throw cleanup;
       failure.message += ' Fixture cleanup: ' + cleanup.message;
     });
@@ -706,7 +710,7 @@ export const workloadWarningsCase = root => {
   });
 };
 
-export const workloadActionsCase = (root, id = 'workload-actions') => {
+export const workloadActionsCase = (root, id = 'workload-actions', exportProbe) => {
   const fixtureOperation = workloadFixture(root);
   let seedStarted = false;
   let fresh;
@@ -734,8 +738,8 @@ export const workloadActionsCase = (root, id = 'workload-actions') => {
     };
     const snapshots = [];
     const python = path.join(root, 'local/runtime/python-env/Scripts/python.exe');
-    if (id === 'workload-recovery') {
-      const recovery = await selectedRecovery({ hub, root, open, python, tab, snapshots });
+    if (id === 'workload-recovery' || exportProbe) {
+      const recovery = await selectedRecovery({ hub, root, open, python, tab, snapshots, exportProbe });
       return { snapshots, recovery };
     }
     seedStarted = true;
