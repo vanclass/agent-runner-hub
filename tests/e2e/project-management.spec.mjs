@@ -11,12 +11,17 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
     let callback = 0, connected = 0, conflict = false, settled = true;
     let worker = 1;
     let settingsDone = false;
-    const nestedView = busy => ({ draft_id: 'settings', interaction_id: 'nested-action', busy, closed: false,
-      path: [], screen: 'child', entries: busy ? [] : [row('verify', 'Verify settings')] });
+    let interaction = 'nested-action', cancelCount = 0;
+    const feature = nested === true ? 'browser' : nested;
+    const nestedView = active => ({ draft_id: 'settings', interaction_id: interaction,
+      busy: active && feature !== 'browser', closed: false,
+      cancellation: active && ['browser', 'build_release'].includes(feature)
+        ? { kind: feature, continuation: 'settings.cancel_action', interaction_id: interaction } : null,
+      path: [], screen: 'child', entries: active ? [] : [row('verify', 'Verify settings')] });
     const assignments = [], retained = new Map(), lost = new Set();
     const qualified = ['projects.list', 'projects.order.capture', 'projects.order.apply', 'settings.open',
       'settings.invoke', 'settings.view', 'settings.set', 'settings.submit', 'settings.review', 'settings.apply',
-      'settings.back', 'settings.cancel_action', 'registration.open', 'registration.capabilities', 'registration.refresh',
+      'settings.back', 'settings.discard', 'settings.cancel_action', 'registration.open', 'registration.capabilities', 'registration.refresh',
       'registration.view', 'registration.invoke',
       'registration.submit', 'registration.back', 'operations.list', 'operations.get', 'operations.cancel']
       .map(method => 'project.' + method);
@@ -48,6 +53,9 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
         row('browse_files', 'Credential', { kind: 'data_sheet', selection: pick('file', undefined,
           { format: 'json', protected_contents: true, invoke_actions: ['direct_file'] }) }),
         row('direct_file', 'Enter credential path', { kind: 'data_sheet' }),
+        row('deployment:browse', 'Deployment destination', { kind: 'data_sheet',
+          selection: pick('directory', undefined, { invoke_actions: ['deployment:path'] }) }),
+        row('deployment:path', 'Enter deployment destination', { kind: 'data_sheet' }),
       ] });
     let view = { draft_id: 'draft', interaction_id: 'review', review_id: 'review', kind: 'new',
       screen: 'new_project_review', phase: 'new_project_review', busy: false, closed: false, review: { project_id: 'Fresh' },
@@ -140,6 +148,7 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
     const dialogs = [];
     let resolveDialog;
     window.managementFixture = { requests, assignments, emit, terminal, dialogs,
+      finishSettings() { settingsDone = true; },
       selectPath(path) { resolveDialog(path); },
       eligibility(name) { eligible = name; },
       supersedeUnlink() { staleRefresh = true; view = { ...view, interaction_id: 'superseding-view' }; },
@@ -191,10 +200,19 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
           if (method === 'settings.invoke' && params.action_id === 'direct_file') pathInput = {
             kind: 'input', types: ['string'], continuation: 'settings.submit', setting_id: 'credential', prompt: 'Credential path',
           };
+          if (method === 'settings.invoke' && params.action_id === 'deployment:path') pathInput = {
+            kind: 'input', types: ['string'], continuation: 'settings.submit', setting_id: 'destination', prompt: 'Deployment path',
+          };
           if (method === 'settings.submit') pathInput = undefined;
           if (method === 'settings.back') child = false;
           if (method === 'settings.review') review = true;
-          if (method === 'settings.apply') return response({ ...projected(), closed: true });
+          if (method === 'settings.apply' && requestFailure === 'workspace-apply') return response(projected(), 'failed',
+            { failure_code: 'REPORT_PREFERENCE_CONFLICT' });
+          if (method === 'settings.apply' || method === 'settings.discard') {
+            const result = { ...projected(), closed: true };
+            review = false;
+            return response(result, method === 'settings.apply' ? 'success' : 'cancelled');
+          }
           return response(projected());
         }
         switch (method) {
@@ -213,11 +231,15 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
               value: false, editable: false, dependencies: { parent_setting: 'parent', requires: ['required'],
                 conflicts: ['conflicting'], exclusive: true, creation_only: true } } }),
             ] });
-          case 'settings.invoke': return response(nestedView(true), 'accepted');
+          case 'settings.invoke':
+            if (settingsDone) interaction = 'next-action';
+            settingsDone = false;
+            return response(nestedView(true), nested === 'browser' ? 'success' : 'accepted');
           case 'settings.view': return response(nestedView(!settingsDone));
           case 'settings.cancel_action':
+            if (feature === 'browser' && nested !== true && ++cancelCount === 1) return response(nestedView(true), 'unverified');
             settingsDone = true;
-            emit({ kind: 'event', workerId: 2, record: { draft_id: 'settings', interaction_id: 'nested-action',
+            emit({ kind: 'event', workerId: 2, record: { draft_id: 'settings', interaction_id: interaction,
               event: 'completion', outcome: 'cancelled' } });
             return response(nestedView(false), 'accepted');
           case 'operations.list': return response({ operations: activity.map(({ detail, ...summary }) => summary) });
@@ -409,14 +431,14 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
       if (method === 'projects.list') connected = Math.max(connected, worker);
       const initial = await rpc(method, params);
       const result = { workerId, response: initial, methods: method === 'projects.list' ? qualified : undefined };
-      if (initial.outcome !== 'accepted') return result;
+      if (initial.outcome !== 'accepted' && !(method === 'settings.invoke' && initial.result?.cancellation)) return result;
       if (eventOnly !== 'reply-first') updates.onmessage({ kind: 'accepted', workerId, response: initial });
       const id = initial.result.operation_id;
       let sent = false;
       while (!lost.has(workerId)) {
         if (!id) {
           const draft = (await rpc('settings.view', { draft_id: initial.result.draft_id })).result;
-          if (!draft.busy) return { ...result, draft };
+          if (!draft.busy && !draft.cancellation) return { ...result, draft };
           await new Promise(resolve => setTimeout(resolve, 100));
           continue;
         }
@@ -822,8 +844,12 @@ test('edits direct Settings fields and preserves the draft and Review across lan
   await expect(name).toHaveValue('Corrected');
   await page.getByRole('button', { name: 'Review', exact: true }).click();
   await expect(page.locator('.management-review')).toContainText('Corrected');
+  await expect(page.getByText('Setting ID', { exact: true })).toBeVisible();
+  await expect(page.getByText('After', { exact: true })).toBeVisible();
   await page.evaluate(() => window.managementFixture.emit({ language: 'ko', theme: 'light' }, 'project-management-appearance'));
   await expect(page.locator('.management-review')).toContainText('이름');
+  await expect(page.getByText('변경 후', { exact: true })).toBeVisible();
+  await expect(page.locator('.management-review dd').filter({ hasText: /^name$/ })).toHaveCount(1);
   await page.getByRole('button', { name: 'Apply', exact: true }).click();
   const calls = await page.evaluate(() => window.managementFixture.assignments);
   expect(calls.find(call => call.method === 'settings.apply')).toMatchObject({ workerId: 2, params: { review_id: 'frozen' } });
@@ -853,10 +879,17 @@ test('uses the Settings pickers on the originating Worker and restores focus at 
   await open('browse_files');
   await expect.poll(dialogs).toHaveLength(3);
   await select('C:/test/service.json');
+  await open('deployment:browse');
+  await expect.poll(dialogs).toHaveLength(4);
+  await select('C:/test/deploy');
+  await open('folder');
+  await expect.poll(dialogs).toHaveLength(5);
+  await select('C:/test/relocation');
   await expect.poll(() => page.evaluate(() => window.managementFixture.assignments
-    .filter(({ method, params }) => method === 'settings.submit' || params.field_id === 'pr')
+    .filter(({ method, params }) => method === 'settings.submit' || ['pr', 'folder'].includes(params.field_id))
     .map(({ method, workerId, params }) => [method, workerId, params.value])))
-    .toEqual([['settings.set', 2, 'C:/repo/notes.md'], ['settings.submit', 2, 'C:/test/service.json']]);
+    .toEqual([['settings.set', 2, 'C:/repo/notes.md'], ['settings.submit', 2, 'C:/test/service.json'],
+      ['settings.submit', 2, 'C:/test/deploy'], ['settings.set', 2, 'C:/test/relocation']]);
 });
 
 test('keeps Runner field metadata and reloads current order once after a baseline conflict', async ({ page }) => {
@@ -996,3 +1029,94 @@ test('Worker loss preserves another Worker’s live Settings interaction and rou
   expect(assignments.filter(({ method }) => method.startsWith('settings.')).map(({ method, workerId }) =>
     [method, workerId])).toEqual([['settings.open', 2], ['settings.invoke', 2]]);
 });
+
+for (const feature of ['browser', 'build_release', 'recommendation', 'data-sheet']) {
+  test(`Settings and Hub cancellation follow the ${feature} descriptor`, async ({ page }) => {
+    await openManagement(page, false, false, undefined, [], false, feature);
+    await page.getByRole('button', { name: 'Game', exact: true }).click();
+    const start = page.getByRole('button', { name: 'Verify settings' });
+    await start.click();
+    const cancellable = ['browser', 'build_release'].includes(feature);
+    const cancel = page.getByRole('button', { name: 'Cancel action' });
+    const jobs = () => page.evaluate(() => window.managementFixture.updates.at(-1)?.jobs);
+    await expect.poll(jobs).toMatchObject([{ status: 'running', cancellable }]);
+    await expect(cancel).toHaveCount(cancellable ? 1 : 0);
+    if (!cancellable) return;
+    if (feature === 'browser') {
+      await cancel.click();
+      await expect(page.getByText(/could not confirm cancellation cleanup/)).toBeVisible();
+    }
+    await page.evaluate(() => {
+      const fixture = window.managementFixture;
+      fixture.emit({ jobId: fixture.updates.at(-1).jobs[0].jobId }, 'project-management-operation-cancel');
+    });
+    await expect(page.getByText('Cancelled', { exact: true })).toBeVisible();
+    await expect(cancel).toHaveCount(0);
+    await expect(start).toBeEnabled();
+    const calls = await page.evaluate(() => window.managementFixture.requests.filter(([method]) => method === 'settings.cancel_action'));
+    expect(calls).toEqual(Array(feature === 'browser' ? 2 : 1).fill(['settings.cancel_action',
+      { draft_id: 'settings', interaction_id: 'nested-action' }]));
+  });
+}
+
+for (const completionFirst of [false, true]) {
+  test(`retains BuildWeave diagnostics when ${completionFirst ? 'completion' : 'release'} arrives first`, async ({ page }) => {
+    await openManagement(page, false, false, undefined, [], false, 'build_release');
+    await page.getByRole('button', { name: 'Game', exact: true }).click();
+    const start = page.getByRole('button', { name: 'Verify settings' });
+    await start.click();
+    await expect(page.getByRole('button', { name: 'Cancel action' })).toBeVisible();
+    const event = (completion, identity = {}) => page.evaluate(({ completion, identity }) => {
+      const fixture = window.managementFixture;
+      const ids = { draft_id: 'settings', interaction_id: 'nested-action' };
+      const release = { event: 'release_result', diagnostic: { failure_code: 'BUILDWEAVE_FIXTURE_FAILURE',
+        actual_result: 'Launcher failed', recommended_next_action: 'Inspect launcher',
+        details: { cause: { winerror: 5 }, access_token: 'fixture-only-secret' } } };
+      const terminal = { event: 'completion', outcome: 'failed', message: 'BuildWeave launch failed', diagnostic: null };
+      fixture.emit({ kind: 'event', workerId: identity.workerId ?? 2,
+        record: { ...ids, ...(completion ? terminal : release), ...(identity.draftId && { draft_id: identity.draftId }) } });
+      if (completion) fixture.finishSettings();
+    }, { completion, identity });
+    await event(false, { workerId: 1 });
+    await event(false, { draftId: 'different-draft' });
+    await expect(page.getByLabel('Diagnostic code')).toHaveCount(0);
+    await event(completionFirst);
+    if (completionFirst) await expect(start).toBeEnabled();
+    else await expect(page.getByLabel('Diagnostic code')).toHaveText('BUILDWEAVE_FIXTURE_FAILURE');
+    await event(!completionFirst);
+    await expect(start).toBeEnabled();
+    await expect(page.getByText('BuildWeave launch failed')).toBeVisible();
+    await expect(page.getByLabel('Diagnostic code')).toHaveText('BUILDWEAVE_FIXTURE_FAILURE');
+    await page.getByText('Diagnostic details', { exact: true }).click();
+    await expect(page.getByText('winerror', { exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Copy', exact: true }).click();
+    await expect.poll(() => page.evaluate(() => JSON.parse(window.managementFixture.clipboard ?? '{}').details))
+      .toEqual({ cause: { winerror: 5 } });
+    await start.click();
+    await expect(page.getByText('BUILDWEAVE_FIXTURE_FAILURE')).toHaveCount(0);
+  });
+}
+
+for (const outcome of ['success', 'failure', 'discard']) {
+  test(`Workspace synchronous Settings shows its ${outcome} outcome`, async ({ page }) => {
+    await openManagement(page, 'settings-controls', false, outcome === 'failure' ? 'workspace-apply' : undefined);
+    await page.getByRole('button', { name: 'Workspace', exact: true }).click();
+    await page.getByRole('button', { name: 'Review', exact: true }).click();
+    const saved = page.getByText('Workspace settings saved.');
+    if (outcome === 'discard') {
+      await page.getByRole('button', { name: 'Discard draft', exact: true }).click();
+      await expect(page.getByText('Cancelled', { exact: true })).toBeVisible();
+    } else {
+      await page.getByRole('button', { name: 'Apply', exact: true }).click();
+    }
+    if (outcome === 'success') {
+      await expect(saved).toBeVisible();
+      await expect(page.getByText(/Settings are unavailable/)).toHaveCount(0);
+      await page.getByRole('button', { name: 'Reopen Settings' }).click();
+      await expect(page.getByRole('button', { name: 'Review', exact: true })).toBeVisible();
+    } else if (outcome === 'failure') {
+      await expect(page.getByLabel('Diagnostic code')).toHaveText('REPORT_PREFERENCE_CONFLICT');
+    }
+    await expect(saved).toHaveCount(0);
+  });
+}

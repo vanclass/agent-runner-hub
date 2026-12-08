@@ -42,7 +42,8 @@ pub(crate) async fn project_management_submit<R: Runtime>(window: Window<R>, job
     let (reply, mut result) = tauri::async_runtime::channel(1);
     let request = Request { include_methods: method == "projects.list", method: format!("project.{method}"),
         params, affinity: worker_id };
-    let job = Job::new(key, request, Some(observe), updates, reply).retaining(retention);
+    let job = Job::new(key, request, Some(observe), updates, reply)
+        .following_when(follow_settings_cancellation).retaining(retention);
     window.state::<Arc<ExternalWorkManager>>().inner().enqueue_with_lease(Arc::new(job), lease.as_deref())?;
     result.recv().await.ok_or_else(|| Failure::new(FailureKind::Transport, "External Project response channel closed"))?
 }
@@ -94,6 +95,21 @@ pub(crate) async fn project_management_continue<R: Runtime>(window: Window<R>, j
 
 fn identity(value: &Value) -> Option<&str> {
     value.as_str().filter(|id| !id.is_empty())
+}
+
+fn settings_cancellation(view: &Value, interaction: &str) -> bool {
+    view["closed"] == false && view["operation_id"].is_null()
+        && view["interaction_id"] == interaction
+        && view["cancellation"]["continuation"] == "settings.cancel_action"
+        && view["cancellation"]["interaction_id"] == interaction
+}
+
+fn follow_settings_cancellation(request: &Request, reply: &Value) -> bool {
+    let view = &reply["result"];
+    reply["outcome"] == "success"
+        && matches!(request.method.as_str(), "project.settings.invoke" | "project.settings.submit")
+        && view["draft_id"] == request.params["draft_id"]
+        && identity(&view["interaction_id"]).is_some_and(|id| settings_cancellation(view, id))
 }
 
 fn local_handle(field: &str, id: &str) -> String {
@@ -228,7 +244,8 @@ fn observe(job: &Job, worker_id: u32, connection: &Connection, reply: &Value) ->
             || identity.registration && view["operation_id"].as_str() != identity.operation {
             return Err(Failure::new(FailureKind::Transport, "Runner did not return the Project operation's draft view"));
         }
-        if view["busy"] == false {
+        let cleanup_pending = draft_only && settings_cancellation(view, identity.interaction);
+        if view["busy"] == false && !cleanup_pending {
             return Ok(Observed { operation, draft: Some(view.clone()), interaction });
         }
         if *view != last_view {

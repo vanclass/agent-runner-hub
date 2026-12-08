@@ -287,7 +287,7 @@ export function ProjectSettingsView({ view, projectName, active, windowGeneratio
     {view.diagnostic && <DiagnosticDetails diagnostic={view.diagnostic} openLog={openLog} />}
     {view.busy && <p role="status">{t('project.working')}</p>}
     {view.review != null && <div className="management-review"><Review value={view.review}
-      settingLabels={view.review_labels} /></div>}
+      settingLabels={view.review_labels} localizeFields /></div>}
     {action?.kind === 'input' && inputIdentity && <InputAction key={inputIdentity}
       action={action} disabled={disabled} edit={dispatch}
       retained={!action.protected && retained?.identity === inputIdentity ? retained.value : attemptedBuffer}

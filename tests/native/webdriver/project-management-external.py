@@ -61,3 +61,31 @@ class LocalGitPeer(subprocess.Popen):
 
 subprocess.Popen = LocalGitPeer
 
+
+if (root / "temp" / "buildweave-probe").is_file():
+    def install_release_peer(frame, event, _value):
+        if (event != "return" or frame.f_code.co_name != "__init__" or
+                frame.f_globals.get("__name__") != "runner.project_management.management"):
+            return
+        sys.setprofile(None)
+        from runner.commands.project import build_release, build_system_entry
+        from runner.project_management.release_pipeline import ReleaseError
+
+        launches = 0
+
+        def open_desktop(*_arguments, cancellation):
+            nonlocal launches
+            launches += 1
+            if launches == 1 and cancellation.wait(20):
+                raise ReleaseError("CANCELLED_BEFORE_EXECUTION")
+            raise ReleaseError("BUILDWEAVE_PROBE_LAUNCH_FAILED", details={
+                "reason": "Fixture launcher failed", "next_action": "Inspect fixture launcher",
+                "cause": {"winerror": 5},
+            })
+
+        build_release.buildweave_ready = lambda *_: True
+        build_system_entry.open_desktop = open_desktop
+
+    # Install after the isolated Runner initializes its canonical management owner.
+    sys.setprofile(install_release_peer)
+

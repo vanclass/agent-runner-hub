@@ -11,7 +11,7 @@ export function ProjectSettingsScreen({ model, active, openDetails, windowGenera
   model: ReturnType<typeof useProjectManagement>; active: boolean; openDetails: (id: string, showLog?: boolean) => void;
   windowGeneration: MutableRefObject<number>;
 }) {
-  const { t } = useHubTranslation();
+  const { t, tr } = useHubTranslation();
   const [query, setQuery] = useState('');
   const [dropTarget, setDropTarget] = useState<string>();
   const dragged = useRef<string>();
@@ -21,6 +21,7 @@ export function ProjectSettingsScreen({ model, active, openDetails, windowGenera
   const name = (item: ProjectIdentity) => item.owner === 'Workspace' ? t('project.workspace') : item.project;
   const visible = model.projects.filter(item => name(item).toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
   const activity = model.activity;
+  const activityDiagnostic = model.releaseDiagnostic ?? (model.view?.diagnostic ? undefined : activity?.diagnostic);
   const status = (value: string) => outcomeLabel(value, t);
   const operationId = model.view?.operation_id;
   const attempt = operationId ? model.observer.attempts.get(operationId) : undefined;
@@ -69,7 +70,12 @@ export function ProjectSettingsScreen({ model, active, openDetails, windowGenera
           <button className="project-return" onClick={() => { model.deselect(); model.clearFeedback(); }}>
             ← {t('project.latestActivity')}
           </button>
-          {model.view ? <ProjectSettingsView key={draftKey(model.view.workerId, model.view.draft_id)}
+          {model.view?.workspaceApplied ? <section className="management-settings" aria-label={t('project.settings')}>
+            <p role="status">{t('project.workspaceSettingsSaved')}</p>
+            <button disabled={model.pending || !connected} onClick={() => void model.openSettings(model.selected!)}>
+              {t('project.reopenSettings')}
+            </button>
+          </section> : model.view ? <ProjectSettingsView key={draftKey(model.view.workerId, model.view.draft_id)}
             view={model.view} projectName={name(model.selected)} active={active} windowGeneration={windowGeneration}
             disabled={model.pending || !connected} edit={model.edit}
             inputMemory={settingsInputs.current} openLog={operationId ? () => openLog(operationId) : undefined} />
@@ -82,16 +88,18 @@ export function ProjectSettingsScreen({ model, active, openDetails, windowGenera
                 inspect={() => void model.inspect(operationId)} cancel={() => void model.cancel(operationId)}
                 openLog={() => openLog(operationId)} /></ul>
             </details>}
+          {model.cancelSettings && <button data-settings-cancel disabled={!connected} onClick={model.cancelSettings}>
+            {t('project.cancelAction')}
+          </button>}
+          {model.settingsJobDetail && <p role="alert">{tr(model.settingsJobDetail)}</p>}
           {activity && <div className="management-activity" role="status">
             {activity.requirement && <p>{activity.requirement.message as string || t('project.actionRequired')}</p>}
             {activity.message || activity.label || (activity.outcome && status(activity.outcome))}
             {activity.next_action && <p>{activity.next_action}</p>}
-            {activity.diagnostic && !model.view?.diagnostic && <DiagnosticDetails diagnostic={activity.diagnostic}
-              openLog={activity.operation_id ? () => openLog(activity.operation_id!) : undefined} />}
           </div>}
-          {model.view?.busy && model.activeSettingsInteraction && model.view.interaction_id && model.methods.includes('settings.cancel_action') &&
-            <button disabled={!connected} onClick={() => model.edit('settings.cancel_action',
-              { interaction_id: model.view!.interaction_id })}>{t('project.cancelAction')}</button>}
+          {activityDiagnostic &&
+            <DiagnosticDetails key={activity?.interaction_id} diagnostic={activityDiagnostic}
+              openLog={activity?.operation_id ? () => openLog(activity.operation_id!) : undefined} />}
         </> : active && <ProjectActivityOverview model={model} openDetails={openDetails} />}
       </div>
     </div>;

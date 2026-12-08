@@ -392,11 +392,105 @@ async function exerciseMixedFifo(hub, installation, context, clickApply, project
     queuedAt: applyQueued.time, assignedAt: applyAssigned.time } };
 }
 
+async function exerciseWorkspaceApply(browser) {
+  const hub = await openRenameManagement(browser);
+  const size = await browser.getWindowRect();
+  await browser.setWindowRect(size.x, size.y, 535, 480);
+  const settings = '.management-settings';
+  const field = entry('project.scm.report.title_numbering') + ' input';
+  const choose = async id => {
+    const selector = entry(id) + ' button:not(:disabled)';
+    await waitForSettings(browser, () => hub.dom.state(selector), 'Workspace action did not load: ' + id);
+    await hub.dom.click(selector);
+  };
+  const report = async () => {
+    const expanded = await browser.execute(() => !!document.querySelector('[data-entry-id="domain:Report"]'));
+    if (!expanded) await choose('scm');
+    await choose('domain:Report');
+    await hub.wait(() => hub.dom.state(field), 'Report preference is unavailable');
+  };
+  const checked = () => browser.execute(selector => document.querySelector(selector)?.checked, field);
+  await hub.dom.click('.management-projects [data-project-key="Workspace"] button');
+  await report();
+  const before = await checked();
+  assert.equal(typeof before, 'boolean');
+  await hub.dom.click(field);
+  await hub.wait(async () => await checked() === !before, 'Workspace change did not stage');
+  const back = settings + ' .management-buttons button:first-child:enabled';
+  await hub.wait(() => hub.dom.state(back), 'Workspace Back did not become available');
+  await hub.dom.click(back);
+  await hub.wait(() => hub.dom.state('.settings-review-trigger:enabled'), 'Workspace root did not return');
+  await hub.dom.click('.settings-review-trigger');
+  await hub.wait(() => hub.dom.state(entry('apply') + ' button'), 'Workspace Review did not open');
+  const review = await browser.execute(() => Object.fromEntries([...document.querySelectorAll('.management-review dt')]
+    .map(term => [term.textContent, term.nextElementSibling?.textContent])));
+  assert.equal(review.Before, String(before));
+  assert.equal(review.After, String(!before));
+  assert.equal(review['Setting ID'], 'project.scm.report.title_numbering');
+  const layout = await browser.execute(() => ({ width: innerWidth, scroll: document.querySelector('.management-content').scrollWidth,
+    content: document.querySelector('.management-content').clientWidth }));
+  assert.ok(layout.width < 600 && layout.scroll <= layout.content + 1, JSON.stringify(layout));
+  await choose('apply');
+  const savedStatus = () => browser.execute(() => document.querySelector('.management-settings [role="status"]')?.textContent);
+  await waitForSettings(browser, async () => await savedStatus() === 'Workspace settings saved.', 'Workspace Apply did not settle');
+  const saved = await savedStatus();
+  assert.equal(saved, 'Workspace settings saved.');
+  await hub.dom.click(settings + ' button');
+  await report();
+  assert.equal(await checked(), !before);
+  await hub.dom.click(field);
+  const discard = settings + ' .management-buttons button:last-child:enabled';
+  await hub.wait(async () => await checked() === before && await hub.dom.state(discard), 'Discard edit did not stage');
+  await hub.dom.click(discard);
+  await hub.wait(() => browser.execute(() => document.querySelector('.management-feedback [role="status"]')
+    ?.textContent === 'Cancelled'), 'Discard did not settle as cancelled');
+  await hub.dom.click('.management-projects [data-project-key="Workspace"] button');
+  await report();
+  assert.equal(await checked(), !before);
+  return { before, persisted: !before, saved, discarded: true, layout };
+}
+
+async function exerciseBuildWeave(browser) {
+  const hub = await openRenameManagement(browser);
+  const choose = async id => {
+    const selector = entry(id) + ' button:not(:disabled)';
+    await waitForSettings(browser, () => hub.dom.state(selector), 'BuildWeave action did not load: ' + id);
+    await hub.dom.click(selector);
+  };
+  const cancel = '.management-content button[data-settings-cancel]';
+  const launch = entry('br:open') + ' button:not(:disabled)';
+  await hub.dom.click('.management-projects button[title="Game"]');
+  await waitForSettings(browser, () => hub.dom.state(entry('domain:Add-ons') + ' button'), 'Add-ons did not load');
+  await choose('domain:Add-ons');
+  await choose('buildweave:settings');
+  await hub.wait(() => hub.dom.state(launch), 'BuildWeave launcher is unavailable');
+  await hub.dom.click(launch);
+  await hub.wait(() => hub.dom.state(cancel), 'Runner did not advertise BuildWeave cancellation');
+  await hub.dom.click(cancel);
+  await hub.wait(() => hub.dom.state(launch), 'BuildWeave cancellation did not settle');
+  assert.match(await browser.execute(() => document.querySelector('.management-activity')?.textContent), /cancel/i);
+  await hub.dom.click(launch);
+  const diagnostic = '.management-content .management-diagnostic';
+  const code = 'BUILDWEAVE_PROBE_LAUNCH_FAILED';
+  await hub.wait(() => browser.execute(([selector, expected]) => document.querySelector(selector + ' strong')?.textContent === expected,
+    [diagnostic, code]), 'Structured launch failure did not survive settlement');
+  await hub.wait(() => hub.dom.state(launch), 'BuildWeave failure did not settle');
+  await hub.dom.click(diagnostic + ' summary');
+  const details = await browser.execute(selector => document.querySelector(selector)?.textContent, diagnostic);
+  assert.match(details, /Fixture launcher failed/);
+  assert.match(details, /Inspect fixture launcher/);
+  assert.match(details, /winerror5/);
+  assert.match(details, /Copy/);
+  return { cancelled: true, failure: code, nestedEvidence: true, copyAvailable: true };
+}
+
 export function projectManagementCase(installed, isolated = true, partial = false, diagnostic = false,
-  { rename = false, cancel = false, mixedFifo = false, refresh = false } = {}) {
+  { rename = false, cancel = false, mixedFifo = false, refresh = false, workspaceApply = false, buildWeave = false } = {}) {
   let installation;
   return defineNativeCase({
-    id: refresh ? 'project-management-registration-refresh' : mixedFifo ? 'external-work-mixed-fifo'
+    id: buildWeave ? 'project-management-buildweave' : workspaceApply ? 'project-management-workspace-apply'
+      : refresh ? 'project-management-registration-refresh'
+      : mixedFifo ? 'external-work-mixed-fifo'
       : cancel ? 'project-management-cancel' : rename ? 'project-management-rename' :
       diagnostic ? 'project-management-diagnostic' : partial ? 'project-management-partial' :
       isolated ? 'project-management' : 'project-management-installed',
@@ -415,7 +509,7 @@ export function projectManagementCase(installed, isolated = true, partial = fals
         }, [row, prior.to]), 'Fresh connection did not associate the durable rename operation');
         return { project: prior.to, operation: prior.operation, outcome: 'success' };
       },
-    } : isolated && !partial && !diagnostic && !cancel && !mixedFifo && !refresh ? {
+    } : isolated && !partial && !diagnostic && !cancel && !mixedFifo && !refresh && !workspaceApply && !buildWeave ? {
       async afterRestart(browser, prior) {
         const exited = await operationOwner(installation, prior.operation);
         assert.deepEqual(exited.identity, prior.managementProcess);
@@ -433,6 +527,7 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       await readyHub(browser);
       installation = isolated ? await disposableInstallation(installed, profile) : { root: installed };
       if (!installation.root) throw new BlockedPrerequisite('Pass --runner-root for the installed read-only case.');
+      if (buildWeave) await fs.writeFile(path.join(installation.root, 'temp', 'buildweave-probe'), '', { flag: 'wx' });
       await watchObservations(browser);
       const hub = new HubActions(browser);
       await hub.installationPath(installation.root);
@@ -440,6 +535,8 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       assert.equal(result.rejection, null, JSON.stringify(result));
     },
     async run(browser, context) {
+      if (buildWeave) return exerciseBuildWeave(browser);
+      if (workspaceApply) return exerciseWorkspaceApply(browser);
       if (cancel) return exerciseRename(browser, installation);
       if (rename) {
         const { pid } = await context.snapshot();

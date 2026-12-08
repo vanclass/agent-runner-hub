@@ -84,7 +84,14 @@ export type SettingsView = {
   operation_id?: string; review?: Json; busy: boolean; closed: boolean; entries: SettingsEntry[];
   language?: HubLanguage; breadcrumb_labels?: string[]; review_labels?: Record<string, string>;
   guidance?: string; diagnostic?: Diagnostic; user_action?: UserAction;
+  cancellation?: { kind: string; continuation: 'settings.cancel_action'; interaction_id: string } | null;
 };
+
+export function settingsCancellation(view: SettingsView, interactionId: string | null | undefined) {
+  const action = view.cancellation;
+  return !view.closed && !view.operation_id && interactionId && view.interaction_id === interactionId &&
+    action?.interaction_id === interactionId && action.continuation === 'settings.cancel_action' ? action : undefined;
+}
 export type Operation = {
   request_id: string; project?: string; registration_id?: string | null; operation: string; state: string; outcome?: string;
   sequence?: number; accepted_at?: string | null; started_at?: string | null; completed_at?: string | null;
@@ -146,7 +153,8 @@ export async function managementRequest<T>(method: string, params: Record<string
   const complete = settled.then(value => ({
     ...value.response, jobId, workerId: value.workerId, methods: value.methods,
     // Tauri delivers channel updates and command replies independently.
-    settled: value.response.outcome === 'accepted' ? settled : undefined,
+    settled: value.response.outcome === 'accepted' || value.draft || value.interaction || value.followFailure
+      ? settled : undefined,
   })).finally(() => { finished = true; requests.delete(settled); });
   return Promise.race([admission, complete]);
 }

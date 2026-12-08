@@ -66,6 +66,7 @@ pub(crate) enum LeaseChange {
 }
 
 type Follow = fn(&Job, WorkerId, &Connection, &Value) -> Result<Observed, Failure>;
+type FollowCondition = fn(&Request, &Value) -> bool;
 type Retention = fn(&Request, &Completion) -> Option<LeaseChange>;
 type Reply = Sender<Result<Completion, Failure>>;
 
@@ -73,6 +74,7 @@ pub(crate) struct Job {
     pub key: JobKey,
     pub request: Request,
     follow: Option<Follow>,
+    follow_condition: Option<FollowCondition>,
     retention: Option<Retention>,
     updates: Channel<Update>,
     reply: Reply,
@@ -92,7 +94,13 @@ struct Admission {
 
 impl Job {
     pub(crate) fn new(key: JobKey, request: Request, follow: Option<Follow>, updates: Channel<Update>, reply: Reply) -> Self {
-        Self { key, request, follow, retention: None, updates, reply, admission: Mutex::default(), changed: Condvar::new() }
+        Self { key, request, follow, follow_condition: None, retention: None, updates, reply,
+            admission: Mutex::default(), changed: Condvar::new() }
+    }
+
+    pub(crate) fn following_when(mut self, condition: FollowCondition) -> Self {
+        self.follow_condition = Some(condition);
+        self
     }
 
     pub(crate) fn retaining(mut self, retention: Retention) -> Self {
@@ -142,7 +150,8 @@ impl Job {
             .map(|response| {
                 let mut observation = Observed::default();
                 let mut follow_failure = None;
-                if response["outcome"] == "accepted" {
+                if response["outcome"] == "accepted"
+                    || self.follow_condition.is_some_and(|condition| condition(&self.request, &response)) {
                     self.admission.lock().unwrap().response = Some(response.clone());
                     self.changed.notify_all();
                     self.publish(Update::Accepted { worker_id, response: response.clone() });

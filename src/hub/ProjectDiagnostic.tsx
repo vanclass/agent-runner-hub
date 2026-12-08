@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { isTauri } from '@tauri-apps/api/core';
 import { writeText } from '@tauri-apps/plugin-clipboard-manager';
-import { useHubTranslation } from './i18n';
+import { useHubTranslation, type MessageKey } from './i18n';
 import type { Diagnostic, Json } from './projectManagement';
 
 const evidenceFields = new Set([
@@ -60,16 +60,84 @@ export function evidenceText(value: Json) {
   return evidence === undefined ? '' : JSON.stringify(evidence, null, 2);
 }
 
-export function Review({ value, settingLabels, fieldLabels }: {
-  value: Json; settingLabels?: Record<string, string>; fieldLabels?: Record<string, string>;
+const reviewFields: Readonly<Record<string, MessageKey>> = {
+  status: 'project.reviewFields.status',
+  state: 'project.reviewFields.state',
+  selected_package: 'project.reviewFields.selected_package',
+  receipts: 'project.reviewFields.receipts',
+  version: 'project.reviewFields.version',
+  source_available: 'project.reviewFields.source_available',
+  build_targets: 'project.reviewFields.build_targets',
+  pending_side_effect_ids: 'project.reviewFields.pending_side_effect_ids',
+  secret: 'project.reviewFields.secret',
+  present: 'project.reviewFields.present',
+  readiness: 'project.reviewFields.readiness',
+  disposition: 'project.reviewFields.disposition',
+  notice: 'project.reviewFields.notice',
+  buildweave: 'project.reviewFields.buildweave',
+  buildweave_failure: 'project.reviewFields.buildweave_failure',
+  path_relocation: 'project.reviewFields.path_relocation',
+  source: 'project.reviewFields.source',
+  destination: 'project.reviewFields.destination',
+  blocked: 'project.reviewFields.blocked',
+  license_validation_warning: 'project.reviewFields.license_validation_warning',
+  license_document_warning: 'project.reviewFields.license_document_warning',
+  failure: 'project.reviewFields.failure',
+  publication: 'project.reviewFields.publication',
+  completed_side_effect_ids: 'project.reviewFields.completed_side_effect_ids',
+  completed_owned_write_paths: 'project.reviewFields.completed_owned_write_paths',
+  setting_id: 'project.reviewFields.setting_id',
+  setting_changes: 'project.reviewFields.setting_changes',
+  display_name: 'project.reviewFields.display_name',
+  scope: 'project.reviewFields.scope',
+  before: 'project.reviewFields.before',
+  after: 'project.reviewFields.after',
+  protected: 'project.reviewFields.protected',
+  replacement: 'project.reviewFields.replacement',
+  project_identity: 'project.reviewFields.project_identity',
+  project_type_read_only: 'project.reviewFields.project_type_read_only',
+  changes: 'project.reviewFields.changes',
+  component_operations: 'project.reviewFields.component_operations',
+  component: 'project.reviewFields.component',
+  child: 'project.reviewFields.child',
+  action: 'project.reviewFields.action',
+  project_id: 'project.reviewFields.project_id',
+  project_folder: 'project.reviewFields.project_folder',
+  organization_name: 'project.reviewFields.organization_name',
+  product_name: 'project.reviewFields.product_name',
+  project_type: 'project.reviewFields.project_type',
+  scm: 'project.reviewFields.scm',
+  repository: 'project.reviewFields.repository',
+  versioning: 'project.reviewFields.versioning',
+  build_release: 'project.reviewFields.build_release',
+  feature_access: 'project.reviewFields.feature_access',
+  recovered_pending: 'project.reviewFields.recovered_pending',
+  operation: 'project.reviewFields.operation',
+  missing_configuration: 'project.reviewFields.missing_configuration',
+  id: 'project.reviewFields.id',
+  path: 'project.reviewFields.path',
+  branch: 'project.reviewFields.branch',
+  revision: 'project.reviewFields.revision',
+  origin: 'project.reviewFields.origin',
+  repository_uuid: 'project.reviewFields.repository_uuid',
+  sections: 'project.reviewFields.sections',
+  title: 'project.reviewFields.title',
+  rows: 'project.reviewFields.rows',
+  label: 'project.reviewFields.label',
+  value: 'project.reviewFields.value',
+};
+
+export function Review({ value, settingLabels, localizeFields }: {
+  value: Json; settingLabels?: Record<string, string>; localizeFields?: boolean;
 }) {
-  const child = (item: Json) => <Review value={item} settingLabels={settingLabels} fieldLabels={fieldLabels} />;
+  const { t } = useHubTranslation();
+  const child = (item: Json) => <Review value={item} settingLabels={settingLabels} localizeFields={localizeFields} />;
   if (Array.isArray(value)) return <ul>{value.map((item, index) => <li key={index}>{child(item)}</li>)}</ul>;
   if (value && typeof value === 'object') {
     const label = typeof value.setting_id === 'string' && settingLabels &&
       Object.hasOwn(settingLabels, value.setting_id) && settingLabels[value.setting_id];
     return <dl>{Object.entries(value).map(([key, item]) => <div key={key}>
-      <dt>{fieldLabels && Object.hasOwn(fieldLabels, key) ? fieldLabels[key] : key.replaceAll('_', ' ')}</dt>
+      <dt>{localizeFields && Object.hasOwn(reviewFields, key) ? t(reviewFields[key]) : key.replaceAll('_', ' ')}</dt>
       <dd>{child(key === 'display_name' && label ? label : item)}</dd>
     </div>)}</dl>;
   }

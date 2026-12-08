@@ -7,6 +7,7 @@ import { sameRegistrationInteraction, useProjectRegistration, type RegistrationE
 import {
   cancelQueuedProject, continueProject, draftKey, managementAppearanceEvent, managementRequest, projectJobId, projectKey,
   projectRequestsSettled, readManagementAppearance, registrationKey, releaseProjectOrder, subscribeProjectManagement,
+  settingsCancellation,
   type Appearance, type Diagnostic, type ManagementEvent, type ManagementResponse, type Operation,
   type ProjectAdmission, type ProjectCompletion, type ProjectIdentity, type ProjectJobUpdate,
   type PathSelection, type RegistrationCapabilities, type RegistrationView, type SettingsView,
@@ -19,8 +20,9 @@ type ProjectList = { projects: ProjectIdentity[] };
 type OrderCapture = ProjectList & { order_id: string };
 type SettingsRename = { from: string; to: string; draftId: string; workerId: number };
 type ActiveProjectJob = { jobId: string; workerId: number; draftId: string; interactionId?: string | null;
-  operationKey?: string; continuing?: boolean };
+  operationKey?: string; continuing?: boolean; settingsCancellation?: SettingsView['cancellation'] };
 type JobProgress = Extract<ProjectJobUpdate, { response: unknown }>;
+type PresentedSettings = SettingsView & { workspaceApplied?: true };
 
 function settingsRename(item: Operation, draftId: string, workerId: number): SettingsRename | undefined {
   const result = item.result;
@@ -42,7 +44,7 @@ export function useProjectManagement() {
   const projectListIdentity = useRef('');
   const [projects, setProjects] = useState<ProjectIdentity[]>([]);
   const [selected, setSelected] = useState<ProjectIdentity>();
-  const [drafts, setDrafts] = useState<Record<string, SettingsView>>({});
+  const [drafts, setDrafts] = useState<Record<string, PresentedSettings>>({});
   const [, redraw] = useState(0);
   const settle = useRef<ConstructorParameters<typeof ProjectOperationObservation>[1]>();
   const [observer] = useState(() => new ProjectOperationObservation(() => redraw(value => value + 1),
@@ -52,7 +54,9 @@ export function useProjectManagement() {
   const [issue, setIssue] = useState<HubText>();
   const [diagnostic, setDiagnostic] = useState<Diagnostic>();
   const [outcome, setOutcome] = useState<string>();
-  const [activity, setActivity] = useState<Record<string, ManagementEvent>>({});
+  const [activity, setActivity] = useState<Record<string, {
+    event: ManagementEvent; releaseDiagnostic?: Diagnostic;
+  }>>({});
   const [jobs, setJobs] = useState<Record<string, ProjectJobRow>>({});
   const live = useRef<{
     connected: boolean; pending: boolean; listRevision: number; draining: boolean;
@@ -64,6 +68,8 @@ export function useProjectManagement() {
 
   const selectedKey = selected && projectKey(selected);
   const view = selectedKey ? drafts[selectedKey] : undefined;
+  const currentSettingsJob = view && activeSettings(view);
+  const currentActivity = view && activity[JSON.stringify([draftKey(view.workerId, view.draft_id), view.interaction_id])];
 
   function keepProjects(items: ProjectIdentity[], rename?: SettingsRename) {
     const identity = JSON.stringify(items.map(projectKey));
@@ -103,15 +109,15 @@ export function useProjectManagement() {
     if (changed || explicit) await refreshUnlink();
   }
 
-  function keepView(result: SettingsView, key?: string) {
+  function keepView(result: SettingsView, key?: string, workspaceApplied?: true) {
     if (live.lost.has(result.workerId)) return;
     setDrafts(current => {
       const target = key ?? Object.keys(current).find(item => current[item].draft_id === result.draft_id &&
         current[item].workerId === result.workerId);
       if (!target) return current;
       const next = { ...current };
-      if (result.closed && !result.diagnostic && !result.operation_id) delete next[target];
-      else next[target] = result;
+      if (result.closed && !result.diagnostic && !result.operation_id && !workspaceApplied) delete next[target];
+      else next[target] = { ...result, workspaceApplied };
       return next;
     });
   }
@@ -133,8 +139,11 @@ export function useProjectManagement() {
         setActivity(current => {
           const id = JSON.stringify([key, event.interaction_id]);
           const previous = current[id];
-          if (previous?.event === 'completion' || previous?.event === 'user_action' && event.event === 'progress') return current;
-          return { ...current, [id]: event };
+          const release = event.event === 'release_result';
+          const retained = previous && (release || previous.event.event === 'completion' ||
+            previous.event.event === 'user_action' && event.event === 'progress');
+          return { ...current, [id]: { event: retained ? previous.event : event,
+            releaseDiagnostic: (release ? event.diagnostic : undefined) ?? previous?.releaseDiagnostic } };
         });
       }
     }
@@ -295,6 +304,8 @@ export function useProjectManagement() {
         const origin = live.executions.get(jobId);
         if (origin) progress(origin, update);
         else live.earlyProgress.set(jobId, update);
+      } else if (update.kind === 'assigned') {
+        reviseJob(jobId, row => row && { ...row, status: 'running', cancellable: false });
       } else if (effect || (settings && update.kind === 'accepted')) {
         reviseJob(jobId, () => ({ jobId, effect: effect ?? 'settings', project,
           status: update.kind === 'queued' ? 'pending' : 'running', cancellable: update.kind === 'queued' }));
@@ -310,23 +321,38 @@ export function useProjectManagement() {
       observer.receipt(origin.operationKey, origin.workerId, item);
       reviseJob(origin.jobId, row => row && { ...row, cancellable: !!item.cancellable && !item.terminal });
     } else if (!origin.operationKey && record?.draft_id === origin.draftId) {
-      keepView({ ...record as SettingsView, workerId: origin.workerId });
+      const view = { ...record as SettingsView, workerId: origin.workerId };
+      updateSettingsCancellation(origin, view);
+      keepView(view);
     }
   }
 
+  function updateSettingsCancellation(origin: ActiveProjectJob, view?: SettingsView) {
+    if (origin.operationKey) return;
+    origin.settingsCancellation = view && settingsCancellation(view, origin.interactionId);
+    reviseJob(origin.jobId, row => row && { ...row, cancellable: !!origin.settingsCancellation,
+      detail: origin.settingsCancellation ? row.detail : undefined });
+  }
+
   function follow<T>(reply: ProjectAdmission<T>, draftId: string, interactionId: string | null | undefined,
-    operationKey: string | undefined, completed: (completion: ProjectCompletion<T>) => Promise<void> | void) {
+    operationKey: string | undefined, completed: (completion: ProjectCompletion<T>) => Promise<void> | void,
+    settings?: SettingsView) {
     if (!reply.settled) return;
     const { jobId, workerId } = reply;
-    const origin = { jobId, workerId, draftId, interactionId, operationKey };
+    const origin: ActiveProjectJob = { jobId, workerId, draftId, interactionId, operationKey };
     live.executions.set(jobId, origin);
+    if (settings) updateSettingsCancellation(origin, settings);
     const early = live.earlyProgress.get(jobId);
     live.earlyProgress.delete(jobId);
     if (early) progress(origin, early);
     const completion = reply.settled.then(async result => {
       if (result.operation && operationKey) observer.receipt(operationKey, workerId, result.operation);
       if (result.followFailure) throw result.followFailure;
-      if (!result.operation) jobFeedback(jobId, result.interaction?.outcome);
+      if (!result.operation) {
+        updateSettingsCancellation(origin);
+        if (result.interaction) receive(workerId, result.interaction);
+        jobFeedback(jobId, result.interaction?.outcome);
+      }
       await completed(result);
     }).catch(error => {
       if (operationKey && !live.draining) {
@@ -411,6 +437,7 @@ export function useProjectManagement() {
     const existing = drafts[key];
     if (existing && !existing.closed) return;
     return act(async () => {
+      if (existing?.workspaceApplied) keepView(existing, key);
       const { owner } = project;
       const reply = await managementRequest<SettingsView>('settings.open', owner === 'Project'
         ? { owner, project: project.project, language: language.current } : { owner, language: language.current });
@@ -436,10 +463,10 @@ export function useProjectManagement() {
   }) {
     if (!view || view.closed || !selectedKey) return;
     const origin = activeSettings(view);
-    if (origin && (method === 'settings.cancel_action' || view.user_action && ['settings.submit', 'settings.invoke'].includes(method))) {
+    if (origin && view.user_action && ['settings.submit', 'settings.invoke'].includes(method)) {
       return sendContinuation(origin, method, { ...params, draft_id: view.draft_id, interaction_id: view.interaction_id });
     }
-    if (view.busy || method === 'settings.cancel_action') return;
+    if (view.busy || origin?.settingsCancellation || method === 'settings.cancel_action') return;
     return act(async () => {
       const apply = method === 'settings.apply' || method === 'settings.retry_publication';
       const project = selected?.owner === 'Project' ? selected.project : undefined;
@@ -472,7 +499,7 @@ export function useProjectManagement() {
       }
       const jobId = projectJobId();
       const reply = await managementRequest<SettingsView>(method, { ...params, draft_id: draftId }, workerId,
-        jobId, jobUpdates(jobId, apply ? 'settings' : undefined, project, true))
+        jobId, jobUpdates(jobId, apply && selected?.owner === 'Project' ? 'settings' : undefined, project, true))
         .catch(error => { failedJob(jobId, error); throw error; });
       const next = reply.result;
       const id = apply && reply.outcome === 'accepted' && next?.draft_id === draftId ? next.operation_id : undefined;
@@ -485,7 +512,10 @@ export function useProjectManagement() {
         live.intent = undefined;
       }
       feedback(reply);
-      if (next) keepView({ ...next, workerId }, selectedKey);
+      const workspaceApplied = selected?.owner === 'Workspace' && method === 'settings.apply' &&
+        reply.outcome === 'success' && reply.workerId === workerId && next?.draft_id === draftId &&
+        next.closed && !next.operation_id && !reply.settled;
+      if (next) keepView({ ...next, workerId }, selectedKey, workspaceApplied ? true : undefined);
       else if (!live.lost.has(workerId)) {
         const current = await managementRequest<SettingsView>('settings.view',
           { draft_id: draftId, language: language.current }, workerId);
@@ -494,12 +524,12 @@ export function useProjectManagement() {
       if (!reply.settled) jobFeedback(jobId, reply.outcome);
       follow(reply, draftId, next?.interaction_id, id, result => {
         if (result.draft) keepView({ ...result.draft as SettingsView, workerId });
-      });
+      }, next);
     });
   }
 
   async function localizeSettings(previous: SettingsView, locale: Appearance['language']) {
-    if (!selectedKey || live.pending || live.lost.has(previous.workerId)) return;
+    if (!selectedKey || live.pending || activeSettings(previous)?.settingsCancellation || live.lost.has(previous.workerId)) return;
     const { result } = await managementRequest<SettingsView>('settings.view',
       { draft_id: previous.draft_id, language: locale }, previous.workerId);
     if (!result || result.draft_id !== previous.draft_id || result.interaction_id !== previous.interaction_id ||
@@ -570,7 +600,11 @@ export function useProjectManagement() {
     origin.continuing = true;
     try {
       const reply = await continueProject(origin.jobId, origin.workerId, method, params);
-      if (reply) feedback(reply);
+      if (reply) {
+        if (method === 'settings.cancel_action' && reply.outcome === 'unverified' && origin.settingsCancellation) {
+          reviseJob(origin.jobId, row => row && { ...row, detail: msg('project.cancelCleanupUnverified') });
+        } else feedback(reply);
+      }
     } catch (error) { setIssue(errorText(error)); }
     finally { origin.continuing = false; }
   }
@@ -578,8 +612,13 @@ export function useProjectManagement() {
     try {
       const origin = live.executions.get(jobId);
       if (origin?.operationKey) await cancel(origin.operationKey);
-      else if (origin?.interactionId) await sendContinuation(origin, 'settings.cancel_action',
-        { draft_id: origin.draftId, interaction_id: origin.interactionId });
+      else if (origin) {
+        const action = origin.settingsCancellation;
+        if (action && !live.lost.has(origin.workerId)) {
+          await sendContinuation(origin, action.continuation,
+            { draft_id: origin.draftId, interaction_id: action.interaction_id });
+        }
+      }
       else await cancelQueuedProject(jobId);
     } catch (error) { setIssue(errorText(error)); }
   }
@@ -607,8 +646,11 @@ export function useProjectManagement() {
       live.connected && !live.draining && !live.pending && !view.closed && !view.busy && !view.unavailable &&
       sameRegistrationInteraction(registration.currentView(kind), view),
     localizeSettings, localizeRegistration: registration.localize,
-    jobs, activeSettingsInteraction: !!view && !!activeSettings(view),
-    activity: view && activity[JSON.stringify([draftKey(view.workerId, view.draft_id), view.interaction_id])],
+    jobs,
+    settingsJobDetail: currentSettingsJob && jobs[currentSettingsJob.jobId]?.detail,
+    cancelSettings: view && settingsCancellation(view, view.interaction_id) && activeSettings(view)?.settingsCancellation
+      ? () => { const origin = activeSettings(view); if (origin) void cancelJob(origin.jobId); } : undefined,
+    activity: currentActivity?.event, releaseDiagnostic: currentActivity?.releaseDiagnostic,
     connect, openSettings, selectSettingsDraft,
     deselect: () => setSelected(undefined), edit, reorder, cancel, inspect, canInspect, refreshOverview, clearFeedback };
 }

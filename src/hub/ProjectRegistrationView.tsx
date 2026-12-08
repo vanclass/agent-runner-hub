@@ -15,32 +15,6 @@ export const registrationLabels: Record<RegistrationEntryPoint, MessageKey> = {
 const scalarControl = '.management-input :is(input, textarea, select, button[type="submit"]):enabled';
 const inlineControl = '.project-field input:enabled';
 const entryControl = (id: string) => `[data-entry-id="${CSS.escape(id)}"] :is(input, button):enabled`;
-const reviewFields: Record<string, MessageKey> = {
-  project_id: 'project.reviewFields.project_id',
-  project_folder: 'project.reviewFields.project_folder',
-  organization_name: 'project.reviewFields.organization_name',
-  product_name: 'project.reviewFields.product_name',
-  project_type: 'project.reviewFields.project_type',
-  scm: 'project.reviewFields.scm',
-  repository: 'project.reviewFields.repository',
-  versioning: 'project.reviewFields.versioning',
-  build_release: 'project.reviewFields.build_release',
-  feature_access: 'project.reviewFields.feature_access',
-  recovered_pending: 'project.reviewFields.recovered_pending',
-  operation: 'project.reviewFields.operation',
-  missing_configuration: 'project.reviewFields.missing_configuration',
-  id: 'project.reviewFields.id',
-  path: 'project.reviewFields.path',
-  branch: 'project.reviewFields.branch',
-  revision: 'project.reviewFields.revision',
-  origin: 'project.reviewFields.origin',
-  repository_uuid: 'project.reviewFields.repository_uuid',
-  sections: 'project.reviewFields.sections',
-  title: 'project.reviewFields.title',
-  rows: 'project.reviewFields.rows',
-  label: 'project.reviewFields.label',
-  value: 'project.reviewFields.value',
-};
 
 function RegistrationEntry({ entry, disabled, invoke, directPath }: {
   entry: SettingsEntry; disabled: boolean; invoke: () => void; directPath?: () => void;
@@ -241,8 +215,7 @@ export function ProjectRegistrationView({ view, entryPoint, title, active, disab
       </div>}
     {!view.busy && <>
       {view.review != null && <div className="management-review"><h3>{t('project.review')}</h3>
-        <Review value={view.review} settingLabels={view.review_labels}
-          fieldLabels={Object.fromEntries(Object.entries(reviewFields).map(([field, key]) => [field, t(key)]))} /></div>}
+        <Review value={view.review} settingLabels={view.review_labels} localizeFields /></div>}
       {!!view.consequences?.length && <div className="management-review" role="note">
         <h3>{t('project.consequences')}</h3>
         <Review value={view.consequences} />
