@@ -9,6 +9,7 @@ const revisionTooltip = `${projectConversation}\nSend Revision`;
 const dialog = page => page.locator('.work-url-dialog[open]');
 const field = page => dialog(page).locator('input');
 const trigger = page => dialog(page).locator('select');
+const urlActions = page => dialog(page).locator('.work-url-control button');
 const home = page => page.locator('.nav-row.single-entry').click();
 const row = (page, index = 0) => page.locator('.runner-row').nth(index);
 const runner = (page, index) => row(page, index).locator('.nav-row').click();
@@ -24,8 +25,23 @@ async function configureUrl(page, url, mode) {
   await dialog(page).getByRole('button', { name: 'Save', exact: true }).click();
 }
 
+async function expectDialogGeometry(page, expect) {
+  for (const control of [dialog(page).locator('.work-url-control'), trigger(page)]) {
+    await expect(control).toHaveCSS('height', '38px');
+    await expect(control).toHaveCSS('border-radius', '10px');
+  }
+  for (const action of await urlActions(page).all()) {
+    await expect(action).toHaveCSS('width', '28px');
+    await expect(action).toHaveCSS('height', '28px');
+  }
+  for (const action of await dialog(page).locator('.work-url-actions button').all()) {
+    await expect(action).toHaveCSS('height', '36px');
+    await expect(action).toHaveCSS('border-radius', '10px');
+  }
+}
+
 export function registerWorkCompletionUrl({ test, expect, transport, configure, create }) {
-  test('completion URL settings are independent, localized and restored by stable tab identity', async ({ page }) => {
+  test('completion URL settings are independent, localized and restored by stable tab identity', async ({ page }, info) => {
     await transport(page);
     await configure(page);
     await expect(button(page)).toHaveCount(0);
@@ -53,7 +69,11 @@ export function registerWorkCompletionUrl({ test, expect, transport, configure, 
     await expect(button(page)).toHaveCSS('transform', 'matrix(1, 0, 0, 1, 0, -1)');
     await button(page).click();
     await expect(trigger(page)).toHaveValue('none');
-    await expect(dialog(page).getByRole('button')).toHaveText(['Reset', 'Save']);
+    await expect(dialog(page).getByRole('button').filter({ hasText: /Reset|Save/ })).toHaveText(['Reset', 'Save']);
+    await expect(dialog(page).getByRole('button')).toHaveCount(4);
+    await expect(urlActions(page).first()).toBeDisabled();
+    await expect(urlActions(page).last()).toBeDisabled();
+    await expectDialogGeometry(page, expect);
     await expect(field(page)).toBeFocused();
     await page.keyboard.type(ordinary);
     await expect(field(page)).toHaveValue(ordinary);
@@ -140,10 +160,15 @@ export function registerWorkCompletionUrl({ test, expect, transport, configure, 
     await expect(button(page)).toHaveCSS('color', 'rgb(166, 202, 255)');
     await button(page).click();
     await expect(trigger(page).locator('option')).toHaveText(['없음', '리비전 보내기']);
+    await expect(urlActions(page).first()).toHaveAccessibleName('URL 복사');
+    await expect(urlActions(page).last()).toHaveAccessibleName('페이지 열기');
+    await expectDialogGeometry(page, expect);
     await expect(field(page)).toBeFocused();
     await page.keyboard.insertText(conversation);
     await expect(field(page)).toHaveValue(conversation);
     await trigger(page).selectOption('send-revision');
+    await trigger(page).focus();
+    await info.attach('single-entry-dark', { body: await dialog(page).screenshot(), contentType: 'image/png' });
     await dialog(page).getByRole('button', { name: '초기화' }).click();
     await expect(field(page)).toHaveValue('');
     await expect(trigger(page)).toHaveValue('send-revision');
@@ -163,6 +188,82 @@ export function registerWorkCompletionUrl({ test, expect, transport, configure, 
     }
     await expect.poll(() => storedTabs(page)).toEqual([expect.objectContaining({ id: second.id })]);
     expect(first.workCompletionUrl).toEqual({ url: projectConversation, trigger: 'send-revision' });
+  });
+
+  test('completion URL draft actions preserve the full value and never save or submit it', async ({ page, context }, info) => {
+    await transport(page);
+    await configure(page);
+    await settings(page);
+    await appItem(page, 'work-completion-url').click();
+    await dismissMenu(page);
+    await create(page);
+    await configureUrl(page, projectConversation, 'send-revision');
+    await button(page).click();
+    await expectDialogGeometry(page, expect);
+    const saved = await storedTabs(page);
+    const actions = () => page.evaluate(() => window.exportFixture.actions);
+    const copy = urlActions(page).first();
+    const open = urlActions(page).last();
+    const display = dialog(page).locator('.work-url-display');
+    const longUrl = `https://example.org/${'segment/'.repeat(35)}#recognizable-end`;
+    const actionBounds = await open.boundingBox();
+    await expect(field(page)).toBeFocused();
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await page.evaluate(url => navigator.clipboard.writeText(url), longUrl);
+    await page.keyboard.press('ControlOrMeta+v');
+    await expect(field(page)).toHaveValue(longUrl);
+    await expect(display).toBeHidden();
+    await expect(copy).toHaveAttribute('title', 'Copy URL');
+    await page.keyboard.press('Tab');
+    await expect(copy).toBeFocused();
+    await expect(display).toBeVisible();
+    await expect(display.locator('span').first()).toHaveCSS('text-overflow', 'ellipsis');
+    expect(await display.locator('span').first().evaluate(node => node.scrollWidth > node.clientWidth)).toBe(true);
+    await expect(display.locator('span').last()).toHaveText('recognizable-end');
+    await expect(field(page)).toHaveAttribute('title', longUrl);
+    expect(await open.boundingBox()).toEqual(actionBounds);
+    await info.attach('runner-light-long-url', { body: await dialog(page).screenshot(), contentType: 'image/png' });
+    await copy.press('Enter');
+    await expect.poll(actions).toEqual([['plugin:clipboard-manager|write_text', { text: longUrl }]]);
+    await expect(copy).toHaveAttribute('title', 'Copied');
+    await expect(dialog(page).getByRole('status')).toHaveText('Copied');
+    await expect(copy.locator('svg path')).toHaveAttribute('d', 'm3.5 8 3 3 6-6');
+    await expect(copy).toHaveAttribute('title', 'Copy URL');
+    await open.click();
+    await expect.poll(actions).toEqual([
+      ['plugin:clipboard-manager|write_text', { text: longUrl }],
+      ['work_completion_url', { url: longUrl }],
+    ]);
+    await expect(trigger(page)).toHaveValue('send-revision');
+    await expect(field(page)).toHaveValue(longUrl);
+    expect(await storedTabs(page)).toEqual(saved);
+
+    await page.evaluate(() => {
+      window.exportFixture.clipboardRejected = true;
+      window.exportFixture.browserFailure = { code: 'WORK_POPUP_BROWSER_FAILED', cause: 'Fixture browser rejected' };
+    });
+    await open.click();
+    await expect(dialog(page).getByRole('alert')).toHaveText('Could not open the URL in Chrome.');
+    await field(page).fill('invalid draft');
+    await expect(open).toBeDisabled();
+    await expect(copy).toBeEnabled();
+    await copy.click();
+    await expect(dialog(page).getByRole('alert')).toHaveText('Could not copy text');
+    expect((await actions()).at(-1)).toEqual(['plugin:clipboard-manager|write_text', { text: 'invalid draft' }]);
+    await expect(copy).toHaveAttribute('title', 'Copy URL');
+    await page.keyboard.press('Escape');
+    await expect(button(page)).toBeFocused();
+    await expect(button(page)).toHaveAttribute('title', revisionTooltip);
+    expect(await storedTabs(page)).toEqual(saved);
+    await configureUrl(page, longUrl, 'none');
+    expect((await storedTabs(page))[0].workCompletionUrl).toEqual({ url: longUrl, trigger: 'none' });
+    await button(page).click();
+    await expect(field(page)).toBeFocused();
+    await expect(field(page)).toHaveValue(longUrl);
+    await page.setViewportSize({ width: 380, height: 680 });
+    await expect(dialog(page)).toHaveCSS('width', '348px');
+    await expect(open).toBeInViewport();
+    await expectDialogGeometry(page, expect);
   });
 
   test('completion URL Single Entry transfers configured and empty snapshots to the assigned Runner', async ({ page }) => {

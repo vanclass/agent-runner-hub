@@ -1,5 +1,7 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
 import { HubDialog } from './HubDialog';
+import { copyManagementText } from './ProjectDiagnostic';
 import { useHubTranslation } from './i18n';
 import { isWorkCompletionTrigger, normalizeWorkCompletionUrl, type WorkCompletionTrigger, type WorkCompletionUrl } from './workCompletionUrl';
 
@@ -11,6 +13,8 @@ export function WorkCompletionUrlSettings({ owner, lastTrigger, saveTrigger }: {
   const { t } = useHubTranslation();
   const [draft, setDraft] = useState<WorkCompletionUrl>();
   const [invalid, setInvalid] = useState(false);
+  const [feedback, setFeedback] = useState<'copied' | 'copyFailed' | 'openFailed'>();
+  const urlId = useId();
   const urlInput = useRef<HTMLInputElement>(null);
   const focusUrlInput = useCallback(() => {
     urlInput.current?.focus();
@@ -18,6 +22,11 @@ export function WorkCompletionUrlSettings({ owner, lastTrigger, saveTrigger }: {
   }, []);
   const label = t('completionUrl.title');
   const saved = owner.workCompletionUrl;
+  const openUrl = draft && normalizeWorkCompletionUrl(draft.url, 'none');
+  const urlCharacters = Array.from(draft?.url ?? '');
+  const urlTailStart = Math.max(0, urlCharacters.length - 16);
+  const copyLabel = t(feedback === 'copied' ? 'operations.copied' : 'completionUrl.copy');
+  const openLabel = t('completionUrl.openPage');
   const triggerLabel = (trigger: WorkCompletionTrigger) =>
     t(trigger === 'send-revision' ? 'completionUrl.sendRevision' : 'completionUrl.none');
 
@@ -25,6 +34,7 @@ export function WorkCompletionUrlSettings({ owner, lastTrigger, saveTrigger }: {
     const value = saved ?? { url: '', trigger: lastTrigger };
     if (!saved) owner.setWorkCompletionUrl(value);
     setInvalid(false);
+    setFeedback(undefined);
     setDraft(value);
   }
 
@@ -32,6 +42,33 @@ export function WorkCompletionUrlSettings({ owner, lastTrigger, saveTrigger }: {
     // Close while the modal is still mounted so the browser restores opener focus.
     urlInput.current?.closest('dialog')?.close();
     setDraft(undefined);
+  }
+
+  useEffect(() => {
+    if (feedback !== 'copied') return;
+    const timer = window.setTimeout(() => setFeedback(undefined), 1800);
+    return () => window.clearTimeout(timer);
+  }, [feedback]);
+
+  async function copyUrl(url: string) {
+    const input = urlInput.current;
+    setFeedback(undefined);
+    try {
+      await copyManagementText(url);
+      if (urlInput.current === input) setFeedback('copied');
+    } catch {
+      if (urlInput.current === input) setFeedback('copyFailed');
+    }
+  }
+
+  async function openPage(url: string) {
+    const input = urlInput.current;
+    setFeedback(undefined);
+    try {
+      await invoke('work_completion_url', { url });
+    } catch {
+      if (urlInput.current === input) setFeedback('openFailed');
+    }
   }
 
   return <>
@@ -52,11 +89,37 @@ export function WorkCompletionUrlSettings({ owner, lastTrigger, saveTrigger }: {
         saveTrigger(draft.trigger);
         close();
       }}>
-        <label>{t('completionUrl.url')}
-          <input ref={urlInput} type="url" value={draft.url} aria-invalid={invalid} spellCheck={false}
-            aria-describedby={invalid ? 'work-url-error' : undefined}
-            onChange={event => { setInvalid(false); setDraft({ ...draft, url: event.target.value }); }} />
-        </label>
+        <div className="work-url-field">
+          <label htmlFor={urlId}>{t('completionUrl.url')}</label>
+          <div className="work-url-control">
+            <div className="work-url-editor">
+              <input id={urlId} ref={urlInput} type="url" value={draft.url} title={draft.url || undefined}
+                aria-invalid={invalid} spellCheck={false} aria-describedby={invalid ? 'work-url-error' : undefined}
+                onChange={event => { setInvalid(false); setFeedback(undefined); setDraft({ ...draft, url: event.target.value }); }} />
+              <div className="work-url-display" aria-hidden="true">
+                <span>{urlCharacters.slice(0, urlTailStart).join('')}</span>
+                <span>{urlCharacters.slice(urlTailStart).join('')}</span>
+              </div>
+            </div>
+            <button type="button" title={copyLabel} aria-label={copyLabel} disabled={!draft.url.trim()}
+              onClick={() => void copyUrl(draft.url)}>
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                {feedback === 'copied'
+                  ? <path d="m3.5 8 3 3 6-6" />
+                  : <>
+                    <rect x="5.5" y="5.5" width="7.5" height="7.5" rx="1.5" />
+                    <path d="M10.5 3H4.5A1.5 1.5 0 0 0 3 4.5v6" />
+                  </>}
+              </svg>
+            </button>
+            <button type="button" title={openLabel} aria-label={openLabel} disabled={!openUrl}
+              onClick={() => { if (openUrl) void openPage(openUrl); }}>
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M8 4H4.5A1.5 1.5 0 0 0 3 5.5v6A1.5 1.5 0 0 0 4.5 13h6a1.5 1.5 0 0 0 1.5-1.5V8m-4 0 5-5m-4 0h4v4" />
+              </svg>
+            </button>
+          </div>
+        </div>
         <label>{t('completionUrl.trigger')}
           <select value={draft.trigger} onChange={event => {
             const trigger = event.target.value;
@@ -69,9 +132,14 @@ export function WorkCompletionUrlSettings({ owner, lastTrigger, saveTrigger }: {
         {invalid && <p id="work-url-error" role="alert">
           {t(draft.trigger === 'send-revision' ? 'completionUrl.invalidConversation' : 'completionUrl.invalidUrl')}
         </p>}
-        <div className="retention-actions">
+        <span className="work-url-copy-status" role="status">{feedback === 'copied' ? copyLabel : ''}</span>
+        {(feedback === 'copyFailed' || feedback === 'openFailed') && <p role="alert">
+          {t(feedback === 'copyFailed' ? 'preview.copyFailed' : 'completionUrl.openFailed')}
+        </p>}
+        <div className="work-url-actions">
           <button type="button" onClick={() => {
             setInvalid(false);
+            setFeedback(undefined);
             setDraft({ ...draft, url: '' });
             urlInput.current?.focus();
           }}>
