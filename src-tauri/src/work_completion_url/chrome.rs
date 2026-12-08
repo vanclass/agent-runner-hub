@@ -1,4 +1,4 @@
-use super::{conversation, web_url, BrowserFailure};
+use super::{conversation, web_url, BrowserActionOutcome, BrowserFailure, Interruption};
 use std::{
     ffi::OsString, os::windows::ffi::OsStringExt, path::{Path, PathBuf}, process::Command,
     thread, time::{Duration, Instant},
@@ -344,6 +344,7 @@ impl Automation {
             if Instant::now() >= deadline { return Ok(TabSearch::Incomplete); }
             if let Some(tab) = self.selected_destination(window, url) {
                 if !activate_window(*hwnd, deadline.min(Instant::now() + SELECTION_WAIT)) {
+                    if !unsafe { IsWindow(Some(*hwnd)).as_bool() } { return Ok(TabSearch::Departed); }
                     return Err(ACTIVATE_FAILED);
                 }
                 return Ok(TabSearch::Found((*hwnd, window.clone(), tab)));
@@ -414,6 +415,7 @@ impl Automation {
     fn scan_tabs(&self, hwnd: HWND, window: &IUIAutomationElement, target: &Url, deadline: Instant)
         -> TabSearch<ChromeTab> {
         if !activate_window(hwnd, deadline.min(Instant::now() + SELECTION_WAIT)) {
+            if !unsafe { IsWindow(Some(hwnd)).as_bool() } { return TabSearch::Departed; }
             return TabSearch::Incomplete;
         }
         let Some(native_tabs) = self.native_tab_controls(window, UIA_TabItemControlTypeId) else {
@@ -626,18 +628,21 @@ fn identify_renderer<T>(documents: impl Iterator<Item = T>, renderer_url: impl F
         .map_or(RendererDocument::Unavailable, RendererDocument::Matching)
 }
 
-pub(super) fn run(url: &Url, revision: Option<&str>) -> Result<(), BrowserFailure> {
+pub(super) fn run(url: &Url, revision: Option<&str>) -> Result<BrowserActionOutcome, BrowserFailure> {
     let uia = Automation::connect().map_err(|_| UIA_FAILED)?;
     let (hwnd, window, tab) = match uia.matching_window(url)? {
         TabSearch::Found(existing) => existing,
         TabSearch::Incomplete => return Err(TAB_UNAVAILABLE),
-        TabSearch::Departed => return Ok(()),
+        TabSearch::Departed => return Ok(BrowserActionOutcome::Interrupted { reason: Interruption::Departed }),
         TabSearch::Absent => {
             open(url)?;
-            if revision.is_none() { return Ok(()); }
+            if revision.is_none() { return Ok(BrowserActionOutcome::Completed); }
             let destination = wait(Instant::now() + DISCOVERY_WAIT, || uia.selected_window(url))
                 .ok_or(TARGET_FAILED)?;
             if !activate_window(destination.0, Instant::now() + SELECTION_WAIT) {
+                if !unsafe { IsWindow(Some(destination.0)).as_bool() } {
+                    return Ok(BrowserActionOutcome::Interrupted { reason: Interruption::Departed });
+                }
                 return Err(ACTIVATE_FAILED);
             }
             destination
@@ -646,9 +651,10 @@ pub(super) fn run(url: &Url, revision: Option<&str>) -> Result<(), BrowserFailur
     if let Some(revision) = revision {
         let target = SubmissionTarget { hwnd, window: &window, url, tab, renderer_confirmed: false };
         submit(&uia, target, revision)
-    } else if uia.tab_is_active(&window, &tab, hwnd) == Some(false)
-        || uia.address_matches(&window, url) == Some(true) {
-        Ok(())
+    } else if uia.tab_is_active(&window, &tab, hwnd) == Some(false) {
+        Ok(BrowserActionOutcome::Interrupted { reason: Interruption::Departed })
+    } else if uia.address_matches(&window, url) == Some(true) {
+        Ok(BrowserActionOutcome::Completed)
     } else {
         Err(TAB_UNAVAILABLE)
     }
@@ -701,7 +707,7 @@ impl SubmissionTarget<'_> {
 }
 
 fn submit(uia: &Automation, mut target: SubmissionTarget<'_>, revision: &str)
-    -> Result<(), BrowserFailure> {
+    -> Result<BrowserActionOutcome, BrowserFailure> {
     let mut focus_requested = None;
     let input = wait_for_submission(Instant::now() + Duration::from_secs(30), || {
         let Some(document) = target.document(uia)? else { return Ok(None); };
@@ -732,12 +738,14 @@ fn submit(uia: &Automation, mut target: SubmissionTarget<'_>, revision: &str)
         Err(FOCUS_NOT_ACQUIRED)
     })?;
 
-    let Some((pattern, has_draft)) = input else { return Ok(()); };
+    let Some((pattern, has_draft)) = input else {
+        return Ok(BrowserActionOutcome::Interrupted { reason: Interruption::Departed });
+    };
     if has_draft { return Err(HAS_DRAFT); }
     unsafe { pattern.SetValue(&BSTR::from(revision)) }.map_err(|_| BrowserFailure::new(
         "WORK_POPUP_BROWSER_INPUT", "Chrome rejected the revision input",
     ))?;
-    invoke_send(uia, &mut target)
+    invoke_send(uia, &mut target).map_err(BrowserFailure::after_entry)
 }
 
 fn composer_has_content(edit: &IUIAutomationElement, pattern: &IUIAutomationValuePattern)
@@ -753,7 +761,7 @@ fn composer_has_content(edit: &IUIAutomationElement, pattern: &IUIAutomationValu
 }
 
 fn invoke_send(uia: &Automation, target: &mut SubmissionTarget<'_>)
-    -> Result<(), BrowserFailure> {
+    -> Result<BrowserActionOutcome, BrowserFailure> {
     let mut saw_content = false;
     let send = wait_for_submission(Instant::now() + Duration::from_secs(25), || {
         let Some(document) = target.document(uia)? else { return Ok(None); };
@@ -775,10 +783,14 @@ fn invoke_send(uia: &Automation, target: &mut SubmissionTarget<'_>)
         if !target.is_foreground()? { return Ok(None); }
         Ok(Some(invoke))
     })?;
-    let Some(send) = send else { return Ok(()); };
+    let Some(send) = send else {
+        // An empty composer or departure after entry cannot confirm manual submission.
+        return Ok(BrowserActionOutcome::Interrupted { reason: Interruption::CheckConversation });
+    };
     unsafe { send.Invoke() }.map_err(|_| BrowserFailure::new(
         "WORK_POPUP_BROWSER_SUBMIT", "Chrome did not confirm Send invocation",
-    ))
+    ))?;
+    Ok(BrowserActionOutcome::Completed)
 }
 
 #[cfg(test)]

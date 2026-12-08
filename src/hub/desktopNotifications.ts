@@ -23,7 +23,14 @@ type NotificationContent = {
   context?: string;
 };
 
-export type DesktopNotificationCard = NotificationContent & { id: string; completedAt: number };
+type RetainedOutcome = {
+  outcome: 'interrupted' | 'failed';
+  reason: 'browserDeparted' | 'checkConversation' | 'existingDraft' | 'browserFailed'
+    | 'clipboardFailed' | 'activationFailed' | 'projectFailed' | 'archiveFailed' | 'unexpectedFailure';
+};
+export type PopupActionOutcome = { outcome: 'completed' } | RetainedOutcome;
+
+export type DesktopNotificationCard = NotificationContent & { id: string; completedAt: number; result?: RetainedOutcome };
 
 // Feature owners admit events and supply the descriptor. Only its card crosses the webview boundary.
 export type DesktopNotification = {
@@ -32,7 +39,7 @@ export type DesktopNotification = {
   completedAt: number;
   runner?: string;
   content: () => NotificationContent;
-  onClick: (click: { report: (failure: PopupFailure) => void; isCurrent: () => boolean }) => Promise<void>;
+  onClick: (click: { report: (failure: PopupFailure) => void; isCurrent: () => boolean }) => Promise<PopupActionOutcome>;
 };
 
 export type DesktopNotificationQueue = {
@@ -40,8 +47,13 @@ export type DesktopNotificationQueue = {
   dismiss: (matches: (notice: DesktopNotification) => boolean) => void;
 };
 
-type ToastClick = { id: string; generation: number };
-type QueueState = { cards: readonly DesktopNotification[]; executing: DesktopNotification | null };
+export type ToastClickIntent = 'execute' | 'dismiss';
+type ToastClick = { id: string; generation: number; intent: ToastClickIntent };
+type QueuedNotification = { notice: DesktopNotification; result?: RetainedOutcome };
+type QueueState = {
+  cards: readonly QueuedNotification[];
+  executing: { card: QueuedNotification; invalidated?: boolean } | null;
+};
 
 export type DesktopToastState = {
   theme: 'light' | 'black';
@@ -77,13 +89,12 @@ export function useDesktopNotifications(theme: DesktopToastState['theme'], langu
   }));
   const applied = useRef<Promise<boolean>>();
   const currentSettings = useRef(settings);
-  currentSettings.current = settings;
   const failures = useRef(new Map<string, string>());
   const report = useCallback((failure: PopupFailure, native = false, clicked?: DesktopNotification) => {
     const { operation, code, cause, monitor } = failure;
     const { cards } = currentQueue.current;
     const settings = currentSettings.current;
-    const card = clicked ?? cards[0];
+    const card = clicked ?? cards[0]?.notice;
     const destination = ['Display', (native ? failure.display : settings.display) ?? 'primary',
       monitor ?? settings.displayName].filter(Boolean).join('/');
     const signature = JSON.stringify([code, cause, destination, settings.generation, card?.id]);
@@ -96,8 +107,14 @@ export function useDesktopNotifications(theme: DesktopToastState['theme'], langu
 
   const dismiss = useCallback<DesktopNotificationQueue['dismiss']>(matches => {
     const { cards, executing } = currentQueue.current;
-    const retained = cards.filter(card => card === executing || !matches(card));
-    if (retained.length !== cards.length) updateQueue({ cards: retained, executing });
+    let action = executing;
+    const retained = cards.filter(card => {
+      if (!matches(card.notice)) return true;
+      if (card !== executing?.card) return false;
+      if (!executing.invalidated) action = { card, invalidated: true };
+      return true;
+    });
+    if (retained.length !== cards.length || action !== executing) updateQueue({ cards: retained, executing: action });
   }, [updateQueue]);
 
   useEffect(() => {
@@ -118,16 +135,27 @@ export function useDesktopNotifications(theme: DesktopToastState['theme'], langu
           && payload.generation === currentSettings.current.generation;
         const { cards, executing } = currentQueue.current;
         if (executing || !isCurrent()) return;
-        const card = cards.find(card => card.id === payload.id);
+        const card = cards.find(card => card.notice.id === payload.id);
         if (!card) return;
-        updateQueue({ cards, executing: card });
-        const reportClick = (failure: PopupFailure) => report(failure, false, card);
+        if (payload.intent === 'dismiss') {
+          updateQueue({ cards: cards.filter(item => item !== card), executing: null });
+          return;
+        }
+        if (payload.intent !== 'execute') return;
+        updateQueue({ cards, executing: { card } });
+        const reportClick = (failure: PopupFailure) => report(failure, false, card.notice);
+        let result: PopupActionOutcome = { outcome: 'failed', reason: 'unexpectedFailure' };
         try {
-          await card.onClick({ report: reportClick, isCurrent });
+          result = await card.notice.onClick({ report: reportClick, isCurrent });
         } catch {
           reportClick({ operation: 'handle-click', code: 'WORK_POPUP_CLICK_ACTION_FAILED', cause: 'Notification action rejected' });
         } finally {
-          updateQueue({ cards: currentQueue.current.cards.filter(item => item !== card), executing: null });
+          const latest = currentQueue.current;
+          const retained = result.outcome !== 'completed' && isCurrent() && !latest.executing?.invalidated
+            ? { notice: card.notice, result } : undefined;
+          updateQueue({ cards: retained
+            ? latest.cards.map(item => item === card ? retained : item)
+            : latest.cards.filter(item => item !== card), executing: null });
         }
       }, main),
     ];
@@ -163,8 +191,8 @@ export function useDesktopNotifications(theme: DesktopToastState['theme'], langu
       if (!active || !configured) return;
       if (ready && opened) {
         const state: DesktopToastState = { theme, language, generation: settings.generation,
-          action: executing ? { cardId: cards.includes(executing) ? executing.id : null } : null,
-          cards: cards.map(({ id, completedAt, content }) => ({ id, completedAt, ...content() })) };
+          action: executing ? { cardId: cards.includes(executing.card) ? executing.card.notice.id : null } : null,
+          cards: cards.map(({ notice: { id, completedAt, content }, result }) => ({ id, completedAt, ...content(), result })) };
         void emitTo({ kind: 'WebviewWindow', label: toastWindow }, toastState, state).then(() => {
           failures.current.delete('send-cards');
         }, () => report({ operation: 'send-cards', code: 'WORK_POPUP_SEND_FAILED', cause: 'Toast state event rejected' }));
@@ -193,7 +221,7 @@ export function useDesktopNotifications(theme: DesktopToastState['theme'], langu
   const show = useCallback<DesktopNotificationQueue['show']>(notice => {
     if (desktopNotificationsAvailable() && preferences.desktopNotificationPopups) {
       const { cards, executing } = currentQueue.current;
-      if (!cards.some(card => card.id === notice.id)) updateQueue({ cards: [...cards, notice], executing });
+      if (!cards.some(card => card.notice.id === notice.id)) updateQueue({ cards: [...cards, { notice }], executing });
     }
   }, [preferences, updateQueue]);
   return {
@@ -202,14 +230,17 @@ export function useDesktopNotifications(theme: DesktopToastState['theme'], langu
       if (enabled === preferences.desktopNotificationPopups) return;
       preferences.setDesktopNotificationPopups(enabled);
       if (!enabled) updateQueue({ ...currentQueue.current, cards: [] });
-      setSettings(current => ({
+      const current = currentSettings.current;
+      currentSettings.current = {
         ...current, enabled: preferences.desktopNotificationPopups, generation: current.generation + (enabled ? 0 : 1),
-      }));
+      };
+      setSettings(currentSettings.current);
     },
     setDisplay(display: DesktopDisplay | null) {
       preferences.setDesktopNotificationDisplay(display?.number ?? null, display?.name ?? null);
-      setSettings(current => ({ ...current, display: preferences.desktopNotificationDisplay,
-        displayName: preferences.desktopNotificationDisplayName }));
+      currentSettings.current = { ...currentSettings.current, display: preferences.desktopNotificationDisplay,
+        displayName: preferences.desktopNotificationDisplayName };
+      setSettings(currentSettings.current);
     },
   };
 }

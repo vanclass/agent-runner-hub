@@ -7,7 +7,7 @@ import type { DispatchNotification } from './notificationDispatch';
 import { projectManagementAvailable, type ManagementDestination } from './projectManagement';
 import { projectFailure, projectResultKey, projectResultText, projectUpdateEvent, type ProjectAttention, type ProjectUpdate } from './projectManagementResults';
 import type { DesktopNotificationQueue } from './desktopNotifications';
-import { t } from './i18n';
+import { errorText, t, tr } from './i18n';
 
 const notificationId = (identity: string) => JSON.stringify(['project', identity]);
 
@@ -51,7 +51,15 @@ export function useHubProjectManagement(log: HubLog, dispatch: DispatchNotificat
             heading: t('project.title'), title: projectResultText(item.effect, item.project, item.outcome),
             marker: item.outcome === 'unverified' ? 'unknown'
               : ['required', 'partial'].includes(item.outcome) ? 'attention' : 'failed',
-          }), onClick: () => select(item.identity) } });
+          }), async onClick({ report }) {
+            try {
+              await select(item.identity);
+              return { outcome: 'completed' };
+            } catch (error) {
+              report({ operation: 'project-navigation', code: 'WORK_POPUP_PROJECT_NAVIGATION_FAILED', cause: tr(errorText(error)) });
+              return { outcome: 'failed', reason: 'projectFailed' };
+            }
+          } } });
         }
         const waiting = new Set(payload.requests.map(item => item.identity));
         const requestFailures = new Set(payload.requestFailures.map(item => item.requestNoticeId));

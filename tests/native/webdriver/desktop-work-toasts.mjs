@@ -60,7 +60,9 @@ async function openToasts(browser) {
       handler: native.transformCallback(({ payload }) => { window.toastProbeClick = payload; }) });
   });
   await command(browser, 'desktop_notifications_open');
-  await browser.waitUntil(() => browser.execute(() => window.toastProbeReady === true), { timeout: commandMs });
+  await browser.waitUntil(() => browser.execute(() => window.toastProbeReady === true), {
+    timeout: commandMs, timeoutMsg: 'Native popup renderer did not acknowledge readiness',
+  });
 }
 
 const sendCards = (browser, cards) =>
@@ -531,6 +533,7 @@ export const desktopWorkToastClickCase = defineNativeCase({
       await native.invoke('plugin:event|listen', { event: 'desktop-notification-clicked',
         target: { kind: 'WebviewWindow', label: 'main' },
         handler: native.transformCallback(async ({ payload }) => {
+          if (payload.intent !== 'execute') return;
           if (payload.id === 'copy') await native.invoke('plugin:clipboard-manager|write_text', { text: revision });
           if (payload.id === 'activate') await native.invoke('activate_hub');
           window.toastProbeAction = payload.id;
@@ -553,23 +556,39 @@ export const desktopWorkToastClickCase = defineNativeCase({
     assert.equal(bounds[0].heading, 'Task Published');
     assert.equal(bounds[1].heading, 'Project Management');
     assert.ok(bounds[1].bottom < bounds[0].top, 'Project card stacks above the first Work card');
+    // This WebDriver only synthesizes primary clicks. Exercise the auxclick consumer
+    // and its real Tauri IPC with a DOM event, leaving physical input to host acceptance.
+    assert.equal(await dom.dispatch('[data-card="copy"]', 'auxclick', { button: 1 }, 'MouseEvent'), false);
+    await browser.switchToWindow('main');
+    await browser.waitUntil(() => browser.execute(() => window.toastProbeClick?.intent === 'dismiss'), {
+      timeout: commandMs, timeoutMsg: 'Auxclick did not deliver a dismiss intent to the native Hub listener',
+    });
+    assert.deepEqual(await browser.execute(() => window.toastProbeClick), { id: 'copy', generation: 0, intent: 'dismiss' });
+    assert.equal(await browser.execute(() => window.toastProbeAction ?? null), null);
+    assert.equal(await minimized(), true);
+    await browser.switchToWindow(toast);
     await verifyWindowsClipboard(revision, () => dom.click(selector));
     await browser.switchToWindow('main');
-    await browser.waitUntil(() => browser.execute(() => window.toastProbeAction === 'copy'), { timeout: commandMs });
-    assert.deepEqual(await browser.execute(() => window.toastProbeClick), { id: 'copy', generation: 0 });
+    await browser.waitUntil(() => browser.execute(() => window.toastProbeAction === 'copy'), {
+      timeout: commandMs, timeoutMsg: 'Clipboard action did not settle in the native Hub listener',
+    });
+    assert.deepEqual(await browser.execute(() => window.toastProbeClick), { id: 'copy', generation: 0, intent: 'execute' });
     assert.equal(await minimized(), true);
     await sendCards(browser, [{ ...card, id: 'activate', title: 'Activate probe' }]);
     await browser.switchToWindow(toast);
     await browser.waitUntil(() => browser.execute(() => !!document.querySelector('.work-toast-card:not(:disabled) .work-toast-name')
       && document.querySelector('.work-toast-card:not(:disabled) .work-toast-name').textContent === 'Activate probe'),
-    { timeout: commandMs });
+    { timeout: commandMs, timeoutMsg: 'Activation card was not rendered in the native popup' });
     await dom.click(selector);
     await browser.switchToWindow('main');
-    await browser.waitUntil(() => browser.execute(() => window.toastProbeAction === 'activate'), { timeout: commandMs });
-    assert.deepEqual(await browser.execute(() => window.toastProbeClick), { id: 'activate', generation: 0 });
+    await browser.waitUntil(() => browser.execute(() => window.toastProbeAction === 'activate'), {
+      timeout: commandMs, timeoutMsg: 'Activation action did not settle in the native Hub listener',
+    });
+    assert.deepEqual(await browser.execute(() => window.toastProbeClick), { id: 'activate', generation: 0, intent: 'execute' });
     assert.equal(await minimized(), false);
     await configure(browser, null, false, 1);
-    return { position, bounds, exactWindowsClipboardReadback: true, remainedMinimized: true, restoredWhenEnabled: true };
+    return { position, bounds, middleAuxclickReachedNativeTransport: true, exactWindowsClipboardReadback: true,
+      remainedMinimized: true, restoredWhenEnabled: true };
   },
 });
 

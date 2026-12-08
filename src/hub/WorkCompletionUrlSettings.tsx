@@ -3,7 +3,8 @@ import { invoke } from '@tauri-apps/api/core';
 import { HubDialog } from './HubDialog';
 import { copyManagementText } from './ProjectDiagnostic';
 import { useHubTranslation } from './i18n';
-import { isWorkCompletionTrigger, normalizeWorkCompletionUrl, type WorkCompletionTrigger, type WorkCompletionUrl } from './workCompletionUrl';
+import { isWorkCompletionTrigger, normalizeWorkCompletionUrl, type BrowserActionOutcome,
+  type WorkCompletionTrigger, type WorkCompletionUrl } from './workCompletionUrl';
 
 export function WorkCompletionUrlSettings({ owner, lastTrigger, saveTrigger }: {
   owner: { readonly workCompletionUrl?: WorkCompletionUrl; setWorkCompletionUrl(value: WorkCompletionUrl): void };
@@ -13,7 +14,7 @@ export function WorkCompletionUrlSettings({ owner, lastTrigger, saveTrigger }: {
   const { t } = useHubTranslation();
   const [draft, setDraft] = useState<WorkCompletionUrl>();
   const [invalid, setInvalid] = useState(false);
-  const [feedback, setFeedback] = useState<'copied' | 'copyFailed' | 'openFailed'>();
+  const [feedback, setFeedback] = useState<'copied' | 'copyFailed' | 'openFailed' | 'openInterrupted'>();
   const urlId = useId();
   const urlInput = useRef<HTMLInputElement>(null);
   const focusUrlInput = useCallback(() => {
@@ -63,7 +64,8 @@ export function WorkCompletionUrlSettings({ owner, lastTrigger, saveTrigger }: {
     const input = urlInput.current;
     setFeedback(undefined);
     try {
-      await invoke('work_completion_url', { url });
+      const result = await invoke<BrowserActionOutcome>('work_completion_url', { url });
+      if (result.outcome === 'interrupted' && urlInput.current === input) setFeedback('openInterrupted');
     } catch {
       if (urlInput.current === input) setFeedback('openFailed');
     }
@@ -134,6 +136,7 @@ export function WorkCompletionUrlSettings({ owner, lastTrigger, saveTrigger }: {
         {(feedback === 'copyFailed' || feedback === 'openFailed') && <p role="alert">
           {t(feedback === 'copyFailed' ? 'preview.copyFailed' : 'completionUrl.openFailed')}
         </p>}
+        {feedback === 'openInterrupted' && <p role="status">{t('completionUrl.openInterrupted')}</p>}
         <div className="work-url-actions">
           <button type="button" onClick={() => {
             setInvalid(false);

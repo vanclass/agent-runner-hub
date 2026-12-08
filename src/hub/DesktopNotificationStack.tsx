@@ -1,9 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { initializeHubLanguage, t } from './i18n';
+import { initializeHubLanguage, msg, t, tr } from './i18n';
 import { StatusMarker } from './RunnerTabAppearance';
-import { toastState, toastWindow, type DesktopNotificationCard, type DesktopToastState } from './desktopNotifications';
+import { toastState, toastWindow, type DesktopNotificationCard, type DesktopToastState,
+  type ToastClickIntent } from './desktopNotifications';
 import './desktopNotifications.css';
 
 // 카드 높이입니다. 값을 늘리면 카드가 높아지고, 줄이면 더 많은 카드가 화면에 들어갑니다.
@@ -18,6 +19,17 @@ const empty: DesktopToastState = {
 };
 const stackStyle = { '--toast-height': cardHeight + 'px', '--toast-radius': radius + 'px' } as CSSProperties;
 const viewport = () => ({ height: innerHeight, scale: devicePixelRatio });
+const outcomeReasons = {
+  browserDeparted: msg('desktopNotifications.browserDeparted'),
+  checkConversation: msg('desktopNotifications.checkConversation'),
+  existingDraft: msg('desktopNotifications.existingDraft'),
+  browserFailed: msg('desktopNotifications.browserFailed'),
+  clipboardFailed: msg('desktopNotifications.clipboardFailed'),
+  activationFailed: msg('desktopNotifications.activationFailed'),
+  projectFailed: msg('desktopNotifications.projectFailed'),
+  archiveFailed: msg('desktopNotifications.archiveFailed'),
+  unexpectedFailure: msg('desktopNotifications.unexpectedFailure'),
+};
 
 function visibleCards(previous: DesktopNotificationCard[], cards: readonly DesktopNotificationCard[], capacity: number,
   processingId?: string | null) {
@@ -105,6 +117,15 @@ export function DesktopNotificationStack() {
   return <ToastCards key={state.generation} state={state} />;
 }
 
+function OutcomeMarker({ outcome }: { outcome: 'interrupted' | 'failed' }) {
+  return <svg className="work-toast-outcome-marker" width="16" height="16" viewBox="0 0 16 16"
+    fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+    {outcome === 'interrupted' ? <path d="M2.5 2.5v4h4m-4 0A5.5 5.5 0 1 1 4 12" />
+      : <><path d="M7.1 2.8a1 1 0 0 1 1.8 0l5.3 9.2a1 1 0 0 1-.9 1.5H2.7a1 1 0 0 1-.9-1.5z" />
+        <path d="M8 6v3m0 2.2v.1" /></>}
+  </svg>;
+}
+
 function ToastCards({ state }: { state: DesktopToastState }) {
   const [{ height, scale }, setViewport] = useState(viewport);
   const [shown, setShown] = useState<DesktopNotificationCard[]>([]);
@@ -129,33 +150,46 @@ function ToastCards({ state }: { state: DesktopToastState }) {
   }, [state.cards, capacity, processingId]);
   useCardRegions(host, state.generation);
 
-  function click(id: string) {
-    void invoke('desktop_notifications_click', { id, generation: state.generation })
+  function click(id: string, intent: ToastClickIntent) {
+    void invoke('desktop_notifications_click', { id, generation: state.generation, intent })
       .catch(() => reportClientFailure('click'));
   }
 
-  return <div ref={host} className="hub work-toast-stack" data-theme={state.theme} style={stackStyle}>
+  return <div ref={host} className="hub work-toast-stack" data-theme={state.theme} style={stackStyle}
+    onMouseDownCapture={event => { if (event.button === 1) event.preventDefault(); }}>
     {shown.map((card, index) => {
       const dismissing = !state.cards.some(item => item.id === card.id);
       const processing = processingId === card.id;
       const unavailable = Boolean(state.action) && !processing;
+      const result = processing ? undefined : card.result;
+      const tooltip = result && [tr(outcomeReasons[result.reason]), t('desktopNotifications.retryHint'),
+        t('desktopNotifications.dismissHint')].join('\n');
       const presentation = processing ? ' processing' : unavailable ? ' unavailable' : '';
       return <div className="work-toast-slot" key={card.id} style={{ bottom: index * (cardHeight + gap) }}>
         <button type="button" data-card={card.id} className={'work-toast-card' + presentation + (dismissing ? ' dismissing' : '')}
-          disabled={dismissing || Boolean(state.action)} onClick={() => click(card.id)}
+          data-outcome={result?.outcome} title={tooltip} disabled={dismissing || Boolean(state.action)}
+          onClick={() => click(card.id, 'execute')}
+          onAuxClick={event => {
+            if (event.button !== 1) return;
+            event.preventDefault();
+            if (!dismissing && !state.action) click(card.id, 'dismiss');
+          }}
           onAnimationEnd={event => {
             if (dismissing && event.target === event.currentTarget) {
               setShown(current => visibleCards(current.filter(item => item.id !== card.id), state.cards, capacity, processingId));
             }
           }}>
           <span className="work-toast-heading">
-            <span aria-hidden="true">{processing ? <span className="work-toast-spinner" /> : <StatusMarker state={card.marker} />}</span>
+            <span aria-hidden="true">{processing ? <span className="work-toast-spinner" />
+              : result ? <OutcomeMarker outcome={result.outcome} /> : <StatusMarker state={card.marker} />}</span>
             <span>{card.heading}</span>
             {processing ? <span className="work-toast-processing-label">{t('desktopNotifications.processing')}</span>
+              : result ? <span className="work-toast-outcome-label">{result.outcome === 'interrupted'
+                ? t('desktopNotifications.interrupted') : t('desktopNotifications.failed')}</span>
               : <time dateTime={new Date(card.completedAt).toISOString()}>{time.format(card.completedAt)}</time>}
           </span>
-          <strong className="work-toast-name" title={card.titleTooltip}>{card.title}</strong>
-          {card.context && <span className="work-toast-context" title={card.context}>{card.context}</span>}
+          <strong className="work-toast-name" title={tooltip ?? card.titleTooltip}>{card.title}</strong>
+          {card.context && <span className="work-toast-context" title={tooltip ?? card.context}>{card.context}</span>}
         </button>
       </div>;
     })}

@@ -5,15 +5,35 @@ use tauri::{Runtime, Url, WebviewWindow};
 
 static BROWSER_ACTION: Mutex<()> = Mutex::const_new(());
 
+#[derive(Debug, serde::Serialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum BrowserActionOutcome {
+    Completed,
+    Interrupted { reason: Interruption },
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Interruption {
+    Departed,
+    CheckConversation,
+}
+
 #[derive(serde::Serialize)]
 pub struct BrowserFailure {
     code: &'static str,
     cause: &'static str,
+    submission_uncertain: bool,
 }
 
 impl BrowserFailure {
     const fn new(code: &'static str, cause: &'static str) -> Self {
-        Self { code, cause }
+        Self { code, cause, submission_uncertain: false }
+    }
+
+    fn after_entry(mut self) -> Self {
+        self.submission_uncertain = true;
+        self
     }
 }
 
@@ -22,7 +42,7 @@ pub async fn work_completion_url<R: Runtime>(
     window: WebviewWindow<R>,
     url: String,
     revision: Option<String>,
-) -> Result<(), BrowserFailure> {
+) -> Result<BrowserActionOutcome, BrowserFailure> {
     if window.label() != "main" {
         return Err(BrowserFailure::new("WORK_POPUP_BROWSER_ORIGIN", "Expected the Hub main window"));
     }
@@ -41,8 +61,8 @@ pub async fn work_completion_url<R: Runtime>(
 }
 
 async fn run_browser_action(
-    action: impl FnOnce() -> Result<(), BrowserFailure> + Send + 'static,
-) -> Result<(), BrowserFailure> {
+    action: impl FnOnce() -> Result<BrowserActionOutcome, BrowserFailure> + Send + 'static,
+) -> Result<BrowserActionOutcome, BrowserFailure> {
     let guard = BROWSER_ACTION.lock().await;
     spawn_blocking(move || {
         // Keep Chrome exclusive until the worker exits, even if its caller drops the reply.
@@ -104,6 +124,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn browser_results_distinguish_interruption_from_failure_after_entry() {
+        use serde_json::{json, to_value};
+
+        assert_eq!(to_value(BrowserActionOutcome::Completed).unwrap(), json!({ "outcome": "completed" }));
+        let interrupted = BrowserActionOutcome::Interrupted { reason: Interruption::CheckConversation };
+        assert_eq!(to_value(interrupted).unwrap(),
+            json!({ "outcome": "interrupted", "reason": "check_conversation" }));
+        let failure = BrowserFailure::new("WORK_POPUP_BROWSER_SEND_READY", "Send did not become ready").after_entry();
+        assert_eq!(to_value(failure).unwrap(), json!({
+            "code": "WORK_POPUP_BROWSER_SEND_READY",
+            "cause": "Send did not become ready",
+            "submission_uncertain": true,
+        }));
+    }
+
+    #[test]
     fn overlapping_browser_actions_keep_their_payloads_and_continue_after_failure() {
         use std::{
             future::{poll_fn, Future},
@@ -132,7 +168,7 @@ mod tests {
             let payload = second.clone();
             let mut second_action = pin!(run_browser_action(move || {
                 processed.send(payload).unwrap();
-                Ok(())
+                Ok(BrowserActionOutcome::Interrupted { reason: Interruption::Departed })
             }));
             poll_fn(|cx| {
                 assert!(second_action.as_mut().poll(cx).is_pending());
@@ -141,7 +177,8 @@ mod tests {
             .await;
             release.send(()).unwrap();
             assert_eq!(first_action.await.unwrap().unwrap_err().code, "TEST_FAILURE");
-            assert!(second_action.await.is_ok());
+            assert!(matches!(second_action.await,
+                Ok(BrowserActionOutcome::Interrupted { reason: Interruption::Departed })));
             assert_eq!(actions.try_iter().collect::<Vec<_>>(), [first, second]);
         });
     }

@@ -49,8 +49,13 @@ export function useHubWorkloadManagement(log: HubLog, dispatch: DispatchNotifica
           titleTooltip: filename, context: [sourceTabName, t('desktopNotifications.showExportedFile')].filter(Boolean).join(' · '),
         }),
         async onClick({ report }) {
-          try { await invoke('workload_management_select_archive', { path: archive }); }
-          catch (error) { report({ operation: 'select-archive', code: 'WORKLOAD_ARCHIVE_OPEN_FAILED', cause: tr(errorText(error)) }); }
+          try {
+            await invoke('workload_management_select_archive', { path: archive });
+            return { outcome: 'completed' };
+          } catch (error) {
+            report({ operation: 'select-archive', code: 'WORKLOAD_ARCHIVE_OPEN_FAILED', cause: tr(errorText(error)) });
+            return { outcome: 'failed', reason: 'archiveFailed' };
+          }
         },
       } : undefined;
       if (fresh('sound')) dispatch({ popup, sound: success ? 'workloadCompleted' : 'workloadFailed' });

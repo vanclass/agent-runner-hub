@@ -239,6 +239,14 @@ export function registerWorkCompletionUrl({ test, expect, transport, configure, 
     expect(await storedTabs(page)).toEqual(saved);
 
     await page.evaluate(() => {
+      window.exportFixture.browserOutcome = { outcome: 'interrupted', reason: 'departed' };
+    });
+    await open.click();
+    await expect(dialog(page).getByRole('status').filter({ hasText: 'Opening the page was interrupted.' })).toBeVisible();
+    expect((await actions()).at(-1)).toEqual(['work_completion_url', { url: longUrl }]);
+    expect(await storedTabs(page)).toEqual(saved);
+
+    await page.evaluate(() => {
       window.exportFixture.clipboardRejected = true;
       window.exportFixture.browserFailure = { code: 'WORK_POPUP_BROWSER_FAILED', cause: 'Fixture browser rejected' };
     });
@@ -334,7 +342,9 @@ export function registerWorkCompletionUrl({ test, expect, transport, configure, 
     async function clickAndCheck(expected) {
       await page.evaluate(() => {
         const { cards, settings } = window.exportFixture;
-        return window.exportEvent('desktop-notification-clicked', { id: cards[0].id, generation: settings.generation });
+        return window.exportEvent('desktop-notification-clicked', {
+          id: cards[0].id, generation: settings.generation, intent: 'execute',
+        });
       });
       await expect.poll(cards).toEqual([]);
       await expect.poll(actions).toEqual(expected);
@@ -358,39 +368,110 @@ export function registerWorkCompletionUrl({ test, expect, transport, configure, 
     await completion(40, revision);
     await runner(page, 1);
     await page.evaluate(() => { window.exportFixture.holdAction = 'work_completion_url'; });
-    const click = () => page.evaluate(() => {
+    const click = (intent = 'execute') => page.evaluate(intent => {
       const { cards, settings } = window.exportFixture;
-      return window.exportEvent('desktop-notification-clicked', { id: cards[0].id, generation: settings.generation });
-    });
+      return window.exportEvent('desktop-notification-clicked', { id: cards[0].id, generation: settings.generation, intent });
+    }, intent);
     const [running] = await cards();
     const expected = [copy(revision), activate, browser(conversation, revision)];
     await click();
     await expect.poll(actions).toEqual(expected);
     await expect.poll(() => page.evaluate(() => window.exportFixture.action)).toEqual({ cardId: running.id });
     await click();
+    await click('dismiss');
     expect(await cards()).toEqual([running]);
     expect(await actions()).toEqual(expected);
     await page.evaluate(() => {
       window.exportFixture.holdAction = null;
+      window.exportFixture.browserOutcome = { outcome: 'interrupted', reason: 'check_conversation' };
       window.exportFixture.finishAction();
     });
-    await expect.poll(cards).toEqual([]);
+    await expect.poll(cards).toEqual([{ ...running, result: { outcome: 'interrupted', reason: 'checkConversation' } }]);
     await expect.poll(() => page.evaluate(() => window.exportFixture.action)).toBeNull();
-    await page.evaluate(() => { window.exportFixture.actions = []; });
-    await page.evaluate(() => { window.exportFixture.clipboardRejected = true; });
+    expect(await actions()).toEqual(expected);
+    await expect.poll(() => page.evaluate(() => window.__nativeFixture.logRecords.some(
+      record => record.operation === 'desktop-work-popup/completion-url'))).toBe(false);
+    await configureUrl(page, projectConversation, 'send-revision');
+    await page.evaluate(() => {
+      const fixture = window.exportFixture;
+      fixture.actions = [];
+      fixture.browserFailure = { code: 'WORK_POPUP_BROWSER_DRAFT', cause: 'The conversation already contains a draft' };
+    });
+    await click();
+    await expect.poll(cards).toEqual([{ ...running, result: { outcome: 'failed', reason: 'existingDraft' } }]);
+    await expect.poll(actions).toEqual([copy(revision), activate, browser(projectConversation, revision)]);
+    await page.evaluate(() => {
+      const fixture = window.exportFixture;
+      fixture.actions = [];
+      fixture.browserFailure = null;
+      fixture.browserOutcome = null;
+      fixture.activationRejected = true;
+    });
+    await clickAndCheck([copy(revision), activate, browser(projectConversation, revision)]);
+    await expect.poll(() => page.evaluate(() => window.__nativeFixture.logRecords.some(
+      record => record.code === 'WORK_POPUP_ACTIVATE_FAILED'))).toBe(true);
+    await configureUrl(page, conversation, 'send-revision');
+    await page.evaluate(() => {
+      window.exportFixture.activationRejected = false;
+      window.exportFixture.clipboardRejected = true;
+    });
     await completion(50, 'clipboard-failure');
-    await clickAndCheck([copy('clipboard-failure'), activate]);
+    await click();
+    await expect.poll(cards).toMatchObject([{ result: { outcome: 'failed', reason: 'clipboardFailed' } }]);
+    await expect.poll(actions).toEqual([copy('clipboard-failure'), activate]);
     await expect.poll(() => page.evaluate(() => window.__nativeFixture.logRecords.some(
       record => record.code === 'WORK_POPUP_CLIPBOARD_FAILED'))).toBe(true);
+    await click('dismiss');
+    await expect.poll(cards).toEqual([]);
 
     await page.evaluate(() => {
+      window.exportFixture.actions = [];
       window.exportFixture.clipboardRejected = false;
       window.exportFixture.browserFailure = { code: 'WORK_POPUP_BROWSER_FOCUS', cause: 'Chrome rejected the composer focus request' };
     });
     await completion(60, 'target-unavailable');
-    await clickAndCheck([copy('target-unavailable'), activate, browser(conversation, 'target-unavailable')]);
+    await click();
+    await expect.poll(cards).toMatchObject([{ result: { outcome: 'failed', reason: 'browserFailed' } }]);
+    const failed = [copy('target-unavailable'), activate, browser(conversation, 'target-unavailable')];
+    await expect.poll(actions).toEqual(failed);
+    const [failedCard] = await cards();
+    await click();
+    await expect.poll(actions).toEqual([...failed, ...failed]);
+    await expect.poll(cards).toEqual([failedCard]);
     await expect.poll(() => page.evaluate(() => window.__nativeFixture.logRecords.some(
       record => record.code === 'WORK_POPUP_BROWSER_FOCUS' && record.actual === 'Chrome rejected the composer focus request'))).toBe(true);
+    await page.evaluate(() => {
+      window.exportFixture.browserFailure = {
+        code: 'WORK_POPUP_BROWSER_SEND_READY', cause: 'Send did not become ready', submission_uncertain: true,
+      };
+    });
+    await click();
+    await expect.poll(cards).toMatchObject([{ id: failedCard.id, result: { outcome: 'failed', reason: 'checkConversation' } }]);
+    await page.evaluate(() => {
+      window.exportFixture.browserFailure = null;
+      window.exportFixture.browserOutcome = { outcome: 'interrupted', reason: 'departed' };
+    });
+    await click();
+    await expect.poll(cards).toMatchObject([{ id: failedCard.id, result: { outcome: 'interrupted', reason: 'browserDeparted' } }]);
+    await click('dismiss');
+    await expect.poll(cards).toEqual([]);
+    await expect.poll(actions).toEqual([...failed, ...failed, ...failed, ...failed]);
+    await page.evaluate(() => {
+      window.exportFixture.actions = [];
+      window.exportFixture.activationRejected = true;
+      window.exportFixture.browserOutcome = null;
+    });
+    await configureUrl(page, ordinary, 'none');
+    await completion(65, 'open-with-activation-failure');
+    await click();
+    await expect.poll(actions).toEqual([activate, browser(ordinary)]);
+    await expect.poll(cards).toMatchObject([{ result: { outcome: 'failed', reason: 'activationFailed' } }]);
+    await click('dismiss');
+    await expect.poll(cards).toEqual([]);
+    await page.evaluate(() => {
+      window.exportFixture.actions = [];
+      window.exportFixture.activationRejected = false;
+    });
 
     await completion(70, 'disabled');
     await settings(page);

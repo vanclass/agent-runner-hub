@@ -1,4 +1,6 @@
 export type WorkCompletionTrigger = 'none' | 'send-revision';
+export type BrowserActionOutcome = { outcome: 'completed' }
+  | { outcome: 'interrupted'; reason: 'departed' | 'check_conversation' };
 
 // An absent value is uninitialized. An initialized owner can have an empty URL.
 export type WorkCompletionUrl = Readonly<{ url: string; trigger: WorkCompletionTrigger }>;

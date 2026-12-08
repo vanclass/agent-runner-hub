@@ -443,8 +443,17 @@ fn shape(hwnd: HWND, cards: Vec<CardRect>) -> Result<(), String> {
     result
 }
 
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToastClickIntent {
+    Execute,
+    Dismiss,
+}
+
 #[tauri::command]
-pub fn desktop_notifications_click<R: Runtime>(window: Window<R>, id: String, generation: u32) -> Result<(), String> {
+pub fn desktop_notifications_click<R: Runtime>(
+    window: Window<R>, id: String, generation: u32, intent: ToastClickIntent,
+) -> Result<(), String> {
     require_toast(&window)?;
     let toast = window.clone();
     window.run_on_main_thread(move || {
@@ -453,7 +462,7 @@ pub fn desktop_notifications_click<R: Runtime>(window: Window<R>, id: String, ge
         let app = toast.app_handle();
         let Some(main) = app.get_webview_window(MAIN) else { return };
         if main.emit_to(EventTarget::webview_window(MAIN), "desktop-notification-clicked",
-            serde_json::json!({ "id": id, "generation": generation })).is_err() {
+            serde_json::json!({ "id": id, "generation": generation, "intent": intent })).is_err() {
             emit_failure(app, failure(app, "send-click", "WORK_POPUP_CLICK_EVENT_FAILED", "Toast click event rejected"));
         }
     }).map_err(|e| e.to_string())

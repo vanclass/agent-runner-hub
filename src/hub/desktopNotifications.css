@@ -39,6 +39,18 @@
   color: color-mix(in srgb, var(--muted) 45%, var(--text));
 }
 
+.work-toast-card[data-outcome='interrupted'] { --toast-outcome: var(--attention); }
+.work-toast-card[data-outcome='failed'] { --toast-outcome: var(--termination); }
+.hub .work-toast-card[data-outcome]:not(.unavailable) {
+  background: color-mix(in srgb, var(--toast-outcome) 7%, var(--surface));
+  border-color: color-mix(in srgb, var(--toast-outcome) 40%, var(--border));
+}
+.hub .work-toast-card[data-outcome]:not(:disabled):hover {
+  background: color-mix(in srgb, var(--toast-outcome) 10%, var(--surface));
+}
+.work-toast-outcome-marker, .work-toast-outcome-label { color: var(--toast-outcome); }
+.work-toast-outcome-label { margin-left: auto; flex-shrink: 0; font-size: 12px; }
+
 .work-toast-spinner {
   box-sizing: border-box;
   width: 14px;

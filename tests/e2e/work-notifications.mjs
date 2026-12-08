@@ -36,7 +36,7 @@ async function checkExportNotification(page, row, notice, expect) {
   await expect(row).toHaveCount(0);
   const [card] = await cards();
   await page.evaluate(id => window.exportEvent('desktop-notification-clicked', {
-    id, generation: window.exportFixture.settings.generation,
+    id, generation: window.exportFixture.settings.generation, intent: 'execute',
   }), card.id);
   await expect.poll(() => page.evaluate(() => window.exportFixture.actions))
     .toEqual([['workload_management_select_archive', { path: notice.archive }]]);
@@ -102,7 +102,11 @@ async function exportTransport(page, transport) {
           await new Promise((resolve, reject) => { fixture.finishAction = failure => failure ? reject(failure) : resolve(); });
         }
         if (command === 'plugin:clipboard-manager|write_text' && fixture.clipboardRejected) throw new Error('fixture clipboard failure');
-        if (command === 'work_completion_url' && fixture.browserFailure) throw fixture.browserFailure;
+        if (command === 'activate_hub' && fixture.activationRejected) throw new Error('fixture activation failure');
+        if (command === 'work_completion_url') {
+          if (fixture.browserFailure) throw fixture.browserFailure;
+          return fixture.browserOutcome ?? { outcome: 'completed' };
+        }
         return;
       }
       return invoke(command, args);
@@ -112,7 +116,7 @@ async function exportTransport(page, transport) {
 
 export function registerWorkNotifications({ test, expect, transport, configure, create }) {
   registerWorkCompletionUrl({ test, expect, transport: page => exportTransport(page, transport), configure, create });
-  test('desktop popup actions exclude other sources until success or failure', async ({ page }) => {
+  test('desktop popup actions exclude other sources and release ownership after failure', async ({ page }) => {
     await exportTransport(page, transport);
     await configure(page);
     await openAppEntry(page, 'work', 'desktop-notification-settings');
@@ -134,8 +138,11 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     await expect.poll(async () => (await snapshot()).ids).toEqual([project]);
     const clicks = (...ids) => page.evaluate(ids => {
       const generation = window.exportFixture.settings.generation;
-      return Promise.all(ids.map(id => window.exportEvent('desktop-notification-clicked', { id, generation })));
+      return Promise.all(ids.map(id => window.exportEvent('desktop-notification-clicked', { id, generation, intent: 'execute' })));
     }, ids);
+    const dismiss = id => page.evaluate(id => window.exportEvent('desktop-notification-clicked', {
+      id, generation: window.exportFixture.settings.generation, intent: 'dismiss',
+    }), id);
     await hold('project_management_open');
     await clicks(project, project, project);
     await expect.poll(snapshot).toEqual({ action: { cardId: project }, ids: [project], commands: ['project_management_open'] });
@@ -154,20 +161,48 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     const { ids } = await snapshot();
     const runner = ids.find(id => id !== project && id !== archive);
     await clicks(archive, runner, project, runner);
+    await dismiss(project);
+    await dismiss(archive);
     expect(await snapshot()).toEqual({ action: { cardId: project }, ids, commands: ['project_management_open'] });
     await finish('navigation rejected');
-    await expect.poll(snapshot).toEqual({ action: null, ids: ids.filter(id => id !== project),
+    await expect.poll(snapshot).toEqual({ action: null, ids,
       commands: ['project_management_open'] });
     await expect.poll(() => page.evaluate(() => window.__nativeFixture.logRecords.some(
-      record => record.code === 'WORK_POPUP_CLICK_ACTION_FAILED'))).toBe(true);
+      record => record.code === 'WORK_POPUP_PROJECT_NAVIGATION_FAILED'))).toBe(true);
+    await expect.poll(() => page.evaluate(() => window.exportFixture.cards[0].result)).toEqual({
+      outcome: 'failed', reason: 'projectFailed',
+    });
+    await clicks(project);
+    await expect.poll(async () => (await snapshot()).action).toEqual({ cardId: project });
+    await finish(null);
+    await expect.poll(async () => (await snapshot()).ids).toEqual([archive, runner]);
+    const request = { identity: 'pending-popup', operationId: 'pending-operation', effect: 'settings',
+      project: 'Game', outcome: 'required' };
+    const requestCard = JSON.stringify(['project', request.identity]);
+    await emit('project-management-update', { active: 0, requests: [request], requestFailures: [], results: [] });
+    await expect.poll(async () => (await snapshot()).ids).toEqual([archive, runner, requestCard]);
+    await clicks(requestCard);
+    await expect.poll(async () => (await snapshot()).action).toEqual({ cardId: requestCard });
+    await emit('project-management-update', { active: 0, requests: [], requestFailures: [], results: [] });
+    expect((await snapshot()).ids).toEqual([archive, runner, requestCard]);
+    await finish('navigation rejected after resolution');
+    await expect.poll(async () => (await snapshot()).ids).toEqual([archive, runner]);
+    const projectCalls = Array(3).fill('project_management_open');
 
     await hold('workload_management_select_archive');
     await clicks(archive, archive, runner);
     await expect.poll(snapshot).toEqual({ action: { cardId: archive }, ids: ids.filter(id => id !== project),
-      commands: ['project_management_open', 'workload_management_select_archive'] });
+      commands: [...projectCalls, 'workload_management_select_archive'] });
+    await finish('Explorer failed');
+    await expect.poll(() => page.evaluate(() => window.exportFixture.cards[0].result)).toEqual({
+      outcome: 'failed', reason: 'archiveFailed',
+    });
+    await clicks(archive);
+    await expect.poll(async () => (await snapshot()).action).toEqual({ cardId: archive });
     await finish(null);
-    await expect.poll(snapshot).toEqual({ action: null, ids: [runner],
-      commands: ['project_management_open', 'workload_management_select_archive'] });
+    await expect.poll(async () => (await snapshot()).ids).toEqual([runner]);
+    expect(await page.evaluate(() => window.exportFixture.actions.slice(3).map(([, args]) => args.path)))
+      .toEqual(['C:\\exports\\exact.zip', 'C:\\exports\\exact.zip']);
     await hold('activate_hub');
     await clicks(runner);
     await expect.poll(async () => (await snapshot()).action).toEqual({ cardId: runner });
@@ -177,6 +212,15 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     if (await dialog.isVisible()) await dialog.locator('.tab-close-actions button').last().click();
     await expect(row).toHaveCount(0);
     expect((await snapshot()).ids).toEqual([runner]);
+    await finish('activation rejected after tab removal');
+    await expect.poll(async () => (await snapshot()).ids).toEqual([]);
+    const activeArchive = JSON.stringify(['workload-export', 'active', 'popup-request']);
+    await emit('workload-management-result', { method: 'export.start', outcome: 'success',
+      operationId: 'active', requestId: 'popup-request', archive: 'C:\\exports\\active.zip' });
+    await expect.poll(async () => (await snapshot()).ids).toEqual([activeArchive]);
+    await hold('workload_management_select_archive');
+    await clicks(activeArchive);
+    await expect.poll(async () => (await snapshot()).action).toEqual({ cardId: activeArchive });
     await openAppEntry(page, 'work', 'desktop-notification-settings');
     await appItem(page, 'notification-popups').click();
     await expect.poll(async () => (await snapshot()).ids).toEqual([]);
@@ -184,14 +228,15 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     const laterArchive = JSON.stringify(['workload-export', 'later', 'popup-request']);
     await emit('workload-management-result', { method: 'export.start', outcome: 'success',
       operationId: 'later', requestId: 'popup-request', archive: 'C:\\exports\\later.zip' });
-    const commands = ['project_management_open', 'workload_management_select_archive', 'activate_hub'];
+    const commands = [...projectCalls, 'workload_management_select_archive', 'workload_management_select_archive',
+      'activate_hub', 'workload_management_select_archive'];
     await expect.poll(snapshot).toEqual({ action: { cardId: null }, ids: [laterArchive], commands });
     await clicks(laterArchive);
     expect(await snapshot()).toEqual({ action: { cardId: null }, ids: [laterArchive], commands });
-    await finish(null);
+    await finish('Explorer rejected after disabling');
     await expect.poll(snapshot).toEqual({ action: null, ids: [laterArchive], commands });
-    await clicks(laterArchive);
-    await expect.poll(snapshot).toEqual({ action: null, ids: [], commands: [...commands, 'workload_management_select_archive'] });
+    await dismiss(laterArchive);
+    await expect.poll(snapshot).toEqual({ action: null, ids: [], commands });
   });
   test('active Issue Run can export without management and the ZIP notification survives tab removal', async ({ page }) => {
     await exportTransport(page, transport);
@@ -599,7 +644,8 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
         id: JSON.stringify(['project', failure.requestNoticeId]),
         marker: failure.outcome === 'unverified' ? 'unknown' : 'failed',
       })]));
-      await page.evaluate(id => window.projectEvent('desktop-notification-clicked', { id: JSON.stringify(['project', id]), generation: 0 }),
+      await page.evaluate(id => window.projectEvent('desktop-notification-clicked',
+        { id: JSON.stringify(['project', id]), generation: 0, intent: 'execute' }),
         failure.requestNoticeId);
       await expect.poll(() => page.evaluate(() => window.openedProject))
         .toEqual({ page: 'diagnostic', requestNoticeId: failure.requestNoticeId });
@@ -613,7 +659,7 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
       .toEqual(['rejected', 'unverified']);
     await expect.poll(async () => (await entries()).map(entry => entry.actual)).toEqual(['partial', 'success']);
     await page.evaluate(() => window.projectEvent('desktop-notification-clicked',
-      { id: window.projectCards[0].id, generation: 0 }));
+      { id: window.projectCards[0].id, generation: 0, intent: 'execute' }));
     await expect.poll(() => page.evaluate(() => window.openedProject))
       .toEqual({ page: 'operations', operationId: result.operationId });
     await expect(badge.locator('.project-status-error')).toHaveCount(0);
@@ -667,7 +713,7 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     await expect.poll(async () => (await cards()).map(card => card.heading)).toEqual(['Work Interrupted']);
     const [first] = await cards();
     await page.evaluate(id => window.exportEvent('desktop-notification-clicked', {
-      id, generation: window.exportFixture.settings.generation,
+      id, generation: window.exportFixture.settings.generation, intent: 'execute',
     }), first.id);
     await expect.poll(() => page.evaluate(() => window.exportFixture.actions.map(([command]) => command))).toEqual(['activate_hub']);
     await expect(page.locator('.runner-row.active')).toContainText('Runner 1');
@@ -946,7 +992,7 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     const home = page.getByRole('button', { name: 'Single Entry', exact: true });
     const clickActions = () => page.evaluate(() => window.clickActions);
     const click = (card, generation) => page.evaluate(({ id, generation }) =>
-      window.toastEvent('desktop-notification-clicked', { id, generation: generation ?? window.toastState.generation }),
+      window.toastEvent('desktop-notification-clicked', { id, generation: generation ?? window.toastState.generation, intent: 'execute' }),
     { id: card.id, generation });
     const workId = card => JSON.parse(card.id)[2];
     const tabId = card => JSON.parse(card.id)[1];

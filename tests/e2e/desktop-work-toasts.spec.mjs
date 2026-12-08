@@ -1,6 +1,6 @@
 import { test, expect } from '../../.project-config/managed/web-app-testing/fixture.mjs';
 
-test('desktop notification cards stay stacked, promote overflow and dismiss by stable identity', async ({ page }) => {
+test('desktop notification cards stay stacked, promote overflow and dismiss by stable identity', async ({ page }, info) => {
   await page.setViewportSize({ width: 320, height: 195 });
   await page.addInitScript(() => {
     const callbacks = new Map();
@@ -8,7 +8,8 @@ test('desktop notification cards stay stacked, promote overflow and dismiss by s
     let next = 0;
     let state;
     window.toastFixture = {
-      ready: false, clicks: [], regions: [], entered: [],
+      ready: false, clicks: [], regions: [], entered: [], regionCalls: 0,
+      appearance(theme, language) { this.update({ ...state, theme, language }); },
       processing(cardId) { this.update({ ...state, action: cardId ? { cardId } : null }); },
       useKorean() {
         this.update({ ...state, language: 'ko',
@@ -29,6 +30,7 @@ test('desktop notification cards stay stacked, promote overflow and dismiss by s
         if (name === 'plugin:event|unlisten') { listeners.delete(args.eventId); return; }
         if (name === 'desktop_notifications_ready') { window.toastFixture.ready = true; return; }
         if (name === 'desktop_notifications_region') {
+          window.toastFixture.regionCalls++;
           window.toastFixture.regions = args.regions;
           if (args.entered) window.toastFixture.entered.push(args.regions.length);
           return;
@@ -90,6 +92,7 @@ test('desktop notification cards stay stacked, promote overflow and dismiss by s
   await cards.last().hover();
   await expect(cards.last()).toHaveCSS('background-color', 'rgb(21, 22, 25)');
   await cards.evaluateAll(elements => elements.forEach(card => card.click()));
+  await page.mouse.click(35, 130, { button: 'middle' });
   expect(await page.evaluate(() => window.toastFixture.clicks)).toEqual([]);
   await expect.poll(positions).toEqual([105, 7]);
   await expect.poll(regions).toEqual(stableRegions);
@@ -123,10 +126,55 @@ test('desktop notification cards stay stacked, promote overflow and dismiss by s
   await expect(cards.last()).toContainText('Direct Run');
   expect((await entered()).slice(beforePromotion)).toEqual([2]);
   expect(await page.evaluate(() => window.toastFixture.clicks))
-    .toEqual([{ id: 'work-1', generation: 0 }]);
+    .toEqual([{ id: 'work-1', generation: 0, intent: 'execute' }]);
   await page.evaluate(() => window.toastFixture.useKorean());
   await expect(cards.first()).toContainText('프로젝트 관리');
   await expect(cards.last()).toContainText('작업 완료');
+
+  await page.setViewportSize({ width: 320, height: 295 });
+  await page.evaluate(completedAt => {
+    const card = { heading: 'Task Published', marker: 'idle', title: 'Build docs', completedAt };
+    window.toastFixture.update({ theme: 'light', language: 'en', generation: 0, action: null, cards: [
+      { ...card, id: 'normal' },
+      { ...card, id: 'interrupted', result: { outcome: 'interrupted', reason: 'checkConversation' } },
+      { ...card, id: 'failed', result: { outcome: 'failed', reason: 'existingDraft' } },
+    ] });
+  }, completedAt);
+  await expect(cards).toHaveCount(3);
+  const interrupted = page.locator('[data-card="interrupted"]');
+  const failed = page.locator('[data-card="failed"]');
+  await expect(interrupted).toContainText('Interrupted');
+  await expect(failed).toContainText('Action Failed');
+  await expect(interrupted).toHaveAttribute('title', /Check the conversation.*\nLeft-click to retry\.\nMiddle-click to dismiss\./);
+  await expect(failed).toHaveAttribute('title', /already contains a draft/);
+  await expect(interrupted).toContainText('Task Published');
+  await expect(failed.locator('.work-toast-outcome-marker')).toBeVisible();
+  await expect(failed.locator('time')).toHaveCount(0);
+  const color = card => card.locator('.work-toast-outcome-marker').evaluate(marker => getComputedStyle(marker).color);
+  expect(await color(interrupted)).toBe('rgb(150, 98, 0)');
+  expect(await color(failed)).toBe('rgb(181, 56, 56)');
+  await info.attach('light notification outcomes', { body: await page.screenshot(), contentType: 'image/png' });
+  const regionCalls = await page.evaluate(() => window.toastFixture.regionCalls);
+  await page.evaluate(() => window.toastFixture.appearance('black', 'ko'));
+  await expect(interrupted).toContainText('중단됨');
+  await expect(failed).toContainText('처리 실패');
+  expect(await color(interrupted)).toBe('rgb(238, 196, 113)');
+  expect(await color(failed)).toBe('rgb(255, 133, 133)');
+  await info.attach('dark notification outcomes', { body: await page.screenshot(), contentType: 'image/png' });
+  expect(await page.evaluate(() => window.toastFixture.regionCalls)).toBe(regionCalls);
+  await page.evaluate(() => window.toastFixture.processing('failed'));
+  await expect(failed).toContainText('처리 중');
+  await expect(failed).not.toHaveAttribute('data-outcome');
+  await expect(failed.locator('.work-toast-outcome-marker')).toHaveCount(0);
+  await page.evaluate(() => window.toastFixture.processing(null));
+  await expect(failed).toContainText('처리 실패');
+  for (const id of ['normal', 'interrupted', 'failed']) {
+    const card = page.locator(`[data-card="${id}"]`);
+    await card.click({ button: 'middle' });
+    await expect(card).toHaveCount(0);
+  }
+  expect(await page.evaluate(() => window.toastFixture.clicks.slice(1))).toEqual(
+    ['normal', 'interrupted', 'failed'].map(id => ({ id, generation: 0, intent: 'dismiss' })));
 
   await page.evaluate(() => window.toastFixture.update({
     theme: 'light', language: 'ko', generation: 1, cards: [],
