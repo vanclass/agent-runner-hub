@@ -1,0 +1,238 @@
+use crate::{
+    external_work::{Completion, ExternalWorkManager, Job, JobKey, LeaseChange, Observed, Request, Update},
+    management_desktop::{Connection, Failure, FailureKind},
+};
+use serde_json::{json, Value};
+use std::{sync::Arc, time::{Duration, Instant}};
+use tauri::{ipc::Channel, Manager, Runtime, Window};
+
+fn key<R: Runtime>(window: &Window<R>, job_id: String) -> Result<JobKey, Failure> {
+    if window.label() != super::FEATURE.label || job_id.is_empty() {
+        return Err(unavailable("Expected a Project Management job"));
+    }
+    Ok(JobKey { owner: window.label().to_owned(), id: job_id })
+}
+
+fn unavailable(detail: &str) -> Failure {
+    Failure::new(FailureKind::Request, detail).unsent()
+}
+
+fn lease_field(method: &str) -> Result<Option<&'static str>, Failure> {
+    match method {
+        "projects.list" | "projects.order.capture" | "settings.open" | "registration.open"
+        | "operations.list" | "operations.get" => Ok(None),
+        "projects.order.apply" => Ok(Some("order_id")),
+        "settings.view" | "settings.set" | "settings.invoke" | "settings.submit" | "settings.back"
+        | "settings.review" | "settings.apply" | "settings.discard" | "settings.retry_publication"
+        | "registration.view" | "registration.invoke" | "registration.submit" | "registration.back" => Ok(Some("draft_id")),
+        _ => Err(unavailable("Unavailable Project Management request")),
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn project_management_submit<R: Runtime>(window: Window<R>, job_id: String,
+    method: String, params: Value, worker_id: Option<u32>, updates: Channel<Update>) -> Result<Completion, Failure> {
+    let key = key(&window, job_id)?;
+    let field = lease_field(&method)?;
+    let lease = field.and_then(|field| identity(&params[field]).map(|id| local_handle(field, id)));
+    if !params.is_object() || field.is_some() != lease.is_some() || lease.is_some() != worker_id.is_some() {
+        return Err(unavailable("Expected the exact originating Worker and connection-local handle"));
+    }
+    let (reply, mut result) = tauri::async_runtime::channel(1);
+    let request = Request { include_methods: method == "projects.list", method: format!("project.{method}"),
+        params, affinity: worker_id };
+    let job = Job::new(key, request, Some(observe), updates, reply).retaining(retention);
+    window.state::<Arc<ExternalWorkManager>>().inner().enqueue_with_lease(Arc::new(job), lease.as_deref())?;
+    result.recv().await.ok_or_else(|| Failure::new(FailureKind::Transport, "External Project response channel closed"))?
+}
+
+#[tauri::command]
+pub(crate) fn project_management_release_order<R: Runtime>(window: Window<R>, worker_id: u32,
+    order_id: String) -> Result<(), Failure> {
+    if window.label() != super::FEATURE.label { return Err(unavailable("Expected Project Management window")); }
+    window.state::<Arc<ExternalWorkManager>>().release_lease(worker_id, &local_handle("order_id", &order_id));
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) fn project_management_cancel<R: Runtime>(window: Window<R>, job_id: String) -> Result<bool, Failure> {
+    let key = key(&window, job_id)?;
+    let (queued, _) = window.state::<Arc<ExternalWorkManager>>()
+        .cancel_matching(|job, queued| queued && job.key == key);
+    Ok(queued != 0)
+}
+
+#[tauri::command]
+pub(crate) async fn project_management_continue<R: Runtime>(window: Window<R>, job_id: String,
+    worker_id: u32, method: String, mut params: Value) -> Result<Option<Value>, Failure> {
+    let key = key(&window, job_id)?;
+    let Some(origin) = window.state::<Arc<ExternalWorkManager>>().active(&key, worker_id) else { return Ok(None) };
+    if method == "operations.get" {
+        origin.observe_if(|reply| Identity::new(&origin.job.request, reply).ok().and_then(|id| id.operation)
+            .is_some_and(|id| params["operation_id"] == id));
+        return Ok(None);
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        origin.continue_with(&format!("project.{method}"), |reply| {
+            let admitted = Identity::new(&origin.job.request, reply)?;
+            let exact_draft = params["draft_id"] == admitted.draft && params["interaction_id"] == admitted.interaction;
+            match method.as_str() {
+                "operations.cancel" if admitted.operation.is_some_and(|id| params["operation_id"] == id) => {}
+                "settings.cancel_action" | "settings.invoke" | "settings.submit"
+                    if !admitted.registration && admitted.operation.is_none() && exact_draft => {
+                        if method != "settings.cancel_action" {
+                            params.as_object_mut().unwrap().remove("interaction_id");
+                        }
+                    }
+                _ => return Err(unavailable("Continuation does not match the active Project operation or interaction")),
+            }
+            Ok(Some(params))
+        })
+    }).await.map_err(|error| Failure::new(FailureKind::Transport, error.to_string()))?
+}
+
+fn identity(value: &Value) -> Option<&str> {
+    value.as_str().filter(|id| !id.is_empty())
+}
+
+fn local_handle(field: &str, id: &str) -> String {
+    format!("{field}:{id}")
+}
+
+fn retention(request: &Request, completed: &Completion) -> Option<LeaseChange> {
+    let result = &completed.response["result"];
+    match request.method.as_str() {
+        "project.projects.order.capture" => identity(&result["order_id"])
+            .map(|id| LeaseChange::Retain(local_handle("order_id", id))),
+        "project.projects.order.apply" => identity(&request.params["order_id"])
+            .map(|id| LeaseChange::Release(local_handle("order_id", id))),
+        "project.settings.open" | "project.registration.open" if result["closed"] == false =>
+            identity(&result["draft_id"]).map(|id| LeaseChange::Retain(local_handle("draft_id", id))),
+        _ => {
+            let view = completed.observed.draft.as_ref().unwrap_or(result);
+            let draft = identity(&request.params["draft_id"])?;
+            (view["draft_id"] == draft && view["closed"] == true ||
+                completed.response["diagnostic"]["failure_code"] == "PROJECT_MANAGEMENT_DRAFT_UNKNOWN")
+                .then(|| LeaseChange::Release(local_handle("draft_id", draft)))
+        }
+    }
+}
+
+struct Identity<'a> {
+    draft: &'a str,
+    interaction: &'a str,
+    operation: Option<&'a str>,
+    registration: bool,
+}
+
+impl<'a> Identity<'a> {
+    fn new(request: &'a Request, reply: &'a Value) -> Result<Self, Failure> {
+        let value = &reply["result"];
+        let registration = request.method.starts_with("project.registration.");
+        let apply = matches!(request.method.as_str(), "project.settings.apply" | "project.settings.retry_publication")
+            || request.method == "project.settings.invoke" && matches!(request.params["action_id"].as_str(), Some("apply" | "retry_publish"));
+        let draft = identity(&value["draft_id"]).filter(|id| request.params["draft_id"] == *id);
+        let interaction = identity(&value["interaction_id"]);
+        let operation = (registration || apply).then(|| identity(&value["operation_id"])).flatten();
+        match (draft, interaction) {
+            (Some(draft), Some(interaction)) if (!registration || operation == Some(interaction))
+                && (!apply || operation.is_some()) => Ok(Self { draft, interaction, operation, registration }),
+            _ => Err(Failure::new(FailureKind::Transport, "Runner accepted a Project request without its matching draft receipt")),
+        }
+    }
+
+    fn matching_event(&self, event: &Value) -> bool {
+        event["draft_id"] == self.draft && event["interaction_id"] == self.interaction
+            && event["operation_id"].as_str() == self.operation
+    }
+
+    fn matching_operation(&self, value: &Value) -> bool {
+        self.operation.is_some_and(|id| value["request_id"] == id
+            && (value["operation_id"].is_null() || value["operation_id"] == id)
+            && (value["draft_id"].is_null() && !self.registration || value["draft_id"] == self.draft))
+    }
+}
+
+fn observe(job: &Job, worker_id: u32, connection: &Connection, reply: &Value) -> Result<Observed, Failure> {
+    let identity = Identity::new(&job.request, reply)?;
+    let view_method = if identity.registration { "project.registration.view" } else { "project.settings.view" };
+    let interval = Duration::from_millis(if identity.operation.is_some() { 1000 } else { 500 });
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let mut delay = Duration::ZERO;
+    let mut operation = None;
+    let mut interaction = None;
+    let mut last_operation = None;
+    let mut last_view = reply["result"].clone();
+    loop {
+        let (events, ended, requested) = job.project_evidence(delay);
+        let mut relevant = false;
+        for event in events.iter().filter(|event| identity.matching_event(event)) {
+            relevant = true;
+            let receipt = &event["operation"];
+            if identity.matching_operation(receipt) && receipt["terminal"] == true && receipt["outcome"].is_string() {
+                operation = Some(receipt.clone());
+            }
+            if identity.operation.is_none() && event["event"] == "completion" {
+                interaction = Some(event.clone());
+            }
+        }
+        // EOF stops new requests but Runner may still deliver its final receipt.
+        if connection.closing() || ended {
+            if operation.is_some() || ended && interaction.as_ref().is_some_and(|event| event["outcome"].is_string()) {
+                return Ok(Observed { operation, interaction, ..Observed::default() });
+            }
+            if !ended {
+                delay = Duration::from_secs(120);
+                continue;
+            }
+        }
+        if ended {
+            return Err(Failure::new(FailureKind::ProcessExit, "The originating Runner exited before Project settlement was verified"));
+        }
+        let bounded = Instant::now() < deadline;
+        // Some Settings capabilities only expose settlement in the draft view.
+        // Keep observing that exact interaction at a lower rate after foreground checks end.
+        let draft_only = identity.operation.is_none();
+        delay = if bounded || operation.is_some() { interval }
+            else if draft_only { Duration::from_secs(5) }
+            else { Duration::from_secs(120) };
+        if !bounded && !relevant && !requested && !draft_only && operation.is_none() { continue; }
+
+        if let Some(id) = identity.operation {
+            // Registration completion carries the full connection-local receipt. A failed
+            // durable Apply can have extra recovery evidence on the live session.
+            if operation.as_ref().map_or(true, |item| !identity.registration && item["outcome"] != "success") {
+                let response = match connection.request("project.operations.get".into(), json!({ "operation_id": id })) {
+                    Err(_) if connection.closing() => continue,
+                    result => result?,
+                };
+                let item = &response["result"]["operation"];
+                if identity.matching_operation(item) {
+                    if last_operation.as_ref() != Some(item) {
+                        job.publish(Update::Progress { worker_id, response: response.clone(), related: None });
+                        last_operation = Some(item.clone());
+                    }
+                    if item["terminal"] == true && item["outcome"].is_string() { operation = Some(item.clone()); }
+                }
+            }
+            if operation.is_none() { continue; }
+        }
+
+        let response = match connection.request(view_method.into(), json!({ "draft_id": identity.draft })) {
+            Err(_) if connection.closing() => continue,
+            result => result?,
+        };
+        let view = &response["result"];
+        if view["draft_id"] != identity.draft
+            || identity.registration && view["operation_id"].as_str() != identity.operation {
+            return Err(Failure::new(FailureKind::Transport, "Runner did not return the Project operation's draft view"));
+        }
+        if view["busy"] == false {
+            return Ok(Observed { operation, draft: Some(view.clone()), interaction });
+        }
+        if *view != last_view {
+            last_view = view.clone();
+            job.publish(Update::Progress { worker_id, response, related: None });
+        }
+    }
+}

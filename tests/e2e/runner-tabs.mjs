@@ -53,7 +53,7 @@ export function registerRunnerTabs({ test, expect, transport, configure, create,
       await expect.poll(async () => (await tray(page)).configuration).toEqual({ language: 'en', closeBehavior: 'exit' });
       await closeButton(page);
       await expect.poll(async () => (await tray(page)).commands)
-        .toEqual(['project_management_settle', 'external_work_settle', 'destroy']);
+        .toEqual(['external_work_settle', 'destroy']);
       await expect(page.locator('dialog[open]')).toHaveCount(0);
     });
   }
@@ -118,7 +118,7 @@ export function registerRunnerTabs({ test, expect, transport, configure, create,
     await expect.poll(async () => (await tray(page)).commands).toEqual([
       'is_visible', 'is_minimized', 'show', 'set_focus', 'is_visible', 'hide',
       'is_visible', 'is_minimized', 'show', 'set_focus', 'is_visible',
-      'project_management_settle', 'external_work_settle', 'destroy',
+      'external_work_settle', 'destroy',
     ]);
   });
   test('tray exit fails closed and reports a confirmation presentation error', async ({ page }) => {

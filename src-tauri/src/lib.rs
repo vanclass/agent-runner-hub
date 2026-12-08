@@ -125,7 +125,6 @@ pub fn run() {
             if matches!(event, tauri::RunEvent::Exit) {
                 #[cfg(all(target_arch = "x86_64", feature = "native-io"))]
                 video_editor::shutdown(app);
-                project_management::shutdown(app);
                 external_work::shutdown(app);
             }
         });

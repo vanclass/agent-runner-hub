@@ -1,5 +1,5 @@
 use crate::{
-    external_work::{Active, Completion, ExternalWorkManager, Job, JobKey, Request, Update},
+    external_work::{Active, Completion, ExternalWorkManager, Job, JobKey, Observed, Request, Update},
     management_desktop::{Connection, Failure, FailureKind},
 };
 use serde::Serialize;
@@ -35,7 +35,7 @@ pub(crate) async fn workload_management_submit<R: Runtime>(window: Window<R>, jo
     result.recv().await.ok_or_else(|| Failure::new(FailureKind::Transport, "External workload response channel closed"))?
 }
 
-fn observe(job: &Job, worker_id: u32, connection: &Connection, response: &Value) -> Result<Value, Failure> {
+fn observe(job: &Job, worker_id: u32, connection: &Connection, response: &Value) -> Result<Observed, Failure> {
     let id = response["result"]["operation_id"].as_str().filter(|id| !id.is_empty())
         .ok_or_else(|| Failure::new(FailureKind::Transport, "Runner accepted work without an operation ID"))?;
     let mut last = None;
@@ -49,7 +49,7 @@ fn observe(job: &Job, worker_id: u32, connection: &Connection, response: &Value)
         }
         if state == Some("settled") {
             if operation["result"].is_object() || operation["results"].is_array() {
-                return Ok(operation.clone());
+                return Ok(Observed { operation: Some(operation.clone()), ..Observed::default() });
             }
             return Err(Failure::new(FailureKind::Transport, "Runner settled work without a result"));
         }

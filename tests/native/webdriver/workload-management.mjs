@@ -35,7 +35,7 @@ async function writeExportPayload(directory, megabytes) {
   } finally { await file.close(); }
 }
 
-async function managementChildren(pid) {
+export async function managementChildren(pid) {
   assert.ok(Number.isInteger(pid) && pid > 0);
   // Read only. The test never opens or terminates a process from this inventory.
   const command = '$children = Get-CimInstance Win32_Process -Filter "ParentProcessId = ' + pid + '"'
@@ -46,7 +46,7 @@ async function managementChildren(pid) {
   return JSON.parse(stdout);
 }
 
-async function setExternalCount(hub, count) {
+export async function setExternalCount(hub, count) {
   await hub.settings.edit('externalRunnerCount', count);
   assert.equal((await hub.settings.saved()).externalRunnerCount, count);
 }

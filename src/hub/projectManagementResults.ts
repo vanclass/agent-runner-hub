@@ -1,4 +1,4 @@
-import { t, type MessageKey } from './i18n';
+import { t, type HubText, type MessageKey } from './i18n';
 import type { HubEvent } from './HubLog';
 import type { Json, Operation } from './projectManagement';
 import type { ProjectOperationAttempt, ProjectRequestIssue } from './ProjectOperationObservation';
@@ -10,22 +10,29 @@ export type ProjectResult = {
 };
 type ProjectRequestResult = Omit<ProjectResult, 'operationId'> & { requestNoticeId: string };
 export type ProjectAttention = (ProjectResult | ProjectRequestResult) & { identity: string };
+export type ProjectJobRow = {
+  jobId: string; effect: ProjectEffect; project: string; status: 'pending' | 'running' | 'problem';
+  cancellable: boolean; outcome?: string; detail?: HubText;
+};
 export type ProjectUpdate = { active: number; results: ProjectResult[]; requests: ProjectAttention[];
-  requestFailures: ProjectRequestResult[]; drained: boolean };
+  requestFailures: ProjectRequestResult[]; drained: boolean; jobs: ProjectJobRow[] };
 export const projectUpdateEvent = 'project-management-update';
+export const projectCancelEvent = 'project-management-operation-cancel';
 
 const safeProject = (value: unknown): value is string =>
   typeof value === 'string' && /^[\p{L}\p{N}_. /-]{1,256}$/u.test(value);
 const safeCode = (code?: string) => code && /^[A-Z][A-Z0-9_]{0,127}$/.test(code) ? code : undefined;
 
 export function projectUpdate(attempts: Iterable<ProjectOperationAttempt>, drained: boolean,
-  issues: Iterable<ProjectRequestIssue>): ProjectUpdate {
+  issues: Iterable<ProjectRequestIssue>, jobs: ProjectJobRow[]): ProjectUpdate {
   const requestFailures = [...issues].map(item => ({ requestNoticeId: item.identity, effect: item.effect,
     project: safeProject(item.project) ? item.project : '', outcome: item.outcome, code: safeCode(item.diagnostic.failure_code) }));
-  const update: ProjectUpdate = { active: 0, results: [], requests: [], requestFailures, drained };
+  const update: ProjectUpdate = { active: jobs.filter(row => row.status !== 'problem').length,
+    results: [], requests: [], requestFailures, drained, jobs };
   for (const attempt of attempts) {
     const item = attempt.operation;
     if (!item.terminal && item.outcome !== 'unverified' &&
+      !jobs.some(row => row.jobId === attempt.binding?.jobId) &&
       (attempt.binding?.effect || ['settings_apply', 'publication_retry'].includes(item.operation))) update.active++;
     const completed = completedEffect(attempt);
     const effect = completed ?? (attempt.requirement && attempt.binding?.effect);
@@ -33,13 +40,13 @@ export function projectUpdate(attempts: Iterable<ProjectOperationAttempt>, drain
     const result = asRecord(item.result);
     const project = [result.project_identity, result.project_id, item.project, attempt.binding?.project]
       .find(safeProject) ?? '';
-    const context = { operationId: item.request_id, effect, project, code: safeCode(item.diagnostic?.failure_code) };
+    const context = { operationId: attempt.key, effect, project, code: safeCode(item.diagnostic?.failure_code) };
     if ((item.terminal || item.outcome === 'unverified') && item.outcome && completed) {
       update.results.push({ ...context, outcome: item.outcome });
     } else if (item.outcome !== 'unverified' && attempt.requirement?.requirement) {
       const event = attempt.requirement;
       update.requests.push({ ...context, outcome: 'required',
-        identity: JSON.stringify([item.request_id, event.interaction_id, event.activity_id, event.requirement?.kind]) });
+        identity: JSON.stringify([attempt.key, event.interaction_id, event.activity_id, event.requirement?.kind]) });
     }
   }
   return update;
@@ -77,7 +84,7 @@ export function projectLogEvent(result: ProjectResult | ProjectRequestResult): H
     actual: result.outcome, code: result.code ?? '', nextAction: '' };
 }
 
-const effects: Record<ProjectEffect, MessageKey> = {
+export const effects: Record<ProjectEffect, MessageKey> = {
   create: 'project.effectCreate', link: 'project.effectLink', reconnect: 'project.effectReconnect',
   unlink: 'project.effectUnlink', settings: 'project.effectSettings',
 };

@@ -1,5 +1,5 @@
 
-import { invoke, isTauri } from '@tauri-apps/api/core';
+import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { RunnerInstallation } from './runnerInstallation';
 import type { HubLanguage } from './preferences';
@@ -23,10 +23,13 @@ export const projectKey = (item: ProjectIdentity) => item.owner === 'Workspace'
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 export type Diagnostic = { failure_code?: string; actual_result?: Json; recommended_next_action?: Json; details?: Json };
 export type ManagementResponse<T> = { type: 'response'; id: string; outcome: string; result?: T; diagnostic?: Diagnostic };
-export type ManagementFailure = { kind: 'startup' | 'transport' | 'process_exit' | 'shutdown' | 'request';
+export type ProjectAdmission<T> = ManagementResponse<T> & {
+  workerId: number; jobId: string; methods?: string[]; settled?: Promise<ProjectCompletion<T>>;
+};
+export type ManagementFailure = { kind: 'startup' | 'transport' | 'process_exit' | 'shutdown' | 'request' | 'cancelled';
   detail: string; request_id?: string; unsent?: boolean };
 export type ManagementEvent = {
-  protocol: 'runner.project-management.v1'; type: 'event'; event: string;
+  protocol: 'runner.management.v1'; domain: 'project'; type: 'event'; event: string;
   draft_id?: string | null; operation_id?: string | null; interaction_id?: string | null; activity_id?: string;
   outcome?: string; label?: string; message?: string; diagnostic?: Diagnostic;
   next_action?: string; requirement?: { kind: string; [key: string]: Json }; operation?: Operation;
@@ -35,7 +38,8 @@ export type ManagementEvent = {
   boundary?: string; evidence?: Json;
 };
 export type ManagementNotice =
-  { kind: 'event'; record: ManagementEvent } | { kind: 'failure'; failure: ManagementFailure } | { kind: 'drained' };
+  { kind: 'event'; workerId: number; record: ManagementEvent } |
+  { kind: 'failure'; workerId: number; failure: ManagementFailure } | { kind: 'drained' };
 export function subscribeProjectManagement(receive: (notice: ManagementNotice) => void) {
   return listen<ManagementNotice>('project-management-event', event => receive(event.payload));
 }
@@ -50,10 +54,6 @@ export function syncProjectManagementAppearance(appearance: Appearance) {
   return invoke('project_management_appearance', { appearance });
 }
 export const readManagementAppearance = () => invoke<Appearance>('project_management_appearance');
-export const connectProjectManagement = () => invoke<string[]>('project_management_connect');
-// Additional Runner management methods share the same ready/method and response envelope.
-export const managementRequest = <T>(method: string, params: Record<string, unknown> = {}) =>
-  invoke<ManagementResponse<T>>('project_management_request', { method, params });
 
 export type Field = {
   id: string; type: string; value?: Json; choices?: Json[]; protected?: boolean; editable: boolean;
@@ -72,6 +72,7 @@ export type UserAction =
   | { kind: 'open_url'; url: string }
   | { kind: 'ssh_readiness'; continuation: string; choices: string[]; evidence: Json; public_key?: string };
 export type SettingsView = {
+  workerId: number;
   draft_id: string; screen: string; path: string[]; interaction_id?: string | null; review_id?: string;
   operation_id?: string; review?: Json; busy: boolean; closed: boolean; entries: SettingsEntry[];
   guidance?: string; diagnostic?: Diagnostic; user_action?: UserAction;
@@ -88,6 +89,7 @@ export type Operation = {
 
 export type RegistrationKind = 'new' | 'link' | 'unlink';
 export type RegistrationView = {
+  workerId: number;
   kind: RegistrationKind; draft_id: string; interaction_id: string; operation_id?: string;
   inputIdentity?: string; unavailable?: boolean;
   screen: string; phase?: string; project_id?: string; directory?: string;
@@ -97,3 +99,43 @@ export type RegistrationView = {
   diagnostic?: Diagnostic; user_action?: UserAction;
 };
 export type RegistrationAccepted = Pick<RegistrationView, 'draft_id' | 'interaction_id'> & { operation_id: string };
+
+export type ProjectCompletion<T> = {
+  workerId: number; response: ManagementResponse<T>; operation?: Operation; draft?: SettingsView | RegistrationView;
+  interaction?: ManagementEvent; methods?: string[]; followFailure?: ManagementFailure;
+};
+export type ProjectJobUpdate<T = unknown> = { kind: 'queued' } | { kind: 'assigned'; workerId: number } |
+  { kind: 'accepted' | 'progress'; workerId: number; response: ManagementResponse<T> };
+export const draftKey = (worker: number, draft: string) => JSON.stringify([worker, draft]);
+export const registrationKey = (worker: number, operation: string) => JSON.stringify([worker, operation]);
+export const projectJobId = () => crypto.randomUUID();
+export const cancelQueuedProject = (jobId: string) => invoke<boolean>('project_management_cancel', { jobId });
+export const releaseProjectOrder = (workerId: number, orderId: string) =>
+  invoke<void>('project_management_release_order', { workerId, orderId });
+export const continueProject = (jobId: string, workerId: number, method: string, params: Record<string, unknown>) =>
+  invoke<ManagementResponse<SettingsView> | null>('project_management_continue', { jobId, workerId, method, params });
+
+const requests = new Set<Promise<unknown>>();
+export const projectRequestsSettled = () => Promise.allSettled(requests);
+
+export async function managementRequest<T>(method: string, params: Record<string, unknown> = {},
+  workerId?: number, jobId: string = projectJobId(), observe?: (update: ProjectJobUpdate<T>) => void): Promise<ProjectAdmission<T>> {
+  const updates = new Channel<ProjectJobUpdate<T>>();
+  let admit!: (reply: ProjectAdmission<T>) => void;
+  const admission = new Promise<ProjectAdmission<T>>(resolve => { admit = resolve; });
+  let settled: Promise<ProjectCompletion<T>>;
+  let finished = false;
+  updates.onmessage = update => {
+    if (finished) return;
+    if (update.kind === 'accepted') admit({ ...update.response, jobId, workerId: update.workerId, settled });
+    observe?.(update);
+  };
+  settled = invoke<ProjectCompletion<T>>('project_management_submit', { method, params, workerId, jobId, updates });
+  requests.add(settled);
+  const complete = settled.then(value => ({
+    ...value.response, jobId, workerId: value.workerId, methods: value.methods,
+    // Tauri delivers channel updates and command replies independently.
+    settled: value.response.outcome === 'accepted' ? settled : undefined,
+  })).finally(() => { finished = true; requests.delete(settled); });
+  return Promise.race([admission, complete]);
+}

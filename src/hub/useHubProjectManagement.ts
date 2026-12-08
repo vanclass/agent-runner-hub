@@ -1,24 +1,26 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { invoke } from '@tauri-apps/api/core';
-import { listen } from '@tauri-apps/api/event';
+import { emitTo, listen } from '@tauri-apps/api/event';
 import { captureProjectResults } from './HubLogCapture';
 import type { HubLog } from './HubLog';
 import type { DispatchNotification } from './notificationDispatch';
-import { projectManagementAvailable, type ManagementDestination } from './projectManagement';
-import { projectFailure, projectResultKey, projectResultText, projectUpdateEvent, type ProjectAttention, type ProjectUpdate } from './projectManagementResults';
+import { managementWindow, projectManagementAvailable, type ManagementDestination } from './projectManagement';
+import { effects, projectCancelEvent, projectFailure, projectResultKey, projectResultText, projectUpdateEvent,
+  type ProjectAttention, type ProjectUpdate } from './projectManagementResults';
 import type { DesktopNotificationQueue } from './desktopNotifications';
-import { errorText, t, tr } from './i18n';
+import { errorText, msg, t, tr } from './i18n';
+import type { ReviseHubOperation } from './HubOperations';
 
 const notificationId = (identity: string) => JSON.stringify(['project', identity]);
 
 export function useHubProjectManagement(log: HubLog, dispatch: DispatchNotification,
   dismiss: DesktopNotificationQueue['dismiss'],
-  open: (destination: ManagementDestination) => Promise<void>) {
+  open: (destination: ManagementDestination) => Promise<void>, revise: ReviseHubOperation) {
   const [capture] = useState(() => captureProjectResults(log));
   const [status, setStatus] = useState<{ active: number; attention: ProjectAttention[] }>({ active: 0, attention: [] });
   const attention = useRef(new Map<string, ProjectAttention>());
   const delivered = useRef(new Set<string>());
-  const drain = useRef<{ seen: boolean; resolve?: () => void }>({ seen: false });
+  const drain = useRef<{ opened: boolean; seen: boolean; resolve?: () => void }>({ opened: false, seen: false });
+  const rows = useRef(new Map<string, string>());
   const navigation = useRef(open);
   navigation.current = open;
   const dismissNotice = useCallback((identity: string) => {
@@ -42,6 +44,26 @@ export function useHubProjectManagement(log: HubLog, dispatch: DispatchNotificat
     const target = { target: { kind: 'WebviewWindow', label: 'main' } } as const;
     const subscription = listen<ProjectUpdate>(projectUpdateEvent, ({ payload }) => {
         if (disposed) return;
+        drain.current.opened = true;
+        const latest = new Map<string, string>();
+        for (const row of payload.jobs) {
+          const id = 'project-management:' + row.jobId;
+          const signature = JSON.stringify(row);
+          latest.set(id, signature);
+          if (rows.current.get(id) === signature) continue;
+          revise(id, () => ({
+            id, name: msg(effects[row.effect]), target: row.project, status: row.status,
+            label: row.status === 'problem' ? projectResultText(row.effect, '', row.outcome ?? 'unverified')
+              : msg(row.status === 'pending' ? 'workloads.queued' : 'workloads.running'),
+            detail: row.detail,
+            cancel: row.cancellable ? { label: msg('project.cancelOperation'), run: () => {
+              void emitTo({ kind: 'WebviewWindow', label: managementWindow }, projectCancelEvent,
+                { jobId: row.jobId }).catch(() => {});
+            } } : undefined,
+          }));
+        }
+        for (const id of rows.current.keys()) if (!latest.has(id)) revise(id, () => undefined);
+        rows.current = latest;
         function notify(item: ProjectAttention) {
           if (delivered.current.has(item.identity)) return;
           delivered.current.add(item.identity);
@@ -90,16 +112,15 @@ export function useHubProjectManagement(log: HubLog, dispatch: DispatchNotificat
       disposed = true;
       void subscription.then(stop => stop()).catch(() => {});
     };
-  }, [capture, dismissNotice, select, dispatch]);
-  const settle = useCallback(async () => {
+  }, [capture, dismissNotice, select, dispatch, revise]);
+  const settle = useCallback(async (stopped: boolean | null | undefined) => {
     if (!projectManagementAvailable()) return;
-    const stopped = await invoke<boolean | null>('project_management_settle');
-    if (stopped === null) return;
+    if (!drain.current.opened) return;
     const observed = drain.current.seen || await new Promise<boolean>(resolve => {
       const deadline = window.setTimeout(() => { drain.current.resolve = undefined; resolve(false); }, 2000);
       drain.current.resolve = () => { clearTimeout(deadline); drain.current.resolve = undefined; resolve(true); };
     });
-    if (!stopped || !observed) void log.record({ component: 'system', operation: 'project-management-shutdown',
+    if (stopped === false || !observed) void log.record({ component: 'system', operation: 'project-management-shutdown',
       runner: '', target: '', expected: 'confirmed-outcome', actual: 'outcome-unknown',
       code: 'PROJECT_MANAGEMENT_SHUTDOWN_UNVERIFIED', nextAction: 'inspect-project-operation' });
     await log.settled();

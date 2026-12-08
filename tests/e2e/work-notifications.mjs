@@ -133,7 +133,7 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     const finish = failure => page.evaluate(failure => window.exportFixture.finishAction(failure), failure);
     const project = JSON.stringify(['project', JSON.stringify(['popup-project', 'partial'])]);
     const archive = JSON.stringify(['workload-export', 'popup-export', 'popup-request']);
-    await emit('project-management-update', { active: 0, requests: [], requestFailures: [],
+    await emit('project-management-update', { active: 0, requests: [], requestFailures: [], jobs: [],
       results: [{ operationId: 'popup-project', effect: 'settings', project: 'Game', outcome: 'partial' }] });
     await expect.poll(async () => (await snapshot()).ids).toEqual([project]);
     const clicks = (...ids) => page.evaluate(ids => {
@@ -179,11 +179,11 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     const request = { identity: 'pending-popup', operationId: 'pending-operation', effect: 'settings',
       project: 'Game', outcome: 'required' };
     const requestCard = JSON.stringify(['project', request.identity]);
-    await emit('project-management-update', { active: 0, requests: [request], requestFailures: [], results: [] });
+    await emit('project-management-update', { active: 0, requests: [request], requestFailures: [], results: [], jobs: [] });
     await expect.poll(async () => (await snapshot()).ids).toEqual([archive, runner, requestCard]);
     await clicks(requestCard);
     await expect.poll(async () => (await snapshot()).action).toEqual({ cardId: requestCard });
-    await emit('project-management-update', { active: 0, requests: [], requestFailures: [], results: [] });
+    await emit('project-management-update', { active: 0, requests: [], requestFailures: [], results: [], jobs: [] });
     expect((await snapshot()).ids).toEqual([archive, runner, requestCard]);
     await finish('navigation rejected after resolution');
     await expect.poll(async () => (await snapshot()).ids).toEqual([archive, runner]);
@@ -597,6 +597,10 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
           return;
         }
         if (command === 'project_management_open') { window.openedProject = args.destination; return; }
+        if (command === 'plugin:event|emit_to' && args.event === 'project-management-operation-cancel') {
+          window.projectCancelled = { target: args.target, ...args.payload };
+          return;
+        }
         if (command === 'desktop_notifications_settings') return;
         if (command === 'desktop_notifications_open') return window.projectEvent('desktop-notifications-ready');
         if (command === 'plugin:event|emit_to' && args.event === 'desktop-notifications-state') {
@@ -622,9 +626,24 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     await draft.fill('Keep typing');
     await draft.focus();
     const result = { operationId: 'exact-project-attempt', effect: 'settings', project: 'Game', outcome: 'partial' };
-    const update = (results, requestFailures = [], requests = []) => page.evaluate(({ results, requestFailures, requests }) =>
+    const update = (results, requestFailures = [], requests = [], jobs = []) => page.evaluate(({ results, requestFailures, requests, jobs }) =>
       window.projectEvent('project-management-update',
-        { active: 2, results, requests, requestFailures, drained: false }), { results, requestFailures, requests });
+        { active: 2, results, requests, requestFailures, drained: false, jobs }), { results, requestFailures, requests, jobs });
+    const job = { jobId: 'queued-game', effect: 'settings', project: 'Game', status: 'pending', cancellable: true };
+    await update([], [], [], [job]);
+    await page.locator('.hub-operation-panel .operation-toggle').click();
+    const row = page.locator('[data-operation-id="project-management:queued-game"]');
+    await expect(row).toHaveAttribute('data-status', 'pending');
+    await row.locator('.operation-row').click();
+    await row.getByRole('button', { name: 'Cancel operation' }).click();
+    await expect.poll(() => page.evaluate(() => window.projectCancelled)).toEqual({
+      target: { kind: 'WebviewWindow', label: 'project-management' }, jobId: job.jobId,
+    });
+    await update([], [], [], [{ ...job, status: 'running', cancellable: false }]);
+    await expect(row).toHaveAttribute('data-status', 'running');
+    await update([]);
+    await expect(row).toHaveCount(0);
+    await draft.focus();
     await update([result, result]);
     await expect(draft).toBeFocused();
     const badge = page.locator('[data-menu-trigger="project"] .project-status-badge');

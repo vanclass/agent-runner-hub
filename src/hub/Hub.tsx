@@ -117,13 +117,13 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
   const projectStatus = useHubProjectManagement(hubLog, dispatchNotification, desktopNotifications.dismiss,
     destination => installation ?
       showProjectManagement(installation, { language, theme }, destination, true) :
-      Promise.reject(new Error(t('project.connectionProblem'))));
+      Promise.reject(new Error(t('project.connectionProblem'))), operations.revise);
   useEffect(() => sessions.retain(), [sessions]);
   const settleWorkloads = useHubWorkloadManagement(hubLog, dispatchNotification,
     { language, theme }, sessions, setSelectedId, operations.revise, installation?.root, preferences.externalRunnerCount);
   const { exportRecent, dialog: workloadExport } = useHubWorkloadExport(operations.revise);
   const settleManagement = useCallback(async () => {
-    await Promise.all([projectStatus.settle(), settleWorkloads()]);
+    await projectStatus.settle(await settleWorkloads());
   }, [projectStatus.settle, settleWorkloads]);
   const { issue: windowIssue, dialog: exitDialog, trayAvailable } =
     useHubWindowLifecycle(sessions, settleManagement, language, closeBehavior);

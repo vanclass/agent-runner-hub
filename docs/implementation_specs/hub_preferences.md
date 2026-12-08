@@ -54,6 +54,8 @@ View → Domain display applies the optional unified/by-mode `domainDisplay` cho
 
 The optional `hubLogRetentionDays` value is a positive integral day count, bounded by the native command's unsigned day representation. Missing values use `HubLog.ts`'s required thirty-day default without rewriting the saved record. Settings → Hub log retention opens a numeric editor initialized with the current value. Apply validates and saves the draft. Cancel or dismissal discards it. The mandatory setup dialog still exposes its pre-admission retention field. Restart restores the saved value; failed preference writes remain visibly unsaved and do not apply a new cleanup policy. Log serialization, capture lifetime and age cleanup belong to [Hub event history](hub_logs.md), independently of preference and workspace writes.
 
+Settings → External Runner count controls the [shared Workload and Project pool](workload_management.md#shared-external-execution). The value takes effect during the current Hub session and is independent of Runner tab allocation.
+
 `RunnerWorkspace.ts` owns the independent workspace record, and `runnerInstallation.ts` owns the installation verification and storage handoff. The preference projection includes no authentication material, PTY identity, terminal contents, drafts, instruction bodies, reference state or uncertain execution outcomes.
 
 ## Notification sounds

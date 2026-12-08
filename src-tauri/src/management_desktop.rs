@@ -13,7 +13,7 @@ use std::{
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
-use tauri::{AppHandle, Emitter, EventTarget, Manager, Runtime, WebviewUrl, WebviewWindowBuilder, Window, WindowEvent};
+use tauri::{Emitter, Manager, Runtime, WebviewUrl, WebviewWindowBuilder, Window, WindowEvent};
 use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE, SW_SHOWNOACTIVATE};
 
 const UNIFIED_PROTOCOL: &str = "runner.management.v1";
@@ -79,16 +79,8 @@ pub(super) enum Notice {
     Drained,
 }
 
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ConnectionNotice {
-    connection_id: u32,
-    #[serde(flatten)]
-    notice: Notice,
-}
-
 struct PendingResponse {
-    domain: Option<String>,
+    domain: String,
     reply: mpsc::Sender<Result<Value, Failure>>,
 }
 struct Link {
@@ -101,7 +93,6 @@ struct Link {
 }
 
 pub(super) struct Connection {
-    protocol: &'static str,
     link: Mutex<Link>,
     ready: Condvar,
     notify: Box<dyn Fn(Notice) + Send + Sync>,
@@ -146,12 +137,12 @@ impl Connection {
 
     fn record(&self, value: serde_json::Result<Value>) -> Result<(), String> {
         let record = value.map_err(|e| format!("Invalid Runner management JSON at column {}", e.column()))?;
-        if record["protocol"] != self.protocol {
+        if record["protocol"] != UNIFIED_PROTOCOL {
             if let Some(code) = record["failure_code"].as_str().filter(|code| code.len() <= 100
                 && code.bytes().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'_')) {
                 return Err(format!("Runner startup reported {code} before protocol readiness"));
             }
-            return Err(format!("Expected protocol {}. Verify the installed Runner supports this management interface.", self.protocol));
+            return Err(format!("Expected protocol {UNIFIED_PROTOCOL}. Verify the installed Runner supports this management interface."));
         }
         let mut link = self.link.lock().unwrap();
         match (record["type"].as_str(), &link.methods) {
@@ -165,13 +156,13 @@ impl Connection {
                 let id = record["id"].as_str().ok_or("Runner management response has no request ID")?;
                 if !record["outcome"].is_string() { return Err("Runner management response has no outcome".into()); }
                 let pending = link.pending.get(id).ok_or("Runner management response has an unknown request ID")?;
-                if pending.domain.as_deref().is_some_and(|expected| record["domain"] != expected) {
+                if record["domain"] != pending.domain {
                     return Err("Runner management response has a different domain".into());
                 }
                 let _ = link.pending.remove(id).unwrap().reply.send(Ok(record));
             }
             (Some("event"), Some(_)) if record["event"].is_string() => {
-                if self.protocol == UNIFIED_PROTOCOL && !matches!(record["domain"].as_str(), Some("workload" | "project")) {
+                if !matches!(record["domain"].as_str(), Some("workload" | "project")) {
                     return Err("Runner management event has no recognized domain".into());
                 }
                 drop(link);
@@ -190,7 +181,7 @@ impl Connection {
         if let (Some(methods), Some(_)) = (&link.methods, &link.writer) {
             return Ok(methods.clone());
         }
-        Err(Failure::new(FailureKind::Startup, format!("Runner did not become ready on {}", self.protocol)))
+        Err(Failure::new(FailureKind::Startup, format!("Runner did not become ready on {UNIFIED_PROTOCOL}")))
     }
 
     pub(super) fn request(&self, method: String, params: Value) -> Result<Value, Failure> {
@@ -210,7 +201,7 @@ impl Connection {
             bytes.push(b'\n');
             let (sender, response) = mpsc::channel();
             writer.send(bytes).map_err(|_| Failure::new(FailureKind::Request, "Runner management writer stopped"))?;
-            let domain = (self.protocol == UNIFIED_PROTOCOL).then(|| method.split('.').next().unwrap().to_owned());
+            let domain = method.split('.').next().unwrap().to_owned();
             link.pending.insert(id, PendingResponse { domain, reply: sender });
             Ok(response)
         };
@@ -224,6 +215,10 @@ impl Connection {
         link.writer.take();
         self.ready.notify_all();
     }
+
+    pub(super) fn closing(&self) -> bool {
+        self.link.lock().unwrap().closing
+    }
 }
 
 pub(super) struct Process {
@@ -234,15 +229,14 @@ pub(super) struct Process {
 impl Process {
     pub(super) fn unified(verified: &installation::Installation,
         notify: impl Fn(Notice) + Send + Sync + 'static) -> Result<Self, Failure> {
-        Self::start(&management_command(verified, None), UNIFIED_PROTOCOL, notify)
+        Self::start(&management_command(verified), notify)
     }
 
-    fn start(command: &Command, protocol: &'static str, notify: impl Fn(Notice) + Send + Sync + 'static) -> Result<Self, Failure> {
+    fn start(command: &Command, notify: impl Fn(Notice) + Send + Sync + 'static) -> Result<Self, Failure> {
         let (child, mut stdin, stdout, mut stderr) = pipes::spawn(command)
             .map_err(|e| Failure::new(FailureKind::Startup, e))?;
         let (writer, output) = mpsc::channel::<Vec<u8>>();
         let connection = Arc::new(Connection {
-            protocol,
             link: Mutex::new(Link { writer: Some(writer), pending: HashMap::new(), methods: None,
                 failure: None, closing: false, next_id: 0 }),
             ready: Condvar::new(),
@@ -301,6 +295,7 @@ impl Process {
             };
             let cleanup_detail = cleanup.as_ref().err().map_or(String::new(), |e| format!(". {e}"));
             observing.fail(Failure::new(kind, format!("{detail} ({stderr_size} stderr bytes){cleanup_detail}")));
+            (observing.notify)(Notice::Drained);
             if forced {
                 return cleanup.and(Err("Runner management was terminated after its shutdown deadline. Operation outcomes require verification.".into()));
             }
@@ -318,11 +313,10 @@ impl Process {
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Appearance { language: String, theme: String }
 
-fn management_command(verified: &installation::Installation, domain: Option<&str>) -> Command {
+fn management_command(verified: &installation::Installation) -> Command {
     // Hold the native handle on the verified interpreter, not the venv redirector.
     let mut command = Command::new(&verified.interpreter);
     command.args(["-I", "-B", "-c", MANAGEMENT_ENTRY]);
-    if let Some(domain) = domain { command.arg(domain); }
     command.args(["manage", "--repo-root"]).arg(&verified.root).current_dir(&verified.root);
     installation::clean_environment(&mut command);
     command.env("__PYVENV_LAUNCHER__", &verified.python);
@@ -338,59 +332,10 @@ impl Appearance {
 }
 
 #[derive(Default)]
-pub struct Management<D> {
-    sequence: std::sync::atomic::AtomicU32,
-    root: Mutex<Option<String>>,
-    process: Mutex<Option<(u32, Process)>>,
-    window: ManagementWindow<D>,
-    shutting_down: std::sync::atomic::AtomicBool,
-}
-
-#[derive(Default)]
 pub(super) struct ManagementWindow<D> {
     appearance: Mutex<Option<Appearance>>,
     destination: Mutex<Option<D>>,
     window_open: tauri::async_runtime::Mutex<()>,
-}
-
-impl<D> Management<D> {
-    fn bind_root(&self, root: String, feature: Feature) -> Result<(), String> {
-        let mut bound = self.root.lock().unwrap();
-        if bound.as_ref().is_some_and(|current| current != &root) {
-            return Err(format!("Exit Hub before switching the active {} installation", feature.title));
-        }
-        *bound = Some(root);
-        Ok(())
-    }
-
-    fn closing(&self) -> bool {
-        self.shutting_down.load(std::sync::atomic::Ordering::Acquire)
-    }
-
-    fn connect(&self, root: String, notify: impl Fn(ConnectionNotice) + Send + Sync + 'static) -> Result<(u32, Vec<String>), Failure> {
-        let mut active = self.process.lock().unwrap();
-        if self.closing() { return Err(Failure::new(FailureKind::Shutdown, "Hub is exiting")); }
-        if let Some((id, process)) = active.as_ref() {
-            if let Ok(methods) = process.connection.methods() { return Ok((*id, methods)); }
-            if let Some((_, old)) = active.take() {
-                old.stop().map_err(|e| Failure::new(FailureKind::Shutdown, e))?;
-            }
-        }
-        let verified = installation::resolve(&root).map_err(|e|
-            Failure::new(FailureKind::Startup, format!("{}: {}", e.code, e.detail)))?;
-        if self.closing() { return Err(Failure::new(FailureKind::Shutdown, "Hub is exiting")); }
-        let command = management_command(&verified, Some("project"));
-        let id = self.sequence.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-        let process = Process::start(&command, "runner.project-management.v1", move |notice| notify(ConnectionNotice {
-            connection_id: id, notice,
-        }))?;
-        let ready = process.connection.methods();
-        if let Err(failure) = &ready {
-            process.connection.fail(failure.clone());
-        }
-        *active = Some((id, process));
-        ready.map(|methods| (id, methods))
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -479,84 +424,6 @@ impl<D: Send + 'static> ManagementWindow<D> {
         }
     }
 
-}
-
-impl<D: Send + 'static> Management<D> {
-    pub async fn open<R: Runtime>(window: Window<R>, feature: Feature, root: String, appearance: Appearance,
-        destination: Option<D>, activate: bool) -> Result<(), String> {
-        if window.label() != "main" { return Err(format!("{} opens from the Hub menu", feature.title)); }
-        let state = window.state::<Arc<Self>>();
-        state.bind_root(root, feature)?;
-        state.window.open(&window, feature, appearance, destination, activate, || state.closing()).await
-    }
-
-    pub fn destination<R: Runtime>(window: Window<R>, feature: Feature) -> Result<Option<D>, String> {
-        window.state::<Arc<Self>>().window.destination(&window, feature)
-    }
-
-    pub fn appearance<R: Runtime>(window: &Window<R>, feature: Feature, appearance: Option<Appearance>) -> Result<Option<Appearance>, String> {
-        window.state::<Arc<Self>>().window.appearance(window, feature, appearance)
-    }
-
-    pub async fn connect_window<R: Runtime>(window: Window<R>, feature: Feature) -> Result<(u32, Vec<String>), Failure> {
-        feature.check(&window).map_err(|e| Failure::new(FailureKind::Request, e))?;
-        let owner = window.state::<Arc<Self>>().inner().clone();
-        let app = window.app_handle().clone();
-        tauri::async_runtime::spawn_blocking(move || {
-            let root = owner.root.lock().unwrap().clone()
-                .ok_or_else(|| Failure::new(FailureKind::Startup, "No verified Runner installation is selected"))?;
-            owner.connect(root, move |notice| {
-                let _ = app.emit_to(EventTarget::webview_window(feature.label), &feature.event("event"), &notice);
-            })
-        }).await.map_err(|e| Failure::new(FailureKind::Transport, e.to_string()))?
-    }
-
-    pub async fn request<R: Runtime>(window: Window<R>, feature: Feature, method: String, params: Value) -> Result<Value, Failure> {
-        feature.check(&window).map_err(|e| Failure::new(FailureKind::Request, e).unsent())?;
-        let owner = window.state::<Arc<Self>>().inner().clone();
-        tauri::async_runtime::spawn_blocking(move || {
-            let connection = owner.process.lock().unwrap().as_ref()
-                .map(|(_, process)| process.connection.clone())
-                .ok_or_else(|| Failure::new(FailureKind::Request, "The originating Runner management process is unavailable").unsent())?;
-            if owner.closing() { return Err(Failure::new(FailureKind::Shutdown, "Hub is exiting").unsent()); }
-            connection.request(method, params)
-        }).await.map_err(|e| Failure::new(FailureKind::Transport, e.to_string()))?
-    }
-
-    pub fn on_window_event<R: Runtime>(window: &Window<R>, event: &WindowEvent, feature: Feature) {
-        match (window.label(), event) {
-            ("main", WindowEvent::Destroyed) => {
-                let app = window.app_handle().clone();
-                app.state::<Arc<Self>>().shutting_down.store(true, std::sync::atomic::Ordering::Release);
-                thread::spawn(move || {
-                    Self::shutdown(&app, feature);
-                    if let Some(secondary) = app.get_webview_window(feature.label) { let _ = secondary.destroy(); }
-                });
-            }
-            _ => hide_on_close(window, event, feature.label),
-        }
-    }
-
-    fn settle<R: Runtime>(app: &AppHandle<R>) -> Option<Result<(), String>> {
-        let owner = app.state::<Arc<Self>>();
-        owner.shutting_down.store(true, std::sync::atomic::Ordering::Release);
-        let mut active = owner.process.lock().unwrap();
-        active.take().map(|(_, process)| process.stop())
-    }
-
-    pub fn shutdown<R: Runtime>(app: &AppHandle<R>, feature: Feature) {
-        if let Some(Err(error)) = Self::settle(app) { eprintln!("{} shutdown: {error}", feature.title); }
-    }
-
-    pub async fn settle_window<R: Runtime>(window: Window<R>, feature: Feature) -> Result<Option<bool>, String> {
-        if window.label() != "main" { return Err("Expected main Hub window".into()); }
-        let app = window.app_handle().clone();
-        tauri::async_runtime::spawn_blocking(move || Self::settle(&app).map(|result| {
-            let _ = app.emit_to(EventTarget::webview_window(feature.label), &feature.event("event"), Notice::Drained);
-            if let Err(error) = &result { eprintln!("{} shutdown: {error}", feature.title); }
-            result.is_ok()
-        })).await.map_err(|e| e.to_string())
-    }
 }
 
 pub(super) fn hide_on_close<R: Runtime>(window: &Window<R>, event: &WindowEvent, label: &str) {

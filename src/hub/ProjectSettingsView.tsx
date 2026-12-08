@@ -1,7 +1,7 @@
 
 import { useEffect, useState } from 'react';
 import { useHubTranslation } from './i18n';
-import type { Json, SettingsEntry, SettingsView, UserAction } from './projectManagement';
+import { draftKey, type Json, type SettingsEntry, type SettingsView, type UserAction } from './projectManagement';
 import { DiagnosticDetails, Review } from './ProjectDiagnostic';
 
 type Edit = (method: string, params?: Record<string, unknown>) => void;
@@ -129,12 +129,13 @@ export function ProjectSettingsView({ view, disabled, edit, openLog, inputMemory
 }) {
   const { t } = useHubTranslation();
   const action = view.user_action;
-  const inputIdentity = action?.kind === 'input' && JSON.stringify([view.draft_id, view.interaction_id, action.setting_id,
+  const key = draftKey(view.workerId, view.draft_id);
+  const inputIdentity = action?.kind === 'input' && JSON.stringify([key, view.interaction_id, action.setting_id,
     action.continuation, action.types, action.protected ? undefined : action.accepted_value]);
-  const retained = inputMemory.get(view.draft_id);
+  const retained = inputMemory.get(key);
   useEffect(() => {
-    if (!inputIdentity || action?.kind !== 'input' || action.protected) inputMemory.delete(view.draft_id);
-  }, [view.draft_id, inputIdentity, action, inputMemory]);
+    if (!inputIdentity || action?.kind !== 'input' || action.protected) inputMemory.delete(key);
+  }, [key, inputIdentity, action, inputMemory]);
   const canReview = view.screen === 'project_settings_root' && !view.path.length && !action
     && !view.entries.some(entry => entry.id === 'review');
   return <section className="management-settings" aria-label={t('project.settings')}
@@ -147,7 +148,7 @@ export function ProjectSettingsView({ view, disabled, edit, openLog, inputMemory
     {action?.kind === 'input' && inputIdentity && <InputAction key={inputIdentity}
       action={action} disabled={disabled} edit={edit}
       retained={!action.protected && retained?.identity === inputIdentity ? retained.value : undefined}
-      remember={value => inputMemory.set(view.draft_id, { identity: inputIdentity, value })} />}
+      remember={value => inputMemory.set(key, { identity: inputIdentity, value })} />}
     {action?.kind === 'confirmation' && <div className="management-review">
       <h3>{action.action}</h3><Review value={action.target} /><Review value={action.consequences} />
     </div>}

@@ -1,52 +1,50 @@
-import { managementRequest, type Diagnostic, type ManagementEvent, type ManagementResponse,
+import { managementRequest, registrationKey, type Diagnostic, type ManagementEvent, type ManagementResponse,
   type Operation } from './projectManagement';
 import type { ProjectEffect } from './projectManagementResults';
 
 type Binding = {
   draftId?: string; effect?: ProjectEffect; project?: string; live: boolean;
+  workerId: number; jobId?: string; interactionId?: string | null;
   entryPoint?: import('./useProjectRegistration').RegistrationEntryPoint;
 };
-export type ProjectOperationIntent = { draftId: string; action: string; effect: ProjectEffect; project?: string };
+export type ProjectOperationIntent = { draftId: string; workerId: number; action: string; effect: ProjectEffect;
+  project?: string; entryPoint?: Binding['entryPoint'] };
 export type ProjectRequestIssue = ProjectOperationIntent & {
   identity: string; outcome: 'rejected' | 'unsent' | 'unverified'; diagnostic: Diagnostic;
 };
 type ExecutionRequest = ProjectOperationIntent & { identity: string; previous: Set<string>; candidate?: string };
 export type ProjectOperationAttempt = {
+  key: string;
+  workerId?: number;
   operation: Operation;
   events: ManagementEvent[];
   binding?: Binding;
   responseBound?: boolean;
   querying?: Promise<void>;
-  checkAgain?: boolean;
-  timer?: number;
-  deadline?: number;
   settled?: string;
   requirement?: ManagementEvent;
   detailed?: boolean;
   detailRequested?: boolean;
   eventRevision?: number;
 };
-const observationLimit = 120_000;
-
 export class ProjectOperationObservation {
   readonly attempts = new Map<string, ProjectOperationAttempt>();
   readonly requestIssues = new Map<string, ProjectRequestIssue>();
   private readonly uncertainRequests = new Map<string, ExecutionRequest>();
   private requestSequence = 0;
-  private generation = 0;
   private drained = false;
   get streamDrained() { return this.drained; }
   constructor(private readonly changed: () => void,
-    private readonly settled: (operation: Operation, draftId?: string) => Promise<void>,
+    private readonly settled: (operation: Operation, binding: Binding) => Promise<void>,
     private readonly failed: (error: unknown) => void) {}
 
   beginRequest(intent: ProjectOperationIntent): ExecutionRequest {
     return { ...intent, identity: `request:${++this.requestSequence}`, previous: new Set(this.attempts.keys()) };
   }
 
-  requestResponse(request: ExecutionRequest, reply: ManagementResponse<unknown>, operationId?: string) {
-    if (operationId) {
-      for (const pending of this.uncertainRequests.values()) pending.previous.add(operationId);
+  requestResponse(request: ExecutionRequest, reply: ManagementResponse<unknown>, key?: string) {
+    if (key) {
+      for (const pending of this.uncertainRequests.values()) pending.previous.add(key);
       return;
     }
     if (reply.outcome === 'accepted' && request.candidate) {
@@ -71,8 +69,8 @@ export class ProjectOperationObservation {
       this.admitRequest(request, request.candidate);
       return;
     }
-    const { identity, draftId, action, effect, project } = request;
-    this.requestIssues.set(identity, { identity, draftId, action, effect, project, outcome,
+    const { identity, draftId, workerId, action, effect, project, entryPoint } = request;
+    this.requestIssues.set(identity, { identity, draftId, workerId, action, effect, project, entryPoint, outcome,
       diagnostic: { ...diagnostic, failure_code: diagnostic?.failure_code ?? ({
         rejected: 'PROJECT_MANAGEMENT_REQUEST_REJECTED', unsent: 'PROJECT_MANAGEMENT_REQUEST_UNSENT',
         unverified: 'PROJECT_MANAGEMENT_REQUEST_DELIVERY_UNVERIFIED',
@@ -86,39 +84,52 @@ export class ProjectOperationObservation {
     if (!attempt) return;
     this.uncertainRequests.delete(request.identity);
     this.requestIssues.delete(request.identity);
-    this.bind(operationId, attempt.operation.operation, {
-      draftId: request.draftId, effect: request.effect, project: request.project, live: true,
-    });
+    this.bind(attempt.operation.request_id, attempt.operation.operation, {
+      draftId: request.draftId, workerId: request.workerId, effect: request.effect,
+      project: request.project, entryPoint: request.entryPoint, live: true,
+    }, operationId);
   }
 
-  private matchingRequests(id: string, draftId?: string | null, action?: string, current?: ExecutionRequest) {
+  private matchingRequests(id: string, draftId?: string | null, action?: string, workerId?: number, current?: ExecutionRequest) {
     return [...this.uncertainRequests.values(), ...(current ? [current] : [])].filter(request =>
       request.draftId === draftId && request.action === action && !request.previous.has(id) &&
+      (workerId === undefined || request.workerId === workerId) &&
       (!request.candidate || request.candidate === id));
   }
 
-  private ensure(id: string, operation: string, project?: string) {
-    let attempt = this.attempts.get(id);
+  private ensure(key: string, id: string, operation: string, project?: string, workerId?: number) {
+    let attempt = this.attempts.get(key);
     if (!attempt) {
-      attempt = { operation: { request_id: id, operation, project, state: 'accepted', terminal: false }, events: [] };
-      this.attempts.set(id, attempt);
+      attempt = { key, workerId, operation: { request_id: id, operation, project, state: 'accepted', terminal: false }, events: [] };
+      this.attempts.set(key, attempt);
     }
+    attempt.workerId ??= workerId;
     return attempt;
   }
 
-  load(items: Operation[]) {
+  load(items: Operation[], observedWorker: number) {
+    const identity = (item: Operation) => {
+      const worker = item.operation_id && item.draft_id && item.sequence == null ? observedWorker : undefined;
+      return { worker, key: worker === undefined ? item.request_id : registrationKey(worker, item.request_id) };
+    };
     const candidates = new Map<ExecutionRequest, Operation[]>();
     for (const item of items) {
-      for (const request of this.matchingRequests(item.request_id, item.draft_id, item.action)) {
+      const { key, worker } = identity(item);
+      for (const request of this.matchingRequests(key, item.draft_id, item.action, worker)) {
         const matches = candidates.get(request) ?? [];
         matches.push(item);
         candidates.set(request, matches);
       }
     }
     for (const item of items) {
-      const attempt = this.ensure(item.request_id, item.operation, item.project);
+      const { key, worker } = identity(item);
+      const attempt = this.ensure(key, item.request_id, item.operation, item.project, worker);
       const previous = attempt.operation;
-      if (!attempt.detailed || (!previous.terminal && item.terminal) ||
+      if (previous.outcome === 'unverified' && !item.terminal && attempt.binding?.live) {
+        if (key === item.request_id) void this.inspect(key);
+        continue;
+      }
+      if ((!attempt.detailed && (!previous.terminal || item.terminal)) || (!previous.terminal && item.terminal) ||
           (!previous.terminal && !attempt.binding && previous.state !== item.state)) {
         attempt.operation = { ...item, project: item.project ?? previous.project };
         attempt.detailed = false;
@@ -126,28 +137,32 @@ export class ProjectOperationObservation {
         attempt.operation = { ...item, ...previous };
       }
       if (!attempt.detailed && !attempt.querying) attempt.detailRequested = false;
-      const matches = this.matchingRequests(item.request_id, item.draft_id, item.action);
+      const matches = this.matchingRequests(key, item.draft_id, item.action, worker);
       if (matches.length === 1 && candidates.get(matches[0])?.length === 1) {
-        this.admitRequest(matches[0], item.request_id);
-        if (!item.outcome) void this.inspect(item.request_id);
+        this.admitRequest(matches[0], key);
+        if (!item.outcome) void this.inspect(key);
         continue;
       }
       // Only attempts already bound in this Hub are eligible for delivery upon recovery.
       const settings = item.operation === 'settings_apply' || item.operation === 'publication_retry';
       if (attempt.binding?.live && settings && attempt.operation.outcome === 'unverified') {
-        void this.inspect(item.request_id);
+        void this.inspect(key);
       } else if (attempt.binding?.live && item.terminal && !attempt.operation.outcome) {
-        void this.fillLatest(item.request_id);
+        void this.fillLatest(key);
+      } else {
+        this.finish(attempt);
       }
     }
     this.changed();
   }
 
-  bind(id: string, operation: string, binding: Binding) {
-    const attempt = this.ensure(id, operation, binding.project);
+  bind(id: string, operation: string, binding: Binding, key = id) {
+    const attempt = this.ensure(key, id, operation, binding.project, binding.workerId);
+    if (attempt.workerId !== binding.workerId) return;
     if (binding.draftId) {
       for (const other of this.attempts.values()) {
-        if (other !== attempt && other.binding?.draftId === binding.draftId) other.requirement = undefined;
+        if (other !== attempt && other.binding?.draftId === binding.draftId &&
+            other.workerId === binding.workerId) other.requirement = undefined;
       }
     }
     attempt.binding = binding;
@@ -156,31 +171,24 @@ export class ProjectOperationObservation {
       project: attempt.operation.project ?? binding.project };
     this.changed();
     this.finish(attempt);
-    if (!attempt.operation.terminal && attempt.operation.outcome !== 'unverified' && !attempt.deadline) {
-      attempt.deadline = Date.now() + observationLimit;
-      this.schedule(id, attempt);
-    }
   }
 
-  receive(event: ManagementEvent, registration: boolean, intent?: ExecutionRequest) {
+  receive(workerId: number, event: ManagementEvent, registration: boolean, intent?: ExecutionRequest) {
     const id = event.operation_id;
-    const matches = id ? this.matchingRequests(id, event.draft_id, event.action, intent) : [];
-    const pendingResponse = matches.length === 1 ? matches[0] : undefined;
-    if (pendingResponse && pendingResponse.effect !== 'settings') registration = true;
     if (!id || (registration && event.interaction_id !== id)) return;
+    const key = registration ? registrationKey(workerId, id) : id;
+    const matches = this.matchingRequests(key, event.draft_id, event.action, workerId, intent);
+    const pendingResponse = matches.length === 1 ? matches[0] : undefined;
     const operation = event.action === 'settings.retry_publication' ? 'publication_retry' : 'settings_apply';
-    const attempt = this.ensure(id, registration ? '' : operation, event.project ?? undefined);
+    const attempt = this.ensure(key, id, registration ? '' : operation, event.project ?? undefined, workerId);
+    if (attempt.workerId !== workerId || attempt.binding?.draftId && attempt.binding.draftId !== event.draft_id) return;
+    if (attempt.binding?.interactionId && attempt.binding.interactionId !== event.interaction_id) return;
     if (pendingResponse && !attempt.binding) {
-      pendingResponse.candidate = id;
+      pendingResponse.candidate = key;
       attempt.binding = { draftId: pendingResponse.draftId, effect: pendingResponse.effect,
-        project: pendingResponse.project, live: true };
+        project: pendingResponse.project, workerId, entryPoint: pendingResponse.entryPoint, live: true };
     }
     if (event.project && !attempt.operation.project) attempt.operation = { ...attempt.operation, project: event.project };
-    if (!registration && !pendingResponse && !attempt.responseBound &&
-        (event.action === 'settings.apply' || event.action === 'settings.retry_publication')) {
-      this.bind(id, operation, { live: true, effect: 'settings',
-        draftId: event.draft_id ?? undefined, project: event.project ?? undefined });
-    }
     if (event.event === 'user_action') attempt.requirement = event;
     if (['progress', 'checkpoint', 'guidance', 'completion', 'release_result', 'user_action'].includes(event.event)) {
       attempt.events.push(event);
@@ -189,12 +197,22 @@ export class ProjectOperationObservation {
       (!event.operation.terminal || event.operation.outcome)) {
       attempt.eventRevision = (attempt.eventRevision ?? 0) + 1;
       this.keep(attempt, event.operation);
-    } else if (event.event === 'completion' && !attempt.operation.terminal) {
-      if (attempt.querying) attempt.checkAgain = true;
-      else void this.inspect(id);
     }
-    if (pendingResponse && pendingResponse !== intent) this.admitRequest(pendingResponse, id);
+    if (pendingResponse && pendingResponse !== intent) this.admitRequest(pendingResponse, key);
     this.changed();
+  }
+
+  receipt(key: string, workerId: number, item: Operation) {
+    const attempt = this.attempts.get(key);
+    if (!attempt || attempt.workerId !== workerId ||
+        !this.matches(attempt.operation.request_id, item, attempt.binding?.draftId, key !== item.request_id)) return;
+    this.keep(attempt, item);
+    this.changed();
+  }
+
+  unverifiable(key: string, diagnostic?: Diagnostic) {
+    const attempt = this.attempts.get(key);
+    if (attempt) { this.uncertain(attempt, diagnostic); this.changed(); }
   }
 
   private matches(id: string, item: Operation, draftId?: string, registration = false) {
@@ -213,22 +231,9 @@ export class ProjectOperationObservation {
 
   private finish(attempt: ProjectOperationAttempt) {
     const { operation, binding } = attempt;
-    if (!operation.terminal && operation.outcome !== 'unverified') return;
-    window.clearTimeout(attempt.timer);
-    attempt.timer = undefined;
     if (!binding || !attempt.responseBound || !operation.terminal || attempt.settled === operation.outcome) return;
     attempt.settled = operation.outcome;
-    void this.settled(operation, binding.draftId).catch(this.failed);
-  }
-
-  private schedule(id: string, attempt: ProjectOperationAttempt) {
-    if (attempt.timer !== undefined || !attempt.deadline || Date.now() >= attempt.deadline) return;
-    attempt.timer = window.setTimeout(() => {
-      attempt.timer = undefined;
-      if (Date.now() < attempt.deadline!) void this.inspect(id).then(() => {
-        if (!attempt.operation.terminal && attempt.operation.outcome !== 'unverified') this.schedule(id, attempt);
-      });
-    }, 1000);
+    void this.settled(operation, binding).catch(this.failed);
   }
 
   fillLatest(id: string) {
@@ -241,13 +246,14 @@ export class ProjectOperationObservation {
   inspect(id: string) {
     const attempt = this.attempts.get(id);
     if (!attempt) return Promise.resolve();
+    // Active reads are supplied by the native assignment. Registration receipts are process-local.
+    if (id !== attempt.operation.request_id || attempt.binding?.jobId &&
+        !attempt.operation.terminal && attempt.operation.outcome !== 'unverified') return Promise.resolve();
     if (attempt.querying) return attempt.querying;
-    const version = this.generation;
     const eventRevision = attempt.eventRevision;
     attempt.querying = (async () => {
       try {
         const reply = await managementRequest<{ operation: Operation }>('operations.get', { operation_id: id });
-        if (version !== this.generation) return;
         if (attempt.eventRevision !== eventRevision && attempt.operation.terminal) return;
         const item = reply.result?.operation;
         if (item && this.matches(id, item, attempt.binding?.draftId)) {
@@ -258,15 +264,9 @@ export class ProjectOperationObservation {
         } else this.failed(reply.diagnostic?.failure_code ?? reply.outcome);
         this.changed();
       } catch (error) {
-        if (version === this.generation) this.failed(error);
+        this.failed(error);
       } finally {
-        if (version === this.generation) {
-          attempt.querying = undefined;
-          if (attempt.checkAgain) {
-            attempt.checkAgain = false;
-            if (!attempt.operation.terminal) void this.inspect(id);
-          }
-        }
+        attempt.querying = undefined;
       }
     })();
     return attempt.querying;
@@ -278,21 +278,16 @@ export class ProjectOperationObservation {
     this.finish(attempt);
   }
 
-  disconnect(diagnostic?: Diagnostic) {
-    ++this.generation;
+  disconnect(workerId: number | undefined, diagnostic?: Diagnostic) {
     for (const attempt of this.attempts.values()) {
-      window.clearTimeout(attempt.timer);
-      attempt.timer = undefined;
-      attempt.querying = undefined;
-      attempt.checkAgain = false;
-      this.uncertain(attempt, diagnostic);
+      if (workerId === undefined || attempt.workerId === workerId) this.uncertain(attempt, diagnostic);
     }
     this.changed();
   }
 
   drain() {
     this.drained = true;
-    this.disconnect({ failure_code: 'PROJECT_MANAGEMENT_SHUTDOWN_UNVERIFIED' });
+    this.disconnect(undefined, { failure_code: 'PROJECT_MANAGEMENT_SHUTDOWN_UNVERIFIED' });
   }
 
 }

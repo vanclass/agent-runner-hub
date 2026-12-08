@@ -76,7 +76,7 @@ export function ProjectSettingsScreen({ model, active, openDetails }: {
             <details className="management-operations">
               <summary>{t('project.progress')} · {status(attempt.operation.outcome ?? attempt.operation.state)}</summary>
               <ul><ProjectOperationDetails operation={attempt.operation} events={attempt.events}
-                disabled={!connected || model.pending || !model.canInspect(operationId)}
+                disabled={!connected || !model.canInspect(operationId)}
                 inspect={() => void model.inspect(operationId)} cancel={() => void model.cancel(operationId)}
                 openLog={() => openLog(operationId)} /></ul>
             </details>}
@@ -87,8 +87,8 @@ export function ProjectSettingsScreen({ model, active, openDetails }: {
             {activity.diagnostic && !model.view?.diagnostic && <DiagnosticDetails diagnostic={activity.diagnostic}
               openLog={activity.operation_id ? () => openLog(activity.operation_id!) : undefined} />}
           </div>}
-          {model.view?.busy && !operationId && model.view.interaction_id && model.methods.includes('settings.cancel_action') &&
-            <button disabled={model.pending || !connected} onClick={() => model.edit('settings.cancel_action',
+          {model.view?.busy && model.activeSettingsInteraction && model.view.interaction_id && model.methods.includes('settings.cancel_action') &&
+            <button disabled={!connected} onClick={() => model.edit('settings.cancel_action',
               { interaction_id: model.view!.interaction_id })}>{t('project.cancelAction')}</button>}
         </> : active && <ProjectActivityOverview model={model} openDetails={openDetails} />}
       </div>

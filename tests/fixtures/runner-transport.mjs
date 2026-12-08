@@ -121,7 +121,7 @@ export function installRunnerTransport({ freshTarget, referenceOptions }, native
       }
       if (referenceOptions?.tray) {
         if (command === 'desktop_notifications_settings' || command === 'project_management_appearance') return;
-        if (['project_management_settle', 'external_work_settle'].includes(command) || command.startsWith('plugin:window|')) {
+        if (command === 'external_work_settle' || command.startsWith('plugin:window|')) {
           const action = command.replace('plugin:window|', '');
           tray.commands.push(action);
           if (action === tray.failure) throw new Error('Fixture could not present the window');

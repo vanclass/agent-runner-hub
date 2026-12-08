@@ -4,28 +4,31 @@ import { listen } from '@tauri-apps/api/event';
 import { errorText, initializeHubLanguage, msg, type HubText } from './i18n';
 import { useProjectRegistration, type RegistrationEntryPoint } from './useProjectRegistration';
 import {
-  connectProjectManagement, managementAppearanceEvent, managementRequest, projectKey, readManagementAppearance,
-  subscribeProjectManagement, type Appearance, type Diagnostic, type ManagementEvent, type ManagementResponse, type Operation,
-  type ProjectIdentity, type SettingsView,
+  cancelQueuedProject, continueProject, draftKey, managementAppearanceEvent, managementRequest, projectJobId, projectKey,
+  projectRequestsSettled, readManagementAppearance, registrationKey, releaseProjectOrder, subscribeProjectManagement,
+  type Appearance, type Diagnostic, type ManagementEvent, type ManagementResponse, type Operation,
+  type ProjectAdmission, type ProjectCompletion, type ProjectIdentity, type ProjectJobUpdate, type RegistrationView, type SettingsView,
 } from './projectManagement';
 import { ProjectOperationObservation } from './ProjectOperationObservation';
-import type { ProjectEffect } from './projectManagementResults';
+import { projectCancelEvent, type ProjectEffect, type ProjectJobRow } from './projectManagementResults';
 import { diagnosticText } from './ProjectDiagnostic';
 
 type ProjectList = { projects: ProjectIdentity[] };
 type OrderCapture = ProjectList & { order_id: string };
-type SettingsRename = { from: string; to: string; draftId: string };
-const observationLimit = 120_000;
+type SettingsRename = { from: string; to: string; draftId: string; workerId: number };
+type ActiveProjectJob = { jobId: string; workerId: number; draftId: string; interactionId?: string | null;
+  operationKey?: string; continuing?: boolean };
+type JobProgress = Extract<ProjectJobUpdate, { response: unknown }>;
 
-function settingsRename(item: Operation, draftId: string): SettingsRename | undefined {
+function settingsRename(item: Operation, draftId: string, workerId: number): SettingsRename | undefined {
   const result = item.result;
   if (result && typeof result === 'object' && !Array.isArray(result) && item.project &&
       result.renamed_from === item.project && typeof result.project_identity === 'string') {
-    return { from: item.project, to: result.project_identity, draftId };
+    return { from: item.project, to: result.project_identity, draftId, workerId };
   }
   const rename = item.evidence?.filter(event => event.boundary === 'identity_rename_completed').at(-1)?.payload;
   if (rename && typeof rename === 'object' && !Array.isArray(rename) && item.project &&
-      typeof rename.identity === 'string') return { from: item.project, to: rename.identity, draftId };
+      typeof rename.identity === 'string') return { from: item.project, to: rename.identity, draftId, workerId };
 }
 
 export function useProjectManagement() {
@@ -36,23 +39,23 @@ export function useProjectManagement() {
   const [selected, setSelected] = useState<ProjectIdentity>();
   const [drafts, setDrafts] = useState<Record<string, SettingsView>>({});
   const [, redraw] = useState(0);
-  const settle = useRef<(item: Operation, draft?: string) => Promise<void>>();
+  const settle = useRef<ConstructorParameters<typeof ProjectOperationObservation>[1]>();
   const [observer] = useState(() => new ProjectOperationObservation(() => redraw(value => value + 1),
-    (item, draft) => settle.current!(item, draft), error => setIssue(errorText(error))));
+    (item, binding) => settle.current!(item, binding), error => setIssue(errorText(error))));
   const [pending, setPending] = useState(false);
   const [connectionIssue, setConnectionIssue] = useState<HubText>();
   const [issue, setIssue] = useState<HubText>();
   const [diagnostic, setDiagnostic] = useState<Diagnostic>();
   const [outcome, setOutcome] = useState<string>();
   const [activity, setActivity] = useState<Record<string, ManagementEvent>>({});
+  const [jobs, setJobs] = useState<Record<string, ProjectJobRow>>({});
   const live = useRef<{
-    connected: boolean; pending: boolean; interactions: Set<string>;
-    version: number; listRevision: number; timers: Set<number>;
-    registrationOperations: Map<string, number>;
+    connected: boolean; pending: boolean; listRevision: number; draining: boolean;
+    lost: Set<number>; executions: Map<string, ActiveProjectJob>; completions: Set<Promise<void>>;
+    earlyProgress: Map<string, JobProgress>;
     intent?: ReturnType<ProjectOperationObservation['beginRequest']>;
-  }>({ connected: false, pending: false,
-    interactions: new Set(), version: 0, listRevision: 0, timers: new Set(),
-    registrationOperations: new Map() }).current;
+  }>({ connected: false, pending: false, listRevision: 0, draining: false,
+    lost: new Set(), executions: new Map(), completions: new Set(), earlyProgress: new Map() }).current;
 
   const selectedKey = selected && projectKey(selected);
   const view = selectedKey ? drafts[selectedKey] : undefined;
@@ -72,7 +75,7 @@ export function useProjectManagement() {
     });
     if (rename && renamed?.owner === 'Project') setDrafts(current => {
       const oldKey = projectKey({ ...renamed, project: rename.from });
-      if (current[oldKey]?.draft_id !== rename.draftId) return current;
+      if (current[oldKey]?.draft_id !== rename.draftId || current[oldKey].workerId !== rename.workerId) return current;
       const nextKey = projectKey(renamed);
       if (oldKey === nextKey || current[nextKey]) return current;
       const next = { ...current, [nextKey]: current[oldKey] };
@@ -82,17 +85,19 @@ export function useProjectManagement() {
   }
 
   async function refreshProjects(rename?: SettingsRename) {
+    if (live.draining) return;
     const revision = ++live.listRevision;
-    const version = live.version;
     const reply = await managementRequest<ProjectList>('projects.list');
-    if (version !== live.version || revision !== live.listRevision) return;
+    if (revision !== live.listRevision || live.draining) return;
     if (!reply.result) throw new Error(diagnosticText(reply.diagnostic) || reply.outcome);
     keepProjects(reply.result.projects, rename);
   }
 
   function keepView(result: SettingsView, key?: string) {
+    if (live.lost.has(result.workerId)) return;
     setDrafts(current => {
-      const target = key ?? Object.keys(current).find(item => current[item].draft_id === result.draft_id);
+      const target = key ?? Object.keys(current).find(item => current[item].draft_id === result.draft_id &&
+        current[item].workerId === result.workerId);
       if (!target) return current;
       const next = { ...current };
       if (result.closed && !result.diagnostic && !result.operation_id) delete next[target];
@@ -101,118 +106,66 @@ export function useProjectManagement() {
     });
   }
 
-  async function refreshDraft(draftId: string) {
-    const version = live.version;
-    const reply = await managementRequest<SettingsView>('settings.view', { draft_id: draftId });
-    if (version === live.version && reply.result) keepView(reply.result);
-    return reply.result;
-  }
-
-  settle.current = async (item, draftId) => {
-    if (!live.connected) return;
-    if (item.draft_id && live.registrationOperations.get(item.request_id) === live.version) {
-      const updated = await registration.settle(item);
-      if (!updated) return;
-      if (updated.closed && updated.result != null) await refreshProjects();
-    } else if (draftId && (item.operation === 'settings_apply' || item.operation === 'publication_retry')) {
-      const version = live.version;
-      await refreshDraft(draftId);
-      if (version === live.version && item.operation === 'settings_apply') {
-        await refreshProjects(settingsRename(item, draftId));
-      }
+  settle.current = async (item, binding) => {
+    if (binding.jobId) jobFeedback(binding.jobId, item.outcome);
+    if (item.operation === 'settings_apply' && binding.draftId) {
+      await refreshProjects(settingsRename(item, binding.draftId, binding.workerId));
     }
   };
 
-  function later(run: () => void, delay: number) {
-    const timer = window.setTimeout(() => { live.timers.delete(timer); run(); }, delay);
-    live.timers.add(timer);
-  }
-
-  function observeInteraction(view: SettingsView) {
-    const id = view.interaction_id;
-    if (!id || live.interactions.has(id)) return;
-    live.interactions.add(id);
-    const version = live.version;
-    const deadline = Date.now() + observationLimit;
-    async function poll() {
-      if (!live.connected || version !== live.version) return;
-      try {
-        const updated = await refreshDraft(view.draft_id);
-        if (updated?.busy && !updated.operation_id && updated.interaction_id === id && Date.now() < deadline) {
-          later(() => void poll(), 500);
-          return;
-        }
-      } catch (error) { if (version === live.version) setIssue(errorText(error)); }
-      live.interactions.delete(id!);
-    }
-    void poll();
-  }
-
-  function receive(event: ManagementEvent) {
-    if (!live.connected) return;
-    const registrationEvent = !!registration.entryForDraft(event.draft_id);
-    if (event.operation_id) observer.receive(event, registrationEvent, live.intent);
-    if (registrationEvent) return;
-    if (event.draft_id) {
-      if (event.event === 'completion' || event.event === 'guidance' || event.event === 'user_action'
-        || event.event === 'progress') {
-        const id = event.draft_id;
+  function receive(workerId: number, event: ManagementEvent) {
+    const registrationEvent = !!registration.entryForDraft(event.draft_id, workerId) ||
+      !!event.operation_id && event.interaction_id === event.operation_id && !event.action?.startsWith('settings.');
+    if (event.operation_id) observer.receive(workerId, event, registrationEvent, live.intent);
+    if (!registrationEvent && event.draft_id && event.interaction_id) {
+      const key = draftKey(workerId, event.draft_id);
+      if (['completion', 'guidance', 'user_action', 'progress', 'release_result', 'shutdown'].includes(event.event)) {
         setActivity(current => {
+          const id = JSON.stringify([key, event.interaction_id]);
           const previous = current[id];
-          if (previous?.interaction_id === event.interaction_id &&
-            (previous.event === 'completion' || (previous.event === 'user_action' && event.event === 'progress'))) return current;
+          if (previous?.event === 'completion' || previous?.event === 'user_action' && event.event === 'progress') return current;
           return { ...current, [id]: event };
         });
       }
     }
-    if (!event.operation_id && event.draft_id &&
-      (event.event === 'completion' || event.event === 'user_action' || event.event === 'release_result')) {
-      void refreshDraft(event.draft_id).catch(error => setIssue(errorText(error)));
-    }
   }
 
-  function disconnect(reason: unknown) {
-    live.connected = false;
-    ++live.version;
-    registration.disconnect();
-    observer.disconnect({ failure_code: 'PROJECT_MANAGEMENT_CONNECTION_LOST' });
-    live.interactions.clear();
-    for (const timer of live.timers) window.clearTimeout(timer);
-    live.timers.clear();
-    setMethods([]);
+  function disconnect(workerId: number, reason: unknown) {
+    live.lost.add(workerId);
+    registration.disconnect(workerId);
+    observer.disconnect(workerId, { failure_code: 'PROJECT_MANAGEMENT_CONNECTION_LOST' });
+    setDrafts(current => Object.fromEntries(Object.entries(current).filter(([, value]) => value.workerId !== workerId)));
     setConnectionIssue(errorText(reason));
   }
 
   async function connect() {
-    if (live.pending) return;
+    if (live.pending || live.draining) return;
     live.pending = true;
     setPending(true);
     setIssue(undefined);
     setConnectionIssue(undefined);
-    const version = live.version;
     try {
-      const supported = await connectProjectManagement();
-      const [list, retained] = await Promise.all([
+      const [listed, history] = await Promise.allSettled([
         managementRequest<ProjectList>('projects.list'),
         managementRequest<{ operations: Operation[] }>('operations.list'),
       ]);
-      if (version !== live.version) return;
+      if (live.draining) return;
+      if (listed.status === 'rejected') throw listed.reason;
+      const list = listed.value;
       if (!list.result) throw new Error(diagnosticText(list.diagnostic) || list.outcome);
       live.connected = true;
-      setMethods(supported);
-      setDrafts({});
-      setActivity({});
+      setMethods((list.methods ?? []).filter(method => method.startsWith('project.')).map(method => method.slice(8)));
       keepProjects(list.result.projects);
-      if (retained.result) {
-        observer.load(retained.result.operations);
+      if (history.status === 'fulfilled' && history.value.result) {
+        observer.load(history.value.result.operations, history.value.workerId);
       } else {
-        setIssue(diagnosticText(retained.diagnostic) || retained.outcome);
+        setIssue(history.status === 'rejected' ? errorText(history.reason)
+          : diagnosticText(history.value.diagnostic) || history.value.outcome);
       }
     } catch (error) {
-      disconnect(error);
+      setConnectionIssue(errorText(error));
     } finally {
       live.pending = false;
-      live.intent = undefined;
       setPending(false);
     }
   }
@@ -228,23 +181,24 @@ export function useProjectManagement() {
       listen<Appearance>(managementAppearanceEvent, event => applyAppearance(event.payload)),
       subscribeProjectManagement(notice => {
         if (disposed) return;
-        if (notice.kind === 'failure') disconnect(notice.failure);
+        if (notice.kind === 'failure') disconnect(notice.workerId, notice.failure);
         else if (notice.kind === 'drained') {
           live.connected = false;
-          observer.drain();
-        } else receive(notice.record);
+          live.draining = true;
+          void projectRequestsSettled().then(() => Promise.allSettled(live.completions))
+            .then(() => { if (!disposed) observer.drain(); });
+        } else receive(notice.workerId, notice.record);
       }),
+      listen<{ jobId: string }>(projectCancelEvent, ({ payload }) => { if (!disposed) void cancelJob(payload.jobId); }),
     ];
     void Promise.all(subscriptions).then(async () => {
       const value = await readManagementAppearance();
       applyAppearance(value);
       if (!disposed) await connect();
-    }).catch(error => { if (!disposed) disconnect(error); });
+    }).catch(error => { if (!disposed) setConnectionIssue(errorText(error)); });
     return () => {
       disposed = true;
       for (const subscription of subscriptions) void subscription.then(stop => stop(), () => {});
-      for (const timer of live.timers) window.clearTimeout(timer);
-      live.timers.clear();
     };
   }, []);
 
@@ -257,6 +211,10 @@ export function useProjectManagement() {
     setOutcome(undefined);
     try { await run(); }
     catch (error) {
+      if (error && typeof error === 'object' && 'kind' in error && error.kind === 'cancelled') {
+        setOutcome('cancelled');
+        return;
+      }
       setIssue(errorText(error));
       if (live.intent) observer.requestFailed(live.intent, error);
       else if (typeof error === 'object' && error && 'request_id' in error) setOutcome('unverified');
@@ -267,26 +225,85 @@ export function useProjectManagement() {
     }
   }
 
-  async function request<T>(method: string, params?: Record<string, unknown>,
-    observeReply?: (reply: ManagementResponse<T>) => void) {
-    const version = live.version;
-    const reply = await managementRequest<T>(method, params);
-    observeReply?.(reply);
-    if (version !== live.version) return;
+  function feedback(reply: Pick<ManagementResponse<unknown>, 'outcome' | 'diagnostic'>) {
     setOutcome(reply.outcome);
     setDiagnostic(reply.diagnostic);
-    return reply.result;
+  }
+
+  function reviseJob(id: string, revise: (row?: ProjectJobRow) => ProjectJobRow | undefined) {
+    setJobs(current => {
+      const next = { ...current };
+      const row = revise(next[id]);
+      if (row) next[id] = row;
+      else delete next[id];
+      return next;
+    });
+  }
+
+  function jobFeedback(id: string, outcome?: string, detail?: HubText) {
+    reviseJob(id, row => row && outcome && ['failed', 'rejected', 'partial', 'unverified', 'blocked', 'unsent'].includes(outcome)
+      ? { ...row, status: 'problem', outcome, detail, cancellable: false } : undefined);
   }
 
   function openRegistration(kind: RegistrationEntryPoint) {
     if (registration.views[kind] && !registration.views[kind]?.closed) return;
     return act(async () => {
-      const version = live.version;
       const reply = await registration.open(kind);
-      if (version !== live.version) return;
-      setOutcome(reply.outcome);
-      setDiagnostic(reply.diagnostic);
+      feedback(reply);
     });
+  }
+
+  function jobUpdates(jobId: string, effect?: ProjectEffect, project = '', settings = false) {
+    return (update: ProjectJobUpdate) => {
+      if (update.kind === 'progress') {
+        const origin = live.executions.get(jobId);
+        if (origin) progress(origin, update);
+        else live.earlyProgress.set(jobId, update);
+      } else if (effect || (settings && update.kind === 'accepted')) {
+        reviseJob(jobId, () => ({ jobId, effect: effect ?? 'settings', project,
+          status: update.kind === 'queued' ? 'pending' : 'running', cancellable: update.kind === 'queued' }));
+      }
+    };
+  }
+
+  function progress(origin: ActiveProjectJob, update: JobProgress) {
+    if (origin.workerId !== update.workerId || live.lost.has(origin.workerId)) return;
+    const record = update.response.result as { operation?: Operation; draft_id?: string } | undefined;
+    if (origin.operationKey && record?.operation) {
+      const item = record.operation;
+      observer.receipt(origin.operationKey, origin.workerId, item);
+      reviseJob(origin.jobId, row => row && { ...row, cancellable: !!item.cancellable && !item.terminal });
+    } else if (!origin.operationKey && record?.draft_id === origin.draftId) {
+      keepView({ ...record as SettingsView, workerId: origin.workerId });
+    }
+  }
+
+  function follow<T>(reply: ProjectAdmission<T>, draftId: string, interactionId: string | null | undefined,
+    operationKey: string | undefined, completed: (completion: ProjectCompletion<T>) => Promise<void> | void) {
+    if (!reply.settled) return;
+    const { jobId, workerId } = reply;
+    const origin = { jobId, workerId, draftId, interactionId, operationKey };
+    live.executions.set(jobId, origin);
+    const early = live.earlyProgress.get(jobId);
+    live.earlyProgress.delete(jobId);
+    if (early) progress(origin, early);
+    const completion = reply.settled.then(async result => {
+      if (result.operation && operationKey) observer.receipt(operationKey, workerId, result.operation);
+      if (result.followFailure) throw result.followFailure;
+      if (!result.operation) jobFeedback(jobId, result.interaction?.outcome);
+      await completed(result);
+    }).catch(error => {
+      if (operationKey && !live.draining) {
+        observer.unverifiable(operationKey, { failure_code: 'PROJECT_MANAGEMENT_CONNECTION_LOST' });
+      }
+      if (!live.draining) setIssue(errorText(error));
+      jobFeedback(jobId, 'unverified', errorText(error));
+    }).finally(() => {
+      live.executions.delete(jobId);
+      live.earlyProgress.delete(jobId);
+      live.completions.delete(completion);
+    });
+    live.completions.add(completion);
   }
 
   async function editRegistration(kind: RegistrationEntryPoint, method: string, params?: Record<string, unknown>) {
@@ -303,22 +320,31 @@ export function useProjectManagement() {
       const effect: ProjectEffect | undefined = !executes ? undefined : view.kind === 'new' ? 'create'
         : view.kind === 'unlink' ? 'unlink' : review.operation === 'reconnect' ? 'reconnect' : 'link';
       const project = view.kind === 'unlink' && typeof action === 'string' ? action : view.project_id;
+      const workerId = view.workerId;
       if (effect && typeof action === 'string') {
-        live.intent = observer.beginRequest({ draftId: view.draft_id, action, effect, project });
+        live.intent = observer.beginRequest({ draftId: view.draft_id, workerId, action, effect, project, entryPoint: kind });
       }
-      const version = live.version;
-      await registration.send(kind, method, params, (response, id) => {
-        if (version === live.version) {
-          setOutcome(response.outcome);
-          setDiagnostic(response.diagnostic);
-        }
-        if (live.intent) observer.requestResponse(live.intent, response, id);
-        live.intent = undefined;
-        if (id) {
-          if (version === live.version) acceptedId = id;
-          live.registrationOperations.set(id, version);
-          observer.bind(id, view.kind, { draftId: view.draft_id, live: true, effect, project, entryPoint: kind });
-        }
+      const jobId = projectJobId();
+      const sent = await registration.send(kind, method, params, jobId, jobUpdates(jobId, effect, project))
+        .catch(error => { failedJob(jobId, error); throw error; });
+      if (!sent) return;
+      const { reply, operationId } = sent;
+      feedback(reply);
+      const key = operationId ? registrationKey(workerId, operationId) : undefined;
+      if (live.intent) observer.requestResponse(live.intent, reply, key);
+      live.intent = undefined;
+      if (!operationId || !key) {
+        jobFeedback(jobId, reply.outcome);
+        await registration.refreshRejected(kind, sent.active);
+        return;
+      }
+      acceptedId = operationId;
+      observer.bind(operationId, view.kind, { draftId: view.draft_id, workerId, jobId, live: true,
+        effect, project, entryPoint: kind, interactionId: reply.result?.interaction_id }, key);
+      follow(reply, view.draft_id, reply.result?.interaction_id, key, async result => {
+        if (!result.operation) return;
+        const updated = registration.settle(kind, sent.active, result.draft as RegistrationView | undefined, result.operation);
+        if (updated?.closed && updated.result != null) await refreshProjects();
       });
     });
     return acceptedId;
@@ -331,57 +357,86 @@ export function useProjectManagement() {
     if (existing && !existing.closed) return;
     return act(async () => {
       const { owner } = project;
-      const result = await request<SettingsView>('settings.open', owner === 'Project'
+      const reply = await managementRequest<SettingsView>('settings.open', owner === 'Project'
         ? { owner, project: project.project } : { owner });
-      if (result) keepView(result, key);
+      feedback(reply);
+      if (reply.result) keepView({ ...reply.result, workerId: reply.workerId }, key);
     });
+  }
+
+  function failedJob(id: string, error: unknown) {
+    const failure = error && typeof error === 'object' ? error : {};
+    const outcome = 'kind' in failure && failure.kind === 'cancelled' ? 'cancelled'
+      : 'unsent' in failure && failure.unsent ? 'unsent' : 'unverified';
+    jobFeedback(id, outcome, errorText(error));
+  }
+
+  function activeSettings(view: SettingsView) {
+    return [...live.executions.values()].find(job => !job.operationKey && job.workerId === view.workerId &&
+      job.draftId === view.draft_id && job.interactionId === view.interaction_id);
   }
 
   function edit(method: string, params: Record<string, unknown> = {}) {
     if (!view || view.closed || !selectedKey) return;
+    const origin = activeSettings(view);
+    if (origin && (method === 'settings.cancel_action' || view.user_action && ['settings.submit', 'settings.invoke'].includes(method))) {
+      return sendContinuation(origin, method, { ...params, draft_id: view.draft_id, interaction_id: view.interaction_id });
+    }
+    if (view.busy || method === 'settings.cancel_action') return;
     return act(async () => {
       const apply = method === 'settings.apply' || method === 'settings.retry_publication';
       const project = selected?.owner === 'Project' ? selected.project : undefined;
+      const { draft_id: draftId, workerId } = view;
       if (apply) {
-        live.intent = observer.beginRequest({ draftId: view.draft_id, action: method, effect: 'settings', project });
+        live.intent = observer.beginRequest({ draftId, workerId, action: method, effect: 'settings', project });
       }
-      const result = await request<SettingsView>(method, { draft_id: view.draft_id, ...params }, reply => {
-        const intent = live.intent;
-        if (!intent) return;
-        const next = reply.result;
-        const id = next?.draft_id === intent.draftId && next.operation_id !== view.operation_id
-          ? next.operation_id : undefined;
+      const jobId = projectJobId();
+      const reply = await managementRequest<SettingsView>(method, { ...params, draft_id: draftId }, workerId,
+        jobId, jobUpdates(jobId, apply ? 'settings' : undefined, project, true))
+        .catch(error => { failedJob(jobId, error); throw error; });
+      const next = reply.result;
+      const id = apply && reply.outcome === 'accepted' && next?.draft_id === draftId ? next.operation_id : undefined;
+      const intent = live.intent;
+      if (intent) {
         observer.requestResponse(intent, { ...reply, diagnostic: reply.diagnostic ?? next?.diagnostic }, id);
         if (id) observer.bind(id, method === 'settings.retry_publication' ? 'publication_retry' : 'settings_apply', {
-          draftId: intent.draftId, live: true, effect: 'settings', project,
+          draftId, workerId, jobId, live: true, effect: 'settings', project, interactionId: next?.interaction_id,
         });
         live.intent = undefined;
-      });
-      if (result) {
-        keepView(result, selectedKey);
-        // A quick action can emit completion before its response is written.
-        if (result.busy && !result.operation_id) observeInteraction(result);
-      } else {
-        await refreshDraft(view.draft_id);
       }
+      feedback(reply);
+      if (next) keepView({ ...next, workerId }, selectedKey);
+      else if (!live.lost.has(workerId)) {
+        const current = await managementRequest<SettingsView>('settings.view', { draft_id: draftId }, workerId);
+        if (current.result) keepView({ ...current.result, workerId });
+      }
+      if (!reply.settled) jobFeedback(jobId, reply.outcome);
+      follow(reply, draftId, next?.interaction_id, id, result => {
+        if (result.draft) keepView({ ...result.draft as SettingsView, workerId });
+      });
     });
   }
 
   function reorder(source: string, destination: string) {
     if (source === destination) return;
     return act(async () => {
-      const capture = await request<OrderCapture>('projects.order.capture');
-      if (!capture) return;
+      const captured = await managementRequest<OrderCapture>('projects.order.capture');
+      const capture = captured.result;
+      if (!capture) { feedback(captured); return; }
       const from = capture.projects.findIndex(item => projectKey(item) === source);
       const to = capture.projects.findIndex(item => projectKey(item) === destination);
-      if (from < 0 || to < 0) { setProjects(capture.projects); setIssue(msg('project.orderChanged')); return; }
+      if (from < 0 || to < 0) {
+        await releaseProjectOrder(captured.workerId, capture.order_id);
+        keepProjects(capture.projects);
+        setIssue(msg('project.orderChanged'));
+        return;
+      }
       const requested = capture.projects.slice();
       const [moved] = requested.splice(from, 1);
       requested.splice(to, 0, moved);
-      const version = live.version;
       const reply = await managementRequest<ProjectList>('projects.order.apply',
-        { order_id: capture.order_id, projects: requested });
-      if (version !== live.version) return;
+        { order_id: capture.order_id, projects: requested }, captured.workerId).finally(() =>
+        releaseProjectOrder(captured.workerId, capture.order_id).catch(() => {}));
       setOutcome(reply.outcome);
       if (reply.result) {
         ++live.listRevision;
@@ -396,32 +451,51 @@ export function useProjectManagement() {
   }
 
   function canInspect(id: string) {
-    const version = live.registrationOperations.get(id);
-    return version === undefined || version === live.version;
+    const item = observer.attempts.get(id);
+    return !item || item.key === item.operation.request_id || !live.lost.has(item.workerId!);
   }
-  function selectSettingsDraft(draftId: string) {
-    const project = projects.find(item => drafts[projectKey(item)]?.draft_id === draftId);
+  function selectSettingsDraft(draftId: string, workerId?: number) {
+    const project = projects.find(item => drafts[projectKey(item)]?.draft_id === draftId &&
+      drafts[projectKey(item)]?.workerId === workerId);
     if (project) setSelected(project);
     return !!project;
   }
   function inspect(id: string) {
-    if (canInspect(id)) return observer.inspect(id);
+    if (!canInspect(id)) return;
+    const active = [...live.executions.values()].find(job => job.operationKey === id);
+    const item = observer.attempts.get(id)?.operation;
+    if (active && item && !item.terminal) return sendContinuation(active, 'operations.get', { operation_id: item.request_id });
+    return observer.inspect(id);
   }
   function cancel(id: string) {
     const item = observer.attempts.get(id)?.operation;
     if (!canInspect(id) || !item?.cancellable || item.terminal) return;
-    return act(async () => {
-      await request('operations.cancel', { operation_id: id });
-      await observer.inspect(id);
-    });
+    const origin = [...live.executions.values()].find(job => job.operationKey === id);
+    if (origin) return sendContinuation(origin, 'operations.cancel', { operation_id: item.request_id });
+  }
+  async function sendContinuation(origin: ActiveProjectJob, method: string, params: Record<string, unknown>) {
+    if (origin.continuing) return;
+    origin.continuing = true;
+    try {
+      const reply = await continueProject(origin.jobId, origin.workerId, method, params);
+      if (reply) feedback(reply);
+    } catch (error) { setIssue(errorText(error)); }
+    finally { origin.continuing = false; }
+  }
+  async function cancelJob(jobId: string) {
+    try {
+      const origin = live.executions.get(jobId);
+      if (origin?.operationKey) await cancel(origin.operationKey);
+      else if (origin?.interactionId) await sendContinuation(origin, 'settings.cancel_action',
+        { draft_id: origin.draftId, interaction_id: origin.interactionId });
+      else await cancelQueuedProject(jobId);
+    } catch (error) { setIssue(errorText(error)); }
   }
   function refreshOverview() {
     return act(async () => {
-      const version = live.version;
       const reply = await managementRequest<{ operations: Operation[] }>('operations.list');
-      if (version !== live.version) return;
       if (!reply.result) throw new Error(diagnosticText(reply.diagnostic) || reply.outcome);
-      observer.load(reply.result.operations);
+      observer.load(reply.result.operations, reply.workerId);
     });
   }
   function clearFeedback() {
@@ -432,6 +506,8 @@ export function useProjectManagement() {
   return { appearance, methods, projects, selected, view, pending, connectionIssue, issue, diagnostic, outcome, observer,
     registrations: registration.views, registrationEntryForDraft: registration.entryForDraft,
     registrationUncertain: registration.uncertain, openRegistration, editRegistration,
-    activity: view && activity[view.draft_id], connect, openSettings, selectSettingsDraft,
+    jobs, activeSettingsInteraction: !!view && !!activeSettings(view),
+    activity: view && activity[JSON.stringify([draftKey(view.workerId, view.draft_id), view.interaction_id])],
+    connect, openSettings, selectSettingsDraft,
     deselect: () => setSelected(undefined), edit, reorder, cancel, inspect, canInspect, refreshOverview, clearFeedback };
 }

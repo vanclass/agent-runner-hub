@@ -3,7 +3,7 @@ import { useHubTranslation, type MessageKey } from './i18n';
 import { operationDiagnostic, outcomeLabel, progressLabel } from './ProjectOperationDetails';
 import { DiagnosticDetails } from './ProjectDiagnostic';
 import { ProjectRegistrationView } from './ProjectRegistrationView';
-import type { RegistrationView } from './projectManagement';
+import { registrationKey, type RegistrationView } from './projectManagement';
 import type { useProjectManagement } from './useProjectManagement';
 import type { RegistrationEntryPoint } from './useProjectRegistration';
 
@@ -40,7 +40,8 @@ export function ProjectRegistrationScreen({ kind, view, model, active, disabled,
   active: boolean; disabled: boolean; openDetails: (id: string) => void; returnToManagement?: () => void;
 }) {
   const { t } = useHubTranslation();
-  const attempt = view.operation_id ? model.observer.attempts.get(view.operation_id) : undefined;
+  const key = view.operation_id ? registrationKey(view.workerId, view.operation_id) : undefined;
+  const attempt = key ? model.observer.attempts.get(key) : undefined;
   const phases = kind === 'unlink' ? [] : kind === 'new' ? newPhases : linkPhases;
   const phase = phaseIndex(view, phases, view.busy && !!attempt?.binding?.effect);
   const [reached, setReached] = useState<Set<number>>(() => new Set());
@@ -53,7 +54,7 @@ export function ProjectRegistrationScreen({ kind, view, model, active, disabled,
   const progress = attempt && (attempt.operation.last_progress ??
     [...attempt.events].reverse().find(event => event.event === 'progress' || event.event === 'guidance'));
   const diagnostic = attempt && operationDiagnostic(attempt.operation, attempt.events);
-  const canInspect = !!operation && model.canInspect(operation.request_id);
+  const canInspect = !!key && model.canInspect(key);
 
   useEffect(() => {
     if (!view.busy && phase >= 0 && !reached.has(phase)) setReached(new Set([...reached, phase]));
@@ -113,20 +114,20 @@ export function ProjectRegistrationScreen({ kind, view, model, active, disabled,
         disabled={disabled || !!route || !!view.unavailable} edit={(method, params) => {
           setStopped(false);
           void edit(method, params);
-        }} openLog={operation ? () => openDetails(operation.request_id) : undefined} />
-      {operation && (view.busy || attempt?.binding?.effect ||
+        }} openLog={key ? () => openDetails(key) : undefined} />
+      {operation && key && (view.busy || attempt?.binding?.effect ||
         (outcome && !['success', 'unchanged', 'completed'].includes(outcome))) && (
         <div className="project-workflow-status" data-operation-id={operation.request_id}
           data-operation-terminal={operation.terminal} data-operation-outcome={outcome}>
           <p className="project-outcome" data-outcome={outcome} role="status">{outcomeLabel(outcome!, t)}</p>
           {view.busy && progress && <p>{progressLabel(progress, t)}</p>}
           {diagnostic && !view.diagnostic && <DiagnosticDetails diagnostic={diagnostic}
-            openLog={() => openDetails(operation.request_id)} />}
-          {operation.cancellable && !operation.terminal && <button disabled={disabled || !canInspect}
-            onClick={() => void model.cancel(operation.request_id)}>{t('project.cancelOperation')}</button>}
-          {!operation.terminal && <button disabled={disabled || !canInspect}
-            onClick={() => void model.inspect(operation.request_id)}>{t('project.checkResult')}</button>}
-          <button onClick={() => openDetails(operation.request_id)}>{t('project.openLog')}</button>
+            openLog={() => openDetails(key)} />}
+          {operation.cancellable && !operation.terminal && <button disabled={!canInspect}
+            onClick={() => void model.cancel(key)}>{t('project.cancelOperation')}</button>}
+          {!operation.terminal && <button disabled={!canInspect}
+            onClick={() => void model.inspect(key)}>{t('project.checkResult')}</button>}
+          <button onClick={() => openDetails(key)}>{t('project.openLog')}</button>
         </div>
       )}
       {view.closed && <button onClick={() => model.openRegistration(kind)} disabled={disabled}>{t('project.startAnother')}</button>}

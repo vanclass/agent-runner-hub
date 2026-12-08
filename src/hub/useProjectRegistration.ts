@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import {
-  managementRequest, type ManagementResponse, type Operation, type RegistrationAccepted, type RegistrationKind,
+  managementRequest, type Operation, type ProjectJobUpdate, type RegistrationAccepted, type RegistrationKind,
   type RegistrationView,
 } from './projectManagement';
 
@@ -10,58 +10,52 @@ export function useProjectRegistration() {
   const [views, setViews] = useState<Partial<Record<RegistrationEntryPoint, RegistrationView>>>({});
   const [uncertain, setUncertain] = useState(false);
   const current = useRef(views);
-  const generation = useRef(0);
-  const sending = useRef(false);
+  const lost = useRef(new Set<number>()).current;
 
   function keep(kind: RegistrationEntryPoint, next?: RegistrationView) {
     current.current = { ...current.current, [kind]: next };
     setViews(current.current);
   }
 
-  function entryForDraft(id?: string | null) {
+  function entryForDraft(id?: string | null, worker?: number) {
     return id ? (Object.keys(current.current) as RegistrationEntryPoint[])
-      .find(kind => current.current[kind]?.draft_id === id) : undefined;
+      .find(kind => current.current[kind]?.draft_id === id && current.current[kind]?.workerId === worker) : undefined;
   }
 
-  function disconnect() {
-    ++generation.current;
-    if (sending.current || Object.values(current.current).some(view => view?.busy)) setUncertain(true);
-    sending.current = false;
-    current.current = {};
-    setViews(current.current);
+  function disconnect(workerId: number) {
+    lost.add(workerId);
+    for (const kind of Object.keys(current.current) as RegistrationEntryPoint[]) {
+      const view = current.current[kind];
+      if (view?.workerId !== workerId || view.closed) continue;
+      if (view.busy) setUncertain(true);
+      keep(kind);
+    }
   }
 
   async function open(kind: RegistrationEntryPoint) {
-    const version = generation.current;
     const reply = await managementRequest<RegistrationView>('registration.open', {
       kind: kind === 'reconnect' ? 'link' : kind,
     });
-    if (version === generation.current && reply.result) {
-      keep(kind, { ...reply.result, inputIdentity: reply.result.interaction_id });
+    if (!lost.has(reply.workerId) && reply.result) {
+      keep(kind, { ...reply.result, workerId: reply.workerId, inputIdentity: reply.result.interaction_id });
     }
     return reply;
   }
 
-  async function refresh(kind: RegistrationEntryPoint, draftId: string, operationId?: string, rejected = false) {
-    const version = generation.current;
-    const previous = current.current[kind];
-    const reply = await managementRequest<RegistrationView>('registration.view', { draft_id: draftId }).catch(error => {
-      const active = current.current[kind];
-      if (version === generation.current && active?.draft_id === draftId &&
-          (!operationId || active.operation_id === operationId)) keep(kind, { ...active, unavailable: true });
-      throw error;
-    });
+  function projectView(kind: RegistrationEntryPoint, previous: RegistrationView, next?: RegistrationView,
+    operationId?: string, rejected = false) {
+    const { draft_id: draftId, workerId } = previous;
     const active = current.current[kind];
-    if (version !== generation.current || active?.draft_id !== draftId ||
+    if (lost.has(workerId) || active?.draft_id !== draftId || active.workerId !== workerId ||
         (operationId && active.operation_id !== operationId)) return;
-    if (reply.result?.draft_id === draftId && (!operationId || reply.result.operation_id === operationId)) {
-      const before = previous?.user_action;
-      const after = reply.result.user_action;
+    if (next?.draft_id === draftId && (!operationId || next.operation_id === operationId)) {
+      const before = previous.user_action;
+      const after = next.user_action;
       const sameInput = rejected && before?.kind === 'input' && after?.kind === 'input' &&
         !before.protected && !after.protected && before.setting_id === after.setting_id &&
         before.continuation === after.continuation && JSON.stringify(before.types) === JSON.stringify(after.types) &&
         JSON.stringify(before.accepted_value) === JSON.stringify(after.accepted_value);
-      const view = { ...reply.result, inputIdentity: sameInput ? previous?.inputIdentity : reply.result.interaction_id };
+      const view = { ...next, workerId, inputIdentity: sameInput ? previous.inputIdentity : next.interaction_id };
       keep(kind, view);
       return view;
     }
@@ -69,46 +63,43 @@ export function useProjectRegistration() {
   }
 
   async function send(kind: RegistrationEntryPoint, method: string, params: Record<string, unknown> = {},
-    observeReply?: (reply: ManagementResponse<RegistrationAccepted>, operationId?: string) => void) {
+    jobId?: string, observe?: (update: ProjectJobUpdate<RegistrationAccepted>) => void) {
     const active = current.current[kind];
     if (!active || active.closed || active.busy || active.unavailable) return;
-    const version = generation.current;
-    const { draft_id, interaction_id, review_id } = active;
-    sending.current = true;
+    const { draft_id, interaction_id, review_id, workerId } = active;
     try {
       const reply = await managementRequest<RegistrationAccepted>(method, {
         ...params, draft_id, interaction_id,
         ...(method === 'registration.invoke' && review_id ? { review_id } : {}),
-      });
+      }, workerId, jobId, observe);
       const accepted = reply.result;
       const admitted = reply.outcome === 'accepted' && accepted?.operation_id && accepted.draft_id === draft_id &&
-        accepted.interaction_id === accepted.operation_id ? accepted : undefined;
-      const currentGeneration = version === generation.current;
-      if (currentGeneration && admitted) {
+        accepted.interaction_id === accepted.operation_id && reply.workerId === workerId ? accepted : undefined;
+      if (!lost.has(workerId) && admitted) {
         keep(kind, { ...active, interaction_id: admitted.interaction_id, operation_id: admitted.operation_id, busy: true });
       }
-      observeReply?.(reply, admitted?.operation_id);
-      if (!currentGeneration) return;
-      if (!admitted) await refresh(kind, draft_id, undefined, true);
-      return reply;
+      return { reply, active, operationId: admitted?.operation_id };
     } catch (error) {
-      if (version === generation.current) {
+      if (!(error && typeof error === 'object' && 'unsent' in error && error.unsent)) {
         setUncertain(true);
         keep(kind);
       }
       throw error;
-    } finally {
-      if (version === generation.current) sending.current = false;
     }
   }
 
-  async function settle(operation: Operation) {
-    const kind = entryForDraft(operation.draft_id);
-    const active = kind && current.current[kind];
-    if (!kind || !active || !active.busy || operation.request_id !== active.operation_id) return;
-    return refresh(kind, active.draft_id, operation.request_id, operation.action === 'submit' &&
+  function settle(kind: RegistrationEntryPoint, previous: RegistrationView, next: RegistrationView | undefined,
+    operation: Operation) {
+    return projectView(kind, previous, next, operation.request_id, operation.action === 'submit' &&
       ['rejected', 'failed'].includes(operation.outcome ?? ''));
   }
 
-  return { views, uncertain, disconnect, open, send, settle, entryForDraft };
+  async function refreshRejected(kind: RegistrationEntryPoint, previous: RegistrationView) {
+    if (lost.has(previous.workerId)) return;
+    const reply = await managementRequest<RegistrationView>('registration.view',
+      { draft_id: previous.draft_id }, previous.workerId);
+    return projectView(kind, previous, reply.result, undefined, true);
+  }
+
+  return { views, uncertain, disconnect, open, send, settle, refreshRejected, entryForDraft };
 }

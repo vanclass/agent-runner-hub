@@ -5,12 +5,12 @@ use crate::{
     management_desktop::{Connection, Failure, FailureKind, Notice},
 };
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, HashSet, VecDeque},
     sync::{Arc, Condvar, Mutex},
     thread,
 };
 use tauri::{AppHandle, Manager, Runtime, Window};
-pub(crate) use worker::{Active, Completion, Job, JobKey, Request, Update};
+pub(crate) use worker::{Active, Completion, Job, JobKey, LeaseChange, Observed, Request, Update};
 
 type WorkerId = u32;
 
@@ -18,7 +18,10 @@ type WorkerId = u32;
 pub(crate) struct ExternalWorkManager {
     schedule: Mutex<Schedule>,
     changed: Condvar,
+    project_notices: Mutex<Option<ProjectNotices>>,
 }
+
+type ProjectNotices = Arc<dyn Fn(Option<WorkerId>, Notice) + Send + Sync>;
 
 #[derive(Default)]
 struct Schedule {
@@ -39,6 +42,8 @@ struct Slot {
     phase: Phase,
     connection: Option<Arc<Connection>>,
     lost: bool,
+    leases: HashSet<String>,
+    surplus: bool,
 }
 
 impl Slot {
@@ -61,12 +66,17 @@ impl Schedule {
 
     fn retire_surplus(&mut self) {
         let mut excess = self.live().saturating_sub(self.desired);
-        for slot in self.workers.values_mut().rev() {
-            if excess == 0 { break; }
-            if matches!(slot.phase, Phase::Idle | Phase::Starting) {
+        let affine = self.queue.iter().filter_map(|job| job.request.affinity).collect::<HashSet<_>>();
+        for (&id, slot) in self.workers.iter_mut().rev() {
+            slot.surplus = false;
+            if excess != 0 && slot.leases.is_empty() && !affine.contains(&id)
+                && matches!(slot.phase, Phase::Idle | Phase::Starting) {
                 slot.phase = Phase::Retiring;
                 excess -= 1;
             }
+        }
+        for slot in self.workers.values_mut().rev().filter(|slot| !matches!(slot.phase, Phase::Retiring)).take(excess) {
+            slot.surplus = true;
         }
     }
 
@@ -77,24 +87,30 @@ impl Schedule {
         (0..missing).map(|_| {
             self.sequence += 1;
             let id = self.sequence;
-            self.workers.insert(id, Slot { phase: Phase::Starting, connection: None, lost: false });
+            self.workers.insert(id, Slot { phase: Phase::Starting, connection: None, lost: false,
+                leases: HashSet::new(), surplus: false });
             (id, installation.clone())
         }).collect()
     }
 
     fn acquire(&mut self, id: WorkerId) -> Option<Arc<Job>> {
+        let affinity = self.queue.front()?.request.affinity;
+        if self.workers.values().filter(|slot| matches!(slot.phase, Phase::Assigned(_))).count() >= self.desired {
+            return None;
+        }
         let slot = self.workers.get_mut(&id)?;
         if !matches!(slot.phase, Phase::Idle) || slot.lost { return None; }
-        if self.queue.front()?.request.affinity.is_some_and(|worker| worker != id) { return None; }
+        if !affinity.map_or(!slot.surplus, |worker| worker == id) { return None; }
         let job = self.queue.pop_front().unwrap();
         slot.phase = Phase::Assigned(job.clone());
+        job.publish(Update::Assigned { worker_id: id });
         Some(job)
     }
 
     fn release(&mut self, id: WorkerId, reusable: bool) {
-        let surplus = self.live() > self.desired;
         let slot = self.workers.get_mut(&id).unwrap();
-        slot.phase = if self.closed || slot.lost || !reusable || surplus { Phase::Retiring } else { Phase::Idle };
+        slot.phase = if self.closed || slot.lost || !reusable { Phase::Retiring } else { Phase::Idle };
+        self.retire_surplus();
     }
 
     fn remove_queued(&mut self, mut matches: impl FnMut(&Job, &BTreeMap<WorkerId, Slot>) -> bool) -> Vec<Arc<Job>> {
@@ -133,6 +149,15 @@ fn fail_affinities(jobs: Vec<Arc<Job>>) {
 }
 
 impl ExternalWorkManager {
+    pub(crate) fn project_notices(&self, sink: impl Fn(Option<WorkerId>, Notice) + Send + Sync + 'static) {
+        *self.project_notices.lock().unwrap() = Some(Arc::new(sink));
+    }
+
+    fn emit_project(&self, worker: Option<WorkerId>, notice: Notice) {
+        let sink = self.project_notices.lock().unwrap().clone();
+        if let Some(sink) = sink { sink(worker, notice); }
+    }
+
     pub(crate) fn remember_installation(&self, value: Installation) {
         self.schedule.lock().unwrap().verified = Some(Arc::new(value));
     }
@@ -184,6 +209,10 @@ impl ExternalWorkManager {
     pub(crate) fn closing(&self) -> bool { self.schedule.lock().unwrap().closed }
 
     pub(crate) fn enqueue(self: &Arc<Self>, job: Arc<Job>) -> Result<(), Failure> {
+        self.enqueue_with_lease(job, None)
+    }
+
+    pub(crate) fn enqueue_with_lease(self: &Arc<Self>, job: Arc<Job>, lease: Option<&str>) -> Result<(), Failure> {
         let starts = {
             let mut state = self.schedule.lock().unwrap();
             if state.closed { return Err(unavailable(FailureKind::Shutdown, "Hub is exiting")); }
@@ -191,7 +220,8 @@ impl ExternalWorkManager {
                 return Err(unavailable(FailureKind::Startup, "No verified Runner installation is selected"));
             }
             if let Some(id) = job.request.affinity {
-                if !state.workers.get(&id).is_some_and(Slot::accepts_affinity) {
+                if !state.workers.get(&id).is_some_and(|slot| slot.accepts_affinity()
+                    && lease.map_or(true, |lease| slot.leases.contains(lease))) {
                     return Err(unavailable(FailureKind::Request, "The originating Runner management process is unavailable"));
                 }
             }
@@ -206,10 +236,10 @@ impl ExternalWorkManager {
                 state.startup_failures = 0;
             }
             state.installation_claimed = true;
+            job.publish(Update::Queued);
             state.queue.push_back(job.clone());
             state.reserve_starts()
         };
-        job.publish(Update::Queued);
         self.start(starts);
         self.changed.notify_all();
         Ok(())
@@ -220,6 +250,7 @@ impl ExternalWorkManager {
             let mut state = self.schedule.lock().unwrap();
             let queued = state.remove_queued(|job, _| matches(job, true));
             let active = state.active(|job| matches(job, false));
+            state.retire_surplus();
             (queued, active)
         };
         for job in &queued {
@@ -227,6 +258,21 @@ impl ExternalWorkManager {
         }
         self.changed.notify_all();
         (queued.len(), active)
+    }
+
+    pub(crate) fn active(&self, key: &JobKey, worker: WorkerId) -> Option<Active> {
+        let state = self.schedule.lock().unwrap();
+        let slot = state.workers.get(&worker)?;
+        let Phase::Assigned(job) = &slot.phase else { return None };
+        if &job.key != key || slot.lost { return None; }
+        Some(Active { worker_id: worker, job: job.clone(), connection: slot.connection.clone()? })
+    }
+
+    pub(crate) fn release_lease(&self, worker: WorkerId, lease: &str) {
+        let mut state = self.schedule.lock().unwrap();
+        if let Some(slot) = state.workers.get_mut(&worker) { slot.leases.remove(lease); }
+        state.retire_surplus();
+        self.changed.notify_all();
     }
 
     fn start(self: &Arc<Self>, starts: Vec<(WorkerId, Arc<Installation>)>) {
@@ -243,21 +289,26 @@ impl ExternalWorkManager {
         let mut state = self.schedule.lock().unwrap();
         let Some(slot) = state.workers.get_mut(&id) else { return };
         match notice {
-            Notice::Failure { .. } => {
+            Notice::Failure { ref failure } => {
                 slot.lost = true;
+                if let Phase::Assigned(job) = &slot.phase { job.connection_ended(); }
+                let affected_project = !slot.leases.is_empty() ||
+                    matches!(&slot.phase, Phase::Assigned(job) if job.request.method.starts_with("project."));
                 let affinities = state.remove_unavailable_affinities();
                 drop(state);
                 fail_affinities(affinities);
                 self.changed.notify_all();
+                if affected_project { self.emit_project(Some(id), Notice::Failure { failure: failure.clone() }); }
             }
             Notice::Event { record } => {
-                if let Phase::Assigned(job) = &slot.phase {
-                    let job = job.clone();
-                    drop(state);
-                    job.event(record);
-                }
+                let job = match &slot.phase { Phase::Assigned(job) => Some(job.clone()), _ => None };
+                drop(state);
+                if let Some(job) = job { job.event(record.clone()); }
+                if record["domain"] == "project" { self.emit_project(Some(id), Notice::Event { record }); }
             }
-            Notice::Drained => {}
+            Notice::Drained => {
+                if let Phase::Assigned(job) = &slot.phase { job.connection_ended(); }
+            }
         }
     }
 
@@ -313,12 +364,26 @@ impl ExternalWorkManager {
             drop(state);
             // Notify the other idle Workers when the FIFO head moves.
             self.changed.notify_all();
-            let reusable = job.execute(id, connection, methods);
+            let (result, reusable) = job.execute(id, connection, methods);
             state = self.schedule.lock().unwrap();
+            if let Some(change) = result.as_ref().ok().and_then(|reply| job.lease_change(reply)) {
+                let leases = &mut state.workers.get_mut(&id).unwrap().leases;
+                match change {
+                    LeaseChange::Retain(lease) => { leases.insert(lease); }
+                    LeaseChange::Release(lease) => { leases.remove(&lease); }
+                }
+            }
             state.release(id, reusable);
+            job.finish(result);
             if matches!(state.workers[&id].phase, Phase::Retiring) {
+                let invalidated = !state.closed && !state.workers[&id].lost && !state.workers[&id].leases.is_empty();
                 let affinities = state.remove_unavailable_affinities();
                 drop(state);
+                if invalidated {
+                    self.emit_project(Some(id), Notice::Failure {
+                        failure: Failure::new(FailureKind::Transport, "The originating Runner could no longer verify its assignment"),
+                    });
+                }
                 fail_affinities(affinities);
                 self.changed.notify_all();
                 return;
@@ -338,6 +403,7 @@ impl ExternalWorkManager {
                 state.startup_failures += 1;
                 state.last_startup_failure = Some(failure);
             }
+            state.retire_surplus();
             let affinities = state.remove_unavailable_affinities();
             let starts = state.reserve_starts();
             let stranded = if state.live() == 0 { state.queue.drain(..).collect() } else { Vec::new() };
@@ -381,11 +447,17 @@ pub(crate) fn external_work_configure<R: Runtime>(window: Window<R>, root: Strin
 pub(crate) async fn external_work_settle<R: Runtime>(window: Window<R>) -> Result<Option<bool>, String> {
     if window.label() != "main" { return Err("Expected main Hub window".into()); }
     let owner = window.state::<Arc<ExternalWorkManager>>().inner().clone();
-    tauri::async_runtime::spawn_blocking(move || owner.settle()).await.map_err(|error| error.to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        let settled = owner.settle();
+        owner.emit_project(None, Notice::Drained);
+        settled
+    }).await.map_err(|error| error.to_string())
 }
 
 pub(crate) fn shutdown<R: Runtime>(app: &AppHandle<R>) {
-    app.state::<Arc<ExternalWorkManager>>().settle();
+    let manager = app.state::<Arc<ExternalWorkManager>>();
+    manager.settle();
+    manager.project_notices.lock().unwrap().take();
 }
 
 #[cfg(test)]

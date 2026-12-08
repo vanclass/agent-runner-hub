@@ -1,8 +1,5 @@
 
 use super::*;
-use crate::project_management::ProjectManagementProcess;
-
-const PROTOCOL: &str = "runner.project-management.v1";
 
 fn python(script: &str) -> Command {
     let root = std::env::var("HUB_RUNNER_ACCEPTANCE_ROOT").expect("fixture requires an installed Runner");
@@ -19,23 +16,23 @@ fn correlated_pipes_drain_stderr_and_settle_on_eof() {
     let command = python(r#"
 import json,sys
 def emit(**record):
-    print(json.dumps(dict(protocol='runner.project-management.v1', **record)), flush=True)
+    print(json.dumps(dict(protocol='runner.management.v1', **record)), flush=True)
 sys.stderr.write('x' * 131072 + '\n{"type":"ready"}\n')
 sys.stderr.flush()
-emit(type='ready', methods=['echo'])
+emit(type='ready', methods=['project.echo'])
 requests = [json.loads(sys.stdin.readline()) for _ in range(2)]
 for number, request in enumerate(reversed(requests)):
-    emit(type='event', event='progress', operation_id='operation', interaction_id='interaction', sequence=number)
-    emit(type='response', id=request['id'], outcome='success', result=request['params'])
+    emit(type='event', event='progress', domain='project', operation_id='operation', interaction_id='interaction', sequence=number)
+    emit(type='response', domain='project', id=request['id'], outcome='success', result=request['params'])
 sys.stdin.read()
-emit(type='event', event='completion', operation_id='operation', interaction_id='interaction')
+emit(type='event', event='completion', domain='project', operation_id='operation', interaction_id='interaction')
 "#);
     let (events, observed) = mpsc::channel();
-    let process = Process::start(&command, PROTOCOL, move |event| { let _ = events.send(event); }).unwrap();
-    assert_eq!(process.connection.methods().unwrap(), ["echo"]);
+    let process = Process::start(&command, move |event| { let _ = events.send(event); }).unwrap();
+    assert_eq!(process.connection.methods().unwrap(), ["project.echo"]);
     thread::scope(|scope| {
-        let first = scope.spawn(|| process.connection.request("echo".into(), json!({"value": "first"})).unwrap());
-        let second = scope.spawn(|| process.connection.request("echo".into(), json!({"value": "second"})).unwrap());
+        let first = scope.spawn(|| process.connection.request("project.echo".into(), json!({"value": "first"})).unwrap());
+        let second = scope.spawn(|| process.connection.request("project.echo".into(), json!({"value": "second"})).unwrap());
         assert_eq!(first.join().unwrap()["result"]["value"], "first");
         assert_eq!(second.join().unwrap()["result"]["value"], "second");
     });
@@ -55,21 +52,21 @@ emit(type='event', event='completion', operation_id='operation', interaction_id=
 #[ignore = "Requires managed Python at HUB_RUNNER_ACCEPTANCE_ROOT"]
 fn rejects_invalid_handshake_and_correlates_unexpected_exit() {
     let command = python("print('{\"protocol\":\"wrong\",\"type\":\"ready\",\"methods\":[]}')");
-    let process = Process::start(&command, PROTOCOL, |_| {}).unwrap();
+    let process = Process::start(&command, |_| {}).unwrap();
     let failure = process.connection.methods().unwrap_err();
-    assert!(failure.detail.contains(PROTOCOL));
+    assert!(failure.detail.contains(UNIFIED_PROTOCOL));
     process.stop().unwrap();
 
     let command = python(r#"
 import sys
-print('{"protocol":"runner.project-management.v1","type":"ready","methods":["effect"]}', flush=True)
+print('{"protocol":"runner.management.v1","type":"ready","methods":["project.effect"]}', flush=True)
 sys.stdin.readline()
 sys.stderr.write('fixture exit')
 sys.exit(7)
 "#);
-    let process = Process::start(&command, PROTOCOL, |_| {}).unwrap();
+    let process = Process::start(&command, |_| {}).unwrap();
     process.connection.methods().unwrap();
-    let failure = process.connection.request("effect".into(), json!({})).unwrap_err();
+    let failure = process.connection.request("project.effect".into(), json!({})).unwrap_err();
     assert!(matches!(failure.kind, FailureKind::ProcessExit));
     assert_eq!(failure.request_id.as_deref(), Some("1"));
     assert!(failure.detail.contains("status 7 (12 stderr bytes)"), "{failure:?}");
@@ -80,7 +77,7 @@ sys.exit(7)
 fn missing_executable_is_a_startup_failure() {
     let mut command = Command::new(r"C:\does-not-exist\hub-management-fixture.exe");
     command.current_dir(std::env::current_dir().unwrap());
-    let Err(failure) = Process::start(&command, PROTOCOL, |_| {}) else { panic!("unexpected process") };
+    let Err(failure) = Process::start(&command, |_| {}) else { panic!("unexpected process") };
     assert!(matches!(failure.kind, FailureKind::Startup));
 }
 
@@ -101,7 +98,7 @@ emit(type='response', id=request['id'], outcome='success', domain='workload')
 sys.stdin.read()
 "#);
     let (events, observed) = mpsc::channel();
-    let process = Process::start(&command, UNIFIED_PROTOCOL, move |event| { let _ = events.send(event); }).unwrap();
+    let process = Process::start(&command, move |event| { let _ = events.send(event); }).unwrap();
     process.connection.methods().unwrap();
     assert_eq!(process.connection.request("workload.sample".into(), json!({})).unwrap()["domain"], "workload");
     let failure = process.connection.request("project.sample".into(), json!({})).unwrap_err();
@@ -119,11 +116,10 @@ sys.stdin.read()
 #[ignore = "Requires the installed Runner at HUB_RUNNER_ACCEPTANCE_ROOT"]
 fn installed_runner_reports_owner_qualified_projects() {
     let root = std::env::var("HUB_RUNNER_ACCEPTANCE_ROOT").unwrap();
-    let owner = ProjectManagementProcess::default();
-    let (_, methods) = owner.connect(root, |_| {}).unwrap();
-    assert!(methods.iter().any(|method| method == "projects.list"));
-    let (_, process) = owner.process.lock().unwrap().take().unwrap();
-    let response = process.connection.request("projects.list".into(), json!({})).unwrap();
+    let verified = installation::resolve(&root).unwrap();
+    let process = Process::unified(&verified, |_| {}).unwrap();
+    assert!(process.connection.methods().unwrap().iter().any(|method| method == "project.projects.list"));
+    let response = process.connection.request("project.projects.list".into(), json!({})).unwrap();
     assert_eq!(response["outcome"], "success");
     let projects = response["result"]["projects"].as_array().unwrap();
     assert!(projects.iter().any(|item| item["owner"] == "Workspace"));
@@ -139,16 +135,16 @@ fn explicit_shutdown_releases_the_exact_owned_child() {
     use windows_sys::Win32::{Foundation::WAIT_OBJECT_0, System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE}};
     let command = python(r#"
 import json,subprocess,sys
-print('{"protocol":"runner.project-management.v1","type":"ready","methods":["child"]}', flush=True)
+print('{"protocol":"runner.management.v1","type":"ready","methods":["project.child"]}', flush=True)
 request = json.loads(sys.stdin.readline())
 child = subprocess.Popen([sys._base_executable, '-B', '-c', 'import time; time.sleep(60)'])
-print(json.dumps(dict(protocol='runner.project-management.v1', type='response',
+print(json.dumps(dict(protocol='runner.management.v1', type='response', domain='project',
     id=request['id'], outcome='success', result=dict(pid=child.pid))), flush=True)
 sys.stdin.read()
 "#);
-    let process = Process::start(&command, PROTOCOL, |_| {}).unwrap();
+    let process = Process::start(&command, |_| {}).unwrap();
     process.connection.methods().unwrap();
-    let response = process.connection.request("child".into(), json!({})).unwrap();
+    let response = process.connection.request("project.child".into(), json!({})).unwrap();
     let pid = response["result"]["pid"].as_u64().unwrap() as u32;
     let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
     assert!(!handle.is_null());

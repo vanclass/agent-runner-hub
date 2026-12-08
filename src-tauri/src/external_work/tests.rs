@@ -11,7 +11,7 @@ fn job(id: impl ToString, affinity: Option<WorkerId>) -> (Arc<Job>, Receiver<Res
 }
 
 fn idle() -> Slot {
-    Slot { phase: Phase::Idle, connection: None, lost: false }
+    Slot { phase: Phase::Idle, connection: None, lost: false, leases: HashSet::new(), surplus: false }
 }
 
 fn ready_schedule() -> Schedule {
@@ -105,6 +105,47 @@ fn affinity_and_cancellation_do_not_skip_the_fifo_head_or_reassign_work() {
 }
 
 #[test]
+fn surplus_leases_survive_unrelated_work_and_only_run_their_affine_head() {
+    let mut state = ready_schedule();
+    for worker in state.workers.values_mut() { worker.leases.insert("draft".into()); }
+    state.queue.push_back(job("unrelated", None).0);
+    assert!(state.acquire(2).is_some());
+    state.release(2, true);
+    state.desired = 1;
+    state.retire_surplus();
+    assert!(state.workers[&2].surplus);
+    assert!(state.reserve_starts().is_empty());
+    state.queue.push_back(job("first", None).0);
+    state.queue.push_back(job("affine", Some(2)).0);
+    assert!(state.acquire(2).is_none());
+    assert_eq!(state.acquire(1).unwrap().key.id, "first");
+    assert!(state.acquire(2).is_none());
+    state.release(1, true);
+    assert!(state.acquire(1).is_none());
+    assert_eq!(state.acquire(2).unwrap().key.id, "affine");
+    state.workers.get_mut(&2).unwrap().leases.clear();
+    state.release(2, true);
+    assert!(matches!(state.workers[&2].phase, Phase::Retiring));
+    assert_eq!(state.live(), 1);
+}
+
+#[test]
+fn losing_the_base_worker_promotes_the_surviving_affine_worker() {
+    let mut state = ready_schedule();
+    for slot in state.workers.values_mut() { slot.leases.insert("settings".into()); }
+    state.desired = 1;
+    state.retire_surplus();
+    assert!(state.workers[&2].surplus);
+    state.queue.push_back(job("lost", Some(1)).0);
+    state.queue.push_back(job("unrelated", None).0);
+    let owner = Arc::new(ExternalWorkManager { schedule: Mutex::new(state), ..ExternalWorkManager::default() });
+    owner.finished(1, None, None);
+    let mut state = owner.schedule.lock().unwrap();
+    assert_eq!(state.acquire(2).unwrap().key.id, "unrelated");
+    assert_eq!(state.workers[&2].leases.len(), 1);
+}
+
+#[test]
 fn simultaneous_settlement_retires_only_the_surplus() {
     let mut state = ready_schedule();
     for id in ["a", "b", "waiting"] { state.queue.push_back(job(id, None).0); }
@@ -134,7 +175,7 @@ fn one_startup_failure_leaves_unrelated_fifo_work_available() {
     let mut state = ready_schedule();
     state.workers.get_mut(&2).unwrap().phase = Phase::Starting;
     state.queue.push_back(job("waiting", None).0);
-    let owner = Arc::new(ExternalWorkManager { schedule: Mutex::new(state), changed: Condvar::new() });
+    let owner = Arc::new(ExternalWorkManager { schedule: Mutex::new(state), ..ExternalWorkManager::default() });
     owner.finished(2, Some(Failure::new(FailureKind::Startup, "Unavailable interpreter")), None);
     let mut state = owner.schedule.lock().unwrap();
     assert_eq!(state.startup_failures, 1);
@@ -159,6 +200,60 @@ fn startup_failure_settles_unsent_jobs_without_respawn_loop() {
     assert!(state.queue.is_empty());
     assert!(state.workers.is_empty());
     assert_eq!(state.startup_failures, 2);
+}
+
+#[test]
+#[ignore = "Requires the normally installed Runner at HUB_RUNNER_ACCEPTANCE_ROOT"]
+fn installed_workers_acquire_workload_and_project_queries_from_one_fifo() {
+    let verified = crate::desktop_terminal::installation::resolve(&std::env::var("HUB_RUNNER_ACCEPTANCE_ROOT").unwrap()).unwrap();
+    let root = verified.root.clone();
+    let owner = Arc::new(ExternalWorkManager::default());
+    owner.remember_installation(verified);
+    owner.configure(&root, 2).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        if owner.schedule.lock().unwrap().workers.values().filter(|slot| matches!(slot.phase, Phase::Idle)).count() == 2 {
+            break;
+        }
+        if std::time::Instant::now() >= deadline {
+            owner.settle();
+            panic!("Two installed Runner management processes did not become ready");
+        }
+        thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let assignments = Arc::new(Mutex::new(Vec::new()));
+    let mut replies = Vec::new();
+    let methods = ["workload.scopes", "workload.scopes", "workload.scopes", "project.projects.list",
+        "project.operations.get", "workload.scopes"];
+    for (i, method) in methods.into_iter().enumerate() {
+        let (reply, receive) = channel(1);
+        let log = assignments.clone();
+        let updates = Channel::new(move |body: tauri::ipc::InvokeResponseBody| {
+            let update: serde_json::Value = body.deserialize().unwrap();
+            if update["kind"] == "assigned" { log.lock().unwrap().push((i, update["workerId"].as_u64().unwrap())); }
+            Ok(())
+        });
+        let key = JobKey { id: i.to_string(), owner: "mixed".into() };
+        let params = if method == "project.operations.get" { json!({"operation_id": "hub-fixture-unregistered-operation"}) }
+            else { json!({}) };
+        let request = Request { method: method.into(), params, affinity: None, include_methods: false };
+        owner.enqueue(Arc::new(Job::new(key, request, None, updates, reply))).unwrap();
+        replies.push(receive);
+    }
+    let results: Vec<_> = replies.into_iter().map(|mut reply| reply.blocking_recv().unwrap()).collect();
+    assert_eq!(owner.settle(), Some(true));
+    let assigned = assignments.lock().unwrap();
+    assert_eq!(assigned.iter().map(|(i, _)| *i).collect::<Vec<_>>(), [0, 1, 2, 3, 4, 5]);
+    assert_eq!(assigned.iter().map(|(_, worker)| *worker).collect::<BTreeSet<_>>().len(), 2);
+    for (i, result) in results.into_iter().enumerate() {
+        let response = result.unwrap().response;
+        if i == 4 {
+            assert_eq!(response["outcome"], "rejected");
+            assert_eq!(response["diagnostic"]["failure_code"], "PROJECT_MANAGEMENT_OPERATION_UNKNOWN");
+        } else {
+            assert_eq!(response["outcome"], "success");
+        }
+    }
 }
 
 #[test]

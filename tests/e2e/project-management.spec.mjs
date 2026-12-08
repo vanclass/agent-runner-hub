@@ -1,13 +1,23 @@
 import { test, expect } from '../../.project-config/managed/web-app-testing/fixture.mjs';
 
-async function openManagement(page, interactive = false, eventOnly = false, requestFailure, activity = [], renamed = false) {
-  await page.addInitScript(({ interactive, eventOnly, requestFailure, activity, renamed }) => {
+async function openManagement(page, interactive = false, eventOnly = false, requestFailure, activity = [], renamed = false,
+  nested = false) {
+  await page.addInitScript(({ interactive, eventOnly, requestFailure, activity, renamed, nested }) => {
     const listeners = new Map(), callbacks = new Map(), requests = [];
     const workspace = { owner: 'Workspace' };
     const original = { owner: 'Project', project: 'Game', registration_id: 'a'.repeat(32) };
     const other = { owner: 'Project', project: 'Other', registration_id: 'b'.repeat(32) };
     const current = [{ ...original, project: 'Renamed' }, workspace, other];
     let callback = 0, connected = 0, conflict = false, settled = true;
+    let worker = 1;
+    let settingsDone = false;
+    const nestedView = busy => ({ draft_id: 'settings', interaction_id: 'nested-action', busy, closed: false,
+      path: [], screen: 'child', entries: busy ? [] : [row('verify', 'Verify settings')] });
+    const assignments = [], retained = new Map(), lost = new Set();
+    const qualified = ['projects.list', 'projects.order.capture', 'projects.order.apply', 'settings.open',
+      'settings.invoke', 'settings.cancel_action', 'registration.open', 'registration.view', 'registration.invoke',
+      'registration.submit', 'registration.back', 'operations.list', 'operations.get', 'operations.cancel']
+      .map(method => 'project.' + method);
     const row = (id, label, props = {}) => ({ id, label, kind: 'execute', enabled: true, ...props });
     let view = { draft_id: 'draft', interaction_id: 'review', review_id: 'review', kind: 'new',
       screen: 'new_project_review', phase: 'new_project_review', busy: false, closed: false, review: { project_id: 'Fresh' },
@@ -30,22 +40,32 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
       state: 'running', terminal: false, cancellable: true, elapsed_seconds: 1.5,
     };
     function emit(record, event = 'project-management-event') {
+      if (record && event === 'project-management-event') {
+        record = { workerId: worker, ...record };
+        if (record.kind === 'failure') {
+          lost.add(record.workerId);
+          if (record.workerId === worker) worker++;
+        }
+        if (record.record?.operation?.terminal) {
+          retained.set(JSON.stringify([record.workerId, record.record.operation_id]), record.record.operation);
+        }
+      }
       for (const [id, args] of listeners) {
         if (args.event === event) callbacks.get(args.handler)?.({ id, payload: record });
       }
     }
     const response = (result, outcome = 'success', diagnostic) => ({ type: 'response', result, outcome, diagnostic });
-    function terminal() {
+    function terminal(origin = worker) {
       settled = true;
       view = { ...view, operation_id: 'attempt', interaction_id: 'attempt', busy: false, closed: true,
         result: { project_id: 'Fresh' }, entries: [] };
-      emit({ kind: 'event', record: { event: 'completion', operation_id: 'attempt', draft_id: 'draft',
+      emit({ kind: 'event', workerId: origin, record: { event: 'completion', operation_id: 'attempt', draft_id: 'draft',
         interaction_id: 'attempt', action: 'start', operation: { ...operation, action: 'start', terminal: true,
           state: 'completed', outcome: 'success', result: view.result } } });
     }
     window.isTauri = true;
     let destination;
-    window.managementFixture = { requests, emit, terminal, updates: [], settle() { settled = true; },
+    window.managementFixture = { requests, assignments, emit, terminal, updates: [], settle() { settled = true; },
       activity, navigateTo(next) {
         destination = next;
         emit(null, 'project-management-destination');
@@ -65,15 +85,20 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
             return next;
           }
           case 'plugin:clipboard-manager|write_text': window.managementFixture.clipboard = args.text; return;
-          case 'project_management_connect':
-            connected++;
-            return ['projects.list', 'projects.order.capture', 'projects.order.apply', 'settings.open',
-              'registration.open', 'registration.view', 'registration.invoke', 'registration.submit', 'registration.back',
-              'operations.list', 'operations.get', 'operations.cancel'];
-          case 'project_management_request': break;
+          case 'project_management_submit': return submit(args);
+          case 'project_management_continue': {
+            const { method, params, workerId, jobId } = args;
+            if (!assignments.some(record => record.workerId === workerId && record.jobId === jobId))
+              throw Error('Continuation missing exact assignment');
+            return rpc(method, params);
+          }
+          case 'project_management_cancel': return false;
+          case 'project_management_release_order': return null;
           default: throw Error(command);
         }
-        const { method, params } = args;
+      },
+    };
+    async function rpc(method, params) {
         requests.push([method, params]);
         switch (method) {
           case 'projects.list': return response({ projects: view.result ?
@@ -83,13 +108,21 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
           case 'projects.order.apply':
             conflict = true;
             return response(undefined, 'failed', { failure_code: 'RUNNER_CONFIG_PROJECT_ORDER_CONFLICT' });
-          case 'settings.open': return response({ draft_id: 'settings', path: [], screen: 'child', entries: [
+          case 'settings.open': return nested ? response(nestedView(false)) :
+            response({ draft_id: 'settings', path: [], screen: 'child', entries: [
             row('project_type', 'Project Type', { kind: 'expand',
               field: { id: 'project_type', type: 'string', value: 'General', editable: false } }),
             row('child', 'Child option', { enabled: false, kind: 'disabled', field: { id: 'child', type: 'boolean',
               value: false, editable: false, dependencies: { parent_setting: 'parent', requires: ['required'],
                 conflicts: ['conflicting'], exclusive: true, creation_only: true } } }),
-          ] });
+            ] });
+          case 'settings.invoke': return response(nestedView(true), 'accepted');
+          case 'settings.view': return response(nestedView(!settingsDone));
+          case 'settings.cancel_action':
+            settingsDone = true;
+            emit({ kind: 'event', workerId: 2, record: { draft_id: 'settings', interaction_id: 'nested-action',
+              event: 'completion', outcome: 'cancelled' } });
+            return response(nestedView(false), 'accepted');
           case 'operations.list': return response({ operations: activity.map(({ detail, ...summary }) => summary) });
           case 'registration.open':
             return response(connected === 1 ? view : { ...view, kind: 'link', draft_id: 'fresh', interaction_id: 'recovery',
@@ -165,7 +198,7 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
               emit({ kind: 'event', record: { event: 'progress', operation_id: 'attempt', draft_id: 'draft',
                 stage, elapsed_seconds, interaction_id: 'attempt' } });
             }
-            if (eventOnly === 'early') terminal();
+            if (eventOnly === 'early' || eventOnly === 'reply-first') terminal();
             return response({ draft_id: 'draft', interaction_id: 'attempt', operation_id: 'attempt' }, 'accepted');
           case 'operations.get': {
             const retained = activity.find(item => item.request_id === params.operation_id);
@@ -192,10 +225,43 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
             return response(view);
           default: throw Error(method);
         }
-      },
-    };
+    }
+    async function submit({ method, params, jobId, updates, workerId = nested && method === 'settings.open' ? 2 : worker }) {
+      assignments.push({ method, params, workerId, jobId });
+      updates.onmessage({ kind: 'queued' });
+      await Promise.resolve();
+      updates.onmessage({ kind: 'assigned', workerId });
+      if (method === 'projects.list') connected = Math.max(connected, worker);
+      const initial = await rpc(method, params);
+      const result = { workerId, response: initial, methods: method === 'projects.list' ? qualified : undefined };
+      if (initial.outcome !== 'accepted') return result;
+      if (eventOnly !== 'reply-first') updates.onmessage({ kind: 'accepted', workerId, response: initial });
+      const id = initial.result.operation_id;
+      let sent = false;
+      while (!lost.has(workerId)) {
+        if (!id) {
+          const draft = (await rpc('settings.view', { draft_id: initial.result.draft_id })).result;
+          if (!draft.busy) return { ...result, draft };
+          await new Promise(resolve => setTimeout(resolve, 100));
+          continue;
+        }
+        const event = retained.get(JSON.stringify([workerId, id]));
+        const receipt = event ? response({ operation: event }) : eventOnly ? undefined
+          : await rpc('operations.get', { operation_id: id });
+        if (receipt?.result.operation.terminal) {
+          return { ...result, operation: receipt.result.operation,
+            draft: (await rpc('registration.view', { draft_id: initial.result.draft_id })).result };
+        }
+        if (receipt && !sent) {
+          updates.onmessage({ kind: 'progress', workerId, response: receipt });
+          sent = true;
+        }
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+      return { ...result, followFailure: { kind: 'process_exit', detail: 'Originating Runner exited' } };
+    }
     window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
-  }, { interactive, eventOnly, requestFailure, activity, renamed });
+  }, { interactive, eventOnly, requestFailure, activity, renamed, nested });
   await page.goto('/?project-management');
   await expect(page.getByRole('button', { name: renamed ? 'Renamed' : 'Game', exact: true })).toBeEnabled();
 }
@@ -236,11 +302,11 @@ for (const outcome of ['rejected', 'unsent', 'unverified']) {
       await page.getByRole('button', { name: 'Connect to Runner', exact: true }).click();
       await expect(page.getByRole('button', { name: 'Refresh activity' })).toBeEnabled();
       await page.evaluate(() => {
-        window.managementFixture.terminal();
-        window.managementFixture.terminal();
+        window.managementFixture.terminal(1);
+        window.managementFixture.terminal(1);
       });
       await expect.poll(latest).toMatchObject({ requestFailures: [],
-        results: [{ operationId: 'attempt', outcome: 'success', effect: 'create' }] });
+        results: [{ operationId: JSON.stringify([1, 'attempt']), outcome: 'success', effect: 'create' }] });
       const observed = await page.evaluate(() => ({
         results: window.managementFixture.updates.flatMap(update => update.results),
         executionCalls: window.managementFixture.requests.filter(([method]) => method === 'registration.invoke').length,
@@ -450,7 +516,7 @@ test('keeps an interrupted attempt unverified and opens Link recovery without mu
   expect(requests.filter(([method]) => method === 'registration.open').at(-1)[1]).toEqual({ kind: 'link' });
 });
 
-for (const timing of ['early', 'late']) {
+for (const timing of ['early', 'late', 'reply-first']) {
   test(`settles an exact registration from the Runner event (${timing})`, async ({ page }) => {
     await page.clock.install();
     await openManagement(page, false, timing);
@@ -473,3 +539,25 @@ for (const timing of ['early', 'late']) {
     expect(methods.filter(method => method === 'projects.list')).toHaveLength(2);
   });
 }
+
+test('Worker loss preserves another Worker’s live Settings interaction and routes its cancellation directly', async ({ page }) => {
+  await openManagement(page, false, false, undefined, [], false, true);
+  await page.getByRole('button', { name: 'Game', exact: true }).click();
+  await page.getByRole('button', { name: 'Verify settings' }).click();
+  await expect(page.getByRole('button', { name: 'Cancel action' })).toBeVisible();
+  await show(page, 'new');
+  await page.getByRole('button', { name: 'Start creation' }).click();
+  const row = page.locator('[data-operation-id="attempt"]');
+  await expect(row.getByRole('button', { name: 'Cancel operation' })).toBeVisible();
+  await page.evaluate(() => {
+    window.managementFixture.terminal(2);
+    window.managementFixture.emit({ kind: 'failure', workerId: 1, failure: { kind: 'process_exit', detail: 'Worker exited' } });
+  });
+  await expect(row).toHaveAttribute('data-operation-outcome', 'unverified');
+  await show(page, 'management');
+  await page.getByRole('button', { name: 'Cancel action' }).click();
+  await expect(page.getByRole('button', { name: 'Verify settings' })).toBeEnabled();
+  const assignments = await page.evaluate(() => window.managementFixture.assignments);
+  expect(assignments.filter(({ method }) => method.startsWith('settings.')).map(({ method, workerId }) =>
+    [method, workerId])).toEqual([['settings.open', 2], ['settings.invoke', 2]]);
+});

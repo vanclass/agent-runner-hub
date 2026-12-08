@@ -60,7 +60,7 @@ export function ProjectActivityOverview({ model, openDetails }: {
         const { operation } = attempt;
         if (!attempt.detailed && !model.projects.some(project => project.owner === 'Project' &&
           operation.registration_id && project.registration_id === operation.registration_id)) {
-          void model.observer.fillLatest(operation.request_id);
+          void model.observer.fillLatest(attempt.key);
         }
       }
     }
@@ -71,7 +71,7 @@ export function ProjectActivityOverview({ model, openDetails }: {
       const needsReason = projectFailure(outcome) &&
         (!diagnostic?.actual_result || !diagnostic.recommended_next_action);
       if ((operation.terminal && !operation.outcome) || needsReason) {
-        void model.observer.fillLatest(operation.request_id);
+        void model.observer.fillLatest(attempt.key);
       }
     }
   });
@@ -108,7 +108,7 @@ export function ProjectActivityOverview({ model, openDetails }: {
               {diagnostic && <DiagnosticDetails diagnostic={diagnostic} />}
               {attempt.requirement?.requirement && <p role="status">{String(attempt.requirement.requirement.message ??
                 t('project.actionRequired'))}</p>}
-              <button onClick={() => openDetails(operation.request_id)}>{t('project.diagnostics')}</button>
+              <button onClick={() => openDetails(attempt.key)}>{t('project.diagnostics')}</button>
             </div>
           : null}
       </li>];

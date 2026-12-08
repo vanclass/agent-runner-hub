@@ -69,7 +69,8 @@ export async function runProbe(args, { smoke = false } = {}) {
       workloadActionsCase(runnerRoot, 'recovered-direct-run-tab-zip', verifyRecoveredDirectZip),
       projectManagementCase(runnerRoot), projectManagementCase(runnerRoot, false),
       projectManagementCase(runnerRoot, true, true), projectManagementCase(runnerRoot, true, false, true),
-      projectManagementCase(runnerRoot, true, false, false, { rename: true }));
+      projectManagementCase(runnerRoot, true, false, false, { rename: true }),
+      projectManagementCase(runnerRoot, true, false, false, { cancel: true }));
     for (const mode of ['background', 'minimized', 'tray', 'disabled']) {
       cases.push(runnerToastCase(runnerRoot, root, mode));
     }

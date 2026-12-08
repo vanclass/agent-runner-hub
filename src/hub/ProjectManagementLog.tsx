@@ -4,7 +4,7 @@ import { copyManagementText, DiagnosticDetails, evidenceText, ResultEvidence } f
 import { elapsedLabel, operationLabel, outcomeLabel, progressLabel } from './ProjectOperationDetails';
 import type { ManagementEvent, Operation } from './projectManagement';
 
-type Row = { operation: Operation; events: ManagementEvent[] };
+type Row = { key: string; operation: Operation; events: ManagementEvent[] };
 export function ProjectManagementLog({ rows, shown, onShow, selected, onSelect }: {
   rows: Row[]; shown: boolean; onShow: (shown: boolean) => void;
   selected?: string; onSelect: (id: string) => void;
@@ -16,7 +16,7 @@ export function ProjectManagementLog({ rows, shown, onShow, selected, onSelect }
   const drag = useRef<{ y: number; height: number }>();
   const describe = (item: Operation) =>
     [item.project, operationLabel(item.operation, t)].filter(Boolean).join(' · ');
-  const row = rows.find(item => item.operation.request_id === selected) ?? rows.at(-1);
+  const row = rows.find(item => item.key === selected) ?? rows.at(-1);
   const operation = row?.operation;
   const events = row?.events.length ? row.events : [operation?.last_progress, operation?.last_checkpoint]
     .filter((item): item is ManagementEvent => item != null);
@@ -44,10 +44,10 @@ export function ProjectManagementLog({ rows, shown, onShow, selected, onSelect }
         {shown ? '▾' : '▸'} {t('project.log')}
       </button>
       {shown && <>
-        <select aria-label={t('project.operationsMenu')} value={operation?.request_id ?? ''}
+        <select aria-label={t('project.operationsMenu')} value={row?.key ?? ''}
           onChange={event => { onSelect(event.target.value); setCopy(undefined); }}>
           {!rows.length && <option value="">{t('project.noOperations')}</option>}
-          {rows.map(({ operation: item }) => <option key={item.request_id} value={item.request_id}>
+          {rows.map(({ key, operation: item }) => <option key={key} value={key}>
             {describe(item)} · {outcomeLabel(item.outcome ?? item.state, t)}
           </option>)}
         </select>

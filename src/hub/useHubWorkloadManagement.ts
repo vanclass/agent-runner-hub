@@ -103,6 +103,7 @@ export function useHubWorkloadManagement(log: HubLog, dispatch: DispatchNotifica
     const stopped = await invoke<boolean | null>('external_work_settle');
     if (stopped === false) await log.record({ component: 'workload', operation: 'shutdown', runner: '',
       target: '', expected: 'confirmed-outcome', actual: 'outcome_unknown', code: '', nextAction: 'inspect-workload-management-log' });
+    return stopped;
   }, [log]);
   return settle;
 }

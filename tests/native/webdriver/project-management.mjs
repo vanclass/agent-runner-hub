@@ -12,6 +12,7 @@ import { commandMs, startupMs, subagentCompletionMs } from '../../../tools/nativ
 import { HubActions } from './hub-actions.mjs';
 import { readyHub } from './probe.mjs';
 import { watchObservations } from './runner-flow.mjs';
+import { managementChildren, setExternalCount } from './workload-management.mjs';
 
 const exec = promisify(execFile);
 const label = 'project-management';
@@ -67,9 +68,38 @@ async function holdQueue({ root, python }) {
   };
 }
 
+async function watchProjectRequests(browser) {
+  await browser.execute(() => {
+    if (window.projectProbe) return;
+    const native = window.__TAURI_INTERNALS__;
+    const callbacks = native.callbacks;
+    const set = callbacks.set;
+    const probe = window.projectProbe = { drafts: {}, operations: {}, requests: [] };
+    callbacks.set = function(id, callback) {
+      return set.call(this, id, reply => {
+        if (reply?.response?.domain === 'project' && Number.isInteger(reply.workerId)) {
+          const view = reply.draft ?? reply.response.result;
+          if (view?.draft_id) probe.drafts[view.draft_id] = { worker: reply.workerId, view };
+          if (reply.operation) probe.operations[reply.operation.request_id] = reply.operation;
+          probe.requests.push({ id: reply.response.id, worker: reply.workerId,
+            outcome: reply.response.outcome, followFailure: reply.followFailure?.kind });
+        }
+        return callback(reply);
+      });
+    };
+  });
+}
+
 function request(browser, method, params = {}) {
-  return browser.execute(({ method, params }) => window.__TAURI_INTERNALS__.invoke('project_management_request',
-    { method, params }), { method, params });
+  return browser.execute(async ({ method, params }) => {
+    const native = window.__TAURI_INTERNALS__;
+    const workerId = params.draft_id ? window.projectProbe.drafts[params.draft_id]?.worker : undefined;
+    const callback = native.transformCallback(({ end }) => { if (end) native.unregisterCallback(callback); });
+    const reply = await native.invoke('project_management_submit',
+      { method, params, workerId, jobId: crypto.randomUUID(), updates: '__CHANNEL__:' + callback })
+      .catch(error => { throw new Error(method + ': ' + (error?.detail ?? String(error))); });
+    return reply.response;
+  }, { method, params });
 }
 async function visible(browser) {
   return browser.execute(() => window.__TAURI_INTERNALS__.invoke('plugin:window|is_visible'));
@@ -83,6 +113,9 @@ async function waitForSettings(browser, condition, description, timeout = comman
       screen: document.querySelector('[data-settings-screen]')?.dataset.settingsScreen,
       draft: document.querySelector('[data-draft-id]')?.dataset.draftId,
       selected: document.querySelector('.management-projects [aria-current]')?.textContent,
+      registration: [...document.querySelectorAll('[data-registration-draft]')]
+        .map(node => [node.dataset.registrationScreen, node.dataset.registrationInteraction, node.getAttribute('aria-busy')]),
+      requests: window.projectProbe?.requests.slice(-4),
       feedback: [...document.querySelectorAll('.project-management [role="alert"], .management-feedback [role="status"]')]
         .map(node => node.textContent),
     }));
@@ -110,12 +143,73 @@ async function openRenameManagement(browser) {
   await hub.dom.click('[data-menu-item="project-management"]');
   await hub.wait(async () => (await browser.getWindowHandles()).includes(label), 'Project Management did not open');
   await browser.switchToWindow(label);
+  await watchProjectRequests(browser);
   await waitForSettings(browser, () => hub.dom.state('.management-projects button:not(:disabled)'),
     'Fresh Project Management connection did not load Projects', startupMs);
   return hub;
 }
 
-async function exerciseRename(browser) {
+async function verifyDraftThroughResize(browser, pid) {
+  const hub = await openRenameManagement(browser);
+  const { result: draft } = await request(browser, 'settings.open', { owner: 'Workspace' });
+  const worker = await browser.execute(id => window.projectProbe.drafts[id]?.worker, draft.draft_id);
+  assert.ok(Number.isInteger(worker));
+  await browser.closeWindow();
+  await browser.switchToWindow('main');
+  await hub.wait(async () => (await managementChildren(pid)).length === 2, 'Default management pool did not start');
+  await setExternalCount(hub, 1);
+  await hub.wait(async () => (await managementChildren(pid)).length === 1, 'The unowned Worker did not retire');
+  const workload = await browser.execute(() => {
+    const native = window.__TAURI_INTERNALS__;
+    const callback = native.transformCallback(({ end }) => { if (end) native.unregisterCallback(callback); });
+    return native.invoke('workload_management_submit', {
+      jobId: crypto.randomUUID(), method: 'workload.inventory',
+      params: { scope: { kind: 'direct-run' }, view: 'export' }, updates: '__CHANNEL__:' + callback,
+    }).catch(error => { throw new Error(error?.detail ?? String(error)); });
+  });
+  assert.equal(workload.workerId, worker);
+  assert.equal(workload.response.outcome, 'success');
+  await setExternalCount(hub, 2);
+  await hub.wait(async () => (await managementChildren(pid)).length === 2, 'The pool did not grow');
+  await openRenameManagement(browser);
+  assert.equal((await request(browser, 'settings.view', { draft_id: draft.draft_id })).result.draft_id, draft.draft_id);
+  assert.equal((await request(browser, 'settings.discard', { draft_id: draft.draft_id })).result.closed, true);
+  await browser.switchToWindow('main');
+  return { worker, retainedDraft: draft.draft_id, sameWorkerWorkloadQuery: true };
+}
+
+async function verifyApplyCancellation(browser, hub, installation, chooseApply, project) {
+  const release = await holdQueue(installation);
+  try {
+    await chooseApply();
+    let operationId;
+    await hub.wait(async () => {
+      operationId = await browser.execute(() => {
+        const details = document.querySelector('.management-content details.management-operations');
+        if (!details) return;
+        details.open = true;
+        const button = [...details.querySelectorAll('button')].find(node =>
+          node.textContent === 'Cancel operation' && !node.disabled);
+        if (!button) return;
+        const id = details.querySelector('[data-operation-id]')?.dataset.operationId;
+        if (id) button.click();
+        return id;
+      });
+      return operationId;
+    }, 'Runner did not expose cancellation for the waiting Apply');
+    let receipt;
+    await hub.wait(async () => {
+      receipt = await browser.execute(id => window.projectProbe.operations[id], operationId);
+      return receipt?.terminal;
+    }, 'The originating Worker did not settle cancellation');
+    assert.equal(receipt.outcome, 'cancelled');
+    const { result: { projects } } = await request(browser, 'projects.list');
+    assert.ok(projects.some(item => item.owner === 'Project' && item.project === project));
+    return { operation: operationId, outcome: receipt.outcome, originalProject: project };
+  } finally { await release(); }
+}
+
+async function exerciseRename(browser, cancellationInstallation) {
   const hub = await openRenameManagement(browser);
   const from = 'Game', to = 'RenamedGame';
   const { result: { projects } } = await request(browser, 'projects.list');
@@ -150,6 +244,9 @@ async function exerciseRename(browser) {
     button.click();
     return true;
   }, setting('review')), { timeout: commandMs, timeoutMsg: 'Settings Review did not become available' });
+  if (cancellationInstallation) {
+    return verifyApplyCancellation(browser, hub, cancellationInstallation, () => choose('apply'), from);
+  }
   await choose('apply');
   let summary;
   await waitForSettings(browser, async () => {
@@ -167,16 +264,19 @@ async function exerciseRename(browser) {
   return { from, to, operation: summary.request_id, sequence: summary.sequence, checkpoint: checkpoint.boundary };
 }
 
-export function projectManagementCase(installed, isolated = true, partial = false, diagnostic = false, { rename = false } = {}) {
+export function projectManagementCase(installed, isolated = true, partial = false, diagnostic = false,
+  { rename = false, cancel = false } = {}) {
   let installation;
   return defineNativeCase({
-    id: rename ? 'project-management-rename' : diagnostic ? 'project-management-diagnostic' : partial ? 'project-management-partial' :
+    id: cancel ? 'project-management-cancel' : rename ? 'project-management-rename' :
+      diagnostic ? 'project-management-diagnostic' : partial ? 'project-management-partial' :
       isolated ? 'project-management' : 'project-management-installed',
     // Selecting the notification intentionally activates its secondary window.
     presentation: diagnostic ? 'focus-required' : 'background',
     configuredRunnerProfile: true,
     ...(diagnostic ? { settle: async () => ({ nativeInputIssued: false }) } : {}),
     ...(rename ? {
+      concurrent: true,
       async afterRestart(browser, prior) {
         const hub = await openRenameManagement(browser);
         const row = '.project-activity-list [data-operation-id=' + JSON.stringify(prior.operation) + ']';
@@ -186,7 +286,7 @@ export function projectManagementCase(installed, isolated = true, partial = fals
         }, [row, prior.to]), 'Fresh connection did not associate the durable rename operation');
         return { project: prior.to, operation: prior.operation, outcome: 'success' };
       },
-    } : isolated && !partial && !diagnostic ? {
+    } : isolated && !partial && !diagnostic && !cancel ? {
       async afterRestart(browser, prior) {
         const exited = await operationOwner(installation, prior.operation);
         assert.deepEqual(exited.identity, prior.managementProcess);
@@ -210,9 +310,15 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       const result = await hub.verifyInstallation();
       assert.equal(result.rejection, null, JSON.stringify(result));
     },
-    async run(browser) {
-      if (rename) return exerciseRename(browser);
+    async run(browser, context) {
+      if (cancel) return exerciseRename(browser, installation);
+      if (rename) {
+        const { pid } = await context.snapshot();
+        const resize = await verifyDraftThroughResize(browser, pid);
+        return { ...await exerciseRename(browser), resize };
+      }
       const hub = new HubActions(browser);
+      if (isolated && !partial && !diagnostic) await hub.settings.edit('closeBehavior', 'tray');
       if (partial || diagnostic) {
         await hub.settings.openMenu('work');
         await hub.dom.click('[data-menu-item="desktop-notification-settings"]');
@@ -234,6 +340,7 @@ export function projectManagementCase(installed, isolated = true, partial = fals
           timeout: commandMs, timeoutMsg: 'Project menu did not open a secondary WebView',
         });
         await browser.switchToWindow(label);
+        await watchProjectRequests(browser);
         await waitForSettings(browser, () => browser.execute(page => {
           const main = document.querySelector('[data-project-screen="' + page + '"]');
           return !!(main && (main.querySelector(page === 'management' ? '.management-projects button:not(:disabled)' :
@@ -242,7 +349,7 @@ export function projectManagementCase(installed, isolated = true, partial = fals
         }, page), 'Project destination did not render: ' + page, startupMs);
         const error = await browser.execute(() => document.querySelector('.management-feedback [role="alert"]')?.textContent);
         assert.equal(error ?? '', '');
-        assert.equal(await visible(browser), true);
+        await hub.wait(() => visible(browser), 'Project Management did not become visible for ' + page);
       };
       const hubIdentity = () => browser.execute(() => ({
         tabs: [...document.querySelectorAll('.runner-row[data-runner-id]')].map(row => row.dataset.runnerId),
@@ -296,7 +403,7 @@ export function projectManagementCase(installed, isolated = true, partial = fals
         await hub.dom.click('.project-connection-screen .project-return');
         await hub.wait(() => browser.execute(() => !!document.querySelector('#project-activity-heading')),
           'Unlink did not return to Project Management');
-        return { projects: list.length, layouts, protocol: 'runner.project-management.v1' };
+        return { projects: list.length, layouts, protocol: 'runner.management.v1' };
       }
 
       const game = list.find(item => item.owner === 'Project' && item.project === 'Game');
@@ -306,7 +413,7 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       await hub.dom.changeValue('.management-projects input[type="search"]', 'Other');
       assert.deepEqual(await rendered(), [key(other)]);
       await hub.dom.changeValue('.management-projects input[type="search"]', '');
-      assert.equal(await hub.dom.drag(projectRow(game), projectRow(other)), true);
+      assert.equal(await hub.dom.drag(projectRow(game), projectRow(other)), true, 'The Project order drag was not delivered');
       await browser.waitUntil(async () => (await rendered()).indexOf(key(game)) > (await rendered()).indexOf(key(other)),
         { timeout: commandMs, timeoutMsg: 'Complete Project order was not returned' });
       assert.deepEqual(await rendered(), (await request(browser, 'projects.list')).result.projects.map(key));
@@ -349,7 +456,7 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       const registration = ':is(.project-wizard, .project-connection-screen):not([hidden]) [data-registration-draft]';
       const registrationView = async () => {
         const draft = await browser.execute(selector => document.querySelector(selector).dataset.registrationDraft, registration);
-        return (await request(browser, 'registration.view', { draft_id: draft })).result;
+        return browser.execute(id => window.projectProbe.drafts[id]?.view, draft);
       };
       async function registrationStep(selector, hide = false, expected = 'success') {
         const previous = await registrationView();
@@ -373,10 +480,10 @@ export function projectManagementCase(installed, isolated = true, partial = fals
         const view = await registrationView();
         assert.equal(view.draft_id, previous.draft_id);
         assert.equal(view.interaction_id, view.operation_id);
-        const { result: { operation } } = await request(browser, 'operations.get', { operation_id: view.operation_id });
+        const operation = await browser.execute(id => window.projectProbe.operations[id], view.operation_id);
         assert.equal(operation.request_id, view.operation_id);
         assert.equal(operation.draft_id, view.draft_id);
-        assert.equal(operation.terminal, true);
+        assert.equal(operation.terminal, true, 'Registration advanced without its terminal receipt');
         assert.equal(operation.outcome, expected, JSON.stringify({
           selector, screen: view.screen, guidance: view.guidance, diagnostic: operation.diagnostic,
         }));
@@ -404,7 +511,8 @@ export function projectManagementCase(installed, isolated = true, partial = fals
           const info = await registrationStep('.project-wizard:not([hidden]) [data-step="1"]');
           assert.equal(info.phase, 'link_existing_project_information');
           assert.equal(info.project_id, 'linked');
-          assert.equal((await hub.dom.state('.project-wizard:not([hidden]) [data-step="6"]')).disabled, true);
+          assert.equal((await hub.dom.state('.project-wizard:not([hidden]) [data-step="6"]')).disabled, true,
+            'The unreached Link step became available');
           await selectRegistration('continue');
         }
         await selectRegistration(folderId(path.join(installation.root, 'sources')));
@@ -430,7 +538,7 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       await open();
       await hub.dom.click(projectRow(linked) + ' button');
       await openRegistration('unlink');
-      assert.equal((await registrationView()).selection_executes, true);
+      assert.equal((await registrationView()).selection_executes, true, 'Unlink did not expose its executing selection');
       await selectRegistration('linked');
       assert.ok(!(await checkRegistrationList()).some(item => item.project === 'linked'));
       await openRegistration('reconnect');
@@ -571,7 +679,8 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       assert.equal(await browser.execute(() => document.querySelector('.management-projects [aria-current="true"]')
         .textContent.trim()), 'Game');
       await click('.project-return');
-      assert.equal(await browser.execute(() => !!document.querySelector('#project-activity-heading')), true);
+      await hub.wait(() => browser.execute(() => !!document.querySelector('#project-activity-heading')),
+        'Project Settings did not return to latest activity');
       await browser.waitUntil(() => browser.execute(id => {
         const row = [...document.querySelectorAll('[data-operation-id]')].find(node => node.dataset.operationId === id);
         return row?.dataset.operationTerminal === 'true' && row.dataset.operationOutcome === 'success';
