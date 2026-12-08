@@ -19,12 +19,12 @@ const fixture = fileURLToPath(new URL('./workload-management-fixture.py', import
 const discovery = '.workload-filters select[aria-label="Discovery"]';
 const warning = 'details.workload-incomplete';
 
-export function workloadFixture(root) {
+export function workloadFixture(root, { timeout = startupMs } = {}) {
   const identity = 'hub-probe-' + randomUUID().replaceAll('-', '') + '-long-workload-identity';
   const python = root && path.join(root, 'local/runtime/python-env/Scripts/python.exe');
   return async (operation, ...args) => JSON.parse((await exec(
     python, ['-I', '-B', fixture, root, identity, ...(operation ? [operation, ...args] : [])],
-    { timeout: startupMs, windowsHide: true })).stdout);
+    { timeout, windowsHide: true })).stdout);
 }
 
 export async function writeExportPayload(directory, megabytes) {
@@ -85,13 +85,14 @@ export async function press(browser, parent, text) {
   }, parent, text);
 }
 
-async function capture(browser, name) {
+export async function capture(browser, name) {
   const snapshot = await browser.execute(() => {
     const main = document.querySelector('.workload-management');
     const box = query => document.querySelector(query)?.getBoundingClientRect().toJSON();
     const list = document.querySelector('.workload-list');
     const action = document.querySelector('.workload-action-status');
     return { theme: main.dataset.theme, viewport: [innerWidth, innerHeight], list: box('.workload-list'),
+      internalHeading: !!main.querySelector('.workload-header, h1'),
       toolbar: box('.workload-toolbar'), selection: box('.workload-selection-count'), log: box('.workload-log'),
       action: box('.workload-action-status'), confirmation: box('.workload-dialog[open]'),
       horizontalOverflow: [main, list, action, document.querySelector('.workload-log-detail')]
@@ -721,7 +722,7 @@ export async function waitForAction(hub, status) {
   return { banner, diagnostics, prompts };
 }
 
-async function runCandidateBatch(hub, root, open, action, identities) {
+export async function runCandidateBatch(hub, root, open, action, identities) {
   const { browser } = hub;
   await browser.switchToWindow('main');
   const before = await hub.tabs.inventory();
@@ -740,10 +741,11 @@ async function runCandidateBatch(hub, root, open, action, identities) {
       'Batch candidate was not selected: ' + identity);
   }
   const recovery = action === 'recover';
-  await additional(browser, recovery ? 'Recover' : 'Reissue');
+  const settlement = action === 'settle';
+  await additional(browser, recovery ? 'Recover' : settlement ? 'Force Publish' : 'Reissue');
   if (!await hub.dom.state('.workload-log-list')) await hub.dom.click('.workload-log-bar button');
   const prompts = [];
-  const outcome = recovery ? 'recovered' : 'allocated';
+  const outcome = recovery ? 'recovered' : settlement ? 'settled' : 'allocated';
   await hub.wait(async () => {
     const choice = '.workload-confirmation[aria-busy="false"] .workload-confirm-choice:enabled';
     if (await hub.dom.state(choice)) {
@@ -753,9 +755,27 @@ async function runCandidateBatch(hub, root, open, action, identities) {
       await hub.dom.click(choice);
       prompts.push(prompt);
     }
-    return browser.execute(([ids, outcome]) => ids.every(id => Array.from(document.querySelectorAll('.workload-log-list button'))
-      .some(button => button.title === id && button.querySelector('[data-status=' + JSON.stringify(outcome) + ']'))), [identities, outcome]);
-  }, 'Batch ' + action + ' did not settle all candidates');
+    return browser.execute(([ids, outcome, settlement]) => ids.every(id => Array.from(document.querySelectorAll('.workload-log-list > button'))
+      .some(button => {
+        const status = button.querySelector('[data-status]')?.dataset.status;
+        return button.title === id && (settlement
+          ? status && !['pending', 'accepted', 'running', 'decision_required'].includes(status)
+          : status === outcome);
+      })), [identities, outcome, settlement]);
+  }, 'Batch ' + action + ' did not settle all candidates', settlement ? 2 * startupMs : startupMs).catch(async error => {
+    if (!settlement) throw error;
+    const log = await hub.dom.state('.workload-log-list');
+    const confirmation = await hub.dom.state('.workload-confirmation');
+    throw new UnverifiedObservation(error.message + ' ' + JSON.stringify({ log: log?.text, confirmation: confirmation?.text, prompts }));
+  });
+  let rendering;
+  if (settlement) {
+    rendering = [];
+    for (const identity of identities) {
+      await hub.dom.click('.workload-log-list > button[title=' + JSON.stringify(identity) + ']');
+      rendering.push({ identity, detail: (await hub.dom.state('.workload-log-detail'))?.text });
+    }
+  }
   await browser.switchToWindow('main');
   const after = await hub.tabs.inventory();
   assert.equal(after.active, before.active, 'Batch recovery transferred selection in the main Hub');
@@ -766,10 +786,14 @@ async function runCandidateBatch(hub, root, open, action, identities) {
     await hub.tabs.select(tab.id);
     const connection = await visibleConnection(browser, root);
     const native = await hub.observations.snapshot(connection);
-    const receipt = native.features.results.find(result => result.operation === (recovery ? 'recovery.adopt' : 'workload.reissue')
-      && result.phase === 'completed' && result.reply);
-    assert.ok(receipt, 'Destination Runner did not report its exact action result');
-    const identity = recovery ? receipt.reply.reference.session_id : receipt.reply.original_issue_run_id;
+    const observed = native.features.results.filter(result =>
+      result.operation === (recovery ? 'recovery.adopt' : 'workload.' + action));
+    const matching = observed.filter(result => result.phase === 'completed' && result.reply);
+    assert.equal(matching.length, 1, 'Destination Runner must report one final action receipt ' +
+      JSON.stringify({ tab: tab.id, mode: native.observation.run_mode, observed, rendering }));
+    const [receipt] = matching;
+    const identity = recovery ? receipt.reply.reference.session_id
+      : settlement ? receipt.reply.task_number : receipt.reply.original_issue_run_id;
     assert.equal(workSubmissions(native).length, 0);
     receipts.push({ identity, tab: tab.id, receipt: receipt.reply });
   }

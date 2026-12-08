@@ -2,7 +2,7 @@ import { useCallback, useState } from 'react';
 import type { HubText } from './i18n';
 
 export type HubOperation = {
-  id: string; name: HubText; target: string; label: HubText;
+  id: string; name: HubText; target: HubText; label: HubText;
   status: 'pending' | 'running' | 'decision' | 'problem';
   fullTarget?: string;
   progress?: { completed?: number; total?: number };

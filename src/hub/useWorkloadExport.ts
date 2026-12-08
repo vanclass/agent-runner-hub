@@ -136,8 +136,10 @@ export function useWorkloadExport({ run, local }: Operations) {
     return true;
   }
 
-  async function submitBatch(batch: ExportDecision[], strategies: ReadonlyMap<ExportDecision, ExportStrategy>) {
+  async function submitBatch(batch: ExportDecision[], strategies: ReadonlyMap<ExportDecision, ExportStrategy>,
+    confirmed: (items: readonly ExportDecision[]) => void) {
     if (!dismissBatch(batch)) return;
+    confirmed(batch);
     await submitWorkloadBatch(batch, (item, registered) => start(item, strategies.get(item), registered));
   }
 

@@ -33,6 +33,7 @@ import { runnerIssueSubmission, taskTargetRelease } from '../../tests/native/web
 import { taskInterruptCase } from '../../tests/native/webdriver/task-interrupt-resume.mjs';
 import { recoveredTaskCrossProjectExport, taskCrossProjectExport, verifyRecoveredDirectZip } from '../../tests/native/webdriver/task-cross-project-export.mjs';
 import { projectManagementCase } from '../../tests/native/webdriver/project-management.mjs';
+import { workloadSettlementBatchCase } from '../../tests/native/webdriver/workload-settlement-batch.mjs';
 import { externalWorkPoolCase, workloadActionsCase, workloadManagementCase, workloadRunnerBatchesCase, workloadWarningsCase } from '../../tests/native/webdriver/workload-management.mjs';
 import { instanceStorage } from '../../tests/native/webdriver/instance-storage.mjs';
 
@@ -64,6 +65,7 @@ export async function runProbe(args, { smoke = false } = {}) {
       desktopWorkToastZOrderCase, workloadExportToastCase, workloadManagementCase(runnerRoot), externalWorkPoolCase(runnerRoot),
       workloadManagementCase(runnerRoot, 'workload-management-settlement'), workloadWarningsCase(runnerRoot),
       workloadActionsCase(runnerRoot), workloadActionsCase(runnerRoot, 'workload-reissue'), workloadRunnerBatchesCase(runnerRoot),
+      workloadSettlementBatchCase(runnerRoot),
       workloadActionsCase(runnerRoot, 'workload-recovery'), workloadActionsCase(runnerRoot, 'workload-issue-recovery'),
       workloadActionsCase(runnerRoot, 'issue-tab-detach'),
       workloadActionsCase(runnerRoot, 'recovered-direct-run-tab-zip', verifyRecoveredDirectZip),

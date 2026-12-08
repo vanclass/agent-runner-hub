@@ -80,7 +80,7 @@ def seed_task_recovery(closed, payload, source, account):
     store.release(workload, reason="fixture_bound_for_recovery")
 
 
-def seed(root, identity, *, include_settlement, project_only=False, recovery_account=None):
+def seed(root, identity, *, include_settlement, project_only=False, recovery_account=None, settlement_count=0):
     storage = RunnerStoragePaths(root)
     project = "HubActions" + identity[10:22]
     target = {"owner": "Project", "project": project}
@@ -91,7 +91,7 @@ def seed(root, identity, *, include_settlement, project_only=False, recovery_acc
     for path in (scratch, state_root, task_repo):
         if path.exists() or path.resolve() != path or not path.is_relative_to(root):
             raise ValueError(f"Expected a new fixture-owned path: {path}")
-    scratch.mkdir()
+    scratch.mkdir(parents=True)
     record = {"identity": identity, "project": project, "target": target, "scratch": str(scratch),
               "source": str(source), "stateRoot": str(state_root), "taskRepo": str(task_repo)}
     dump_json(scratch / "fixture.json", record)
@@ -116,8 +116,8 @@ def seed(root, identity, *, include_settlement, project_only=False, recovery_acc
     dump_json(scratch / "fixture.json", record)
     if project_only:
         return record
-    if include_settlement or recovery_account:
-        closed.state, payload, _ = native.start(identity)
+    for index in range(settlement_count or int(bool(include_settlement or recovery_account))):
+        closed.state, payload, _ = native.start(identity if not index else f"{identity}-{index}")
         worktree = Path(payload["worktree_path"])
         location = storage.new_task_workload_location(
             payload["repository_namespace"], payload["task_number"], payload["task_workload_id"],
@@ -131,8 +131,10 @@ def seed(root, identity, *, include_settlement, project_only=False, recovery_acc
             (worktree / "a.txt").write_bytes(b"disposable settlement content\n")
         record.update(task=payload["task_number"], workload=location.identity, worktree=str(worktree),
                       targetFolder=location.target_key)
+        if settlement_count:
+            record.setdefault("tasks", []).append({key: record[key] for key in ("task", "workload", "worktree", "targetFolder")})
         dump_json(scratch / "fixture.json", record)
-    if recovery_account:
+    if recovery_account or settlement_count:
         return record
     original = create_issue_run(storage, target, source, 1)
     record["original"] = original.name
@@ -235,6 +237,30 @@ def cleanup(root, storage, record, fresh):
 
 
 def run(root, identity, operation, args):
+    if operation == "seed-settlement-batch":
+        import os
+        from runner.configuration.runner_settings import capture_agent, persist_agent, runner_settings_path
+        from runner.configuration.telegram_credentials import telegram_credentials_path
+        from runner.workload_management.actions import WorkloadActionDiscovery
+
+        credentials = telegram_credentials_path()
+        if (credentials != root / "local/integrations/telegram/credentials.json" or credentials.exists()
+                or os.environ.get("GIT_ALLOW_PROTOCOL") != "file"):
+            raise ValueError("Expected an isolated Runner with absent Telegram credentials and file-only Git transport")
+        registry = root / PROJECT_REGISTRY_PATH
+        if not registry.exists():
+            dump_json(registry, {"projects": {}})
+        # The typed settlement owner needs a selected provider. No provider
+        # account is needed for these local, conflict-free Git candidates.
+        persist_agent(capture_agent(runner_settings_path(root)), "codex")
+
+        record = seed(root, identity, include_settlement=True, settlement_count=2)
+        rows, _, _ = WorkloadActionDiscovery(RunnerStoragePaths(root)).settle(record["target"])
+        selections = {row["workload"]["identity"]: row["selection"] for row in rows if row["eligible"]}
+        for task in record["tasks"]:
+            task["selection"] = selections[task["task"]]
+        print(json.dumps(record))
+        return
     if operation == "check-settlement-notifications":
         status = TelegramNotificationTransport().send(source_checkout_root=root,
             diagnostic_root=root, message_text="", validate_only=True)

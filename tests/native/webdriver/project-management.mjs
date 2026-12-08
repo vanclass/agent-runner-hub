@@ -21,7 +21,7 @@ const company = 'project.metadata.company_name';
 const entry = id => '[data-entry-id=' + JSON.stringify(id) + ']';
 const options = { timeout: startupMs, windowsHide: true };
 
-async function disposableInstallation(installed, profile) {
+export async function disposableInstallation(installed, profile, { configureProject = true } = {}) {
   if (!installed) throw new BlockedPrerequisite('Pass --runner-root for the verified installed Runner.');
   const root = path.join(profile, 'project-fixture');
   await fs.mkdir(root);
@@ -36,7 +36,7 @@ async function disposableInstallation(installed, profile) {
   try {
     await exec(git, ['-C', installed, 'archive', '-o', archive, 'HEAD', '--', 'src', 'tests/support',
       'resources', 'tools', 'docs', '.agent', '.codex', '.gitignore', 'AGENTS.md',
-      'config.json', 'source_topology_contract.json'], { ...options, env });
+      'config.json', 'source_topology_contract.json', '.gpt/instruction/fixed_format_rules.md'], { ...options, env });
     await exec('tar.exe', ['-xf', archive, '-C', root], options);
     await fs.unlink(archive);
     await runGit(['init', '-b', 'main', '--template=']);
@@ -46,7 +46,14 @@ async function disposableInstallation(installed, profile) {
     const packages = path.join(envRoot, 'Lib/site-packages');
     await fs.writeFile(path.join(packages, 'hub-project-fixture.pth'),
       [root, path.join(root, 'src'), path.join(installedEnvironment, 'Lib/site-packages'), ''].join('\n'), { flag: 'wx' });
-    await exec(python, ['-B', '-I', fixture, 'register', root, installed], { ...options, cwd: root, env });
+    if (configureProject) {
+      await exec(python, ['-B', '-I', fixture, 'register', root, installed], { ...options, cwd: root, env });
+    } else {
+      // Inherit the file-only transport fence in every Runner Python process.
+      await fs.writeFile(path.join(packages, 'hub-local-git.pth'),
+        'import os; os.environ.update(GIT_CONFIG_GLOBAL="NUL", GIT_CONFIG_NOSYSTEM="1", GIT_ALLOW_PROTOCOL="file")\n',
+        { flag: 'wx' });
+    }
   } catch (error) {
     throw new BlockedPrerequisite('Could not stage disposable Runner: ' + (error.stderr || error.message));
   }

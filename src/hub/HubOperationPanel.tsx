@@ -52,6 +52,7 @@ function OperationPanel({ rows, dismiss, focusWorkspace }: PanelProps) {
       {Array.from(rows.values(), row => {
         const open = selected?.id === row.id;
         const label = tr(row.label);
+        const target = tr(row.target);
         return <li key={row.id} data-operation-id={row.id} data-status={row.status} onKeyDown={event => {
           if (open && event.key === 'Escape') {
             event.stopPropagation();
@@ -59,17 +60,17 @@ function OperationPanel({ rows, dismiss, focusWorkspace }: PanelProps) {
           }
         }}>
           <button type="button" className="operation-row" aria-expanded={open}
-            title={row.fullTarget ?? row.target} onClick={event => open
+            title={row.fullTarget ?? target} onClick={event => open
               ? closeDetail(false) : setSelected({ id: row.id, opener: event.currentTarget })}>
             <span className="operation-icon" role="img" aria-label={label}>
               {row.status === 'problem' && <span aria-hidden="true">⚠</span>}
               {row.status === 'decision' && <span aria-hidden="true">?</span>}
             </span>
             <span className="operation-name">{tr(row.name)}</span>
-            <span className="operation-target">{row.target}</span>
+            <span className="operation-target">{target}</span>
           </button>
           {open && <div className="operation-detail">
-            <div className="operation-full-target">{row.fullTarget ?? row.target}</div>
+            <div className="operation-full-target">{row.fullTarget ?? target}</div>
             <div className="operation-state">{label}</div>
             {row.progress && <OperationProgress {...row.progress} />}
             {row.facts?.map((fact, index) => <div key={index}>{tr(fact)}</div>)}
@@ -111,16 +112,16 @@ function OperationDiagnostic({ detail, onClose, onDismiss }: {
   return <>
     <div className="operation-detail-actions">
       <button type="button" ref={close} onClick={onClose}>{t('operations.closeLog')}</button>
-      <button type="button" onClick={async () => {
+      {detail && <button type="button" onClick={async () => {
         try {
           if (isTauri()) await writeText(detail);
           else await navigator.clipboard.writeText(detail);
           setCopy('ok');
         } catch { setCopy('failed'); }
-      }}>{t('operations.copy')}</button>
+      }}>{t('operations.copy')}</button>}
       {onDismiss && <button type="button" onClick={onDismiss}>{t('operations.dismiss')}</button>}
     </div>
     {copy && <p role="status">{t(copy === 'ok' ? 'operations.copied' : 'preview.copyFailed')}</p>}
-    <pre tabIndex={0}>{detail}</pre>
+    {detail && <pre tabIndex={0}>{detail}</pre>}
   </>;
 }

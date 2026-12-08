@@ -43,7 +43,7 @@ function settledOutcome(operation: Operation) {
 }
 
 export function useWorkloadOperations(onChange?: (change: WorkloadChange) => void,
-  onActivity?: (item: Activity) => void) {
+  onActivity?: (item: Activity, terminal: boolean) => void) {
   const management = !!onChange;
   const [log, setLog] = useState<Activity[]>([]);
   const active = useRef(new Map<number, Activity>());
@@ -67,7 +67,7 @@ export function useWorkloadOperations(onChange?: (change: WorkloadChange) => voi
   }
 
   function record(item: Activity, notify = false) {
-    onActivity?.(item);
+    onActivity?.(item, notify);
     if (management) {
       setLog(previous => previous.some(entry => entry.id === item.id)
         ? previous.map(entry => entry.id === item.id ? item : entry)
@@ -233,9 +233,14 @@ export function useWorkloadOperations(onChange?: (change: WorkloadChange) => voi
       sourceTabName: current.sourceTabName, presentationMethod: current.method }, { jobId: current.jobId });
   }
 
-  function cancelWaiting(selector: Selector, identity: string) {
+  function cancelWaiting(selector: Selector, identity: string, requestId: string = crypto.randomUUID()) {
     return cancel({ method: 'cleanup.cancel', identity, target: selector, params: selector,
-      requestId: crypto.randomUUID() }, { selector });
+      requestId }, { selector });
+  }
+
+  function cancelExportDecision(requestId: string) {
+    const item = log.find(entry => entry.requestId === requestId && entry.method === 'export.start');
+    if (item?.outcome === 'decision_required') record({ ...item, outcome: 'cancelled' }, true);
   }
 
   function respondAction(id: string, input: InteractionAction) {
@@ -275,7 +280,7 @@ export function useWorkloadOperations(onChange?: (change: WorkloadChange) => voi
   }
   const dismiss = (id: number) => setLog(previous => previous.filter(item => item.id !== id));
   return { log, reservations, run, local, actions, actionReady, startAction, respondAction, cancelFromPanel,
-    cancelExternal, cancelWaiting, dismiss };
+    cancelExternal, cancelWaiting, cancelExportDecision, dismiss };
 }
 
 export async function submitWorkloadBatch<T>(items: readonly T[], submit: (item: T, registered: () => void) => Promise<unknown>) {

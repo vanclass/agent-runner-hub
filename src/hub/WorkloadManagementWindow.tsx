@@ -138,8 +138,8 @@ export function WorkloadManagement() {
     void perform(() => operations.cancelExternal(item));
   }
 
-  function cancelWaiting(target: Selector, identity: string) {
-    void perform(() => operations.cancelWaiting(target, identity));
+  function cancelWaiting(target: Selector, identity: string, requestId?: string) {
+    void perform(() => operations.cancelWaiting(target, identity, requestId));
   }
 
   function resolve(action: Action, selector: Selector, label: string, background: boolean) {
@@ -166,9 +166,12 @@ export function WorkloadManagement() {
       case 'folder':
         for (const item of command.targets) if (item.folder) void folder(item.folder);
         break;
-      case 'cancel':
-        for (const { target } of command.targets) cancelWaiting(target, target.workload.identity);
+      case 'cancel': {
+        const members = command.targets.map(item => ({ ...item, requestId: crypto.randomUUID() }));
+        presentation.registerBatch('cleanup.cancel', members);
+        for (const { target, requestId } of members) cancelWaiting(target, target.workload.identity, requestId);
         break;
+      }
       case 'tag':
         offerDecision({ kind: 'tag', ...command.item, tag: command.tag, requestId: crypto.randomUUID() });
         break;
@@ -188,11 +191,16 @@ export function WorkloadManagement() {
       case 'resolve':
         for (const { target, label } of command.targets) resolve(command.action, target, label, command.targets.length > 1);
         break;
-      case 'deliver':
-        for (const { candidate, label } of command.candidates) {
-          execute(command.action, candidate, command.scope, label, undefined, command.candidates.length > 1);
+      case 'deliver': {
+        const members = command.candidates.flatMap(({ candidate, label }) => candidate.workload
+          ? [{ candidate, label, requestId: crypto.randomUUID(), target: { scope: command.scope, workload: candidate.workload } }]
+          : []);
+        presentation.registerBatch(actionOperations[command.action], members);
+        for (const { candidate, label, requestId } of members) {
+          execute(command.action, candidate, command.scope, label, requestId, members.length > 1);
         }
         break;
+      }
     }
   }
 
@@ -202,7 +210,6 @@ export function WorkloadManagement() {
     : undefined;
   const diagnosticKey = key;
   return <main className="hub workload-management" data-theme={appearance.theme}>
-    <header className="workload-header"><h1>{t('workloads.title')}</h1></header>
     <div className="workload-layout">
       <WorkloadKinds kind={kind} options={discovery.availableKinds} choose={discovery.chooseKind} />
       <div className="workload-main">
@@ -233,7 +240,8 @@ export function WorkloadManagement() {
       {actions.map(item => <WorkloadActionStatus key={item.update.id} item={item.item} update={item.update}
         showDetails={() => { setActivity(item.item.id); setLogShown(true); }} />)}
     </div>}
-    <WorkloadManagementLog log={log} shown={logShown} selected={activity} toggle={() => setLogShown(!logShown)}
+    <WorkloadManagementLog log={log} batches={presentation.batches} shown={logShown} selected={activity}
+      toggle={() => setLogShown(!logShown)}
       select={setActivity} cancel={cancelActivity} openArchiveFolder={archive => {
         const separator = Math.max(archive.lastIndexOf('/'), archive.lastIndexOf('\\'));
         if (separator >= 0) void folder(archive.slice(0, separator + 1));
@@ -250,7 +258,10 @@ export function WorkloadManagement() {
     {exports.decision && !decision && !details && <WorkloadExportDialog key={exports.decision.requestId} decision={exports.decision}
       close={() => {
         const item = exports.decision!;
-        if (exports.dismiss(item) && item.requestId) presentation.abandon(item.requestId);
+        if (exports.dismiss(item) && item.requestId) {
+          operations.cancelExportDecision(item.requestId);
+          presentation.abandon(item.requestId);
+        }
       }}
       choose={strategy => {
         const item = exports.decision!;
@@ -263,7 +274,9 @@ export function WorkloadManagement() {
         if (exports.dismissBatch(batch)) for (const item of batch) if (item.requestId) presentation.abandon(item.requestId);
       }} submit={strategies => {
         setActivity(undefined); setLogShown(true);
-        void perform(() => exports.submitBatch(exports.batch!, strategies));
+        void perform(() => exports.submitBatch(exports.batch!, strategies, items =>
+          presentation.registerBatch('export.start', items.flatMap(({ requestId, label, target }) =>
+            requestId ? [{ requestId, label, target }] : []))));
       }} />}
     {decision && !details && <DecisionDialog key={decision.requestId} title={decision.kind === 'resolve' ? t(actionLabels[decision.action])
       : t(decision.kind === 'cleanup' ? 'workloads.cleanup' : decision.kind === 'delete' ? 'workloads.cleanSelected' : 'workloads.editTag')}
@@ -282,6 +295,7 @@ export function WorkloadManagement() {
             event.currentTarget.disabled = true;
             takeDecision();
             setActivity(undefined); setLogShown(true);
+            presentation.registerBatch('cleanup.start', decision.items);
             void submitWorkloadBatch(decision.items, ({ requestId, target, label }, registered) =>
               run({ method: 'cleanup.start', requestId, target, params: target,
                 identity: target.workload.identity, displayTarget: label }, true, registered));

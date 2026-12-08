@@ -58,11 +58,14 @@ function cleanupFacts(effects: readonly Effect[]) {
 }
 
 const normal = new Set(['success', 'cancelled', 'removed', 'already_absent', 'recovered', 'settled', 'allocated']);
+export const workloadActivityRetires = ({ method, outcome }: Activity) =>
+  normal.has(outcome) || method === 'cleanup.cancel' && outcome === 'skipped';
+
 export function projectWorkloadActivity(row: WorkloadRow, item: Activity): WorkloadRow | undefined {
   const { operation } = item;
   const outcome = item.method === 'cleanup.start' && operation?.result?.failure_code === 'reservation_cancelled'
     ? 'cancelled' : item.outcome;
-  if (normal.has(outcome) || item.method === 'cleanup.cancel' && outcome === 'skipped') return undefined;
+  if (workloadActivityRetires({ ...item, outcome })) return undefined;
   const active = activeActivity(item);
   const status = outcome === 'decision_required' ? 'decision'
     : !active ? 'problem' : outcome === 'running' ? 'running' : 'pending';

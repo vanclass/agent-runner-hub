@@ -1,8 +1,9 @@
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { emitTo, listen } from '@tauri-apps/api/event';
 import type { ReviseHubOperation } from './HubOperations';
 import { msg, type HubText, type MessageKey } from './i18n';
 import { projectManagementAvailable } from './projectManagement';
+import { useWorkloadBatchPresentation } from './WorkloadBatchPresentation';
 import { activeActivity, type Activity } from './useWorkloadOperations';
 import {
   projectWorkloadActivity, workloadDiagnosticText, workloadStatus, workloadTarget, type WorkloadRow,
@@ -44,11 +45,16 @@ export function useWorkloadManagementPresentation(cancel: (requestId: string, to
     return () => { live = false; void subscription.then(stop => stop()).catch(() => {}); };
   }, []);
 
-  function send(update: Update) {
+  const send = useCallback((update: Update) => {
     sendTail.current = sendTail.current.then(() => emitTo(mainWindow, updateEvent, update)).catch(() => {});
-  }
+  }, []);
+  const sendBatch = useCallback((id: string, row?: WorkloadRow) => send({
+    requestId: 'batch:' + id, row: row && { ...row, id: 'workload-management:batch:' + id },
+  }), [send]);
+  const batches = useWorkloadBatchPresentation(sendBatch);
 
-  function observe(item: Activity) {
+  function observe(item: Activity, terminal: boolean) {
+    batches.observe(item, terminal);
     const { requestId } = item;
     if (!requestId) return;
     if (item.presentationMethod && item.method.endsWith('.cancel')) {
@@ -74,7 +80,8 @@ export function useWorkloadManagementPresentation(cancel: (requestId: string, to
     send({ requestId, row: rowFor(requestId, 'export.prepare', label, target) });
   }
 
-  return { observe, decide, prepareExport, abandon: (requestId: string) => send({ requestId }) };
+  return { observe, decide, prepareExport, batches: batches.batches, registerBatch: batches.register,
+    abandon: (requestId: string) => send({ requestId }) };
 }
 
 export function useWorkloadManagementFeed(revise: ReviseHubOperation) {

@@ -65,7 +65,7 @@
   background: var(--inset); color: var(--muted); font-size: 10px;
 }
 .operation-target { flex: 1; min-width: 0; font-weight: 600; }
-.operation-detail { padding: 1px 8px 8px 28px; }
+.operation-detail { padding: 1px 8px 8px 28px; overflow-wrap: anywhere; }
 .operation-full-target { overflow-wrap: anywhere; font-weight: 600; }
 .operation-state { margin-top: 2px; color: var(--muted); }
 .operation-progress { margin-top: 4px; color: var(--muted); }

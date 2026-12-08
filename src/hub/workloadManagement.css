@@ -23,10 +23,6 @@
   background: var(--selected); color: var(--selected-text);
 }
 :is(.workload-management, .hub .workload-dialog) .workload-danger { color: var(--workload-danger); background: var(--workload-danger-bg); }
-.workload-header {
-  padding: 7px 12px; border-bottom: 1px solid var(--border); background: var(--toolbar);
-}
-.workload-header h1 { font-size: 15px; font-weight: 650; margin: 0; }
 .workload-filters, .workload-log-bar, .workload-active-controls {
   display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
 }
@@ -123,6 +119,8 @@
 }
 .workload-log-list, .workload-log-detail { min-width: 0; overflow: auto; padding: 6px 10px; }
 .workload-log-list { border-right: 1px solid var(--border); }
+.workload-log-batch { padding: 4px 0; border-bottom: 1px solid var(--border); }
+.workload-log-batch ul { margin: 3px 0; padding-inline-start: 14px; }
 .workload-log-list button {
   display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 5px;
   width: 100%; border-color: transparent; text-align: start; background: transparent;
