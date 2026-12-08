@@ -20,11 +20,12 @@ fn unavailable(detail: &str) -> Failure {
 fn lease_field(method: &str) -> Result<Option<&'static str>, Failure> {
     match method {
         "projects.list" | "projects.order.capture" | "settings.open" | "registration.open"
-        | "operations.list" | "operations.get" => Ok(None),
+        | "registration.capabilities" | "operations.list" | "operations.get" => Ok(None),
         "projects.order.apply" => Ok(Some("order_id")),
         "settings.view" | "settings.set" | "settings.invoke" | "settings.submit" | "settings.back"
         | "settings.review" | "settings.apply" | "settings.discard" | "settings.retry_publication"
-        | "registration.view" | "registration.invoke" | "registration.submit" | "registration.back" => Ok(Some("draft_id")),
+        | "registration.view" | "registration.refresh" | "registration.invoke" | "registration.submit"
+        | "registration.back" => Ok(Some("draft_id")),
         _ => Err(unavailable("Unavailable Project Management request")),
     }
 }

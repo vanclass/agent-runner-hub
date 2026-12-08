@@ -19,7 +19,6 @@ import './projectManagement.css';
 import './projectScreens.css';
 
 const registrationEntries: RegistrationEntryPoint[] = ['new', 'link', 'reconnect', 'unlink'];
-const registrationMethods = ['open', 'view', 'invoke', 'submit', 'back'];
 
 export function ProjectManagement() {
   const { t, tr } = useHubTranslation();
@@ -32,9 +31,11 @@ export function ProjectManagement() {
   const [logOperation, setLogOperation] = useState<string>();
   const published = useRef('');
   const diagnostics = useRef<HTMLElement>(null);
+  const windowGeneration = useRef(0);
   const connected = model.methods.includes('projects.list');
-  const canRegister = registrationMethods.every(method => model.methods.includes('registration.' + method));
-  const title = t(page === 'management' ? 'project.title' : registrationLabels[page]);
+  const canRegister = page !== 'management' && model.canRegister(page);
+  const title = t(page === 'management' ? 'project.title' :
+    model.registrations[page]?.operation === 'reconnect' ? 'project.reconnectProject' : registrationLabels[page]);
   const requestIssue = diagnosticId ? model.observer.requestIssues.get(diagnosticId) : undefined;
   const detail = operationId ? model.observer.attempts.get(operationId) : undefined;
   const operations = [...model.observer.attempts.values()];
@@ -62,9 +63,16 @@ export function ProjectManagement() {
       const next = await readManagementDestination();
       if (next && !disposed) setDestination(next);
     }
-    const subscription = listen(managementDestinationEvent, () => { void read().catch(() => {}); });
+    const subscription = listen(managementDestinationEvent, () => {
+      ++windowGeneration.current;
+      void read().catch(() => {});
+    });
+    const hidden = listen('project-management-hidden', () => { ++windowGeneration.current; });
     void subscription.then(read).catch(() => {});
-    return () => { disposed = true; void subscription.then(stop => stop()).catch(() => {}); };
+    return () => {
+      disposed = true;
+      for (const event of [subscription, hidden]) void event.then(stop => stop()).catch(() => {});
+    };
   }, []);
 
   useEffect(() => {
@@ -98,7 +106,8 @@ export function ProjectManagement() {
     } else {
       setPage(destination.page);
       if (destination.page !== 'management') {
-        if (canRegister && !model.registrations[destination.page]) void model.openRegistration(destination.page);
+        if (model.canRegister(destination.page)) void model.openRegistration(destination.page, true);
+        else if (model.pending) return;
         else if (!connected && !model.connectionIssue) return;
       }
     }
@@ -146,7 +155,8 @@ export function ProjectManagement() {
     {registrationEntries.map(kind => {
       const view = model.registrations[kind];
       return view && <ProjectRegistrationScreen key={draftKey(view.workerId, view.draft_id)} kind={kind} view={view} model={model}
-        active={page === kind && !operationId} disabled={model.pending || !canRegister}
+        active={page === kind && !operationId} windowGeneration={windowGeneration}
+        disabled={model.pending || !model.canRegister(kind) || (kind === 'unlink' && model.unlinkRefreshing)}
         returnToManagement={kind === 'unlink' ? () => setDestination({ page: 'management' }) : undefined}
         openDetails={id => { setLogOperation(id); setLogShown(true); }} />;
     })}

@@ -45,7 +45,6 @@ export function useRegistrationInformation(view: RegistrationView, edit: Registr
   const [advanceIssue, setAdvanceIssue] = useState(false);
   const [snapshot, setSnapshot] = useState<{ phase: string; entries: SettingsEntry[] }>();
   const [working, setWorking] = useState(false);
-  const [browsing, setBrowsing] = useState(false);
   const running = useRef(false);
 
   const phase = view.phase ?? view.screen;
@@ -121,15 +120,15 @@ export function useRegistrationInformation(view: RegistrationView, edit: Registr
         if (!inputFor(current, id)) {
           const action = current.entries.find(row => row.id === entry.id);
           if (!action || !editable(action)) { setIssue({ id }); return; }
-          const opened = await run(current, 'registration.invoke', { action_id: action.id }, id);
-          if (!opened) return;
-          current = opened;
-          if (phase === newInformation && id === folderId && (current.phase ?? current.screen) === phase &&
-              !current.user_action &&
-              current.entries.some(row => row.id === folderAction && row.kind === 'path_action' && row.enabled)) {
-            const typed = await run(current, 'registration.invoke', { action_id: folderAction }, id);
-            if (!typed) return;
-            current = typed;
+          const actions = action.selection?.invoke_actions ?? [action.id];
+          for (const actionId of actions) {
+            if (!current.entries.some(row => row.id === actionId && row.enabled && row.kind !== 'execute')) {
+              setIssue({ id });
+              return;
+            }
+            const opened = await run(current, 'registration.invoke', { action_id: actionId }, id);
+            if (!opened) return;
+            current = opened;
           }
         }
         const input = inputFor(current, id);
@@ -139,10 +138,7 @@ export function useRegistrationInformation(view: RegistrationView, edit: Registr
         current = updated;
         if (isLinkedFolder && !current.project_folder) { setIssue({ id, unverified: true }); return; }
         clear(id);
-        if (current.closed || (current.phase ?? current.screen) !== phase) {
-          setBrowsing(false);
-          return;
-        }
+        if (current.closed || (current.phase ?? current.screen) !== phase) return;
         if (current.screen === phase) setSnapshot({ phase, entries: current.entries });
       }
       if (isInformation) {
@@ -151,37 +147,6 @@ export function useRegistrationInformation(view: RegistrationView, edit: Registr
         } else {
           setAdvanceIssue(true);
         }
-      }
-    } finally {
-      finish();
-    }
-  }
-
-  async function browse() {
-    if (!folder || !start()) return;
-    try {
-      const current = pendingInline ? await run(view, 'registration.back', undefined, folderId) : view;
-      if (!current) return;
-      if (isLinkedFolder && current.screen === linkFolder) {
-        setBrowsing(value => pendingInline || !value);
-        return current;
-      } else if (current.screen === newInformation && current.entries.some(entry => entry.id === folderId && editable(entry))) {
-        return await run(current, 'registration.invoke', { action_id: folderId }, folderId);
-      }
-    } finally {
-      finish();
-    }
-  }
-
-  async function chooseFolder(entry: SettingsEntry) {
-    if (!start()) return;
-    try {
-      const updated = await run(view, 'registration.invoke', { action_id: entry.id });
-      if (updated && (isLinkedFolder ? (updated.phase ?? updated.screen) !== linkFolder
-        : updated.screen === newInformation)) {
-        clear(folderId);
-        setBrowsing(false);
-        return updated;
       }
     } finally {
       finish();
@@ -198,7 +163,13 @@ export function useRegistrationInformation(view: RegistrationView, edit: Registr
   const visibleEntries = (working && inline ? entries : view.entries).filter(entry => {
     if (fields.some(row => row.id === entry.id) || (inline && entry.id === 'continue')) return false;
     if (entry.id === folderAction && phase === newInformation) return false;
-    return !isLinkedFolder || !folder || browsing;
+    if (entry.kind === 'data_sheet') {
+      if (!entry.selection && ['browse_files', 'deployment:browse'].includes(entry.id)) return false;
+      const primary = entry.id === 'direct_file' ? 'browse_files' : entry.id === 'deployment:browse' ? 'deployment:path' : undefined;
+      if (primary && view.entries.some(row => row.id === primary && row.enabled && row.selection)) return false;
+    }
+    if (entry.kind === 'path_choice' || (view.directory && !entry.selection && entry.id !== 'create_directory')) return false;
+    return !isLinkedFolder || !folder;
   });
 
   return {
@@ -207,13 +178,12 @@ export function useRegistrationInformation(view: RegistrationView, edit: Registr
       editable: editable(entry), issue: issue?.id === stagedValue(entry) ? issue : undefined,
     })),
     projectName: draft.__project_id__ ?? draft.__link_project_id__ ?? view.project_id,
-    productId, folderId, formLocked, working, browsing, pendingInline, visibleEntries,
+    productId, folderId, folderSelection: folder?.selection, formLocked, working, pendingInline, visibleEntries,
+    canCreateFolder: phase === newInformation && !pendingInline && !!folder?.selection?.runner_create_directory,
     folderIssue: !inline && isLinkedFolder && view.screen === linkFolder,
     showContinue: inline && (!!next || isLinkedFolder),
     canContinue: !formLocked && (isLinkedFolder ? hasEdits || !!acceptedFolder
       : !!next?.enabled || hasEdits || pendingInline),
-    continueLabel: next?.label, advanceIssue, change, browse, continueRegistration,
-    chooseFolder: (phase === newInformation && !!view.directory && !inline) || (isLinkedFolder && browsing)
-      ? chooseFolder : undefined,
+    continueLabel: next?.label, advanceIssue, change, continueRegistration,
   };
 }

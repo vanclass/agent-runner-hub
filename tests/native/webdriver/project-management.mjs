@@ -391,16 +391,17 @@ async function exerciseMixedFifo(hub, installation, context, clickApply, project
 }
 
 export function projectManagementCase(installed, isolated = true, partial = false, diagnostic = false,
-  { rename = false, cancel = false, mixedFifo = false } = {}) {
+  { rename = false, cancel = false, mixedFifo = false, refresh = false } = {}) {
   let installation;
   return defineNativeCase({
-    id: mixedFifo ? 'external-work-mixed-fifo' : cancel ? 'project-management-cancel' : rename ? 'project-management-rename' :
+    id: refresh ? 'project-management-registration-refresh' : mixedFifo ? 'external-work-mixed-fifo'
+      : cancel ? 'project-management-cancel' : rename ? 'project-management-rename' :
       diagnostic ? 'project-management-diagnostic' : partial ? 'project-management-partial' :
       isolated ? 'project-management' : 'project-management-installed',
     // Selecting the notification intentionally activates its secondary window.
     presentation: diagnostic ? 'focus-required' : 'background',
     configuredRunnerProfile: true,
-    concurrent: mixedFifo || rename,
+    concurrent: mixedFifo || rename || refresh,
     ...(diagnostic ? { settle: async () => ({ nativeInputIssued: false }) } : {}),
     ...(rename ? {
       async afterRestart(browser, prior) {
@@ -412,7 +413,7 @@ export function projectManagementCase(installed, isolated = true, partial = fals
         }, [row, prior.to]), 'Fresh connection did not associate the durable rename operation');
         return { project: prior.to, operation: prior.operation, outcome: 'success' };
       },
-    } : isolated && !partial && !diagnostic && !cancel && !mixedFifo ? {
+    } : isolated && !partial && !diagnostic && !cancel && !mixedFifo && !refresh ? {
       async afterRestart(browser, prior) {
         const exited = await operationOwner(installation, prior.operation);
         assert.deepEqual(exited.identity, prior.managementProcess);
@@ -643,8 +644,6 @@ export function projectManagementCase(installed, isolated = true, partial = fals
         if (value) await input.addValue(value);
         assert.equal(await input.getValue(), value);
       }
-      const browse = registration + ' ' + entry('__project_folder__') + ' button';
-      const folderId = folder => 'path:' + Buffer.from(folder.toLowerCase()).toString('hex');
       const registrationBack = registration + ' > button:last-child';
       async function expectFocus(selector) {
         try {
@@ -685,15 +684,6 @@ export function projectManagementCase(installed, isolated = true, partial = fals
         await expectFocus(field('__project_folder__'));
         await typeField('__project_folder__', 'missing-registration-fixture');
         assert.equal((await hub.dom.state(field('__project_folder__'))).value, 'missing-registration-fixture');
-        await registrationStep(browse);
-        await click(browse);
-        await expectFocus(field('__project_folder__'));
-        assert.equal((await hub.dom.state(field('__project_folder__'))).value, 'missing-registration-fixture');
-        await click(browse);
-        await selectRegistration(folderId(path.join(installation.root, 'sources')));
-        const view = await selectRegistration(folderId(path.join(installation.root, 'sources', 'Existing')));
-        assert.equal(await fs.realpath(view.directory), await fs.realpath(path.join(installation.root, 'sources', 'Existing')));
-        assert.equal((await hub.dom.state(field('__project_folder__'))).value, 'missing-registration-fixture');
         await typeField('__project_folder__', 'sources/Existing');
         const advanced = await registrationStep(continueInline);
         const returned = await registrationStep(registrationBack);
@@ -702,18 +692,49 @@ export function projectManagementCase(installed, isolated = true, partial = fals
         await expectFocus(field('__project_folder__'));
         const resumed = await registrationStep(continueInline);
         assert.equal(resumed.phase, advanced.phase);
-        if (!checkBack) return resumed;
-        await registrationStep(registrationBack);
-        await click(browse);
-        const selected = await selectRegistration('current');
-        await expectFocus(registration + ' h2');
-        return selected;
+        return resumed;
       }
       async function checkRegistrationList() {
         const list = (await request(browser, 'projects.list')).result.projects;
         await browser.waitUntil(async () => JSON.stringify(await rendered()) === JSON.stringify(list.map(key)),
           { timeout: commandMs, timeoutMsg: 'Hub did not refresh the authoritative Project list' });
         return list;
+      }
+      if (refresh) {
+        await openRegistration('reconnect');
+        assert.equal((await registrationView()).intent, 'reconnect');
+        await typeField('__link_project_id__', 'unregistered');
+        await typeField(company, 'Fixture Co');
+        await selectRegistration('continue');
+        await typeField('__project_folder__', 'sources/Existing');
+        const rejected = await registrationStep(continueInline, false, 'failed');
+        assert.equal(rejected.diagnostic.failure_code, 'PROJECT_CONNECTION_IDENTITY_MISMATCH');
+        assert.equal(rejected.review, undefined);
+        assert.ok(!(await request(browser, 'projects.list')).result.projects.some(item => item.project === 'unregistered'));
+        await openRegistration('unlink');
+        const prior = await registrationView();
+        assert.ok(prior.entries.some(row => row.id === 'Other'));
+        await exec(installation.python, ['-B', '-I', fixture, 'unlink', installation.root, 'Other'],
+          { ...options, cwd: installation.root });
+        await click(registration + ' ' + entry('Other') + ' button');
+        await waitForSettings(browser, async () => {
+          const updated = await registrationView();
+          return updated.draft_id === prior.draft_id && updated.interaction_id !== prior.interaction_id &&
+            !updated.entries.some(row => row.id === 'Other');
+        }, 'A stale Unlink selection did not replace eligibility');
+        assert.ok((await registrationView()).entries.some(row => row.id === 'Game'));
+        await open();
+        const peer = await context.openPeer();
+        try {
+          const rename = await exerciseRename(peer.browser);
+          await click('.project-content-heading button');
+          await waitForSettings(browser, () => browser.execute(({ operation, to }) => {
+            const row = document.querySelector('.project-activity-list [data-operation-id=' + JSON.stringify(operation) + ']');
+            return row?.querySelector('strong')?.textContent === to &&
+              [...document.querySelectorAll('.management-projects button')].some(button => button.textContent.trim() === to);
+          }, rename), 'Explicit Refresh did not associate the external rename');
+          return { rejectedReconnect: rejected.diagnostic.failure_code, staleUnlink: 'Other', rename };
+        } finally { await peer.close(); }
       }
       await openRegistration('link');
       let link = await browseExisting(true);
@@ -751,15 +772,12 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       await openRegistration('new');
       assert.equal((await registrationView()).interaction_id, input.interaction_id);
       assert.equal((await hub.dom.state(field('__project_id__'))).value, 'fresh-project');
-      await registrationStep(browse);
-      await selectRegistration('create_directory');
+      await registrationStep(registration + ' button[data-entry-id="create-folder"]');
       await expectFocus(registration + ' .management-input input');
       await hub.dom.changeValue(registration + ' .management-input input', 'test-repository');
       await registrationStep(registration + ' form button[type="submit"]');
-      await expectFocus(registration + ' ' + entry('create_directory') + ' button');
-      assert.ok((await fs.stat(path.join(installation.root, 'test-repository'))).isDirectory());
-      await registrationStep(registrationBack);
       await expectFocus(field('__project_folder__'));
+      assert.ok((await fs.stat(path.join(installation.root, 'test-repository'))).isDirectory());
       assert.equal((await hub.dom.state(field('__project_folder__'))).value, 'test-repository');
       await selectRegistration('continue');
       await selectRegistration('type:General');
@@ -911,8 +929,8 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       const log = await projectLog(browser, 5);
       return { operation: operation.request_id, managementProcess: managementProcess.identity, retainedDraft: retained,
         projects: list.length, log, externalService: 'scripted GitHub and local bare Git peer',
-        registration: { acceptedFolderAfterBack: ['link', 'reconnect'], focus: ['Back', 'Browse completion',
-          'Browse cancellation', 'rejected folder', 'scalar entry', 'scalar completion'] } };
+        registration: { acceptedFolderAfterBack: ['link', 'reconnect'], focus: ['Back',
+          'rejected folder', 'scalar entry', 'scalar completion', 'explicit folder creation'] } };
     },
   });
 }

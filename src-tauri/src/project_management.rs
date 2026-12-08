@@ -72,6 +72,9 @@ pub fn project_management_appearance<R: Runtime>(window: Window<R>, appearance: 
 }
 
 pub fn on_window_event<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
+    if window.label() == FEATURE.label && matches!(event, WindowEvent::CloseRequested { .. }) {
+        let _ = window.emit("project-management-hidden", ());
+    }
     hide_on_close(window, event, FEATURE.label);
     if window.label() == "main" && matches!(event, WindowEvent::Destroyed) {
         if let Some(secondary) = window.app_handle().get_webview_window(FEATURE.label) { let _ = secondary.destroy(); }

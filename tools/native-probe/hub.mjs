@@ -72,6 +72,7 @@ export async function runProbe(args, { smoke = false } = {}) {
       projectManagementCase(runnerRoot), projectManagementCase(runnerRoot, false),
       projectManagementCase(runnerRoot, true, true), projectManagementCase(runnerRoot, true, false, true),
       projectManagementCase(runnerRoot, true, false, false, { rename: true }),
+      projectManagementCase(runnerRoot, true, false, false, { refresh: true }),
       projectManagementCase(runnerRoot, true, false, false, { cancel: true }),
       projectManagementCase(runnerRoot, true, false, false, { mixedFifo: true }));
     for (const mode of ['background', 'minimized', 'tray', 'disabled']) {

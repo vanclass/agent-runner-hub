@@ -18,10 +18,12 @@ export async function clipboardImagePng(): Promise<Blob> {
   } finally { await image.close(); }
 }
 
-export function selectFiles(multiple = false, filters?: DialogFilter[]) {
-  return open({ directory: false, multiple, filters });
+export function selectFiles(multiple = false, filters?: DialogFilter[], defaultPath?: string) {
+  return open({ directory: false, multiple, filters, defaultPath });
 }
-export function selectFolder() { return open({ directory: true, multiple: false }); }
+export function selectFolder(defaultPath?: string, canCreateDirectories?: boolean) {
+  return open({ directory: true, multiple: false, defaultPath, canCreateDirectories });
+}
 
 export function watchFileDrop(onDrop: (paths: string[], position: { x: number; y: number }) => void) {
   return getCurrentWindow().onDragDropEvent(event => {

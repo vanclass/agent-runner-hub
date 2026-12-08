@@ -63,6 +63,12 @@ export type Field = {
 export type SettingsEntry = {
   id: string; parent_id: string | null; kind: string; label: string; description?: string;
   state_text?: string; enabled: boolean; selected?: boolean | null; choice?: Json; field?: Field;
+  selection?: PathSelection; registration_id?: string | null;
+};
+export type PathSelection = {
+  kind: 'directory' | 'file'; continuation: string; invoke_actions: string[];
+  initial_directory?: string | null; format?: string; field_id?: string;
+  runner_create_directory?: boolean; protected_contents?: boolean;
 };
 export type UserAction =
   | { kind: 'input'; continuation: string; types: string[]; setting_id: string; prompt: string; protected: boolean;
@@ -87,14 +93,16 @@ export type Operation = {
   remaining?: Json; completed_effect_ids?: string[]; remaining_effect_ids?: string[];
 };
 
-export type RegistrationKind = 'new' | 'link' | 'unlink';
+export type RegistrationKind = 'new' | 'link' | 'reconnect' | 'unlink';
+export type RegistrationCapabilities = { kinds: RegistrationKind[]; refreshable_kinds: RegistrationKind[] };
 export type RegistrationView = {
   workerId: number;
-  kind: RegistrationKind; draft_id: string; interaction_id: string; operation_id?: string;
+  kind: RegistrationKind; intent: RegistrationKind; operation: RegistrationKind;
+  draft_id: string; interaction_id: string; operation_id?: string;
   inputIdentity?: string; unavailable?: boolean;
   screen: string; phase?: string; project_id?: string; project_folder?: string | null; directory?: string | null;
   busy: boolean; closed: boolean; entries: SettingsEntry[]; guidance?: string;
-  back_available?: boolean; selection_executes?: boolean; consequences?: Json[];
+  back_available?: boolean; selection_executes?: boolean; refresh_available?: boolean; consequences?: Json[];
   review_id?: string; review?: Json; recovery?: Json; result?: Json;
   diagnostic?: Diagnostic; user_action?: UserAction;
 };

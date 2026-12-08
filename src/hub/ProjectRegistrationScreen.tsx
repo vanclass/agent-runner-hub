@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type MutableRefObject } from 'react';
 import { useHubTranslation, type MessageKey } from './i18n';
 import { operationDiagnostic, outcomeLabel, progressLabel } from './ProjectOperationDetails';
 import { DiagnosticDetails } from './ProjectDiagnostic';
@@ -7,6 +7,7 @@ import { registrationKey, type RegistrationView } from './projectManagement';
 import type { useProjectManagement } from './useProjectManagement';
 import type { RegistrationEdit, RegistrationEntryPoint } from './useProjectRegistration';
 import { useRegistrationInformation } from './useRegistrationInformation';
+import { asRecord } from './projectManagementResults';
 
 const newPhases: [string, MessageKey][] = [
   ['new_project_information', 'project.informationStep'],
@@ -26,7 +27,7 @@ const linkPhases: [string, MessageKey][] = [
 ];
 
 function phaseIndex(view: RegistrationView, phases: typeof newPhases, executing: boolean) {
-  if (executing || ['new_project_complete', 'new_project_failure'].includes(view.screen)) return phases.length - 1;
+  if (executing || view.closed || ['new_project_complete', 'new_project_failure'].includes(view.screen)) return phases.length - 1;
   if (view.phase === 'new_project_pending') return 0;
   if (view.phase === 'new_project_ssh_readiness') return 4;
   return phases.findIndex(([phase]) => phase === view.phase);
@@ -36,13 +37,16 @@ type BackRoute = { target: number; from: number; previous: number; visited: Set<
 const signature = (view: RegistrationView) => JSON.stringify([view.phase, view.screen, view.directory,
   view.user_action?.kind, view.entries.map(entry => [entry.id, entry.enabled, entry.selected])]);
 
-export function ProjectRegistrationScreen({ kind, view, model, active, disabled, openDetails, returnToManagement }: {
+export function ProjectRegistrationScreen({ kind, view, model, active, disabled, openDetails, returnToManagement,
+  windowGeneration }: {
   kind: RegistrationEntryPoint; view: RegistrationView; model: ReturnType<typeof useProjectManagement>;
   active: boolean; disabled: boolean; openDetails: (id: string) => void; returnToManagement?: () => void;
+  windowGeneration: MutableRefObject<number>;
 }) {
   const { t } = useHubTranslation();
   const key = view.operation_id ? registrationKey(view.workerId, view.operation_id) : undefined;
   const attempt = key ? model.observer.attempts.get(key) : undefined;
+  const reconnect = view.intent === 'reconnect' || view.operation === 'reconnect';
   const phases = kind === 'unlink' ? [] : kind === 'new' ? newPhases : linkPhases;
   const phase = phaseIndex(view, phases, view.busy && !!attempt?.binding?.effect);
   const [reached, setReached] = useState<Set<number>>(() => new Set());
@@ -58,6 +62,14 @@ export function ProjectRegistrationScreen({ kind, view, model, active, disabled,
     [...attempt.events].reverse().find(event => event.event === 'progress' || event.event === 'guidance'));
   const diagnostic = attempt && operationDiagnostic(attempt.operation, attempt.events);
   const canInspect = !!key && model.canInspect(key);
+  const routeGeneration = useRef(0);
+  useLayoutEffect(() => { ++routeGeneration.current; return () => { ++routeGeneration.current; }; }, [active]);
+
+  function bindPathDestination() {
+    const route = routeGeneration.current;
+    const window = windowGeneration.current;
+    return () => active && routeGeneration.current === route && windowGeneration.current === window;
+  }
 
   useEffect(() => {
     if (!view.busy && phase >= 0 && !reached.has(phase)) setReached(new Set([...reached, phase]));
@@ -102,13 +114,14 @@ export function ProjectRegistrationScreen({ kind, view, model, active, disabled,
   return <div className={phases.length ? 'project-wizard' : 'project-connection-screen'} hidden={!active}>
     {!!phases.length && <nav className="project-steps" aria-label={t('project.wizardSteps')}>
       <ol>{phases.map(([id, label], index) => {
+        if (reconnect && ['link_existing_scm', 'link_existing_versioning'].includes(id)) return null;
         const previous = index < phase && reached.has(index);
         return <li key={id}><button type="button" data-step={index + 1} data-completed={previous}
           aria-current={phase === index ? 'step' : undefined}
           disabled={!previous || locked || information.working || !!route || !view.back_available}
           onClick={() => { setStopped(false); back(index, new Set()); }}>
           <span className="project-step-number" aria-hidden="true">{previous ? '✓' : index + 1}</span>
-          <span>{t(label)}</span>
+          <span>{t(reconnect && label === 'project.linkStep' ? 'project.reconnectStep' : label)}</span>
         </button></li>;
       })}</ol>
     </nav>}
@@ -118,11 +131,19 @@ export function ProjectRegistrationScreen({ kind, view, model, active, disabled,
       </button>}
       {stopped && <p role="status">{t('project.backStopped')}</p>}
       {view.unavailable && <p role="alert">{t('project.registrationUnavailable')}</p>}
-      <ProjectRegistrationView view={view} entryPoint={kind} title={phases[phase]?.[1]} active={active}
+      {view.intent === 'reconnect' && view.operation === 'reconnect' && !view.busy && !view.closed && !view.review &&
+        (view.diagnostic || view.guidance) && <p role="status">{t('project.reconnectTargetGuidance')}</p>}
+      {asRecord(view.review).recovered_pending === true && <p role="status">{t('project.pendingLinkReview')}</p>}
+      {kind === 'unlink' && model.canRefreshUnlink && view.refresh_available &&
+        <button type="button" disabled={disabled || view.busy || view.closed}
+        onClick={() => void model.refreshUnlink()}>{t('project.refreshActivity')}</button>}
+      <ProjectRegistrationView view={view} entryPoint={kind}
+        title={reconnect && phases[phase]?.[1] === 'project.linkStep' ? 'project.reconnectStep' : phases[phase]?.[1]} active={active}
         information={information} backInteraction={backInteraction}
-        disabled={disabled || !!route || !!view.unavailable} edit={(method, params) => {
+        bindPathDestination={bindPathDestination} isCurrent={candidate => model.registrationCurrent(kind, candidate)}
+        disabled={disabled || !!route || !!view.unavailable} edit={(method, params, expected) => {
           setStopped(false);
-          return edit(method, params, view);
+          return edit(method, params, expected ?? view);
         }} openLog={key ? () => openDetails(key) : undefined} />
       {operation && key && (view.busy || attempt?.binding?.effect ||
         (outcome && !['success', 'unchanged', 'completed'].includes(outcome))) && (

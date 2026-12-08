@@ -8,7 +8,8 @@ import {
   cancelQueuedProject, continueProject, draftKey, managementAppearanceEvent, managementRequest, projectJobId, projectKey,
   projectRequestsSettled, readManagementAppearance, registrationKey, releaseProjectOrder, subscribeProjectManagement,
   type Appearance, type Diagnostic, type ManagementEvent, type ManagementResponse, type Operation,
-  type ProjectAdmission, type ProjectCompletion, type ProjectIdentity, type ProjectJobUpdate, type RegistrationView, type SettingsView,
+  type ProjectAdmission, type ProjectCompletion, type ProjectIdentity, type ProjectJobUpdate,
+  type RegistrationCapabilities, type RegistrationView, type SettingsView,
 } from './projectManagement';
 import { ProjectOperationObservation } from './ProjectOperationObservation';
 import { projectCancelEvent, type ProjectEffect, type ProjectJobRow } from './projectManagementResults';
@@ -36,6 +37,8 @@ export function useProjectManagement() {
   const registration = useProjectRegistration();
   const [appearance, setAppearance] = useState<Appearance>({ theme: 'light', language: 'en' });
   const [methods, setMethods] = useState<string[]>([]);
+  const [registrationCapabilities, setRegistrationCapabilities] = useState<RegistrationCapabilities>();
+  const projectListIdentity = useRef('');
   const [projects, setProjects] = useState<ProjectIdentity[]>([]);
   const [selected, setSelected] = useState<ProjectIdentity>();
   const [drafts, setDrafts] = useState<Record<string, SettingsView>>({});
@@ -62,6 +65,9 @@ export function useProjectManagement() {
   const view = selectedKey ? drafts[selectedKey] : undefined;
 
   function keepProjects(items: ProjectIdentity[], rename?: SettingsRename) {
+    const identity = JSON.stringify(items.map(projectKey));
+    const changed = identity !== projectListIdentity.current;
+    projectListIdentity.current = identity;
     const renamed = rename && items.find(item => item.owner === 'Project' && item.project === rename.to);
     setProjects(items);
     setSelected(current => {
@@ -83,15 +89,17 @@ export function useProjectManagement() {
       delete next[oldKey];
       return next;
     });
+    return changed;
   }
 
-  async function refreshProjects(rename?: SettingsRename) {
+  async function refreshProjects(rename?: SettingsRename, explicit = false) {
     if (live.draining) return;
     const revision = ++live.listRevision;
     const reply = await managementRequest<ProjectList>('projects.list');
     if (revision !== live.listRevision || live.draining) return;
     if (!reply.result) throw new Error(diagnosticText(reply.diagnostic) || reply.outcome);
-    keepProjects(reply.result.projects, rename);
+    const changed = keepProjects(reply.result.projects, rename);
+    if (changed || explicit) await refreshUnlink();
   }
 
   function keepView(result: SettingsView, key?: string) {
@@ -155,13 +163,20 @@ export function useProjectManagement() {
       const list = listed.value;
       if (!list.result) throw new Error(diagnosticText(list.diagnostic) || list.outcome);
       live.connected = true;
-      setMethods((list.methods ?? []).filter(method => method.startsWith('project.')).map(method => method.slice(8)));
+      const available = (list.methods ?? []).filter(method => method.startsWith('project.')).map(method => method.slice(8));
+      setMethods(available);
+      setRegistrationCapabilities(undefined);
       keepProjects(list.result.projects);
       if (history.status === 'fulfilled' && history.value.result) {
         observer.load(history.value.result.operations, history.value.workerId);
       } else {
         setIssue(history.status === 'rejected' ? errorText(history.reason)
           : diagnosticText(history.value.diagnostic) || history.value.outcome);
+      }
+      if (available.includes('registration.capabilities')) {
+        const reply = await managementRequest<RegistrationCapabilities>('registration.capabilities');
+        if (!live.draining) setRegistrationCapabilities(reply.result);
+        if (!reply.result) feedback(reply);
       }
     } catch (error) {
       setConnectionIssue(errorText(error));
@@ -246,8 +261,26 @@ export function useProjectManagement() {
       ? { ...row, status: 'problem', outcome, detail, cancellable: false } : undefined);
   }
 
-  function openRegistration(kind: RegistrationEntryPoint) {
-    if (registration.views[kind] && !registration.views[kind]?.closed) return;
+  function canRegister(kind: RegistrationEntryPoint) {
+    return !!registrationCapabilities?.kinds.includes(kind) &&
+      ['open', 'view', 'invoke', 'submit', 'back'].every(method => methods.includes('registration.' + method));
+  }
+  const canRefreshUnlink = methods.includes('registration.refresh') &&
+    !!registrationCapabilities?.refreshable_kinds.includes('unlink');
+
+  async function refreshUnlink() {
+    if (!canRefreshUnlink) return;
+    try { await registration.refreshUnlink(); }
+    catch (error) { setIssue(errorText(error)); }
+  }
+
+  function openRegistration(kind: RegistrationEntryPoint, reenter = false) {
+    if (!canRegister(kind)) return;
+    const existing = registration.currentView(kind);
+    if (existing && (reenter || !existing.closed)) {
+      if (kind === 'unlink' && reenter) return act(refreshUnlink);
+      return;
+    }
     return act(async () => {
       const reply = await registration.open(kind);
       feedback(reply);
@@ -319,9 +352,8 @@ export function useProjectManagement() {
         row.id === action && row.enabled && (view.selection_executes ||
           (view.kind === 'new' ? ['start', 'retry', 'recheck', 'continue_fallback'] : ['link', 'retry'])
             .some(id => id === action)));
-      const review = view.review && typeof view.review === 'object' && !Array.isArray(view.review) ? view.review : {};
-      const effect: ProjectEffect | undefined = !executes ? undefined : view.kind === 'new' ? 'create'
-        : view.kind === 'unlink' ? 'unlink' : review.operation === 'reconnect' ? 'reconnect' : 'link';
+      const effect: ProjectEffect | undefined = !executes ? undefined : view.operation === 'new' ? 'create'
+        : view.operation;
       const project = view.kind === 'unlink' && typeof action === 'string' ? action : view.project_id;
       const workerId = view.workerId;
       if (effect && typeof action === 'string') {
@@ -344,11 +376,13 @@ export function useProjectManagement() {
       live.intent = undefined;
       if (!operationId || !key) {
         jobFeedback(jobId, reply.outcome);
-        const updated = await registration.refreshRejected(kind, sent.active);
+        if (kind === 'unlink') await refreshUnlink();
+        const updated = kind === 'unlink' ? registration.currentView(kind)
+          : await registration.refreshRejected(kind, sent.active);
         admission = { settled: Promise.resolve({ view: updated, outcome: reply.outcome, diagnostic: reply.diagnostic }) };
         return;
       }
-      observer.bind(operationId, view.kind, { draftId: view.draft_id, workerId, jobId, live: true,
+      observer.bind(operationId, view.operation, { draftId: view.draft_id, workerId, jobId, live: true,
         effect, project, entryPoint: kind, interactionId: reply.result?.interaction_id }, key);
       let settlement: RegistrationSettlement | undefined;
       const completion = follow(reply, view.draft_id, reply.result?.interaction_id, key, async result => {
@@ -357,6 +391,11 @@ export function useProjectManagement() {
         settlement = { view: updated, operation: result.operation, outcome: result.operation.outcome,
           diagnostic: updated?.diagnostic ?? result.operation.diagnostic };
         if (updated?.closed && updated.result != null) await refreshProjects();
+        else if (updated && kind === 'unlink' && result.operation.outcome !== 'unverified' &&
+          (['failed', 'rejected'].includes(result.operation.outcome ?? '') || registration.unlinkRefreshDeferred())) {
+          await refreshUnlink();
+          if (result.operation.diagnostic) setDiagnostic(result.operation.diagnostic);
+        }
       });
       admission = { operationId, settled: completion?.then(() => settlement) };
     });
@@ -506,9 +545,13 @@ export function useProjectManagement() {
   }
   function refreshOverview() {
     return act(async () => {
-      const reply = await managementRequest<{ operations: Operation[] }>('operations.list');
-      if (!reply.result) throw new Error(diagnosticText(reply.diagnostic) || reply.outcome);
-      observer.load(reply.result.operations, reply.workerId);
+      const results = await Promise.allSettled([refreshProjects(undefined, true), (async () => {
+        const reply = await managementRequest<{ operations: Operation[] }>('operations.list');
+        if (!reply.result) throw new Error(diagnosticText(reply.diagnostic) || reply.outcome);
+        if (!live.draining) observer.load(reply.result.operations, reply.workerId);
+      })()]);
+      const failed = results.find(result => result.status === 'rejected');
+      if (failed) throw failed.reason;
     });
   }
   function clearFeedback() {
@@ -518,7 +561,11 @@ export function useProjectManagement() {
   }
   return { appearance, methods, projects, selected, view, pending, connectionIssue, issue, diagnostic, outcome, observer,
     registrations: registration.views, registrationEntryForDraft: registration.entryForDraft,
-    registrationUncertain: registration.uncertain, openRegistration, editRegistration,
+    registrationUncertain: registration.uncertain, openRegistration, editRegistration, canRegister,
+    unlinkRefreshing: registration.refreshing, canRefreshUnlink, refreshUnlink: () => act(refreshUnlink),
+    registrationCurrent: (kind: RegistrationEntryPoint, view: RegistrationView) =>
+      live.connected && !live.draining && !live.pending && !view.closed && !view.busy && !view.unavailable &&
+      registration.currentView(kind) === view,
     jobs, activeSettingsInteraction: !!view && !!activeSettings(view),
     activity: view && activity[JSON.stringify([draftKey(view.workerId, view.draft_id), view.interaction_id])],
     connect, openSettings, selectSettingsDraft,

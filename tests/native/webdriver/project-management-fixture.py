@@ -42,5 +42,9 @@ elif sys.argv[1] == "owner":
         owner, = db.execute("SELECT owner FROM requests WHERE request_id = ?", (sys.argv[3],)).fetchone()
     identity = ProcessIdentity.parse(json.loads(owner))
     print(json.dumps(dict(identity=identity.payload(), presence=identity.observe(exact=True))))
+elif sys.argv[1] == "unlink":
+    from runner.project_management.registration_connection import review_unlink
+
+    review_unlink(root, sys.argv[3]).apply()
 else:
-    raise ValueError("Expected register, hold or owner")
+    raise ValueError("Expected register, hold, owner or unlink")
