@@ -127,6 +127,7 @@ export type ProjectJobUpdate<T = unknown> = { kind: 'queued' } | { kind: 'assign
 export const draftKey = (worker: number, draft: string) => JSON.stringify([worker, draft]);
 export const registrationKey = (worker: number, operation: string) => JSON.stringify([worker, operation]);
 export const projectJobId = () => crypto.randomUUID();
+export const projectOperationId = (jobId: string) => 'project-management:' + jobId;
 export const cancelQueuedProject = (jobId: string) => invoke<boolean>('project_management_cancel', { jobId });
 export const releaseProjectOrder = (workerId: number, orderId: string) =>
   invoke<void>('project_management_release_order', { workerId, orderId });
@@ -137,7 +138,8 @@ const requests = new Set<Promise<unknown>>();
 export const projectRequestsSettled = () => Promise.allSettled(requests);
 
 export async function managementRequest<T>(method: string, params: Record<string, unknown> = {},
-  workerId?: number, jobId: string = projectJobId(), observe?: (update: ProjectJobUpdate<T>) => void): Promise<ProjectAdmission<T>> {
+  workerId?: number, jobId: string = projectJobId(), observe?: (update: ProjectJobUpdate<T>) => void,
+  presentation?: { operationId: string }): Promise<ProjectAdmission<T>> {
   const updates = new Channel<ProjectJobUpdate<T>>();
   let admit!: (reply: ProjectAdmission<T>) => void;
   const admission = new Promise<ProjectAdmission<T>>(resolve => { admit = resolve; });
@@ -148,7 +150,7 @@ export async function managementRequest<T>(method: string, params: Record<string
     if (update.kind === 'accepted') admit({ ...update.response, jobId, workerId: update.workerId, settled });
     observe?.(update);
   };
-  settled = invoke<ProjectCompletion<T>>('project_management_submit', { method, params, workerId, jobId, updates });
+  settled = invoke<ProjectCompletion<T>>('project_management_submit', { method, params, workerId, jobId, presentation, updates });
   requests.add(settled);
   const complete = settled.then(value => ({
     ...value.response, jobId, workerId: value.workerId, methods: value.methods,

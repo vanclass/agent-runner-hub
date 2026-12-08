@@ -429,6 +429,17 @@ export function observePoolExports(browser) {
 async function exerciseExternalPool(hub, pid, original, records) {
   const { browser } = hub;
   const jobs = () => browser.execute(() => window.externalPoolProbe);
+  await browser.execute(() => {
+    const updates = window.poolUsage = new Set();
+    const observe = () => {
+      const control = document.querySelector('.operation-toggle');
+      if (control) updates.add(control.getAttribute('aria-label'));
+    };
+    new MutationObserver(observe).observe(document.body, {
+      childList: true, subtree: true, attributes: true, attributeFilter: ['aria-label'],
+    });
+    observe();
+  });
   await observePoolExports(browser);
   await browser.execute(async records => {
     for (const { identity } of records) await window.submitPoolProbe(identity);
@@ -445,6 +456,8 @@ async function exerciseExternalPool(hub, pid, original, records) {
   await hub.wait(async () => (reduced = await managementChildren(pid)).length === 1,
     'Surplus Worker did not retire when its export settled');
   const waiting = await jobs();
+  const usage = await browser.execute(() => [...window.poolUsage]);
+  assert.ok(usage.some(label => label.includes('2 / 1 assigned')), JSON.stringify(usage));
   assert.equal(waiting.length, 3);
   assert.equal(waiting[2].assigned.length, 0, 'Waiting export acquired a retiring Worker');
   assert.equal(waiting.filter(job => job.result).length, 1, 'Expected the other original export to remain active');
@@ -469,18 +482,38 @@ async function exerciseExternalPool(hub, pid, original, records) {
   assert.equal(new Set(results.map(result => result.worker)).size, 3);
   assert.equal(new Set(results.map(result => result.operation)).size, 3);
   await Promise.all(records.map(async ({ archive }) => assert.ok((await fs.stat(archive)).size > 0)));
-  return { original, reduced, expanded, results, childrenAtSettlement: 0 };
+  return { original, reduced, expanded, usage, results, childrenAtSettlement: 0 };
 }
 
 export const externalWorkPoolCase = root => defineNativeCase({
   id: 'external-work-pool', presentation: 'background', configuredRunnerProfile: true, concurrent: true,
-  ready: browser => workloadManagementCase(root).ready(browser),
+  async ready(browser) {
+    await readyHub(browser);
+    await browser.execute(() => {
+      const startup = window.externalStartup = [];
+      let opened = false;
+      const watch = new MutationObserver(() => {
+        const toggle = document.querySelector('.operation-toggle');
+        if (!opened && toggle?.getAttribute('aria-expanded') === 'false') {
+          opened = true;
+          toggle.click();
+        }
+        const usage = document.querySelector('.operation-usage')?.textContent;
+        if (usage && startup.at(-1) !== usage) startup.push(usage);
+        if (usage?.includes('2 starting')) watch.disconnect();
+      });
+      watch.observe(document.body, { subtree: true, childList: true, characterData: true });
+    });
+    await workloadManagementCase(root).ready(browser);
+  },
   async run(browser, { snapshot }) {
     const hub = new HubActions(browser);
     const { pid } = await snapshot();
     let original;
     await hub.wait(async () => (original = await managementChildren(pid)).length === 2,
       'Default external Runner count was unavailable');
+    const startup = await browser.execute(() => window.externalStartup);
+    assert.ok(startup.some(text => text.includes('0 / 2 assigned') && text.includes('2 starting')), JSON.stringify(startup));
     const python = path.join(root, 'local/runtime/python-env/Scripts/python.exe');
     const records = [];
     try {
@@ -491,7 +524,7 @@ export const externalWorkPoolCase = root => defineNativeCase({
         records.push(record);
         await writeExportPayload(record.workload, size);
       }
-      return await exerciseExternalPool(hub, pid, original, records);
+      return { startup, ...await exerciseExternalPool(hub, pid, original, records) };
     } finally {
       await browser.execute(() => window.__TAURI_INTERNALS__.invoke('external_work_settle'));
       await hub.wait(async () => (await managementChildren(pid)).length === 0, 'Hub did not settle every management child');
@@ -760,7 +793,7 @@ export async function runCandidateBatch(hub, root, open, action, identities) {
       await hub.dom.click(choice);
       prompts.push(prompt);
     }
-    const statuses = await browser.execute(ids => ids.map(id => Array.from(document.querySelectorAll('.workload-log-list > button'))
+    const statuses = await browser.execute(ids => ids.map(id => Array.from(document.querySelectorAll('.workload-log-list button'))
       .find(button => button.title === id)?.querySelector('[data-status]')?.dataset.status), identities);
     for (const [index, status] of statuses.entries())
       if (status) timeline[identities[index]][status] ??= Date.now() - started;
@@ -776,9 +809,10 @@ export async function runCandidateBatch(hub, root, open, action, identities) {
   });
   let rendering;
   if (settlement) {
+    await hub.dom.click('.workload-history-group:not([open]) summary');
     rendering = [];
     for (const identity of identities) {
-      await hub.dom.click('.workload-log-list > button[title=' + JSON.stringify(identity) + ']');
+      await hub.dom.click('.workload-log-list button[title=' + JSON.stringify(identity) + ']');
       rendering.push({ identity, detail: (await hub.dom.state('.workload-log-detail'))?.text });
     }
   }

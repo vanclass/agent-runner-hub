@@ -1,5 +1,5 @@
 use crate::{
-    external_work::{Active, Completion, ExternalWorkManager, Job, JobKey, Observed, Request, Update},
+    external_work::{Active, Completion, ExternalWorkManager, Job, JobKey, Observed, Presentation, Request, Update},
     management_desktop::{Connection, Failure, FailureKind},
 };
 use serde::Serialize;
@@ -22,7 +22,7 @@ fn allowed(owner: &str, method: &str) -> bool {
 
 #[tauri::command]
 pub(crate) async fn workload_management_submit<R: Runtime>(window: Window<R>, job_id: String, root: Option<String>,
-    method: String, params: Value, updates: Channel<Update>) -> Result<Completion, Failure> {
+    method: String, params: Value, presentation: Option<Presentation>, updates: Channel<Update>) -> Result<Completion, Failure> {
     if !allowed(window.label(), &method) || job_id.is_empty() {
         return Err(Failure::new(FailureKind::Request, "Unavailable workload management request").unsent());
     }
@@ -31,7 +31,8 @@ pub(crate) async fn workload_management_submit<R: Runtime>(window: Window<R>, jo
     let (reply, mut result) = tauri::async_runtime::channel(1);
     let key = JobKey { owner: window.label().to_owned(), id: job_id };
     let request = Request { include_methods: method == "workload.scopes", method, params, affinity: None };
-    manager.inner().enqueue(Arc::new(Job::new(key, request, Some(observe), updates, reply)))?;
+    let job = Job::new(key, request, Some(observe), updates, reply).presented_as(presentation);
+    manager.inner().enqueue(Arc::new(job))?;
     result.recv().await.ok_or_else(|| Failure::new(FailureKind::Transport, "External workload response channel closed"))?
 }
 

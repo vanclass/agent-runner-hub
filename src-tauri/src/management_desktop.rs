@@ -69,6 +69,7 @@ impl Failure {
     #[cfg(test)]
     pub(super) fn detail(&self) -> &str { &self.detail }
     pub(super) fn was_unsent(&self) -> bool { self.unsent }
+    pub(super) fn is_cancelled(&self) -> bool { matches!(self.kind, FailureKind::Cancelled) }
 }
 
 #[derive(Clone, Serialize)]

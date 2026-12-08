@@ -6,7 +6,7 @@ import {
   actionDelivery, announceWorkloadResult, cancelWorkload, candidateKey, identityKey, mainWindow, workloadActionInput, workloadActionStart,
   workloadActionUpdate, workloadActionWindow, workloadDiagnostic, workloadRequest, WorkloadRequestError,
   type Action, type Candidate, type WorkloadActionStart, type WorkloadActionUpdate,
-  type Effect, type Operation, type Reservation, type Selector, type WorkloadChange, type WorkloadUpdate,
+  type Effect, type ExternalWorkBinding, type Operation, type Reservation, type Selector, type WorkloadChange, type WorkloadUpdate,
 } from './workloadManagement';
 
 type Request = { method: string; params: object; target?: Selector; identity: string;
@@ -43,7 +43,8 @@ function settledOutcome(operation: Operation) {
 }
 
 export function useWorkloadOperations(onChange?: (change: WorkloadChange) => void,
-  onActivity?: (item: Activity, terminal: boolean) => void) {
+  onActivity?: (item: Activity, terminal: boolean) => void,
+  bind?: (requestId: string) => ExternalWorkBinding) {
   const management = !!onChange;
   const [log, setLog] = useState<Activity[]>([]);
   const active = useRef(new Map<number, Activity>());
@@ -144,7 +145,8 @@ export function useWorkloadOperations(onChange?: (change: WorkloadChange) => voi
     update(item);
     try {
       const { workerId, response, operation, followFailure } =
-        await workloadRequest<T & { operation_id?: string }>(request.method, request.params, request.root, jobId, progress);
+        await workloadRequest<T & { operation_id?: string }>(request.method, request.params, request.root, jobId, progress,
+          request.requestId ? bind?.(request.requestId) : undefined);
       if (response.outcome === 'accepted') {
         const retained = { ...active.current.get(item.id) ?? item, workerId };
         if (operation) {
@@ -191,6 +193,15 @@ export function useWorkloadOperations(onChange?: (change: WorkloadChange) => voi
   function local(method: string, identity: string, error?: unknown, requestId?: string) {
     record({ id: ++sequence.current, time: Date.now(), method, identity, params: {}, requestId,
       outcome: error ? 'failure' : 'success', diagnostic: error ? workloadDiagnostic(error) : undefined }, !!error);
+  }
+
+  function recordResolution({ requestId, method, label, target }: {
+    requestId: string; method: string; label: string; target: Selector;
+  }, outcome: string, detail?: string) {
+    const item: Activity = { id: ++sequence.current, time: Date.now(), method, requestId, target,
+      identity: target.workload?.identity ?? label, displayTarget: label, params: {}, outcome,
+      diagnostic: detail ? { actual_result: detail } : undefined };
+    setLog(previous => [item, ...previous]);
   }
 
   function startAction(action: Action, candidate: Candidate, target: Selector,
@@ -286,7 +297,7 @@ export function useWorkloadOperations(onChange?: (change: WorkloadChange) => voi
     }
   }
   const dismiss = (id: number) => setLog(previous => previous.filter(item => item.id !== id));
-  return { log, reservations, run, local, actions, actionReady, startAction, respondAction, cancelFromPanel,
+  return { log, reservations, run, local, actions, actionReady, startAction, respondAction, cancelFromPanel, recordResolution,
     cancelExternal, cancelWaiting, cancelExportDecision, dismiss };
 }
 

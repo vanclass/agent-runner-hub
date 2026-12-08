@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { emitTo, listen } from '@tauri-apps/api/event';
 import type { HubOperationGroup, ReviseHubOperation, UpdateHubOperations } from './HubOperations';
 import { msg, type HubText, type MessageKey } from './i18n';
@@ -25,18 +25,23 @@ type Update = { requestId: string } & ({ row: WorkloadRow } | { cancelProblem: H
   | { resolution: 'cancelled' | 'unavailable'; detail?: HubText })
   | { group: Omit<HubOperationGroup, 'children'>; children: WorkloadRow[] };
 type Decision = { requestId: string; label: string; target: Selector };
+export type WorkloadGroup = { id: string; method: string; name: HubText; members: readonly Decision[]; decision: boolean };
+const operationId = (requestId: string) => 'workload-management:' + requestId;
 
-function rowFor(requestId: string, method: string, target: string, selector?: Selector): WorkloadRow | undefined {
+export function workloadRow(requestId: string, method: string, target: string, selector?: Selector): WorkloadRow | undefined {
   const category = categories.get(method);
   if (!category) return;
   return {
-    id: 'workload-management:' + requestId, name: msg(category), target,
+    id: operationId(requestId), name: msg(category), target,
     fullTarget: selector && workloadTarget(selector), status: 'pending', label: msg('operations.preparing'),
   };
 }
 
-export function useWorkloadManagementPresentation(cancel: (requestId: string, token: string) => void) {
+export function useWorkloadManagementPresentation(cancel: (requestId: string, token: string) => void,
+  recordResolution?: (item: Decision & { method: string }, outcome: string, detail?: string) => void) {
   const sendTail = useRef(Promise.resolve());
+  const membership = useRef(new Map<string, WorkloadGroup>());
+  const [groups, setGroups] = useState<WorkloadGroup[]>([]);
   const cancelLatest = useRef(cancel);
   cancelLatest.current = cancel;
   useEffect(() => {
@@ -61,7 +66,7 @@ export function useWorkloadManagementPresentation(cancel: (requestId: string, to
       }
       return;
     }
-    const row = rowFor(requestId, item.presentationMethod ?? item.method, item.displayTarget ?? item.identity, item.target);
+    const row = workloadRow(requestId, item.presentationMethod ?? item.method, item.displayTarget ?? item.identity, item.target);
     if (!row) return;
     const decision = (item.method === 'export.prepare' || item.method === 'actions.resolve') && item.outcome === 'success';
     send({ requestId, row: projectWorkloadActivity(row, decision ? { ...item, outcome: 'decision_required' } : item) });
@@ -69,11 +74,17 @@ export function useWorkloadManagementPresentation(cancel: (requestId: string, to
 
   function submit(method: string, members: readonly Decision[], decision = false) {
     const children = members.flatMap(({ requestId, label, target }) => {
-      const row = rowFor(requestId, method, label, target);
+      const row = workloadRow(requestId, method, label, target);
       return !row ? [] : decision ? [{ ...row, status: 'decision' as const, label: msg('workloads.decisionRequired') }] : [row];
     });
-    if (children.length > 1)
-      send({ group: { id: 'workload-management:batch:' + crypto.randomUUID(), name: children[0].name }, children });
+    if (children.length > 1) {
+      const id = 'workload-management:batch:' + crypto.randomUUID();
+      const name = children[0].name;
+      const definition = { id, method, name, members, decision };
+      for (const member of members) membership.current.set(member.requestId, definition);
+      setGroups(previous => [definition, ...previous]);
+      send({ group: { id, name }, children });
+    }
     else if (children.length) send({ requestId: members[0].requestId, row: children[0] });
   }
 
@@ -83,11 +94,19 @@ export function useWorkloadManagementPresentation(cancel: (requestId: string, to
       diagnostics: result.diagnostics,
       candidates: result.rows.flatMap(({ title, unavailable }) => unavailable ? [{ title, ...unavailable }] : []),
     });
-    send({ requestId, resolution: 'unavailable', detail });
+    resolve(requestId, 'unavailable', detail);
   }
 
-  return { observe, submit, resolveUnavailable,
-    abandon: (requestId: string) => send({ requestId, resolution: 'cancelled' }) };
+  function resolve(requestId: string, resolution: 'cancelled' | 'unavailable', detail?: string) {
+    const group = membership.current.get(requestId);
+    const member = group?.members.find(candidate => candidate.requestId === requestId);
+    if (group && member) recordResolution?.({ ...member, method: group.method }, resolution, detail);
+    send({ requestId, resolution, detail });
+  }
+
+  return { observe, submit, resolveUnavailable, groups,
+    bind: (requestId: string) => ({ operationId: operationId(requestId), groupId: membership.current.get(requestId)?.id }),
+    abandon: (requestId: string) => resolve(requestId, 'cancelled') };
 }
 
 export function useWorkloadManagementFeed(revise: ReviseHubOperation, update: UpdateHubOperations) {
@@ -101,7 +120,7 @@ export function useWorkloadManagementFeed(revise: ReviseHubOperation, update: Up
         return;
       }
       const { requestId } = payload;
-      revise('workload-management:' + requestId, previous => {
+      revise(operationId(requestId), previous => {
         if ('cancelProblem' in payload) return previous && previous.status !== 'problem'
           ? { ...previous, detail: payload.cancelProblem } : previous;
         if ('resolution' in payload) return previous && {

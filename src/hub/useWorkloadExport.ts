@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 import { submitWorkloadBatch, type useWorkloadOperations } from './useWorkloadOperations';
 import { same } from './runnerConfigContract';
 import {
-  workloadResult, WorkloadRequestError, type ExportPlan, type ExportSelection, type Inventory,
+  workloadResult, WorkloadRequestError, type ExportPlan, type ExportSelection, type ExternalWorkBinding, type Inventory,
   type Selector, type Identity,
 } from './workloadManagement';
 
@@ -27,7 +27,7 @@ function unavailable(code: string) {
   return new WorkloadRequestError('not_sent', { failure_code: code });
 }
 
-export function useWorkloadExport({ run, local }: Operations) {
+export function useWorkloadExport({ run, local }: Operations, bind?: (requestId: string) => ExternalWorkBinding) {
   const [decisions, setDecisions] = useState<ExportDecision[]>([]);
   const [batches, setBatches] = useState<ExportDecision[][]>([]);
   const pendingBatches = useRef(new Set<ExportDecision[]>());
@@ -35,7 +35,7 @@ export function useWorkloadExport({ run, local }: Operations) {
   const taskSelectors = useRef(new Map<string, Promise<ExactSelector>>());
   const pendingInventories = useRef(new Map<string, Promise<Inventory>>());
 
-  function exactSelection(selection: ExportSelection, root?: string) {
+  function exactSelection(selection: ExportSelection, root?: string, requestId?: string) {
     if ('selector' in selection) return Promise.resolve(selection.selector);
     const key = JSON.stringify([root, selection]);
     let exact = taskSelectors.current.get(key);
@@ -43,7 +43,8 @@ export function useWorkloadExport({ run, local }: Operations) {
       const scope = JSON.stringify([root, selection.scope]);
       let inventory = pendingInventories.current.get(scope);
       if (!inventory) {
-        inventory = workloadResult<Inventory>('inventory', { scope: selection.scope, view: 'export' }, root)
+        inventory = workloadResult<Inventory>('inventory', { scope: selection.scope, view: 'export' }, root,
+          requestId ? bind?.(requestId) : undefined)
           .finally(() => pendingInventories.current.delete(scope));
         pendingInventories.current.set(scope, inventory);
       }
@@ -86,7 +87,7 @@ export function useWorkloadExport({ run, local }: Operations) {
       local('export.prepare', label, error, requestId);
       throw error;
     }
-    const target = await exactSelection(input.selection, input.root).catch(fail);
+    const target = await exactSelection(input.selection, input.root, requestId).catch(fail);
     const item = { root: input.root, target, label: input.label ?? target.workload.identity, source: input.source, requestId };
     if (input.source) return { item };
     const response = await run<ExportPlan>({

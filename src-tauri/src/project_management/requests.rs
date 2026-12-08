@@ -1,5 +1,5 @@
 use crate::{
-    external_work::{Completion, ExternalWorkManager, Job, JobKey, LeaseChange, Observed, Request, Update},
+    external_work::{Completion, ExternalWorkManager, Job, JobKey, LeaseChange, Observed, Presentation, Request, Update},
     management_desktop::{Connection, Failure, FailureKind},
 };
 use serde_json::{json, Value};
@@ -32,7 +32,8 @@ fn lease_field(method: &str) -> Result<Option<&'static str>, Failure> {
 
 #[tauri::command]
 pub(crate) async fn project_management_submit<R: Runtime>(window: Window<R>, job_id: String,
-    method: String, params: Value, worker_id: Option<u32>, updates: Channel<Update>) -> Result<Completion, Failure> {
+    method: String, params: Value, worker_id: Option<u32>, presentation: Option<Presentation>,
+    updates: Channel<Update>) -> Result<Completion, Failure> {
     let key = key(&window, job_id)?;
     let field = lease_field(&method)?;
     let lease = field.and_then(|field| identity(&params[field]).map(|id| local_handle(field, id)));
@@ -42,8 +43,11 @@ pub(crate) async fn project_management_submit<R: Runtime>(window: Window<R>, job
     let (reply, mut result) = tauri::async_runtime::channel(1);
     let request = Request { include_methods: method == "projects.list", method: format!("project.{method}"),
         params, affinity: worker_id };
+    let presentation = presentation.unwrap_or_else(|| Presentation::independent(format!("{}:{}", key.owner, key.id)));
     let job = Job::new(key, request, Some(observe), updates, reply)
-        .following_when(follow_settings_cancellation).retaining(retention);
+        .presented_as(Some(presentation))
+        .following_when(follow_settings_cancellation)
+        .retaining(retention);
     window.state::<Arc<ExternalWorkManager>>().inner().enqueue_with_lease(Arc::new(job), lease.as_deref())?;
     result.recv().await.ok_or_else(|| Failure::new(FailureKind::Transport, "External Project response channel closed"))?
 }

@@ -86,6 +86,8 @@ export function projectWorkloadActivity(row: WorkloadRow, item: Activity): Workl
       : outcome === 'pending' && !operation ? msg('operations.preparing') : workloadStatus(outcome),
     status,
     awaitingReceipt: item.awaitingReceipt,
+    uncertain: outcome === 'outcome_unknown' || outcome === 'unverified',
+    domainProgress: !!operation || !item.jobId,
     progress: operation && { completed: operation.completed, total: operation.total },
     facts,
     cancel: cancel || (status === 'decision' && item.cancelInteraction

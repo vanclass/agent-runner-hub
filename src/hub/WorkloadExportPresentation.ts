@@ -42,5 +42,6 @@ export function workloadExportPresentation(producer: string, revise: ReviseHubOp
     });
   }
 
-  return { register, observe, abandon: (requestId: string) => revise(rowId(requestId), () => undefined) };
+  return { register, observe, bind: (requestId: string) => ({ operationId: rowId(requestId) }),
+    abandon: (requestId: string) => revise(rowId(requestId), () => undefined) };
 }

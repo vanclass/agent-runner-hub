@@ -4,6 +4,10 @@ import { formatHubTimestamp } from './HubLog';
 import { activeActivity, effectDetails, workloadCancelToken, type Activity } from './useWorkloadOperations';
 import { methodLabels, statusLabels, type Effect } from './workloadManagement';
 import type { Json } from './projectManagement';
+import { OperationGroupSummary } from './HubOperationPanel';
+import { summarizeOperationGroup } from './HubOperations';
+import { workloadRow, type WorkloadGroup } from './WorkloadManagementPresentation';
+import { projectWorkloadActivity } from './WorkloadOperationPresentation';
 
 export function WorkloadStatus({ status }: { status: string }) {
   const { t } = useHubTranslation();
@@ -39,8 +43,33 @@ function EffectResult({ effect }: { effect: Effect }) {
   </div>;
 }
 
-export function WorkloadManagementLog({ log, shown, selected, toggle, select, cancel, openArchiveFolder }: {
-  log: Activity[]; shown: boolean; selected?: number;
+function WorkloadHistoryGroup({ definition, byRequest, entryButton }: {
+  definition: WorkloadGroup; byRequest: ReadonlyMap<string, Activity[]>; entryButton: (entry: Activity) => React.ReactNode;
+}) {
+  const { t, tr } = useHubTranslation();
+  const members = definition.members.flatMap(({ requestId, target, label }) => {
+    const row = workloadRow(requestId, definition.method, label, target);
+    if (!row) return [];
+    const activity = byRequest.get(requestId) ?? [];
+    const current = activity.find(item => !(item.presentationMethod && item.method.endsWith('.cancel')));
+    const decision = current ? ['export.prepare', 'actions.resolve'].includes(current.method) && current.outcome === 'success'
+      : definition.decision;
+    const projected = current ? projectWorkloadActivity(row, current) : row;
+    return [{ activity, row: decision ? { ...projected, status: 'decision' as const } : projected }];
+  });
+  const group = { ...definition, children: members.map(({ row }) => ({ ...row, cancel: undefined })) };
+  const { completed, total } = summarizeOperationGroup(group);
+  return <details className="workload-history-group" data-operation-id={group.id}>
+    <summary>{tr(group.name)} · {t('operations.progress', { completed, total })}</summary>
+    <OperationGroupSummary group={group} />
+    {members.map(({ row, activity }) => <div key={row.id} className="workload-history-member">
+      {activity.length ? activity.map(entryButton) : <span>{tr(row.target)}</span>}
+    </div>)}
+  </details>;
+}
+
+export function WorkloadManagementLog({ log, groups = [], shown, selected, toggle, select, cancel, openArchiveFolder }: {
+  log: Activity[]; groups?: readonly WorkloadGroup[]; shown: boolean; selected?: number;
   toggle: () => void; select: (id: number) => void;
   cancel: (item: Activity) => void; openArchiveFolder: (archive: string) => void;
 }) {
@@ -48,7 +77,21 @@ export function WorkloadManagementLog({ log, shown, selected, toggle, select, ca
   const action = (item: Activity) => methodLabels[item.method] ? t(methodLabels[item.method]) : item.method;
   const active = log.filter(activeActivity);
   const item = log.find(entry => entry.id === selected) ?? log[0];
+  const grouped = new Set(groups.flatMap(group => group.members.map(member => member.requestId)));
+  const byRequest = new Map<string, Activity[]>();
+  if (shown) for (const entry of log) {
+    if (!entry.requestId || !grouped.has(entry.requestId)) continue;
+    const matching = byRequest.get(entry.requestId);
+    if (matching) matching.push(entry);
+    else byRequest.set(entry.requestId, [entry]);
+  }
   const canCancel = (item: Activity) => workloadCancelToken(item) !== undefined;
+  const entryButton = (entry: Activity) => <button key={entry.id} type="button" aria-current={item?.id === entry.id}
+    onClick={() => select(entry.id)} title={entry.identity}>
+    <span className="workload-log-identity" title={entry.identity}>{entry.identity}</span>
+    <span>{action(entry)}</span><WorkloadStatus status={entry.outcome} />
+    <time dateTime={new Date(entry.time).toISOString()}>{formatHubTimestamp(entry.time)}</time>
+  </button>;
   return <section className="management-log workload-log" aria-label={t('workloads.log')}>
     <div className="workload-log-bar">
       <button type="button" onClick={toggle} aria-expanded={shown} aria-controls="workload-log-body">
@@ -67,16 +110,12 @@ export function WorkloadManagementLog({ log, shown, selected, toggle, select, ca
       </button>)}
     </div>}
     {shown && <div id="workload-log-body" className="workload-log-body">
-      {!item ? <p>{t('workloads.noActivity')}</p> : <>
+      {!item && !groups.length ? <p>{t('workloads.noActivity')}</p> : <>
         <nav aria-label={t('workloads.log')} className="workload-log-list">
-          {log.map(entry => <button key={entry.id} type="button" aria-current={item.id === entry.id}
-            onClick={() => select(entry.id)} title={entry.identity}>
-            <span className="workload-log-identity" title={entry.identity}>{entry.identity}</span>
-            <span>{action(entry)}</span><WorkloadStatus status={entry.outcome} />
-            <time dateTime={new Date(entry.time).toISOString()}>{formatHubTimestamp(entry.time)}</time>
-          </button>)}
+          {groups.map(group => <WorkloadHistoryGroup key={group.id} definition={group} byRequest={byRequest} entryButton={entryButton} />)}
+          {log.filter(entry => !entry.requestId || !grouped.has(entry.requestId)).map(entryButton)}
         </nav>
-        <div className="workload-log-detail">
+        {item && <div className="workload-log-detail">
           <h3>{action(item)} <WorkloadStatus status={item.outcome} /></h3>
           <div className="workload-meta"><time>{formatHubTimestamp(item.time)}</time> · {item.identity}</div>
           {item.outcome === 'outcome_unknown' &&
@@ -96,7 +135,7 @@ export function WorkloadManagementLog({ log, shown, selected, toggle, select, ca
           {!item.operation && item.data != null && <details><summary>{t('workloads.resultDetails')}</summary>
             <Review value={item.data} />
           </details>}
-        </div>
+        </div>}
       </>}
     </div>}
   </section>;

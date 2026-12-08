@@ -23,6 +23,36 @@ fn ready_schedule() -> Schedule {
 }
 
 #[test]
+fn observation_tracks_capacity_and_terminal_results_independently_of_presentation() {
+    let mut state = ready_schedule();
+    state.workers.get_mut(&2).unwrap().leases.insert("draft".into());
+    assert_eq!(serde_json::to_value(state.observation(&[])).unwrap()["idleWithLeases"], 1);
+    for id in ["query-a", "query-b", "action"] { state.queue.push_back(job(id, None).0); }
+    let first = state.acquire(1).unwrap();
+    let second = state.acquire(2).unwrap();
+    state.desired = 1;
+    state.retire_surplus();
+    let busy = serde_json::to_value(state.observation(&[])).unwrap();
+    assert_eq!(busy["assigned"], 2);
+    assert_eq!(busy["capacity"], 1);
+    assert_eq!(busy["waiting"], 1);
+    assert_eq!(busy["jobs"][0]["key"]["id"], "action");
+    assert_eq!(busy["jobs"][2]["workerId"], 2);
+    state.release(1, false);
+    state.workers.get_mut(&2).unwrap().lost = true;
+    let failed = Err(unavailable(FailureKind::Transport, "Worker lost"));
+    let snapshot = serde_json::to_value(state.observation(&[(first.as_ref(), &failed)])).unwrap();
+    assert_eq!(snapshot["unavailable"], 1);
+    assert_eq!(snapshot["retiring"], 1);
+    assert_eq!(snapshot["terminal"][0]["state"], "failed");
+    state.release(2, false);
+    let cancelled = Err(unavailable(FailureKind::Cancelled, "Cancelled"));
+    let snapshot = serde_json::to_value(state.observation(&[(second.as_ref(), &cancelled)])).unwrap();
+    assert_eq!(snapshot["assigned"], 0);
+    assert_eq!(snapshot["terminal"][0]["state"], "cancelled");
+}
+
+#[test]
 fn concurrent_registration_and_acquisition_assign_each_job_once_in_fifo_order() {
     let state = Mutex::new((ready_schedule(), Vec::new(), Vec::new()));
     let ready = Barrier::new(6);

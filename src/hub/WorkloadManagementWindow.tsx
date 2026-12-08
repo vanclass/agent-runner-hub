@@ -62,8 +62,9 @@ export function WorkloadManagement() {
   const { action, scope, key, projects, issue, observation, inventory, candidates, records } = inventoryState;
 
   const presentation = useWorkloadManagementPresentation((requestId, token) =>
-    operations.cancelFromPanel(requestId, token, cancelActivity));
-  const operations = useWorkloadOperations(inventoryState.apply, presentation.observe);
+    operations.cancelFromPanel(requestId, token, cancelActivity),
+  (member, outcome, detail) => operations.recordResolution(member, outcome, detail));
+  const operations = useWorkloadOperations(inventoryState.apply, presentation.observe, presentation.bind);
   const { log, reservations, run, local, actions, actionReady, startAction, respondAction } = operations;
   const exports = useWorkloadExport(operations);
   const confirming = actions.find(item => item.update.interaction && !item.inputPending);
@@ -246,7 +247,7 @@ export function WorkloadManagement() {
       {actions.map(item => <WorkloadActionStatus key={item.update.id} item={item.item} update={item.update}
         showDetails={() => { setActivity(item.item.id); setLogShown(true); }} />)}
     </div>}
-    <WorkloadManagementLog log={log} shown={logShown} selected={activity}
+    <WorkloadManagementLog log={log} groups={presentation.groups} shown={logShown} selected={activity}
       toggle={() => setLogShown(!logShown)}
       select={setActivity} cancel={cancelActivity} openArchiveFolder={archive => {
         const separator = Math.max(archive.lastIndexOf('/'), archive.lastIndexOf('\\'));

@@ -32,7 +32,7 @@ import { quickSettings } from '../../tests/native/webdriver/quick-settings.mjs';
 import { runnerIssueSubmission, taskTargetRelease } from '../../tests/native/webdriver/runner-issue-submission.mjs';
 import { taskInterruptCase } from '../../tests/native/webdriver/task-interrupt-resume.mjs';
 import { recoveredTaskCrossProjectExport, taskCrossProjectExport, verifyRecoveredDirectZip } from '../../tests/native/webdriver/task-cross-project-export.mjs';
-import { projectManagementCase } from '../../tests/native/webdriver/project-management.mjs';
+import { externalQueryDeletionCase, projectManagementCase } from '../../tests/native/webdriver/project-management.mjs';
 import { workloadSettlementBatchCase } from '../../tests/native/webdriver/workload-settlement-batch.mjs';
 import { externalWorkPoolCase, workloadActionsCase, workloadManagementCase, workloadRunnerBatchesCase, workloadWarningsCase } from '../../tests/native/webdriver/workload-management.mjs';
 import { instanceStorage } from '../../tests/native/webdriver/instance-storage.mjs';
@@ -76,7 +76,8 @@ export async function runProbe(args, { smoke = false } = {}) {
       projectManagementCase(runnerRoot, true, false, false, { cancel: true }),
       projectManagementCase(runnerRoot, true, false, false, { workspaceApply: true }),
       projectManagementCase(runnerRoot, true, false, false, { buildWeave: true }),
-      projectManagementCase(runnerRoot, true, false, false, { mixedFifo: true }));
+      projectManagementCase(runnerRoot, true, false, false, { mixedFifo: true }),
+      externalQueryDeletionCase(runnerRoot));
     for (const mode of ['background', 'minimized', 'tray', 'disabled']) {
       cases.push(runnerToastCase(runnerRoot, root, mode));
     }

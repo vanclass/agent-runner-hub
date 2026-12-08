@@ -11,7 +11,7 @@ export type ProjectResult = {
 type ProjectRequestResult = Omit<ProjectResult, 'operationId'> & { requestNoticeId: string };
 export type ProjectAttention = (ProjectResult | ProjectRequestResult) & { identity: string };
 export type ProjectJobRow = {
-  jobId: string; effect: ProjectEffect; project: string; status: 'pending' | 'running' | 'problem';
+  jobId: string; effect: ProjectEffect; project: string; status: 'pending' | 'running' | 'decision' | 'problem';
   cancellable: boolean; outcome?: string; detail?: HubText;
 };
 export type ProjectUpdate = { active: number; results: ProjectResult[]; requests: ProjectAttention[];
@@ -45,6 +45,8 @@ export function projectUpdate(attempts: Iterable<ProjectOperationAttempt>, drain
       update.results.push({ ...context, outcome: item.outcome });
     } else if (item.outcome !== 'unverified' && attempt.requirement?.requirement) {
       const event = attempt.requirement;
+      update.jobs = update.jobs.map(row => row.jobId === attempt.binding?.jobId
+        ? { ...row, status: 'decision' } : row);
       update.requests.push({ ...context, outcome: 'required',
         identity: JSON.stringify([attempt.key, event.interaction_id, event.activity_id, event.requirement?.kind]) });
     }

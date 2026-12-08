@@ -251,7 +251,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
         } : undefined}
         installation={installation} hubLog={hubLog}
         entry={sessions.entry} onSelectRunner={setSelectedId} />
-      <HubOperationPanel rows={operations.rows} dismiss={operations.dismiss}
+      <HubOperationPanel rows={operations.rows} dismiss={operations.dismiss} externalUsage={operations.externalUsage}
         focusWorkspace={focusOperationWorkspace} />
     </div>}
     {setup && <InstallationDialog installation={installation} onVerified={appPreferences.onVerified}

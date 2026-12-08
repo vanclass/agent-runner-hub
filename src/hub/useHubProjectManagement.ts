@@ -3,7 +3,7 @@ import { emitTo, listen } from '@tauri-apps/api/event';
 import { captureProjectResults } from './HubLogCapture';
 import type { HubLog } from './HubLog';
 import type { DispatchNotification } from './notificationDispatch';
-import { managementWindow, projectManagementAvailable, type ManagementDestination } from './projectManagement';
+import { managementWindow, projectManagementAvailable, projectOperationId, type ManagementDestination } from './projectManagement';
 import { effects, projectCancelEvent, projectFailure, projectResultKey, projectResultText, projectUpdateEvent,
   type ProjectAttention, type ProjectUpdate } from './projectManagementResults';
 import type { DesktopNotificationQueue } from './desktopNotifications';
@@ -47,15 +47,19 @@ export function useHubProjectManagement(log: HubLog, dispatch: DispatchNotificat
         drain.current.opened = true;
         const latest = new Map<string, string>();
         for (const row of payload.jobs) {
-          const id = 'project-management:' + row.jobId;
+          const id = projectOperationId(row.jobId);
           const signature = JSON.stringify(row);
           latest.set(id, signature);
           if (rows.current.get(id) === signature) continue;
           revise(id, () => ({
             id, name: msg(effects[row.effect]), target: row.project, status: row.status,
             label: row.status === 'problem' ? projectResultText(row.effect, '', row.outcome ?? 'unverified')
-              : msg(row.status === 'pending' ? 'workloads.queued' : 'workloads.running'),
+              : msg(row.status === 'decision' ? 'project.actionRequired'
+                : row.status === 'pending' ? 'operations.preparing' : 'workloads.running'),
             detail: row.detail,
+            uncertain: row.outcome === 'unverified',
+            domainProgress: row.status !== 'pending',
+            cancelWhileQueued: row.status === 'pending',
             cancel: row.cancellable ? { label: msg('project.cancelOperation'), run: () => {
               void emitTo({ kind: 'WebviewWindow', label: managementWindow }, projectCancelEvent,
                 { jobId: row.jobId }).catch(() => {});

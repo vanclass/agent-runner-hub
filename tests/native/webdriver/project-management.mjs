@@ -1,6 +1,7 @@
 
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -278,6 +279,231 @@ async function exerciseRename(browser, cancellationInstallation) {
   return { from, to, operation: summary.request_id, sequence: summary.sequence, checkpoint: checkpoint.boundary };
 }
 
+async function submitHeldQuery(browser, command, jobId, method, params) {
+  await browser.execute(args => {
+    const native = window.__TAURI_INTERNALS__;
+    const callback = native.transformCallback(({ end }) => { if (end) native.unregisterCallback(callback); });
+    window.heldQuery = native.invoke(args.command, { jobId: args.jobId, method: args.method,
+      params: args.params, updates: '__CHANNEL__:' + callback });
+    void window.heldQuery.catch(() => {});
+  }, { command, jobId, method, params });
+}
+
+export function externalQueryDeletionCase(installed) {
+  let installation;
+  return defineNativeCase({
+    id: 'external-work-query-deletion', presentation: 'background', concurrent: true, configuredRunnerProfile: true,
+    async ready(browser, { profile }) {
+      await readyHub(browser);
+      installation = await disposableInstallation(installed, profile);
+      const packages = path.join(installation.root, 'local/runtime/python-env/Lib/site-packages');
+      await fs.copyFile(fileURLToPath(new URL('./external-work-queries.py', import.meta.url)),
+        path.join(packages, 'external_work_queries.py'));
+      await fs.appendFile(path.join(packages, 'sitecustomize.py'), '\nimport external_work_queries\n', 'utf8');
+      const hub = new HubActions(browser);
+      await hub.installationPath(installation.root);
+      assert.equal((await hub.verifyInstallation()).rejection, null);
+    },
+    async run(browser, { snapshot }) {
+      const hub = new HubActions(browser);
+      await hub.settings.openMenu('project');
+      await hub.dom.click('[data-menu-item="project-management"]');
+      await hub.wait(async () => (await browser.getWindowHandles()).includes(label), 'Project Management did not open');
+      await browser.switchToWindow(label);
+      await hub.wait(() => hub.dom.state('.management-projects'), 'Project Management did not render');
+      const deletions = await exerciseQueryAndDeletionPanel(hub, installation);
+      const workerLoss = await observeQueryWorkerLoss(hub, installation, (await snapshot()).pid);
+      return { deletions, workerLoss };
+    },
+  });
+}
+
+async function observeQueryWorkerLoss(hub, installation, pid) {
+  const { browser } = hub;
+  await browser.switchToWindow('main');
+  const before = await managementChildren(pid);
+  assert.equal(before.length, 2);
+  const jobId = 'lost-query-' + randomUUID();
+  const flag = path.join(installation.root, 'temp', 'exit-workload-query');
+  await fs.writeFile(flag, '', { flag: 'wx' });
+  const failure = '[data-operation-id=' + JSON.stringify('main:' + jobId) + '][data-status="problem"]';
+  try {
+    await submitHeldQuery(browser, 'workload_management_submit', jobId, 'workload.inventory',
+      { scope: { kind: 'direct-run' }, view: 'export' });
+    await hub.wait(() => hub.dom.state(failure), 'Worker loss did not retain the exact failed query');
+  } finally {
+    await fs.rm(flag, { force: true });
+  }
+  let after;
+  await hub.wait(async () => {
+    after = await managementChildren(pid);
+    return after.length === 2 && after.filter(worker => before.includes(worker)).length === 1;
+  }, 'Worker loss did not restore capacity while retaining the surviving Worker');
+  return { before, after, jobId };
+}
+
+async function deleteSelection(hub, records) {
+  const { browser } = hub;
+  await browser.switchToWindow('workload-management');
+  for (const [index, record] of records.entries()) {
+    const selector = '[data-workload-id=' + JSON.stringify(path.basename(record.workload)) + ']';
+    await hub.wait(() => hub.dom.state(selector), 'Exact cleanup workload did not appear');
+    await browser.execute(([selector, ctrlKey]) => {
+      const row = document.querySelector(selector);
+      row.scrollIntoView({ block: 'nearest' });
+      row.dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey }));
+    }, [selector, index > 0]);
+  }
+  await additional(browser, 'Delete Workload');
+  await press(browser, '.workload-dialog', 'Delete Workload');
+  await browser.switchToWindow('main');
+}
+
+async function exerciseQueryAndDeletionPanel(hub, installation) {
+  const { browser } = hub;
+  const records = [];
+  for (let i = 0; i < 4; i++) records.push(await workloadFixture(installation.root)());
+  await openManager(hub);
+  const first = '[data-workload-id=' + JSON.stringify(path.basename(records[0].workload)) + ']';
+  try {
+    await hub.wait(() => hub.dom.state(first), 'Disposable workload did not appear in All History');
+    await hub.dom.changeValue('.workload-filters select[aria-label="Discovery"]', 'cleanup');
+    await hub.wait(() => hub.dom.state(first), 'Disposable cleanup inventory did not load');
+  } catch (error) {
+    const state = await browser.execute(() => ({
+      filter: document.querySelector('.workload-filters select')?.value,
+      rows: document.querySelectorAll('.workload-row').length,
+      message: document.querySelector('.workload-main')?.textContent?.slice(0, 1200),
+    }));
+    throw new Error(error.message + ' ' + JSON.stringify(state), { cause: error });
+  }
+  const markers = new Map(['project-query', 'workload-query', 'cleanup']
+    .map(kind => [kind, path.join(installation.root, 'temp', 'hold-' + kind)]));
+  const release = kind => fs.rm(markers.get(kind), { force: true });
+  const jobs = '.operation-list > li';
+  const readPanel = () => browser.execute(selector => ({
+    usage: document.querySelector('.operation-usage')?.textContent ?? '',
+    jobs: [...document.querySelectorAll(selector)].map(row => ({
+      id: row.dataset.operationId, state: row.dataset.status,
+      progress: row.querySelector('progress')?.getAttribute('value') ?? null,
+      children: [...row.querySelectorAll('.operation-children > li')].map(child => child.dataset.operationId),
+    })),
+  }), jobs);
+  const projectId = 'query-' + randomUUID();
+  const workloadId = 'query-' + randomUUID();
+  try {
+    for (const file of markers.values()) await fs.writeFile(file, '', { flag: 'wx' });
+    await browser.switchToWindow(label);
+    await submitHeldQuery(browser, 'project_management_submit', projectId, 'projects.list', {});
+    await browser.switchToWindow('main');
+    await submitHeldQuery(browser, 'workload_management_submit', workloadId, 'workload.inventory',
+      { scope: { kind: 'direct-run' }, view: 'export' });
+    await hub.wait(() => hub.dom.state('.operation-toggle'), 'External work panel did not render');
+    await hub.dom.click('.operation-toggle');
+    return await verifyQueuedDeletions(hub, records, release, readPanel, projectId, workloadId);
+  } finally {
+    for (const kind of markers.keys()) await release(kind);
+  }
+}
+
+async function verifyQueuedDeletions(hub, records, release, readPanel, projectId, workloadId) {
+  const { browser } = hub;
+  const projectQuery = label + ':' + projectId;
+  const workloadQuery = 'main:' + workloadId;
+  await hub.wait(async () => {
+    const { jobs } = await readPanel();
+    return [projectQuery, workloadQuery].every(id => jobs.some(row => row.id === id && row.state === 'running'));
+  }, 'Two actual query assignments did not appear in the Hub');
+  await deleteSelection(hub, [records[0]]);
+  let waiting;
+  await hub.wait(async () => {
+    waiting = await readPanel();
+    return waiting.jobs.length === 3 && waiting.usage.includes('2 / 2 assigned') && waiting.usage.includes('1 jobs waiting');
+  }, 'Deletion did not appear waiting behind the two queries');
+  const first = waiting.jobs.find(row => row.state === 'pending').id;
+  await release('workload-query');
+  let advanced;
+  await hub.wait(async () => {
+    advanced = await readPanel();
+    return !advanced.jobs.some(row => row.id === workloadQuery) &&
+      advanced.jobs.some(row => row.id === first && row.state === 'running');
+  }, 'Query completion did not advance the exact waiting deletion');
+  assert.equal((await browser.execute(() => window.heldQuery)).response.outcome, 'success');
+  await deleteSelection(hub, [records[1]]);
+  await deleteSelection(hub, records.slice(2));
+  const grouped = await verifyDeletionGroup(hub, readPanel, release, projectQuery, records);
+  return { waiting, advanced, grouped };
+}
+
+async function verifyDeletionGroup(hub, readPanel, release, projectQuery, records) {
+  let grouped;
+  await hub.wait(async () => {
+    grouped = await readPanel();
+    const deletes = grouped.jobs.filter(row => row.id.startsWith('workload-management:'));
+    return deletes.length === 3 && deletes.filter(row => row.children.length === 2).length === 1 &&
+      grouped.usage.includes('3 jobs waiting');
+  }, 'Two independent deletions and a two-member group were not represented exactly once');
+  const batch = grouped.jobs.find(row => row.children.length === 2);
+  assert.equal(batch.progress, '0');
+  const layouts = await measureExternalPanel(hub, batch.id);
+  await release('project-query');
+  await hub.wait(async () => {
+    const { jobs, usage } = await readPanel();
+    return !jobs.some(row => row.id === projectQuery) && usage.includes('2 jobs waiting');
+  }, 'The next independent deletion did not acquire the released Worker ahead of the batch');
+  await release('cleanup');
+  await hub.browser.switchToWindow('workload-management');
+  await hub.wait(async () => (await hub.browser.execute(() => document.querySelectorAll(
+    '.workload-log-list button [data-status="removed"]').length)) === 4, 'Four authoritative deletion receipts were not retained');
+  for (const { workload } of records) await assert.rejects(fs.stat(workload), { code: 'ENOENT' });
+  await hub.dom.click('.workload-history-group summary');
+  const history = [];
+  for (const { workload } of records.slice(2)) {
+    const row = '.workload-history-group button[title=' + JSON.stringify(path.basename(workload)) + ']';
+    await hub.dom.click(row);
+    history.push((await hub.dom.state('.workload-log-detail h3')).text);
+  }
+  assert.ok(history.every(text => text.includes('Removed')));
+  return { ...grouped, history, layouts };
+}
+
+async function measureExternalPanel(hub, groupId) {
+  const { browser } = hub;
+  const original = await browser.getWindowRect();
+  const theme = (await hub.settings.appearance()).theme;
+  const selector = '[data-operation-id=' + JSON.stringify(groupId) + ']';
+  await hub.dom.click(selector + ' .operation-group-row');
+  const measures = [];
+  try {
+    for (const [width, height] of [[original.width, original.height], [680, 495]]) {
+      await browser.setWindowRect(original.x, original.y, width, height);
+      for (const selected of ['light', 'black']) {
+        await hub.settings.setTheme(selected);
+        const measure = await browser.execute(selector => {
+          const panel = document.querySelector('.hub-operation-panel');
+          const group = document.querySelector(selector);
+          const rect = panel.getBoundingClientRect();
+          const shell = panel.closest('.shell-body').getBoundingClientRect();
+          const bar = group.querySelector('progress');
+          bar.scrollIntoView({ block: 'nearest' });
+          const progress = bar.getBoundingClientRect();
+          return { width: innerWidth, height: innerHeight, theme: panel.closest('.hub').dataset.theme,
+            layout: { panel: rect.toJSON(), shell: shell.toJSON(), progress: progress.toJSON() },
+            fits: rect.left >= shell.left && rect.right === shell.right && rect.bottom <= shell.bottom &&
+              progress.left >= rect.left && progress.right <= rect.right && progress.width > 0,
+            children: group.querySelectorAll('.operation-children > li').length };
+        }, selector);
+        assert.ok(measure.fits && measure.children === 2 && measure.theme === selected, JSON.stringify(measure));
+        measures.push(measure);
+      }
+    }
+    return measures;
+  } finally {
+    await browser.setWindowRect(original.x, original.y, original.width, original.height);
+    await hub.settings.setTheme(theme);
+  }
+}
+
 async function exerciseMixedFifo(hub, installation, context, clickApply, projectConfig) {
   const { browser } = hub;
   const { pid } = await context.snapshot();
@@ -365,6 +591,8 @@ async function exerciseMixedFifo(hub, installation, context, clickApply, project
     return browser.execute(() => [...document.querySelectorAll('.workload-log-list button')]
       .filter(button => button.textContent.includes('Export Artifacts') && button.querySelector('[data-status="success"]')).length === 6);
   }, 'Workload exports did not settle');
+  const exportHistory = '.workload-history-group:first-child summary';
+  await hub.dom.click(exportHistory);
   const applyQueued = apply.stages.find(stage => stage.kind === 'queued');
   const applyAssigned = apply.stages.find(stage => stage.kind === 'assigned');
   assert.ok(applyQueued.time <= jobs[2].assignedAt, 'Apply must register while the third workload is still waiting');
@@ -647,6 +875,14 @@ export function projectManagementCase(installed, isolated = true, partial = fals
         await editCompany('Hub Protocol Co');
         await settingsAction('review', 'Review');
         await hub.wait(() => hub.dom.state(settingsEntry('apply') + ' button'), 'Runner Review did not expose Apply');
+        await browser.switchToWindow('main');
+        await hub.wait(() => browser.execute(() =>
+          document.querySelector('.operation-toggle')?.getAttribute('aria-label')?.includes('0 / 2 assigned')),
+        'A retained Settings draft did not appear as idle capacity');
+        if (!await hub.dom.state('.operation-toggle[aria-expanded="true"]')) await hub.dom.click('.operation-toggle');
+        await hub.wait(async () => (await hub.dom.state('.operation-usage'))?.text.includes('1 idle with retained handles'),
+          'Settings draft ownership was not distinguished from free idle capacity');
+        await browser.switchToWindow(label);
         return exerciseMixedFifo(hub, installation, context, () => clickEntry('apply'),
           path.join(installation.root, 'Game/.project-config/project.json'));
       }

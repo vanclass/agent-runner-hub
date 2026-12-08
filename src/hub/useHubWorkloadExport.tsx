@@ -7,8 +7,8 @@ import { exportSelectionLabel, type ExportRequest } from './workloadManagement';
 
 export function useHubWorkloadExport(revise: ReviseHubOperation) {
   const presentation = workloadExportPresentation('runner-tab', revise);
-  const operations = useWorkloadOperations(undefined, observe);
-  const exports = useWorkloadExport(operations);
+  const operations = useWorkloadOperations(undefined, observe, presentation.bind);
+  const exports = useWorkloadExport(operations, presentation.bind);
 
   function observe(item: Activity) {
     presentation.observe(item, operations.cancelExternal);

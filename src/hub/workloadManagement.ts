@@ -155,10 +155,13 @@ export class WorkloadRequestError extends Error {
 export function workloadDiagnostic(error: unknown): Diagnostic {
   return error instanceof WorkloadRequestError ? error.diagnostic : { actual_result: String(errorText(error)) };
 }
+export type ExternalWorkBinding = { operationId: string; groupId?: string };
+
 export function workloadRequest<T>(method: string, params: object = {}, root?: string,
-  jobId: string = crypto.randomUUID(), onUpdate?: (update: WorkloadUpdate) => void) {
+  jobId: string = crypto.randomUUID(), onUpdate?: (update: WorkloadUpdate) => void,
+  presentation?: ExternalWorkBinding) {
   return invoke<Completion<T>>('workload_management_submit', {
-    jobId, root, method: 'workload.' + method, params, updates: new Channel<WorkloadUpdate>(onUpdate),
+    jobId, root, method: 'workload.' + method, params, presentation, updates: new Channel<WorkloadUpdate>(onUpdate),
   });
 }
 export const cancelWorkload = (selection: { jobId: string } | { selector: Selector }) =>
@@ -171,8 +174,8 @@ function resultOf<T>(response: WorkloadResponse<T>) {
   return response.result;
 }
 
-export async function workloadResult<T>(method: string, params: object = {}, root?: string) {
-  return resultOf((await workloadRequest<T>(method, params, root)).response);
+export async function workloadResult<T>(method: string, params: object = {}, root?: string, presentation?: ExternalWorkBinding) {
+  return resultOf((await workloadRequest<T>(method, params, root, undefined, undefined, presentation)).response);
 }
 
 let opening: Promise<WorkloadCatalog> | undefined;

@@ -6,7 +6,7 @@ import { sameRegistrationInteraction, useProjectRegistration, type RegistrationE
   type RegistrationSettlement } from './useProjectRegistration';
 import {
   cancelQueuedProject, continueProject, draftKey, managementAppearanceEvent, managementRequest, projectJobId, projectKey,
-  projectRequestsSettled, readManagementAppearance, registrationKey, releaseProjectOrder, subscribeProjectManagement,
+  projectOperationId, projectRequestsSettled, readManagementAppearance, registrationKey, releaseProjectOrder, subscribeProjectManagement,
   settingsCancellation,
   type Appearance, type Diagnostic, type ManagementEvent, type ManagementResponse, type Operation,
   type ProjectAdmission, type ProjectCompletion, type ProjectIdentity, type ProjectJobUpdate,
@@ -123,7 +123,7 @@ export function useProjectManagement() {
   }
 
   settle.current = async (item, binding) => {
-    if (binding.jobId) jobFeedback(binding.jobId, item.outcome);
+    if (binding.jobId) jobFeedback(binding.jobId, item.outcome, diagnosticText(item.diagnostic));
     if (item.operation === 'settings_apply' && binding.draftId) {
       await refreshProjects(settingsRename(item, binding.draftId, binding.workerId));
     }
@@ -299,16 +299,15 @@ export function useProjectManagement() {
   }
 
   function jobUpdates(jobId: string, effect?: ProjectEffect, project = '', settings = false) {
+    if (effect) reviseJob(jobId, () => ({ jobId, effect, project, status: 'pending', cancellable: true }));
     return (update: ProjectJobUpdate) => {
       if (update.kind === 'progress') {
         const origin = live.executions.get(jobId);
         if (origin) progress(origin, update);
         else live.earlyProgress.set(jobId, update);
-      } else if (update.kind === 'assigned') {
-        reviseJob(jobId, row => row && { ...row, status: 'running', cancellable: false });
-      } else if (effect || (settings && update.kind === 'accepted')) {
+      } else if (update.kind === 'accepted' && (effect || settings)) {
         reviseJob(jobId, () => ({ jobId, effect: effect ?? 'settings', project,
-          status: update.kind === 'queued' ? 'pending' : 'running', cancellable: update.kind === 'queued' }));
+          status: 'running', cancellable: false }));
       }
     };
   }
@@ -323,6 +322,7 @@ export function useProjectManagement() {
     } else if (!origin.operationKey && record?.draft_id === origin.draftId) {
       const view = { ...record as SettingsView, workerId: origin.workerId };
       updateSettingsCancellation(origin, view);
+      reviseJob(origin.jobId, row => row && { ...row, status: view.user_action ? 'decision' : 'running' });
       keepView(view);
     }
   }
@@ -397,7 +397,7 @@ export function useProjectManagement() {
           }
           throw error;
         });
-      if (!sent) return;
+      if (!sent) { jobFeedback(jobId); return; }
       const { reply, operationId } = sent;
       feedback(reply);
       const key = operationId ? registrationKey(workerId, operationId) : undefined;
@@ -518,7 +518,8 @@ export function useProjectManagement() {
       if (next) keepView({ ...next, workerId }, selectedKey, workspaceApplied ? true : undefined);
       else if (!live.lost.has(workerId)) {
         const current = await managementRequest<SettingsView>('settings.view',
-          { draft_id: draftId, language: language.current }, workerId);
+          { draft_id: draftId, language: language.current }, workerId,
+          undefined, undefined, { operationId: projectOperationId(jobId) });
         if (current.result) keepView({ ...current.result, workerId });
       }
       if (!reply.settled) jobFeedback(jobId, reply.outcome);

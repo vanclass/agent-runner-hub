@@ -4,15 +4,17 @@ import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 import { operationHasProblem, summarizeOperationGroup, type HubOperation,
   type HubOperationEntry, type HubOperationGroup } from './HubOperations';
 import { useHubTranslation } from './i18n';
+import type { ExternalUsage } from './ExternalWorkPresentation';
 import './hubOperationPanel.css';
 
 type PanelProps = {
   rows: ReadonlyMap<string, HubOperationEntry>;
   dismiss: (id: string) => void;
   focusWorkspace: () => void;
+  externalUsage?: ExternalUsage;
 };
 
-export function HubOperationPanel({ rows, dismiss, focusWorkspace }: PanelProps) {
+export function HubOperationPanel({ rows, dismiss, focusWorkspace, externalUsage }: PanelProps) {
   const { t } = useHubTranslation();
   const [expanded, setExpanded] = useState(false);
   const toggle = useRef<HTMLButtonElement>(null);
@@ -24,9 +26,13 @@ export function HubOperationPanel({ rows, dismiss, focusWorkspace }: PanelProps)
   const countLabel = t('operations.count', { count: rows.size });
   const problemLabel = t('operations.problems', { count: problemCount });
   const toggleLabel = t(expanded ? 'operations.collapse' : 'operations.expand');
+  const usage = externalUsage && (rows.size || externalUsage.assigned || externalUsage.starting || externalUsage.idleWithLeases ||
+    externalUsage.retiring || externalUsage.unavailable || externalUsage.waiting) ? externalUsage : undefined;
+  const visible = !!rows.size || !!usage;
+  const usageLabel = usage && t('operations.externalAssigned', { assigned: usage.assigned, capacity: usage.capacity });
 
   useLayoutEffect(() => {
-    if (!rows.size) {
+    if (!visible) {
       if (focused.current) focusWorkspace();
       focused.current = undefined;
       setExpanded(false);
@@ -37,8 +43,8 @@ export function HubOperationPanel({ rows, dismiss, focusWorkspace }: PanelProps)
         ?? Array.from(items ?? []).find(item => item.dataset.operationId === entry);
       (opener?.querySelector('button') ?? toggle.current)?.focus({ preventScroll: true });
     }
-  }, [rows, focusWorkspace]);
-  if (!rows.size) return null;
+  }, [rows, focusWorkspace, visible]);
+  if (!visible) return null;
 
   return <section className="hub-operation-panel" ref={panel} aria-label={t('operations.title')} data-expanded={expanded}
     onFocusCapture={event => {
@@ -50,20 +56,39 @@ export function HubOperationPanel({ rows, dismiss, focusWorkspace }: PanelProps)
       if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) focused.current = undefined;
     }}>
     <button type="button" className="operation-toggle" ref={toggle} aria-controls={listId}
-      aria-expanded={expanded} aria-label={[toggleLabel, countLabel, problemCount ? problemLabel : ''].filter(Boolean).join('. ')}
+      aria-expanded={expanded} aria-label={[toggleLabel, countLabel, usageLabel, problemCount ? problemLabel : ''].filter(Boolean).join('. ')}
       title={toggleLabel}
       onClick={() => setExpanded(value => !value)}>
       <span aria-hidden="true" className="operation-chevron">{expanded ? '›' : '‹'}</span>
       {expanded && <span className="operation-title">{t('operations.title')}</span>}
       <span className="operation-count" aria-label={countLabel} title={countLabel}>{rows.size}</span>
+      {usage && !expanded && <span className="operation-count" title={usageLabel}>{usage.assigned}/{usage.capacity}</span>}
       {problemCount > 0 && <span className="operation-problems" aria-hidden="true" title={problemLabel}>!{problemCount}</span>}
     </button>
+    {expanded && usage && <ExternalWorkUsage usage={usage} />}
     <ul id={listId} className="operation-list" hidden={!expanded}>
       {Array.from(rows.values(), entry => 'children' in entry
         ? <OperationGroup key={entry.id} group={entry} dismiss={() => dismiss(entry.id)} />
         : <OperationRow key={entry.id} row={entry} dismiss={() => dismiss(entry.id)} />)}
     </ul>
   </section>;
+}
+
+function ExternalWorkUsage({ usage }: { usage: ExternalUsage }) {
+  const { t } = useHubTranslation();
+  const states = [
+    usage.starting > 0 && t('operations.externalStarting', { count: usage.starting }),
+    usage.idle > 0 && t('operations.externalIdle', { count: usage.idle }),
+    usage.idleWithLeases > 0 && t('operations.externalLeased', { count: usage.idleWithLeases }),
+    usage.retiring > 0 && t('operations.externalRetiring', { count: usage.retiring }),
+    usage.unavailable > 0 && t('operations.externalUnavailable', { count: usage.unavailable }),
+  ];
+  return <div className="operation-usage">
+    <div>{t('operations.externalAssigned', { assigned: usage.assigned, capacity: usage.capacity })}</div>
+    <div>{t('operations.externalWaiting', { count: usage.waiting })}</div>
+    {!!states.some(Boolean) && <div className="operation-counts">{states.filter(Boolean).map(label =>
+      <span key={String(label)}>{label}</span>)}</div>}
+  </div>;
 }
 
 function OperationRow({ row, dismiss }: { row: HubOperation; dismiss?: () => void }) {
@@ -128,6 +153,7 @@ function OperationGroup({ group, dismiss }: { group: HubOperationGroup; dismiss:
       {problem && <span className="operation-problems" aria-hidden="true">!</span>}
       <span className="operation-target" title={progress}>{completed} / {total}</span>
     </button>
+    <OperationGroupSummary group={group} />
     <ul id={listId} className="operation-children" hidden={!open}>
       {group.children.map(row => <OperationRow key={row.id} row={row} />)}
     </ul>
@@ -137,14 +163,32 @@ function OperationGroup({ group, dismiss }: { group: HubOperationGroup; dismiss:
   </li>;
 }
 
-function OperationProgress({ completed, total }: NonNullable<HubOperation['progress']>) {
+export function OperationGroupSummary({ group }: { group: HubOperationGroup }) {
+  const { t } = useHubTranslation();
+  const { completed, total, counts } = summarizeOperationGroup(group);
+  const states = [
+    t('operations.groupCounts.running', { count: counts.running }),
+    t('operations.groupCounts.pending', { count: counts.pending }),
+    counts.success > 0 && t('operations.groupCounts.success', { count: counts.success }),
+    counts.problem > 0 && t('operations.groupCounts.problem', { count: counts.problem }),
+    counts.cancelled > 0 && t('operations.groupCounts.cancelled', { count: counts.cancelled }),
+    counts.uncertain > 0 && t('operations.groupCounts.uncertain', { count: counts.uncertain }),
+    counts.decision > 0 && t('operations.groupCounts.decision', { count: counts.decision }),
+  ];
+  return <div className="operation-group-summary">
+    <OperationProgress completed={completed} total={total} compact />
+    <div className="operation-counts">{states.filter(Boolean).map(label => <span key={String(label)}>{label}</span>)}</div>
+  </div>;
+}
+
+function OperationProgress({ completed, total, compact = false }: NonNullable<HubOperation['progress']> & { compact?: boolean }) {
   const { t } = useHubTranslation();
   if (completed == null && total == null) return null;
   const label = completed == null ? t('operations.total', { total })
     : total == null ? t('operations.completed', { completed })
     : t('operations.progress', { completed, total });
   return <div className="operation-progress">
-    <span>{label}</span>
+    {!compact && <span>{label}</span>}
     {completed != null && total != null && total > 0 && completed >= 0 && completed <= total &&
       <progress aria-label={label} value={completed} max={total} />}
   </div>;

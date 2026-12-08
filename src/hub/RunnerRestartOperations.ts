@@ -26,7 +26,8 @@ function projectRestart(id: string, { name, status, detail }: RestartItem): HubO
     case 'unconfirmed':
     case 'restoration-failed':
     case 'restoration-uncertain':
-      return { ...operation, status: 'problem', label: labels[status], detail };
+      return { ...operation, status: 'problem', label: labels[status], detail,
+        uncertain: status === 'unconfirmed' || status === 'restoration-uncertain' };
     case 'restarted':
     case 'context-restored':
       return { ...operation, status: 'success', label: msg(status === 'restarted'

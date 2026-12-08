@@ -6,7 +6,7 @@ use tauri::{async_runtime::Sender, ipc::Channel};
 
 use super::WorkerId;
 
-#[derive(PartialEq, Eq)]
+#[derive(PartialEq, Eq, Serialize)]
 pub(crate) struct JobKey {
     pub owner: String,
     pub id: String,
@@ -50,6 +50,12 @@ pub(crate) struct Completion {
     methods: Option<Vec<String>>,
 }
 
+impl Completion {
+    pub(super) fn terminal_evidence(&self) -> (&Value, Option<&Failure>) {
+        (&self.response, self.follow_failure.as_ref())
+    }
+}
+
 #[derive(Default, Serialize)]
 pub(crate) struct Observed {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -73,6 +79,7 @@ type Reply = Sender<Result<Completion, Failure>>;
 pub(crate) struct Job {
     pub key: JobKey,
     pub request: Request,
+    pub(super) presentation: Option<super::Presentation>,
     follow: Option<Follow>,
     follow_condition: Option<FollowCondition>,
     retention: Option<Retention>,
@@ -94,12 +101,17 @@ struct Admission {
 
 impl Job {
     pub(crate) fn new(key: JobKey, request: Request, follow: Option<Follow>, updates: Channel<Update>, reply: Reply) -> Self {
-        Self { key, request, follow, follow_condition: None, retention: None, updates, reply,
+        Self { key, request, presentation: None, follow, follow_condition: None, retention: None, updates, reply,
             admission: Mutex::default(), changed: Condvar::new() }
     }
 
     pub(crate) fn following_when(mut self, condition: FollowCondition) -> Self {
         self.follow_condition = Some(condition);
+        self
+    }
+
+    pub(crate) fn presented_as(mut self, presentation: Option<super::Presentation>) -> Self {
+        self.presentation = presentation;
         self
     }
 

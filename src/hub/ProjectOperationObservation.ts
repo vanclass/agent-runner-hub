@@ -1,4 +1,4 @@
-import { managementRequest, registrationKey, type Diagnostic, type ManagementEvent, type ManagementResponse,
+import { managementRequest, projectOperationId, registrationKey, type Diagnostic, type ManagementEvent, type ManagementResponse,
   type Operation } from './projectManagement';
 import type { ProjectEffect } from './projectManagementResults';
 
@@ -253,7 +253,9 @@ export class ProjectOperationObservation {
     const eventRevision = attempt.eventRevision;
     attempt.querying = (async () => {
       try {
-        const reply = await managementRequest<{ operation: Operation }>('operations.get', { operation_id: id });
+        const operationId = projectOperationId(attempt.binding?.jobId ?? 'history:' + id);
+        const reply = await managementRequest<{ operation: Operation }>('operations.get', { operation_id: id },
+          undefined, undefined, undefined, { operationId });
         if (attempt.eventRevision !== eventRevision && attempt.operation.terminal) return;
         const item = reply.result?.operation;
         if (item && this.matches(id, item, attempt.binding?.draftId)) {

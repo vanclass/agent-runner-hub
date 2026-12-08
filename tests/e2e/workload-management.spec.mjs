@@ -86,7 +86,14 @@ async function boot(page) {
             fixture.destination = undefined;
             return destination;
           }
-          case 'workload_management_submit': return transport.submit(args);
+          case 'workload_management_submit': {
+            const { jobId, method, presentation } = args;
+            (fixture.admissions ??= []).push({ key: { owner: 'workload-management', id: jobId }, method, presentation });
+            return transport.submit(args);
+          }
+          case 'external_work_observe':
+            fixture.externalObservation = payload => args.updates.onmessage(payload);
+            return;
           case 'workload_management_cancel': return transport.cancel(args);
           case 'workload_management_open_folder':
             (fixture.folders ??= []).push(args.path);
@@ -106,9 +113,46 @@ async function mountPanel(page) {
     const { mountPanel } = await import('/tests/e2e/workload-panel-fixture.tsx');
     mountPanel();
   });
-  await expect.poll(() => page.evaluate(() => window.fixture.panelListening())).toBe(true);
+  await expect.poll(() => page.evaluate(() => window.fixture.panelListening() && !!window.fixture.externalObservation)).toBe(true);
   return page.locator('.hub-operation-panel');
 }
+
+async function openGroupHistory(page) {
+  const closed = page.locator('.workload-history-group:not([open]) > summary');
+  while (await closed.count()) await closed.first().click();
+}
+
+test('uses the native observation for query rows, failures and Worker occupancy', async ({ page }) => {
+  await boot(page);
+  const panel = await mountPanel(page);
+  const show = (released, capacity) => page.evaluate(({ released, capacity }) => {
+    const inventory = { key: { owner: 'main', id: 'inventory' }, method: 'workload.inventory', workerId: 1 };
+    const project = { key: { owner: 'project-management', id: 'settings' }, method: 'project.settings.view', workerId: 2 };
+    const cleanup = { key: { owner: 'workload-management', id: 'clean' }, method: 'workload.cleanup.start' };
+    window.fixture.externalObservation({ capacity, assigned: 2, starting: 0, idle: 0, idleWithLeases: 0,
+      retiring: 0, unavailable: 0, waiting: released ? 0 : 1,
+      jobs: [...(released ? [] : [{ ...inventory, state: 'assigned' }]), { ...project, state: 'assigned' },
+        { ...cleanup, state: released ? 'assigned' : 'queued', ...(released && { workerId: 1 }) }],
+      terminal: released ? [{ ...inventory, state: 'completed' },
+        { key: { owner: 'main', id: 'failed' }, method: 'workload.inventory', state: 'failed',
+          diagnostic: { code: 'INVENTORY_FAILED', reason: 'Inventory path unavailable', nextAction: 'Check the inventory path' } }] : [],
+    });
+  }, { released, capacity });
+  await show(false, 1);
+  await panel.getByRole('button', { name: /Expand operations/ }).click();
+  await expect(panel.locator('.operation-usage')).toContainText('2 / 1 assigned');
+  await expect(panel.locator('.operation-usage')).toContainText('1 jobs waiting');
+  await expect(panel.locator('.operation-list > li')).toHaveCount(3);
+  await expect(panel.locator('[data-operation-id="workload-management:clean"]')).toHaveAttribute('data-status', 'pending');
+  await show(true, 2);
+  await expect(panel.locator('[data-operation-id="main:inventory"]')).toHaveCount(0);
+  await expect(panel.locator('[data-operation-id="workload-management:clean"]')).toHaveAttribute('data-status', 'running');
+  const failure = panel.locator('[data-operation-id="main:failed"]');
+  await failure.locator('.operation-row').click();
+  await expect(failure).toContainText('INVENTORY_FAILED');
+  await failure.getByRole('button', { name: 'Remove from list' }).click();
+  await expect(failure).toHaveCount(0);
+});
 
 const workloadRow = (page, id) => page.locator(`.workload-row[data-workload-id="${id}"]`);
 const selection = page => page.locator('.workload-selection-count');
@@ -237,7 +281,8 @@ test('confirms exact ordered ZIP targets and applies per-archive collision choic
     'C:/exports/alpha.zip', 'C:/exports/bravo.zip', 'C:/exports/charlie-2.zip',
   ]);
   await expect(batch).toHaveCount(0);
-  await expect(page.locator('.workload-log-list > button[title="charlie"]').first()).toContainText('Succeeded');
+  await openGroupHistory(page);
+  await expect(page.locator('.workload-log-list button[title="charlie"]').first()).toContainText('Succeeded');
 
   await workloadRow(page, 'bravo').click();
   await workloadRow(page, 'delta').click({ modifiers: ['Control'] });
@@ -249,8 +294,8 @@ test('confirms exact ordered ZIP targets and applies per-archive collision choic
   await expect(batch.locator(':scope > .operation-row .operation-target')).toHaveText('1 / 2');
   await page.keyboard.press('Escape');
   await expect(batch).toHaveCount(0);
-  await expect(page.locator('.workload-log-list > button[title="bravo"]').first()).toContainText('Cancelled');
-  await expect(page.locator('.workload-log-list > button[title="delta"]').first()).toContainText('Succeeded');
+  await expect(page.locator('.workload-log-list button[title="bravo"]').first()).toContainText('Cancelled');
+  await expect(page.locator('.workload-log-list button[title="delta"]').first()).toContainText('Succeeded');
 });
 
 test('deletes the confirmed selection with independent queued, partial, failed and removed outcomes', async ({ page }) => {
@@ -293,6 +338,7 @@ test('deletes the confirmed selection with independent queued, partial, failed a
   await waiting.locator('.operation-row').click();
   await waiting.getByRole('button', { name: 'Cancel Waiting Cleanup' }).click();
   const log = page.locator('.workload-log-list');
+  await openGroupHistory(page);
   await expect(log.getByRole('button', { name: /charlie Delete Workload/ })).toContainText('Cancelled');
   await expect(log.getByRole('button', { name: /bravo Delete Workload/ })).toContainText('Partial');
   await expect(log.getByRole('button', { name: /alpha Delete Workload/ })).toContainText('Rejected');
@@ -323,6 +369,22 @@ test('keeps separate delete submissions independent from a two-target deletion',
   await submit('charlie', 'delta');
   await expect(top).toHaveCount(3);
   await expect(top.last().locator('.operation-children .operation-target')).toHaveText(['CHARLIE', 'DELTA']);
+  await expect.poll(() => page.evaluate(() => window.fixture.admissions.filter(job => job.method === 'workload.cleanup.start').length))
+    .toBe(4);
+  const bindings = await page.evaluate(() => {
+    const fixture = window.fixture;
+    const jobs = fixture.admissions.filter(job => job.method === 'workload.cleanup.start');
+    fixture.externalObservation({ capacity: 2, assigned: 2, waiting: 2, starting: 0, idle: 0, idleWithLeases: 0,
+      retiring: 0, unavailable: 0, terminal: [],
+      jobs: jobs.map((job, index) => ({ ...job, state: index < 2 ? 'assigned' : 'queued', workerId: index + 1 })),
+    });
+    return jobs.map(job => job.presentation);
+  });
+  expect(bindings.map(binding => binding.groupId)).toEqual([undefined, undefined, bindings[2].groupId, bindings[2].groupId]);
+  expect(bindings[2].groupId).toBeTruthy();
+  expect(new Set(bindings.map(binding => binding.operationId)).size).toBe(4);
+  await expect(top).toHaveCount(3);
+  await expect(top.last().locator('.operation-children > li')).toHaveCount(2);
 });
 
 test('typed workload delivery uses the operation receipt without a slash-command or interaction projection', async ({ page }) => {
@@ -788,7 +850,8 @@ for (const [action, kind, operation, label, outcome] of [
   await expect(page.locator(`.workload-action-status [data-status="${outcome}"]`)).toBeVisible();
   await expect(panel).toHaveCount(0);
   await page.getByRole('button', { name: 'Management Log' }).click();
-  await expect(page.locator('.workload-log-list > button [data-status="cancelled"]')).toBeVisible();
+  await openGroupHistory(page);
+  await expect(page.locator('.workload-log-list button [data-status="cancelled"]')).toBeVisible();
   expect(await page.evaluate(() => window.fixture.requests.length)).toBe(requestCount);
 });
 
@@ -852,7 +915,8 @@ test('retains exact members and outcomes in simultaneous batches while managemen
   await expect(failure.locator('pre')).toContainText('BRAVO_FAILED');
   await management.evaluate(node => { node.style.display = ''; });
   await page.getByRole('button', { name: 'Management Log', exact: true }).click();
-  await page.locator('.workload-log-list > button[title="bravo"]').last().click();
+  await openGroupHistory(page);
+  await page.locator('.workload-log-list button[title="bravo"]').last().click();
   await expect(page.locator('.workload-log-detail')).toContainText('BRAVO_FAILED');
 });
 
@@ -966,7 +1030,8 @@ test('applies a late Runner receipt only to its original Force Publish request a
   await expect(batch).toHaveAttribute('data-status', 'problem');
   await expect(workloadRow(page, 'bravo')).toHaveCount(0);
   await page.getByRole('button', { name: 'Management Log', exact: true }).click();
-  await page.locator('.workload-log-list > button[title="alpha"]').click();
+  await openGroupHistory(page);
+  await page.locator('.workload-log-list button[title="alpha"]').click();
   await expect(page.locator('.workload-log-detail')).toContainText('The original request remains open');
   await expect(page.locator('.workload-log-detail')).toContainText('CONTROL_COMPLETION_TIMEOUT');
   // Progress, a different native request and a settled action cannot replace the expired result.
@@ -986,7 +1051,7 @@ test('applies a late Runner receipt only to its original Force Publish request a
   await expect(panel).toHaveCount(0);
   // Charlie's connection ended without a receipt after dismissal.
   await update(charlie, { stage: 'finished', outcome: 'outcome_unknown', diagnostic });
-  await page.locator('.workload-log-list > button[title="charlie"]').click();
+  await page.locator('.workload-log-list button[title="charlie"]').click();
   await expect(page.locator('.workload-log-detail')).toContainText('stopped reporting this result');
   await expect(panel).toHaveCount(0);
   await update(charlie, settled('charlie'));

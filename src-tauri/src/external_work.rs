@@ -1,4 +1,5 @@
 mod worker;
+mod observation;
 
 use crate::{
     desktop_terminal::installation::Installation,
@@ -9,7 +10,8 @@ use std::{
     sync::{Arc, Condvar, Mutex},
     thread,
 };
-use tauri::{AppHandle, Manager, Runtime, Window};
+use tauri::{ipc::Channel, AppHandle, Manager, Runtime, Window};
+pub(crate) use observation::Presentation;
 pub(crate) use worker::{Active, Completion, Job, JobKey, LeaseChange, Observed, Request, Update};
 
 type WorkerId = u32;
@@ -36,6 +38,7 @@ struct Schedule {
     last_startup_failure: Option<Failure>,
     closed: bool,
     shutdown_problem: Option<String>,
+    observer: Option<Channel<serde_json::Value>>,
 }
 
 struct Slot {
@@ -60,6 +63,15 @@ enum Phase {
 }
 
 impl Schedule {
+    fn finish_removed(&self, jobs: Vec<Arc<Job>>, failure: Failure) {
+        let result = Err(failure.clone());
+        let settled = jobs.iter().map(|job| (job.as_ref(), &result)).collect::<Vec<_>>();
+        self.publish_observation(&settled);
+        for job in jobs {
+            job.finish(Err(failure.clone()));
+        }
+    }
+
     fn live(&self) -> usize {
         self.workers.values().filter(|slot| !matches!(slot.phase, Phase::Retiring)).count()
     }
@@ -142,10 +154,8 @@ fn unavailable(kind: FailureKind, detail: impl Into<String>) -> Failure {
     Failure::new(kind, detail).unsent()
 }
 
-fn fail_affinities(jobs: Vec<Arc<Job>>) {
-    for job in jobs {
-        job.finish(Err(unavailable(FailureKind::Request, "The originating Runner management process was retired or lost")));
-    }
+fn affinity_failure() -> Failure {
+    unavailable(FailureKind::Request, "The originating Runner management process was retired or lost")
 }
 
 impl ExternalWorkManager {
@@ -164,7 +174,7 @@ impl ExternalWorkManager {
 
     fn configure(self: &Arc<Self>, root: &str, count: u8) -> Result<(), Failure> {
         if count == 0 { return Err(unavailable(FailureKind::Request, "Expected at least one external Runner")); }
-        let (starts, retired, affinities) = {
+        let (starts, retired) = {
             let mut state = self.schedule.lock().unwrap();
             if state.closed { return Err(unavailable(FailureKind::Shutdown, "Hub is exiting")); }
             let switching = state.installation.as_ref().is_some_and(|value| value.root != root);
@@ -184,9 +194,11 @@ impl ExternalWorkManager {
             }
             let retired = state.workers.values().filter(|slot| matches!(slot.phase, Phase::Retiring))
                 .filter_map(|slot| slot.connection.clone()).collect::<Vec<_>>();
-            (state.reserve_starts(), retired, state.remove_unavailable_affinities())
+            let starts = state.reserve_starts();
+            let affinities = state.remove_unavailable_affinities();
+            state.finish_removed(affinities, affinity_failure());
+            (starts, retired)
         };
-        fail_affinities(affinities);
         for connection in retired { connection.close_input(); }
         self.changed.notify_all();
         self.start(starts);
@@ -238,7 +250,9 @@ impl ExternalWorkManager {
             state.installation_claimed = true;
             job.publish(Update::Queued);
             state.queue.push_back(job.clone());
-            state.reserve_starts()
+            let starts = state.reserve_starts();
+            state.publish_observation(&[]);
+            starts
         };
         self.start(starts);
         self.changed.notify_all();
@@ -246,18 +260,17 @@ impl ExternalWorkManager {
     }
 
     pub(crate) fn cancel_matching(&self, mut matches: impl FnMut(&Job, bool) -> bool) -> (usize, Vec<Active>) {
-        let (queued, active) = {
+        let (count, active) = {
             let mut state = self.schedule.lock().unwrap();
             let queued = state.remove_queued(|job, _| matches(job, true));
             let active = state.active(|job| matches(job, false));
             state.retire_surplus();
-            (queued, active)
+            let count = queued.len();
+            state.finish_removed(queued, unavailable(FailureKind::Cancelled, "Cancelled while waiting for an external Runner"));
+            (count, active)
         };
-        for job in &queued {
-            job.finish(Err(unavailable(FailureKind::Cancelled, "Cancelled while waiting for an external Runner")));
-        }
         self.changed.notify_all();
-        (queued.len(), active)
+        (count, active)
     }
 
     pub(crate) fn active(&self, key: &JobKey, worker: WorkerId) -> Option<Active> {
@@ -272,6 +285,7 @@ impl ExternalWorkManager {
         let mut state = self.schedule.lock().unwrap();
         if let Some(slot) = state.workers.get_mut(&worker) { slot.leases.remove(lease); }
         state.retire_surplus();
+        state.publish_observation(&[]);
         self.changed.notify_all();
     }
 
@@ -295,8 +309,8 @@ impl ExternalWorkManager {
                 let affected_project = !slot.leases.is_empty() ||
                     matches!(&slot.phase, Phase::Assigned(job) if job.request.method.starts_with("project."));
                 let affinities = state.remove_unavailable_affinities();
+                state.finish_removed(affinities, affinity_failure());
                 drop(state);
-                fail_affinities(affinities);
                 self.changed.notify_all();
                 if affected_project { self.emit_project(Some(id), Notice::Failure { failure: failure.clone() }); }
             }
@@ -354,6 +368,7 @@ impl ExternalWorkManager {
         let mut state = self.schedule.lock().unwrap();
         if matches!(state.workers[&id].phase, Phase::Starting) {
             state.workers.get_mut(&id).unwrap().phase = Phase::Idle;
+            state.publish_observation(&[]);
         }
         loop {
             if state.closed || state.workers[&id].lost || matches!(state.workers[&id].phase, Phase::Retiring) { return; }
@@ -361,6 +376,7 @@ impl ExternalWorkManager {
                 state = self.changed.wait(state).unwrap();
                 continue;
             };
+            state.publish_observation(&[]);
             drop(state);
             // Notify the other idle Workers when the FIFO head moves.
             self.changed.notify_all();
@@ -374,17 +390,18 @@ impl ExternalWorkManager {
                 }
             }
             state.release(id, reusable);
+            state.publish_observation(&[(job.as_ref(), &result)]);
             job.finish(result);
             if matches!(state.workers[&id].phase, Phase::Retiring) {
                 let invalidated = !state.closed && !state.workers[&id].lost && !state.workers[&id].leases.is_empty();
                 let affinities = state.remove_unavailable_affinities();
+                state.finish_removed(affinities, affinity_failure());
                 drop(state);
                 if invalidated {
                     self.emit_project(Some(id), Notice::Failure {
                         failure: Failure::new(FailureKind::Transport, "The originating Runner could no longer verify its assignment"),
                     });
                 }
-                fail_affinities(affinities);
                 self.changed.notify_all();
                 return;
             }
@@ -393,7 +410,7 @@ impl ExternalWorkManager {
     }
 
     fn finished(self: &Arc<Self>, id: WorkerId, failure: Option<Failure>, cleanup: Option<String>) {
-        let (affinity, stranded, error, starts) = {
+        let starts = {
             let mut state = self.schedule.lock().unwrap();
             let retired = matches!(state.workers.remove(&id).unwrap().phase, Phase::Retiring);
             if let Some(problem) = cleanup {
@@ -407,14 +424,13 @@ impl ExternalWorkManager {
             let affinities = state.remove_unavailable_affinities();
             let starts = state.reserve_starts();
             let stranded = if state.live() == 0 { state.queue.drain(..).collect() } else { Vec::new() };
-            (affinities, stranded, state.last_startup_failure.clone(), starts)
+            let error = state.last_startup_failure.clone().map(Failure::unsent).unwrap_or_else(||
+                unavailable(FailureKind::Startup, "No Runner management Worker is available"));
+            state.finish_removed(affinities, affinity_failure());
+            if !stranded.is_empty() { state.finish_removed(stranded, error); }
+            starts
         };
         self.changed.notify_all();
-        fail_affinities(affinity);
-        for job in stranded {
-            job.finish(Err(error.clone().map(Failure::unsent).unwrap_or_else(||
-                unavailable(FailureKind::Startup, "No Runner management Worker is available"))));
-        }
         self.start(starts);
     }
 
@@ -423,6 +439,9 @@ impl ExternalWorkManager {
             let mut state = self.schedule.lock().unwrap();
             state.closed = true;
             let queued = state.queue.drain(..).collect::<Vec<_>>();
+            let result = Err(unavailable(FailureKind::Shutdown, "Hub is exiting"));
+            let settled = queued.iter().map(|job| (job.as_ref(), &result)).collect::<Vec<_>>();
+            state.publish_observation(&settled);
             let connections = state.workers.values().filter_map(|slot| slot.connection.clone()).collect::<Vec<_>>();
             (queued, connections, !state.workers.is_empty())
         };
@@ -435,6 +454,13 @@ impl ExternalWorkManager {
             Some(false)
         } else if had_workers { Some(true) } else { None }
     }
+}
+
+#[tauri::command]
+pub(crate) fn external_work_observe<R: Runtime>(window: Window<R>, updates: Channel<serde_json::Value>) -> Result<(), Failure> {
+    if window.label() != "main" { return Err(unavailable(FailureKind::Request, "Expected main Hub window")); }
+    window.state::<Arc<ExternalWorkManager>>().schedule.lock().unwrap().subscribe(updates);
+    Ok(())
 }
 
 #[tauri::command]
