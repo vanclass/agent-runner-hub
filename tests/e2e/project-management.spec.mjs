@@ -15,11 +15,40 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
       path: [], screen: 'child', entries: busy ? [] : [row('verify', 'Verify settings')] });
     const assignments = [], retained = new Map(), lost = new Set();
     const qualified = ['projects.list', 'projects.order.capture', 'projects.order.apply', 'settings.open',
-      'settings.invoke', 'settings.cancel_action', 'registration.open', 'registration.capabilities', 'registration.refresh',
+      'settings.invoke', 'settings.view', 'settings.set', 'settings.submit', 'settings.review', 'settings.apply',
+      'settings.back', 'settings.cancel_action', 'registration.open', 'registration.capabilities', 'registration.refresh',
       'registration.view', 'registration.invoke',
       'registration.submit', 'registration.back', 'operations.list', 'operations.get', 'operations.cancel']
       .map(method => 'project.' + method);
     const row = (id, label, props = {}) => ({ id, label, kind: 'execute', enabled: true, ...props });
+    const settingsFixture = interactive === 'settings-controls';
+    const values = { name: 'Existing', count: 2, flag: false, choice: 'one', folder: 'C:/fixture', pr: '' };
+    let settingsLocale = 'en', child = false, review = false, pathInput;
+    const label = (en, ko) => settingsLocale === 'ko' ? ko : en;
+    const field = (id, type, visibleLabel, props = {}) => row(id, visibleLabel, {
+      kind: 'scalar', semantic_label: visibleLabel, parent_id: 'group',
+      field: { id, type, value: values[id], editable: true }, ...props,
+    });
+    const pick = (kind, field_id, extra) => ({
+      kind, field_id, continuation: field_id ? 'settings.set' : 'settings.submit', invoke_actions: [], ...extra,
+    });
+    const projected = () => ({ draft_id: 'settings', interaction_id: 'exact', language: settingsLocale, busy: false,
+      closed: false, path: child ? ['child'] : [], screen: 'project_settings_root', user_action: pathInput,
+      breadcrumb_labels: [label('Settings', '설정'), 'Game', ...(child ? [label('Child', '하위')] : [])],
+      ...(review && { review_id: 'frozen', review: { changes: [{ setting_id: 'name', display_name: 'Name', after: values.name }] },
+        review_labels: { name: label('Name', '이름') } }),
+      entries: review ? [row('apply', 'Apply')] : pathInput ? [] : [
+        row('group', 'Group', { kind: 'expand', expanded: true }),
+        field('name', 'string', label('Name', '이름')), field('count', 'integer', 'Count'),
+        field('flag', 'boolean', 'Enabled', { kind: 'toggle' }),
+        field('choice', 'string', 'Choice', { kind: 'choice', field: { value: values.choice, choices: ['one', 'two'] } }),
+        row('child', 'Open child', { kind: 'navigate', parent_id: 'name' }),
+        field('folder', 'string', 'Folder', { kind: 'browse', selection: pick('directory', 'folder') }),
+        row('pr', 'PR document', { selection: pick('file', 'pr', { root_directory: 'C:/repo' }) }),
+        row('browse_files', 'Credential', { kind: 'data_sheet', selection: pick('file', undefined,
+          { format: 'json', protected_contents: true, invoke_actions: ['direct_file'] }) }),
+        row('direct_file', 'Enter credential path', { kind: 'data_sheet' }),
+      ] });
     let view = { draft_id: 'draft', interaction_id: 'review', review_id: 'review', kind: 'new',
       screen: 'new_project_review', phase: 'new_project_review', busy: false, closed: false, review: { project_id: 'Fresh' },
       entries: [row('start', 'Start creation')] };
@@ -65,7 +94,7 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
       user_action: undefined, review_id: undefined, review: undefined, entries: inlineRows() };
     if (picker) view = { ...view, screen: 'new_project_data_sheet', phase: 'new_project_components',
       entries: pathRows(), user_action: undefined };
-    let eligible = 'Game';
+    let eligible = 'Game', staleRefresh = false;
     const unlinkRows = () => [row(eligible, eligible)];
     if (unlink) view = { ...view, screen: 'unlink_projects', refresh_available: true,
       selection_executes: true, entries: unlinkRows(), user_action: undefined, review: undefined };
@@ -113,6 +142,7 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
     window.managementFixture = { requests, assignments, emit, terminal, dialogs,
       selectPath(path) { resolveDialog(path); },
       eligibility(name) { eligible = name; },
+      supersedeUnlink() { staleRefresh = true; view = { ...view, interaction_id: 'superseding-view' }; },
       renameExternally() { conflict = true; },
       updates: [], settle() { settled = true; },
       activity, navigateTo(next) {
@@ -150,6 +180,23 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
     };
     async function rpc(method, params) {
         requests.push([method, params]);
+        if (settingsFixture && method.startsWith('settings.')) {
+          if (params.language) settingsLocale = params.language;
+          if (method === 'settings.set') {
+            if (params.value === 'invalid') return response(undefined, 'rejected',
+              { failure_code: 'PROJECT_MANAGEMENT_SETTINGS_INPUT_REJECTED' });
+            values[params.field_id] = params.value;
+          }
+          if (method === 'settings.invoke' && params.action_id === 'child') child = true;
+          if (method === 'settings.invoke' && params.action_id === 'direct_file') pathInput = {
+            kind: 'input', types: ['string'], continuation: 'settings.submit', setting_id: 'credential', prompt: 'Credential path',
+          };
+          if (method === 'settings.submit') pathInput = undefined;
+          if (method === 'settings.back') child = false;
+          if (method === 'settings.review') review = true;
+          if (method === 'settings.apply') return response({ ...projected(), closed: true });
+          return response(projected());
+        }
         switch (method) {
           case 'projects.list': return response({ projects: view.result ?
             [workspace, original, other, { owner: 'Project', project: 'Fresh' }] :
@@ -184,6 +231,10 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
               review_id: undefined, review: undefined, busy: false, screen: 'recovery', entries: [row('resume', 'Use pending review')],
               guidance: 'Pending Project found' });
           case 'registration.refresh':
+            if (params.interaction_id !== view.interaction_id && staleRefresh) {
+              staleRefresh = false;
+              return response(undefined, 'rejected', { failure_code: 'PROJECT_MANAGEMENT_INTERACTION_CHANGED' });
+            }
             if (params.interaction_id !== view.interaction_id) throw Error('Stale Unlink refresh');
             view = { ...view, interaction_id: 'eligible-' + ++stepSequence, entries: unlinkRows() };
             return response(view);
@@ -350,7 +401,7 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
           default: throw Error(method);
         }
     }
-    async function submit({ method, params, jobId, updates, workerId = nested && method === 'settings.open' ? 2 : worker }) {
+    async function submit({ method, params, jobId, updates, workerId = (nested || settingsFixture) && method === 'settings.open' ? 2 : worker }) {
       assignments.push({ method, params, workerId, jobId });
       updates.onmessage({ kind: 'queued' });
       await Promise.resolve();
@@ -736,12 +787,76 @@ test('refreshes Unlink on re-entry, explicit request, and stale selection withou
   await page.getByRole('button', { name: 'Refresh', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Explicit refresh', exact: true })).toBeVisible();
   await update('Fresh choice required');
+  await page.evaluate(() => window.managementFixture.supersedeUnlink());
   await page.getByRole('button', { name: 'Explicit refresh', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Fresh choice required', exact: true })).toBeVisible();
   expect((await requests()).filter(([method]) => method === 'registration.invoke').map(([, params]) => params.action_id))
     .toEqual(['Explicit refresh']);
   expect((await requests()).filter(([method]) => method === 'registration.refresh').map(([, params]) => params.interaction_id))
-    .toEqual(['typed', 'eligible-1', 'eligible-2']);
+    .toEqual(['typed', 'eligible-1', 'eligible-2', 'superseding-view']);
+  expect((await requests()).filter(([method]) => method === 'registration.view'))
+    .toEqual([['registration.view', { draft_id: 'draft', language: 'en' }]]);
+});
+
+test('edits direct Settings fields and preserves the draft and Review across language changes', async ({ page }) => {
+  await openManagement(page, 'settings-controls');
+  await page.getByRole('button', { name: 'Game', exact: true }).click();
+  const name = page.getByRole('textbox', { name: 'Name', exact: true });
+  await name.fill('invalid');
+  await name.press('Enter');
+  await expect(page.getByText('PROJECT_MANAGEMENT_SETTINGS_INPUT_REJECTED', { exact: true }).first()).toBeVisible();
+  await expect(name).toBeFocused();
+  await expect(name).toHaveValue('invalid');
+  await page.evaluate(() => window.managementFixture.emit({ language: 'ko', theme: 'light' }, 'project-management-appearance'));
+  const localized = page.getByRole('textbox', { name: '이름', exact: true });
+  await expect(localized).toHaveValue('invalid');
+  await localized.fill('Corrected');
+  await localized.press('Enter');
+  await expect(localized).toBeFocused();
+  const count = page.getByRole('spinbutton', { name: 'Count' });
+  await count.fill('7');
+  await count.press('Enter');
+  await page.getByRole('checkbox', { name: 'Enabled' }).check();
+  await page.getByRole('combobox', { name: 'Choice' }).selectOption('1');
+  await page.evaluate(() => window.managementFixture.emit({ language: 'en', theme: 'light' }, 'project-management-appearance'));
+  await expect(name).toHaveValue('Corrected');
+  await page.getByRole('button', { name: 'Review', exact: true }).click();
+  await expect(page.locator('.management-review')).toContainText('Corrected');
+  await page.evaluate(() => window.managementFixture.emit({ language: 'ko', theme: 'light' }, 'project-management-appearance'));
+  await expect(page.locator('.management-review')).toContainText('이름');
+  await page.getByRole('button', { name: 'Apply', exact: true }).click();
+  const calls = await page.evaluate(() => window.managementFixture.assignments);
+  expect(calls.find(call => call.method === 'settings.apply')).toMatchObject({ workerId: 2, params: { review_id: 'frozen' } });
+});
+
+test('uses the Settings pickers on the originating Worker and restores focus at narrow width', async ({ page }) => {
+  await page.setViewportSize({ width: 470, height: 680 });
+  await openManagement(page, 'settings-controls');
+  await page.getByRole('button', { name: 'Game', exact: true }).click();
+  await expect(page.locator('[data-entry-id="child"]')).toHaveAttribute('data-depth', '2');
+  const child = page.getByRole('button', { name: 'Open child' });
+  await child.click();
+  await expect(page.locator('.management-path')).toHaveText('Settings · Game · Child');
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
+  await expect(child).toBeFocused();
+  const open = id => page.locator(`[data-entry-id="${id}"] [data-picker]`).click();
+  const dialogs = () => page.evaluate(() => window.managementFixture.dialogs);
+  const select = path => page.evaluate(path => window.managementFixture.selectPath(path), path);
+  await open('folder');
+  await expect.poll(dialogs).toHaveLength(1);
+  await select(null);
+  await expect(page.getByRole('textbox', { name: 'Folder' })).toBeFocused();
+  await open('pr');
+  await expect.poll(dialogs).toHaveLength(2);
+  expect((await dialogs())[1]).toMatchObject({ directory: false, defaultPath: 'C:/repo' });
+  await select('C:/repo/notes.md');
+  await open('browse_files');
+  await expect.poll(dialogs).toHaveLength(3);
+  await select('C:/test/service.json');
+  await expect.poll(() => page.evaluate(() => window.managementFixture.assignments
+    .filter(({ method, params }) => method === 'settings.submit' || params.field_id === 'pr')
+    .map(({ method, workerId, params }) => [method, workerId, params.value])))
+    .toEqual([['settings.set', 2, 'C:/repo/notes.md'], ['settings.submit', 2, 'C:/test/service.json']]);
 });
 
 test('keeps Runner field metadata and reloads current order once after a baseline conflict', async ({ page }) => {
@@ -750,7 +865,7 @@ test('keeps Runner field metadata and reloads current order once after a baselin
   await game.click();
   const setting = page.locator('[data-entry-id="child"]');
   await expect(page.getByRole('button', { name: 'Project Type' })).toBeEnabled();
-  await expect(setting).toContainText('Value type: boolean');
+  await expect(setting).not.toContainText('Value type');
   await expect(setting).toContainText('Parent setting: parent');
   await expect(setting).toContainText('Requires: required');
   await expect(setting).toContainText('Conflicts with: conflicting');

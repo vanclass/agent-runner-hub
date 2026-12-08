@@ -4,7 +4,7 @@ import { selectFiles, selectFolder } from '../../.project-config/managed/web-app
 import { errorText, HubError, msg, type HubText } from './i18n';
 import type { PathSelection } from './projectManagement';
 
-type DialogSelection = Pick<PathSelection, 'kind' | 'initial_directory' | 'format' | 'runner_create_directory'>;
+type DialogSelection = Pick<PathSelection, 'kind' | 'initial_directory' | 'root_directory' | 'format' | 'runner_create_directory'>;
 type PickResult = { path: string } | { path: null };
 
 /** The consumer binds the current destination and owns any use of the selected path. */
@@ -34,7 +34,8 @@ export function useNativePathPicker(scope: unknown) {
     setError('');
     try {
       if (!isTauri()) throw new HubError(msg('location.nativeRequired'));
-      const directory = selection.initial_directory || undefined;
+      // The dialog starts at the advertised root. Runner owns containment of the returned path.
+      const directory = selection.root_directory || selection.initial_directory || undefined;
       const filters = selection.format ? [{ name: selection.format.toUpperCase(), extensions: [selection.format] }] : undefined;
       const path = selection.kind === 'directory'
         ? await selectFolder(directory, selection.runner_create_directory)

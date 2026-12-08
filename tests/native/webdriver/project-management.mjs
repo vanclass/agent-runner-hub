@@ -235,17 +235,19 @@ async function exerciseRename(browser, cancellationInstallation) {
     await hub.dom.click(setting(id));
   }
   await choose('domain:Project Information');
-  await choose('project_identity');
-  await hub.wait(() => hub.dom.state('#project-setting-input'), 'Project Name input did not open');
-  await hub.dom.changeValue('#project-setting-input', to);
-  await hub.dom.click('.management-settings .management-input button[type="submit"]');
-  await waitForSettings(browser, () => browser.execute(([selector, name]) =>
-    document.querySelector(selector)?.closest('li')?.textContent.includes(name), [setting('project_identity'), to]),
+  const nameInput = '.management-settings ' + entry('project_identity') + ' input';
+  await hub.wait(() => hub.dom.state(nameInput), 'Project Name input did not open');
+  await hub.dom.changeValue(nameInput, to);
+  await hub.dom.click(setting('project_identity'));
+  await waitForSettings(browser, () => browser.execute(([selector, name]) => {
+    const input = document.querySelector(selector);
+    return input?.value === name && input === document.activeElement;
+  }, [nameInput, to]),
     'Project Name input was not reflected');
   await browser.waitUntil(() => browser.execute(() => {
-    if (!document.querySelector('.management-settings .management-path')) return true;
     const button = [...document.querySelectorAll('.management-buttons button')].find(item => item.textContent === 'Back');
-    if (!button || button.disabled) return false;
+    if (!button) return true;
+    if (button.disabled) return false;
     button.click();
     return true;
   }), { timeout: commandMs, timeoutMsg: 'Could not return from Project Information' });
@@ -832,13 +834,16 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       }
       async function editCompany(value) {
         await clickEntry('domain:Project Information');
+        const input = settingsEntry(company) + ' input';
+        await hub.wait(() => hub.dom.state(input), 'Runner did not provide an inline field');
+        await hub.dom.changeValue(input, value);
         await clickEntry(company);
-        await hub.wait(() => hub.dom.state('#project-setting-input'), 'Runner did not provide its typed input');
-        await hub.dom.changeValue('#project-setting-input', value);
-        await click('.management-settings .management-input button[type="submit"]');
-        await waitForSettings(browser, () => browser.execute(([selector, value]) =>
-          document.querySelector(selector)?.textContent.includes(value), [settingsEntry(company), value]), 'Company input was not reflected');
-        if (await hub.dom.state('.management-settings .management-path')) await settingsAction('return', 'Back');
+        await waitForSettings(browser, () => browser.execute(([selector, value]) => {
+          const field = document.querySelector(selector);
+          return field?.value === value && document.activeElement === field;
+        }, [input, value]), 'Company input did not retain its value and focus');
+        if (await browser.execute(() => [...document.querySelectorAll('.management-buttons button')]
+          .some(item => item.textContent === 'Back'))) await settingsAction('return', 'Back');
       }
       await hub.dom.click(projectRow(game) + ' button');
       await editCompany('Discarded Company');
@@ -849,11 +854,9 @@ export function projectManagementCase(installed, isolated = true, partial = fals
 
       await hub.dom.click(projectRow(other) + ' button');
       await clickEntry('domain:Add-ons');
-      await hub.wait(() => hub.dom.state('.management-settings .management-path'), 'Other Project did not reach its Add-ons page');
-      const retained = await browser.execute(() => ({
-        id: document.querySelector('[data-draft-id]').dataset.draftId,
-        path: document.querySelector('.management-settings .management-path').textContent,
-      }));
+      await hub.wait(() => browser.execute(() => document.querySelector('.management-path')?.textContent ===
+        'Project Settings · Other · Add-ons'), 'Other Project did not reach its English Add-ons page');
+      const retainedId = await browser.execute(() => document.querySelector('[data-draft-id]').dataset.draftId);
       await hub.dom.click(projectRow(game) + ' button');
       await editCompany('Hub Protocol Co');
       await settingsAction('review', 'Review');
@@ -916,12 +919,13 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       assert.equal(renderedTime.text, renderedTime.local);
       assert.equal(renderedTime.logExpanded, false);
       assert.equal(JSON.parse(await fs.readFile(projectConfig, 'utf8')).company_name, 'Hub Protocol Co');
-      assert.equal((await request(browser, 'settings.view', { draft_id: retained.id })).result.draft_id, retained.id);
+      assert.equal((await request(browser, 'settings.view', { draft_id: retainedId })).result.draft_id, retainedId);
       await hub.dom.click(projectRow(other) + ' button');
-      assert.deepEqual(await browser.execute(() => ({
-        id: document.querySelector('[data-draft-id]').dataset.draftId,
-        path: document.querySelector('.management-settings .management-path').textContent,
-      })), retained);
+      await hub.wait(() => browser.execute(id => {
+        const settings = document.querySelector('.management-settings');
+        return settings?.dataset.draftId === id &&
+          settings.querySelector('.management-path')?.textContent === '프로젝트 설정 · Other · 추가 기능';
+      }, retainedId), 'The retained Settings draft did not display its Korean breadcrumb');
       await browser.switchToWindow('main');
       assert.deepEqual(await hubIdentity(), before);
       const managementProcess = await operationOwner(installation, operation.request_id);

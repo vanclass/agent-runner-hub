@@ -56,18 +56,19 @@ export function syncProjectManagementAppearance(appearance: Appearance) {
 export const readManagementAppearance = () => invoke<Appearance>('project_management_appearance');
 
 export type Field = {
-  id: string; type: string; value?: Json; choices?: Json[]; protected?: boolean; editable: boolean;
+  id: string; type: string; value?: Json; choices?: Json[]; protected?: boolean; editable?: boolean; optional?: boolean;
   dependencies?: { parent_setting: string; requires: string[]; conflicts: string[];
     exclusive: boolean; creation_only: boolean } | null;
 };
 export type SettingsEntry = {
   id: string; parent_id: string | null; kind: string; label: string; description?: string;
-  state_text?: string; enabled: boolean; selected?: boolean | null; choice?: Json; field?: Field;
+  semantic_label?: string; state_text?: string; expanded?: boolean | null; boolean_value?: boolean | null;
+  enabled: boolean; selected?: boolean | null; choice?: Json; field?: Field;
   selection?: PathSelection; registration_id?: string | null;
 };
 export type PathSelection = {
   kind: 'directory' | 'file'; continuation: string; invoke_actions: string[];
-  initial_directory?: string | null; format?: string; field_id?: string;
+  initial_directory?: string | null; root_directory?: string | null; format?: string; field_id?: string;
   runner_create_directory?: boolean; protected_contents?: boolean;
 };
 export type UserAction =
@@ -81,6 +82,7 @@ export type SettingsView = {
   workerId: number;
   draft_id: string; screen: string; path: string[]; interaction_id?: string | null; review_id?: string;
   operation_id?: string; review?: Json; busy: boolean; closed: boolean; entries: SettingsEntry[];
+  language?: HubLanguage; breadcrumb_labels?: string[]; review_labels?: Record<string, string>;
   guidance?: string; diagnostic?: Diagnostic; user_action?: UserAction;
 };
 export type Operation = {
@@ -104,6 +106,7 @@ export type RegistrationView = {
   busy: boolean; closed: boolean; entries: SettingsEntry[]; guidance?: string;
   back_available?: boolean; selection_executes?: boolean; refresh_available?: boolean; consequences?: Json[];
   review_id?: string; review?: Json; recovery?: Json; result?: Json;
+  language?: HubLanguage; review_labels?: Record<string, string>;
   diagnostic?: Diagnostic; user_action?: UserAction;
 };
 export type RegistrationAccepted = Pick<RegistrationView, 'draft_id' | 'interaction_id'> & { operation_id: string };

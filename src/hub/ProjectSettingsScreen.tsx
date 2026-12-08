@@ -1,14 +1,15 @@
-import { useRef, useState } from 'react';
+import { useRef, useState, type MutableRefObject } from 'react';
 import { useHubTranslation } from './i18n';
-import { projectKey, type ProjectIdentity } from './projectManagement';
+import { draftKey, projectKey, type ProjectIdentity } from './projectManagement';
 import { ProjectActivityOverview } from './ProjectActivityOverview';
 import { DiagnosticDetails } from './ProjectDiagnostic';
 import { outcomeLabel, ProjectOperationDetails } from './ProjectOperationDetails';
 import { ProjectSettingsView, type SettingsInputMemory } from './ProjectSettingsView';
 import type { useProjectManagement } from './useProjectManagement';
 
-export function ProjectSettingsScreen({ model, active, openDetails }: {
+export function ProjectSettingsScreen({ model, active, openDetails, windowGeneration }: {
   model: ReturnType<typeof useProjectManagement>; active: boolean; openDetails: (id: string, showLog?: boolean) => void;
+  windowGeneration: MutableRefObject<number>;
 }) {
   const { t } = useHubTranslation();
   const [query, setQuery] = useState('');
@@ -68,8 +69,9 @@ export function ProjectSettingsScreen({ model, active, openDetails }: {
           <button className="project-return" onClick={() => { model.deselect(); model.clearFeedback(); }}>
             ← {t('project.latestActivity')}
           </button>
-          <h2>{name(model.selected)}</h2>
-          {model.view ? <ProjectSettingsView view={model.view} disabled={model.pending || !connected} edit={model.edit}
+          {model.view ? <ProjectSettingsView key={draftKey(model.view.workerId, model.view.draft_id)}
+            view={model.view} projectName={name(model.selected)} active={active} windowGeneration={windowGeneration}
+            disabled={model.pending || !connected} edit={model.edit}
             inputMemory={settingsInputs.current} openLog={operationId ? () => openLog(operationId) : undefined} />
             : <p role="status">{model.pending ? t('project.working') : t('project.settingsUnavailable')}</p>}
           {attempt && operationId && (!attempt.operation.terminal || attempt.operation.diagnostic) &&

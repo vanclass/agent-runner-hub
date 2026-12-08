@@ -1,14 +1,36 @@
 
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MutableRefObject } from 'react';
 import { useHubTranslation } from './i18n';
-import { draftKey, type Json, type SettingsEntry, type SettingsView, type UserAction } from './projectManagement';
+import { draftKey, type Json, type PathSelection, type SettingsEntry, type SettingsView, type UserAction } from './projectManagement';
 import { DiagnosticDetails, Review } from './ProjectDiagnostic';
+import { useNativePathPicker } from './useNativePathPicker';
 
 type Edit = (method: string, params?: Record<string, unknown>) => void;
+type SettingsEdit = (method: string, params?: Record<string, unknown>, input?: {
+  selection: PathSelection; path: string; isCurrent: () => boolean;
+}) => void;
 type InputBuffer = { type: string; text: string; boolean: boolean };
 export type SettingsInputMemory = Map<string, { identity: string; value: InputBuffer }>;
 const display = (value: Json | undefined) => value == null ? '—'
   : typeof value === 'string' ? value : JSON.stringify(value);
+const rowControl = (id: string) => `[data-entry-id="${CSS.escape(id)}"] :is(input, button, select):enabled`;
+const actionControl = '.management-input :is(input, select, textarea, button):enabled';
+
+function hierarchyDepth(entry: SettingsEntry, entries: SettingsEntry[]) {
+  const seen = new Set([entry.id]);
+  let parent = entry.parent_id;
+  while (parent && !seen.has(parent)) {
+    seen.add(parent);
+    parent = entries.find(row => row.id === parent)?.parent_id ?? null;
+  }
+  return seen.size - 1;
+}
+
+function inlineType(entry: SettingsEntry) {
+  const field = entry.field;
+  if (!field || field.protected || !['scalar', 'rename', 'browse'].includes(entry.kind)) return;
+  if (field.type === 'string' || field.type === 'integer' || field.type === 'number') return field.type;
+}
 
 export function InputAction({ action, disabled, edit, retained, remember, inputId = 'project-setting-input' }: {
   action: Extract<UserAction, { kind: 'input' }>; disabled: boolean; edit: Edit; inputId?: string;
@@ -84,20 +106,64 @@ function entryAction(entry: SettingsEntry, view: SettingsView, edit: Edit) {
   }
 }
 
-function Row({ entry, view, disabled, edit }: { entry: SettingsEntry; view: SettingsView; disabled: boolean; edit: Edit }) {
+function InlineSetting({ type, label, value, pickedPath, optional, disabled, set, onChange }: {
+  type: string; label: string; value?: Json; optional?: boolean; disabled: boolean;
+  pickedPath?: { value: string };
+  set: (value: Json) => void; onChange: () => void;
+}) {
+  const { t } = useHubTranslation();
+  const accepted = value == null ? '' : display(value);
+  const [text, setText] = useState(accepted);
+  const [issue, setIssue] = useState(false);
+  useEffect(() => { if (pickedPath) setText(pickedPath.value); }, [pickedPath]);
+  useEffect(() => setText(accepted), [accepted]);
+  return <form className="settings-inline" onSubmit={event => {
+    event.preventDefault();
+    const value = type === 'string' ? text : text === '' ? null : Number(text);
+    if (typeof value === 'number' && (!Number.isFinite(value) || (type === 'integer' && !Number.isSafeInteger(value)))) {
+      setIssue(true);
+    } else if (text !== accepted) set(value);
+  }}>
+    <input aria-label={label} type={type === 'string' ? 'text' : 'number'} value={text}
+      step={type === 'integer' ? 1 : type === 'number' ? 'any' : undefined}
+      required={type !== 'string' && !optional} disabled={disabled}
+      onChange={event => { setIssue(false); onChange(); setText(event.target.value); }} />
+    {issue && <small role="alert">{t('project.invalidValue')}</small>}
+    <button type="submit" disabled={disabled || text === accepted}>{t('project.submit')}</button>
+  </form>;
+}
+
+function Row({ entry, view, disabled, edit, browse, pickerPending, pickedPath, invalidate }: {
+  entry: SettingsEntry; view: SettingsView; disabled: boolean; edit: Edit;
+  browse: (selection: PathSelection, id: string) => void; pickerPending: boolean; invalidate: () => void;
+  pickedPath?: { value: string };
+}) {
   const { t } = useHubTranslation();
   const field = entry.field;
   const dependencies = field?.dependencies;
-  const editsValue = ['toggle', 'choice', 'scalar'].includes(entry.kind);
+  const type = inlineType(entry);
+  const editsValue = type != null || ['toggle', 'choice', 'scalar'].includes(entry.kind);
   const locked = disabled || !entry.enabled || (editsValue && field?.editable === false);
   const set = (value: Json) => edit('settings.set', { field_id: entry.id, value });
-  return <li className="management-entry" data-entry-id={entry.id} data-child={!!entry.parent_id}>
+  const label = entry.semantic_label || entry.label;
+  const boolean = entry.boolean_value ?? field?.value;
+  const selection = entry.selection;
+  const browseOnly = entry.id === 'browse_files' || entry.id === 'deployment:browse' ||
+    (entry.kind === 'git_inline_child' && selection?.continuation === 'settings.set');
+  const canBrowse = selection && ['file', 'directory'].includes(selection.kind) &&
+    (selection.continuation === 'settings.set' || selection.continuation === 'settings.submit') &&
+    Array.isArray(selection.invoke_actions);
+  const depth = hierarchyDepth(entry, view.entries);
+  return <li className="management-entry settings-entry" data-entry-id={entry.id} data-depth={depth}
+    style={{ '--settings-depth': depth } as CSSProperties}>
     <div>
-      <strong>{entry.label}</strong>
+      <strong>{label}</strong>
       {entry.description && <small>{entry.description}</small>}
-      {entry.state_text && <small>{entry.state_text}</small>}
-      {!entry.state_text && field?.value !== undefined && <small>{display(field.value)}</small>}
-      {field?.type && <small>{t('project.valueType')}: {field.type}</small>}
+      {entry.state_text && ((!type && !['choice', 'toggle'].includes(entry.kind)) || entry.state_text !== String(field?.value)) &&
+        <small>{entry.state_text}</small>}
+      {!entry.state_text && entry.expanded != null && !field?.protected && field?.value != null &&
+        <small>{display(field.value)}</small>}
+      {!entry.state_text && entry.kind === 'status' && label !== entry.label && <small>{entry.label}</small>}
       {dependencies && <ul className="management-dependencies">
         <li>{t('project.parentSetting')}: {dependencies.parent_setting}</li>
         {dependencies.requires.length > 0 && <li>{t('project.requires')}: {dependencies.requires.join(', ')}</li>}
@@ -106,62 +172,144 @@ function Row({ entry, view, disabled, edit }: { entry: SettingsEntry; view: Sett
         {dependencies.creation_only && <li>{t('project.creationOnly')}</li>}
       </ul>}
     </div>
-    {entry.kind === 'toggle' && typeof field?.value === 'boolean' && field.editable
-      ? <input type="checkbox" aria-label={entry.label} checked={field.value} disabled={locked}
+    <div className="settings-controls">
+    {type ? <InlineSetting type={type} label={label} value={field?.value} pickedPath={pickedPath} optional={field?.optional}
+      disabled={locked} set={set} onChange={invalidate} />
+    : entry.kind === 'toggle' && typeof boolean === 'boolean'
+      ? <input type="checkbox" aria-label={label} checked={boolean} disabled={locked}
           onChange={event => set(event.target.checked)} />
-      : entry.kind === 'choice' && field?.choices?.length && field.editable
-        ? <select aria-label={entry.label} disabled={locked}
+      : entry.kind === 'choice' && !!field?.choices?.length
+        ? <select aria-label={label} disabled={locked}
             value={field.choices.findIndex(value => JSON.stringify(value) === JSON.stringify(field.value))}
             onChange={event => set(field.choices![Number(event.target.value)])}>
             <option value="-1" disabled>{display(field.value)}</option>
             {field.choices.map((value, index) => <option key={index} value={index}>{display(value)}</option>)}
           </select>
-        : entry.enabled || entry.kind === 'disabled'
-          ? <button type="button" disabled={locked || (entry.id === 'apply' && !view.review_id)}
-              aria-label={entry.label} aria-pressed={entry.selected ?? undefined}
-              onClick={() => entryAction(entry, view, edit)}>{entry.selected ? '✓' : '›'}</button>
+        : typeof entry.selected === 'boolean' && entry.parent_id
+          ? <input type="radio" name={entry.parent_id} aria-label={label} checked={entry.selected} disabled={locked}
+              onChange={() => entryAction(entry, view, edit)} />
+        : !browseOnly && (entry.enabled || entry.kind === 'disabled')
+          ? <button type="button" className={entry.id === 'review' ? 'settings-review-trigger' : undefined}
+              disabled={locked || (entry.id === 'apply' && !view.review_id)}
+              aria-label={label} aria-expanded={entry.expanded ?? undefined} aria-pressed={entry.selected ?? undefined}
+              onClick={() => entryAction(entry, view, edit)}>
+              {entry.expanded != null ? (entry.expanded ? '▾' : '▸') : label}</button>
           : null}
+    {canBrowse && <button type="button" data-picker disabled={locked || pickerPending}
+      aria-label={t('directory.browseFor', { field: label })} aria-busy={pickerPending}
+      onClick={() => browse(selection, entry.id)}>{t('directory.browse')}</button>}
+    {type && selection?.runner_create_directory && <button type="button" disabled={locked || pickerPending}
+      onClick={() => edit('settings.invoke', { action_id: entry.id })}>{t('project.createFolder')}</button>}
+    </div>
   </li>;
 }
 
-export function ProjectSettingsView({ view, disabled, edit, openLog, inputMemory }: {
-  view: SettingsView; disabled: boolean; edit: Edit; openLog?: () => void; inputMemory: SettingsInputMemory;
+export function ProjectSettingsView({ view, projectName, active, windowGeneration, disabled, edit, openLog, inputMemory }: {
+  view: SettingsView; projectName: string; active: boolean; windowGeneration: MutableRefObject<number>;
+  disabled: boolean; edit: SettingsEdit; openLog?: () => void; inputMemory: SettingsInputMemory;
 }) {
-  const { t } = useHubTranslation();
+  const { t, tr } = useHubTranslation();
   const action = view.user_action;
   const key = draftKey(view.workerId, view.draft_id);
+  const path = JSON.stringify([view.screen, view.path]);
+  const picker = useNativePathPicker(JSON.stringify([key, active, view.screen, view.interaction_id, path]));
+  const section = useRef<HTMLElement>(null);
+  const generation = useRef(0);
+  const previousControls = useRef(new Map<string, string>());
+  const lastRow = useRef<string>();
+  const directValue = useRef<{ field: string; value: Json }>();
+  const [pickedPath, setPickedPath] = useState<{ field: string; value: string }>();
+  const [focus, setFocus] = useState<{ selector?: string; path: string; back?: boolean }>();
+  const busy = view.busy || disabled;
+  const locked = busy || !!view.closed;
+  useLayoutEffect(() => {
+    ++generation.current;
+    return () => { ++generation.current; };
+  }, [active, key]);
+
+  function dispatch(method: string, params?: Record<string, unknown>) {
+    picker.invalidate();
+    const id = params?.action_id ?? params?.field_id;
+    if (typeof id === 'string') lastRow.current = id;
+    directValue.current = method === 'settings.set' && typeof id === 'string'
+      ? { field: id, value: params!.value as Json } : undefined;
+    const selector = method === 'settings.review' ? '.settings-review-trigger:enabled'
+      : lastRow.current && rowControl(lastRow.current);
+    setFocus({ selector, path, back: method === 'settings.back' || method === 'settings.submit' || id === 'return' });
+    return edit(method, params);
+  }
   const inputIdentity = action?.kind === 'input' && JSON.stringify([key, view.interaction_id, action.setting_id,
     action.continuation, action.types, action.protected ? undefined : action.accepted_value]);
   const retained = inputMemory.get(key);
+  const attempted = action?.kind === 'input' && !action.protected &&
+    directValue.current?.field === action.setting_id ? directValue.current : undefined;
+  const attemptedBuffer = attempted ? {
+    type: action?.kind === 'input' ? action.types[0] : '',
+    text: attempted.value == null ? '' : display(attempted.value), boolean: attempted.value === true,
+  } : undefined;
+  async function browse(selection: PathSelection, id: string) {
+    const route = generation.current;
+    const window = windowGeneration.current;
+    const isCurrent = () => active && route === generation.current && window === windowGeneration.current;
+    const result = await picker.pick(selection, isCurrent);
+    if (!result || !isCurrent()) return;
+    lastRow.current = id;
+    setFocus({ selector: rowControl(id), path });
+    if (result.path != null) {
+      directValue.current = selection.field_id ? { field: selection.field_id, value: result.path } : undefined;
+      if (selection.kind === 'directory' && selection.field_id) setPickedPath({ field: selection.field_id, value: result.path });
+      edit(selection.continuation, {}, { selection, path: result.path, isCurrent });
+    }
+  }
+  useLayoutEffect(() => {
+    if (!focus || locked || picker.pending || !active) return;
+    setFocus(undefined);
+    if (path !== focus.path && !focus.back && focus.selector) previousControls.current.set(focus.path, focus.selector);
+    const selector = action?.kind === 'input' ? actionControl
+      : path === focus.path ? focus.selector : focus.back ? previousControls.current.get(path) ?? focus.selector : undefined;
+    const target = (selector && section.current?.querySelector<HTMLElement>(selector)) ||
+      section.current?.querySelector<HTMLElement>('.management-path');
+    target?.focus();
+  }, [focus, locked, picker.pending, active, path, action]);
   useEffect(() => {
     if (!inputIdentity || action?.kind !== 'input' || action.protected) inputMemory.delete(key);
   }, [key, inputIdentity, action, inputMemory]);
   const canReview = view.screen === 'project_settings_root' && !view.path.length && !action
     && !view.entries.some(entry => entry.id === 'review');
-  return <section className="management-settings" aria-label={t('project.settings')}
+  return <section ref={section} className="management-settings" aria-label={t('project.settings')}
     aria-busy={view.busy} data-draft-id={view.draft_id} data-settings-screen={view.screen}>
-    {!!view.path.length && <p className="management-path">{view.path.join(' / ')}</p>}
+    <h2 className="management-path" tabIndex={-1}>
+      {(view.breadcrumb_labels?.length ? view.breadcrumb_labels : [t('menu.settings'), projectName, ...view.path]).join(' · ')}
+    </h2>
+    {picker.pending && <p role="status">{t('project.pickingPath')}</p>}
+    {picker.error && <p role="alert">{t('project.pickPathFailed', { reason: tr(picker.error) })}</p>}
     {view.guidance && <p role="status">{view.guidance}</p>}
     {view.diagnostic && <DiagnosticDetails diagnostic={view.diagnostic} openLog={openLog} />}
     {view.busy && <p role="status">{t('project.working')}</p>}
-    {view.review != null && <div className="management-review"><h3>{t('project.review')}</h3><Review value={view.review} /></div>}
+    {view.review != null && <div className="management-review"><Review value={view.review}
+      settingLabels={view.review_labels} /></div>}
     {action?.kind === 'input' && inputIdentity && <InputAction key={inputIdentity}
-      action={action} disabled={disabled} edit={edit}
-      retained={!action.protected && retained?.identity === inputIdentity ? retained.value : undefined}
+      action={action} disabled={disabled} edit={dispatch}
+      retained={!action.protected && retained?.identity === inputIdentity ? retained.value : attemptedBuffer}
       remember={value => inputMemory.set(key, { identity: inputIdentity, value })} />}
     {action?.kind === 'confirmation' && <div className="management-review">
       <h3>{action.action}</h3><Review value={action.target} /><Review value={action.consequences} />
     </div>}
     {action?.kind === 'open_url' && /^https?:\/\//i.test(action.url) &&
       <a href={action.url} target="_blank" rel="noopener noreferrer">{t('project.openLink')}</a>}
-    <ul className="management-entries">{view.entries.map(entry => <Row key={entry.id}
-      entry={entry} view={view} disabled={disabled || view.busy} edit={edit} />)}</ul>
+    <ul className="management-entries">{view.entries.filter(entry => entry.kind !== 'path_choice' &&
+      (!['project_settings_path_browser', 'project_settings_pr_document_browser'].includes(view.screen) ||
+        entry.id === 'create_directory')).map(entry => <Row key={entry.id}
+      entry={entry} view={view} disabled={locked} edit={dispatch}
+      browse={(selection, id) => void browse(selection, id)} pickerPending={picker.pending}
+      pickedPath={pickedPath?.field === entry.id ? pickedPath : undefined} invalidate={picker.invalidate} />)}</ul>
     {!view.closed && !view.busy && <div className="management-buttons">
-      {(view.path.length > 0 || action?.kind === 'input') &&
-        <button disabled={disabled} onClick={() => edit('settings.back')}>{t('menu.back')}</button>}
-      {canReview && <button disabled={disabled} onClick={() => edit('settings.review')}>{t('project.review')}</button>}
+      {(view.path.length > 0 || action?.kind === 'input' || view.screen !== 'project_settings_root' && !view.review_id) &&
+        <button disabled={disabled} onClick={() => dispatch('settings.back')}>{t('menu.back')}</button>}
+      {canReview && <button className="settings-review-trigger" disabled={disabled}
+        onClick={() => dispatch('settings.review')}>{t('project.review')}</button>}
       {!view.entries.some(entry => entry.id === 'discard') &&
-        <button disabled={disabled} onClick={() => edit('settings.discard')}>{t('project.discard')}</button>}
+        <button disabled={disabled} onClick={() => dispatch('settings.discard')}>{t('project.discard')}</button>}
     </div>}
   </section>;
 }

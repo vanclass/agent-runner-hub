@@ -165,7 +165,7 @@ export function useRegistrationInformation(view: RegistrationView, edit: Registr
     if (entry.id === folderAction && phase === newInformation) return false;
     if (entry.kind === 'data_sheet') {
       if (!entry.selection && ['browse_files', 'deployment:browse'].includes(entry.id)) return false;
-      const primary = entry.id === 'direct_file' ? 'browse_files' : entry.id === 'deployment:browse' ? 'deployment:path' : undefined;
+      const primary = entry.id === 'deployment:browse' ? 'deployment:path' : undefined;
       if (primary && view.entries.some(row => row.id === primary && row.enabled && row.selection)) return false;
     }
     if (entry.kind === 'path_choice' || (view.directory && !entry.selection && entry.id !== 'create_directory')) return false;

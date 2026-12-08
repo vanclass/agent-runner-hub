@@ -15,7 +15,7 @@
 .management-projects li[data-drop-target='true'] { outline: 2px solid var(--focus); outline-offset: 1px; }
 .management-projects button[aria-current='true'] { background: var(--selected); color: var(--selected-text); }
 .management-projects input { width: 100%; box-sizing: border-box; }
-.project-management button, .project-management input:not([type='checkbox']), .project-management select, .project-management textarea {
+.project-management button, .project-management input:not([type='checkbox'], [type='radio']), .project-management select, .project-management textarea {
   border: 1px solid var(--border); border-radius: 5px; padding: 6px 9px; background: var(--surface); color: inherit;
 }
 .project-management button:disabled { color: var(--disabled); }
@@ -28,6 +28,18 @@
 .management-content small { display: block; margin-top: 3px; white-space: pre-wrap; }
 .management-entry :is(button, input, select) { flex-shrink: 0; max-width: 48%; }
 .management-entry button { min-width: 36px; }
+.settings-entry { padding-inline-start: min(calc(var(--settings-depth) * 1rem), 22%); }
+.settings-controls { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.settings-controls :is(button, input, select) { max-width: 100%; }
+.settings-inline { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.settings-inline input { box-sizing: border-box; width: min(18ch, 100%); }
+.settings-inline input[type='number'] { width: min(12ch, 100%); }
+@media (max-width: 640px) {
+  .management-main { grid-template-columns: minmax(106px, 25%) minmax(0, 1fr); }
+  .management-content { padding-inline: 10px; }
+  .settings-entry { align-items: flex-start; flex-direction: column; gap: 4px; }
+  .settings-controls { justify-content: flex-start; }
+}
 .management-buttons { display: flex; flex-wrap: wrap; gap: 6px; }
 .management-input { display: grid; gap: 8px; max-width: 420px; margin-block: 10px; }
 .management-input button { justify-self: start; }

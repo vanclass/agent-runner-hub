@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react';
+import type { HubLanguage } from './preferences';
 import { HubError, msg } from './i18n';
 import {
   managementRequest, type Diagnostic, type Operation, type ProjectJobUpdate, type RegistrationAccepted, type RegistrationKind,
@@ -17,7 +18,13 @@ export type RegistrationSettlement = {
   view?: RegistrationView; operation?: Operation; outcome?: string; diagnostic?: Diagnostic;
 };
 
-export function useProjectRegistration() {
+export function sameRegistrationInteraction(a: RegistrationView | undefined, b: RegistrationView) {
+  return a?.draft_id === b.draft_id && a.workerId === b.workerId && a.interaction_id === b.interaction_id;
+}
+
+export function useProjectRegistration(language: HubLanguage) {
+  const locale = useRef(language);
+  locale.current = language;
   const [views, setViews] = useState<Partial<Record<RegistrationEntryPoint, RegistrationView>>>({});
   const [uncertain, setUncertain] = useState(false);
   const current = useRef(views);
@@ -47,7 +54,7 @@ export function useProjectRegistration() {
   }
 
   async function open(kind: RegistrationEntryPoint) {
-    const reply = await managementRequest<RegistrationView>('registration.open', { kind });
+    const reply = await managementRequest<RegistrationView>('registration.open', { kind, language: locale.current });
     if (!lost.has(reply.workerId) && reply.result) {
       if (reply.result.intent !== kind) throw new HubError(msg('project.registrationUnavailable'));
       if (kind === 'unlink') unlinkRefreshDeferred.current = false;
@@ -114,7 +121,7 @@ export function useProjectRegistration() {
   async function refreshRejected(kind: RegistrationEntryPoint, previous: RegistrationView) {
     if (lost.has(previous.workerId)) return;
     const reply = await managementRequest<RegistrationView>('registration.view',
-      { draft_id: previous.draft_id }, previous.workerId);
+      { draft_id: previous.draft_id, language: locale.current }, previous.workerId);
     return projectView(kind, previous, reply.result, undefined, true);
   }
 
@@ -134,7 +141,7 @@ export function useProjectRegistration() {
     refreshingUnlink.current = (async () => {
       let active = previous;
       let reply = await refresh(active);
-      if (reply.diagnostic?.failure_code === 'INTERACTION_CHANGED') {
+      if (reply.diagnostic?.failure_code === 'PROJECT_MANAGEMENT_INTERACTION_CHANGED') {
         const latest = await refreshRejected('unlink', active);
         if (!latest?.refresh_available || latest.closed) return;
         active = latest;
@@ -158,7 +165,18 @@ export function useProjectRegistration() {
     return refreshingUnlink.current;
   }
 
-  return { views, uncertain, disconnect, open, send, settle, refreshRejected, refreshUnlink, refreshing, entryForDraft,
+  async function localize(kind: RegistrationEntryPoint, previous: RegistrationView, language: HubLanguage) {
+    if (lost.has(previous.workerId) || (kind === 'unlink' && refreshingUnlink.current)) return;
+    const { result } = await managementRequest<RegistrationView>('registration.view',
+      { draft_id: previous.draft_id, language }, previous.workerId);
+    if (current.current[kind] !== previous || lost.has(previous.workerId) ||
+        !result || result.busy || result.intent !== kind || result.draft_id !== previous.draft_id ||
+        result.interaction_id !== previous.interaction_id || result.review_id !== previous.review_id ||
+        result.language !== locale.current) return;
+    keep(kind, { ...previous, ...result, workerId: previous.workerId });
+  }
+
+  return { views, uncertain, disconnect, open, send, settle, refreshRejected, refreshUnlink, refreshing, entryForDraft, localize,
     unlinkRefreshDeferred: () => unlinkRefreshDeferred.current,
     currentView: (kind: RegistrationEntryPoint) => current.current[kind] };
 }

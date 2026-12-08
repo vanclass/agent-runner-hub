@@ -40,6 +40,16 @@ export function ProjectManagement() {
   const detail = operationId ? model.observer.attempts.get(operationId) : undefined;
   const operations = [...model.observer.attempts.values()];
   const currentDraft = page === 'management' ? model.view : model.registrations[page];
+  const language = model.appearance.language;
+  useEffect(() => {
+    if (!connected || operationId || model.pending || model.unlinkRefreshing || !currentDraft ||
+        currentDraft.busy || currentDraft.closed || (currentDraft.language ?? 'en') === language) return;
+    const request = page === 'management' && model.view
+      ? model.localizeSettings(model.view, language)
+      : page !== 'management' && model.registrations[page]
+        ? model.localizeRegistration(page, model.registrations[page]!, language) : undefined;
+    void request?.catch(() => {});
+  }, [connected, operationId, model.pending, model.unlinkRefreshing, page, currentDraft, language]);
   const interrupted = !currentDraft && page !== 'management' ? [...operations].reverse().find(attempt =>
     attempt.binding?.entryPoint === page && attempt.operation.outcome === 'unverified') : undefined;
   const logRows = operations.filter(({ key, operation, binding, workerId }) =>
@@ -151,7 +161,8 @@ export function ProjectManagement() {
       {model.connectionIssue &&
         <button onClick={model.connect} disabled={model.pending}>{t('project.reconnect')}</button>}
     </div>}
-    <ProjectSettingsScreen model={model} active={page === 'management' && !operationId} openDetails={openDetails} />
+    <ProjectSettingsScreen model={model} active={page === 'management' && !operationId}
+      windowGeneration={windowGeneration} openDetails={openDetails} />
     {registrationEntries.map(kind => {
       const view = model.registrations[kind];
       return view && <ProjectRegistrationScreen key={draftKey(view.workerId, view.draft_id)} kind={kind} view={view} model={model}

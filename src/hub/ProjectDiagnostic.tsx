@@ -60,10 +60,19 @@ export function evidenceText(value: Json) {
   return evidence === undefined ? '' : JSON.stringify(evidence, null, 2);
 }
 
-export function Review({ value }: { value: Json }) {
-  if (Array.isArray(value)) return <ul>{value.map((item, index) => <li key={index}><Review value={item} /></li>)}</ul>;
-  if (value && typeof value === 'object') return <dl>{Object.entries(value).map(([key, item]) =>
-    <div key={key}><dt>{key.replaceAll('_', ' ')}</dt><dd><Review value={item} /></dd></div>)}</dl>;
+export function Review({ value, settingLabels, fieldLabels }: {
+  value: Json; settingLabels?: Record<string, string>; fieldLabels?: Record<string, string>;
+}) {
+  const child = (item: Json) => <Review value={item} settingLabels={settingLabels} fieldLabels={fieldLabels} />;
+  if (Array.isArray(value)) return <ul>{value.map((item, index) => <li key={index}>{child(item)}</li>)}</ul>;
+  if (value && typeof value === 'object') {
+    const label = typeof value.setting_id === 'string' && settingLabels &&
+      Object.hasOwn(settingLabels, value.setting_id) && settingLabels[value.setting_id];
+    return <dl>{Object.entries(value).map(([key, item]) => <div key={key}>
+      <dt>{fieldLabels && Object.hasOwn(fieldLabels, key) ? fieldLabels[key] : key.replaceAll('_', ' ')}</dt>
+      <dd>{child(key === 'display_name' && label ? label : item)}</dd>
+    </div>)}</dl>;
+  }
   return <>{typeof value === 'string' ? value : value == null ? '—' : JSON.stringify(value)}</>;
 }
 

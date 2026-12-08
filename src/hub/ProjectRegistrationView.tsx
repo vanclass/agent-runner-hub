@@ -15,14 +15,42 @@ export const registrationLabels: Record<RegistrationEntryPoint, MessageKey> = {
 const scalarControl = '.management-input :is(input, textarea, select, button[type="submit"]):enabled';
 const inlineControl = '.project-field input:enabled';
 const entryControl = (id: string) => `[data-entry-id="${CSS.escape(id)}"] :is(input, button):enabled`;
+const reviewFields: Record<string, MessageKey> = {
+  project_id: 'project.reviewFields.project_id',
+  project_folder: 'project.reviewFields.project_folder',
+  organization_name: 'project.reviewFields.organization_name',
+  product_name: 'project.reviewFields.product_name',
+  project_type: 'project.reviewFields.project_type',
+  scm: 'project.reviewFields.scm',
+  repository: 'project.reviewFields.repository',
+  versioning: 'project.reviewFields.versioning',
+  build_release: 'project.reviewFields.build_release',
+  feature_access: 'project.reviewFields.feature_access',
+  recovered_pending: 'project.reviewFields.recovered_pending',
+  operation: 'project.reviewFields.operation',
+  missing_configuration: 'project.reviewFields.missing_configuration',
+  id: 'project.reviewFields.id',
+  path: 'project.reviewFields.path',
+  branch: 'project.reviewFields.branch',
+  revision: 'project.reviewFields.revision',
+  origin: 'project.reviewFields.origin',
+  repository_uuid: 'project.reviewFields.repository_uuid',
+  sections: 'project.reviewFields.sections',
+  title: 'project.reviewFields.title',
+  rows: 'project.reviewFields.rows',
+  label: 'project.reviewFields.label',
+  value: 'project.reviewFields.value',
+};
 
-function RegistrationEntry({ entry, disabled, invoke }: { entry: SettingsEntry; disabled: boolean; invoke: () => void }) {
+function RegistrationEntry({ entry, disabled, invoke, directPath }: {
+  entry: SettingsEntry; disabled: boolean; invoke: () => void; directPath?: () => void;
+}) {
   const { t } = useHubTranslation();
   const path = entry.id === '__folder_path__';
   const value = entry.field?.value;
   const radio = entry.selected != null;
   const toggle = entry.kind === 'toggle' && typeof value === 'boolean';
-  const expanded = entry.kind === 'expand' ? entry.label.startsWith('▾') : undefined;
+  const expanded = entry.expanded ?? (entry.kind === 'expand' ? entry.label.startsWith('▾') : undefined);
   return <li className="management-entry project-registration-entry" data-entry-id={entry.id}
     data-child={!!entry.parent_id} data-kind={entry.kind}>
     {radio || toggle ? <label className="project-choice">
@@ -31,6 +59,7 @@ function RegistrationEntry({ entry, disabled, invoke }: { entry: SettingsEntry; 
         disabled={disabled} readOnly onClick={invoke} />{entry.label}
     </label> : <button type="button" disabled={disabled} aria-expanded={expanded} onClick={invoke}>
       {path ? t('project.folderStep') : entry.label}</button>}
+    {directPath && <button type="button" disabled={disabled} onClick={directPath}>{t('project.enterPath')}</button>}
     {entry.state_text && <small>{entry.state_text}</small>}
     {entry.description && <small>{entry.description}</small>}
   </li>;
@@ -79,7 +108,7 @@ export function ProjectRegistrationView({ view, entryPoint, title, active, disab
   openLog?: () => void;
 }) {
   const { t, tr } = useHubTranslation();
-  const picker = useNativePathPicker(view);
+  const picker = useNativePathPicker(view.interaction_id);
   const [applyingPath, setApplyingPath] = useState(false);
   const [creationFeedback, setCreationFeedback] = useState<{ interaction: string; text: string }>();
   const action = view.user_action;
@@ -212,7 +241,8 @@ export function ProjectRegistrationView({ view, entryPoint, title, active, disab
       </div>}
     {!view.busy && <>
       {view.review != null && <div className="management-review"><h3>{t('project.review')}</h3>
-        <Review value={view.review} /></div>}
+        <Review value={view.review} settingLabels={view.review_labels}
+          fieldLabels={Object.fromEntries(Object.entries(reviewFields).map(([field, key]) => [field, t(key)]))} /></div>}
       {!!view.consequences?.length && <div className="management-review" role="note">
         <h3>{t('project.consequences')}</h3>
         <Review value={view.consequences} />
@@ -247,12 +277,19 @@ export function ProjectRegistrationView({ view, entryPoint, title, active, disab
       </button></div>}
     </form>}
     {!view.busy && <>
-      {!!information.visibleEntries.length && <ul className="management-entries">{information.visibleEntries.map(entry => <RegistrationEntry
+      {!!information.visibleEntries.length && <ul className="management-entries">{information.visibleEntries.map(entry => {
+        const direct = entry.id === 'direct_file' && information.visibleEntries.some(row => row.id === 'browse_files' &&
+          row.enabled && supportsRegistrationPath(row.selection));
+        const selection = direct ? undefined : entry.selection;
+        const invoke = () => void editAndRestore('registration.invoke', { action_id: entry.id });
+        return <RegistrationEntry
         key={entry.registration_id ? JSON.stringify([entry.id, entry.registration_id]) : entry.id}
         entry={entry} disabled={locked || !entry.enabled || (choices != null && !choices.includes(entry.id)) ||
-          (!!entry.selection && (picker.pending || !supportsRegistrationPath(entry.selection)))}
-        invoke={() => entry.selection ? void browse(entry.selection, entry.id)
-          : void editAndRestore('registration.invoke', { action_id: entry.id })} />)}</ul>}
+          (!!selection && (picker.pending || !supportsRegistrationPath(selection)))}
+        invoke={selection ? () => void browse(selection, entry.id) : invoke}
+        directPath={entry.kind === 'data_sheet' && supportsRegistrationPath(selection) &&
+          selection.invoke_actions.includes(entry.id) ? invoke : undefined} />;
+      })}</ul>}
       {view.result != null && <div className="management-review"><h3>{t('project.result')}</h3>
         <ResultEvidence value={view.result} /></div>}
       {view.recovery != null && <div className="management-review"><h3>{t('project.recovery')}</h3>

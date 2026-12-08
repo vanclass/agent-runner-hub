@@ -2,14 +2,14 @@
 import { useEffect, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { errorText, initializeHubLanguage, msg, type HubText } from './i18n';
-import { useProjectRegistration, type RegistrationEdit, type RegistrationEntryPoint,
+import { sameRegistrationInteraction, useProjectRegistration, type RegistrationEdit, type RegistrationEntryPoint,
   type RegistrationSettlement } from './useProjectRegistration';
 import {
   cancelQueuedProject, continueProject, draftKey, managementAppearanceEvent, managementRequest, projectJobId, projectKey,
   projectRequestsSettled, readManagementAppearance, registrationKey, releaseProjectOrder, subscribeProjectManagement,
   type Appearance, type Diagnostic, type ManagementEvent, type ManagementResponse, type Operation,
   type ProjectAdmission, type ProjectCompletion, type ProjectIdentity, type ProjectJobUpdate,
-  type RegistrationCapabilities, type RegistrationView, type SettingsView,
+  type PathSelection, type RegistrationCapabilities, type RegistrationView, type SettingsView,
 } from './projectManagement';
 import { ProjectOperationObservation } from './ProjectOperationObservation';
 import { projectCancelEvent, type ProjectEffect, type ProjectJobRow } from './projectManagementResults';
@@ -34,8 +34,9 @@ function settingsRename(item: Operation, draftId: string, workerId: number): Set
 }
 
 export function useProjectManagement() {
-  const registration = useProjectRegistration();
   const [appearance, setAppearance] = useState<Appearance>({ theme: 'light', language: 'en' });
+  const registration = useProjectRegistration(appearance.language);
+  const language = useRef(appearance.language);
   const [methods, setMethods] = useState<string[]>([]);
   const [registrationCapabilities, setRegistrationCapabilities] = useState<RegistrationCapabilities>();
   const projectListIdentity = useRef('');
@@ -190,6 +191,7 @@ export function useProjectManagement() {
     let disposed = false;
     const applyAppearance = (value: Appearance) => {
       if (disposed || !value) return;
+      language.current = value.language;
       initializeHubLanguage(value.language);
       setAppearance(value);
     };
@@ -344,7 +346,8 @@ export function useProjectManagement() {
   async function editRegistration(kind: RegistrationEntryPoint, method: string, params?: Record<string, unknown>,
     expected?: RegistrationView) {
     const view = registration.currentView(kind);
-    if (!view || view.busy || view.closed || view.unavailable || (expected && view !== expected)) return;
+    if (!view || view.busy || view.closed || view.unavailable ||
+        (expected && !sameRegistrationInteraction(view, expected))) return;
     let admission: Awaited<ReturnType<RegistrationEdit>>;
     await act(async () => {
       const action = params?.action_id;
@@ -410,7 +413,7 @@ export function useProjectManagement() {
     return act(async () => {
       const { owner } = project;
       const reply = await managementRequest<SettingsView>('settings.open', owner === 'Project'
-        ? { owner, project: project.project } : { owner });
+        ? { owner, project: project.project, language: language.current } : { owner, language: language.current });
       feedback(reply);
       if (reply.result) keepView({ ...reply.result, workerId: reply.workerId }, key);
     });
@@ -428,7 +431,9 @@ export function useProjectManagement() {
       job.draftId === view.draft_id && job.interactionId === view.interaction_id);
   }
 
-  function edit(method: string, params: Record<string, unknown> = {}) {
+  function edit(method: string, params: Record<string, unknown> = {}, pathInput?: {
+    selection: PathSelection; path: string; isCurrent: () => boolean;
+  }) {
     if (!view || view.closed || !selectedKey) return;
     const origin = activeSettings(view);
     if (origin && (method === 'settings.cancel_action' || view.user_action && ['settings.submit', 'settings.invoke'].includes(method))) {
@@ -439,6 +444,29 @@ export function useProjectManagement() {
       const apply = method === 'settings.apply' || method === 'settings.retry_publication';
       const project = selected?.owner === 'Project' ? selected.project : undefined;
       const { draft_id: draftId, workerId } = view;
+      if (pathInput) {
+        let current = view;
+        const { selection, path, isCurrent } = pathInput;
+        for (const action_id of selection.invoke_actions) {
+          if (!isCurrent() || current.user_action || !current.entries.some(row =>
+            row.id === action_id && row.enabled && row.kind === 'data_sheet')) return;
+          const step = await managementRequest<SettingsView>('settings.invoke', { draft_id: draftId, action_id }, workerId);
+          feedback(step);
+          if (step.workerId !== workerId || step.result?.draft_id !== draftId || step.settled) return;
+          current = step.result;
+          keepView({ ...current, workerId });
+          if (step.outcome !== 'success' || current.closed || current.busy) return;
+        }
+        if (!isCurrent()) return;
+        if (method === 'settings.submit') {
+          const action = current.user_action;
+          if (action?.kind !== 'input' || action.protected || !action.types.includes('string') ||
+              action.continuation !== method || (selection.field_id && selection.field_id !== action.setting_id)) return;
+          params = { value: path };
+        } else if (method === 'settings.set' && selection.field_id && !current.user_action) {
+          params = { field_id: selection.field_id, value: path };
+        } else return;
+      }
       if (apply) {
         live.intent = observer.beginRequest({ draftId, workerId, action: method, effect: 'settings', project });
       }
@@ -459,7 +487,8 @@ export function useProjectManagement() {
       feedback(reply);
       if (next) keepView({ ...next, workerId }, selectedKey);
       else if (!live.lost.has(workerId)) {
-        const current = await managementRequest<SettingsView>('settings.view', { draft_id: draftId }, workerId);
+        const current = await managementRequest<SettingsView>('settings.view',
+          { draft_id: draftId, language: language.current }, workerId);
         if (current.result) keepView({ ...current.result, workerId });
       }
       if (!reply.settled) jobFeedback(jobId, reply.outcome);
@@ -467,6 +496,17 @@ export function useProjectManagement() {
         if (result.draft) keepView({ ...result.draft as SettingsView, workerId });
       });
     });
+  }
+
+  async function localizeSettings(previous: SettingsView, locale: Appearance['language']) {
+    if (!selectedKey || live.pending || live.lost.has(previous.workerId)) return;
+    const { result } = await managementRequest<SettingsView>('settings.view',
+      { draft_id: previous.draft_id, language: locale }, previous.workerId);
+    if (!result || result.draft_id !== previous.draft_id || result.interaction_id !== previous.interaction_id ||
+        result.review_id !== previous.review_id || result.busy || result.language !== language.current ||
+        live.lost.has(previous.workerId)) return;
+    setDrafts(current => current[selectedKey] === previous
+      ? { ...current, [selectedKey]: { ...previous, ...result, workerId: previous.workerId } } : current);
   }
 
   function reorder(source: string, destination: string) {
@@ -565,7 +605,8 @@ export function useProjectManagement() {
     unlinkRefreshing: registration.refreshing, canRefreshUnlink, refreshUnlink: () => act(refreshUnlink),
     registrationCurrent: (kind: RegistrationEntryPoint, view: RegistrationView) =>
       live.connected && !live.draining && !live.pending && !view.closed && !view.busy && !view.unavailable &&
-      registration.currentView(kind) === view,
+      sameRegistrationInteraction(registration.currentView(kind), view),
+    localizeSettings, localizeRegistration: registration.localize,
     jobs, activeSettingsInteraction: !!view && !!activeSettings(view),
     activity: view && activity[JSON.stringify([draftKey(view.workerId, view.draft_id), view.interaction_id])],
     connect, openSettings, selectSettingsDraft,
