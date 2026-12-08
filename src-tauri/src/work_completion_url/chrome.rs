@@ -212,6 +212,12 @@ const DOCUMENT_NOT_READY: BrowserFailure = BrowserFailure::new(
 const NOT_READY: BrowserFailure = BrowserFailure::new(
     "WORK_POPUP_BROWSER_READY", "The conversation composer did not become ready",
 );
+const CONVERSATION_NOT_READY: BrowserFailure = BrowserFailure::new(
+    "WORK_POPUP_BROWSER_READY", "The conversation did not expose an available composer action",
+);
+const RESPONSE_GENERATING: BrowserFailure = BrowserFailure::new(
+    "WORK_POPUP_BROWSER_READY", "The conversation is still generating a response",
+);
 const FOCUS_NOT_ACQUIRED: BrowserFailure = BrowserFailure::new(
     "WORK_POPUP_BROWSER_FOCUS", "The conversation composer did not acquire keyboard focus",
 );
@@ -224,10 +230,25 @@ const HAS_DRAFT: BrowserFailure = BrowserFailure::new(
 const SEND_NOT_READY: BrowserFailure = BrowserFailure::new(
     "WORK_POPUP_BROWSER_SEND_READY", "The conversation Send button did not become available and enabled",
 );
+const INPUT_NOT_OBSERVED: BrowserFailure = BrowserFailure::new(
+    "WORK_POPUP_BROWSER_SEND_READY", "Chrome did not expose composer content after revision entry",
+);
+const SEND_AMBIGUOUS: BrowserFailure = BrowserFailure::new(
+    "WORK_POPUP_BROWSER_SEND_READY", "Chrome exposed multiple enabled Send buttons",
+);
 
 const SEND_LABELS: &[&str] = &["Send prompt", "프롬프트 보내기", "프롬프트 전송", "Send", "보내기", "전송"];
 const DISCOVERY_WAIT: Duration = Duration::from_secs(15);
 const SELECTION_WAIT: Duration = Duration::from_millis(1200);
+
+fn composer_action_ready(name: &BSTR, is_enabled: impl FnOnce() -> bool) -> Result<bool, BrowserFailure> {
+    if *name == "중지" {
+        return Err(RESPONSE_GENERATING);
+    }
+    let accepts_input = *name == "Start Voice" || *name == "음성 대화 시작"
+        || SEND_LABELS.iter().any(|label| *name == *label);
+    Ok(accepts_input && is_enabled())
+}
 
 fn selected(tab: &IUIAutomationSelectionItemPattern) -> Option<bool> {
     unsafe { Some(tab.CurrentIsSelected().ok()?.as_bool()) }
@@ -442,7 +463,7 @@ impl Automation {
         let active_matches = self.address_matches(window, target);
         match self.tab_is_active(window, original, hwnd) {
             Some(true) if active_matches == Some(true) => return TabSearch::Found(original.clone()),
-            Some(true) => complete &= active_matches.is_some(),
+            Some(true) => {}
             Some(false) => return TabSearch::Departed,
             None => return TabSearch::Incomplete,
         }
@@ -475,8 +496,21 @@ impl Automation {
             Some(false) => return TabSearch::Departed,
             None => return TabSearch::Incomplete,
         }
-        if !std::ptr::eq(current, original) && (select_tab(&original.selection).is_none()
-            || selected(&original.selection) != Some(true)) { return TabSearch::Incomplete; }
+        if !std::ptr::eq(current, original) && select_tab(&original.selection).is_none() {
+            return TabSearch::Incomplete;
+        }
+        // The initially selected tab can also be restoring. Give its unknown
+        // address the remaining discovery time before declaring the scan incomplete.
+        if active_matches.is_none() {
+            match self.observe_selected_tab(hwnd, window, original, target, deadline) {
+                TabSearch::Found(()) => return TabSearch::Found(original.clone()),
+                TabSearch::Absent => {}
+                TabSearch::Incomplete => return TabSearch::Incomplete,
+                TabSearch::Departed => return TabSearch::Departed,
+            }
+        } else if selected(&original.selection) != Some(true) {
+            return TabSearch::Incomplete;
+        }
         if complete && self.has_collapsed_group(window) == Some(false) { TabSearch::Absent }
         else { TabSearch::Incomplete }
     }
@@ -524,10 +558,33 @@ impl Automation {
                 (!unsafe { pattern.CurrentIsReadOnly().ok()?.as_bool() }).then_some((edit, pattern))
             });
         let first = editors.next()?;
-        let Some(second) = editors.next() else { return Some(first); };
+        let Some(second) = editors.next() else {
+            let id = unsafe { first.0.CurrentAutomationId().ok()? };
+            return (id != "pending-conversation-input").then_some(first);
+        };
         unique([first, second].into_iter().chain(editors).filter(|(edit, _)| unsafe {
             edit.CurrentAutomationId().is_ok_and(|id| id == "prompt-textarea")
         }))
+    }
+
+    fn conversation_ready(&self, edit: &IUIAutomationElement) -> Result<(), BrowserFailure> {
+        let name = unsafe { edit.CurrentName() }.map_err(|_| NOT_READY)?;
+        let id = unsafe { edit.CurrentAutomationId() }.map_err(|_| NOT_READY)?;
+        // Require a positive readiness signal for the observed conversation composer.
+        // Other layouts retain the existing writable-editor path.
+        if !id.is_empty() || !(name == "Ask ChatGPT" || name == "ChatGPT에게 물어보세요") {
+            return Ok(());
+        }
+        let parent = unsafe { self.client.RawViewWalker().and_then(|walker| walker.GetParentElement(edit)) }
+            .map_err(|_| CONVERSATION_NOT_READY)?;
+        let buttons = self.controls_of_type(&parent, UIA_ButtonControlTypeId)
+            .map_err(|_| CONVERSATION_NOT_READY)?;
+        let mut ready = false;
+        for button in buttons.iter().filter(|button| visible(button)) {
+            let name = unsafe { button.CurrentName() }.map_err(|_| CONVERSATION_NOT_READY)?;
+            ready |= composer_action_ready(&name, || enabled(button))?;
+        }
+        ready.then_some(()).ok_or(CONVERSATION_NOT_READY)
     }
 
     fn send_buttons(&self, document: &IUIAutomationElement)
@@ -712,30 +769,30 @@ fn submit(uia: &Automation, mut target: SubmissionTarget<'_>, revision: &str)
     let input = wait_for_submission(Instant::now() + Duration::from_secs(30), || {
         let Some(document) = target.document(uia)? else { return Ok(None); };
         let (edit, pattern) = uia.composer(&document).ok_or(NOT_READY)?;
-        if unsafe { edit.CurrentHasKeyboardFocus() }.is_ok_and(|focused| focused.as_bool()) {
-            let draft = unsafe { pattern.CurrentValue() }.map_err(|_| NOT_READY)?;
-            let draft = String::try_from(&draft).map_err(|_| NOT_READY)?;
-            let has_draft = !empty_composer(&draft, || range_text(&edit))
-                || uia.send_buttons(&document).map_err(|_| NOT_READY)?
-                    .iter().any(|button| visible(button) && enabled(button));
-            let Some(current) = target.document(uia)? else { return Ok(None); };
-            if !uia.same(&document, &current) { return Err(DOCUMENT_NOT_READY); }
-            if !unsafe { edit.CurrentHasKeyboardFocus() }.is_ok_and(|focused| focused.as_bool()) {
+        uia.conversation_ready(&edit)?;
+        let has_focus = || unsafe { edit.CurrentHasKeyboardFocus() }.is_ok_and(|focused| focused.as_bool());
+        if !has_focus() {
+            if focus_requested.as_ref().is_some_and(|previous| uia.same(previous, &edit)) {
                 return Err(FOCUS_NOT_ACQUIRED);
             }
-            if !target.is_foreground()? { return Ok(None); }
-            return Ok(Some((pattern, has_draft)));
-        }
-
-        // Give Chrome time to apply focus. A replacement editor can get its own request.
-        if !focus_requested.as_ref().is_some_and(|previous| uia.same(previous, &edit)) {
             let Some(current) = target.document(uia)? else { return Ok(None); };
             if !uia.same(&document, &current) { return Err(DOCUMENT_NOT_READY); }
             if !target.is_foreground()? { return Ok(None); }
             unsafe { edit.SetFocus() }.map_err(|_| FOCUS_REJECTED)?;
-            focus_requested = Some(edit);
+            focus_requested = Some(edit.clone());
+            // Continue in this poll when Chrome has already applied focus.
+            if !has_focus() { return Err(FOCUS_NOT_ACQUIRED); }
         }
-        Err(FOCUS_NOT_ACQUIRED)
+        let draft = unsafe { pattern.CurrentValue() }.map_err(|_| NOT_READY)?;
+        let draft = String::try_from(&draft).map_err(|_| NOT_READY)?;
+        let has_draft = !empty_composer(&draft, || range_text(&edit))
+            || uia.send_buttons(&document).map_err(|_| NOT_READY)?
+                .iter().any(|button| visible(button) && enabled(button));
+        let Some(current) = target.document(uia)? else { return Ok(None); };
+        if !uia.same(&document, &current) { return Err(DOCUMENT_NOT_READY); }
+        if !has_focus() { return Err(FOCUS_NOT_ACQUIRED); }
+        if !target.is_foreground()? { return Ok(None); }
+        Ok(Some((pattern, has_draft)))
     })?;
 
     let Some((pattern, has_draft)) = input else {
@@ -768,12 +825,14 @@ fn invoke_send(uia: &Automation, target: &mut SubmissionTarget<'_>)
         let (edit, pattern) = uia.composer(&document).ok_or(NOT_READY)?;
         if !composer_has_content(&edit, &pattern)? {
             // SetValue can complete before Chrome exposes the edited content.
-            return if saw_content { Ok(None) } else { Err(SEND_NOT_READY) };
+            return if saw_content { Ok(None) } else { Err(INPUT_NOT_OBSERVED) };
         }
         saw_content = true;
 
-        let button = unique(uia.send_buttons(&document).map_err(|_| SEND_NOT_READY)?.into_iter()
-            .filter(|button| visible(button) && enabled(button))).ok_or(SEND_NOT_READY)?;
+        let mut candidates = uia.send_buttons(&document).map_err(|_| SEND_NOT_READY)?.into_iter()
+            .filter(|button| visible(button) && enabled(button));
+        let button = candidates.next().ok_or(SEND_NOT_READY)?;
+        if candidates.next().is_some() { return Err(SEND_AMBIGUOUS); }
         let invoke = unsafe { button.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId) }
             .map_err(|_| SEND_NOT_READY)?;
         let Some(current) = target.document(uia)? else { return Ok(None); };
@@ -796,14 +855,25 @@ fn invoke_send(uia: &Automation, target: &mut SubmissionTarget<'_>)
 #[cfg(test)]
 mod tests {
     use super::{
-        displayed_address_matches, empty_composer, identify_renderer,
+        composer_action_ready, displayed_address_matches, empty_composer, identify_renderer,
         selected_address_matches, submission_document, wait_for_submission, web_url, Duration, Instant, Url,
-        DOCUMENT_NOT_READY, SEND_NOT_READY, TARGET_FAILED,
+        BSTR, CONVERSATION_NOT_READY, DOCUMENT_NOT_READY, RESPONSE_GENERATING, SEND_NOT_READY, TARGET_FAILED,
     };
 
     #[test]
+    fn composer_actions_distinguish_idle_generation_and_a_loading_shell() {
+        for name in ["Start Voice", "음성 대화 시작", "보내기"] {
+            assert!(matches!(composer_action_ready(&BSTR::from(name), || true), Ok(true)));
+            assert!(matches!(composer_action_ready(&BSTR::from(name), || false), Ok(false)));
+        }
+        assert!(matches!(composer_action_ready(&BSTR::from("Dictate"), || true), Ok(false)));
+        assert!(matches!(composer_action_ready(&BSTR::from("중지"), || true), Err(_)));
+    }
+
+    #[test]
     fn readiness_continues_after_unavailable_observations_and_stops_on_departure() {
-        let mut observations = [Err(DOCUMENT_NOT_READY), Err(SEND_NOT_READY), Ok(None::<()>)]
+        let mut observations = [Err(DOCUMENT_NOT_READY), Err(CONVERSATION_NOT_READY),
+            Err(RESPONSE_GENERATING), Err(SEND_NOT_READY), Ok(None::<()>)]
             .into_iter();
         let result = wait_for_submission(Instant::now() + Duration::from_secs(25), || {
             observations.next().expect("cancellation must end polling")
