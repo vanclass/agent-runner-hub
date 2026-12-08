@@ -103,17 +103,26 @@ completed configuration receipt with work admission. The separately selected `se
 and `single-entry-work-presentation` repeat the corresponding work to check xterm
 output, instruction retention and composer layout.
 
+`single-entry-catalog` exercises all seven controls in the isolated native Hub.
+It selects Reasoning and Target from the authenticated inventory, checks the
+original Runner settings, then reopens the menu after that Runner exits.
+
 On Windows, select `single-entry-settings-fresh` and
 `single-entry-settings-promotion` with the same `--runner-root` argument.
 Both use the authenticated startup Provider and Account and select an advertised
 model or reasoning effort that differs from the assigned Runner's initial
-setting. Fresh allocation prefers Task Run and uses a standby in a different
+setting directly from the Reasoning menu. The selection carries its authenticated
+Account and Model identities with Provider and Account controls still unset.
+Fresh allocation prefers Task Run and uses a standby in a different
 mode, applying a session-only mode change to the owned standby when needed.
-Promotion uses the exact authenticated standby and its observed mode.
+Promotion uses the exact authenticated standby and leaves Run Mode unset.
 
 Task Run uses the existing disposable Project fixture, a report-only
-instruction and a local Git peer. Its registration and files are retired after
-owned process teardown. When the installation can deliver Telegram settlement
+instruction and a local Git peer. The probe selects the registered Target in
+Single Entry and verifies its applied ID before work dispatch. The separate
+`single-entry-settings-target-mismatch` case submits unchanged metadata for a different
+disposable Project and checks Runner's rejection before work starts. Registrations
+and files are retired after owned process teardown. When the installation can deliver Telegram settlement
 notifications, the probes verify allocation and completed settings application,
 then stop at the dispatch boundary before admitting work. Work start, completion
 and execution release remain unverified in that case. Direct-family work uses a

@@ -65,15 +65,16 @@ export class HubActions {
     return this.tabs.selectSingleEntry();
   }
 
-  async selectEntrySetting(name, value) {
+  async selectEntrySetting(name, value, description) {
     const field = `${row} .quick-grid > button[name="${name}"]`;
     await this.wait(() => this.dom.state(field), 'Single Entry control unavailable: ' + name);
     await this.dom.click(field);
     let index;
-    await this.wait(async () => (index = await this.browser.execute((selector, value) =>
+    await this.wait(async () => (index = await this.browser.execute((selector, value, description) =>
       [...document.querySelectorAll(selector)].findIndex(button => button.getAttribute('aria-disabled') === 'false'
+        && (!description || button.getAttribute('aria-description') === description)
         && (button.getAttribute('value') === value || button.querySelector('.quick-option-label').textContent === value)),
-    popup + ' button.quick-option', value)) >= 0, 'Single Entry option unavailable: ' + name);
+    popup + ' button.quick-option', value, description ?? '')) >= 0, 'Single Entry option unavailable: ' + name);
     await this.clickQuickOption(index);
   }
 

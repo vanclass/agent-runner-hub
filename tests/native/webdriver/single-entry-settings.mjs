@@ -7,8 +7,8 @@ import { HubActions } from './hub-actions.mjs';
 import { sameInstallation } from './config-contract.mjs';
 import { mountedRunner } from './mounted-runner.mjs';
 import { directPreference } from './provider-switch.mjs';
-import { inspection, ownedConnection, planRequest, readConfigRequest, readyInstalledHub, stopWatching, visibleConnection } from './runner-flow.mjs';
-import { executionReleased, workObservations, workSubmissions } from './runner-observations.mjs';
+import { ownedConnection, planRequest, readConfigRequest, readyInstalledHub, stopWatching, visibleConnection } from './runner-flow.mjs';
+import { executionReleased, observeConnection, workObservations, workSubmissions } from './runner-observations.mjs';
 import { reportOnly } from './task-interrupt-resume.mjs';
 import { workloadFixture } from './workload-management.mjs';
 
@@ -55,7 +55,7 @@ async function watchDispatch(browser, blocked) {
     entry.dispatch = function (submission, session) {
       const { snapshot, sessionId, observationFresh } = session.control;
       window.__entrySettingsTrace.calls.push({
-        text: submission.text, defaults: structuredClone(submission.defaults), tab: session.view.id,
+        text: submission.text, defaults: JSON.parse(JSON.stringify(submission.defaults)), tab: session.view.id,
         session: sessionId, generation: snapshot.features?.generation, observationFresh,
         initialModel,
         settings: structuredClone(session.control.config.settings),
@@ -77,11 +77,17 @@ function configChanges(snapshot) {
     .includes(result.operation)).map(result => result.id);
 }
 
+function observedConfiguration(snapshot) {
+  const { selection, session_config, run_mode, target, context_location } = snapshot.observation;
+  const account = session_config?.current_account ?? { agent_id: selection.agent_id, profile_name: selection.account };
+  return { selection, account, run_mode, target, context_location };
+}
+
 async function verifyUntouched(hub, connection, before, setupApply = []) {
   const snapshot = await hub.observations.snapshot(connection);
   assert.deepEqual(configChanges(snapshot), setupApply, 'Unassigned Runner received a configuration mutation');
   assert.deepEqual(workSubmissions(snapshot), [], 'Unassigned Runner received work');
-  assert.deepEqual((await inspection(hub.browser, connection)).result.reply.current, before, 'Unassigned settings changed');
+  assert.deepEqual(observedConfiguration(snapshot), before, 'Unassigned settings changed');
   assert.ok(executionReleased(snapshot));
   return identity(connection);
 }
@@ -101,19 +107,27 @@ async function makeIneligible(browser, spare, mode, options) {
     revision: plan.revision, plan_id: plan.plan_id,
   });
   assert.equal(applied.reply?.apply_status, 'applied', 'Standby fixture mode change failed: ' + applied.code);
-  const before = (await inspection(browser, spare)).result.reply.current;
+  const before = observedConfiguration(await observeConnection(browser, spare));
   assert.equal(before.run_mode, alternate);
   return { before, setupApply: [applied.id] };
 }
 
 export function singleEntrySettingsCase(runnerRoot, allocation) {
-  const promotion = allocation === 'promotion';
+  const targetMismatch = allocation === 'target-mismatch';
   const fixture = workloadFixture(runnerRoot);
-  let fixtureStarted = false;
+  const otherFixture = targetMismatch ? workloadFixture(runnerRoot) : undefined;
+  let project, instructionProject;
   return defineNativeCase({
     id: 'single-entry-settings-' + allocation, presentation: 'background', configuredRunnerProfile: true,
-    ready: browser => readyInstalledHub(browser, runnerRoot),
-    async afterOwnedExit() { if (fixtureStarted) return fixture('cleanup-actions'); },
+    async ready(browser) {
+      ({ project } = await fixture('notification-project'));
+      instructionProject = otherFixture ? (await otherFixture('notification-project')).project : project;
+      await readyInstalledHub(browser, runnerRoot);
+    },
+    async afterOwnedExit() {
+      const cleanup = await fixture('cleanup-actions');
+      return otherFixture ? { cleanup, other: await otherFixture('cleanup-actions') } : cleanup;
+    },
     async run(browser) {
       const hub = new HubActions(browser);
       const files = ['runner-settings.json', 'direct-policy.json']
@@ -123,18 +137,31 @@ export function singleEntrySettingsCase(runnerRoot, allocation) {
         return null;
       });
       const preferences = await Promise.all(files.map(readPreference));
+      let phase = 'standby preparation';
       try {
         const original = await standby(hub, runnerRoot, []);
         const originalMode = original.snapshot.observation.run_mode;
+        const promotion = allocation === 'promotion' || targetMismatch && originalMode === 'task-run';
         await hub.addRunner();
         const unrelated = await visibleConnection(browser, runnerRoot);
         assert.deepEqual(identity(unrelated), identity(original));
-        const unrelatedBefore = (await inspection(browser, unrelated)).result.reply.current;
+        phase = 'original Runner catalog';
+        let catalog;
+        await hub.wait(async () => {
+          catalog = await mountedRunner(browser, 'quick-state', unrelated.session);
+          return catalog?.model_catalog_status === 'available';
+        }, 'No authenticated model catalog in the original Runner');
+        const unrelatedBefore = observedConfiguration(await hub.observations.snapshot(unrelated));
         const spare = await standby(hub, runnerRoot, [unrelated.session], original.sequence);
         assert.equal(spare.snapshot.observation.run_mode, originalMode);
-        const { current, options } = (await inspection(browser, spare)).result.reply;
+        const spareBefore = observedConfiguration(spare.snapshot);
+        const { current, options } = catalog;
+        assert.deepEqual(spareBefore.account, current.account, 'Spare must match the catalog account');
+        if (targetMismatch && !options.run_modes.includes('task-run'))
+          throw new BlockedPrerequisite('The Runner did not advertise Task Run for mismatch validation');
         const mode = !promotion && options.run_modes.includes('task-run') ? 'task-run' : originalMode;
         const task = mode === 'task-run';
+        const target = task ? 'project:' + project : undefined;
         if (!task && !directModes.includes(mode)) {
           throw new BlockedPrerequisite('No contained report-only or read-only work for standby mode ' + mode);
         }
@@ -153,37 +180,28 @@ export function singleEntrySettingsCase(runnerRoot, allocation) {
         const model = alternateEffort ? advertised : alternateModel;
         const reasoning = alternateEffort ?? model?.reasoning_efforts[0];
         if (!account || !model || !reasoning) throw new BlockedPrerequisite('Runner advertises no alternate model or effort at the current tier');
-        const { result } = await planRequest(browser, spare, {
-          run_mode: mode, ...(root && { root }), model: { id: model.id, reasoning_effort: reasoning }
-        });
-        if (result.state !== 'accepted' || result.reply?.plan_status !== 'ready') {
-          throw new BlockedPrerequisite('Work settings cannot be applied without interaction: '
-            + JSON.stringify({ code: result.code, status: result.reply?.plan_status, errors: result.reply?.errors }));
-        }
+        phase = 'standby Run Mode setup';
         const mismatch = !promotion && mode === originalMode
-          ? await makeIneligible(browser, spare, mode, options) : { before: current, setupApply: [] };
+          ? await makeIneligible(browser, spare, mode, options) : { before: spareBefore, setupApply: [] };
         let instruction = directInstruction;
         let blocked;
         if (task) {
-          fixtureStarted = true;
-          const { project } = await fixture('notification-project');
-          instruction = 'Target\nOwner: Project\nProject: ' + project + '\n\nGoal\n'
+          instruction = 'Target\nOwner: Project\nProject: ' + instructionProject + '\n\nGoal\n'
             + 'Single Entry settings acceptance. ' + reportOnly;
         }
         await hub.settings.edit('allocationPolicy', 'always-new');
         await hub.selectSingleEntry();
-        await hub.selectEntrySetting('provider', account.agent_id);
-        await hub.selectEntrySetting('account', account.profile_name);
-        await hub.selectEntrySetting('model', model.id);
-        await hub.selectEntrySetting('reasoning', reasoning);
-        await hub.selectEntrySetting('mode', mode);
-        if (root) await hub.edit('directRoot', root);
+        const providerLabel = account.agent_id === 'codex' ? 'Codex' : 'Claude';
+        await hub.selectEntrySetting('reasoning', reasoning, [model.id, providerLabel, account.profile_name].join(' / '));
+        if (!promotion) await hub.selectEntrySetting('mode', mode);
+        if (target) await hub.selectEntrySetting('location', target);
         await hub.draft('single-entry', instruction);
         if (task && (await fixture('check-settlement-notifications')).configured) {
           blocked = 'Installed Runner has Telegram settlement delivery configured. '
             + 'Work admission, canonical start, completion and execution release require contained notification delivery.';
         }
         await watchDispatch(browser, blocked);
+        phase = 'assigned Runner settings and work delivery';
         await hub.submit('single-entry');
 
         const assigned = await visibleConnection(browser, runnerRoot);
@@ -194,7 +212,13 @@ export function singleEntrySettingsCase(runnerRoot, allocation) {
         await hub.wait(async () => {
           trace = await browser.execute(() => window.__entrySettingsTrace.calls);
           return trace.length > 0;
-        }, 'Assigned configuration did not reach the work dispatch boundary');
+        }, 'Assigned configuration did not reach the work dispatch boundary').catch(async error => {
+          const snapshot = await hub.observations.snapshot(assigned);
+          const results = snapshot.features.results.filter(result => result.feature === 'session_config')
+            .map(({ operation, state, code, reply }) => ({ operation, state, code,
+              errors: reply?.errors, apply: reply?.apply_status }));
+          throw new UnverifiedObservation(error.message + ': ' + JSON.stringify(results));
+        });
         assert.equal(trace.length, 1);
         const [beforeWork] = trace;
         assert.equal(beforeWork.text, instruction);
@@ -202,16 +226,18 @@ export function singleEntrySettingsCase(runnerRoot, allocation) {
         assert.equal(beforeWork.tab, assigned.tab);
         assert.ok(beforeWork.observationFresh);
         assert.deepEqual(beforeWork.submissions, []);
-        const { root: capturedRoot, tier, ...captured } = beforeWork.defaults.execution;
-        assert.deepEqual(captured, { account, model: model.id, reasoning });
-        assert.equal(capturedRoot ?? undefined, root);
+        const { root: capturedRoot, target: capturedTarget, tier, ...captured } = beforeWork.defaults.execution;
+        assert.deepEqual(captured, { modelAccount: account, model: model.id, modelImplied: true, reasoning });
+        assert.equal(capturedRoot ?? undefined, undefined);
+        assert.equal(capturedTarget, target);
         assert.equal(tier ?? undefined, undefined);
-        assert.equal(beforeWork.defaults.provider, account.agent_id);
-        assert.equal(beforeWork.defaults.runMode, mode);
+        assert.equal(beforeWork.defaults.provider, undefined);
+        assert.equal(beforeWork.defaults.runMode, promotion ? undefined : mode);
         assert.deepEqual(beforeWork.settings.account, account);
         assert.equal(beforeWork.settings.model.id, model.id);
         assert.equal(beforeWork.settings.model.reasoning_effort, reasoning);
         assert.equal(beforeWork.settings.run_mode, mode);
+        if (target) assert.equal(beforeWork.settings.target, target);
         if (root) assert.ok(sameInstallation(beforeWork.settings.root, root));
         assert.ok(beforeWork.initialModel && (beforeWork.initialModel.id !== model.id
           || beforeWork.initialModel.reasoning_effort !== reasoning), 'No change from the assigned Runner initial model settings');
@@ -229,13 +255,27 @@ export function singleEntrySettingsCase(runnerRoot, allocation) {
         });
         const evidence = { allocation, assigned: { tab: assigned.tab, ...identity(assigned) },
           originalStandby: identity(spare), standbyMode: mismatch.before.run_mode, mode,
-          initialModel: beforeWork.initialModel, model: model.id, reasoning, apply: apply.id };
+          target, initialModel: beforeWork.initialModel, model: model.id, reasoning, apply: apply.id };
         if (blocked) {
           assert.deepEqual(workSubmissions(await hub.observations.snapshot(assigned)), []);
           throw new BlockedPrerequisite(blocked + ' Verified before admission '
             + JSON.stringify({ ...evidence, ...await preservation() }));
         }
         const admissionDeadline = performance.now() + startupMs;
+        if (targetMismatch) {
+          const code = 'TARGET_BINDING_MISMATCH';
+          await hub.wait(async () => {
+            const snapshot = await hub.observations.snapshot(assigned);
+            const submissions = workSubmissions(snapshot);
+            assert.ok(submissions.length <= 1);
+            const request = submissions[0];
+            if (!request) return false;
+            const work = workObservations(snapshot).find(item => item.submission_request_id === request.id);
+            assert.ok(!work?.started_event_id, 'Mismatched Target started work');
+            return request.code === code || work?.terminal && work.code === code;
+          }, 'Runner did not report its canonical Target binding mismatch');
+          return { ...evidence, ...await preservation(), mismatch: code };
+        }
         let admitted, completed, release;
         await hub.wait(async () => {
           const snapshot = await hub.observations.snapshot(assigned);
@@ -273,6 +313,9 @@ export function singleEntrySettingsCase(runnerRoot, allocation) {
             lifecycle: release.lifecycle_state, ownedExecutionAlive: release.owned_execution_alive,
             workflow: release.workflow_kind
           } };
+      } catch (error) {
+        if (error instanceof UnverifiedObservation) throw new UnverifiedObservation(phase + ': ' + error.message);
+        throw error;
       } finally {
         await browser.execute(() => { window.__entrySettingsTrace?.restore(); delete window.__entrySettingsTrace; });
         await stopWatching(browser);

@@ -114,16 +114,28 @@ export function projectSingleEntryDefaults(value: unknown): SingleEntryDefaults 
   const { execution, ...legacy } = value;
   const defaults = projectEntryDefaults(legacy);
   if (!defaults || execution === undefined) return defaults;
-  if (!object(execution) || !keys(execution, ['account', 'model', 'reasoning', 'tier', 'root'])) return;
-  const { account, model, reasoning, tier, root } = execution;
+  if (!object(execution) || !keys(execution, ['account', 'modelAccount', 'model', 'modelImplied', 'reasoning', 'tier', 'root', 'target'])) return;
+  const { account, modelAccount, model, modelImplied, reasoning, tier, root, target } = execution;
   const projected = projectEntryDefaults({ accountIdentity: account, root });
-  if (!projected || account !== undefined && projected.accountIdentity?.agent_id !== defaults.provider
-    || model !== undefined && (!account || !text(model))
+  const modelIdentity = projectEntryDefaults({ accountIdentity: modelAccount ?? (model === undefined ? undefined : account) });
+  if (!projected || !modelIdentity) return;
+  const selectedAccount = projected.accountIdentity, selectedModelAccount = modelIdentity.accountIdentity;
+  if (selectedAccount && !isSessionProvider(selectedAccount.agent_id)
+    || selectedModelAccount && !isSessionProvider(selectedModelAccount.agent_id)
+    || defaults.provider && (selectedModelAccount ?? selectedAccount)
+      && (selectedModelAccount ?? selectedAccount)?.agent_id !== defaults.provider
+    || selectedAccount && selectedModelAccount && (selectedAccount.agent_id !== selectedModelAccount.agent_id
+      || selectedAccount.profile_name !== selectedModelAccount.profile_name)
+    || model !== undefined && (!selectedModelAccount || !text(model))
+    || model === undefined && selectedModelAccount
+    || modelImplied !== undefined && (modelImplied !== true || !model || !reasoning && !tier)
     || reasoning !== undefined && (!model || !text(reasoning))
-    || tier !== undefined && (!model || tier !== 'default' && tier !== 'fast')
+    || tier !== undefined && (!model || !text(tier))
+    || target !== undefined && !text(target)
     || root !== undefined && defaults.runMode !== 'direct-run' && defaults.runMode !== 'pure-direct-run') return;
-  return { ...defaults, execution: { account: projected.accountIdentity, model: model as string | undefined,
-    reasoning: reasoning as string | undefined, tier: tier as 'default' | 'fast' | undefined, root: projected.root } };
+  return { ...defaults, execution: { account: selectedAccount, modelAccount: selectedModelAccount, model: model as string | undefined,
+    modelImplied, reasoning: reasoning as string | undefined, tier: tier as string | undefined,
+    root: projected.root, target: target as string | undefined } };
 }
 
 function projectRunnerSelections(value: unknown): Record<string, EntryDefaults> | undefined {

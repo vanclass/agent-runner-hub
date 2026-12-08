@@ -392,7 +392,7 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
     await expect(provider).toHaveText('Claude');
     await expect(provider).toBeFocused();
     await quickField(page, 'Account').click();
-    await expect(menu.getByRole('status')).toContainText('does not support the requested destination catalog');
+    await expect(menu.getByRole('button', { name: 'first Codex', exact: true })).toBeVisible();
     await page.keyboard.press('Escape');
     await provider.click();
     await expect(menu.getByRole('button', { name: 'Claude', exact: true })).toHaveAttribute('aria-current', 'true');

@@ -84,6 +84,10 @@ function QuickOptionsStatus({ contents, error, loading, incomplete }: QuickPanel
     return <p role="status">{t(loading ? 'config.inspecting' : 'quick.noOptions')}</p>;
 }
 
+export function quickTierLabel(tier: string) {
+  return tier === 'fast' ? t('quick.fastActive') : tier === 'default' ? t('quick.defaultTier') : tier;
+}
+
 function QuickFast({ model, tier, blocked, reason, onSelect, menu, open, onOpen }: FastSetting & {
   open: boolean; onOpen: (anchor: HTMLButtonElement) => void;
 }) {
@@ -91,10 +95,10 @@ function QuickFast({ model, tier, blocked, reason, onSelect, menu, open, onOpen 
   const supported = !!model?.service_tiers.includes('fast');
   const label = t(!model ? 'quick.fastUnavailable' : !supported ? 'quick.fastUnsupported'
     : active ? 'quick.fastActive' : 'quick.fastInactive');
-  const title = menu ? t(tier === undefined ? 'quick.unset' : tier === 'fast' ? 'quick.fastActive' : 'quick.defaultTier') : label;
+  const title = menu ? (tier === undefined ? t('quick.unset') : quickTierLabel(tier)) : label;
   return <QuickButton className="quick-fast" aria-label={menu ? t(fields.fast) : label} aria-pressed={active}
     aria-haspopup={menu ? 'dialog' : undefined} aria-expanded={menu ? open : undefined}
-    data-supported={supported} unavailable={blocked || !menu && (!supported || !model?.service_tiers.includes(next))}
+    data-supported={menu || supported} unavailable={blocked || !menu && (!supported || !model?.service_tiers.includes(next))}
     title={reason || title} onActivate={menu ? onOpen : () => onSelect(next)}>⚡︎</QuickButton>;
 }
 
@@ -133,7 +137,8 @@ export function QuickOption({ label, value, provider, selected, unavailable, rea
   </button>;
 }
 
-type ProviderChoice = Pick<ProviderOption, 'agent_id' | 'label' | 'available' | 'disabled_reason'>;
+type ProviderChoice = Pick<ProviderOption, 'agent_id' | 'label'>
+  & Partial<Pick<ProviderOption, 'available' | 'disabled_reason'>>;
 
 export function quickProviderLabel(choices: readonly ProviderChoice[] | undefined, value?: string) {
   return choices?.find(choice => choice.agent_id === value)?.label
@@ -153,7 +158,7 @@ export function QuickProviderOptions<Choice extends ProviderChoice>({ choices, v
     {choices?.map(choice => <QuickOption key={choice.agent_id} label={choice.label}
       value={onUnset ? choice.agent_id : undefined} selected={choice.agent_id === value}
       provider={choice.agent_id} unavailable={unavailable} reserved={choice.agent_id === reserved}
-      reason={!reservation && !choice.available ? choice.disabled_reason || t('quick.unavailable') : reason}
+      reason={!reservation && choice.available === false ? choice.disabled_reason || t('quick.unavailable') : reason}
       onSelect={() => onSelect(choice)} />)}
   </>;
 }

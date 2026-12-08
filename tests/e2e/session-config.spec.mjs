@@ -34,21 +34,33 @@ for (const fault of ['', 'token']) test(`destination models share a guarded read
       client.fixture.features.sessionConfig.destination_catalogs = ['models'];
       client.fixture.changed();
     }
-    const selector = { account: a.fixture.accounts[2] };
+    const account = a.fixture.accounts[2];
+    for (const client of [a, b]) client.fixture.accounts.splice(1, 1);
+    await a.service.lookupOptions();
+    catalogs.publishProviders('d:/runner', { api_version: 1, current_agent_id: 'codex',
+      providers: ['codex', 'claude'].map(agent_id => ({ agent_id, label: agent_id,
+        selected: agent_id === 'codex', available: true, disabled_reason: '' })) });
+    catalogs.publishDestination('d:/runner', 'claude', catalogs.observationVersion('d:/runner'), { accounts: [account] });
+    a.fixture.requests.length = 0;
     a.fixture.fault = fault;
     a.fixture.hold = true;
-    const first = a.service.destination(selector).load();
-    const joined = b.service.destination(selector).loading;
-    b.service.destination(selector).load();
+    a.service.prepareOptions();
+    const key = RunnerOptionCatalogs.accountKey(account);
+    const first = catalogs.pending('d:/runner', key);
+    b.service.prepareOptions();
     a.fixture.hold = false;
     a.fixture.complete();
     await first;
-    return { joined, offsets: a.fixture.requests.map(r => r.offset), peerRequests: b.fixture.requests.length,
-      models: b.service.destination(selector).models?.map(model => model.id) ?? [],
-      error: !!b.service.destination(selector).error, settings: b.fixture.current.account.agent_id };
+    a.service.close();
+    const options = catalogs.entryReader(() => 'd:\\Runner\\')();
+    const other = catalogs.entryReader(() => 'D:/Other')();
+    return { joined: !!first, offsets: a.fixture.requests.map(r => r.offset), peerRequests: b.fixture.requests.length,
+      models: options.models.filter(model => model.account.agent_id === 'claude').map(model => model.id),
+      isolated: Object.values(other).every(rows => !rows.length),
+      error: !!catalogs.error('d:/runner', key), settings: b.fixture.current.account.agent_id };
   }, fault);
   expect(result).toEqual({ joined: true, offsets: fault ? [0, 2] : [0, 2, 4], peerRequests: 0,
-    models: fault ? [] : ['m0', 'm1', 'm2', 'm3', 'm4'], error: !!fault, settings: 'codex' });
+    models: fault ? [] : ['m0', 'm1', 'm2', 'm3', 'm4'], isolated: true, error: !!fault, settings: 'codex' });
 });
 
 test('startup warms saved accounts through the matching effective Provider and reuses them on return', async ({ page }) => {

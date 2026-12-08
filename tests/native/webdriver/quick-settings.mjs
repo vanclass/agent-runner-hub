@@ -4,9 +4,9 @@ import { HubActions } from './hub-actions.mjs';
 import { readyInstalledHub, visibleConnection, inspectRequest, readConfigRequest, stopWatching } from './runner-flow.mjs';
 import { mountedRunner } from './mounted-runner.mjs';
 
-export function quickSettings(runnerRoot) {
+export function quickSettings(runnerRoot, entryOnly = false) {
   return defineNativeCase({
-    id: 'quick-settings', presentation: 'background',
+    id: entryOnly ? 'single-entry-catalog' : 'quick-settings', presentation: 'background',
     ready: browser => readyInstalledHub(browser, runnerRoot),
     async run(browser) {
       const hub = new HubActions(browser);
@@ -71,15 +71,65 @@ export function quickSettings(runnerRoot) {
       try {
         const singleEntryLayout = await layout();
         assert.deepEqual(singleEntryLayout, { fields: 7, aligned: true, panel: false });
+        for (const index of [1, 2, 3, 4, 5, 7]) {
+          const trigger = button(index);
+          assert.equal(await browser.execute(selector =>
+            document.querySelector(selector)?.getAttribute('aria-disabled'), trigger), 'false');
+          await hub.dom.click(trigger);
+          await hub.wait(() => hub.dom.state('.quick-popover'), 'Single Entry menu did not open: ' + index);
+          await hub.dom.key('.quick-popover', 'Escape');
+          assert.equal((await hub.dom.state(trigger)).focused, true);
+        }
+        await hub.addRunner();
+        connection = await visibleConnection(browser, runnerRoot);
+        const inventorySource = await readCurrent();
+        await hub.selectSingleEntry();
         const entryMode = '.quick-grid > button[name="mode"]';
         await hub.dom.click(entryMode);
         assert.equal((await hub.dom.state('.quick-heading')).text, 'Run Mode');
+        await hub.wait(() => browser.execute(() => !!document.querySelector('.quick-popover button[value="task-run"]')),
+          'Runner did not publish its Run Mode choices').catch(async error => {
+          const snapshot = await hub.observations.snapshot(connection);
+          const configuration = snapshot.features.results.filter(result => result.feature === 'session_config')
+            .map(({ operation, state, code }) => ({ operation, state, code }));
+          throw new Error(error.message + ': ' + JSON.stringify({ runnerRoot: snapshot.features.runnerRoot, configuration }));
+        });
         assert.deepEqual((await choices()).map(option => option.value),
           ['—', 'Pure Direct Run', 'Direct Run', 'Task Run', 'Issue Run', 'Subagent Run']);
         await hub.dom.key('.quick-popover', 'Escape');
         assert.equal((await hub.dom.state(entryMode)).focused, true);
-        await hub.addRunner();
-        connection = await visibleConnection(browser, runnerRoot);
+        if (entryOnly) {
+          const writes = snapshot => snapshot.features.results.filter(result =>
+            ['session_config.apply', 'session_config.select_provider', 'session_config.reserve_provider'].includes(result.operation));
+          const originalWrites = writes(await hub.observations.snapshot(connection));
+          const { account, model } = inventorySource.current;
+          const advertised = inventorySource.options.models.find(choice => choice.id === model.id);
+          const effort = advertised?.reasoning_efforts.find(choice => choice !== model.reasoning_effort);
+          const target = inventorySource.options.targets[0];
+          if (!effort || !target) throw new BlockedPrerequisite('No alternate Runner-advertised effort or Target');
+          const provider = account.agent_id === 'codex' ? 'Codex' : 'Claude';
+          const description = [model.id, provider, account.profile_name].join(' / ');
+          await hub.selectEntrySetting('reasoning', effort, description);
+          assert.equal((await hub.dom.state(button(4))).text, effort);
+          assert.match((await hub.dom.state(button(1))).text, / · —$/);
+          assert.match((await hub.dom.state(button(3))).text, / · —$/);
+          await hub.selectEntrySetting('location', target.id);
+          assert.equal((await hub.dom.state(button(7))).text, target.project || target.id);
+          await hub.selectRunner(connection.tab);
+          assert.deepEqual((await readCurrent()).current, inventorySource.current);
+          assert.deepEqual(writes(await hub.observations.snapshot(connection)), originalWrites);
+          await hub.wait(async () => await mountedRunner(browser, 'removal-risk') === 'settled',
+            'Inventory-producing Runner did not become idle before close');
+          await hub.tabs.requestRemoval(connection.tab);
+          await hub.tabs.confirmRemoval();
+          await hub.wait(() => hub.observations.exited(connection.session), 'Inventory-producing Runner did not exit');
+          await hub.selectSingleEntry();
+          await hub.selectEntrySetting('reasoning', effort, description);
+          assert.equal((await hub.dom.state(button(4))).text, effort);
+          return { layout: singleEntryLayout, reasonSelected: true, targetSelected: true,
+            preservedRunnerSettings: true, retainedAfterExit: true };
+        }
+        await hub.selectRunner(connection.tab);
         const runnerLayout = await layout();
         assert.deepEqual(runnerLayout, { fields: 7, aligned: true, panel: false });
         const features = connection.snapshot.features.sessionConfig.operations;

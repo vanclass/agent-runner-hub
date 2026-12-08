@@ -1006,7 +1006,6 @@
     "fastMode": "Fast 모드",
     "defaultTier": "기본값",
     "instructionTarget": "Runner가 지시문과 접수 규칙에 따라 대상을 결정합니다.",
-    "destinationCatalogUnsupported": "이 Runner는 요청한 대상 카탈로그를 지원하지 않습니다.",
     "fastInactive": "Fast 꺼짐",
     "fastUnsupported": "이 모델은 Fast를 지원하지 않습니다",
     "fastUnavailable": "Fast 지원 여부를 확인하지 못했습니다",

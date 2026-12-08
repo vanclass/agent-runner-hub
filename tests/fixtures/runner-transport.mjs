@@ -161,6 +161,7 @@ export function installRunnerTransport({ freshTarget, referenceOptions }, native
         if (referenceOptions?.work) {
           const { WorkFixture } = await import('/tests/fixtures/work.ts');
           const fixture = new WorkFixture(id, opening);
+          fixture.features.runnerRoot = args.request.runnerLocation;
           for (const project of referenceOptions.extraTargetProjects ?? []) {
             fixture.config.targets.push({ id: 'project:' + project, owner: 'Project', project });
           }

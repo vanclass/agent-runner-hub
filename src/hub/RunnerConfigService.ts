@@ -83,8 +83,7 @@ export class RunnerConfigService {
   private get scope() {
     const root = this.snapshot?.runnerRoot;
     if (!this.capability) return;
-    return JSON.stringify([root ? RunnerOptionCatalogs.rootKey(root) : this.identity?.session,
-      this.capability.version, [...this.capability.operations].sort()]);
+    return root ? RunnerOptionCatalogs.rootKey(root) : this.identity?.session && JSON.stringify([this.identity.session]);
   }
   private get currentAccount(): ConfigAccount | undefined {
     if (this.observedAgentId && this.observedAccount !== undefined)
@@ -552,7 +551,7 @@ export class RunnerConfigService {
     const { model_options_account: account } = catalog.inspection;
     if (scope && scope === this.scope && account.agent_id === this.observedAgentId) {
       this.optionCatalogs.publish(scope, account, catalog.options, catalog.inspection.model_catalog_status, version,
-        catalog.inspection.reserved_provider ?? account.agent_id);
+        catalog.inspection.reserved_provider ?? account.agent_id, catalog.inspection.options_page.totals.accounts);
       if (catalog.inspection.reserved_provider == null && same(account, this.currentAccount))
         this.refreshEffectiveOptions = false;
     }
@@ -576,33 +575,18 @@ export class RunnerConfigService {
     return !this.closed && !this.busy && !this.backgroundCollection
       && !this.backgroundWait && this.transport.backgroundAvailable();
   }
-  destination(selector: DestinationSelector) {
-    const scope = this.scope, account = selector.account;
-    const provider = account?.agent_id ?? selector.agent_id!;
-    const kind = account ? 'models' : 'accounts';
+  private prepareDestination(scope: string, selector: DestinationSelector) {
+    const account = selector.account, provider = account?.agent_id ?? selector.agent_id!;
     const key = account ? this.optionKey(account) : JSON.stringify(['accounts', provider]);
-    const catalogSupported = this.supports('catalog') && this.capability?.destination_catalogs?.includes(kind);
-    const local = this.inspectionApplicable && this.reservedProvider === null && provider === this.observedAgentId;
-    const inspectionKey = account ? key : local ? this.optionKey() : '';
-    const data = scope && {
-      accounts: account ? undefined : this.optionCatalogs.accountsFor(scope, provider),
-      models: account ? this.optionCatalogs.modelsFor(scope, account) : undefined,
-    };
-    const pending = scope && (this.optionCatalogs.pending(scope, key) || this.optionCatalogs.pending(scope, inspectionKey));
-    const cached = data && (data.accounts || data.models);
-    return { ...data || {}, loading: !!pending,
-      error: !cached && (scope && (this.optionCatalogs.error(scope, key)
-        || !catalogSupported && this.optionCatalogs.error(scope, inspectionKey))
-        || (!catalogSupported && !local ? msg('quick.destinationCatalogUnsupported') : '')) || '',
-      load: () => {
-        if (!scope || cached || pending || !this.canLoadOptions) return;
-        if (!catalogSupported) return local ? this.lookupOptions(account) : undefined;
-        return this.loadDestination(scope, key, selector);
-      } };
+    if (!this.supports('catalog') || !this.capability?.destination_catalogs?.includes(account ? 'models' : 'accounts')
+      || this.optionCatalogs.pending(scope, key) || this.optionCatalogs.error(scope, key)) return;
+    if (account ? this.optionCatalogs.hasModelResult(scope, account) : this.optionCatalogs.accountsFor(scope, provider)) return;
+    return this.loadDestination(scope, key, selector);
   }
   private loadDestination(scope: string, key: string, selector: DestinationSelector) {
     const identity = this.transport.identity(), size = this.capability?.options_page_size;
     if (!identity || !size) return;
+    const applicable = () => !this.closed && scope === this.scope && same(identity, this.transport.identity());
     this.backgroundCollection = true;
     return this.optionCatalogs.load(scope, key, async () => {
       try {
@@ -611,7 +595,7 @@ export class RunnerConfigService {
         let offset: number | null = 0, first: { revision: string; total: number } | undefined;
         while (offset !== null) {
           this.assertIdentity(identity);
-          if (scope !== this.scope || offset && !this.transport.backgroundAvailable()) return;
+          if (!applicable() || offset && !this.transport.backgroundAvailable()) return;
           const receipt = await this.request({ ...selector, operation: 'session_config.catalog', api_version: 1,
             offset, ...(first ? { options_revision: first.revision } : {}) }, true);
           this.assertIdentity(identity);
@@ -625,8 +609,10 @@ export class RunnerConfigService {
           offset = page.next;
         }
         if (!uniqueOptions({ accounts, models, targets: [], run_modes: [] })) throw new HubError(msg('config.incomplete'));
-        if (scope === this.scope) this.optionCatalogs.publishDestination(scope, selector.account?.agent_id ?? selector.agent_id!,
+        if (applicable()) this.optionCatalogs.publishDestination(scope, selector.account?.agent_id ?? selector.agent_id!,
           version, selector.account ? { account: selector.account, models } : { accounts });
+      } catch (reason) {
+        if (applicable()) throw reason;
       } finally { this.backgroundCollection = false; this.changed(); }
     });
   }
@@ -649,7 +635,17 @@ export class RunnerConfigService {
     if (root && this.currentCatalog) for (const account of this.optionCatalogs.preparedAccounts(root, provider)) {
       if (this.currentCatalog.options.accounts.some(candidate => same(candidate, account))
         && !this.optionsFor(account)) this.lookupOptions(account);
-      if (this.backgroundCollection) break;
+      if (this.backgroundCollection) return;
+    }
+    const providers = new Set([provider, ...this.optionCatalogs.providers(scope)?.choices.map(choice => choice.agent_id) ?? []]);
+    for (const agent_id of providers) {
+      if (!isSessionProvider(agent_id)) continue;
+      const accounts = this.optionCatalogs.accountsFor(scope, agent_id);
+      if (!accounts) {
+        if (this.prepareDestination(scope, { agent_id })) return;
+        continue;
+      }
+      for (const account of accounts) if (this.prepareDestination(scope, { account })) return;
     }
   }
   lookupOptions(selected?: ConfigAccount, retry = false) {

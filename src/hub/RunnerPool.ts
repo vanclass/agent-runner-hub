@@ -318,13 +318,6 @@ export class RunnerPool {
     this.members.delete(member.id);
   }
 
-  get optionsSource() { return this.catalogMember?.session; }
-  private get catalogMember() {
-    return [...this.members.values()].find(member => member.state === 'pooled' && !member.restartPending
-      && this.matchesInstallation(member.session) && member.session.control.snapshot.state === 'ready'
-      && (member.prepared || this.catalogOnly(member)));
-  }
-
   restartTargets(): RestartTarget[] {
     const targets: RestartTarget[] = [];
     for (const member of this.members.values()) {

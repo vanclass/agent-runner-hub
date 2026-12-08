@@ -1110,13 +1110,8 @@ export class RunnerSessions {
               (current === session ? verifiedMode : undefined) ?? current.requestedRunMode ?? current.tab.lastVerified?.runMode);
         } };
       }, () => this.changed(), defaults, saveDefaults,
-      () => this.pool.optionsSource ?? [...this.sessions.values()].find(s => this.entryCatalogSession(s)),
+      this.optionCatalogs.entryReader(() => this.pool.installation?.root),
       id => this.navigation.snapshot.affinities[id], completionUrlSettings);
-  }
-  private entryCatalogSession(session: RunnerSession) {
-    const root = this.pool.installation?.root;
-    return !!root && RunnerOptionCatalogs.rootKey(session.tab.installationRoot) === RunnerOptionCatalogs.rootKey(root)
-      && session.control.observationFresh && session.control.config.inspectionApplicable && !session.view.closing;
   }
   getSelections(id?: string) { return id ? this.selections.get(id) : undefined; }
   private prepareSavedOptions(root: string, defaults: EntryDefaults) {

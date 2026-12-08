@@ -1,31 +1,29 @@
-import { useEffect, useState, type ReactNode } from 'react';
-import { QuickSettings, QuickOption, QuickProviderOptions, QuickModeOptions, QuickModelOptions, QuickReasoningOptions,
-  quickProviderLabel, useQuickPopover } from './QuickSettings';
-import { isDirectRunMode, isSessionProvider, same, type ProviderOption, type SessionProvider } from './runnerConfigContract';
+import { useState, type ReactNode } from 'react';
+import { QuickSettings, QuickOption, QuickProviderOptions, QuickModeOptions,
+  quickProviderLabel, quickTierLabel, useQuickPopover } from './QuickSettings';
+import { isDirectRunMode, isSessionProvider, same, type ConfigAccount, type SessionProvider } from './runnerConfigContract';
 import { DirectRootForm } from './DirectoryInput';
 import { t } from './i18n';
 import { runModeLabel } from './runModeLabel';
-import { runModes } from './runnerWork';
 import type { EntryExecution, SingleEntry } from './singleEntry';
 
 export function SingleEntryQuickSettings({ entry }: { entry: SingleEntry }) {
   const popover = useQuickPopover();
   const { open, close } = popover;
   const { provider, runMode, execution } = entry.defaults;
-  const { account, model, reasoning, tier, root } = execution ?? {};
+  const { account, modelAccount, model, modelImplied, reasoning, tier, root, target } = execution ?? {};
+  const explicitModel = modelImplied ? undefined : model;
   const [directory, setDirectory] = useState('');
   const direct = isDirectRunMode(runMode), field = open?.field;
-  const config = entry.catalogConfig;
-  const accounts = provider && config?.destination({ agent_id: provider });
-  const models = account && config?.destination({ account });
-  const advertised = models?.models?.find(choice => choice.id === model);
-  const catalog = field === 'account' ? accounts : field === 'model' || field === 'reasoning' || field === 'fast' ? models : undefined;
-  useEffect(() => {
-    if (catalog && !catalog.error) void catalog.load();
-    else if (model && models && !models.error) void models.load();
-  });
-  const providers = entry.providerOptions?.filter((choice): choice is ProviderOption & { agent_id: SessionProvider } =>
+  const catalog = entry.catalog;
+  const providers = catalog.providers.filter((choice): choice is typeof choice & { agent_id: SessionProvider } =>
     isSessionProvider(choice.agent_id));
+  const accounts = catalog.accounts.filter(choice => isSessionProvider(choice.agent_id));
+  const models = catalog.models.filter(choice => isSessionProvider(choice.account.agent_id));
+  const identity = (choice: ConfigAccount) => [quickProviderLabel(providers, choice.agent_id), choice.profile_name].join(' / ');
+  const modelKey = (choice: typeof models[number], value?: string) =>
+    JSON.stringify([choice.account.agent_id, choice.account.profile_name, choice.id, value]);
+  const isModel = (choice: typeof models[number]) => choice.id === model && same(choice.account, modelAccount);
   const providerLabel = quickProviderLabel(providers, provider);
 
   function selectProvider(value?: SessionProvider) {
@@ -46,36 +44,43 @@ export function SingleEntryQuickSettings({ entry }: { entry: SingleEntry }) {
   function contents(): ReactNode {
     if (field === 'provider') return <QuickProviderOptions choices={providers} value={provider} label={providerLabel}
       onSelect={choice => selectProvider(choice.agent_id)} onUnset={() => selectProvider()} onCurrent={() => close(true)} />;
-    if (field === 'mode') return <QuickModeOptions choices={runModes} value={runMode} onSelect={selectMode} onUnset={() => selectMode()} />;
-    if (field === 'account') return [unset(account, () => select({ account: undefined })),
-      ...accounts?.accounts?.map(choice => <QuickOption key={choice.profile_name} label={choice.profile_name}
-        selected={same(choice, account)} onSelect={() => select({ account: choice })} />) ?? []];
-    if (field === 'model') return <>{unset(model, () => select({ model: undefined, reasoning: undefined, tier: undefined }))}
-      <QuickModelOptions models={models?.models ?? []} value={model} supported onSelect={choice => select({ model: choice.id,
-        reasoning: reasoning && choice.reasoning_efforts.includes(reasoning) ? reasoning : undefined,
-        tier: tier && choice.service_tiers.includes(tier) ? tier : undefined })} /></>;
-    if (field === 'reasoning') return <>{unset(reasoning, () => select({ reasoning: undefined }))}
-      {advertised && <QuickReasoningOptions model={advertised} value={reasoning} supported onSelect={value => select({ reasoning: value })} />}</>;
-    if (field === 'fast') return [unset(tier, () => select({ tier: undefined })),
-      ...(['default', 'fast'] as const).filter(value => advertised?.service_tiers.includes(value))
-        .map(value => <QuickOption key={value} label={t(value === 'fast' ? 'quick.fastActive' : 'quick.defaultTier')}
-          selected={value === tier} onSelect={() => select({ tier: value })} />)];
-    if (field === 'location') return direct ? <>{unset(root, () => select({ root: undefined }))}
-      <DirectRootForm value={directory} onChange={setDirectory} onApply={value => select({ root: value })} scope={open} /></>
-      : <p>{t('quick.instructionTarget')}</p>;
+    if (field === 'mode') return <QuickModeOptions choices={catalog.modes} value={runMode} onSelect={selectMode} onUnset={() => selectMode()} />;
+    if (field === 'account') return [unset(account, () => { close(true); entry.selectAccount(); }),
+      ...accounts.map(choice => <QuickOption key={JSON.stringify([choice.agent_id, choice.profile_name])} label={choice.profile_name}
+        provider={choice.agent_id} description={quickProviderLabel(providers, choice.agent_id)}
+        selected={same(choice, account)} onSelect={() => { close(true); entry.selectAccount(choice); }} />)];
+    if (field === 'model') return [unset(explicitModel, () => { close(true); entry.clearModel(); }),
+      ...models.map(choice => <QuickOption key={modelKey(choice)} label={choice.id} description={identity(choice.account)}
+        selected={!modelImplied && isModel(choice)} onSelect={() => { close(true); entry.selectModelOption(choice); }} />)];
+    if (field === 'reasoning' || field === 'fast') {
+      const effort = field === 'reasoning', selected = effort ? reasoning : tier;
+      return [unset(selected, () => select(effort ? { reasoning: undefined } : { tier: undefined })),
+        ...models.flatMap(choice => (effort ? choice.reasoning_efforts : choice.service_tiers).map(value =>
+          <QuickOption key={modelKey(choice, value)} label={effort ? value : quickTierLabel(value)}
+            description={choice.id + ' / ' + identity(choice.account)} selected={isModel(choice) && selected === value}
+            onSelect={() => { close(true); entry.selectModelOption(choice, effort ? { reasoning: value } : { tier: value }); }} />))];
+    }
+    if (field === 'location') return <>
+      {unset(root ?? target, () => select({ root: undefined, target: undefined }))}
+      {catalog.targets.map(choice => <QuickOption key={choice.id} label={choice.project || choice.id}
+        value={choice.id} selected={choice.id === target} onSelect={() => select({ target: choice.id, root: undefined })} />)}
+      {direct ? <DirectRootForm value={directory} onChange={setDirectory}
+        onApply={value => select({ root: value, target: undefined })} scope={open} /> : <p>{t('quick.instructionTarget')}</p>}
+    </>;
   }
 
-  const catalogMissing = field === 'account' ? !accounts?.accounts?.length
-    : field === 'model' ? !models?.models?.length : !advertised;
+  const catalogMissing = field === 'provider' ? !providers.length : field === 'account' ? !accounts.length
+    : field === 'model' ? !models.length : field === 'reasoning' ? !models.some(choice => choice.reasoning_efforts.length)
+    : field === 'fast' ? !models.some(choice => choice.service_tiers.length) : field === 'mode' ? !catalog.modes.length
+    : field === 'location' ? !catalog.targets.length : false;
   return <QuickSettings labelWhenUnset popover={popover} directRoot={direct}
     onOpen={key => { if (key === 'location') setDirectory(root ?? ''); }}
-    panel={{ contents: contents(), error: catalog?.error || undefined,
-      loading: catalog?.loading || field === 'provider' && config?.providersRefreshing,
-      incomplete: field === 'provider' ? !providers : !!catalog && catalogMissing }}
-    fast={{ menu: true, model: advertised, tier, blocked: !model, reason: !model ? t('fields.model') : undefined }}
+    panel={{ contents: contents(), incomplete: catalogMissing }}
+    fast={{ menu: true, tier, blocked: false }}
     values={{
-      provider: { value: providerLabel }, account: { value: account?.profile_name, unavailable: !provider },
-      model: { value: model, unavailable: !account }, reasoning: { value: reasoning, unavailable: !model },
-      mode: { value: runMode && runModeLabel(runMode) }, location: { value: direct ? root : undefined },
+      provider: { value: providerLabel }, account: { value: account?.profile_name },
+      model: { value: explicitModel }, reasoning: { value: reasoning },
+      mode: { value: runMode && runModeLabel(runMode) },
+      location: { value: root ?? (catalog.targets.find(choice => choice.id === target)?.project || target) },
     }} />;
 }

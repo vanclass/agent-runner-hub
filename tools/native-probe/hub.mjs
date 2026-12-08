@@ -59,7 +59,7 @@ export async function runProbe(args, { smoke = false } = {}) {
     hubLogCase(runnerRoot), hubLogCase(runnerRoot, true), subagentRun(runnerRoot), terminalCommands(runnerRoot), terminalCommands(runnerRoot, true),
     configurationPresentation(runnerRoot), domInteractions, notificationSoundsCase, notificationSoundEventsCase(runnerRoot)];
   if (process.platform === 'win32') {
-    cases.push(...['fresh', 'promotion'].map(path => singleEntrySettingsCase(runnerRoot, path)));
+    cases.push(...['fresh', 'promotion', 'target-mismatch'].map(allocation => singleEntrySettingsCase(runnerRoot, allocation)));
     cases.push(hubModalInteractions(runnerRoot));
     cases.push(accountUsageReadOnly(runnerRoot), runnerTabMenu(runnerRoot), instanceStorage(runnerRoot), desktopWorkToastsCase, desktopWorkToastClickCase,
       desktopWorkToastZOrderCase, workloadExportToastCase, workloadManagementCase(runnerRoot), externalWorkPoolCase(runnerRoot),
@@ -99,7 +99,7 @@ export async function runProbe(args, { smoke = false } = {}) {
   cases.push(menuPresentation(runnerRoot));
   if (process.platform === 'win32') cases.push(videoEditorDuringCommand(runnerRoot));
   if (process.platform === 'win32' && process.arch === 'x64') cases.push(videoEditorDuringProviderWork(runnerRoot));
-  cases.push(quickSettings(runnerRoot));
+  cases.push(quickSettings(runnerRoot), quickSettings(runnerRoot, true));
   cases.push(taskInterruptCase(runnerRoot, values.get('--task-target')));
   cases.push(taskTargetRelease(runnerRoot, values.get('--task-target'), values.get('--task-next-target')));
   cases.push(taskInterruptCase(runnerRoot, values.get('--task-target'), true));
