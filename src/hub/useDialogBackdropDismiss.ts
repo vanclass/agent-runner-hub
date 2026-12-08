@@ -1,6 +1,6 @@
 import { useEffect, useRef, type RefObject } from 'react';
 
-// Dialog owners retain dismissal and focus; this hook owns only backdrop admission.
+// HubModal owns dismissal; both ends of the primary pointer gesture must be on its backdrop.
 export function useDialogBackdropDismiss(
   dialog: RefObject<HTMLDialogElement>, onDismiss: () => void, enabled = true,
 ) {

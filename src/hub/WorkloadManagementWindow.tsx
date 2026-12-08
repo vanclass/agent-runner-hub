@@ -258,7 +258,7 @@ export function WorkloadManagement() {
         runner={confirming.update.runner} pending={confirming.inputPending === true}
         respond={input => respondAction(confirming.update.id, input)} />
     </DecisionDialog>}
-    {exports.decision && !decision && !confirmation && <WorkloadExportDialog decision={exports.decision}
+    {exports.decision && !decision && !confirmation && <WorkloadExportDialog key={exports.decision.requestId} decision={exports.decision}
       close={() => {
         const item = exports.decision!;
         if (exports.dismiss(item) && item.requestId) presentation.abandon(item.requestId);

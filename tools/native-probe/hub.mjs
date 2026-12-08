@@ -23,13 +23,14 @@ import { attachmentTileCase, attachmentWorkCase, videoReferenceCase } from '../.
 import { backgroundWorkspace } from '../../tests/native/webdriver/background-workspace.mjs';
 import { runnerPoolCase } from '../../tests/native/webdriver/runner-pool.mjs';
 import { runnerTabMenu } from '../../tests/native/webdriver/runner-tab-menu.mjs';
+import { hubModalInteractions } from '../../tests/native/webdriver/hub-modal-interactions.mjs';
 import { providerReservationCase, providerSwitchCase, providerWorkCase } from '../../tests/native/webdriver/provider-switch.mjs';
 import { menuPresentation } from '../../tests/native/webdriver/menu-presentation.mjs';
 import { videoEditorDuringCommand, videoEditorDuringProviderWork } from '../../tests/native/webdriver/video-editor.mjs';
 import { quickSettings } from '../../tests/native/webdriver/quick-settings.mjs';
 import { runnerIssueSubmission, taskTargetRelease } from '../../tests/native/webdriver/runner-issue-submission.mjs';
 import { taskInterruptCase } from '../../tests/native/webdriver/task-interrupt-resume.mjs';
-import { taskCrossProjectExport, verifyRecoveredDirectZip } from '../../tests/native/webdriver/task-cross-project-export.mjs';
+import { recoveredTaskCrossProjectExport, taskCrossProjectExport, verifyRecoveredDirectZip } from '../../tests/native/webdriver/task-cross-project-export.mjs';
 import { projectManagementCase } from '../../tests/native/webdriver/project-management.mjs';
 import { workloadActionsCase, workloadManagementCase, workloadWarningsCase } from '../../tests/native/webdriver/workload-management.mjs';
 import { instanceStorage } from '../../tests/native/webdriver/instance-storage.mjs';
@@ -56,6 +57,7 @@ export async function runProbe(args, { smoke = false } = {}) {
     hubLogCase(runnerRoot), hubLogCase(runnerRoot, true), subagentRun(runnerRoot), terminalCommands(runnerRoot), terminalCommands(runnerRoot, true),
     configurationPresentation(runnerRoot), domInteractions, notificationSoundsCase, notificationSoundEventsCase(runnerRoot)];
   if (process.platform === 'win32') {
+    cases.push(hubModalInteractions(runnerRoot));
     cases.push(accountUsageReadOnly(runnerRoot), runnerTabMenu(runnerRoot), instanceStorage(runnerRoot), desktopWorkToastsCase, desktopWorkToastClickCase,
       workloadExportToastCase, workloadManagementCase(runnerRoot),
       workloadManagementCase(runnerRoot, 'workload-management-settlement'), workloadWarningsCase(runnerRoot),
@@ -96,7 +98,8 @@ export async function runProbe(args, { smoke = false } = {}) {
   cases.push(taskInterruptCase(runnerRoot, values.get('--task-target'), true));
   cases.push(taskInterruptCase(runnerRoot, values.get('--task-target'), 'replacement'));
   if (process.platform === 'win32') cases.push(
-    taskInterruptCase(runnerRoot, values.get('--task-target'), 'notification'), taskCrossProjectExport(runnerRoot));
+    taskInterruptCase(runnerRoot, values.get('--task-target'), 'notification'),
+    taskCrossProjectExport(runnerRoot), recoveredTaskCrossProjectExport(runnerRoot));
   cases.push(terminalGeometryCase(runnerRoot, values.get('--task-target')));
   cases.push(terminalGeometryCase(runnerRoot, values.get('--task-target'), true));
   cases.push(runnerIssueSubmission(runnerRoot, false, false, values.get('--issue-target')),

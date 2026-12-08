@@ -39,8 +39,6 @@ export function WorkCompletionUrlSettings({ owner, lastTrigger, saveTrigger }: {
   }
 
   function close() {
-    // Close while the modal is still mounted so the browser restores opener focus.
-    urlInput.current?.closest('dialog')?.close();
     setDraft(undefined);
   }
 

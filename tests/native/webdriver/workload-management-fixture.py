@@ -14,7 +14,7 @@ sys.path.insert(0, str(root))
 
 if len(sys.argv) > 3 and sys.argv[3] in (
     "selected-actions", "seed-recover-warning", "cleanup-actions", "verify-reissue", "check-settlement-notifications",
-    "notification-project",
+    "notification-project", "paused-task",
 ):
     from runpy import run_path
 

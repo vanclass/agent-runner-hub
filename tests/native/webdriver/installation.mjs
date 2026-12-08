@@ -11,6 +11,12 @@ export const installationEntry = defineNativeCase({
       saved: await window.__TAURI_INTERNALS__.invoke('runner_location_read'),
       disabled: document.querySelector('.installation-verify').disabled }));
     assert.deepEqual(before, { native: true, saved: null, disabled: true });
+    const setup = '.installation-setup[open]';
+    assert.equal((await hub.dom.state(setup + ' input')).focused, true);
+    assert.equal(await hub.dom.key(setup + ' input', 'Escape'), false);
+    assert.equal(await hub.dom.dispatch(setup, 'cancel'), false);
+    await hub.dom.dialogGesture(setup, true);
+    assert.ok(await hub.dom.state(setup));
     await hub.installationPath('relative-not-an-installation');
     const state = await hub.verifyInstallation(browser.options.waitforTimeout);
     const rejected = { message: state.rejection, setupOpen: state.open, saved: state.saved,

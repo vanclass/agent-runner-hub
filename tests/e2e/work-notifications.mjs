@@ -477,7 +477,7 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     expect(await ids()).toEqual(original.slice(0, 1));
   });
 
-  for (const choice of ['numbered', 'overwrite', 'cancel']) {
+  for (const choice of ['numbered', 'overwrite', 'backdrop', 'Escape']) {
     test(`Hub export keeps its captured selector through the ${choice} decision`, async ({ page }) => {
       await exportTransport(page, transport);
       await configure(page);
@@ -495,15 +495,36 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
       const operationId = await operation.getAttribute('data-operation-id');
       await publishExportWork(page, id, 2, 'active', { observation_id: 'terminal:2', started_event_id: 2,
         work_id: { kind: 'direct_turn', id: 'new-work', original_session_id: 'new-session' } });
-      const label = { numbered: 'Create Numbered Copy', overwrite: 'Replace Existing ZIP', cancel: 'Cancel' };
-      await dialog.getByRole('button', { name: label[choice], exact: true }).click();
+      const label = { numbered: 'Create Numbered Copy', overwrite: 'Replace Existing ZIP' };
+      await expect(dialog.getByRole('button')).toHaveText([label.overwrite, label.numbered]);
+      await expect(dialog.getByRole('heading')).toBeFocused();
+      await page.keyboard.press('Enter');
+      await expect(dialog).toBeVisible();
+      if (label[choice]) await dialog.getByRole('button', { name: label[choice], exact: true }).click();
+      else if (choice === 'Escape') await page.keyboard.press('Escape');
+      else {
+        const { x, y } = await dialog.boundingBox();
+        await page.mouse.move(x + 3, y + 3);
+        await page.mouse.down();
+        await page.mouse.move(x / 2, y);
+        await page.mouse.up();
+        await expect(dialog).toBeVisible();
+        await page.mouse.click(x / 2, y);
+      }
       const starts = () => page.evaluate(() => window.exportFixture.requests.filter(item => item.method === 'export.start')
         .map(({ params }) => ({ identity: params.workload.identity, strategy: params.strategy ?? null })));
       const expected = [{ identity: 'original-session', strategy: null }];
-      if (choice !== 'cancel') expected.push({ identity: 'original-session', strategy: choice });
+      if (label[choice]) expected.push({ identity: 'original-session', strategy: choice });
       await expect.poll(starts).toEqual(expected);
-      if (choice === 'cancel') await expect(panel).toHaveCount(0);
-      else {
+      if (!label[choice]) {
+        await expect(dialog).toHaveCount(0);
+        await expect(panel).toHaveCount(0);
+        await tabAction(row, 'export');
+        await expect(dialog).toBeVisible();
+        await expect.poll(starts).toEqual([...expected, { identity: 'new-session', strategy: null }]);
+        await page.keyboard.press('Escape');
+        await expect(panel).toHaveCount(0);
+      } else {
         await expect(operation).toHaveAttribute('data-operation-id', operationId);
         await expect(operation).toHaveAttribute('data-status', 'running');
       }

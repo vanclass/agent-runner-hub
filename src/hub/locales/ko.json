@@ -228,7 +228,7 @@
     "details": "세부 정보",
     "inspectCandidates": "후보 확인",
     "exportConsequence": "Runner가 현재 내보내기 설정으로 ZIP을 만듭니다. 원본 작업은 유지됩니다.",
-    "collision": "이 경로에 ZIP이 이미 있습니다. 기존 ZIP을 교체하거나 번호가 붙은 사본을 만들거나 취소할 수 있습니다.",
+    "collision": "이 경로에 ZIP이 이미 있습니다. 기존 ZIP을 교체하거나 번호가 붙은 사본을 만들 수 있습니다.",
     "numbered": "번호가 붙은 사본 만들기",
     "overwrite": "기존 ZIP 교체",
     "cleanupConsequence": "Runner가 선택한 작업의 산출물을 삭제하고 소유권 기록에 따라 필요한 정리를 수행합니다. 기존 ZIP은 유지됩니다.",

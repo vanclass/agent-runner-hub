@@ -8,9 +8,9 @@ import { startupMs, subagentCompletionMs } from '../../../tools/native-probe/lim
 import { HubActions } from './hub-actions.mjs';
 import { mountedRunner } from './mounted-runner.mjs';
 import { readyInstalledHub, stopWatching, visibleConnection } from './runner-flow.mjs';
-import { executionReleased } from './runner-observations.mjs';
+import { executionReleased, workSubmissions } from './runner-observations.mjs';
 import { interruptTask, reportOnly } from './task-interrupt-resume.mjs';
-import { workloadFixture } from './workload-management.mjs';
+import { openManager, press, waitForAction, workloadFixture } from './workload-management.mjs';
 
 const exec = promisify(execFile);
 const menu = '.hub-context-menu';
@@ -42,6 +42,31 @@ async function verifyZipOperation(browser, runnerRoot, receipt) {
   assert.equal(operation?.state, 'settled');
   assert.equal(path.normalize(operation.result.archive), path.normalize(receipt.archive));
   return { operationId: receipt.operationId, archive: receipt.archive, workload: operation.workload };
+}
+
+async function verifyTaskArchive(root, archive, record, other) {
+  const python = path.join(root, 'local/runtime/python-env/Scripts/python.exe');
+  const taskRoot = path.posix.join('workloads', 'task-run', record.targetFolder, record.task);
+  const script = [
+    'import json, posixpath, sys, zipfile',
+    'with zipfile.ZipFile(sys.argv[1]) as archive:',
+    '    manifest = json.loads(archive.read("export_manifest.json"))',
+    '    header = json.loads(archive.read(posixpath.join(sys.argv[2], "task.json")))',
+    '    state = json.loads(archive.read(posixpath.join(sys.argv[2], "workloads", sys.argv[3], "state.json")))',
+    '    print(json.dumps([manifest["logical_identity"], header, state["task_workload_id"], archive.testzip()]))',
+  ].join('\n');
+  const [identity, header, workloadId, corrupt] = JSON.parse((await exec(python,
+    ['-I', '-B', '-c', script, archive, taskRoot, record.workload],
+    { windowsHide: true, timeout: startupMs })).stdout);
+  assert.equal(corrupt, null);
+  assert.deepEqual(identity, { target_folder: record.targetFolder, task_number: record.task });
+  assert.deepEqual(header.target, record.target);
+  assert.equal(String(header.task_number), record.task);
+  assert.equal(workloadId, record.workload);
+  const workloadIds = header.workloads.map(workload => workload.task_workload_id);
+  assert.ok(workloadIds.includes(record.workload));
+  assert.ok(!workloadIds.includes(other.workload));
+  return { identity, target: header.target, workloadId: record.workload };
 }
 
 export async function verifyRecoveredDirectZip(hub, runnerRoot, tab, identity, archives) {
@@ -77,6 +102,103 @@ export async function verifyRecoveredDirectZip(hub, runnerRoot, tab, identity, a
     receipts.push({ label, collisionText, operation, archivedIdentity });
   }
   return receipts;
+}
+
+async function recoverTask(hub, runnerRoot, record) {
+  await openManager(hub);
+  const { browser, dom } = hub;
+  const project = 'select[aria-label="Project"]';
+  const discovery = 'select[aria-label="Discovery"]';
+  await press(browser, '.workload-scopes', 'Task Run');
+  let option;
+  await hub.wait(async () => !!(option = (await dom.state(project))?.options?.find(item => item.label === record.project)),
+    'Disposable Project missing: ' + record.project);
+  await dom.changeValue(project, option.value);
+  await dom.changeValue(discovery, 'recover');
+  const row = '.workload-row[data-workload-id="' + record.task + '"]';
+  await hub.wait(() => dom.state(row + ' [data-status="eligible"]'), 'Task recovery candidate missing: ' + record.project);
+  await dom.click(row);
+  await press(browser, '.workload-selection', 'Recover');
+  const status = '.workload-action-status[aria-label="Recover"]';
+  const rendering = await waitForAction(hub, status);
+  assert.ok(await dom.state(status + ' [data-status="recovered"]'), JSON.stringify(rendering));
+  await browser.switchToWindow('main');
+  let state;
+  await hub.wait(async () => {
+    state = await mountedRunner(browser, 'state');
+    return state?.fresh && state.connectedLifecycle?.reference.task_workload_id === record.workload;
+  }, 'Recovered Task was not shown in its Runner tab');
+  const connection = await visibleConnection(browser, runnerRoot);
+  assert.equal(connection.snapshot.observation.target.project, record.project);
+  assert.equal(connection.snapshot.observation.execution.owned_execution_alive, false);
+  assert.equal(workSubmissions(connection.snapshot).length, 0);
+  return connection.tab;
+}
+
+async function chooseTaskExport(hub, tab, expected, base, action) {
+  const { dom, browser, tabs } = hub;
+  const count = await browser.execute(() => window.zipProbeResults.length);
+  await tabs.openMenu(tab);
+  const label = (await dom.state(exportItem))?.text;
+  assert.equal(label?.split(' · ').at(-1), expected);
+  await dom.click(exportItem);
+  if (action) {
+    await hub.wait(() => dom.state(dialog + ' .workload-primary'), 'Task ZIP collision decision missing');
+    assert.equal((await dom.state(dialog + ' .workload-decision-label')).text, expected);
+    assert.equal(path.normalize((await dom.state(dialog + ' .workload-path')).text), base);
+    assert.equal(await dom.state(dialog + ' button:not(.workload-primary, .workload-danger)'), null);
+    await dom.click(dialog + ' ' + action);
+  }
+  let receipt;
+  await hub.wait(async () => !!(receipt = await browser.execute(index => window.zipProbeResults[index], count)),
+    'No settled Task ZIP result', subagentCompletionMs);
+  return { label, receipt };
+}
+
+export function recoveredTaskCrossProjectExport(runnerRoot) {
+  const fixtures = [workloadFixture(runnerRoot), workloadFixture(runnerRoot)];
+  const archives = [];
+  return defineNativeCase({
+    id: 'recovered-cross-project-task-zip-export', presentation: 'background', configuredRunnerProfile: true,
+    ready: browser => readyInstalledHub(browser, runnerRoot),
+    async afterOwnedExit() {
+      for (const archive of archives) await fs.rm(archive, { force: true });
+      for (const fixture of fixtures) await fixture('cleanup-actions');
+    },
+    async run(browser) {
+      const hub = new HubActions(browser);
+      await hub.addRunner();
+      const starter = await visibleConnection(browser, runnerRoot);
+      const account = starter.snapshot.observation.session_config?.current_account;
+      if (account?.agent_id !== 'codex' || !account.profile_name)
+        throw new BlockedPrerequisite('The disposable Task recovery fixture requires an installed Codex profile.');
+      const records = [];
+      for (const fixture of fixtures) records.push(await fixture('paused-task', account.profile_name));
+      assert.equal(records[0].task, records[1].task, 'Both Projects should have the same Task number');
+      const tabs = [];
+      for (const record of records) tabs.push(await recoverTask(hub, runnerRoot, record));
+      assert.notEqual(tabs[0], tabs[1]);
+      await traceZipResult(browser);
+      const exports = [];
+      for (const [index, record] of records.entries()) {
+        const base = path.join(runnerRoot, 'output', 'workloads', 'task-run-' + record.project + '-' + record.task + '.zip');
+        const numbered = base.replace(/\.zip$/, '-2.zip');
+        for (const archive of [base, numbered]) await assert.rejects(fs.stat(archive), { code: 'ENOENT' });
+        archives.push(base, numbered);
+        const expected = record.project + ' #' + record.task;
+        for (const [action, archive] of [[null, base], ['.workload-primary', numbered], ['.workload-danger', base]]) {
+          const { label, receipt } = await chooseTaskExport(hub, tabs[index], expected, base, action);
+          const operation = await verifyZipOperation(browser, runnerRoot, receipt);
+          assert.equal(path.normalize(operation.archive), archive);
+          assert.deepEqual(operation.workload, { kind: 'task-run', identity: record.task,
+            target_folder: record.targetFolder, role_id: '', run_id: '' });
+          const contents = await verifyTaskArchive(runnerRoot, archive, record, records[1 - index]);
+          exports.push({ label, action, operation, contents });
+        }
+      }
+      return { tabs, exports, source: 'recovered fixture Tasks with no Provider execution' };
+    },
+  });
 }
 
 export function taskCrossProjectExport(runnerRoot) {
@@ -188,27 +310,11 @@ export function taskCrossProjectExport(runnerRoot) {
         const initial = await exportZip(false);
         const collision = await exportZip(true);
 
-        const python = path.join(runnerRoot, 'local/runtime/python-env/Scripts/python.exe');
-        const verify = [
-          'import json, sys, zipfile',
-          'with zipfile.ZipFile(sys.argv[1]) as archive:',
-          '    manifest = json.loads(archive.read("export_manifest.json"))',
-          '    headers = [json.loads(archive.read(name)) for name in archive.namelist() if name == "runs/task.json"]',
-          '    print(json.dumps({"identity": manifest["logical_identity"], "headers": headers, "corrupt": archive.testzip()}))',
-        ].join('\n');
+        const record = { task: reference.task_number, workload: reference.task_workload_id,
+          target: second.target, targetFolder: collision.operation.workload.target_folder };
         const verified = [];
         for (const archive of archives) {
-          const { identity, headers, corrupt } = JSON.parse((await exec(python, ['-I', '-B', '-c', verify, archive],
-            { windowsHide: true, timeout: startupMs })).stdout);
-          assert.equal(corrupt, null);
-          assert.deepEqual(identity, { target_folder: second.project, task_number: reference.task_number });
-          assert.equal(headers.length, 1);
-          const [header] = headers;
-          assert.deepEqual(header.target, second.target);
-          assert.equal(String(header.task_number), reference.task_number);
-          assert.ok(header.workloads.some(workload => workload.task_workload_id === reference.task_workload_id));
-          assert.ok(!header.workloads.some(workload => workload.task_workload_id === prior.work_id.id));
-          verified.push({ archive, identity, target: header.target, workloadId: reference.task_workload_id });
+          verified.push({ archive, ...await verifyTaskArchive(runnerRoot, archive, record, { workload: prior.work_id.id }) });
         }
         return { session: connection.session, tab: connection.tab, previousLabel, previousWorkloadId: prior.work_id.id,
           reference, initial, collision, verified };

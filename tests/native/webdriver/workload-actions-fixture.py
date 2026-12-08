@@ -48,7 +48,39 @@ def registration(root, project, source, *, remove=False):
         dump_json(path, registry)
 
 
-def seed(root, identity, *, include_settlement, project_only=False):
+def seed_task_recovery(closed, payload, source, account):
+    from runner.agents.codex.provider import CodexAgentProvider
+    from runner.state.model import TaskStartLifecycleCommands, TaskSuspensionContext
+    from runner.task.preparation_progress import canonical_digest
+
+    [name] = account
+    profile = CodexAgentProvider().profiles.resolve(closed.native.runtime_root, name)
+    if profile.name != name:
+        raise ValueError("Expected the owned Runner's observed Codex profile")
+    closed.payload = payload
+    closed.pause()
+    store = closed.store
+    store.claim()
+    workload = store.load()
+    workload.target.target_binding_state = "bound"
+    workload.target.target_path = source.as_posix()
+    workload.agent.profile.profile_name = profile.name
+    workload.task.instruction_text = "Goal\nVerify the exact ZIP export of this disposable recovered Task."
+    workload.task.task_start_commands = TaskStartLifecycleCommands(
+        worktree_path=payload["worktree_path"], report_path=payload["report_path"],
+    )
+    workload.task.task_start_result_path = store.paths.task_start_result_path.as_posix()
+    workload.recovery.suspension = TaskSuspensionContext(
+        status="active", reason="fixture_paused", resume_phase="MAIN_EXEC",
+        target_identity=workload.target.target,
+        target_identity_sha256=canonical_digest(workload.target.target),
+        worktree_path=payload["worktree_path"], report_path=payload["worktree_report_path"],
+    )
+    store.save(workload, expected_revision=workload.persistence.revision)
+    store.release(workload, reason="fixture_bound_for_recovery")
+
+
+def seed(root, identity, *, include_settlement, project_only=False, recovery_account=None):
     storage = RunnerStoragePaths(root)
     project = "HubActions" + identity[10:22]
     target = {"owner": "Project", "project": project}
@@ -84,7 +116,7 @@ def seed(root, identity, *, include_settlement, project_only=False):
     dump_json(scratch / "fixture.json", record)
     if project_only:
         return record
-    if include_settlement:
+    if include_settlement or recovery_account:
         closed.state, payload, _ = native.start(identity)
         worktree = Path(payload["worktree_path"])
         location = storage.new_task_workload_location(
@@ -92,10 +124,16 @@ def seed(root, identity, *, include_settlement, project_only=False):
             target_key=Path(payload["task_root"]).parent.name)
         closed.store = TaskWorkloadStore(storage, location.identity, runner_session_id=payload["session_id"],
                                          location=location)
-        closed.close()
-        (worktree / "a.txt").write_bytes(b"disposable settlement content\n")
-        record.update(task=payload["task_number"], workload=location.identity, worktree=str(worktree))
+        if recovery_account:
+            seed_task_recovery(closed, payload, source, recovery_account)
+        else:
+            closed.close()
+            (worktree / "a.txt").write_bytes(b"disposable settlement content\n")
+        record.update(task=payload["task_number"], workload=location.identity, worktree=str(worktree),
+                      targetFolder=location.target_key)
         dump_json(scratch / "fixture.json", record)
+    if recovery_account:
+        return record
     original = create_issue_run(storage, target, source, 1)
     record["original"] = original.name
     dump_json(scratch / "fixture.json", record)
@@ -207,6 +245,11 @@ def run(root, identity, operation, args):
         return
     if operation == "notification-project":
         print(json.dumps(seed(root, identity, include_settlement=False, project_only=True)))
+        return
+    if operation == "paused-task":
+        if len(args) != 1:
+            raise ValueError("Expected the owned Runner's observed Codex profile")
+        print(json.dumps(seed(root, identity, include_settlement=False, recovery_account=args)))
         return
     if operation == "seed-recover-warning":
         print(json.dumps(seed_recover_warning(root, identity)))

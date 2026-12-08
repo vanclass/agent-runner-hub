@@ -306,6 +306,27 @@ test('filters all candidate eligibility states without matching inventory', asyn
   expect(requests).toEqual([['inventory', 'direct-run'], ['actions.discover', 'issue_runs']]);
 });
 
+test('a backdrop gesture for one ZIP decision cannot dismiss the next request', async ({ page }) => {
+  await boot(page);
+  const panel = await mountPanel(page);
+  const start = page.getByRole('button', { name: 'Export ZIP', exact: true });
+  await start.evaluate(button => { button.click(); button.click(); });
+  const dialog = page.getByRole('dialog', { name: 'Export ZIP' });
+  await expect(panel.locator('[data-status="decision"]')).toHaveCount(2);
+  const { x, y } = await dialog.boundingBox();
+  await page.mouse.move(x / 2, y);
+  await page.mouse.down();
+  await page.keyboard.press('Escape');
+  await expect(panel.locator('[data-status="decision"]')).toHaveCount(1);
+  await expect(dialog.getByRole('heading')).toBeFocused();
+  await page.mouse.up();
+  await expect(dialog).toBeVisible();
+  await expect(panel.locator('[data-status="decision"]')).toHaveCount(1);
+  await page.keyboard.press('Escape');
+  await expect(panel).toHaveCount(0);
+  expect(await page.evaluate(() => window.fixture.requests.filter(item => item.method === 'export.start'))).toEqual([]);
+});
+
 test('manual export publishes the same exact archive result', async ({ page }) => {
   await boot(page);
   const panel = await mountPanel(page);
@@ -321,7 +342,23 @@ test('manual export publishes the same exact archive result', async ({ page }) =
         : { ...receipt, state: 'settled', result: await settlement } };
     };
   });
-  await page.getByRole('button', { name: 'Export ZIP' }).click();
+  const start = page.getByRole('button', { name: 'Export ZIP', exact: true });
+  const dialog = page.getByRole('dialog', { name: 'Export ZIP' });
+  for (const dismissal of ['backdrop', 'Escape']) {
+    await start.click();
+    await expect(dialog.getByRole('button')).toHaveText(['Export ZIP']);
+    await expect(dialog.getByRole('heading')).toBeFocused();
+    if (dismissal === 'Escape') await page.keyboard.press('Escape');
+    else {
+      const { x, y } = await dialog.boundingBox();
+      await page.mouse.click(x / 2, y);
+    }
+    await expect(dialog).toHaveCount(0);
+    await expect(panel).toHaveCount(0);
+    await expect(start).toBeFocused();
+  }
+  expect(await page.evaluate(() => window.fixture.requests.filter(item => item.method === 'export.start'))).toEqual([]);
+  await start.click();
   await expect(panel).toHaveAttribute('data-expanded', 'false');
   await expect(operation).toHaveAttribute('data-status', 'decision');
   const id = await operation.getAttribute('data-operation-id');

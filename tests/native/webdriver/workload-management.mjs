@@ -31,7 +31,7 @@ async function additional(browser, text) {
   await press(browser, '.workload-selection .workload-menu-items', text);
 }
 
-async function openManager(hub, compact = false) {
+export async function openManager(hub, compact = false) {
   const { browser } = hub;
   await browser.switchToWindow('main');
   if (compact) await hub.dom.click('[data-menu-trigger="compact"]');
@@ -43,7 +43,7 @@ async function openManager(hub, compact = false) {
   await hub.wait(() => hub.dom.state(discovery), 'Workload Management controls did not render');
 }
 
-async function press(browser, parent, text) {
+export async function press(browser, parent, text) {
   return browser.execute((parent, text) => {
     const button = Array.from(document.querySelectorAll(parent + ' button')).find(node => node.textContent.trim() === text);
     if (!button || button.disabled) {
@@ -281,7 +281,9 @@ async function verifyManagementCleanup(hub, { row, record, openSelection, settle
   assert.equal(await hub.dom.state(row), null, 'Removed workload remained in cached export inventory');
   const history = await browser.execute(() => Array.from(document.querySelectorAll('.workload-log-list button'),
     entry => [entry.querySelector('span').textContent, entry.querySelector('[data-status]').dataset.status]));
-  assert.deepEqual(history, [['Delete Workload', 'removed'], ...Array.from({ length: 4 }, () => ['Export Artifacts', 'success'])]);
+  const exportReceipts = exports.reduce((count, item) => count + 2 + item.dismissed.length, 0);
+  assert.deepEqual(history, [['Delete Workload', 'removed'],
+    ...Array.from({ length: exportReceipts }, () => ['Export Artifacts', 'success'])]);
   for (const { archive } of exports) assert.ok((await fs.stat(archive)).size > 0);
   await browser.closeWindow();
   await browser.switchToWindow('main');
@@ -297,6 +299,25 @@ async function verifyManagementSettlement(hub, { row, record, numbered, openSele
     await hub.wait(() => hub.dom.state(dialog), 'Export decision missing: ' + choice)
       .catch(reportManagementLog);
     assert.ok((await hub.dom.state(dialog)).text.includes(record.archive));
+    assert.equal(await hub.dom.state(dialog + ' button:not(.workload-primary, .workload-danger)'), null);
+    assert.equal((await hub.dom.state(dialog + ' h2')).focused, true);
+    const archiveBefore = choice === 'Export ZIP' ? undefined : await fs.readFile(record.archive);
+    const dismissed = [];
+    for (const dismissal of ['backdrop', 'cancel']) {
+      const id = await managementDecision(hub, 'Export ZIP');
+      await hub.dom.dialogGesture(dialog, false, true);
+      assert.ok(await hub.dom.state(dialog));
+      if (dismissal === 'backdrop') await hub.dom.dialogGesture(dialog, true);
+      else assert.equal(await hub.dom.dispatch(dialog, 'cancel'), false);
+      await hub.wait(async () => !await hub.dom.state(dialog), 'Dismissed ZIP decision stayed open');
+      await managementRetirement(hub, id);
+      dismissed.push({ dismissal, id });
+      if (archiveBefore) assert.deepEqual(await fs.readFile(record.archive), archiveBefore);
+      else await assert.rejects(fs.stat(record.archive), { code: 'ENOENT' });
+      await assert.rejects(fs.stat(numbered), { code: 'ENOENT' });
+      await press(browser, '.workload-selection', 'Export ZIP');
+      await hub.wait(() => hub.dom.state(dialog), 'ZIP decision could not be opened again');
+    }
     const id = await managementDecision(hub, 'Export ZIP');
     await press(browser, dialog, choice);
     await settle('success');
@@ -310,7 +331,7 @@ async function verifyManagementSettlement(hub, { row, record, numbered, openSele
       assert.equal(header.toString('hex'), '504b0304');
     } finally { await zip.close(); }
     await managementRetirement(hub, id);
-    exports.push({ choice, archive, id });
+    exports.push({ choice, archive, id, dismissed });
   }
   return await verifyManagementCleanup(hub, { row, record, openSelection, settle, exports });
 }
@@ -509,7 +530,7 @@ async function selectActionCandidate(hub, open, record, action, identity) {
   return row;
 }
 
-async function waitForAction(hub, status) {
+export async function waitForAction(hub, status) {
   const choices = '.workload-confirmation[aria-busy="false"] .workload-confirm-choice:enabled';
   const prompts = [];
   await hub.wait(async () => {

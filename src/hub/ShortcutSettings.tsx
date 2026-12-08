@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
+import { HubModal } from './HubModal';
 import { captureShortcut, defaultShortcuts, projectShortcuts, shortcutLabel, type ShortcutMap } from './shortcuts';
 import { useHubTranslation, type HubText } from './i18n';
 
@@ -9,28 +10,13 @@ export function ShortcutSettings({ value, onSave, onClose }: {
   const [draft, setDraft] = useState(value);
   const [capturing, setCapturing] = useState<keyof ShortcutMap>();
   const [issue, setIssue] = useState<HubText>('');
-  const dialog = useRef<HTMLDialogElement>(null);
   const valid = projectShortcuts(draft);
   const labels = { assign: t('shortcuts.assign'), entry: t('shortcuts.entry'), runner: t('shortcuts.runner') };
-  useEffect(() => {
-    const element = dialog.current!;
-    element.showModal();
-    element.querySelector<HTMLButtonElement>('button')?.focus();
-    return () => { element.close(); };
-  }, []);
-  return <dialog ref={dialog} className="hub-dialog shortcut-settings" aria-labelledby="shortcuts-title"
-    aria-describedby="shortcuts-help" onCancel={event => {
-      event.preventDefault();
+  return <HubModal className="hub-dialog shortcut-settings" aria-labelledby="shortcuts-title"
+    aria-describedby="shortcuts-help" dismissOnBackdrop={!capturing} onDismiss={() => {
       if (capturing) setCapturing(undefined); else onClose();
     }} onKeyDown={event => {
-      if (event.key === 'Tab') {
-        const controls = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')];
-        const first = controls[0], last = controls.at(-1);
-        if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
-        else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
-        return;
-      }
-      if (!capturing || event.key === 'Escape') return;
+      if (!capturing || event.key === 'Escape' || event.key === 'Tab') return;
       event.preventDefault(); event.stopPropagation();
       if (event.repeat) return;
       const chord = captureShortcut(event.nativeEvent, capturing === 'runner');
@@ -58,5 +44,5 @@ export function ShortcutSettings({ value, onSave, onClose }: {
         if (failure) setIssue(failure); else onClose();
       }}>{t('shortcuts.save')}</button>
     </div>
-  </dialog>;
+  </HubModal>;
 }

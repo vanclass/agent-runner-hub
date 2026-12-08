@@ -18,7 +18,7 @@ Open Export Folder and scoped Cleanup controls are in the toolbar. Cleanup retai
 
 The [Runner tab action](runner_terminals.md#recent-workload-export) sends the captured identity and installation to the [shared export workflow](../../src/hub/useWorkloadExport.ts). Task Run resolves the captured identity in the exact Target's export inventory and requires one matching row, including its canonical `target_folder`. Hub reuses that selector for the same identity on the originating management connection. Other modes pass the exact selector directly. Manual export passes its selected inventory row and asks for confirmation before starting.
 
-Tab export submits directly to Runner. A collision response opens the [shared export dialog](../../src/hub/WorkloadExportDialog.tsx) in the initiating WebView. Overwrite and numbered copy apply to the original selector and connection. Closing the dialog abandons the decision without publishing an archive.
+Tab export submits directly to Runner. A collision response opens the [shared export dialog](../../src/hub/WorkloadExportDialog.tsx) in the initiating WebView. Overwrite and numbered copy apply to the original selector and connection. The dialog initially focuses its heading. Escape or a complete outside click abandons the pending decision without publishing or modifying an archive. Active export cancellation remains an operation action.
 
 ## Selected actions
 
@@ -47,6 +47,8 @@ A selected action displays destination preparation, Runner progress, the authori
 The `workload-warnings` case in the [Windows native probe](../../tests/native/webdriver/workload-management.mjs) inspects warning expansion across Recover and Reissue and checks warning geometry at regular and compact window sizes using installed Runner discovery. An unavailable warning state leaves its corresponding check unverified.
 
 The [active Issue Run probe](../../tests/native/webdriver/runner-issue-submission.mjs) uses the normal Hub composer and tab menu to check panel registration, disclosure, ZIP settlement, and workspace and terminal geometry while Workload Management is absent. The [renderer export checks](../../tests/e2e/work-notifications.mjs) cover identity, progress, decisions, cancellation, and retained diagnostics with simulated Runner replies.
+
+The [recovered Task export probe](../../tests/native/webdriver/task-cross-project-export.mjs) checks two disposable Projects with the same Task number through the Hub's Recover and Runner-tab export actions. It verifies each displayed identity, collision path, settled Runner selector, and exact Task header and workload state in the ZIP.
 
 The [Windows native probe](../../tests/native/webdriver/workload-management.mjs) uses the installed Runner with disposable workload paths and exercises panel export cancellation while management is hidden. The adjacent action cases cover exact Runner delivery and recovery. [Renderer checks](../../tests/e2e/workload-management.spec.mjs) exercise independence and order, bulk progress, partial results, exact cancellation, and unknown outcomes across reconnection. [Native receipt checks](../../src-tauri/src/desktop_terminal/recovery_tests.rs) exercise the authenticated action envelope and crossed selection rejection.
 

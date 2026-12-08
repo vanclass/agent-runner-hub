@@ -22,7 +22,7 @@ export function useHubWorkloadExport(revise: ReviseHubOperation) {
   }
 
   const decision = exports.decision;
-  const dialog = decision && <WorkloadExportDialog decision={decision} close={() => {
+  const dialog = decision && <WorkloadExportDialog key={decision.requestId} decision={decision} close={() => {
     if (exports.dismiss(decision) && decision.source) presentation.abandon(decision.source.id);
   }} choose={strategy => {
     void exports.choose(decision, strategy).catch(() => {});

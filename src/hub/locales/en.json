@@ -228,7 +228,7 @@
     "details": "Details",
     "inspectCandidates": "Inspect Candidates",
     "exportConsequence": "Runner will create a ZIP using the current export preferences. The source workload will be kept.",
-    "collision": "A ZIP already exists at this path. Replace it, keep both archives by creating a numbered copy, or cancel.",
+    "collision": "A ZIP already exists at this path. Replace it or keep both archives by creating a numbered copy.",
     "numbered": "Create Numbered Copy",
     "overwrite": "Replace Existing ZIP",
     "cleanupConsequence": "Runner will delete the selected workload artifacts and perform any cleanup required by its ownership records. Existing exports are retained.",

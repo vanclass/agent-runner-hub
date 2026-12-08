@@ -79,6 +79,17 @@ export class Dom {
     }, selector, type, init, eventClass);
   }
 
+  dialogGesture(selector, startOutside, endOutside = startOutside) {
+    return this.browser.execute((selector, startOutside, endOutside) => {
+      const dialog = document.querySelector(selector);
+      const bounds = dialog.getBoundingClientRect();
+      for (const [type, outside] of [['pointerdown', startOutside], ['pointerup', endOutside]]) {
+        dialog.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 1, isPrimary: true, button: 0,
+          clientX: outside ? bounds.left - 1 : bounds.left + 2, clientY: bounds.top + 2 }));
+      }
+    }, selector, startOutside, endOutside);
+  }
+
   scroll(selector, position) {
     return this.browser.execute((selector, position) => {
       const node = document.querySelector(selector);
