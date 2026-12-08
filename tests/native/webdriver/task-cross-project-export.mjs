@@ -10,7 +10,7 @@ import { mountedRunner } from './mounted-runner.mjs';
 import { readyInstalledHub, stopWatching, visibleConnection } from './runner-flow.mjs';
 import { executionReleased, workSubmissions } from './runner-observations.mjs';
 import { interruptTask, reportOnly } from './task-interrupt-resume.mjs';
-import { openManager, press, waitForAction, workloadFixture } from './workload-management.mjs';
+import { additional, openManager, press, waitForAction, workloadFixture } from './workload-management.mjs';
 import { recoverExactInTab, verifyTabDetach } from './runner-tab-menu.mjs';
 
 const exec = promisify(execFile);
@@ -110,7 +110,7 @@ async function recoverTask(hub, runnerRoot, record) {
   const row = '.workload-row[data-workload-id="' + record.task + '"]';
   await hub.wait(() => dom.state(row + ' [data-status="eligible"]'), 'Task recovery candidate missing: ' + record.project);
   await dom.click(row);
-  await press(browser, '.workload-selection', 'Recover');
+  await additional(browser, 'Recover');
   const status = '.workload-action-status[aria-label="Recover"]';
   const rendering = await waitForAction(hub, status);
   assert.ok(await dom.state(status + ' [data-status="recovered"]'), JSON.stringify(rendering));

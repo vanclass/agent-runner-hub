@@ -1,4 +1,6 @@
 import { useState } from 'react';
+import { WorkloadIcon } from './WorkloadIcons';
+import { HubContextMenu, type ContextMenuAnchor } from './HubContextMenu';
 import { useHubTranslation, type MessageKey } from './i18n';
 import type { PresentedWorkload } from './WorkloadInventoryList';
 import { kindLabels, kinds, statusLabels, supportsScope,
@@ -71,8 +73,33 @@ export function WorkloadKinds({ kind, options, choose }: { kind: Kind; options: 
   const { t } = useHubTranslation();
   return <nav className="workload-scopes" aria-label={t('workloads.scopes')}>
     {options.map(item => <button key={item} type="button" aria-current={item === kind}
-      onClick={() => choose(item)}>{t(kindLabels[item])}</button>)}
+      title={t(kindLabels[item])} aria-label={t(kindLabels[item])}
+      onClick={() => choose(item)}><WorkloadIcon name={item} /><span>{t(kindLabels[item])}</span></button>)}
   </nav>;
+}
+
+export function WorkloadCleanup({ bulk, cancel, onCleanup, onCancel }: {
+  bulk: boolean; cancel: boolean; onCleanup: (policy: 'default' | 'extended') => void; onCancel: () => void;
+}) {
+  const { t } = useHubTranslation();
+  const [anchor, setAnchor] = useState<ContextMenuAnchor>();
+  if (!bulk && !cancel) return null;
+  const label = t('workloads.cleanupMenu');
+  return <>
+    <button type="button" aria-label={label} title={label} aria-haspopup="menu" aria-expanded={!!anchor}
+      onClick={event => {
+        const invoker = event.currentTarget;
+        const bounds = invoker.getBoundingClientRect();
+        setAnchor({ invoker, x: bounds.left, y: bounds.bottom });
+      }}><WorkloadIcon name="delete" /></button>
+    {anchor && <HubContextMenu anchor={anchor} label={label} onDismiss={() => setAnchor(undefined)} groups={[
+      bulk ? [
+        { id: 'scope', label: t('workloads.cleanScope'), icon: <WorkloadIcon name="delete" />, select: () => onCleanup('default') },
+        { id: 'extended', label: t('workloads.cleanExtended'), icon: <WorkloadIcon name="delete" />, select: () => onCleanup('extended') },
+      ] : [],
+      cancel ? [{ id: 'cancel', label: t('workloads.cancelProject'), icon: <WorkloadIcon name="cancel" />, select: onCancel }] : [],
+    ]} />}
+  </>;
 }
 
 type FilterProps = {
@@ -82,20 +109,16 @@ type FilterProps = {
   roles?: Catalog['roles'];
   statuses: ReturnType<typeof filterWorkloadRows>['statuses'];
   activeStatus: string;
-  count?: number;
   refreshing: boolean;
   refresh: () => void;
   children: React.ReactNode;
 };
 
-export function WorkloadFilters({ discovery, projects, roles, statuses, activeStatus, count, refreshing, refresh, children }: FilterProps) {
+export function WorkloadFilters({ discovery, projects, roles, statuses, activeStatus, refreshing, refresh, children }: FilterProps) {
   const { t } = useHubTranslation();
   const { kind, filter, availableFilters, projectIndex, roleIndex, search,
     chooseFilter, chooseProject, chooseRole, setStatus, setSearch } = discovery;
   return <div className="workload-toolbar">
-    <div className="workload-heading"><h2>{t(kindLabels[kind])}</h2>
-      {count !== undefined && <small aria-live="polite">{t('workloads.count', { count })}</small>}
-    </div>
     <div className="workload-filters">
       <select aria-label={t('workloads.discovery')} value={filter} onChange={event => chooseFilter(event.target.value as DiscoveryFilter)}>
         {availableFilters.map(item => <option key={item} value={item}>{t(discoveryLabels[item])}</option>)}
@@ -123,7 +146,8 @@ export function WorkloadFilters({ discovery, projects, roles, statuses, activeSt
       </select>
       <input type="search" aria-label={t('workloads.search')} placeholder={t('workloads.search')} value={search}
         onChange={event => setSearch(event.target.value)} />
-      <button type="button" onClick={refresh} disabled={refreshing}>{t('workloads.refresh')}</button>
+      <button type="button" onClick={refresh} disabled={refreshing} aria-label={t('workloads.refresh')}
+        title={t('workloads.refresh')}><WorkloadIcon name="refresh" /></button>
       {children}
     </div>
   </div>;

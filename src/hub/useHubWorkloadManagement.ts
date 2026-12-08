@@ -89,7 +89,7 @@ export function useHubWorkloadManagement(log: HubLog, dispatch: DispatchNotifica
       void sessions.deliverWorkloadAction(payload, flow, publish).catch(actionError).then(result => {
         active.delete(payload.id);
         if (live) publish({ stage: 'finished', ...result });
-        if (live && 'tab' in result && result.tab && result.outcome === 'recovered') {
+        if (live && !payload.background && 'tab' in result && result.tab && result.outcome === 'recovered') {
           select(result.tab);
           void getCurrentWindow().setFocus().catch(() => {});
         }

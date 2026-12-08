@@ -51,16 +51,18 @@ export function WorkloadManagementLog({ log, shown, selected, toggle, select, ca
   return <section className="management-log workload-log" aria-label={t('workloads.log')}>
     <div className="workload-log-bar">
       <button type="button" onClick={toggle} aria-expanded={shown} aria-controls="workload-log-body">
-        <span aria-hidden="true">{shown ? '▾' : '▸'}</span> {t('workloads.log')}
+          <span aria-hidden="true">{shown ? '▾' : '▸'}</span> {t('workloads.log')}
       </button>
-      {log[0] && <span className="workload-latest">{action(log[0])} <WorkloadStatus status={log[0].outcome} /></span>}
+      {log[0] && <span className="workload-latest" title={log[0].identity}>
+        <span>{log[0].identity} · {action(log[0])}</span> <WorkloadStatus status={log[0].outcome} />
+      </span>}
       {active.length > 0 && <span className="workload-active-count">{t('workloads.activeCount', { count: active.length })}</span>}
     </div>
     {active.some(canCancel) && <div className="workload-active-controls">
       {active.filter(canCancel).map(entry => <button key={entry.id} type="button" title={entry.identity} onClick={() => cancel(entry)}>
         {t(entry.method.startsWith('export.') ? 'workloads.cancelExport'
           : entry.method === 'cleanup.start' ? 'workloads.cancelWaiting' : 'workloads.cancel')}
-        {entry.method === 'cleanup.start' && ' · ' + entry.identity}
+        {' · ' + entry.identity}
       </button>)}
     </div>}
     {shown && <div id="workload-log-body" className="workload-log-body">
@@ -68,7 +70,9 @@ export function WorkloadManagementLog({ log, shown, selected, toggle, select, ca
         <nav aria-label={t('workloads.log')} className="workload-log-list">
           {log.map(entry => <button key={entry.id} type="button" aria-current={item.id === entry.id}
             onClick={() => select(entry.id)} title={entry.identity}>
+            <span className="workload-log-identity" title={entry.identity}>{entry.identity}</span>
             <span>{action(entry)}</span><WorkloadStatus status={entry.outcome} />
+            <time dateTime={new Date(entry.time).toISOString()}>{formatHubTimestamp(entry.time)}</time>
           </button>)}
         </nav>
         <div className="workload-log-detail">

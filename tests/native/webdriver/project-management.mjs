@@ -12,7 +12,7 @@ import { commandMs, startupMs, subagentCompletionMs } from '../../../tools/nativ
 import { HubActions } from './hub-actions.mjs';
 import { readyHub } from './probe.mjs';
 import { watchObservations } from './runner-flow.mjs';
-import { managementChildren, setExternalCount } from './workload-management.mjs';
+import { additional, managementChildren, openManager, press, setExternalCount, workloadFixture, writeExportPayload } from './workload-management.mjs';
 
 const exec = promisify(execFile);
 const label = 'project-management';
@@ -76,7 +76,12 @@ async function watchProjectRequests(browser) {
     const set = callbacks.set;
     const probe = window.projectProbe = { drafts: {}, operations: {}, requests: [] };
     callbacks.set = function(id, callback) {
+      const stages = [];
       return set.call(this, id, reply => {
+        if (probe.watchApply && ['queued', 'assigned'].includes(reply?.message?.kind))
+          stages.push({ ...reply.message, time: performance.timeOrigin + performance.now() });
+        if (probe.watchApply && stages.length && reply?.message?.kind === 'accepted')
+          probe.watchApply.push({ stages, response: reply.message.response });
         if (reply?.response?.domain === 'project' && Number.isInteger(reply.workerId)) {
           const view = reply.draft ?? reply.response.result;
           if (view?.draft_id) probe.drafts[view.draft_id] = { worker: reply.workerId, view };
@@ -264,19 +269,133 @@ async function exerciseRename(browser, cancellationInstallation) {
   return { from, to, operation: summary.request_id, sequence: summary.sequence, checkpoint: checkpoint.boundary };
 }
 
+async function exerciseMixedFifo(hub, installation, context, clickApply, projectConfig) {
+  const { browser } = hub;
+  const { pid } = await context.snapshot();
+  let workers;
+  await hub.wait(async () => (workers = await managementChildren(pid)).length === 2,
+    'Expected two actual external Worker processes with Review prepared');
+  const records = [];
+  for (const size of [192, 384, 1]) {
+    const record = await workloadFixture(installation.root)();
+    const identity = path.basename(record.workload);
+    await writeExportPayload(record.workload, size);
+    records.push({ ...record, identity });
+  }
+  const base = records[0].archive;
+  const marker = 'existing archive preserved by numbered publication';
+  await fs.mkdir(path.dirname(base), { recursive: true });
+  await fs.writeFile(base, marker, { flag: 'wx' });
+  records[0].archive = base.replace(/\.zip$/, '-2.zip');
+  await browser.execute(() => { window.projectProbe.watchApply = []; });
+  await openManager(hub);
+  for (const [index, { identity }] of records.entries()) {
+    const selector = '[data-workload-id=' + JSON.stringify(identity) + ']';
+    await hub.wait(() => hub.dom.state(selector), 'Exact batch workload did not appear');
+    await browser.execute(([selector, ctrlKey]) => {
+      const row = document.querySelector(selector);
+      row.scrollIntoView({ block: 'nearest' });
+      row.dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey }));
+    }, [selector, index > 0]);
+    await hub.wait(async () => (await hub.dom.state('.workload-selection-count')).text === `${index + 1} selected`,
+      'Workload selection did not retain ' + identity);
+  }
+  await additional(browser, 'Export ZIP');
+  await hub.wait(() => hub.dom.state('.workload-dialog select'), 'ZIP batch collision decision was unavailable');
+  const affected = await browser.execute(() => [...document.querySelectorAll('.workload-batch-targets li .workload-path:first-of-type')]
+    .map(node => node.textContent));
+  assert.deepEqual(affected, records.map(item => item.identity));
+  await browser.execute(() => {
+    const callbacks = window.__TAURI_INTERNALS__.callbacks;
+    const set = callbacks.set;
+    const jobs = window.mixedExports = [];
+    callbacks.set = function(id, callback) {
+      let job;
+      return set.call(this, id, reply => {
+        if (reply?.message?.kind === 'queued') {
+          job = { assigned: [], queuedAt: performance.timeOrigin + performance.now() };
+          jobs.push(job);
+        }
+        if (job && reply?.message?.kind === 'assigned') {
+          job.assigned.push(reply.message.workerId);
+          job.assignedAt = performance.timeOrigin + performance.now();
+        }
+        if (job && reply?.message?.kind === 'progress')
+          job.running ||= reply.message.response.result.state === 'running';
+        return callback(reply);
+      });
+    };
+  });
+  await press(browser, '.workload-dialog', 'Export ZIP');
+  let queued;
+  await hub.wait(async () => {
+    queued = await browser.execute(() => window.mixedExports);
+    return queued.length === 3 && queued.filter(job => job.running).length === 2;
+  }, 'Three registered exports and two parallel active Workers were not observed');
+  assert.ok(queued.every(job => job.queuedAt), 'Three workloads must register before Apply');
+  assert.equal(queued.filter(job => job.assigned.length).length, 2, 'Third workload must wait behind the two active Workers');
+  await browser.switchToWindow(label);
+  await clickApply();
+  let apply;
+  await hub.wait(async () => {
+    apply = await browser.execute(() => window.projectProbe.watchApply.find(item => item.response.result?.operation_id));
+    return !!apply;
+  }, 'Project Settings Apply did not reach authoritative admission');
+  const operationId = apply.response.result.operation_id;
+  let operation;
+  await hub.wait(async () => {
+    operation = await browser.execute(id => window.projectProbe.operations[id], operationId);
+    return operation?.terminal;
+  }, 'Project Settings Apply did not settle');
+  assert.equal(operation.outcome, 'success');
+  assert.equal(JSON.parse(await fs.readFile(projectConfig, 'utf8')).company_name, 'Hub Protocol Co');
+  await browser.switchToWindow('workload-management');
+  let jobs;
+  await hub.wait(async () => {
+    jobs = await browser.execute(() => window.mixedExports);
+    return browser.execute(() => [...document.querySelectorAll('.workload-log-list button')]
+      .filter(button => button.textContent.includes('Export Artifacts') && button.querySelector('[data-status="success"]')).length === 6);
+  }, 'Workload exports did not settle');
+  const applyQueued = apply.stages.find(stage => stage.kind === 'queued');
+  const applyAssigned = apply.stages.find(stage => stage.kind === 'assigned');
+  assert.ok(applyQueued.time <= jobs[2].assignedAt, 'Apply must register while the third workload is still waiting');
+  assert.ok(jobs.every(job => job.queuedAt <= applyQueued.time && job.assignedAt <= applyAssigned.time),
+    'Apply acquired a Worker ahead of a preceding workload');
+  assert.ok(jobs.every((job, index) => !index || jobs[index - 1].assignedAt <= job.assignedAt),
+    'Workload acquisition did not follow registration order');
+  assert.equal(new Set([...jobs.flatMap(job => job.assigned), applyAssigned.workerId]).size, 2);
+  assert.deepEqual((await managementChildren(pid)).toSorted(), workers.toSorted());
+  for (const [i, job] of jobs.entries()) {
+    assert.equal(job.assigned.length, 1);
+    const log = '.workload-log-list button[title=' + JSON.stringify(records[i].identity) + ']';
+    await hub.dom.click(log);
+    await hub.wait(async () => (await hub.dom.state('.workload-effect .workload-path'))?.text === records[i].archive,
+      'Missing exact archive destination for ' + records[i].identity);
+    const script = 'import json, sys, zipfile\nwith zipfile.ZipFile(sys.argv[1]) as z:\n'
+      + '    print(json.dumps(json.loads(z.read("export_manifest.json"))["logical_identity"]))';
+    const { stdout } = await exec(installation.python, ['-I', '-B', '-c', script, records[i].archive], options);
+    assert.deepEqual(JSON.parse(stdout), { runner_session_id: records[i].identity });
+  }
+  assert.equal(await fs.readFile(base, 'utf8'), marker);
+  return { workers, workloadAssignments: jobs.map((job, index) => ({
+    identity: records[index].identity, worker: job.assigned[0], queuedAt: job.queuedAt, assignedAt: job.assignedAt,
+  })), apply: { operationId, worker: applyAssigned.workerId, outcome: operation.outcome,
+    queuedAt: applyQueued.time, assignedAt: applyAssigned.time } };
+}
+
 export function projectManagementCase(installed, isolated = true, partial = false, diagnostic = false,
-  { rename = false, cancel = false } = {}) {
+  { rename = false, cancel = false, mixedFifo = false } = {}) {
   let installation;
   return defineNativeCase({
-    id: cancel ? 'project-management-cancel' : rename ? 'project-management-rename' :
+    id: mixedFifo ? 'external-work-mixed-fifo' : cancel ? 'project-management-cancel' : rename ? 'project-management-rename' :
       diagnostic ? 'project-management-diagnostic' : partial ? 'project-management-partial' :
       isolated ? 'project-management' : 'project-management-installed',
     // Selecting the notification intentionally activates its secondary window.
     presentation: diagnostic ? 'focus-required' : 'background',
     configuredRunnerProfile: true,
+    concurrent: mixedFifo || rename,
     ...(diagnostic ? { settle: async () => ({ nativeInputIssued: false }) } : {}),
     ...(rename ? {
-      concurrent: true,
       async afterRestart(browser, prior) {
         const hub = await openRenameManagement(browser);
         const row = '.project-activity-list [data-operation-id=' + JSON.stringify(prior.operation) + ']';
@@ -286,7 +405,7 @@ export function projectManagementCase(installed, isolated = true, partial = fals
         }, [row, prior.to]), 'Fresh connection did not associate the durable rename operation');
         return { project: prior.to, operation: prior.operation, outcome: 'success' };
       },
-    } : isolated && !partial && !diagnostic && !cancel ? {
+    } : isolated && !partial && !diagnostic && !cancel && !mixedFifo ? {
       async afterRestart(browser, prior) {
         const exited = await operationOwner(installation, prior.operation);
         assert.deepEqual(exited.identity, prior.managementProcess);
@@ -410,6 +529,21 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       const other = list.find(item => item.owner === 'Project' && item.project === 'Other');
       assert.ok(game && other);
       const projectRow = item => '[data-project-key=' + JSON.stringify(key(item)) + ']';
+      async function click(selector) {
+        await hub.wait(async () => (await hub.dom.state(selector))?.disabled === false, 'Control unavailable: ' + selector);
+        await hub.dom.click(selector);
+      }
+      const settingsEntry = id => '.management-settings ' + entry(id);
+      const clickEntry = id => click(settingsEntry(id) + ' button');
+      if (mixedFifo) {
+        await click(projectRow(game) + ' button');
+        await editCompany('Hub Protocol Co');
+        await settingsAction('review', 'Review');
+        await hub.wait(() => hub.dom.state(settingsEntry('apply') + ' button'), 'Runner Review did not expose Apply');
+        return exerciseMixedFifo(hub, installation, context, () => clickEntry('apply'),
+          path.join(installation.root, 'Game/.project-config/project.json'));
+      }
+
       await hub.dom.changeValue('.management-projects input[type="search"]', 'Other');
       assert.deepEqual(await rendered(), [key(other)]);
       await hub.dom.changeValue('.management-projects input[type="search"]', '');
@@ -417,13 +551,6 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       await browser.waitUntil(async () => (await rendered()).indexOf(key(game)) > (await rendered()).indexOf(key(other)),
         { timeout: commandMs, timeoutMsg: 'Complete Project order was not returned' });
       assert.deepEqual(await rendered(), (await request(browser, 'projects.list')).result.projects.map(key));
-
-      async function click(selector) {
-        await hub.wait(async () => (await hub.dom.state(selector))?.disabled === false, 'Control unavailable: ' + selector);
-        await hub.dom.click(selector);
-      }
-      const settingsEntry = id => '.management-settings ' + entry(id);
-      const clickEntry = id => click(settingsEntry(id) + ' button');
       if (diagnostic) {
         await click(projectRow(game) + ' button');
         await editCompany('Diagnostic fixture');

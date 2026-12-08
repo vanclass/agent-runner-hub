@@ -3,9 +3,10 @@ import { externalWorkFixture } from '../fixtures/external-work.mjs';
 
 const discovery = page => page.getByRole('combobox', { name: 'Discovery', exact: true });
 const additional = async (page, name) => {
-  const selection = page.getByRole('region', { name: 'Selected workload' });
-  await selection.getByRole('button', { name: 'Additional Actions' }).click();
-  await selection.getByRole('button', { name, exact: true }).click();
+  const selected = page.locator('.workload-row[aria-pressed="true"]');
+  const row = await selected.count() ? selected.first() : page.locator('.workload-row').first();
+  await row.click({ button: 'right' });
+  await page.getByRole('menuitem', { name, exact: true }).click();
 };
 
 async function boot(page) {
@@ -108,6 +109,162 @@ async function mountPanel(page) {
   await expect.poll(() => page.evaluate(() => window.fixture.panelListening())).toBe(true);
   return page.locator('.hub-operation-panel');
 }
+
+const workloadRow = (page, id) => page.locator(`.workload-row[data-workload-id="${id}"]`);
+const selection = page => page.locator('.workload-selection-count');
+
+async function seedWorkloads(page) {
+  await page.evaluate(() => {
+    const template = window.fixture.rows[0];
+    window.fixture.rows = ['alpha', 'bravo', 'charlie', 'delta'].map((identity, index) => ({
+      ...template, workload: { ...template.workload, identity }, title: identity.toUpperCase(),
+      folder: 'C:/runs/' + identity, classification: index % 2 ? 'Completed' : 'Inactive',
+    }));
+  });
+  await page.getByRole('button', { name: 'Refresh' }).click();
+  await expect(workloadRow(page, 'delta')).toBeVisible();
+}
+
+test('selects visible workload identities with desktop gestures and menus without querying Runner', async ({ page }) => {
+  await boot(page);
+  await seedWorkloads(page);
+  const [a, b, c, d] = ['alpha', 'bravo', 'charlie', 'delta'].map(id => workloadRow(page, id));
+  const requestCount = await page.evaluate(() => window.fixture.requests.length);
+  const pressed = () => page.locator('.workload-row[aria-pressed="true"]').evaluateAll(rows => rows.map(row => row.dataset.workloadId));
+  const search = page.getByRole('searchbox');
+  const menu = page.getByRole('menu');
+  await expect(selection(page)).toHaveText('0 selected');
+  await a.click();
+  await c.click({ modifiers: ['Control'] });
+  expect(await pressed()).toEqual(['alpha', 'charlie']);
+  await d.click({ modifiers: ['Control', 'Shift'] });
+  expect(await pressed()).toEqual(['alpha', 'charlie', 'delta']);
+  await c.click({ modifiers: ['Control'] });
+  expect(await pressed()).toEqual(['alpha', 'delta']);
+  await b.click({ modifiers: ['Shift'] });
+  expect(await pressed()).toEqual(['bravo', 'charlie']);
+  await c.click({ button: 'right' });
+  await expect(menu).toBeVisible();
+  await expect(menu.getByRole('menuitem', { name: 'Details' })).toHaveCount(0);
+  expect(await pressed()).toEqual(['bravo', 'charlie']);
+  await page.keyboard.press('Escape');
+  await expect(menu).toHaveCount(0);
+  await expect(c).toBeFocused();
+  expect(await pressed()).toEqual(['bravo', 'charlie']);
+  await a.click({ button: 'right' });
+  expect(await pressed()).toEqual(['alpha']);
+  await expect(menu.getByRole('menuitem', { name: 'Details' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await a.press('Shift+F10');
+  await expect(menu.getByRole('menuitem', { name: 'Details' })).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(menu.getByRole('menuitem', { name: 'Open Workload Folder' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  const trigger = page.getByRole('button', { name: 'Actions for ALPHA' });
+  await expect(trigger).toBeVisible();
+  await trigger.press('Enter');
+  await expect(menu).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(trigger).toBeFocused();
+  await page.keyboard.press('Control+a');
+  await expect(selection(page)).toHaveText('4 selected');
+  await search.fill('bravo');
+  await expect(selection(page)).toHaveText('1 selected');
+  await search.press('Control+a');
+  await expect.poll(() => search.evaluate(input => input.selectionEnd - input.selectionStart)).toBe(5);
+  await search.fill('');
+  await expect(selection(page)).toHaveText('1 selected');
+  await page.getByRole('combobox', { name: 'Status', exact: true }).selectOption('classification:Inactive');
+  await expect(selection(page)).toHaveText('0 selected');
+  await a.focus();
+  await page.keyboard.press('Control+a');
+  expect(await pressed()).toEqual(['alpha', 'charlie']);
+  await page.keyboard.press('Escape');
+  await expect(selection(page)).toHaveText('0 selected');
+  expect(await page.evaluate(() => window.fixture.requests.length)).toBe(requestCount);
+});
+
+test('confirms exact ordered ZIP targets and applies per-archive collision choices before registration', async ({ page }) => {
+  await boot(page);
+  await seedWorkloads(page);
+  await page.evaluate(() => {
+    const fixture = window.fixture;
+    fixture.reply = (method, params) => {
+      const identity = params.workload?.identity;
+      if (method === 'export.prepare') return { outcome: 'success', result: {
+        base_archive: 'C:/exports/' + identity + '.zip', collision: identity !== 'bravo',
+        strategies: identity === 'bravo' ? [] : ['numbered', 'overwrite'],
+      } };
+      if (method === 'export.start') return { outcome: 'accepted', result: { operation_id: identity } };
+      if (method === 'operations.get') return { outcome: 'success', result: {
+        operation_id: params.operation_id, state: 'settled', result: { status: 'success', archive:
+          'C:/exports/' + params.operation_id + (params.operation_id === 'charlie' ? '-2' : '') + '.zip' },
+      } };
+    };
+  });
+  await workloadRow(page, 'charlie').click();
+  await workloadRow(page, 'alpha').click({ modifiers: ['Control'] });
+  await workloadRow(page, 'bravo').click({ modifiers: ['Control'] });
+  await additional(page, 'Export ZIP');
+  const dialog = page.getByRole('dialog', { name: 'Export ZIP' });
+  await expect(dialog.locator('li strong')).toHaveText(['CHARLIE', 'ALPHA', 'BRAVO']);
+  await dialog.getByRole('combobox', { name: 'Archive collision handling', exact: true }).selectOption('overwrite');
+  await expect(dialog.getByRole('button', { name: 'Export ZIP' })).toBeEnabled();
+  await dialog.getByRole('combobox', { name: 'Archive collision handling', exact: true }).selectOption('individual');
+  await expect(dialog.getByRole('button', { name: 'Export ZIP' })).toBeDisabled();
+  await dialog.getByRole('combobox', { name: /Archive collision handling.*charlie/ }).selectOption('numbered');
+  await dialog.getByRole('combobox', { name: /Archive collision handling.*alpha/ }).selectOption('overwrite');
+  await dialog.getByRole('button', { name: 'Export ZIP' }).click();
+  const starts = () => page.evaluate(() => window.fixture.requests.filter(item => item.method === 'export.start')
+    .map(({ params }) => [params.workload.identity, params.strategy ?? null]));
+  await expect.poll(starts).toEqual([['charlie', 'numbered'], ['alpha', 'overwrite'], ['bravo', null]]);
+  await expect.poll(() => page.evaluate(() => window.fixture.results?.map(item => item.archive).sort())).toEqual([
+    'C:/exports/alpha.zip', 'C:/exports/bravo.zip', 'C:/exports/charlie-2.zip',
+  ]);
+});
+
+test('deletes the confirmed selection with independent queued, partial, failed and removed outcomes', async ({ page }) => {
+  await boot(page);
+  await seedWorkloads(page);
+  const panel = await mountPanel(page);
+  await page.evaluate(() => {
+    const fixture = window.fixture;
+    fixture.beforeAssignment = (method, { workload }) => method === 'cleanup.start' && workload.identity === 'charlie'
+      ? new Promise(() => {}) : undefined;
+    fixture.reply = (method, params) => {
+      if (method === 'cleanup.start') return params.workload.identity === 'alpha'
+        ? { outcome: 'rejected', diagnostic: { failure_code: 'ALPHA_FAILURE' } }
+        : { outcome: 'accepted', result: { operation_id: params.workload.identity } };
+      if (method === 'operations.get') {
+        const status = params.operation_id === 'bravo' ? 'partial' : 'removed';
+        const workload = fixture.rows.find(row => row.workload.identity === params.operation_id).workload;
+        return { outcome: 'success', result: { operation_id: params.operation_id, state: 'settled',
+          result: { status, workload, primary_removed: true } } };
+      }
+    };
+  });
+  await workloadRow(page, 'alpha').focus();
+  await page.keyboard.press('Control+a');
+  await additional(page, 'Delete Workload');
+  const dialog = page.getByRole('dialog', { name: 'Delete Workload' });
+  await expect(dialog.locator('li strong')).toHaveText(['ALPHA', 'BRAVO', 'CHARLIE', 'DELTA']);
+  await expect(dialog).toContainText('C:/runs/bravo');
+  await dialog.getByRole('button', { name: 'Delete Workload' }).click();
+  await expect(workloadRow(page, 'bravo')).toHaveCount(0);
+  await expect(workloadRow(page, 'delta')).toHaveCount(0);
+  await expect(selection(page)).toHaveText('2 selected');
+  const waiting = panel.locator('[data-status="pending"]').filter({ hasText: 'CHARLIE' });
+  await panel.locator('.operation-toggle').click();
+  await waiting.locator('.operation-row').click();
+  await waiting.getByRole('button', { name: 'Cancel Waiting Cleanup' }).click();
+  const log = page.locator('.workload-log-list');
+  await expect(log.getByRole('button', { name: /charlie Delete Workload/ })).toContainText('Cancelled');
+  await expect(log.locator('button').filter({ hasText: 'bravo' })).toContainText('Partial');
+  await expect(log.locator('button').filter({ hasText: 'alpha' })).toContainText('Rejected');
+  await expect(log.locator('button').filter({ hasText: 'delta' })).toContainText('Removed');
+  expect(await page.evaluate(() => window.fixture.requests.filter(item => item.method === 'cleanup.start')
+    .map(item => item.params.workload.identity))).toEqual(['alpha', 'bravo', 'delta']);
+});
 
 test('typed workload delivery uses the operation receipt without a slash-command or interaction projection', async ({ page }) => {
   await boot(page);
@@ -265,7 +422,7 @@ test('preserves cleanup-only records and distinguishes classification from candi
   await status.selectOption('eligibility:blocked');
   await expect(normalized).toBeVisible();
   await page.getByRole('button', { name: /Unidentified record/ }).click();
-  await page.getByRole('button', { name: 'Details', exact: true }).click();
+  await additional(page, 'Details');
   await expect(page.getByRole('dialog').getByText('UNBOUND')).toBeVisible();
   await expect(page.getByRole('dialog').getByText('No exact identity')).toBeVisible();
 });
@@ -304,9 +461,17 @@ test('filters all candidate eligibility states without matching inventory', asyn
 test('a backdrop gesture for one ZIP decision cannot dismiss the next request', async ({ page }) => {
   await boot(page);
   const panel = await mountPanel(page);
-  const start = page.getByRole('button', { name: 'Export ZIP', exact: true });
-  await start.evaluate(button => { button.click(); button.click(); });
   const dialog = page.getByRole('dialog', { name: 'Export ZIP' });
+  await page.evaluate(() => {
+    const f = window.fixture;
+    f.reply = async method => {
+      if (method === 'export.prepare') await new Promise(resolve => { (f.prepareReleases ??= []).push(resolve); });
+    };
+  });
+  await additional(page, 'Export ZIP');
+  await additional(page, 'Export ZIP');
+  await expect.poll(() => page.evaluate(() => window.fixture.prepareReleases?.length)).toBe(2);
+  await page.evaluate(() => window.fixture.prepareReleases.forEach(resolve => resolve()));
   await expect(panel.locator('[data-status="decision"]')).toHaveCount(2);
   const { x, y } = await dialog.boundingBox();
   await page.mouse.move(x / 2, y);
@@ -337,11 +502,10 @@ test('manual export publishes the same exact archive result', async ({ page }) =
         : { ...receipt, state: 'settled', result: await settlement } };
     };
   });
-  const start = page.getByRole('button', { name: 'Export ZIP', exact: true });
   const dialog = page.getByRole('dialog', { name: 'Export ZIP' });
   for (const dismissal of ['backdrop', 'Escape']) {
-    await start.click();
-    await expect(dialog.getByRole('button')).toHaveText(['Export ZIP']);
+    await additional(page, 'Export ZIP');
+    await expect(dialog.getByRole('button')).toHaveText(['Cancel', 'Export ZIP']);
     await expect(dialog.getByRole('heading')).toBeFocused();
     if (dismissal === 'Escape') await page.keyboard.press('Escape');
     else {
@@ -350,10 +514,10 @@ test('manual export publishes the same exact archive result', async ({ page }) =
     }
     await expect(dialog).toHaveCount(0);
     await expect(panel).toHaveCount(0);
-    await expect(start).toBeFocused();
+    await expect(page.locator('.workload-row[aria-pressed="true"]')).toBeFocused();
   }
   expect(await page.evaluate(() => window.fixture.requests.filter(item => item.method === 'export.start'))).toEqual([]);
-  await start.click();
+  await additional(page, 'Export ZIP');
   await expect(panel).toHaveAttribute('data-expanded', 'false');
   await expect(operation).toHaveAttribute('data-status', 'decision');
   const id = await operation.getAttribute('data-operation-id');
@@ -404,12 +568,11 @@ test('keeps warning summary, expanded evidence, and list readable at compact and
 test('logs folder opening failures only', async ({ page }) => {
   await boot(page);
   await page.getByRole('button', { name: 'Open Export Folder' }).click();
-  const open = page.getByRole('button', { name: 'Open Workload Folder' });
-  await open.click();
+  await additional(page, 'Open Workload Folder');
   expect(await page.evaluate(() => window.fixture.folders)).toEqual(['C:\\exports', 'C:\\runs\\sample']);
   await expect(page.locator('.workload-latest')).toHaveCount(0);
   await page.evaluate(() => { window.fixture.folderFailure = true; });
-  await open.click();
+  await additional(page, 'Open Workload Folder');
   await expect(page.locator('.workload-latest')).toContainText('Failed');
   await expect(page.locator('.workload-problem')).toContainText('The Runner folder is unavailable');
 });
@@ -480,9 +643,9 @@ for (const action of ['reissue', 'settle']) test(`shows the authoritative ${acti
     }];
     window.fixture.navigate(action);
   }, { reissue, action, fields });
-  await expect(page.locator('.workload-heading')).toContainText(reissue ? 'Issue Run' : 'Task Run');
+  await expect(page.locator('.workload-scopes [aria-current="true"]')).toContainText(reissue ? 'Issue Run' : 'Task Run');
   if (!reissue) await expect(page.getByRole('combobox', { name: 'Project' })).toBeEnabled();
-  await page.locator('.workload-selection').getByRole('button', { name: reissue ? 'Reissue' : 'Force Publish', exact: true }).click();
+  await additional(page, reissue ? 'Reissue' : 'Force Publish');
   const sent = await page.evaluate(() => window.fixture.actions[0].payload);
   expect(sent.candidate.delivery).toEqual({ operation: 'workload.' + action, fields });
   const operation = panel.locator('[data-operation-id="workload-management:' + sent.id + '"]');
@@ -502,16 +665,73 @@ for (const action of ['reissue', 'settle']) test(`shows the authoritative ${acti
     await expect(page.locator('.workload-action-status')).toContainText('Task 7');
     await page.evaluate(() => window.fixture.updates('workload-management-appearance', { language: 'ko', theme: 'light' }));
     await expect(page.locator('select option:checked').filter({ hasText: '강제 게시 후보' })).toHaveCount(1);
-    await expect(page.locator('.workload-selection')).toHaveCount(0);
+    await expect(selection(page)).toHaveText('0개 선택됨');
     await expect(page.locator('.workload-latest')).toContainText('강제 게시');
   }
+});
+
+for (const [action, kind, operation, label, outcome] of [
+  ['recover', 'direct-run', 'recovery.adopt', 'Recover', 'recovered'],
+  ['reissue', 'issue_runs', 'workload.reissue', 'Reissue', 'allocated'],
+  ['settle', 'task-run', 'workload.settle', 'Force Publish', 'settled'],
+]) test(`routes two exact ${action} candidates and their confirmations independently`, async ({ page }) => {
+  await boot(page);
+  await page.evaluate(({ action, kind, operation }) => {
+    const fixture = window.fixture;
+    fixture.actionRows = ['first', 'second'].map(generation => ({
+      workload: { kind, identity: action === 'recover' ? 'same-recovery-workload' : generation },
+      title: generation, eligible: true,
+      delivery: { operation, fields: { api_version: 1,
+        ...(action === 'recover' ? { reference: { generation } } : { selection: { generation } }) } },
+    }));
+    fixture.navigate(action);
+  }, { action, kind, operation });
+  const first = page.locator('.workload-row').filter({ hasText: 'first' });
+  await first.click();
+  await page.locator('.workload-row').filter({ hasText: 'second' }).click({ modifiers: ['Control'] });
+  await expect(selection(page)).toHaveText('2 selected');
+  const requestCount = await page.evaluate(() => window.fixture.requests.length);
+  await additional(page, label);
+  const starts = await page.evaluate(() => window.fixture.actions.map(event => event.payload));
+  expect(starts).toHaveLength(2);
+  expect(starts[0].id).not.toEqual(starts[1].id);
+  for (const [index, { candidate, background }] of starts.entries()) {
+    expect(background).toBe(true);
+    expect(candidate.delivery.operation).toBe(operation);
+    expect(candidate.delivery.fields[action === 'recover' ? 'reference' : 'selection']).toEqual({
+      generation: index ? 'second' : 'first',
+    });
+  }
+  await page.evaluate(starts => {
+    for (const [index, { id }] of starts.entries()) {
+      window.fixture.updates('workload-action-update', {
+        id, stage: 'confirmation', runner: 'Runner ' + index,
+        interaction: { interaction_id: 'prompt-' + index, prompt: 'Confirm target ' + index, actions: ['cancel'] },
+      });
+    }
+  }, starts);
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toContainText('Confirm target 0');
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(dialog).toContainText('Confirm target 1');
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  const inputs = await page.evaluate(() => window.fixture.actions.slice(2).map(event => event.payload));
+  expect(inputs).toEqual(starts.map(({ id }, index) => ({ id, interactionId: 'prompt-' + index, input: { action: 'cancel' } })));
+  await page.evaluate(({ starts, outcome }) => {
+    window.fixture.updates('workload-action-update', { id: starts[1].id, stage: 'finished', outcome: 'cancelled' });
+    window.fixture.updates('workload-action-update', { id: starts[0].id, stage: 'finished', outcome });
+  }, { starts, outcome });
+  await expect(page.locator(`.workload-action-status [data-status="${outcome}"]`)).toBeVisible();
+  await page.getByRole('button', { name: 'Management Log' }).click();
+  await expect(page.locator('.workload-log-list [data-status="cancelled"]')).toBeVisible();
+  expect(await page.evaluate(() => window.fixture.requests.length)).toBe(requestCount);
 });
 
 test('cancels a waiting cleanup on the originating Worker using the exact workload', async ({ page }) => {
   await boot(page);
   await additional(page, 'Delete Workload');
   await page.getByRole('dialog').getByRole('button', { name: 'Delete Workload' }).click();
-  await expect(page.locator('.workload-selection [data-status="queued"]')).toBeVisible();
+  await expect(page.locator('.workload-row [data-status="queued"]')).toBeVisible();
   await additional(page, 'Cancel Waiting Cleanup');
   await expect(page.locator('.workload-log-list button').filter({ hasText: 'Delete Workload' })).toContainText('Cancelled');
   const cancel = await page.evaluate(() => window.fixture.requests.find(request => request.method === 'cleanup.cancel'));
@@ -522,7 +742,7 @@ test('cancels a waiting cleanup on the originating Worker using the exact worklo
 test('preserves unknown export outcome across explicit refresh on a replacement Worker', async ({ page }) => {
   await boot(page);
   const panel = await mountPanel(page);
-  await page.getByRole('button', { name: 'Export ZIP' }).click();
+  await additional(page, 'Export ZIP');
   await page.getByRole('dialog').getByRole('button', { name: 'Export ZIP' }).click();
   await expect(page.locator('.workload-active-controls').getByRole('button', { name: 'Cancel Export' })).toBeVisible();
   await page.evaluate(() => window.fixture.disconnect());
@@ -649,7 +869,7 @@ test('cancels an undispatched export from the Hub operation panel', async ({ pag
   await page.evaluate(() => {
     window.fixture.beforeAssignment = method => method === 'export.start' ? new Promise(() => {}) : undefined;
   });
-  await page.getByRole('button', { name: 'Export ZIP' }).click();
+  await additional(page, 'Export ZIP');
   await page.getByRole('dialog').getByRole('button', { name: 'Export ZIP' }).click();
   await panel.locator('.operation-toggle').click();
   const row = panel.locator('[data-operation-id]');
@@ -681,13 +901,13 @@ test('routes Project waiting-cleanup cancellation to each applicable Worker', as
   for (const workerId of [1, 2]) {
     await page.evaluate(id => { window.fixture.workerId = id; }, workerId);
     await toolbar.click();
-    await page.getByRole('button', { name: 'Clean Scope', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Clean Scope', exact: true }).click();
     await page.getByRole('dialog').getByRole('button', { name: 'Clean Scope' }).click();
     await expect.poll(() => page.evaluate(id => window.fixture.requests.some(request =>
       request.method === 'cleanup.reservations' && request.workerId === id), workerId)).toBe(true);
   }
   await toolbar.click();
-  await page.getByRole('button', { name: 'Cancel Project’s Waiting Cleanup', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Cancel Project’s Waiting Cleanup', exact: true }).click();
   await expect.poll(() => page.evaluate(() => window.fixture.requests.filter(request => request.method === 'cleanup.cancel')))
     .toEqual([1, 2].map(workerId => ({ workerId, method: 'cleanup.cancel',
       params: { scope: { kind: 'task-run', project: { owner: 'Project', project: 'Original' } } } })));
@@ -730,11 +950,11 @@ test('projects bulk results into each cached view by exact workload identity', a
   await navigate('cleanup');
   await expect(rows).toHaveCount(4);
   await page.getByRole('button', { name: 'Cleanup', exact: true }).click();
-  await page.getByRole('button', { name: 'Extended Cleanup', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Extended Cleanup', exact: true }).click();
   await expect(page.getByRole('dialog')).toContainText('Recoverable and Unknown workloads');
   await page.getByRole('dialog').getByRole('button', { name: 'Cancel', exact: true }).click();
   await page.getByRole('button', { name: 'Cleanup', exact: true }).click();
-  await page.getByRole('button', { name: 'Clean Scope', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Clean Scope', exact: true }).click();
   await page.getByRole('dialog').getByRole('button', { name: 'Clean Scope' }).click();
   const operation = panel.locator('[data-operation-id]');
   await expect(operation).toHaveCount(1);

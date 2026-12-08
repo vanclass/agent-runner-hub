@@ -23,11 +23,11 @@ export function workloadFixture(root) {
   const identity = 'hub-probe-' + randomUUID().replaceAll('-', '') + '-long-workload-identity';
   const python = root && path.join(root, 'local/runtime/python-env/Scripts/python.exe');
   return async (operation, ...args) => JSON.parse((await exec(
-    python, ['-I', '-B', fixture, root, identity, operation, ...args],
+    python, ['-I', '-B', fixture, root, identity, ...(operation ? [operation, ...args] : [])],
     { timeout: startupMs, windowsHide: true })).stdout);
 }
 
-async function writeExportPayload(directory, megabytes) {
+export async function writeExportPayload(directory, megabytes) {
   const file = await fs.open(path.join(directory, 'pool-export.bin'), 'wx');
   try {
     const block = randomBytes(1024 * 1024);
@@ -51,9 +51,14 @@ export async function setExternalCount(hub, count) {
   assert.equal((await hub.settings.saved()).externalRunnerCount, count);
 }
 
-async function additional(browser, text) {
-  await press(browser, '.workload-selection', 'Additional Actions ▾');
-  await press(browser, '.workload-selection .workload-menu-items', text);
+export async function additional(browser, text) {
+  await browser.execute(() => {
+    const row = document.querySelector('.workload-row[aria-pressed="true"]') ?? document.querySelector('.workload-row');
+    if (!row) throw new Error('Workload row unavailable');
+    row.focus();
+    row.dispatchEvent(new KeyboardEvent('keydown', { key: 'F10', shiftKey: true, bubbles: true, cancelable: true }));
+  });
+  await press(browser, '.hub-context-menu', text);
 }
 
 export async function openManager(hub, compact = false) {
@@ -70,7 +75,8 @@ export async function openManager(hub, compact = false) {
 
 export async function press(browser, parent, text) {
   return browser.execute((parent, text) => {
-    const button = Array.from(document.querySelectorAll(parent + ' button')).find(node => node.textContent.trim() === text);
+    const button = Array.from(document.querySelectorAll(parent + ' button'))
+      .find(node => node.textContent.trim() === text || node.getAttribute('aria-label') === text);
     if (!button || button.disabled) {
       const buttons = Array.from(document.querySelectorAll(parent + ' button'), node => node.textContent.trim());
       throw new Error('Unavailable control ' + text + ' in ' + parent + ' with buttons ' + JSON.stringify(buttons));
@@ -86,7 +92,7 @@ async function capture(browser, name) {
     const list = document.querySelector('.workload-list');
     const action = document.querySelector('.workload-action-status');
     return { theme: main.dataset.theme, viewport: [innerWidth, innerHeight], list: box('.workload-list'),
-      toolbar: box('.workload-toolbar'), selection: box('.workload-selection'), log: box('.workload-log'),
+      toolbar: box('.workload-toolbar'), selection: box('.workload-selection-count'), log: box('.workload-log'),
       action: box('.workload-action-status'), confirmation: box('.workload-dialog[open]'),
       horizontalOverflow: [main, list, action, document.querySelector('.workload-log-detail')]
         .some(node => node && node.scrollWidth > node.clientWidth),
@@ -98,6 +104,32 @@ async function capture(browser, name) {
   assert.equal(snapshot.horizontalOverflow, false, JSON.stringify(snapshot));
   assert.ok(snapshot.list.height >= 90, JSON.stringify(snapshot));
   return snapshot;
+}
+
+async function observeListMenu(browser, selector) {
+  return browser.execute(selector => {
+    const row = document.querySelector(selector);
+    row.scrollIntoView({ block: 'nearest' });
+    row.focus();
+    row.dispatchEvent(new MouseEvent('contextmenu', { clientX: innerWidth - 1, clientY: innerHeight - 1,
+      button: 2, bubbles: true, cancelable: true }));
+    return new Promise(resolve => requestAnimationFrame(() => {
+      const menu = document.querySelector('.hub-context-menu');
+      const box = menu?.getBoundingClientRect();
+      const line = row.closest('.workload-line');
+      const selected = getComputedStyle(line);
+      const accent = selected.borderInlineStartColor;
+      const placed = box && box.left >= 0 && box.top >= 0 && box.right <= innerWidth && box.bottom <= innerHeight;
+      const focused = menu?.contains(document.activeElement);
+      menu?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      resolve({ theme: document.querySelector('.workload-management').dataset.theme, placed, focused, accent,
+        selection: row.getAttribute('aria-pressed'), viewport: [innerWidth, innerHeight] });
+    }));
+  }, selector).then(result => {
+    assert.ok(result.placed && result.focused && result.selection === 'true', JSON.stringify(result));
+    assert.ok(result.accent !== 'rgba(0, 0, 0, 0)', JSON.stringify(result));
+    return result;
+  });
 }
 
 async function removeOwned(root, identity, paths) {
@@ -209,7 +241,7 @@ async function selectedRecovery({ hub, root, open, python, tab, snapshots, expor
     await hub.dom.click(row);
     snapshots.push(await capture(browser, '407-recovery-candidate'));
     safeToClean = false;
-    await press(browser, '.workload-selection', 'Recover');
+    await additional(browser, 'Recover');
     try {
       await hub.wait(async () => await hub.dom.state('.workload-confirmation')
         || await hub.dom.state('.workload-action-status [data-status="recovered"]'), 'Runner did not settle or expose confirmation');
@@ -292,7 +324,7 @@ async function verifyManagementCleanup(hub, { row, record, openSelection, settle
   await additional(browser, 'Delete Workload');
   const dialog = '.workload-dialog[open]';
   await hub.wait(() => hub.dom.state(dialog), 'Cleanup confirmation missing');
-  assert.equal((await hub.dom.state(dialog + ' .workload-path')).text, record.workload);
+  assert.ok((await hub.dom.state(dialog)).text.includes(record.workload));
   const id = await managementDecision(hub, 'Delete Workload');
   await press(browser, dialog, 'Delete Workload');
   await settle('removed');
@@ -302,10 +334,10 @@ async function verifyManagementCleanup(hub, { row, record, openSelection, settle
   await hub.wait(async () => !await hub.dom.state(row), 'Removed workload remained in the current inventory');
   await managementRetirement(hub, id);
   await hub.dom.changeValue(discovery, 'history');
-  assert.ok(await hub.dom.state('.workload-heading small'), 'Cached export inventory was not available on return');
+  assert.ok(await hub.dom.state('.workload-list'), 'Cached export inventory was not available on return');
   assert.equal(await hub.dom.state(row), null, 'Removed workload remained in cached export inventory');
   const history = await browser.execute(() => Array.from(document.querySelectorAll('.workload-log-list button'),
-    entry => [entry.querySelector('span').textContent, entry.querySelector('[data-status]').dataset.status]));
+    entry => [entry.querySelector('.workload-log-identity + span').textContent, entry.querySelector('[data-status]').dataset.status]));
   const exportReceipts = exports.reduce((count, item) => count + 2 + item.dismissed.length, 0);
   assert.deepEqual(history, [['Delete Workload', 'removed'],
     ...Array.from({ length: exportReceipts }, () => ['Export Artifacts', 'success'])]);
@@ -320,11 +352,10 @@ async function verifyManagementSettlement(hub, { row, record, numbered, openSele
   const dialog = '.workload-dialog[open]';
   const exports = [];
   for (const [choice, archive] of [['Export ZIP', record.archive], ['Create Numbered Copy', numbered]]) {
-    await press(browser, '.workload-selection', 'Export ZIP');
+    await additional(browser, 'Export ZIP');
     await hub.wait(() => hub.dom.state(dialog), 'Export decision missing: ' + choice)
       .catch(reportManagementLog);
     assert.ok((await hub.dom.state(dialog)).text.includes(record.archive));
-    assert.equal(await hub.dom.state(dialog + ' button:not(.workload-primary, .workload-danger)'), null);
     assert.equal((await hub.dom.state(dialog + ' h2')).focused, true);
     const archiveBefore = choice === 'Export ZIP' ? undefined : await fs.readFile(record.archive);
     const dismissed = [];
@@ -340,11 +371,11 @@ async function verifyManagementSettlement(hub, { row, record, numbered, openSele
       if (archiveBefore) assert.deepEqual(await fs.readFile(record.archive), archiveBefore);
       else await assert.rejects(fs.stat(record.archive), { code: 'ENOENT' });
       await assert.rejects(fs.stat(numbered), { code: 'ENOENT' });
-      await press(browser, '.workload-selection', 'Export ZIP');
+      await additional(browser, 'Export ZIP');
       await hub.wait(() => hub.dom.state(dialog), 'ZIP decision could not be opened again');
     }
     const id = await managementDecision(hub, 'Export ZIP');
-    await press(browser, dialog, choice);
+    await press(browser, dialog, 'Export ZIP');
     await settle('success');
     if (!await hub.dom.state('.workload-log-list')) await hub.dom.click('.workload-log-bar button');
     await hub.wait(async () => (await hub.dom.state('.workload-effect .workload-path'))?.text === archive,
@@ -361,17 +392,22 @@ async function verifyManagementSettlement(hub, { row, record, numbered, openSele
   return await verifyManagementCleanup(hub, { row, record, openSelection, settle, exports });
 }
 
-async function exerciseExternalPool(hub, pid, original, records) {
-  const { browser } = hub;
-  const jobs = () => browser.execute(() => window.externalPoolProbe);
-  await browser.execute(records => {
+export function observePoolExports(browser) {
+  return browser.execute(() => {
     const native = window.__TAURI_INTERNALS__;
     window.externalPoolProbe = [];
-    window.submitPoolProbe = identity => {
-      const job = { assigned: [], accepted: [], running: false };
+    window.submitPoolProbe = identity => new Promise((registered, rejected) => {
+      const job = { identity, assigned: [], accepted: [], running: false };
       const callback = native.transformCallback(({ message, end }) => {
         if (end) native.unregisterCallback(callback);
-        if (message?.kind === 'assigned') job.assigned.push(message.workerId);
+        if (message?.kind === 'queued') {
+          job.queuedAt = performance.timeOrigin + performance.now();
+          registered();
+        }
+        if (message?.kind === 'assigned') {
+          job.assigned.push(message.workerId);
+          job.assignedAt = performance.timeOrigin + performance.now();
+        }
         if (message?.kind === 'accepted') job.accepted.push(message.response.result.operation_id);
         if (message?.kind === 'progress') job.running = message.response.result.state === 'running';
       });
@@ -379,10 +415,21 @@ async function exerciseExternalPool(hub, pid, original, records) {
       void native.invoke('workload_management_submit', {
         jobId: crypto.randomUUID(), method: 'workload.export.start', updates: '__CHANNEL__:' + callback,
         params: { scope: { kind: 'direct-run' }, workload },
-      }).then(result => { job.result = result; }, error => { job.error = String(error?.detail ?? error); });
+      }).then(result => { job.result = result; registered(); }, error => {
+        job.error = String(error?.detail ?? error);
+        rejected(job.error);
+      });
       window.externalPoolProbe.push(job);
-    };
-    records.forEach(({ identity }) => window.submitPoolProbe(identity));
+    });
+  });
+}
+
+async function exerciseExternalPool(hub, pid, original, records) {
+  const { browser } = hub;
+  const jobs = () => browser.execute(() => window.externalPoolProbe);
+  await observePoolExports(browser);
+  await browser.execute(async records => {
+    for (const { identity } of records) await window.submitPoolProbe(identity);
   }, records.slice(0, 2));
   const twoActive = async () => {
     const current = await jobs();
@@ -489,7 +536,7 @@ export const workloadManagementCase = (root, id = 'workload-management') => defi
       } catch (error) {
         const observation = await browser.execute(() => ({
           filter: document.querySelector('.workload-filters select')?.value,
-          scope: document.querySelector('.workload-heading')?.textContent,
+          scope: document.querySelector('.workload-scopes [aria-current="true"]')?.textContent,
           empty: document.querySelector('.workload-empty')?.textContent,
           rows: document.querySelectorAll('.workload-list .workload-row').length,
         }));
@@ -514,6 +561,8 @@ export const workloadManagementCase = (root, id = 'workload-management') => defi
       await openManager(hub);
       assert.equal(await browser.execute(selector => document.querySelector(selector).value, discovery), 'history');
       await openSelection();
+      const regularSelection = await observeListMenu(browser, row);
+      assert.equal(regularSelection.theme, 'light');
       const displayedLastUsed = await browser.execute(selector => document.querySelector(selector + ' time')?.dateTime, row);
       assert.equal(Date.parse(displayedLastUsed), Date.parse(record.lastUsed));
       await additional(browser, 'Edit Tag');
@@ -541,7 +590,12 @@ export const workloadManagementCase = (root, id = 'workload-management') => defi
       await hub.wait(() => browser.execute(() => innerWidth <= 460), 'Compact menu did not become available');
       await openManager(hub, true);
       assert.equal(await browser.execute(selector => document.querySelector(selector).value, discovery), 'history');
-      assert.match((await hub.dom.state('.workload-selection')).text, /Native workload probe|long-workload-identity/i);
+      assert.equal((await hub.dom.state('.workload-selection-count')).text, '1 selected');
+      const managementSize = await browser.getWindowRect();
+      await browser.setWindowRect(managementSize.x, managementSize.y, 680, 495);
+      await hub.wait(() => browser.execute(() => innerWidth < 700 &&
+        document.querySelector('.workload-management').dataset.theme === 'black'), 'Compact black list unavailable');
+      const compactSelection = await observeListMenu(browser, row);
       await browser.switchToWindow('main');
       await browser.setWindowRect(mainSize.x, mainSize.y, mainSize.width, mainSize.height);
       await browser.switchToWindow(label);
@@ -551,7 +605,7 @@ export const workloadManagementCase = (root, id = 'workload-management') => defi
         const chunk = randomBytes(1024 * 1024);
         for (let i = 0; i < 112; i++) await payload.writeFile(chunk);
       } finally { await payload.close(); }
-      await press(browser, '.workload-selection', 'Export ZIP');
+      await additional(browser, 'Export ZIP');
       await hub.wait(() => hub.dom.state('.workload-dialog[open]'),
         'Cancellation export confirmation missing after verified cross-window tag settlement').catch(reportManagementLog);
       await browser.switchToWindow('main');
@@ -579,14 +633,14 @@ export const workloadManagementCase = (root, id = 'workload-management') => defi
       await assert.rejects(fs.stat(record.archive), { code: 'ENOENT' });
       confirmedHiddenCancellation = true;
       await removeOwned(root, identity, [payloadPath]);
-      await press(browser, '.workload-selection', 'Export ZIP');
+      await additional(browser, 'Export ZIP');
       await hub.wait(() => hub.dom.state('.workload-dialog[open]'), 'Export confirmation missing').catch(reportManagementLog);
       await press(browser, '.workload-dialog', 'Export ZIP');
       await settle('success');
       assert.ok((await fs.stat(record.archive)).size > 0);
-      await press(browser, '.workload-selection', 'Export ZIP');
+      await additional(browser, 'Export ZIP');
       await hub.wait(() => hub.dom.state('.workload-dialog[open]'), 'Collision confirmation missing').catch(reportManagementLog);
-      await press(browser, '.workload-dialog', 'Create Numbered Copy');
+      await press(browser, '.workload-dialog', 'Export ZIP');
       await settle('success');
       assert.ok((await fs.stat(numbered)).size > 0);
       await additional(browser, 'Recover');
@@ -596,12 +650,12 @@ export const workloadManagementCase = (root, id = 'workload-management') => defi
       await press(browser, '.workload-dialog', 'Close');
       await fs.rename(record.workload, record.workload + '-missing');
       try {
-        await press(browser, '.workload-selection', 'Open Workload Folder');
+        await additional(browser, 'Open Workload Folder');
         await settle('failure');
         assert.match((await hub.dom.state('.workload-problem')).text, /folder is unavailable/i);
       } finally { await fs.rename(record.workload + '-missing', record.workload); }
       await press(browser, '.workload-toolbar', 'Open Export Folder');
-      await press(browser, '.workload-selection', 'Open Workload Folder');
+      await additional(browser, 'Open Workload Folder');
       await hub.dom.changeValue(discovery, 'cleanup');
       await openSelection();
       await additional(browser, 'Delete Workload');
@@ -618,7 +672,8 @@ export const workloadManagementCase = (root, id = 'workload-management') => defi
       assert.ok((await fs.stat(record.archive)).size > 0);
       await browser.closeWindow();
       await browser.switchToWindow('main');
-      return { menuOrder, snapshots, tag: 'persisted', export: ['original', 'numbered', 'cancelled from the main panel while management was hidden'],
+      return { menuOrder, snapshots, regularSelection, compactSelection, tag: 'persisted',
+        export: ['original', 'numbered', 'cancelled from the main panel while management was hidden'],
         folder: ['export folder dispatch', 'missing-folder diagnostic'], cleanup: 'removed', tabs };
     } finally {
       await removeOwned(root, identity, [record.session, record.workload, record.archive, numbered]);
@@ -642,7 +697,7 @@ async function selectActionCandidate(hub, open, record, action, identity) {
   await hub.wait(() => hub.dom.state(row + ' [data-status="eligible"]'), 'Exact ' + action + ' candidate was unavailable');
   await hub.browser.execute(row => document.querySelector(row).scrollIntoView({ block: 'nearest' }), row);
   await hub.dom.click(row);
-  await hub.dom.click('.workload-selection .workload-primary');
+  await additional(hub.browser, { recover: 'Recover', reissue: 'Reissue', settle: 'Force Publish' }[action]);
   return row;
 }
 
@@ -666,6 +721,62 @@ export async function waitForAction(hub, status) {
   return { banner, diagnostics, prompts };
 }
 
+async function runCandidateBatch(hub, root, open, action, identities) {
+  const { browser } = hub;
+  await browser.switchToWindow('main');
+  const before = await hub.tabs.inventory();
+  const priorIds = new Set(before.domains.flatMap(domain => domain.tabs.map(tab => tab.id)));
+  await open(action);
+  if (action === 'recover') await press(browser, '.workload-scopes', 'Direct Run');
+  for (const [index, identity] of identities.entries()) {
+    const row = '[data-workload-id=' + JSON.stringify(identity) + ']';
+    await hub.wait(() => hub.dom.state(row + ' [data-status="eligible"]'), 'Exact batch candidate unavailable: ' + identity);
+    await browser.execute(([selector, ctrlKey]) => {
+      const node = document.querySelector(selector);
+      node.scrollIntoView({ block: 'nearest' });
+      node.dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey }));
+    }, [row, index > 0]);
+    await hub.wait(async () => (await hub.dom.state('.workload-selection-count')).text === `${index + 1} selected`,
+      'Batch candidate was not selected: ' + identity);
+  }
+  const recovery = action === 'recover';
+  await additional(browser, recovery ? 'Recover' : 'Reissue');
+  if (!await hub.dom.state('.workload-log-list')) await hub.dom.click('.workload-log-bar button');
+  const prompts = [];
+  const outcome = recovery ? 'recovered' : 'allocated';
+  await hub.wait(async () => {
+    const choice = '.workload-confirmation[aria-busy="false"] .workload-confirm-choice:enabled';
+    if (await hub.dom.state(choice)) {
+      const prompt = (await hub.dom.state('.workload-dialog[open]')).text;
+      assert.ok(identities.some(identity => prompt.includes(identity)), 'Confirmation must show an exact batch identity');
+      assert.equal(await browser.execute(selector => document.querySelectorAll(selector).length, choice), 1);
+      await hub.dom.click(choice);
+      prompts.push(prompt);
+    }
+    return browser.execute(([ids, outcome]) => ids.every(id => Array.from(document.querySelectorAll('.workload-log-list button'))
+      .some(button => button.title === id && button.querySelector('[data-status=' + JSON.stringify(outcome) + ']'))), [identities, outcome]);
+  }, 'Batch ' + action + ' did not settle all candidates');
+  await browser.switchToWindow('main');
+  const after = await hub.tabs.inventory();
+  assert.equal(after.active, before.active, 'Batch recovery transferred selection in the main Hub');
+  const added = after.domains.flatMap(domain => domain.tabs).filter(tab => !priorIds.has(tab.id));
+  assert.equal(added.length, identities.length, 'Each batch candidate needs its own Runner tab');
+  const receipts = [];
+  for (const tab of added) {
+    await hub.tabs.select(tab.id);
+    const connection = await visibleConnection(browser, root);
+    const native = await hub.observations.snapshot(connection);
+    const receipt = native.features.results.find(result => result.operation === (recovery ? 'recovery.adopt' : 'workload.reissue')
+      && result.phase === 'completed' && result.reply);
+    assert.ok(receipt, 'Destination Runner did not report its exact action result');
+    const identity = recovery ? receipt.reply.reference.session_id : receipt.reply.original_issue_run_id;
+    assert.equal(workSubmissions(native).length, 0);
+    receipts.push({ identity, tab: tab.id, receipt: receipt.reply });
+  }
+  assert.deepEqual(receipts.map(item => item.identity).sort(), [...identities].sort());
+  return { receipts, prompts };
+}
+
 async function selectedAction({ hub, root, open, record, action, identity, startupTab, onReceipt }) {
   const { browser } = hub;
   await browser.switchToWindow('main');
@@ -683,7 +794,7 @@ async function selectedAction({ hub, root, open, record, action, identity, start
   const status = '.workload-action-status[aria-label="' + (reissue ? 'Reissue' : 'Force Publish') + '"]';
   const rendering = await waitForAction(hub, status);
   const shown = await hub.dom.state(status + ' [data-status="' + (reissue ? 'allocated' : 'settled') + '"]');
-  if (shown && !reissue) await hub.wait(async () => await hub.dom.state('.workload-heading small')
+  if (shown && !reissue) await hub.wait(async () => await hub.dom.state('.workload-list')
     && !await hub.dom.state(row + ' [data-status="eligible"]'), 'Settled Task remained eligible after the inventory refresh');
   const screenshot = await capture(browser, '408-' + action + '-result');
   await browser.switchToWindow('main');
@@ -902,6 +1013,14 @@ export const workloadActionsCase = (root, id = 'workload-actions', exportProbe) 
     await hub.settings.setTheme('black');
     const open = async page => {
       await openManager(hub);
+      if (page === 'reissue' || page === 'settle') {
+        const kind = page === 'reissue' ? 'Issue Run' : 'Task Run';
+        await hub.wait(() => hub.dom.state('.workload-scopes button[aria-label="' + kind + '"]'),
+          'Workload kind unavailable: ' + kind);
+        await press(browser, '.workload-scopes', kind);
+      }
+      await hub.wait(async () => (await hub.dom.state(discovery))?.options?.some(option => option.value === page),
+        'Workload discovery option unavailable: ' + page);
       await hub.dom.changeValue(discovery, page);
     };
     const snapshots = [];
@@ -935,3 +1054,46 @@ export const workloadActionsCase = (root, id = 'workload-actions', exportProbe) 
   },
   });
 };
+
+export function workloadRunnerBatchesCase(root) {
+  const issues = [workloadFixture(root), workloadFixture(root)];
+  const recovered = [];
+  const allocations = new Map();
+  return defineNativeCase({
+    id: 'workload-runner-batches', presentation: 'background', configuredRunnerProfile: true,
+    ready: workloadManagementCase(root).ready,
+    async run(browser) {
+      const hub = new HubActions(browser);
+      await hub.tabs.add('runner');
+      const startup = await visibleConnection(browser, root);
+      const account = startup.snapshot.observation.session_config?.current_account;
+      if (account?.agent_id !== 'codex' || !account.profile_name)
+        throw new BlockedPrerequisite('Batch recovery requires a configured Codex profile.');
+      const open = async action => {
+        await openManager(hub);
+        await press(browser, '.workload-scopes', action === 'reissue' ? 'Issue Run' : 'Direct Run');
+        await hub.wait(async () => (await hub.dom.state(discovery))?.options?.some(option => option.value === action),
+          'Batch discovery is unavailable: ' + action);
+        await hub.dom.changeValue(discovery, action);
+      };
+      const records = [];
+      for (const fixture of issues) records.push(await fixture('selected-actions', 'workload-reissue'));
+      const reissue = await runCandidateBatch(hub, root, open, 'reissue', records.map(record => record.original));
+      for (const [index, record] of records.entries()) {
+        const fresh = reissue.receipts.find(item => item.identity === record.original).receipt.new_issue_run_id;
+        allocations.set(issues[index], fresh);
+        await issues[index]('verify-reissue', fresh);
+      }
+      for (let index = 0; index < 2; index++) recovered.push(await workloadFixture(root)(account.profile_name));
+      const recover = await runCandidateBatch(hub, root, open, 'recover', recovered.map(record => path.basename(record.workload)));
+      return { reissue, recover };
+    },
+    async afterOwnedExit() {
+      for (const fixture of issues) {
+        const fresh = allocations.get(fixture);
+        await fixture('cleanup-actions', ...(fresh ? [fresh] : []));
+      }
+      for (const { workload, session } of recovered) await removeOwned(root, path.basename(workload), [workload, session]);
+    },
+  });
+}

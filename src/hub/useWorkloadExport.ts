@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import type { useWorkloadOperations } from './useWorkloadOperations';
+import { submitWorkloadBatch, type useWorkloadOperations } from './useWorkloadOperations';
 import { same } from './runnerConfigContract';
 import {
   workloadResult, WorkloadRequestError, type ExportPlan, type ExportSelection, type Inventory,
@@ -8,9 +8,10 @@ import {
 
 type ExactSelector = Selector & { workload: Identity };
 type Source = { id: string; sourceTabName: string };
-type ExportInput = { selection: ExportSelection; label?: string; source?: Source; requestId?: string; root?: string };
+export type ExportInput = { selection: ExportSelection; label?: string; source?: Source; requestId?: string; root?: string };
 export type ExportDecision = {
   root?: string; plan: ExportPlan; target: ExactSelector; label: string; source?: Source; requestId?: string;
+  sharedDestination?: boolean;
 };
 export type ExportStrategy = 'numbered' | 'overwrite';
 type Operations = Pick<ReturnType<typeof useWorkloadOperations>, 'run' | 'local'>;
@@ -28,6 +29,8 @@ function unavailable(code: string) {
 
 export function useWorkloadExport({ run, local }: Operations) {
   const [decisions, setDecisions] = useState<ExportDecision[]>([]);
+  const [batches, setBatches] = useState<ExportDecision[][]>([]);
+  const pendingBatches = useRef(new Set<ExportDecision[]>());
   const pending = useRef(new Set<ExportDecision>());
   const taskSelectors = useRef(new Map<string, Promise<ExactSelector>>());
   const pendingInventories = useRef(new Map<string, Promise<Inventory>>());
@@ -58,12 +61,13 @@ export function useWorkloadExport({ run, local }: Operations) {
     setDecisions(previous => [...previous, value]);
   }
 
-  async function start(item: Omit<ExportDecision, 'plan'>, strategy?: ExportStrategy) {
+  async function start(item: Omit<ExportDecision, 'plan'>, strategy?: ExportStrategy, registered?: () => void) {
     const response = await run<ExportPlan>({
-      method: 'export.start', target: item.target, identity: item.label,
+      method: 'export.start', target: item.target, identity: item.source ? item.label : item.target.workload.identity,
+      displayTarget: item.label,
       requestId: item.requestId, sourceTabName: item.source?.sourceTabName, root: item.root,
       params: { ...item.target, ...(strategy ? { strategy } : {}) },
-    }, true);
+    }, true, registered);
     if (!response) return false;
     if (response.outcome !== 'decision_required') return true;
     if (!response.result?.collision) {
@@ -75,7 +79,7 @@ export function useWorkloadExport({ run, local }: Operations) {
     return false;
   }
 
-  async function prepare(input: ExportInput) {
+  async function readPlan(input: ExportInput) {
     const label = input.label ?? input.source?.sourceTabName ?? '';
     const requestId = input.source?.id ?? input.requestId;
     function fail(error: unknown): never {
@@ -84,14 +88,57 @@ export function useWorkloadExport({ run, local }: Operations) {
     }
     const target = await exactSelection(input.selection, input.root).catch(fail);
     const item = { root: input.root, target, label: input.label ?? target.workload.identity, source: input.source, requestId };
-    if (input.source) return start(item);
+    if (input.source) return { item };
     const response = await run<ExportPlan>({
-      method: 'export.prepare', identity: item.label, params: target, target, requestId,
+      method: 'export.prepare', identity: target.workload.identity, displayTarget: item.label, params: target, target, requestId,
     });
-    if (!response) return false;
+    if (!response) return;
     if (!response.result) return fail(unavailable('WORKLOAD_EXPORT_UNAVAILABLE'));
-    publishDecision({ ...item, plan: response.result });
+    return { item, plan: response.result };
+  }
+
+  async function prepare(input: ExportInput) {
+    const result = await readPlan(input);
+    if (!result) return false;
+    if (!result.plan) return start(result.item);
+    publishDecision({ ...result.item, plan: result.plan });
     return false;
+  }
+
+  async function prepareBatch(inputs: ExportInput[], abandon: (requestId: string) => void) {
+    const results = await Promise.allSettled(inputs.map(readPlan));
+    const batch = results.flatMap((result, index) => {
+      if (result.status === 'fulfilled' && result.value?.plan) {
+        return [{ ...result.value.item, plan: result.value.plan }];
+      }
+      const id = inputs[index].requestId;
+      if (id && result.status === 'fulfilled') abandon(id);
+      return [];
+    });
+    if (batch.length) {
+      const destinations = new Map<string, number>();
+      const pathKey = (item: ExportDecision) => item.plan.base_archive.replaceAll('/', '\\').toLowerCase();
+      for (const item of batch) {
+        const destination = pathKey(item);
+        destinations.set(destination, (destinations.get(destination) ?? 0) + 1);
+      }
+      const decisions = batch.map(item => ({ ...item, sharedDestination: (destinations.get(pathKey(item)) ?? 0) > 1 }));
+      pendingBatches.current.add(decisions);
+      setBatches(previous => [...previous, decisions]);
+    }
+    const failure = results.find(result => result.status === 'rejected');
+    if (failure) throw failure.reason;
+  }
+
+  function dismissBatch(batch: ExportDecision[]) {
+    if (!pendingBatches.current.delete(batch)) return false;
+    setBatches(previous => previous.filter(item => item !== batch));
+    return true;
+  }
+
+  async function submitBatch(batch: ExportDecision[], strategies: ReadonlyMap<ExportDecision, ExportStrategy>) {
+    if (!dismissBatch(batch)) return;
+    await submitWorkloadBatch(batch, (item, registered) => start(item, strategies.get(item), registered));
   }
 
   async function choose(item: ExportDecision, strategy?: ExportStrategy) {
@@ -105,5 +152,5 @@ export function useWorkloadExport({ run, local }: Operations) {
     return true;
   }
 
-  return { decision: decisions[0], prepare, choose, dismiss };
+  return { decision: decisions[0], batch: batches[0], prepare, choose, dismiss, prepareBatch, dismissBatch, submitBatch };
 }

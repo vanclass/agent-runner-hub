@@ -22,7 +22,7 @@ export function externalWorkFixture(fixture, methods, reply) {
     try {
       const cancelled = new Promise(resolve => { job.cancelQueued = () => { job.cancelled = true; resolve(); }; });
       updates.onmessage({ kind: 'queued' });
-      await Promise.race([Promise.resolve(fixture.beforeAssignment?.(method)), cancelled]);
+      await Promise.race([Promise.resolve(fixture.beforeAssignment?.(method, params)), cancelled]);
       if (job.cancelled) throw { kind: 'cancelled', unsent: true };
       const workerId = job.workerId = fixture.workerId ?? 1;
       updates.onmessage({ kind: 'assigned', workerId });

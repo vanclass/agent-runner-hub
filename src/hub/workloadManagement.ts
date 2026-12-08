@@ -13,7 +13,7 @@ export type Action = 'recover' | 'reissue' | 'settle';
 export const actionOperations = { recover: 'recovery.adopt', reissue: 'workload.reissue', settle: 'workload.settle' } as const;
 export type WorkloadOperation = typeof actionOperations[Action];
 export type WorkloadDelivery = { operation: WorkloadOperation; fields: Record<string, Json> };
-export type WorkloadActionStart = { id: string; candidate: Candidate; action: Action };
+export type WorkloadActionStart = { id: string; candidate: Candidate; action: Action; background?: boolean };
 export type WorkloadActionInput = { id: string; interactionId: string; input: InteractionAction };
 export type WorkloadActionUpdate = { id: string; stage: 'allocating' | 'running' | 'confirmation' | 'finished';
   runner?: string; requestId?: number; interaction?: StructuredInteraction; outcome?: string;

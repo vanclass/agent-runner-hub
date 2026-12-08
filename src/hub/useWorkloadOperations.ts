@@ -109,7 +109,7 @@ export function useWorkloadOperations(onChange?: (change: WorkloadChange) => voi
     return () => { live = false; void subscription.then(stop => stop()).catch(() => {}); };
   }, [management]);
 
-  async function run<T extends object>(request: Request, mutating = false) {
+  async function run<T extends object>(request: Request, mutating = false, registered?: () => void) {
     const jobId = crypto.randomUUID();
     const item: Activity = { ...request, jobId, id: ++sequence.current, time: Date.now(), outcome: 'queued' };
     function update(next: Activity) {
@@ -120,6 +120,7 @@ export function useWorkloadOperations(onChange?: (change: WorkloadChange) => voi
       const current = active.current.get(item.id);
       if (!current || notice.kind === 'event') return;
       if (notice.kind === 'queued') {
+        registered?.();
         if (current.workerId === undefined) update({ ...current, queueConfirmed: true });
       } else if (notice.kind === 'assigned') {
         update({ ...current, workerId: notice.workerId, outcome: 'pending' });
@@ -175,6 +176,7 @@ export function useWorkloadOperations(onChange?: (change: WorkloadChange) => voi
         mutating || (!management && request.method === 'export.prepare'));
       if (!cancelled) throw error;
     } finally {
+      registered?.();
       active.current.delete(item.id);
     }
   }
@@ -185,13 +187,13 @@ export function useWorkloadOperations(onChange?: (change: WorkloadChange) => voi
   }
 
   function startAction(action: Action, candidate: Candidate, target: Selector,
-    requestId: string = crypto.randomUUID(), displayTarget?: string) {
+    requestId: string = crypto.randomUUID(), displayTarget?: string, background = false) {
     const delivery = actionDelivery(action, candidate);
     if (!actionReady || !delivery || !candidate.workload) return;
     const id = requestId;
     const item = { id: ++sequence.current, time: Date.now(), method: delivery.operation, identity: candidate.workload.identity,
       target, params: {}, outcome: 'pending', requestId, displayTarget };
-    const start: WorkloadActionStart = { id, action, candidate };
+    const start: WorkloadActionStart = { id, action, candidate, ...(background ? { background } : {}) };
     publishAction({ item, action, candidate, update: { id, stage: 'allocating' } });
     record(item);
     void emitTo(mainWindow, workloadActionStart, start).catch(error => {
@@ -274,6 +276,18 @@ export function useWorkloadOperations(onChange?: (change: WorkloadChange) => voi
   const dismiss = (id: number) => setLog(previous => previous.filter(item => item.id !== id));
   return { log, reservations, run, local, actions, actionReady, startAction, respondAction, cancelFromPanel,
     cancelExternal, cancelWaiting, dismiss };
+}
+
+export async function submitWorkloadBatch<T>(items: readonly T[], submit: (item: T, registered: () => void) => Promise<unknown>) {
+  const results: Promise<unknown>[] = [];
+  for (const item of items) {
+    // Tauri commands can reach the native manager on different threads. Wait for
+    // the queue receipt to preserve registration order, then let the manager run.
+    await new Promise<void>(registered => {
+      results.push(submit(item, registered).catch(() => {}).finally(registered));
+    });
+  }
+  await Promise.all(results);
 }
 
 export function effectDetails(effect: Effect) {
