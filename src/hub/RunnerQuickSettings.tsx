@@ -9,10 +9,9 @@ import type { RunnerQuickConfig } from './RunnerQuickConfig';
 import { flattenCommands } from './runnerControl';
 import { EditAccountAvatarButton } from './AccountAvatar';
 import { accountAvatarKey, isAccountAvatarKey } from './accountAvatars';
-import { ProviderIcon, providerName } from './ProviderIcon';
-import { QuickButton, QuickOption, QuickPopover, QuickSettingsBar, QuickTrigger, quickFieldLabel, useQuickPopover } from './QuickSettings';
-
-type Field = 'provider' | 'account' | 'model' | 'reasoning' | 'mode' | 'location';
+import { QuickSettings, QuickOption, QuickProviderOptions, QuickModeOptions, QuickModelOptions, QuickReasoningOptions,
+  QuickModelForm, quickProviderLabel, quickModels, quickModelDraft, useQuickPopover,
+  type QuickField, type QuickModelDraft } from './QuickSettings';
 
 export function RunnerQuickSettings({ session }: { session: RunnerSession }) {
   useHubTranslation();
@@ -55,7 +54,7 @@ export function RunnerQuickSettings({ session }: { session: RunnerSession }) {
       .find(command => ids[key]?.includes(command.id) && !command.enabled && command.disabled_reason)?.disabled_reason
       || t(config.availability ? 'quick.settingBlocked' : 'quick.settingsPending');
   };
-  const canOpen = (field: Field) => available && !!effective?.agent_id && (field === 'provider'
+  const canOpen = (field: QuickField) => available && !!effective?.agent_id && (field === 'provider'
     ? config.supports('providers') : canEdit && config.supports('inspect'));
   const targetRelease = { unset: quick.targetUnset, blocked: tr(quick.releaseTargetBlocked),
     description: t('quick.releaseContext'), run: () => void quick.releaseTarget() };
@@ -68,21 +67,18 @@ export function RunnerQuickSettings({ session }: { session: RunnerSession }) {
   const opening = useRef(0);
   const [directory, setDirectory] = useState<{ mode?: string; value: string }>();
   const [account, setAccount] = useState<ConfigAccount>();
-  const [modelDraft, setModelDraft] = useState<{ model: ConfigModelOption; effort: string; tier: string }>();
+  const [modelDraft, setModelDraft] = useState<QuickModelDraft>();
   const resetFlow = useCallback(() => {
     opening.current++;
     setAccount(undefined);
     setDirectory(undefined);
     setModelDraft(undefined);
   }, []);
-  const { open, close, toggle } = useQuickPopover<Field>(resetFlow);
+  const popover = useQuickPopover(resetFlow);
+  const { open, close } = popover;
   const field = open?.field;
-  const advertised = same(current?.account, catalog?.inspection.model_options_account)
-    ? catalog?.options.models.find(m => m.id === shown?.model) : undefined;
-  const nextTier = shown?.tier === 'fast' ? 'default' : 'fast';
-  const fastSupported = !!advertised?.service_tiers.includes('fast');
-  const providerLabel = (id?: string | null) => providers?.find(p => p.agent_id === id)?.label
-    ?? providerName(id ?? undefined) ?? (id === 'none' ? t('config.providerNone') : id ?? undefined);
+  const currentModels = quickModels(catalog, current?.account);
+  const advertised = currentModels?.find(model => model.id === shown?.model);
   const dependent = reservedProvider !== null;
   const activeContext = direct(mode);
   const setting = {
@@ -90,25 +86,23 @@ export function RunnerQuickSettings({ session }: { session: RunnerSession }) {
     mode: 'run_mode', location: activeContext ? 'root' : 'target',
   };
   const canReleaseTarget = available && !targetRelease.blocked;
-  const isTargetField = (key?: Field) => key === 'location' && !activeContext;
-  const fieldSupported = (key: Field) => supported(setting[key]) || (isTargetField(key) && canReleaseTarget);
+  const isTargetField = (key?: QuickField) => key === 'location' && !activeContext;
+  const fieldSupported = (key: QuickField) => supported(setting[key]) || (isTargetField(key) && canReleaseTarget);
   const fieldLocked = !!field && !fieldSupported(field);
 
   useLayoutEffect(() => { close(); }, [close, config.providerRevision, provider, shown?.account, reservedProvider]);
   useLayoutEffect(() => { if (fieldLocked) close(); }, [close, fieldLocked]);
 
-  function selectField(key: Field, button: HTMLButtonElement) {
-    if (toggle(key, button) && key === 'location' && activeContext) setDirectory({ value: root });
+  function openField(key: QuickField) {
+    if (key === 'location' && activeContext) setDirectory({ value: root });
   }
-  const label = (key: Field) => quickFieldLabel(key === 'location' ? (activeContext ? 'root' : 'target') : key);
 
-  function button(key: Field, value?: string) {
+  function fieldView(key: QuickField, value?: string) {
     const canOpenField = canOpen(key) || (isTargetField(key) && canReleaseTarget);
     const disabled = !fieldSupported(key) || field !== key && (pending || !canOpenField);
     const reason = disabled ? pending ? t('config.inspecting')
       : unavailableReason(setting[key]) || t('quick.unavailable') : undefined;
-    return <QuickTrigger name={key} label={label(key)} value={value} open={field === key}
-      unavailable={disabled} reason={reason} onActivate={button => selectField(key, button)} />;
+    return { value, unavailable: disabled, reason };
   }
 
   function apply(desired: ConfigDesired, reasoningAccount?: ConfigAccount) {
@@ -116,50 +110,34 @@ export function RunnerQuickSettings({ session }: { session: RunnerSession }) {
     void quick.change(desired, reasoningAccount);
   }
 
+  const optionsBlocked = !available || pending;
+  const settingsBlocked = optionsBlocked || !canEdit;
   function option(key: string, text: string, selected: boolean, accept: () => void, reason = '', reserved = false,
-    action?: { description?: string }, choiceProvider?: string) {
-    const disabled = !available || pending || (!action && field !== 'provider' && !canEdit);
-    return <QuickOption key={key} label={text} selected={selected} unavailable={disabled} reason={reason}
-      action={!!action} description={action?.description} graphic={choiceProvider && <ProviderIcon provider={choiceProvider} />}
-      marker={reserved ? { icon: <span className="quick-reserved">◷</span>, label: t('quick.reserved') } : undefined}
+    action?: { description?: string }) {
+    return <QuickOption key={key} label={text} selected={selected} unavailable={action ? optionsBlocked : settingsBlocked}
+      reason={reason} action={!!action} description={action?.description} reserved={reserved}
       onSelect={accept} />;
   }
   function selectModel(model: ConfigModelOption, current: ConfigSettings, destination?: ConfigAccount) {
-    const effort = model.reasoning_efforts.includes(current.model.reasoning_effort) ? current.model.reasoning_effort : '';
-    const tier = model.service_tiers.includes(current.service_tier) ? current.service_tier : '';
+    const draft = quickModelDraft(model, current);
+    const { effort, tier } = draft;
     if (effort && tier) apply({ ...(destination && { account: destination }), model: { id: model.id, reasoning_effort: effort } });
-    else setModelDraft({ model, effort, tier });
+    else setModelDraft(draft);
   }
 
   function contents(): ReactNode {
-    if (field === 'provider') return providers?.map(choice =>
-      option(choice.agent_id, choice.label, choice.agent_id === provider, () => {
+    if (field === 'provider') return !!providers?.length && <QuickProviderOptions choices={providers}
+      value={provider ?? undefined} reserved={reservedProvider} reservation={providerReservation} unavailable={optionsBlocked}
+      reason={!supported('select_provider') ? t('config.unsupported') : undefined} onSelect={choice => {
         close(true);
         void quick.selectProvider(choice.agent_id);
-      }, !providerReservation && !choice.available ? choice.disabled_reason || t('quick.unavailable')
-        : !supported('select_provider') ? t('config.unsupported') : '', choice.agent_id === reservedProvider,
-        undefined, choice.agent_id));
+      }} />;
     if (directory) return <DirectRootForm value={directory.value} disabled={!canEdit} scope={session.view.id}
       onApply={value => apply({ ...(directory.mode && { run_mode: directory.mode }), root: value })}
       onChange={value => setDirectory(previous => previous && { ...previous, value })} />;
-    if (modelDraft) return <form onSubmit={event => {
-      event.preventDefault();
-      if (canEdit && modelDraft.effort && modelDraft.tier) apply({ ...(account && { account }),
-        model: { id: modelDraft.model.id, reasoning_effort: modelDraft.effort }, service_tier: modelDraft.tier });
-    }}>
-      <p>{modelDraft.model.id}</p>
-      <label>{t('config.reasoning')}<select value={modelDraft.effort}
-        onChange={event => setModelDraft({ ...modelDraft, effort: event.target.value })}>
-        <option value="" disabled>{t('quick.choose')}</option>
-        {modelDraft.model.reasoning_efforts.map(value => <option key={value}>{value}</option>)}
-      </select></label>
-      <label>{t('quick.tier')}<select value={modelDraft.tier}
-        onChange={event => setModelDraft({ ...modelDraft, tier: event.target.value })}>
-        <option value="" disabled>{t('quick.choose')}</option>
-        {modelDraft.model.service_tiers.map(value => <option key={value}>{value}</option>)}
-      </select></label>
-      <button type="submit" disabled={!canEdit || !modelDraft.effort || !modelDraft.tier}>{t('quick.apply')}</button>
-    </form>;
+    if (modelDraft) return <QuickModelForm draft={modelDraft} onChange={setModelDraft} unavailable={!canEdit}
+      onApply={({ model, effort, tier }) => apply({ ...(account && { account }),
+        model: { id: model.id, reasoning_effort: effort }, service_tier: tier })} />;
     if (isTargetField(field)) return [
       option('unset-target-action', t('quick.unset'), targetRelease.unset, () => {
         close(true);
@@ -177,27 +155,22 @@ export function RunnerQuickSettings({ session }: { session: RunnerSession }) {
         : null;
       return [...(clear ? [clear] : []), ...accounts.map(accountOption)];
     }
-    const candidates = account ? config.optionsFor(account) : catalog;
-    if (!candidates || !current) return;
-    const { options } = candidates;
-    if (field === 'mode') return options.run_modes.map(choice => option(choice, runModeLabel(choice), choice === mode, () => {
-      if (direct(choice) && choice !== mode) setDirectory({ mode: choice, value: root });
-      else apply({ run_mode: choice });
-    }, supported('run_mode') ? '' : t('quick.settingBlocked')));
+    if (!current) return;
+    if (field === 'mode') return !!catalog?.options.run_modes.length && <QuickModeOptions choices={catalog.options.run_modes}
+      value={mode} unavailable={settingsBlocked} reason={!supported('run_mode') ? t('quick.settingBlocked') : undefined}
+      onSelect={choice => {
+        if (direct(choice) && choice !== mode) setDirectory({ mode: choice, value: root });
+        else apply({ run_mode: choice });
+      }} />;
     if (field === 'model' || (field === 'account' && account)) {
-      if (!same(candidates.inspection.model_options_account, account ?? current.account)) return;
-      return options.models.map(model => option(model.id, model.id, !account && model.id === shown?.model,
-        () => selectModel(model, current, account), supported('model') && model.reasoning_efforts.length && model.service_tiers.length
-          ? '' : t('quick.unavailable')));
+      const models = account ? quickModels(destinationCatalog, account) : currentModels;
+      return !!models?.length && <QuickModelOptions models={models} value={account ? undefined : shown?.model}
+        onSelect={model => selectModel(model, current, account)} unavailable={settingsBlocked} supported={supported('model')} />;
     }
-    if (field === 'reasoning') {
-      const model = shown?.model === current.model.id ? advertised : undefined;
-      return model?.reasoning_efforts.map(effort => {
-        const desired = { model: { id: model.id, reasoning_effort: effort } };
-        return option(effort, effort, effort === shown?.effort, () => apply(desired, current.account),
-          supported('model') ? '' : t('quick.unavailable'));
-      });
-    }
+    if (field === 'reasoning' && advertised?.reasoning_efforts.length)
+      return <QuickReasoningOptions model={advertised} value={shown?.effort} unavailable={settingsBlocked}
+        supported={supported('model')} onSelect={effort =>
+          apply({ model: { id: advertised.id, reasoning_effort: effort } }, current.account)} />;
   }
 
   function accountOption(candidate: ConfigAccount) {
@@ -216,39 +189,32 @@ export function RunnerQuickSettings({ session }: { session: RunnerSession }) {
     </div>;
   }
 
-  const fastEnabled = canEdit && !pending && fastSupported && supported('service_tier')
-    && advertised?.service_tiers.includes(nextTier);
-  const fastLabel = t(!advertised ? 'quick.fastUnavailable' : !fastSupported ? 'quick.fastUnsupported'
-    : shown?.tier === 'fast' ? 'quick.fastActive' : 'quick.fastInactive');
-  const options = field && contents();
   const needsModels = field === 'model' || field === 'reasoning' || !!account;
+  const destinationCatalog = needsModels ? config.optionsFor(account) : undefined;
+  const options = field && contents();
   const dependentAccountField = field === 'account' && dependent;
   const loaded = field === 'provider' ? !!providers
     : dependentAccountField ? !!config.dependentAccounts
-    : !!(catalog && (needsModels ? config.optionsFor(account)?.inspection.model_catalog_status === 'available'
+    : !!(catalog && (needsModels ? destinationCatalog?.inspection.model_catalog_status === 'available'
       : field !== 'account' || catalog.accountsAvailable));
   const optionError = field && !loaded && (field === 'provider' ? config.providersError
     : dependentAccountField ? config.dependentAccountsError : config.optionsError);
   const loading = field === 'provider' ? config.providersRefreshing
     : dependentAccountField ? config.dependentAccountsRefreshing : config.optionsRefreshing;
-  const popover = open && !fieldLocked && <QuickPopover anchor={open.anchor} label={label(open.field)}
-    onDismiss={close}>
-    {options}
-    {optionError && <p role="status">{tr(optionError)}</p>}
-    {!optionError && (!options || Array.isArray(options) && options.length === 0 || isTargetField(field) && !loaded) &&
-      <p role="status">{loading ? t('config.inspecting') : t('quick.noOptions')}</p>}
-  </QuickPopover>;
-
-  return <QuickSettingsBar busy={pending} popover={popover} feedback={<RunnerFeedback quick={quick} pending={pending}
-    providerError={config.providerOutcomeUnknown ? config.presentedError : ''} />}>
-    {button('provider', providerLabel(provider))}{button('account', shown?.account)}
-    {button('model', shown?.model)}{button('reasoning', shown?.effort)}
-    <QuickButton className="quick-fast" aria-label={fastLabel} aria-pressed={shown?.tier === 'fast'}
-      data-supported={fastSupported} unavailable={!fastEnabled} title={!supported('service_tier') || !canEdit
-        ? unavailableReason('service_tier') || t('quick.unavailable') : fastLabel}
-      onActivate={() => apply({ service_tier: nextTier })}>⚡︎</QuickButton>
-    {button('mode', mode && runModeLabel(mode))}{button('location', locationLabel)}
-  </QuickSettingsBar>;
+  const tierEditable = supported('service_tier') && canEdit;
+  return <QuickSettings values={{
+    provider: fieldView('provider', quickProviderLabel(providers, provider ?? undefined)),
+    account: fieldView('account', shown?.account), model: fieldView('model', shown?.model),
+    reasoning: fieldView('reasoning', shown?.effort), mode: fieldView('mode', mode && runModeLabel(mode)),
+    location: fieldView('location', locationLabel),
+  }} directRoot={activeContext} busy={pending} popover={popover} onOpen={openField}
+    panel={open && !fieldLocked ? { contents: options, error: optionError || undefined, loading,
+      incomplete: isTargetField(field) && !loaded } : undefined}
+    fast={{ model: advertised, tier: shown?.tier, blocked: !tierEditable || pending,
+      reason: tierEditable ? undefined : unavailableReason('service_tier') || t('quick.unavailable'),
+      onSelect: service_tier => apply({ service_tier }) }}
+    feedback={<RunnerFeedback quick={quick} pending={pending}
+      providerError={config.providerOutcomeUnknown ? config.presentedError : ''} />} />;
 }
 
 

@@ -4,8 +4,8 @@ export function registerRunnerAddDirectory({ test, expect, transport, configure,
   const add = page => page.locator('.add-runner');
   const root = page => page.locator('.quick-popover .directory-field');
   const home = page => page.getByRole('button', { name: 'Single Entry', exact: true }).click();
-  async function ready(page) {
-    await transport(page, undefined, { auto: true, work: true });
+  async function ready(page, fixtureOptions) {
+    await transport(page, undefined, { auto: true, work: true, ...fixtureOptions });
     await configure(page);
     await expect(page.locator('.spare-status')).toHaveCount(0);
   }
@@ -173,25 +173,28 @@ export function registerRunnerAddDirectory({ test, expect, transport, configure,
     expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain('/wrong tab');
   });
   test('add directory: Quick Settings discard picker results after edits, tab switches and process exit', async ({ page }) => {
-    await ready(page); await picker(page);
+    await ready(page, { quick: true }); await picker(page);
+    await create(page);
     await chooseQuick(page, 'Run Mode', 'Direct Run');
-    await setQuickRoot(page, '/entry original');
+    await setQuickRoot(page, '/runner original');
     const rootField = quickField(page, 'Direct / Pure Direct Root');
+    const runnerTab = page.locator('.runner-row .nav-row');
+    await expect(rootField).toHaveText('/runner original');
     await rootField.click();
     await delayed(page, root(page));
     await root(page).locator('input').fill('/newer draft');
     await page.evaluate(() => window.__directoryPicker.finish('/stale typed'));
     await expect(root(page).locator('input')).toHaveValue('/newer draft');
     await page.keyboard.press('Escape');
-    await create(page);
-    await chooseQuick(page, 'Run Mode', 'Direct Run');
+    await rootField.click();
     await delayed(page, root(page));
     await home(page);
     await page.evaluate(() => window.__directoryPicker.fail(new Error('late wrong-tab error')));
-    await expect(rootField).toHaveText('/entry original');
+    await expect(rootField).toHaveCount(0);
     await expect(page.getByRole('alert').filter({ hasText: 'late wrong-tab error' })).toHaveCount(0);
-    await page.locator('.runner-row .nav-row').click();
-    await chooseQuick(page, 'Run Mode', 'Direct Run');
+    await runnerTab.click();
+    await expect(rootField).toHaveText('/runner original');
+    await rootField.click();
     await delayed(page, root(page));
     await page.evaluate(() => {
       const fixture = window.__nativeFixture;

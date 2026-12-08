@@ -30,7 +30,7 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
     recovery: s.recoveries ?? [],
   })));
   const effects = entry => entry.config.filter(r =>
-    ['session_config.select_provider', 'session_config.plan', 'session_config.apply'].includes(r.operation));
+    ['session_config.select_provider', 'session_config.reserve_provider', 'session_config.plan', 'session_config.apply'].includes(r.operation));
 
   test('Single Entry forwards exact Task Run text without applying historical settings', async ({ page }) => {
     const singleEntry = saved('codex', 'second', 's2', { target: project, runMode: 'task-run' });
@@ -380,6 +380,8 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
     await expect(quickBar(page).locator('.quick-grid > button')).toHaveCount(2);
     await expect(provider).toHaveText('Provider · —');
     await expect(mode).toHaveText('Run Mode · —');
+    const before = (await evidence(page)).map(({ id, settings }) => ({ id, settings }));
+    expect(before.length).toBeGreaterThan(0);
     await provider.click();
     const menu = quickMenu(page);
     await expect(menu.locator('.quick-option-label')).toHaveText(['—', 'Codex', 'Claude']);
@@ -396,9 +398,17 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
     await mode.click();
     await expect(menu.locator('.quick-option-label')).toHaveText(
       ['—', 'Pure Direct Run', 'Direct Run', 'Task Run', 'Issue Run', 'Subagent Run']);
-    await page.keyboard.press('Escape');
-    expect((await evidence(page)).flatMap(effects)).toEqual([]);
-    expect((await evidence(page)).every(entry => entry.settings.account.agent_id === 'codex')).toBe(true);
+    await menu.getByRole('button', { name: 'Issue Run', exact: true }).click();
+    await expect(mode).toHaveText('Issue Run');
+    await expect(mode).toBeFocused();
+    expect((await preferences(page)).singleEntry).toMatchObject({ runMode: 'issue-run' });
+    await mode.click();
+    await menu.getByRole('button', { name: '—', exact: true }).click();
+    await expect(mode).toHaveText('Run Mode · —');
+    const after = await evidence(page);
+    expect(after.map(({ id, settings }) => ({ id, settings }))).toEqual(before);
+    expect(after.flatMap(effects)).toEqual([]);
+    expect(after.flatMap(entry => entry.config).filter(request => request.account?.agent_id === 'claude')).toEqual([]);
   });
 
   test('Runner reconnect observes current state without replaying startup configuration', async ({ page }) => {
@@ -484,6 +494,8 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
     await expect(bar.getByRole('button', { name: /long registered Target label/ })).toBeVisible();
     const grid = bar.locator('.quick-grid');
     await expect(grid.locator(':scope > button')).toHaveCount(7);
+    expect(await grid.locator(':scope > button').evaluateAll(buttons => buttons.map(button => button.name || button.className)))
+      .toEqual(['provider', 'account', 'model', 'reasoning', 'quick-fast', 'mode', 'location']);
     await expect(grid.locator(':scope > button:nth-child(-n+2) > *')).toHaveCount(0);
     await expect(grid.locator('.quick-fast')).toHaveText('⚡︎');
     for (const width of [1440, 1101, 900, 640, 520]) {

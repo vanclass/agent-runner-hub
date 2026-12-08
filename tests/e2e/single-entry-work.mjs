@@ -1,7 +1,7 @@
 import { chooseAppPreference } from './application-menu.mjs';
 import { registerInstructionPresentation } from './instruction-presentation.mjs';
 import { drop } from './composer-attachments.mjs';
-import { chooseQuick } from './quick-settings-actions.mjs';
+import { chooseQuick, quickField } from './quick-settings-actions.mjs';
 
 export function registerSingleEntryWork({ test, expect, transport, configure, create }) {
   test('work Single Entry stale cleanup cannot release a newer reservation', async ({ page }) => {
@@ -154,10 +154,10 @@ export function registerSingleEntryWork({ test, expect, transport, configure, cr
     await home(page);
     await chooseAppPreference(page, 'runner', 'allocation', 'always-new');
     await page.keyboard.press('Escape');
-    await page.locator('textarea[data-instruction]').fill('always new');
+    const instruction = 'Target\nOwner: Workspace\nProject: agent-workspace\n\nalways new';
+    await page.locator('textarea[data-instruction]').fill(instruction);
     await assign(page);
     await expect(page.locator('.runner-row .nav-row[aria-current="page"]')).toContainText('Runner 2');
-    const instruction = 'Target\nOwner: Workspace\nProject: agent-workspace\n\nalways new';
     await expect.poll(() => page.evaluate(instruction => [...window.__nativeFixture.sessions.values()]
       .filter(s => s.feature.requests.some(r => r.operation === 'work.submit' && r.instruction === instruction))
       .map(s => s.feature.work).filter(Boolean), instruction), { timeout: 35000 }).toEqual(expect.arrayContaining([expect.objectContaining({ started_event_id: expect.any(Number), work_id: expect.any(Object) })]));

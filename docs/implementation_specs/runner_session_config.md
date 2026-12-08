@@ -60,6 +60,10 @@ Completed receipts preserve ordered per-setting outcomes and earlier successes i
 
 Single Entry matches optional Provider and Run Mode selections against observed settings during allocation. It forwards instructions and references through the assigned Runner's existing delivery paths. Task Run instruction metadata is sent unchanged so Runner decides Target admission. Saved Target, account, model and Root fields from older Single Entry records carry no submission authority.
 
+Standby promotion and eligible idle reuse filter candidates by the requested Provider and mode before reserving the session. Fresh launch uses Runner startup settings. Every assigned destination is checked before delivery, and a mismatch at that point leaves the instruction unsent.
+
+The authenticated configuration boundary after assignment is the destination session's `RunnerConfigService`. An immediate Provider change uses `session_config.select_provider` with the expected Provider, followed by a refreshed observation and destination catalogs. Account, model and reasoning, tier, mode, and Target or Root use `session_config.plan` and its revision- and plan-ID-bound `session_config.apply`. The existing tab UI handler rejects the assignment lock. A future submission integration needs to retain the reservation token, bind each step to the assigned session and generation, and verify committed settings before reference admission or instruction delivery. A reservation, a plan requiring confirmation, a partial apply or an uncertain outcome cannot stand in for verified effective settings. Runner still owns any required confirmation and Direct Root preference commit.
+
 ## Restoring saved Runner tabs
 
 Initial Hub startup gives each automatically opened saved tab one opportunity to restore its non-Target requests, provided the tab has no retained workload reference. This opportunity belongs to the first process and connection. Runner launch outside that startup pass, reconnect, replacement, promotion and work submission carry no restoration authority. Explicit work or configuration supersedes pending startup restoration.
@@ -74,9 +78,11 @@ The browser cases in `tests/e2e/runner-quick-settings.mjs` cover startup, reconn
 
 ### Runner quick settings
 
-Both surfaces use the field labels, button row, options and popovers in [QuickSettings.tsx](../../src/hub/QuickSettings.tsx). A field's canonical label names its popover and appears alongside the value in its trigger's accessible name. Runner tabs use a proportional seven-control row with horizontal scrolling at narrow widths. [RunnerQuickSettings.tsx](../../src/hub/RunnerQuickSettings.tsx) owns Provider, Account, Model, Reasoning, Fast, Run Mode and Target or Root choice flows and presents Runner feedback.
+Both surfaces use [QuickSettings.tsx](../../src/hub/QuickSettings.tsx) for field order, trigger labels, option rows, availability feedback, popovers, and responsive layout. Its field definition orders Provider, Account, Model, Reasoning, Fast, Run Mode and Target or Root. Shared choice logic presents Provider and Run Mode options, qualifies models by account identity, and derives reasoning and tier choices from the applicable model.
 
-[SingleEntryQuickSettings.tsx](../../src/hub/SingleEntryQuickSettings.tsx) shows only Provider and Run Mode as compact, left-aligned buttons. Each list includes the unset choice, and each unset button shows its field name. Selection writes to the existing [Single Entry allocation preferences](hub_preferences.md#single-entry-boundary-and-reuse) independently of any existing or standby Runner settings.
+[RunnerQuickSettings.tsx](../../src/hub/RunnerQuickSettings.tsx) binds all seven controls to the observed session and delegates changes and confirmation to [RunnerQuickConfig.ts](../../src/hub/RunnerQuickConfig.ts). Its proportional row scrolls at narrow widths.
+
+[SingleEntryQuickSettings.tsx](../../src/hub/SingleEntryQuickSettings.tsx) binds Provider and Run Mode to the [Single Entry allocation preferences](hub_preferences.md#single-entry-boundary-and-reuse). Its compact, left-aligned controls include an unset choice, and each unset trigger shows its field name. Choosing either preference leaves Runner session settings alone.
 
 Both surfaces show text values on the triggers and Provider graphics in the Provider list. The Runner Account list includes avatars that open the [shared appearance editor](hub_preferences.md#account-avatars) independently of selecting the account.
 
@@ -84,7 +90,9 @@ Quick Settings popovers open below the trigger when its center is above the visi
 
 `RunnerControl` starts background preparation from authenticated ready observations, including for pooled sessions. `RunnerOptionCatalogs` shares Provider, Target and Run Mode options within the installation and capability scope. Account options are scoped by Provider and model options by the exact Provider and account, including each model's reasoning efforts and service tiers. Configured session settings and the selected Provider come from that session's own evidence.
 
-Startup prepares catalogs for observed connected identities and applicable saved accounts. Option discovery uses read-only Provider and inspection requests. Provider None can advertise Provider choices. Model and account catalogs are loaded when a Runner is already connected to the applicable Provider. Equivalent reads share the existing collection.
+Startup prepares catalogs for observed connected identities and applicable saved accounts. Read-only `session_config.providers` can enumerate Provider choices even from None. With a connected destination Provider, ordinary `session_config.inspect` supplies paged accounts and accepts a qualified account for its model, reasoning and tier catalogs. Pages share an options revision and equivalent Hub requests share one collection.
+
+Ordinary inspection derives the Account inventory from the connected Provider or an existing Provider reservation. A reservation can expose destination Accounts, but inspection with an explicit account suppresses model options while reserved. The test-context form of inspection returns one verified Test account, with no catalog pagination. A cold Provider therefore needs a Runner-owned authenticated, read-only catalog capability that can page complete Accounts for an explicit Provider and Models for its exact account, including reasoning and tiers, without selecting or reserving that Provider on a session.
 
 Elapsed time, popover interaction, and tab navigation reuse available choices. Initial loading and failures appear in the menu. Provider and account transitions select options for the new identity. An observation that account setup finished permits a new load if the model catalog was unavailable. Reasoning and Fast derive their capabilities from the applicable model catalog and the observed selection.
 

@@ -78,7 +78,8 @@ export function registerSessionConfigUI({ test, expect, transport, configure }) 
     await expect(target).toHaveAttribute('title', /Target is held by active work/);
     await target.click({ force: true });
     await expect(page.locator('.quick-popover')).toHaveCount(0);
-    await expect(quickField(page, 'Run Mode')).toBeDisabled();
+    // Mode choices delegate admission to Runner's plan, including during work.
+    await expectQuickChoice(page, 'Run Mode', 'Task Run');
     await expect(quickField(page, 'Account')).toBeDisabled();
     await chooseQuick(page, 'Model', 'm2');
     await chooseQuick(page, 'Reasoning effort', 'high');
