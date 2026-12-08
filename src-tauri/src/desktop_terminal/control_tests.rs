@@ -567,6 +567,33 @@ fn malformed_optional_mixed_groups_keep_the_full_observation() {
 }
 
 #[test]
+fn subagent_workload_observation_preserves_connected_identity_and_legacy_attention() {
+    let mut value = observation();
+    let exact = json!({
+        "session_state": "interrupted_ready", "subagent_run_id": "run", "invocation_id": "turn",
+        "role_id": "reviewer", "workload_name": "Reviewer_3", "runner_session_id": "successor"
+    });
+    value["subagent_run"] = exact.clone();
+    let mut protocol = ready();
+    Protocol::apply_observation(&mut protocol.snapshot, &mut protocol.observed_at, &value, false).unwrap();
+    let public = serde_json::to_value(protocol.public_snapshot()).unwrap();
+    assert_eq!(public["observation"]["subagent_run"], exact);
+
+    let mut legacy = json!({
+        "session_state": "output_correction_required", "subagent_run_id": "run", "invocation_id": "turn"
+    });
+    value["subagent_run"] = legacy.clone();
+    Protocol::apply_observation(&mut protocol.snapshot, &mut protocol.observed_at, &value, false).unwrap();
+    let public = serde_json::to_value(protocol.public_snapshot()).unwrap();
+    assert_eq!(public["observation"]["subagent_run"], legacy);
+
+    legacy["session_state"] = json!("awaiting_input");
+    value["subagent_run"] = legacy;
+    Protocol::apply_observation(&mut protocol.snapshot, &mut protocol.observed_at, &value, false).unwrap();
+    assert!(protocol.snapshot.observation.unwrap().subagent_run.is_none());
+}
+
+#[test]
 fn authenticated_observation_updates_providers_independently() {
     let mut protocol = ready();
     for (id, (input, expected)) in (2..).zip([(Some(json!("codex")), json!("codex")),

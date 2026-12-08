@@ -6,7 +6,7 @@ import type { RunnerSession, RunnerSessions } from './RunnerSessions';
 import { RunnerRecoveryConfirmation } from './RunnerRecoveryAction';
 import { interruptContext, runTabWork, tabWorkActions } from './runnerTabWork';
 import { projectManagementAvailable } from './projectManagement';
-import type { ExportRequest } from './workloadManagement';
+import { exportSelectionLabel, type ExportRequest } from './workloadManagement';
 
 const icons = {
   interrupt: 'M6 6h12v12H6z',
@@ -73,12 +73,15 @@ export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename,
     }));
     if (work.cancel) workItems.push(item('cancel', 'tabMenu.cancelAutoResume', () => void runTabWork(session, 'cancel')));
   }
-  const recent = projectManagementAvailable() && controls.recentWork.eligible(id);
-  if (recent) workItems.push(item('export', 'tabMenu.exportRecentWorkload', () => {
-    const current = controls.recentWork.eligible(id);
-    if (!current?.selection) return;
-    onExport(current.root, { id: crypto.randomUUID(), selection: current.selection, sourceTabName: name });
-  }));
+  const recent = projectManagementAvailable() ? controls.recentWork.eligible(id) : undefined;
+  if (recent?.selection) workItems.push({
+    ...item('export', 'tabMenu.exportRecentWorkload', () => {
+      const current = controls.recentWork.eligible(id);
+      if (!current?.selection) return;
+      onExport(current.root, { id: crypto.randomUUID(), selection: current.selection, sourceTabName: name });
+    }),
+    label: `${t('tabMenu.exportRecentWorkload')} · ${exportSelectionLabel(recent.selection)}`,
+  });
   if (restart === 'ready') lifecycle.push(item('ready', 'tabMenu.restart', () => controls.restartRunner(id)));
   if (restart === 'deferred') lifecycle.push(item('deferred', 'tabMenu.scheduleRestart', () => controls.restartRunner(id)));
   if (restart === 'pending') lifecycle.push(item('pending', 'tabMenu.cancelRestart', () => controls.cancelRestart(id)));

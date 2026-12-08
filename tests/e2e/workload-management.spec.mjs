@@ -333,7 +333,8 @@ test('manual export publishes the same exact archive result', async ({ page }) =
   const archive = 'C:\\exports\\manual.zip';
   await page.evaluate(archive => window.fixture.settleExport({ status: 'success', archive }), archive);
   await expect.poll(() => page.evaluate(() => window.fixture.results)).toEqual([
-    { method: 'export.start', outcome: 'success', archive, operationId: 'export-in-original-process' },
+    { method: 'export.start', outcome: 'success', archive, operationId: 'export-in-original-process',
+      deliveryId: expect.any(String), code: undefined, requestId: undefined, sourceTabName: undefined },
   ]);
   await expect(panel).toHaveCount(0);
   expect(await page.evaluate(() => window.fixture.requests.filter(({ method }) => method === 'operations.get'))).toHaveLength(2);

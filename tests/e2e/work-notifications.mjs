@@ -56,13 +56,14 @@ async function exportTransport(page, transport) {
       if (command === 'workload_management_open') { fixture.windowCalls.push(args); return; }
       if (command === 'workload_management_connect') {
         if (fixture.holdConnect) await new Promise(resolve => { fixture.releaseConnect = resolve; });
-        return [1, ['inventory', 'export.prepare', 'export.start', 'export.cancel', 'operations.get']];
+        return [fixture.connectionId ?? 1, ['inventory', 'export.prepare', 'export.start', 'export.cancel', 'operations.get']];
       }
       if (command === 'workload_management_request') {
         const { method, params } = args;
         fixture.requests.push(args);
         if (method === 'inventory') return { outcome: 'success', result: { rows: fixture.inventory } };
-        const plan = { base_archive: 'C:\\exports\\base.zip', collision: true, strategies: ['overwrite', 'numbered'] };
+        const plan = { base_archive: fixture.baseArchive ?? 'C:\\exports\\base.zip',
+          collision: true, strategies: ['overwrite', 'numbered'] };
         if (method === 'export.start') {
           if (fixture.holdStart) await new Promise(resolve => { fixture.releaseStart = resolve; });
           if (fixture.collision && !params.strategy) return { outcome: 'decision_required', result: plan };
@@ -217,7 +218,7 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     const id = await activeFixtureSession(page);
     const row = page.locator('.runner-row').first();
     const menu = await openTabMenu(row);
-    const exportItem = menu.getByRole('menuitem', { name: 'Export Recent Workload' });
+    const exportItem = menu.getByRole('menuitem', { name: /Export Recent Workload/ });
     await expect(exportItem).toHaveCount(0);
     await page.keyboard.press('Escape');
     await publishExportWork(page, id, 1, 'active', {
@@ -290,50 +291,64 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     await configure(page);
     await create(page);
     const id = await activeFixtureSession(page);
-    const scope = { kind: 'task-run', project: { owner: 'Project', project: 'Exact' } };
-    const workload = { kind: 'task-run', identity: '17', target_folder: 'canonical-target', role_id: '', run_id: '' };
-    await page.evaluate(async ({ id, scope, workload }) => {
+    const scope = { kind: 'task-run', project: { owner: 'Project', project: 'AgentRunnerHub' } };
+    const prior = { owner: 'Project', project: 'CoreLinkAction' };
+    const workload = { kind: 'task-run', identity: '572', target_folder: 'AgentRunnerHub', role_id: '', run_id: '' };
+    await page.evaluate(async ({ id, prior, scope, workload }) => {
       const fixture = window.__nativeFixture, runner = fixture.sessions.get(id);
-      window.exportFixture.inventory = [{ workload: { ...workload, identity: '16' } }, { workload }];
+      window.exportFixture.inventory = [
+        { workload: { ...workload, target_folder: prior.project }, origin: prior },
+        { workload, origin: scope.project },
+      ];
+      for (const project of [prior, scope.project]) {
+        runner.feature.config.targets.push({ id: 'project:' + project.project, ...project });
+      }
       runner.feature.config.current.run_mode = 'task-run';
-      runner.feature.config.current.target = 'project:Exact';
+      runner.feature.config.current.target = 'project:CoreLinkAction';
       runner.connectedRecovery = { runMode: 'task-run', disposition: 'completed', ineligible: true,
-        reference: { version: 1, family: 'task-run', repository_namespace: 'project-original',
-          task_number: '16', task_workload_id: 'task-a' } };
+        reference: { version: 1, family: 'task-run', repository_namespace: 'project-f60cea7023778d66b16f0f10',
+          task_number: '72', task_workload_id: 'task-a' } };
       await fixture.publish(id);
       const reply = fixture.connectedRecovery(runner);
       fixture.notify(id, 'recovery.changed', { ...reply,
         lifecycle: { ...reply.lifecycle, terminal: true } });
-    }, { id, scope, workload });
+    }, { id, prior, scope, workload });
     const taskA = { run_mode: 'task-run', terminal: true, outcome: 'succeeded', work_id: { kind: 'task', id: 'task-a' } };
     const taskB = { run_mode: 'task-run', observation_id: 'terminal:2', work_id: { kind: 'task', id: 'task-b' } };
     await publishExportWork(page, id, 2, 'succeeded', taskA);
     const row = page.locator('.runner-row').first();
     const menu = await openTabMenu(row);
-    const exportItem = menu.getByRole('menuitem', { name: 'Export Recent Workload' });
-    await expect(exportItem).toBeVisible();
-    await publishExportWork(page, id, 3, 'instruction_admitted', { ...taskB, started_event_id: 0 });
-    await expect(exportItem).toBeVisible();
-    await publishExportWork(page, id, 4, 'active', { ...taskB, started_event_id: 4 });
+    const exportItem = menu.getByRole('menuitem', { name: /Export Recent Workload/ });
+    await expect(exportItem).toContainText('CoreLinkAction #72');
+    await publishExportWork(page, id, 3, 'instruction_admitted', { ...taskB, work_id: null, started_event_id: 0 });
+    await expect(exportItem).toContainText('CoreLinkAction #72');
+    await publishExportWork(page, id, 4, 'instruction_admitted', { ...taskB, started_event_id: 0 });
+    await page.evaluate(async id => {
+      const fixture = window.__nativeFixture, runner = fixture.sessions.get(id);
+      runner.feature.config.current.target = 'project:AgentRunnerHub';
+      await fixture.publish(id);
+    }, id);
     await expect(exportItem).toHaveCount(0);
     await publishExportWork(page, id, 1, 'active', { ...taskA, terminal: false, outcome: 'pending' });
     await expect(exportItem).toHaveCount(0);
+    await publishExportWork(page, id, 5, 'suspended', { ...taskB, started_event_id: 0, outcome: 'interrupted' });
     await page.evaluate(id => {
       const fixture = window.__nativeFixture, runner = fixture.sessions.get(id);
       runner.connectedRecovery = { ...runner.connectedRecovery, disposition: 'in_use', ineligible: false,
-        reference: { ...runner.connectedRecovery.reference, task_number: '17', task_workload_id: 'task-b' } };
+        reference: { ...runner.connectedRecovery.reference, repository_namespace: 'project-d095b183621fc82fa74029d3',
+          task_number: '572', task_workload_id: 'task-b' } };
       const reply = fixture.connectedRecovery(runner);
       fixture.notify(id, 'recovery.changed', { ...reply,
         lifecycle: { ...reply.lifecycle, ownership: 'in_use', terminal: false } });
     }, id);
-    await expect(exportItem).toBeVisible();
+    await expect(exportItem).toContainText('AgentRunnerHub #572');
     await exportItem.click();
     const panel = page.locator('.hub-operation-panel');
     const active = panel.locator('[data-status="running"]');
     await panel.locator('.operation-toggle').click();
     await expect(active).toBeVisible();
     const operationId = await active.getAttribute('data-operation-id');
-    await publishExportWork(page, id, 5, 'succeeded', { ...taskB, started_event_id: 4, terminal: true, outcome: 'succeeded' });
+    await publishExportWork(page, id, 6, 'succeeded', { ...taskB, started_event_id: 0, terminal: true, outcome: 'succeeded' });
     await publishExportWork(page, id, 2, 'succeeded', taskA);
     await page.evaluate(() => { window.exportFixture.rejectStart = true; });
     await tabAction(row, 'export');
@@ -348,6 +363,42 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     const requests = () => page.evaluate(() => window.exportFixture.requests.filter(({ method }) => method !== 'operations.get'));
     await expect.poll(requests).toMatchObject([{ method: 'inventory', params: { scope, view: 'export' } },
       ...Array.from({ length: 2 }, () => ({ method: 'export.start', params: { scope, workload } }))]);
+    const baseArchive = 'C:\\exports\\task-run-AgentRunnerHub-572.zip';
+    await page.evaluate(baseArchive => Object.assign(window.exportFixture, {
+      archive: baseArchive, baseArchive, rejectStart: false, collision: true, uniqueOperations: 1,
+    }), baseArchive);
+    await expect(active).toHaveCount(0);
+    await page.evaluate(() => { window.exportFixture.connectionId = 2; });
+    await tabAction(row, 'export');
+    const dialog = page.getByRole('dialog', { name: 'Export ZIP' });
+    await expect(dialog).toContainText('AgentRunnerHub #572');
+    await expect(dialog).toContainText(baseArchive);
+    const captured = await panel.locator('[data-operation-id]').getAttribute('data-operation-id');
+    await publishExportWork(page, id, 7, 'instruction_admitted', { ...taskB, observation_id: 'terminal:3',
+      started_event_id: 0, work_id: { kind: 'task', id: 'task-c' } });
+    await page.evaluate(async id => {
+      const fixture = window.__nativeFixture, runner = fixture.sessions.get(id);
+      runner.feature.config.current.target = 'project:CoreLinkAction';
+      runner.connectedRecovery.reference = { ...runner.connectedRecovery.reference,
+        repository_namespace: 'project-f60cea7023778d66b16f0f10', task_workload_id: 'task-c' };
+      window.exportFixture.archive = undefined;
+      await fixture.publish(id);
+      const reply = fixture.connectedRecovery(runner);
+      fixture.notify(id, 'recovery.changed', { ...reply,
+        lifecycle: { ...reply.lifecycle, ownership: 'in_use', terminal: false } });
+    }, id);
+    await dialog.getByRole('button', { name: 'Create Numbered Copy' }).click();
+    await expect(panel.locator('[data-operation-id]')).toHaveAttribute('data-operation-id', captured);
+    const archive = 'C:\\exports\\task-run-AgentRunnerHub-572-2.zip';
+    await page.evaluate(archive => { window.exportFixture.archive = archive; }, archive);
+    await expect.poll(() => page.evaluate(() => window.exportFixture.result)).toMatchObject({
+      archive, requestId: captured.split(':').at(-1), sourceTabName: 'Runner 1', outcome: 'success',
+    });
+    const submitted = await requests();
+    expect(submitted.filter(({ method }) => method === 'inventory').map(({ connectionId }) => connectionId)).toEqual([1, 2]);
+    expect(submitted.at(-1)).toMatchObject({ connectionId: 2, method: 'export.start', params: { scope, workload, strategy: 'numbered' } });
+    await openTabMenu(row);
+    await expect(exportItem).toContainText('CoreLinkAction #572');
   });
 
   test('Runner tab export keeps the active row through cancellation failure and acknowledgement', async ({ page }) => {

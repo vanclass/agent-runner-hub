@@ -3,7 +3,7 @@ import { WorkloadExportDialog } from './WorkloadExportDialog';
 import { workloadExportPresentation } from './WorkloadExportPresentation';
 import { useWorkloadExport } from './useWorkloadExport';
 import { useWorkloadOperations, type Activity } from './useWorkloadOperations';
-import { connectWorkloadExport, type ExportRequest } from './workloadManagement';
+import { connectWorkloadExport, exportSelectionLabel, type ExportRequest } from './workloadManagement';
 
 export function useHubWorkloadExport(revise: ReviseHubOperation) {
   const presentation = workloadExportPresentation('runner-tab', revise);
@@ -17,7 +17,7 @@ export function useHubWorkloadExport(revise: ReviseHubOperation) {
   async function exportRecent(root: string, { selection, ...source }: ExportRequest) {
     presentation.register(source.id, selection, source.sourceTabName);
     try {
-      await exports.prepare({ selection, source }, () => connectWorkloadExport(root));
+      await exports.prepare({ selection, source, label: exportSelectionLabel(selection) }, () => connectWorkloadExport(root));
     } catch { /* The export owner records request failures. */ }
   }
 

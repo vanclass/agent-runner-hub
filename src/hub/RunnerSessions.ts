@@ -1035,7 +1035,7 @@ export class RunnerSessions {
   };
   private lifecycle(event: RunnerLifecycleEvent) { this.lifecycleListeners.forEach(listener => listener(event)); }
   readonly navigation = new RunnerNavigation(() => this.changed());
-  readonly recentWork = new RecentRunnerWork();
+  readonly recentWork = new RecentRunnerWork(() => this.changed());
   private readonly sessions = new Map<string, RunnerSession>();
   private readonly listeners = new Set<() => void>();
   private readonly workListeners = new Set<(session: RunnerSession, attempt: WorkAttempt, settledSuccess: boolean, success?: WorkSuccess) => void>();

@@ -26,7 +26,12 @@ export const workloadActionWindow = { kind: 'WebviewWindow', label: workloadWind
 export type Page = 'manage' | 'export' | 'cleanup' | Action;
 export type DiscoveryFilter = 'history' | Action | 'cleanup';
 export type ExportSelection = { selector: Selector & { workload: Identity } }
-  | { scope: { kind: 'task-run'; project: Target }; taskNumber: string };
+  | { scope: { kind: 'task-run'; project: Target }; taskNumber: string; repositoryNamespace: string; workloadId: string };
+export function exportSelectionLabel(selection: ExportSelection) {
+  if ('taskNumber' in selection) return `${selection.scope.project.project} #${selection.taskNumber}`;
+  const { workload, scope } = selection.selector;
+  return scope.kind === 'subagent-run' ? `${scope.role_id} / ${workload.identity}` : workload.identity;
+}
 export type ExportRequest = { id: string; selection: ExportSelection; sourceTabName: string };
 export type Destination = { page: Page };
 export type Target = { owner: 'Workspace' | 'Project'; project: string | null };

@@ -16,7 +16,7 @@ Advertised methods and scope capabilities govern which controls the window offer
 
 Open Export Folder and scoped Cleanup controls are in the toolbar. Cleanup retains default and extended decisions and applicable Project cancellation. Opening either an export or workload folder successfully leaves the management log unchanged. Native opener errors remain visible and are recorded in the log.
 
-The [Runner tab action](runner_terminals.md#recent-workload-export) sends the identity captured at invocation to the [shared export workflow](../../src/hub/useWorkloadExport.ts). Task Run uses the captured Target and exact task number to select a unique canonical export inventory row, including `target_folder`, and reuses that exact selector in memory. Other modes pass the exact selector directly. Manual export passes its selected inventory row and asks for confirmation before starting.
+The [Runner tab action](runner_terminals.md#recent-workload-export) sends the captured identity and installation to the [shared export workflow](../../src/hub/useWorkloadExport.ts). Task Run resolves the captured identity in the exact Target's export inventory and requires one matching row, including its canonical `target_folder`. Hub reuses that selector for the same identity on the originating management connection. Other modes pass the exact selector directly. Manual export passes its selected inventory row and asks for confirmation before starting.
 
 Tab export submits directly to Runner. A collision response opens the [shared export dialog](../../src/hub/WorkloadExportDialog.tsx) in the initiating WebView. Overwrite and numbered copy apply to the original selector and connection. Closing the dialog abandons the decision without publishing an archive.
 

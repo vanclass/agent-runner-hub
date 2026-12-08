@@ -248,10 +248,10 @@ export function installRunnerTransport({ freshTarget, referenceOptions }, native
         if (session.inputReady) await session.inputReady;
         const current = session.feature?.config.current;
         if (current && session.control.observation) {
+          const registered = session.feature.config.targets.find(target => target.id === current.target);
           const target = current.target === '' ? { binding_state: 'unset', owner: '', project: '' }
-            : current.target === 'workspace' ? { binding_state: 'bound', owner: 'Workspace', project: '' }
-              : current.target === 'project:Exact' ? { binding_state: 'bound', owner: 'Project', project: 'Exact' }
-                : { binding_state: 'unavailable', owner: '', project: '' };
+            : registered ? { binding_state: 'bound', owner: registered.owner, project: registered.project }
+              : { binding_state: 'unavailable', owner: '', project: '' };
           Object.assign(session.control.observation, { run_mode: current.run_mode, target,
             session_config: session.feature.config.configuration() });
           Object.assign(session.control.observation.selection, { agent_id: current.account.agent_id, account: current.account.profile_name,

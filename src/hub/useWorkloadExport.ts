@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import type { Activity, useWorkloadOperations } from './useWorkloadOperations';
+import { same } from './runnerConfigContract';
 import {
   workloadResult, WorkloadRequestError, type ExportPlan, type ExportSelection, type Inventory,
   type WorkloadLink, type Selector, type Identity,
@@ -16,7 +17,7 @@ type Operations = Pick<ReturnType<typeof useWorkloadOperations>, 'run' | 'local'
 
 async function resolveTask(origin: WorkloadLink, { scope, taskNumber }: Extract<ExportSelection, { taskNumber: string }>): Promise<ExactSelector> {
   const inventory = await workloadResult<Inventory>(origin.id, 'inventory', { scope, view: 'export' });
-  const matches = inventory.rows.filter(({ workload }) => workload.kind === 'task-run'
+  const matches = inventory.rows.filter(({ workload, origin: target }) => same(target, scope.project) && workload.kind === 'task-run'
     && workload.identity === taskNumber && typeof workload.target_folder === 'string' && workload.target_folder.trim());
   if (matches.length !== 1) throw unavailable('WORKLOAD_SELECTION_UNAVAILABLE');
   return { scope, workload: matches[0].workload };
@@ -33,7 +34,7 @@ export function useWorkloadExport({ run, local }: Operations) {
 
   function exactSelection(origin: WorkloadLink, selection: ExportSelection) {
     if ('selector' in selection) return Promise.resolve(selection.selector);
-    const key = JSON.stringify([selection.scope, selection.taskNumber]);
+    const key = JSON.stringify([origin.id, selection]);
     let exact = taskSelectors.current.get(key);
     if (!exact) {
       exact = resolveTask(origin, selection).catch(error => {

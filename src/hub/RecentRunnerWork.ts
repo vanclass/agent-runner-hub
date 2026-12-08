@@ -15,6 +15,8 @@ type Recent = {
   generation: number;
   start: number;
   event: number;
+  terminal?: boolean;
+  connectedKey?: string;
   mode: string;
   target?: Target;
   selection?: ExportSelection;
@@ -33,16 +35,27 @@ function issueSelection(id: string): ExportSelection | undefined {
     workload: { kind: 'issue_runs', identity: id, target_folder: '', role_id: '', run_id: '' } } };
 }
 
-function exportSelection(work: WorkObservation, target?: Target, reference?: RecoveryReference,
+function taskSelection(target: Target, reference: Extract<RecoveryReference, { family: 'task-run' }>): ExportSelection | undefined {
+  if (/^[1-9][0-9]*$/.test(reference.task_number) && reference.repository_namespace)
+    return { scope: { kind: 'task-run', project: target }, taskNumber: reference.task_number,
+      repositoryNamespace: reference.repository_namespace, workloadId: reference.task_workload_id };
+}
+
+function directSelection(identity: string): ExportSelection {
+  return { selector: { scope: { kind: 'direct-run' },
+    workload: { kind: 'direct-run', identity, target_folder: '', role_id: '', run_id: '' } } };
+}
+
+function subagentSelection(role: string, name: string, run: string): ExportSelection {
+  return { selector: { scope: { kind: 'subagent-run', role_id: role },
+    workload: { kind: 'subagent-run', identity: name, target_folder: '', role_id: role, run_id: run } } };
+}
+
+function exportSelection(work: WorkObservation, reference?: RecoveryReference,
   runnerSessionId?: string | null): ExportSelection | 'conflict' | undefined {
   const id = work.work_id;
   if (!id?.id.trim()) return;
   switch (work.run_mode) {
-    case 'task-run':
-      if (id.kind === 'task' && target && reference?.family === 'task-run' && reference.task_workload_id === id.id
-        && /^[1-9][0-9]*$/.test(reference.task_number))
-        return { scope: { kind: 'task-run', project: target }, taskNumber: reference.task_number };
-      return;
     case 'pure-direct-run':
     case 'direct-run': {
       if (id.kind !== 'direct_turn') return;
@@ -51,81 +64,178 @@ function exportSelection(work: WorkObservation, target?: Target, reference?: Rec
       const original = id.original_session_id;
       if (original?.trim() && verified && original !== verified) return 'conflict';
       const identity = original?.trim() ? original : verified ?? runnerSessionId;
-      if (identity?.trim()) return { selector: { scope: { kind: 'direct-run' },
-        workload: { kind: 'direct-run', identity, target_folder: '', role_id: '', run_id: '' } } };
+      if (identity?.trim()) return directSelection(identity);
       return;
     }
     case 'issue-run':
       return id.kind === 'issue' ? issueSelection(id.id) : undefined;
     case 'subagent-run':
       if (id.kind === 'subagent_turn' && id.role_id?.trim() && id.workload_name?.trim())
-        return { selector: { scope: { kind: 'subagent-run', role_id: id.role_id },
-          workload: { kind: 'subagent-run', identity: id.workload_name, target_folder: '', role_id: id.role_id, run_id: id.id } } };
+        return subagentSelection(id.role_id, id.workload_name, id.id);
       return;
+  }
+}
+
+function allocated(work: WorkObservation) {
+  if (work.admission !== 'admitted' || !work.work_id?.id.trim()) return false;
+  const id = work.work_id;
+  switch (work.run_mode) {
+    case 'task-run': return id.kind === 'task';
+    case 'issue-run': return id.kind === 'issue';
+    case 'direct-run':
+    case 'pure-direct-run': return id.kind === 'direct_turn';
+    case 'subagent-run': return id.kind === 'subagent_turn' && !!id.role_id?.trim() && !!id.workload_name?.trim();
+    default: return false;
   }
 }
 
 export class RecentRunnerWork {
   private readonly tabs = new Map<string, Recent>();
+  private readonly allocationOrder = new WeakMap<WorkAttempt, number>();
+  private readonly namespaces = new Map<string, string | undefined>();
+
+  constructor(private readonly changed: () => void = () => {}) {}
+
+  private taskTargetMatches(target: Target, namespace: string) {
+    // Historical connected references can carry an older storage namespace.
+    if (target.owner === 'Workspace') return namespace === 'workspace-agent-workspace';
+    if (!/^project-[0-9a-f]{24}$/.test(namespace)) return true;
+    const project = target.project!;
+    if (!this.namespaces.has(project)) {
+      this.namespaces.set(project, undefined);
+      const digest = crypto.subtle?.digest('SHA-256', new TextEncoder().encode(project));
+      void digest?.then(bytes => {
+        const hash = Array.from(new Uint8Array(bytes, 0, 12), byte => byte.toString(16).padStart(2, '0')).join('');
+        this.namespaces.set(project, `project-${hash}`);
+        this.changed();
+      }).catch(() => {});
+    }
+    return this.namespaces.get(project) === namespace;
+  }
+
+  private order(attempt: WorkAttempt, control: WorkEvidence, work: WorkObservation) {
+    if (attempt.notSent || attempt.issueFollowup || isInputAttempt(attempt)
+      || attempt.identity.session !== control.sessionId
+      || attempt.identity.generation !== control.snapshot.features?.generation) return 0;
+    if (!allocated(work) && !control.work.hasConfirmedStart(attempt)) return 0;
+    // Updates and later starts keep the allocation's original place in this connection.
+    const order = this.allocationOrder.get(attempt) ?? workStartOrder(work);
+    this.allocationOrder.set(attempt, order);
+    return order;
+  }
 
   observe(tab: string, attempt: WorkAttempt, control: WorkEvidence, root: string) {
     const work = attempt.work;
-    if (!work || attempt.notSent || attempt.issueFollowup || isInputAttempt(attempt)) return;
+    const start = work && this.order(attempt, control, work);
+    if (!work || !start) return;
     const { session, generation } = attempt.identity;
-    if (session !== control.sessionId || generation !== control.snapshot.features?.generation) return;
     const previous = this.tabs.get(tab);
-    const sameConnection = previous?.session === session && previous.generation === generation;
+    const sameConnection = previous?.root === root && previous.session === session && previous.generation === generation;
     const key = workKey(attempt, work);
     const observation = control.observationFresh ? control.snapshot.observation : undefined;
-    const started = control.work.hasConfirmedStart(attempt)
-      || !!observation && control.work.hasIssueExecutionStart(attempt, observation);
     const reference = control.recovery.connectedReference;
-    const sameWork = sameConnection
-      ? previous.observation === work.observation_id && (previous.key === key || !previous.identified)
-      : started && !!previous?.identified && previous.key === key && previous.mode === work.run_mode;
+    const sameWork = previous?.root === root && previous.mode === work.run_mode && (
+      sameConnection && previous.observation === work.observation_id && (previous.key === key || !previous.identified)
+      || previous.key === key && previous.identified && (!sameConnection || previous.observation === undefined));
     const retained = sameWork ? previous : undefined;
-    if (!retained && !started) return;
-    const start = workStartOrder(work);
     if (sameConnection && (sameWork ? work.event_id < previous.event : start <= previous.start)) return;
 
     const mode = retained?.mode ?? work.run_mode;
-    const target = retained?.target ?? (observation?.run_mode === mode ? boundTarget(observation) : undefined);
+    const liveTarget = observation?.run_mode === mode ? boundTarget(observation) : undefined;
+    let target = retained?.target ?? liveTarget;
     const selection = retained?.selection;
+    const task = work.work_id?.kind === 'task' && reference?.family === 'task-run'
+      && reference.task_workload_id === work.work_id.id ? reference : undefined;
+    if (task && !selection && liveTarget && this.taskTargetMatches(liveTarget, task.repository_namespace)
+      && (!target || !this.taskTargetMatches(target, task.repository_namespace))) target = liveTarget;
     // An exact retained Direct selector already supplies the session identity.
-    const resolved = exportSelection(work, target, reference,
-      selection ? undefined : control.snapshot.runnerSessionId);
+    const resolved = mode === 'task-run'
+      ? task && target && this.taskTargetMatches(target, task.repository_namespace) ? taskSelection(target, task) : undefined
+      : exportSelection(work, reference, selection ? undefined : control.snapshot.runnerSessionId);
     const conflicted = retained?.conflicted === true || mode !== work.run_mode || resolved === 'conflict'
       || !!(selection && resolved && !same(selection, resolved));
     this.tabs.set(tab, { root, key, identified: work.work_id !== null, observation: work.observation_id, session, generation,
+      terminal: work.terminal,
+      connectedKey: sameConnection ? previous.connectedKey : undefined,
       runInvocation: sameConnection ? previous.runInvocation : undefined,
-      start: sameConnection && sameWork ? previous.start : start, event: work.event_id, mode, target, conflicted,
+      start: sameConnection && sameWork ? Math.max(previous.start, start) : start, event: work.event_id, mode, target, conflicted,
       selection: conflicted ? undefined : selection ?? resolved });
   }
 
   reconcile(tab: string, control: WorkEvidence, root: string) {
-    const recent = this.tabs.get(tab);
     // Inventory observations and identity evidence can arrive after the original Work event.
     const observation = control.observationFresh ? control.snapshot.observation : undefined;
     let latest: WorkAttempt | undefined;
     let latestStart = 0;
     for (const attempt of control.work.presentedAttempts) {
       const work = attempt.work;
-      if (!work || attempt.notSent || attempt.issueFollowup) continue;
-      const start = workStartOrder(work);
-      if (start > latestStart && (control.work.hasConfirmedStart(attempt)
-        || observation && control.work.hasIssueExecutionStart(attempt, observation))) {
+      const start = work && this.order(attempt, control, work);
+      if (start && start > latestStart) {
         latest = attempt;
         latestStart = start;
       }
     }
     if (latest) this.observe(tab, latest, control, root);
-    if (recent && recent.session === control.sessionId && recent.generation === control.snapshot.features?.generation) {
-      const retained = control.work.attempts.find(item => item.work?.observation_id === recent.observation);
-      if (retained && retained !== latest) this.observe(tab, retained, control, root);
-    }
+    if (observation?.run_mode === 'subagent-run') this.observeSubagent(tab, control, observation.subagent_run, root, latestStart);
+    else if (observation) this.observeConnected(tab, control, observation, root, latestStart);
     const execution = observation?.run_mode === 'issue-run' ? observation.issue_run_execution : undefined;
     if (execution?.schema_version === 'issue-run-execution-v1' && execution.issue_run_id)
       this.observeIssueRun(tab, control, execution, root);
+  }
+
+  private observeSubagent(tab: string, control: WorkEvidence, live: RunnerObservation['subagent_run'], root: string, start: number) {
+    const session = control.sessionId, generation = control.snapshot.features?.generation;
+    if (!session || generation === undefined || !live?.runner_session_id || live.runner_session_id !== control.snapshot.runnerSessionId
+      || !live.role_id?.trim() || !live.workload_name?.trim() || !live.subagent_run_id.trim() || !live.invocation_id.trim()) return;
+    const key = JSON.stringify(['subagent_turn', live.subagent_run_id, live.invocation_id]);
+    const selection = subagentSelection(live.role_id, live.workload_name, live.subagent_run_id);
+    const current = this.tabs.get(tab);
+    const sameConnection = current?.root === root && current.session === session && current.generation === generation;
+    if (current?.root === root && same(current.selection, selection)) return;
+    const connectedKey = JSON.stringify(['subagent_turn', live.subagent_run_id, '']);
+    if (sameConnection && current.observation && (current.connectedKey === connectedKey || !current.selection
+      || current.mode !== 'subagent-run' && !current.terminal
+      || control.work.presentedAttempts.some(attempt => attempt.work?.work_id?.kind === 'subagent_turn'
+        && attempt.work.work_id.id === live.subagent_run_id))) return;
+    this.tabs.set(tab, { root, key, mode: 'subagent-run', session, generation, identified: true,
+      start, event: 0, connectedKey, conflicted: false, selection });
+  }
+
+  private observeConnected(tab: string, control: WorkEvidence, observation: RunnerObservation, root: string, start: number) {
+    const { connectedReference: reference, connectedLifecycle: lifecycle, connectedRunMode, outcome } = control.recovery;
+    const session = control.sessionId, generation = control.snapshot.features?.generation;
+    if (!session || generation === undefined || !reference || (lifecycle?.terminal && outcome !== 'recovered')
+      || (!lifecycle && outcome !== 'recovered')) return;
+    const mode = observation.run_mode;
+    if (connectedRunMode !== mode) return;
+    const target = mode === 'task-run' ? boundTarget(observation) : undefined;
+    const selection = reference.family === 'task-run' && target && this.taskTargetMatches(target, reference.repository_namespace)
+      ? taskSelection(target, reference)
+      : reference.family === 'issue-run' && mode === 'issue-run' ? issueSelection(reference.issue_run_id)
+      : reference.family === 'direct-run' && (mode === 'direct-run' || mode === 'pure-direct-run')
+        ? directSelection(reference.session_id) : undefined;
+    if (!selection && !(reference.family === 'task-run' && target)) return;
+    const key = reference.family === 'task-run' ? JSON.stringify(['task', reference.task_workload_id, ''])
+      : reference.family === 'issue-run' ? JSON.stringify(['issue', reference.issue_run_id, ''])
+      : JSON.stringify(['direct_turn', reference.source_exec_run_id, '']);
+    const current = this.tabs.get(tab);
+    const sameConnection = current?.root === root && current.session === session && current.generation === generation;
+    if (sameConnection && current.key !== key) {
+      if (current.connectedKey === key) return;
+      if (outcome !== 'recovered' && (!current.terminal || !current.selection
+        || control.work.presentedAttempts.some(attempt => attempt.work && workKey(attempt, attempt.work) === key))) return;
+    }
+    if (current?.root === root && current.key === key && current.selection) {
+      if (!same(current.selection, selection)) return;
+      if (sameConnection) {
+        current.connectedKey = key;
+        return;
+      }
+    }
+    if (sameConnection && current.key === key && current.observation) return;
+    this.tabs.set(tab, { root, key, mode, target, session, generation, identified: true,
+      start, event: 0, connectedKey: key, conflicted: false, selection,
+      runInvocation: sameConnection ? current.runInvocation : undefined });
   }
 
   private observeIssueRun(tab: string, control: WorkEvidence,
@@ -137,7 +247,7 @@ export class RecentRunnerWork {
     const selection = issueSelection(run.issue_run_id);
     if (!selection) return;
     const current = this.tabs.get(tab);
-    const sameConnection = current?.session === session && current.generation === generation;
+    const sameConnection = current?.root === root && current.session === session && current.generation === generation;
     if (sameConnection) {
       if ((current.runInvocation ?? 0) >= run.invocation_request_id) return;
       current.runInvocation = run.invocation_request_id;

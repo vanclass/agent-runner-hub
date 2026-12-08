@@ -207,6 +207,9 @@ export class RunnerRecovery {
     const reference = this.verifiedContext?.reference;
     return !this.dirty && same(reference, this.saved?.reference) ? reference : undefined;
   }
+  get connectedRunMode() {
+    return this.connectedReference ? this.verifiedContext?.runMode : undefined;
+  }
   get connectedLifecycle() {
     const lifecycle = this.verifiedLifecycle;
     return lifecycle && same(lifecycle.reference, this.connectedReference) ? lifecycle : undefined;
