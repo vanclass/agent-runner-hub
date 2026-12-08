@@ -268,6 +268,28 @@ async function observeLogViewport(hub) {
   return { historicalViewport: top.viewportY, latestReached: true, retainedMatchVisible: true, layoutPreserved: true };
 }
 
+async function observeSubmissionViewport(hub, action, submit) {
+  const { terminal, browser } = hub;
+  const latest = '.runner-log-latest';
+  await terminal.scroll('top');
+  const before = await terminal.buffer();
+  assert.equal(before.viewportY, 0);
+  assert.ok(before.baseY > 0);
+  await hub.wait(() => hub.dom.state(latest), 'Historical viewport did not offer Jump to latest log');
+  await submit();
+  let after;
+  await hub.wait(async () => {
+    after = await terminal.buffer();
+    if (after.viewportY !== after.baseY || await hub.dom.state(latest)) return false;
+    const tail = after.visible.trimEnd().split('\n').at(-1).replace(/\s/g, '');
+    return tail && await browser.execute(text => document.querySelector('.xterm-rows')
+      ?.textContent.replace(/\s/g, '').includes(text), tail);
+  }, action + ' did not show the latest log and resume following');
+  assert.notEqual(after.visible, before.visible);
+  return { before: { viewportY: before.viewportY, baseY: before.baseY, visible: before.visible },
+    after: { viewportY: after.viewportY, baseY: after.baseY, visible: after.visible } };
+}
+
 async function observeTrackPaging(hub) {
   const { browser, terminal } = hub;
   const { baseY, rows } = await terminal.buffer();
@@ -356,7 +378,16 @@ export function terminalCommands(runnerRoot, displayed = false) {
       assert.ok(canonical.text.includes('/troubleshoot'));
       const normalize = text => text.replace(/\s/g, '');
       assert.ok(normalize(publication.full).includes(normalize(canonical.text)), 'Canonical durable output is physically present in full xterm buffer');
-      const errorReceipt = await command('/files __hub_invalid_argument__');
+      const submissions = displayed ? undefined : {};
+      if (submissions) {
+        submissions.terminalEnter = await observeSubmissionViewport(hub, 'Terminal Enter',
+          () => hub.dom.key('.terminal-host textarea', 'Enter', { code: 'Enter', keyCode: 13 }));
+        submissions.emptyComposer = await observeSubmissionViewport(hub, 'Empty composer Enter', () => hub.submit('runner'));
+      }
+      let errorReceipt;
+      const submitCommand = async () => { errorReceipt = await command('/files __hub_invalid_argument__'); };
+      if (submissions) submissions.command = await observeSubmissionViewport(hub, 'Runner command', submitCommand);
+      else await submitCommand();
       assert.ok(['rejected', 'failure'].includes(errorReceipt.state), JSON.stringify(errorReceipt));
       assert.match(errorReceipt.code ?? '', /^(RUNNER_COMMAND_USAGE_INVALID|UNKNOWN_SLASH_BLOCKED_BY_STATE)$/);
       await hub.wait(async () => normalize((await terminal.buffer()).full).includes(errorReceipt.code),
@@ -364,6 +395,13 @@ export function terminalCommands(runnerRoot, displayed = false) {
       const after = await terminal.buffer();
       assert.ok(after.full.includes('/troubleshoot'), 'Help remains after subsequent error output');
       assert.ok(normalize(after.full).includes(errorReceipt.code));
+      if (submissions) {
+        await hub.wait(async () => normalize((await terminal.buffer()).visible).includes(errorReceipt.code),
+          'The command output did not follow after returning to the latest log');
+        const { visible, viewportY, baseY } = await terminal.buffer();
+        assert.equal(viewportY, baseY);
+        submissions.commandOutput = { viewportY, baseY, visible };
+      }
       const logViewport = await observeLogViewport(hub);
       const trackPaging = await observeTrackPaging(hub);
       const scroll = await hub.terminal.scroll('top');
@@ -391,7 +429,7 @@ export function terminalCommands(runnerRoot, displayed = false) {
       if (displayed) return { tab, session: connection.session, generation: connection.generation,
         help: helpReceipt.state, rejection: errorReceipt.code, logViewport, trackPaging, scroll, editors };
       return { connection, startup, idleChromeRows: 0, beforeHelp, helpReceipt, partialReceipt, disabledReceipt,
-        publication, canonical, errorReceipt, after, logViewport, trackPaging, scroll, editors };
+        publication, canonical, errorReceipt, after, logViewport, trackPaging, scroll, editors, submissions };
     },
     async observe(browser) {
       const hub = new HubActions(browser);

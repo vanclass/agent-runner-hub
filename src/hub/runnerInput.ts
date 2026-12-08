@@ -30,7 +30,8 @@ export class RunnerInput {
   private textareaBound = false;
 
   constructor(private readonly terminal: Terminal, private readonly send: (text: string) => void, changed: () => void,
-    handleLogKey: (event: KeyboardEvent) => boolean, private readonly failed: (reason: unknown) => void) {
+    handleLogKey: (event: KeyboardEvent) => boolean, jumpToLatest: () => void,
+    private readonly failed: (reason: unknown) => void) {
     // xterm 6's public onData merges user bytes and parser replies.
     // Keep the origin flag so protocol-shaped paste cannot be accepted as a reply.
     const core = (terminal as unknown as { _core: { coreService: {
@@ -55,6 +56,11 @@ export class RunnerInput {
     };
     this.disposables = [
       { dispose: () => { core.triggerDataEvent = original; } },
+      terminal.onKey(({ key, domEvent }) => {
+        if (key === enter && domEvent.key === 'Enter' && !domEvent.shiftKey && !domEvent.ctrlKey
+          && !domEvent.altKey && !domEvent.metaKey && !domEvent.isComposing && domEvent.keyCode !== 229)
+          jumpToLatest();
+      }),
       terminal.parser.registerCsiHandler({ prefix: '?', final: 'h' }, params => {
         if (params.includes(9001)) { this.win32 = true; changed(); }
         return params.length === 1 && params[0] === 9001;
