@@ -645,6 +645,22 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       }
       const browse = registration + ' ' + entry('__project_folder__') + ' button';
       const folderId = folder => 'path:' + Buffer.from(folder.toLowerCase()).toString('hex');
+      const registrationBack = registration + ' > button:last-child';
+      async function expectFocus(selector) {
+        try {
+          await hub.wait(() => browser.execute(value => document.activeElement.matches(value), selector),
+            'Registration did not restore focus to ' + selector);
+        } catch (error) {
+          const state = await browser.execute(value => {
+            const active = document.activeElement;
+            const target = document.querySelector(value);
+            return { tag: active?.tagName, entry: active?.closest('[data-entry-id]')?.dataset.entryId,
+              screen: active?.closest('[data-registration-screen]')?.dataset.registrationScreen,
+              target: !!target, enabled: target?.matches(':enabled') };
+          }, selector);
+          throw new Error(error.message + ' ' + JSON.stringify(state), { cause: error });
+        }
+      }
       async function browseExisting(checkBack = false) {
         await typeField('__link_project_id__', 'linked');
         await typeField('project.metadata.product_name', 'Fixture Display');
@@ -654,23 +670,44 @@ export function projectManagementCase(installed, isolated = true, partial = fals
         if (checkBack) {
           const info = await registrationStep('.project-wizard:not([hidden]) [data-step="1"]');
           assert.equal(info.phase, 'link_existing_project_information');
+          await expectFocus(field('__link_project_id__'));
           assert.equal(info.project_id, 'linked');
           assert.equal((await hub.dom.state('.project-wizard:not([hidden]) [data-step="6"]')).disabled, true,
             'The unreached Link step became available');
           await selectRegistration('continue');
         }
+        assert.equal((await hub.dom.state(continueInline)).disabled, true);
         await typeField('__project_folder__', 'missing-registration-fixture');
         await registrationStep(continueInline, false, 'failed');
-        assert.equal(await browser.execute(selector => document.activeElement.matches(selector), field('__project_folder__')), true);
+        await expectFocus(field('__project_folder__'));
+        await typeField('__project_folder__', '');
+        await registrationStep(continueInline, false, 'failed');
+        await expectFocus(field('__project_folder__'));
+        await typeField('__project_folder__', 'missing-registration-fixture');
         assert.equal((await hub.dom.state(field('__project_folder__'))).value, 'missing-registration-fixture');
         await registrationStep(browse);
+        await click(browse);
+        await expectFocus(field('__project_folder__'));
+        assert.equal((await hub.dom.state(field('__project_folder__'))).value, 'missing-registration-fixture');
+        await click(browse);
         await selectRegistration(folderId(path.join(installation.root, 'sources')));
         const view = await selectRegistration(folderId(path.join(installation.root, 'sources', 'Existing')));
         assert.equal(await fs.realpath(view.directory), await fs.realpath(path.join(installation.root, 'sources', 'Existing')));
         assert.equal((await hub.dom.state(field('__project_folder__'))).value, 'missing-registration-fixture');
-        if (checkBack) return selectRegistration('current');
         await typeField('__project_folder__', 'sources/Existing');
-        return registrationStep(continueInline);
+        const advanced = await registrationStep(continueInline);
+        const returned = await registrationStep(registrationBack);
+        assert.equal(returned.phase, 'link_existing_project_folder');
+        assert.equal((await hub.dom.state(field('__project_folder__'))).value, returned.project_folder);
+        await expectFocus(field('__project_folder__'));
+        const resumed = await registrationStep(continueInline);
+        assert.equal(resumed.phase, advanced.phase);
+        if (!checkBack) return resumed;
+        await registrationStep(registrationBack);
+        await click(browse);
+        const selected = await selectRegistration('current');
+        await expectFocus(registration + ' h2');
+        return selected;
       }
       async function checkRegistrationList() {
         const list = (await request(browser, 'projects.list')).result.projects;
@@ -715,9 +752,14 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       assert.equal((await registrationView()).interaction_id, input.interaction_id);
       assert.equal((await hub.dom.state(field('__project_id__'))).value, 'fresh-project');
       await registrationStep(browse);
-      await registrationInput('create_directory', 'test-repository');
+      await selectRegistration('create_directory');
+      await expectFocus(registration + ' .management-input input');
+      await hub.dom.changeValue(registration + ' .management-input input', 'test-repository');
+      await registrationStep(registration + ' form button[type="submit"]');
+      await expectFocus(registration + ' ' + entry('create_directory') + ' button');
       assert.ok((await fs.stat(path.join(installation.root, 'test-repository'))).isDirectory());
-      await registrationStep(registration + ' > button:last-child');
+      await registrationStep(registrationBack);
+      await expectFocus(field('__project_folder__'));
       assert.equal((await hub.dom.state(field('__project_folder__'))).value, 'test-repository');
       await selectRegistration('continue');
       await selectRegistration('type:General');
@@ -726,6 +768,7 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       await hub.wait(() => browser.execute(selector =>
         document.querySelector(selector)?.dataset.registrationScreen === 'new_project_information', registration),
       'New Project did not follow multiple Runner Back transitions');
+      await expectFocus(field('__project_id__'));
       assert.equal((await registrationView()).project_id, 'fresh-project');
       await selectRegistration('continue');
       await selectRegistration('continue');
@@ -867,7 +910,9 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       assert.equal(managementProcess.presence, 'alive');
       const log = await projectLog(browser, 5);
       return { operation: operation.request_id, managementProcess: managementProcess.identity, retainedDraft: retained,
-        projects: list.length, log, externalService: 'scripted GitHub and local bare Git peer' };
+        projects: list.length, log, externalService: 'scripted GitHub and local bare Git peer',
+        registration: { acceptedFolderAfterBack: ['link', 'reconnect'], focus: ['Back', 'Browse completion',
+          'Browse cancellation', 'rejected folder', 'scalar entry', 'scalar completion'] } };
     },
   });
 }

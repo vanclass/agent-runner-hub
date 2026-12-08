@@ -59,6 +59,8 @@ export function useRegistrationInformation(view: RegistrationView, edit: Registr
   const fields = entries.filter(entry => !!field(entry) &&
     (entry.id !== folderAction || (isLinkedFolder && 'project_folder' in view)));
   const folder = fields.find(entry => stagedValue(entry) === folderId);
+  const acceptedFolder = isLinkedFolder && folder && editable(folder) && !view.user_action
+    ? view.project_folder || undefined : undefined;
   const next = isInformation ? entries.find(entry => entry.id === 'continue') : undefined;
   const hasEdits = fields.some(entry => editable(entry) && draft[stagedValue(entry)] !== undefined);
   const inline = fields.length > 0;
@@ -108,6 +110,7 @@ export function useRegistrationInformation(view: RegistrationView, edit: Registr
     let current = view;
     try {
       const staged = fields.filter(entry => draft[stagedValue(entry)] !== undefined);
+      if (!staged.length && folder && acceptedFolder) staged.push(folder);
       // A rejected input still owns the interaction. Correct it before opening another field.
       const order = pendingInline
         ? [...staged.filter(entry => stagedValue(entry) === pendingId),
@@ -131,12 +134,15 @@ export function useRegistrationInformation(view: RegistrationView, edit: Registr
         }
         const input = inputFor(current, id);
         if (!input || (current.phase ?? current.screen) !== phase) { setIssue({ id }); return; }
-        const updated = await run(current, input.continuation, { value: draft[id] }, id);
+        const updated = await run(current, input.continuation, { value: draft[id] ?? acceptedFolder }, id);
         if (!updated) return;
         current = updated;
         if (isLinkedFolder && !current.project_folder) { setIssue({ id, unverified: true }); return; }
         clear(id);
-        if (current.closed || (current.phase ?? current.screen) !== phase) return;
+        if (current.closed || (current.phase ?? current.screen) !== phase) {
+          setBrowsing(false);
+          return;
+        }
         if (current.screen === phase) setSnapshot({ phase, entries: current.entries });
       }
       if (isInformation) {
@@ -158,8 +164,9 @@ export function useRegistrationInformation(view: RegistrationView, edit: Registr
       if (!current) return;
       if (isLinkedFolder && current.screen === linkFolder) {
         setBrowsing(value => pendingInline || !value);
+        return current;
       } else if (current.screen === newInformation && current.entries.some(entry => entry.id === folderId && editable(entry))) {
-        await run(current, 'registration.invoke', { action_id: folderId }, folderId);
+        return await run(current, 'registration.invoke', { action_id: folderId }, folderId);
       }
     } finally {
       finish();
@@ -174,6 +181,7 @@ export function useRegistrationInformation(view: RegistrationView, edit: Registr
         : updated.screen === newInformation)) {
         clear(folderId);
         setBrowsing(false);
+        return updated;
       }
     } finally {
       finish();
@@ -202,7 +210,7 @@ export function useRegistrationInformation(view: RegistrationView, edit: Registr
     productId, folderId, formLocked, working, browsing, pendingInline, visibleEntries,
     folderIssue: !inline && isLinkedFolder && view.screen === linkFolder,
     showContinue: inline && (!!next || isLinkedFolder),
-    canContinue: !formLocked && (isLinkedFolder ? hasEdits
+    canContinue: !formLocked && (isLinkedFolder ? hasEdits || !!acceptedFolder
       : !!next?.enabled || hasEdits || pendingInline),
     continueLabel: next?.label, advanceIssue, change, browse, continueRegistration,
     chooseFolder: (phase === newInformation && !!view.directory && !inline) || (isLinkedFolder && browsing)

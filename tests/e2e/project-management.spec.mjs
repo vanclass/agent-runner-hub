@@ -37,6 +37,12 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
       row('continue', 'Continue', { kind: 'continue', enabled: !!inlineValues['project.metadata.company_name'] }),
     ];
     const info = 'new_project_information';
+    const browseScalar = interactive === 'browse-scalar';
+    const createDirectory = row('create_directory', 'Create directory', { kind: 'path_action' });
+    const folderInput = { kind: 'input', continuation: 'registration.submit', types: ['string'],
+      setting_id: '__project_folder__', prompt: 'Folder path', required: true };
+    if (browseScalar) view = { ...view, screen: 'new_project_scalar', phase: info, directory: 'workspace',
+      entries: [createDirectory], user_action: folderInput };
     if (inline) view = { ...view, screen: info, phase: info, interaction_id: 'information',
       user_action: undefined, review_id: undefined, review: undefined, entries: inlineRows() };
     const wizardPhases = interactive === 'link-wizard'
@@ -144,6 +150,17 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
           case 'registration.invoke':
           case 'registration.submit':
           case 'registration.back':
+            if (browseScalar) {
+              if (params.interaction_id !== view.interaction_id) throw Error('Stale folder browser interaction');
+              const creating = params.action_id === 'create_directory';
+              const id = 'folder-browser-' + ++stepSequence;
+              view = { ...view, interaction_id: id, operation_id: id, entries: creating ? [] : [createDirectory],
+                user_action: creating ? { ...folderInput, prompt: 'Directory name' } : folderInput };
+              emit({ kind: 'event', record: { event: 'completion', operation_id: id, operation: { ...operation,
+                request_id: id, operation_id: id, action: creating ? params.action_id : 'submit',
+                terminal: true, state: 'completed', outcome: 'success' } } });
+              return response({ draft_id: view.draft_id, interaction_id: id, operation_id: id }, 'accepted');
+            }
             if (inline) {
               if (params.interaction_id !== view.interaction_id) throw Error('Stale inline interaction');
               const id = 'inline-' + ++stepSequence;
@@ -169,10 +186,21 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
               return response({ draft_id: 'draft', interaction_id: id, operation_id: id }, 'accepted');
             }
             if (wizard) {
-              phaseIndex += method === 'registration.back' ? -1 : 1;
+              const returning = method === 'registration.back' && phaseIndex === 2 && interactive === 'link-wizard';
+              if (params.action_id === '__folder_path__') {
+                view = { ...view, screen: 'link_existing_scalar', entries: [], user_action: { kind: 'input',
+                  continuation: 'registration.submit', types: ['string'], setting_id: '__project_folder__' } };
+              } else {
+                phaseIndex += method === 'registration.back' ? -1 : 1;
+                const phase = wizardPhases[phaseIndex];
+                const entries = returning ? [row('__folder_path__', 'Folder path', { kind: 'path_action',
+                  field: { id: '__project_folder__', type: 'string', editable: true, value: 'accepted-folder' } })]
+                  : [row('continue', 'Continue')];
+                if (returning) view = { ...view, project_folder: 'accepted-folder' };
+                view = { ...view, phase, screen: phase, entries, user_action: undefined };
+              }
               const id = 'step-' + ++stepSequence;
-              const phase = wizardPhases[phaseIndex];
-              view = { ...view, phase, screen: phase, interaction_id: id, operation_id: id };
+              view = { ...view, interaction_id: id, operation_id: id };
               emit({ kind: 'event', record: { event: 'completion', operation_id: id, draft_id: view.draft_id,
                 interaction_id: id, operation: { ...operation, request_id: id, operation_id: id,
                   operation: view.kind, action: method.split('.').at(-1), terminal: true, state: 'completed', outcome: 'success' } } });
@@ -378,6 +406,19 @@ test('uses Runner input, SSH readiness, confirmation choices, and Back', async (
   ]);
 });
 
+test('returns focus to the folder browser after creating a directory', async ({ page }) => {
+  await openManagement(page, 'browse-scalar');
+  await show(page, 'new');
+  const create = page.getByRole('button', { name: 'Create directory' });
+  await create.click();
+  const name = page.getByRole('textbox', { name: 'Directory name' });
+  await expect(name).toBeFocused();
+  await name.fill('New directory');
+  await page.getByRole('button', { name: 'Submit', exact: true }).click();
+  await expect(page.getByRole('textbox', { name: 'Folder path' })).toBeVisible();
+  await expect(create).toBeFocused();
+});
+
 test('inline information retains staged edits and resumes after the rejected field', async ({ page }) => {
   await openManagement(page, 'inline-information');
   await show(page, 'new');
@@ -455,6 +496,29 @@ for (const kind of ['new', 'link']) {
       method === 'registration.open').length)).toBe(1);
   });
 }
+
+test('continues with the accepted Link folder after Back', async ({ page }) => {
+  await openManagement(page, 'link-wizard');
+  await show(page, 'link');
+  const next = page.getByRole('button', { name: 'Continue', exact: true });
+  await next.click();
+  await expect(page.getByRole('heading', { name: 'Project Folder' })).toBeVisible();
+  await next.click();
+  await expect(page.getByRole('heading', { name: 'SCM' })).toBeVisible();
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
+  const folder = page.getByRole('textbox', { name: 'Project Folder' });
+  await expect(folder).toHaveValue('accepted-folder');
+  await expect(next).toBeEnabled();
+  await expect(folder).toBeFocused();
+  await next.click();
+  await expect(page.getByRole('heading', { name: 'SCM' })).toBeVisible();
+  const forward = await page.evaluate(() => window.managementFixture.requests
+    .filter(([, params]) => ['step-3', 'step-4'].includes(params.interaction_id)));
+  expect(forward.filter(([method]) => ['registration.invoke', 'registration.submit'].includes(method))).toEqual([
+    ['registration.invoke', { draft_id: 'draft', interaction_id: 'step-3', action_id: '__folder_path__' }],
+    ['registration.submit', { draft_id: 'draft', interaction_id: 'step-4', value: 'accepted-folder' }],
+  ]);
+});
 
 test('shows only the latest durable record and reuses its outcome details', async ({ page }) => {
   const failed = { request_id: 'failed-apply', project: 'Game', operation: 'settings_apply', sequence: 1,
@@ -549,6 +613,7 @@ test('retains rejected input in the same pending field without a Project result'
   await expect(page.locator('[data-operation-id="rejected-input"]')).toHaveAttribute('data-operation-outcome', 'rejected');
   await expect(input).toBeEnabled();
   await expect(input).toHaveValue('13');
+  await expect(input).toBeFocused();
   const updates = await page.evaluate(() => window.managementFixture.updates);
   expect(updates.every(update => !update.results.length && !update.requests.length)).toBe(true);
 });

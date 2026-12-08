@@ -47,6 +47,7 @@ export function ProjectRegistrationScreen({ kind, view, model, active, disabled,
   const phase = phaseIndex(view, phases, view.busy && !!attempt?.binding?.effect);
   const [reached, setReached] = useState<Set<number>>(() => new Set());
   const [route, setRoute] = useState<BackRoute>();
+  const [backInteraction, setBackInteraction] = useState<string>();
   const [stopped, setStopped] = useState(false);
   const edit: RegistrationEdit = (method, params, expected) => model.editRegistration(kind, method, params, expected);
   const locked = disabled || view.busy || view.closed || view.unavailable;
@@ -85,7 +86,11 @@ export function ProjectRegistrationScreen({ kind, view, model, active, disabled,
     const valid = operation?.request_id === route.operationId && operation.terminal && operation.outcome === 'success' &&
       !view.closed && phase >= route.target && (phase === route.from || phase === route.previous) &&
       !view.diagnostic && !view.guidance;
-    if (valid && phase === route.target) { setRoute(undefined); return; }
+    if (valid && phase === route.target) {
+      setBackInteraction(view.interaction_id);
+      setRoute(undefined);
+      return;
+    }
     if (!valid || disabled || !view.back_available || view.user_action || route.visited.has(signature(view))) {
       setRoute(undefined);
       setStopped(true);
@@ -114,10 +119,10 @@ export function ProjectRegistrationScreen({ kind, view, model, active, disabled,
       {stopped && <p role="status">{t('project.backStopped')}</p>}
       {view.unavailable && <p role="alert">{t('project.registrationUnavailable')}</p>}
       <ProjectRegistrationView view={view} entryPoint={kind} title={phases[phase]?.[1]} active={active}
-        information={information}
+        information={information} backInteraction={backInteraction}
         disabled={disabled || !!route || !!view.unavailable} edit={(method, params) => {
           setStopped(false);
-          void edit(method, params);
+          return edit(method, params, view);
         }} openLog={key ? () => openDetails(key) : undefined} />
       {operation && key && (view.busy || attempt?.binding?.effect ||
         (outcome && !['success', 'unchanged', 'completed'].includes(outcome))) && (
