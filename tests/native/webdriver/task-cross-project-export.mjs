@@ -11,6 +11,7 @@ import { readyInstalledHub, stopWatching, visibleConnection } from './runner-flo
 import { executionReleased, workSubmissions } from './runner-observations.mjs';
 import { interruptTask, reportOnly } from './task-interrupt-resume.mjs';
 import { openManager, press, waitForAction, workloadFixture } from './workload-management.mjs';
+import { recoverExactInTab, verifyTabDetach } from './runner-tab-menu.mjs';
 
 const exec = promisify(execFile);
 const menu = '.hub-context-menu';
@@ -155,11 +156,12 @@ async function chooseTaskExport(hub, tab, expected, base, action) {
   return { label, receipt };
 }
 
-export function recoveredTaskCrossProjectExport(runnerRoot) {
+export function recoveredTaskCrossProjectExport(runnerRoot, detach = false) {
   const fixtures = [workloadFixture(runnerRoot), workloadFixture(runnerRoot)];
   const archives = [];
   return defineNativeCase({
-    id: 'recovered-cross-project-task-zip-export', presentation: 'background', configuredRunnerProfile: true,
+    id: detach ? 'task-tab-detach' : 'recovered-cross-project-task-zip-export',
+    presentation: 'background', configuredRunnerProfile: true,
     ready: browser => readyInstalledHub(browser, runnerRoot),
     async afterOwnedExit() {
       for (const archive of archives) await fs.rm(archive, { force: true });
@@ -176,6 +178,7 @@ export function recoveredTaskCrossProjectExport(runnerRoot) {
       for (const fixture of fixtures) records.push(await fixture('paused-task', account.profile_name));
       assert.equal(records[0].task, records[1].task, 'Both Projects should have the same Task number');
       const tabs = [];
+      if (detach) return verifyTaskDetachAndRecover(hub, runnerRoot, records, archives);
       for (const record of records) tabs.push(await recoverTask(hub, runnerRoot, record));
       assert.notEqual(tabs[0], tabs[1]);
       await traceZipResult(browser);
@@ -199,6 +202,30 @@ export function recoveredTaskCrossProjectExport(runnerRoot) {
       return { tabs, exports, source: 'recovered fixture Tasks with no Provider execution' };
     },
   });
+}
+
+async function verifyTaskDetachAndRecover(hub, root, records, archives) {
+  const [original, next] = records;
+  const nextTab = await recoverTask(hub, root, next);
+  const nextReference = (await hub.observations.active()).connectedLifecycle.reference;
+  await verifyTabDetach(hub, root, next.workload);
+  const tab = await recoverTask(hub, root, original);
+  assert.notEqual(tab, nextTab);
+  const reference = (await hub.observations.active()).connectedLifecycle.reference;
+  const detached = await verifyTabDetach(hub, root, original.workload);
+  await traceZipResult(hub.browser);
+  const base = path.join(root, 'output', 'workloads', 'task-run-' + original.project + '-' + original.task + '.zip');
+  await assert.rejects(fs.stat(base), { code: 'ENOENT' });
+  archives.push(base);
+  const { receipt } = await chooseTaskExport(hub, tab, original.project + ' #' + original.task, base);
+  await verifyZipOperation(hub.browser, root, receipt);
+  await recoverExactInTab(hub, root, reference);
+  await verifyTabDetach(hub, root, original.workload);
+  await recoverExactInTab(hub, root, nextReference);
+  await hub.tabs.openMenu(tab);
+  assert.equal((await hub.dom.state(exportItem))?.text.split(' · ').at(-1), next.project + ' #' + next.task);
+  await hub.dom.key(menu, 'Escape');
+  return { detached, archive: base, recovered: original.workload, newer: next.workload };
 }
 
 export function taskCrossProjectExport(runnerRoot) {

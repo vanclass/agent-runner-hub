@@ -115,7 +115,7 @@ export class RecentRunnerWork {
   }
 
   private order(attempt: WorkAttempt, control: WorkEvidence, work: WorkObservation) {
-    if (attempt.notSent || attempt.issueFollowup || isInputAttempt(attempt)
+    if (attempt.notSent || isInputAttempt(attempt)
       || attempt.identity.session !== control.sessionId
       || attempt.identity.generation !== control.snapshot.features?.generation) return 0;
     if (!allocated(work) && !control.work.hasConfirmedStart(attempt)) return 0;

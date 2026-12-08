@@ -94,7 +94,10 @@ export type ConfigRequest = { operation: 'session_config.inspect'; api_version: 
   | { operation: 'session_config.select_provider' | 'session_config.reserve_provider'; api_version: 1;
       agent_id: string; expected_agent_id: string };
 export type ConfigAction = ConfigRequest['operation'] extends `session_config.${infer Action}` ? Action : never;
-export type FeatureResult = { id: number; feature: 'account_usage' | 'recovery' | 'session_config' | 'work' | 'brief' | 'run' | 'interaction' | 'workload_actions'; operation: import('./accountUsageContract').UsageOperation | RecoveryRequest['operation'] | ConfigRequest['operation'] | WorkRequest['operation'] | RunRequest['operation'] | InteractionRequest['operation'] | WorkloadOperation | 'brief.stage';
+export type DetachSelection = Readonly<{ run_mode: 'task-run' | 'issue-run'; workload_id: string; claim_id: string }>;
+export type DetachRequest = { operation: 'workload.detach.inspect' }
+  | { operation: 'workload.detach'; selection: DetachSelection };
+export type FeatureResult = { id: number; feature: 'account_usage' | 'recovery' | 'session_config' | 'work' | 'brief' | 'run' | 'interaction' | 'workload_actions' | 'workload_detach'; operation: import('./accountUsageContract').UsageOperation | RecoveryRequest['operation'] | ConfigRequest['operation'] | WorkRequest['operation'] | RunRequest['operation'] | InteractionRequest['operation'] | WorkloadOperation | DetachRequest['operation'] | 'brief.stage';
   state: 'sending' | 'queued' | 'pending-interaction' | 'accepted' | 'rejected' | 'failure' | 'outcome-unknown' | 'not-sent';
   admission: 'unconfirmed' | 'queued' | 'rejected' | 'not-sent'; phase?: string | null; code?: string | null;
   reply?: unknown };
@@ -102,6 +105,7 @@ export type FeatureSnapshot = { generation: number; runnerRoot?: string | null; 
   accountUsage?: import('./accountUsageContract').UsageCapability | null;
   recovery?: RecoveryCapability | null;
   workloadActions?: { version: 1; operations: WorkloadOperation[] } | null;
+  workloadDetach?: { version: 1; operations: DetachRequest['operation'][]; run_modes: DetachSelection['run_mode'][] } | null;
   interaction?: InteractionCapability | null;
   brief?: { version: 1; operations: string[] } | null; run?: RunCapability | null; results: FeatureResult[] };
 export type FeatureAdmission = { state: 'submitted'; id: number; generation: number }

@@ -63,6 +63,7 @@ export async function runProbe(args, { smoke = false } = {}) {
       workloadManagementCase(runnerRoot, 'workload-management-settlement'), workloadWarningsCase(runnerRoot),
       workloadActionsCase(runnerRoot), workloadActionsCase(runnerRoot, 'workload-reissue'),
       workloadActionsCase(runnerRoot, 'workload-recovery'), workloadActionsCase(runnerRoot, 'workload-issue-recovery'),
+      workloadActionsCase(runnerRoot, 'issue-tab-detach'),
       workloadActionsCase(runnerRoot, 'recovered-direct-run-tab-zip', verifyRecoveredDirectZip),
       projectManagementCase(runnerRoot), projectManagementCase(runnerRoot, false),
       projectManagementCase(runnerRoot, true, true), projectManagementCase(runnerRoot, true, false, true),
@@ -99,7 +100,8 @@ export async function runProbe(args, { smoke = false } = {}) {
   cases.push(taskInterruptCase(runnerRoot, values.get('--task-target'), 'replacement'));
   if (process.platform === 'win32') cases.push(
     taskInterruptCase(runnerRoot, values.get('--task-target'), 'notification'),
-    taskCrossProjectExport(runnerRoot), recoveredTaskCrossProjectExport(runnerRoot));
+    taskCrossProjectExport(runnerRoot), recoveredTaskCrossProjectExport(runnerRoot),
+    recoveredTaskCrossProjectExport(runnerRoot, true));
   cases.push(terminalGeometryCase(runnerRoot, values.get('--task-target')));
   cases.push(terminalGeometryCase(runnerRoot, values.get('--task-target'), true));
   cases.push(runnerIssueSubmission(runnerRoot, false, false, values.get('--issue-target')),

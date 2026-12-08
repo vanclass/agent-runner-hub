@@ -678,7 +678,19 @@
     "interruptDetail": "Interrupting active work may suspend it. Whether you can resume afterward depends on the Runner state.",
     "no": "No",
     "yes": "Yes",
-    "autoResumeUnconfirmed": "Runner has not confirmed that Auto Resume is off."
+    "autoResumeUnconfirmed": "Runner has not confirmed that Auto Resume is off.",
+    "detach": "Detach Workload",
+    "detachDetail": "Detach the workload from {{name}}? You can recover it later from Workload Management.",
+    "detaching": "Detaching workload…",
+    "detached": "Workload detached. You can recover it from Workload Management.",
+    "detachStale": "The selected workload or its Runner connection changed. Reopen the tab menu to inspect the current workload.",
+    "detachFailed": "The workload was not detached.",
+    "detachFailedDetail": "The workload was not detached. {{detail}}",
+    "detachUnknown": "Detach outcome is unknown. Check Runner status and the exact workload in Workload Management before taking further action.",
+    "detachUnknownDetail": "Detach outcome is unknown. {{detail}} Check the exact workload in Workload Management.",
+    "detachOwnership": "{{result}} Recovery ownership: {{ownership}}.",
+    "detachRecoveryAvailable": "available",
+    "detachRecoveryInUse": "in use"
   },
   "tabs": {
     "confirmPreference": "Confirm before removing Runner tab",

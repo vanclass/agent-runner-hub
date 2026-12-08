@@ -31,6 +31,7 @@ export type RecoveryCapability = { version: 1; operations: string[]; lifecycle_v
   connected_run_modes?: string[] | null; families?: string[] };
 export type RecoveryRequest = { operation: 'recovery.reference'; api_version: 1; observation_id: string }
   | { operation: 'recovery.current'; api_version: 1 }
+  | { operation: 'recovery.observe'; api_version: 1; reference: RecoveryReference }
   | { operation: 'recovery.recover'; api_version: 1; reference: RecoveryReference };
 const fields = {
   'direct-run': ['session_id', 'generation_id', 'thread_id', 'resume_id', 'source_exec_run_id'],
@@ -372,6 +373,17 @@ export class RunnerRecovery {
       }
     });
     return this.capturing = capture;
+  }
+  async inspectOwnership(reference: RecoveryReference) {
+    const { snapshot, epoch } = this;
+    const cap = snapshot?.recovery;
+    if (this.closed || this.busy || this.waiting || !snapshot || cap?.lifecycle_version !== 1
+      || !cap.operations.includes('recovery.observe') || !cap.families?.includes(reference.family)) return;
+    const result = await this.request({ operation: 'recovery.observe', api_version: 1, reference }, snapshot.generation);
+    if (!this.valid(epoch, snapshot.generation)) return;
+    const reply = this.accepted(result);
+    if (reply?.authoritative !== true || reply.lifecycle_version !== 1 || !same(reply.reference, reference)) return;
+    if (reply.ownership === 'available' || reply.ownership === 'in_use') return reply.ownership;
   }
   private async captureConnected() {
     const snapshot = this.snapshot;

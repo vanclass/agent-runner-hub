@@ -52,6 +52,61 @@ fn ready() -> Protocol {
     protocol
 }
 
+#[test]
+fn workload_detach_binds_exact_claim_to_the_authenticated_connection() {
+    let mut p = ready();
+    let selection = json!({"run_mode":"issue-run","workload_id":"ir-7","claim_id":"opaque/保留+claim"});
+    let request = |operation: &str, generation, selected| {
+        let mut body = json!({"operation":operation,"api_version":1,"connection_generation":generation});
+        if selected { body["selection"] = selection.clone(); }
+        serde_json::from_value::<features::Request>(json!({"feature":"workload_detach","request":body})).unwrap()
+    };
+    let generation = p.snapshot.presentation_generation;
+    let inspect = || request("workload.detach.inspect", generation, false);
+    assert!(p.feature_request(inspect(), "private").is_err());
+    p.snapshot.features.discover(&json!({"workload_detach":{"version":1,"operations":["workload.detach.inspect","workload.detach"],
+        "run_modes":["issue-run"],"automatic_retry":false}}));
+    let wire: Value = serde_json::from_slice(&p.feature_request(inspect(), "private").unwrap()).unwrap();
+    assert_eq!(wire["operation"], "workload.detach.inspect");
+    assert_eq!(wire["api_version"], 1);
+    assert!(wire.get("selection").is_none() && wire.get("connection_generation").is_none());
+    let mut inspected = packet(p.next, "accepted", "completed");
+    inspected["available"] = json!(true);
+    inspected["outcome_unknown"] = json!(false);
+    inspected["selection"] = selection.clone();
+    p.response(inspected).unwrap();
+    let reply = &p.snapshot.features.results.last().unwrap().reply;
+    assert!(matches!(reply, Some(features::Response::WorkloadDetach(value)) if value["selection"] == selection));
+    assert!(p.feature_request(request("workload.detach", generation + 1, true), "private").is_err());
+    workload_detach_receipts(&mut p, || request("workload.detach", generation, true), selection.clone());
+}
+
+fn workload_detach_receipts(p: &mut Protocol, request: impl Fn() -> features::Request, selection: Value) {
+    for (status, detach_status, expected) in [
+        ("accepted", "detached", "accepted"), ("rejected", "not_detached", "rejected"),
+        ("failure", "unknown", "outcome-unknown"), ("accepted", "crossed", "outcome-unknown"),
+    ] {
+        let wire: Value = serde_json::from_slice(&p.feature_request(request(), "private").unwrap()).unwrap();
+        assert_eq!(wire["selection"], selection);
+        assert_eq!(wire["connection_id"], hello()["connection_id"]);
+        assert!(wire.get("connection_generation").is_none());
+        p.response(packet(p.next, "accepted", "queued")).unwrap();
+        assert_eq!(p.snapshot.features.results.last().unwrap().state, "queued");
+        assert!(p.snapshot.features.results.last().unwrap().reply.is_none());
+        let mut result = packet(p.next, status, "completed");
+        result["selection"] = selection.clone();
+        result["detach_status"] = json!(if detach_status == "crossed" { "detached" } else { detach_status });
+        result["owner_status"] = json!(if status == "accepted" { "SUCCESS" } else { "REJECTED" });
+        result["outcome_unknown"] = json!(detach_status == "unknown");
+        if detach_status == "crossed" { result["selection"]["claim_id"] = json!("another claim"); }
+        let mut wrong_connection = result.clone();
+        wrong_connection["connection_id"] = json!("different connection");
+        assert!(p.response(wrong_connection).is_err());
+        p.response(result).unwrap();
+        assert_eq!(p.snapshot.features.results.last().unwrap().state, expected);
+    }
+}
+
 fn follow_up(p: &mut Protocol, now: Instant) -> Option<Value> {
     p.follow_up("private-key", now).unwrap().map(|bytes| serde_json::from_slice(&bytes).unwrap())
 }

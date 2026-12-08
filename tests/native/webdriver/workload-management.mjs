@@ -11,6 +11,7 @@ import { HubActions } from './hub-actions.mjs';
 import { readyHub } from './probe.mjs';
 import { workSubmissions } from './runner-observations.mjs';
 import { ownedConnection, visibleConnection } from './runner-flow.mjs';
+import { recoverExactInTab, verifyTabDetach } from './runner-tab-menu.mjs';
 
 const exec = promisify(execFile);
 const label = 'workload-management';
@@ -633,6 +634,35 @@ async function selectedIssueRecovery({ hub, root, open, record }) {
   return { tab: placed.id, mode: native.observation.run_mode, receipt, rendering };
 }
 
+async function verifyIssueDetachAndRecover(hub, root, tab, record, secondFixture) {
+  const exact = ({ recovery_readiness: readiness }) => {
+    if (!readiness?.reference)
+      throw new BlockedPrerequisite('The installed Runner did not expose an eligible Issue recovery reference. '
+        + JSON.stringify(readiness));
+    return readiness.reference;
+  };
+  const next = await secondFixture('selected-actions', 'issue-tab-detach');
+  const neighbor = await hub.tabs.add('runner');
+  await recoverExactInTab(hub, root, exact(next));
+  await verifyTabDetach(hub, root, next.original);
+  assert.notEqual(tab, neighbor);
+  await hub.tabs.select(tab);
+  await recoverExactInTab(hub, root, exact(record));
+  const detached = await verifyTabDetach(hub, root, record.original);
+  const exportLabel = async () => {
+    await hub.tabs.openMenu(tab);
+    const label = (await hub.dom.state('.hub-context-menu [data-context-item="export"]'))?.text;
+    await hub.dom.key('.hub-context-menu', 'Escape');
+    return label?.split(' · ').at(-1);
+  };
+  assert.equal(await exportLabel(), record.original);
+  await recoverExactInTab(hub, root, exact(record));
+  await verifyTabDetach(hub, root, record.original);
+  await recoverExactInTab(hub, root, exact(next));
+  assert.equal(await exportLabel(), next.original);
+  return { detached, recovered: record.original, newer: next.original };
+}
+
 function verifyReissueResult(record, reply, observation, banner) {
   assert.equal(reply.original_issue_run_id, record.original);
   assert.match(reply.new_issue_run_id, /^ir-[1-9][0-9]*$/);
@@ -734,6 +764,7 @@ export const workloadWarningsCase = root => {
 export const workloadActionsCase = (root, id = 'workload-actions', exportProbe) => {
   const fixtureOperation = workloadFixture(root);
   let seedStarted = false;
+  const secondFixture = id === 'issue-tab-detach' ? workloadFixture(root) : undefined;
   let fresh;
   async function verifySettlementIsolation() {
     if ((await fixtureOperation('check-settlement-notifications')).configured)
@@ -747,6 +778,7 @@ export const workloadActionsCase = (root, id = 'workload-actions', exportProbe) 
     if (id === 'workload-actions') await verifySettlementIsolation();
   },
   async afterOwnedExit() {
+    if (secondFixture) await secondFixture('cleanup-actions');
     if (seedStarted) return fixtureOperation('cleanup-actions', ...(fresh ? [fresh] : []));
   },
   async run(browser) {
@@ -765,6 +797,7 @@ export const workloadActionsCase = (root, id = 'workload-actions', exportProbe) 
     }
     seedStarted = true;
     const record = await fixtureOperation('selected-actions', id);
+    if (secondFixture) return verifyIssueDetachAndRecover(hub, root, tab, record, secondFixture);
     if (id === 'workload-issue-recovery') return selectedIssueRecovery({ hub, root, open, record });
     const observations = {};
     const failures = {};

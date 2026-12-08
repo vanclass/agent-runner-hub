@@ -45,6 +45,126 @@ export function registerRunnerTabMenu({ test, expect, transport, configure, crea
     }, values);
   }
 
+  async function installDetach(page, mode, available = true) {
+    return page.evaluate(async ({ mode, available }) => {
+      const id = window.__tabMenuTarget, f = window.__nativeFixture, c = f.sessions.get(id).control;
+      f.sessions.get(id).feature.config.current.run_mode = mode;
+      c.observation.run_mode = mode;
+      c.presentationGeneration = 123;
+      c.runnerSessionId = 'runner-detach';
+      c.features.workloadDetach = { version: 1, operations: ['workload.detach.inspect', 'workload.detach'],
+        run_modes: ['task-run', 'issue-run'] };
+      const selection = { run_mode: mode, workload_id: mode === 'task-run' ? 'workload-1' : 'ir-7', claim_id: 'opaque/+ claim' };
+      const fixture = window.__detach = { calls: [], available, selection };
+      const invoke = window.__TAURI_INTERNALS__.invoke;
+      window.__TAURI_INTERNALS__.invoke = async (operation, args) => {
+        if (operation !== 'runner_feature' || args.request.feature !== 'workload_detach') return invoke(operation, args);
+        const request = args.request.request;
+        fixture.calls.push({ id: args.id, request });
+        const response = { id: 4000 + fixture.calls.length, feature: 'workload_detach', admission: 'queued',
+          operation: request.operation, state: 'queued', phase: 'queued' };
+        if (request.operation === 'workload.detach.inspect') Object.assign(response, { state: 'accepted',
+          phase: 'completed', reply: { available: fixture.available, outcome_unknown: false,
+            ...(fixture.available ? { selection } : {}) } });
+        c.features.results.push(response);
+        await f.publish(id);
+        return { state: 'submitted', id: response.id, generation: c.features.generation };
+      };
+      await f.publish(id);
+      return selection;
+    }, { mode, available });
+  }
+
+  for (const [mode, outcome] of [['task-run', 'detached'], ['issue-run', 'not_detached'], ['issue-run', 'unknown']])
+    test(`Runner tab menu detach presents ${outcome} for ${mode} only after completion`, async ({ page }) => {
+      const id = await setup(page, 2), target = row(page), neighbor = row(page, 1);
+      const selection = await installDetach(page, mode);
+      await neighbor.locator('.nav-row').click();
+      const calls = () => page.evaluate(() => window.__detach.calls);
+      await tabAction(target, 'detach');
+      const dialog = page.getByRole('dialog', { name: 'Detach Workload' });
+      await dialog.getByRole('button', { name: 'No', exact: true }).click();
+      expect(await calls()).toHaveLength(1);
+      await tabAction(target, 'detach');
+      await dialog.getByRole('button', { name: 'Detach Workload' }).click();
+      await expect.poll(calls).toEqual([
+        { id, request: { operation: 'workload.detach.inspect', api_version: 1, connection_generation: 123 } },
+        { id, request: { operation: 'workload.detach', api_version: 1, connection_generation: 123, selection } },
+      ]);
+      await expect(neighbor.locator('.nav-row')).toHaveAttribute('aria-current', 'page');
+      await target.locator('.nav-row').click();
+      await expect(page.locator('.quick-feedback')).toHaveText('Detaching workload…');
+      await page.evaluate(async outcome => {
+        const id = window.__tabMenuTarget, f = window.__nativeFixture, c = f.sessions.get(id).control;
+        const reply = { selection: window.__detach.selection, detach_status: outcome, outcome_unknown: outcome === 'unknown',
+          owner_status: outcome === 'detached' ? 'SUCCESS' : 'REJECTED', recommended_next_action: 'Inspect current status.' };
+        Object.assign(c.features.results.find(r => r.operation === 'workload.detach'), { phase: 'completed', reply,
+          state: outcome === 'detached' ? 'accepted' : outcome === 'unknown' ? 'outcome-unknown' : 'rejected',
+          code: outcome === 'not_detached' ? 'DETACH_BINDING_CHANGED' : null });
+        await f.publish(id);
+      }, outcome);
+      const expected = { detached: 'Workload detached.', not_detached: 'DETACH_BINDING_CHANGED', unknown: 'Detach outcome is unknown.' };
+      await expect(page.locator('.quick-feedback')).toContainText(expected[outcome]);
+      expect(await calls()).toHaveLength(2);
+      if (outcome === 'detached') {
+        const instruction = 'Independent work after detach';
+        await draft(page).fill(instruction);
+        await draft(page).press('Enter');
+        await expect.poll(() => page.evaluate(() => window.__nativeFixture.deliveredSets))
+          .toEqual([{ id, instruction, ids: [] }]);
+      }
+    });
+
+  test('Runner tab menu detach preserves existing actions when unavailable or the connection changes', async ({ page }) => {
+    await setup(page);
+    const target = row(page);
+    const calls = () => page.evaluate(() => window.__detach.calls);
+    await installDetach(page, 'task-run', false);
+    await state(page, { auto: { enabled: true } });
+    const menu = await openTabMenu(target);
+    await expect.poll(calls).toHaveLength(1);
+    await expect(menu.getByRole('menuitem', { name: 'Detach Workload' })).toHaveCount(0);
+    await expect(menu.getByRole('menuitem', { name: 'Cancel Auto Resume' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await page.evaluate(async () => {
+      const id = window.__tabMenuTarget, f = window.__nativeFixture;
+      f.sessions.get(id).feature.config.current.run_mode = 'direct-run';
+      await f.publish(id);
+    });
+    await openTabMenu(target);
+    await expect(menu.getByRole('menuitem', { name: 'Detach Workload' })).toHaveCount(0);
+    expect(await calls()).toHaveLength(1);
+    await page.keyboard.press('Escape');
+    await page.evaluate(async () => {
+      const id = window.__tabMenuTarget, f = window.__nativeFixture;
+      f.sessions.get(id).feature.config.current.run_mode = 'task-run';
+      await f.publish(id);
+    });
+    await state(page, { auto: { enabled: false }, active: true, interrupt: true });
+    await openTabMenu(target);
+    await expect.poll(calls).toHaveLength(2);
+    await expect(menu.getByRole('menuitem', { name: 'Detach Workload' })).toHaveCount(0);
+    await expect(menu.getByRole('menuitem', { name: 'Interrupt' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await state(page, { active: false });
+    await page.evaluate(async () => {
+      const id = window.__tabMenuTarget, f = window.__nativeFixture, c = f.sessions.get(id).control;
+      f.sessions.get(id).feature.config.current.run_mode = 'task-run';
+      window.__detach.available = true;
+      c.presentationGeneration++;
+      await f.publish(id);
+    });
+    await tabAction(target, 'detach');
+    await page.evaluate(async () => {
+      const id = window.__tabMenuTarget, f = window.__nativeFixture;
+      f.sessions.get(id).control.presentationGeneration++;
+      await f.publish(id);
+    });
+    await page.getByRole('dialog', { name: 'Detach Workload' }).getByRole('button', { name: 'Detach Workload' }).click();
+    await expect(page.locator('.quick-feedback')).toContainText('Runner connection changed');
+    expect((await calls()).map(call => call.request.operation)).toEqual(Array(3).fill('workload.detach.inspect'));
+  });
+
   test('Runner tab menu binds Interrupt and Resume to the background tab and its work context', async ({ page }) => {
     const id = await setup(page, 2);
     const target = row(page), selected = row(page, 1);
@@ -232,7 +352,7 @@ export function registerRunnerTabMenu({ test, expect, transport, configure, crea
     const menu = await openTabMenu(tab);
     await expect(menu.getByRole('menuitem', { name: 'Schedule Restart', exact: true })).toBeVisible();
     await menu.getByRole('menuitem', { name: 'Schedule Restart', exact: true }).click();
-    const progress = page.locator('[data-sidebar-group="restart"]');
+    const progress = page.getByRole('button', { name: 'Expand operations. Operations (1)' });
     await expect(progress).toBeVisible();
     await tabAction(tab, 'pending');
     await expect(progress).toHaveCount(0);

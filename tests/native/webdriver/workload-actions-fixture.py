@@ -241,7 +241,20 @@ def run(root, identity, operation, args):
         print(json.dumps({"configured": status["telegram_final_state"] == "SUCCESS"}))
         return
     if operation == "selected-actions":
-        print(json.dumps(seed(root, identity, include_settlement=args == ["workload-actions"])))
+        record = seed(root, identity, include_settlement=args == ["workload-actions"])
+        if args == ["issue-tab-detach"]:
+            from runner.workload_management.actions import WorkloadActionDiscovery
+
+            rows, diagnostics, complete = WorkloadActionDiscovery(RunnerStoragePaths(root)).recover(
+                "issue_runs", None, None)
+            candidate = next((row for row in rows if row["workload"]["identity"] == record["original"]), {})
+            record["recovery_readiness"] = {
+                "reference": candidate.get("reference") if candidate.get("eligible") else None,
+                "unavailable": candidate.get("unavailable"),
+                "diagnostics": [item for item in diagnostics if record["original"] in item],
+                "complete": complete,
+            }
+        print(json.dumps(record))
         return
     if operation == "notification-project":
         print(json.dumps(seed(root, identity, include_settlement=False, project_only=True)))

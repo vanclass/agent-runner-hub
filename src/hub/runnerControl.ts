@@ -10,7 +10,7 @@ import { RunnerTypedRun } from './RunnerTypedRun';
 import { supportsRun, type RunRequest } from './runnerRunContract';
 import { RunnerRecovery } from './RunnerRecovery';
 import type { FeatureSnapshot, FeatureAdmission, InteractionRequest, ObservedConfig } from './runnerConfigContract';
-import { sameInstallation, type FeatureResult } from './runnerConfigContract';
+import { sameInstallation, same, record, type DetachRequest, type DetachSelection, type FeatureResult } from './runnerConfigContract';
 import { refreshUsage, type AccountIdentity, type UsageOperation, type UsageReply, type UsageRequest } from './accountUsageContract';
 import { controlUpdate, type RunnerNotification } from './RunnerEvents';
 import { SubmissionQueue } from './runnerSubmission';
@@ -99,6 +99,10 @@ export type ControlSnapshot = { state: 'connecting' | 'ready' | 'disconnected';
 export type CommandAttempt = { admission: FeatureAdmission; result?: ControlResult; workDelivery: boolean;
   state: 'pending' | 'completed' | 'not-sent' | 'unknown' };
 
+export type DetachConnection = Readonly<{ id: string; generation: number; runnerSessionId: string; connectionGeneration: number }>;
+export type DetachInspection = Readonly<{ connection: DetachConnection; selection: DetachSelection }>;
+type DetachDelivery = { result: FeatureResult } | { state: 'not-sent' | 'unknown'; detail?: HubText };
+
 export class RunnerControl {
   readonly images: RunnerImages;
   readonly config: RunnerConfigService;
@@ -164,6 +168,10 @@ export class RunnerControl {
   private syncing = false;
   private readonly listeners = new Set<() => void>();
   private stopped = false;
+  private detachInspection?: { connection: DetachConnection; serial?: number; pending: boolean;
+    read: Promise<DetachInspection | undefined> };
+  private detachPending = false;
+  private uncertainDetach?: DetachInspection;
   private referenceAdmissions = 0;
   private attachmentLease?: symbol;
   get sessionId() { return this.id; }
@@ -264,6 +272,90 @@ export class RunnerControl {
   get observationFresh() {
     return this.snapshot.state === 'ready' && this.snapshot.observationCurrent === true
       && this.covers('runner.observation.changed');
+  }
+  get detachConnection(): DetachConnection | undefined {
+    const { features, runnerSessionId, presentationGeneration: connectionGeneration, observation, state } = this.snapshot;
+    const capability = features?.workloadDetach;
+    if (!this.id || this.stopped || this.tabClosing || state !== 'ready' || !runnerSessionId
+      || connectionGeneration === undefined || !features || capability?.version !== 1
+      || !capability.operations.includes('workload.detach.inspect') || !capability.operations.includes('workload.detach')
+      || !capability.run_modes.some(mode => mode === observation?.run_mode
+        && (mode === 'task-run' || mode === 'issue-run'))) return;
+    return { id: this.id, generation: features.generation, runnerSessionId, connectionGeneration };
+  }
+  canDetachInspected(inspection: DetachInspection) {
+    return !this.detachPending && same(this.detachConnection, inspection.connection)
+      && this.snapshot.observation?.run_mode === inspection.selection.run_mode
+      && !same(inspection, this.uncertainDetach);
+  }
+  inspectDetach(): Promise<DetachInspection | undefined> {
+    const connection = this.detachConnection;
+    if (!connection || this.detachPending) return Promise.resolve(undefined);
+    const serial = this.snapshot.observationSerial, prior = this.detachInspection;
+    if (prior && same(prior.connection, connection) && (prior.pending || prior.serial === serial)) return prior.read;
+    const observation = this.snapshot.observation;
+    const entry = { connection, serial, pending: true, read: this.readDetach(connection) };
+    this.detachInspection = entry;
+    void entry.read.finally(() => {
+      entry.pending = false;
+      if (same(observation, this.snapshot.observation)) entry.serial = this.snapshot.observationSerial;
+    });
+    return entry.read;
+  }
+  private async readDetach(connection: DetachConnection): Promise<DetachInspection | undefined> {
+    const delivery = await this.sendDetachFeature(connection, { operation: 'workload.detach.inspect' });
+    const result = 'result' in delivery ? delivery.result : undefined;
+    if (result?.phase !== 'completed' || result.state !== 'accepted' || !record(result.reply)
+      || result.reply.outcome_unknown !== false) {
+      if (this.detachInspection?.connection === connection) this.detachInspection = undefined;
+      return;
+    }
+    const selection = result.reply.selection;
+    if (result.reply.available !== true || !record(selection)
+      || !['task-run', 'issue-run'].includes(String(selection.run_mode))
+      || selection.run_mode !== this.snapshot.observation?.run_mode
+      || typeof selection.workload_id !== 'string' || !selection.workload_id
+      || typeof selection.claim_id !== 'string' || !selection.claim_id
+      || Object.keys(selection).length !== 3 || !same(this.detachConnection, connection)) return;
+    const inspected = { connection, selection: Object.freeze(selection) as DetachSelection };
+    if (this.canDetachInspected(inspected)) return inspected;
+  }
+  async detach(inspection: DetachInspection): Promise<DetachDelivery> {
+    if (!this.canDetachInspected(inspection)) return { state: 'not-sent', detail: msg('tabMenu.detachStale') };
+    this.detachPending = true;
+    this.detachInspection = undefined;
+    try {
+      const delivery = await this.sendDetachFeature(inspection.connection,
+        { operation: 'workload.detach', selection: inspection.selection });
+      if ('result' in delivery ? delivery.result.state === 'outcome-unknown' : delivery.state === 'unknown')
+        this.uncertainDetach = inspection;
+      return delivery;
+    } finally { this.detachPending = false; }
+  }
+  private async sendDetachFeature(connection: DetachConnection, request: DetachRequest): Promise<DetachDelivery> {
+    try {
+      const admission = await invoke<FeatureAdmission>('runner_feature', { id: connection.id,
+        request: { feature: 'workload_detach',
+          request: { ...request, api_version: 1, connection_generation: connection.connectionGeneration } } });
+      if (admission.state !== 'submitted')
+        return { state: admission.state === 'not-sent' ? 'not-sent' : 'unknown', detail: admission.detail };
+      if (admission.generation !== connection.generation) return { state: 'unknown' };
+      const result = await this.when(() => {
+        const { features, runnerSessionId, presentationGeneration } = this.snapshot;
+        if (this.id !== connection.id || features?.generation !== connection.generation
+          || runnerSessionId !== connection.runnerSessionId || presentationGeneration !== connection.connectionGeneration)
+          return false as const;
+        return features.results.find(r => r.id === admission.id && r.feature === 'workload_detach'
+          && r.operation === request.operation && ['accepted', 'rejected', 'failure', 'outcome-unknown', 'not-sent'].includes(r.state));
+      }, controlTiming.completionMs);
+      return result ? { result } : { state: 'unknown' };
+    } catch { return { state: 'unknown' }; }
+  }
+  restoreDetachInspection(inspection: DetachInspection) {
+    if (same(inspection, this.uncertainDetach)) {
+      this.uncertainDetach = undefined;
+      this.detachInspection = undefined;
+    }
   }
   get connectionFailed() {
     return this.snapshot.state === 'disconnected' || (this.snapshot.state === 'ready'

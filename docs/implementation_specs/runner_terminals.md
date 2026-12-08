@@ -300,6 +300,10 @@ The native observation owner projects optional `account_exhaustion` and `auto_re
 
 The [renderer regression](../../tests/e2e/runner-tab-menu.mjs) exercises tab action guards and Interrupt delivery before and after the Resume timeout. The [native control test](../../src-tauri/src/desktop_terminal/control_tests.rs) exercises the retained acknowledgement and independent final receipts. The [Windows TaskRun probe](../../tests/native/webdriver/task-interrupt-resume.mjs) selects the tab flow with `--case task-tab-interrupt-resume` and requires an exact registered disposable TaskRun target.
 
+Detach Workload uses the Runner's `workload_detach` v1 capability for Task Run and Issue Run. Opening the tab menu requests availability when the current authenticated observation has no applicable inspection. Confirmation binds the returned workload claim to the originating Runner and sends it once. Auto Resume and active work retain their existing controls.
+
+Only the exact completed release receipt confirms detachment. Runner observations update readiness in the same tab and recovery observations retain the last export selection while the connected slot is empty. An uncertain receipt keeps its diagnostic visible while Hub checks the current observation and exact retained recovery reference when available. The [renderer cases](../../tests/e2e/runner-tab-menu.mjs), [native protocol test](../../src-tauri/src/desktop_terminal/control_tests.rs) and Windows `task-tab-detach` and `issue-tab-detach` cases cover these boundaries.
+
 ### Recent Workload export
 
 [RecentRunnerWork](../../src/hub/RecentRunnerWork.ts) retains recent export identity in Hub memory by stable tab ID. Draft staging, admission without allocation, and follow-up input leave the previous export target eligible. Authenticated Work allocation supersedes it even before Agent execution, and export is unavailable while the new identity resolves. Later updates to an older allocation or retired connection cannot replace the newer record. A typed Run or Brief can establish the exact Issue through its accepted initiation receipt and matching current Issue observation.

@@ -45,9 +45,17 @@ for (const mode of ['task-run', 'issue-run', 'direct-run', 'pure-direct-run']) {
       receive(ref(2));
       const recovered = read();
       send(9);
-      return { suspended, detached, recovered, delayed: read(), outcome: recovery.outcome };
+      const delayed = read();
+      // Submission can start with a follow-up hint from retained Work before Runner allocates a new Issue.
+      if (issue) {
+        const allocated = terminalWork(2, 10, { run_mode: mode, started_event_id: 0, terminal: false,
+          state: 'instruction_admitted', outcome: 'pending', work_id: { kind: 'issue', id: 'ir-3' } });
+        recent.observe('tab', { identity, issueFollowup: true, work: allocated }, control, 'root');
+      }
+      return { suspended, detached, recovered, delayed, newer: read(), outcome: recovery.outcome };
     }, mode);
-    expect(result).toEqual({ suspended: '1', detached: '1', recovered: '2', delayed: '2', outcome: undefined });
+    expect(result).toEqual({ suspended: '1', detached: '1', recovered: '2', delayed: '2',
+      newer: mode === 'issue-run' ? '3' : '2', outcome: undefined });
   });
 }
 

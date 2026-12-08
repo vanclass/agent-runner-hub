@@ -1,16 +1,18 @@
-import { useId, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { ConfirmationDialog } from './ConfirmationDialog';
 import { HubContextMenu, type ContextMenuAnchor, type ContextMenuItem } from './HubContextMenu';
 import { t, type MessageKey } from './i18n';
 import type { RunnerSession, RunnerSessions } from './RunnerSessions';
 import { RunnerRecoveryConfirmation } from './RunnerRecoveryAction';
-import { interruptContext, runTabWork, tabWorkActions } from './runnerTabWork';
+import { detachTabWork, interruptContext, runTabWork, tabWorkActions } from './runnerTabWork';
+import type { DetachInspection } from './runnerControl';
 import { projectManagementAvailable } from './projectManagement';
 import { exportSelectionLabel, type ExportRequest } from './workloadManagement';
 
 const icons = {
   interrupt: 'M6 6h12v12H6z',
   resume: 'M8 5l12 7-12 7z',
+  detach: 'M8 5H4v14h4m8-14h4v14h-4M8 12h8m-3-3 3 3-3 3',
   export: 'M12 3v12m-4-4 4 4 4-4M5 16v5h14v-5',
   configure: 'M12 7v5l3 2M21 12a9 9 0 1 1-9-9',
   cancel: 'M4 4l16 16M5.6 5.6a9 9 0 0 1 12.8 12.8M3 12a9 9 0 0 0 9 9',
@@ -25,7 +27,8 @@ const icons = {
 
 export type RunnerTabControls = Pick<RunnerSessions, 'get' | 'restartState' | 'restartRunner' | 'cancelRestart' | 'recover' | 'recentWork'>;
 type Confirmation = { session: RunnerSession; invoker: HTMLElement }
-  & ({ kind: 'interrupt'; context: string; name: string } | { kind: 'recover' });
+  & ({ kind: 'interrupt'; context: string; name: string } | { kind: 'recover' }
+    | { kind: 'detach'; inspection: DetachInspection });
 
 function item(id: keyof typeof icons, key: MessageKey, select: () => void, disabled?: boolean): ContextMenuItem {
   return { id, label: t(key), select, disabled, icon: <svg viewBox="0 0 24 24" fill="none"
@@ -41,13 +44,28 @@ export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename,
   onExport: (root: string, request: ExportRequest) => void;
 }) {
   const [confirmation, setConfirmation] = useState<Confirmation>();
+  const [detach, setDetach] = useState<{ anchor: ContextMenuAnchor; inspection: DetachInspection }>();
   const descriptionId = useId();
+  const session = controls.get(id);
+  const connection = session?.control.detachConnection?.connectionGeneration;
+  useEffect(() => {
+    if (!anchor || !session || connection === undefined) return;
+    let open = true;
+    void session.control.inspectDetach().then(inspection => {
+      if (open && inspection) setDetach({ anchor, inspection });
+    });
+    return () => { open = false; };
+  }, [anchor, session, connection]);
   const closeConfirmation = () => setConfirmation(undefined);
   if (confirmation) {
     const { session, invoker } = confirmation;
     const current = () => controls.get(id) === session;
     if (confirmation.kind === 'recover') return <RunnerRecoveryConfirmation invoker={invoker}
       onCancel={closeConfirmation} onConfirm={() => { closeConfirmation(); if (current()) controls.recover(id); }} />;
+    if (confirmation.kind === 'detach') return <ConfirmationDialog title={t('tabMenu.detach')} describedBy={descriptionId} invoker={invoker}
+      description={<p id={descriptionId}>{t('tabMenu.detachDetail', { name })}</p>}
+      cancelLabel={t('tabMenu.no')} confirmLabel={t('tabMenu.detach')} onCancel={closeConfirmation}
+      onConfirm={() => { closeConfirmation(); if (current()) void detachTabWork(session, confirmation.inspection); }} />;
     return <ConfirmationDialog title={t('tabMenu.interruptTitle')} describedBy={descriptionId} invoker={invoker}
       description={<div id={descriptionId}><dl className="tab-close-target">
         <dt>{t('tabs.target')}</dt><dd>{confirmation.name}</dd>
@@ -59,7 +77,6 @@ export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename,
       }} />;
   }
   if (!anchor) return null;
-  const session = controls.get(id);
   const restart = controls.restartState(id);
   const work = tabWorkActions(session);
   const workItems: ContextMenuItem[] = [], lifecycle: ContextMenuItem[] = [];
@@ -82,6 +99,9 @@ export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename,
     }),
     label: `${t('tabMenu.exportRecentWorkload')} · ${exportSelectionLabel(recent.selection)}`,
   });
+  if (session && detach?.anchor === anchor && session.control.canDetachInspected(detach.inspection))
+    workItems.push(item('detach', 'tabMenu.detach', () =>
+      setConfirmation({ kind: 'detach', session, inspection: detach.inspection, invoker: anchor.invoker })));
   if (restart === 'ready') lifecycle.push(item('ready', 'tabMenu.restart', () => controls.restartRunner(id)));
   if (restart === 'deferred') lifecycle.push(item('deferred', 'tabMenu.scheduleRestart', () => controls.restartRunner(id)));
   if (restart === 'pending') lifecycle.push(item('pending', 'tabMenu.cancelRestart', () => controls.cancelRestart(id)));

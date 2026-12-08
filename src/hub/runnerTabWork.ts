@@ -1,5 +1,6 @@
 import { errorText, msg } from './i18n';
-import { autoResumeOff, controlTiming } from './runnerControl';
+import { autoResumeOff, controlTiming, type DetachInspection } from './runnerControl';
+import { record, same } from './runnerConfigContract';
 import { publishedAutoResumeResult } from './RunnerQuickConfig';
 import type { RunnerSession } from './RunnerSessions';
 import { submissionOutcome } from './runnerSubmission';
@@ -11,6 +12,52 @@ const commands = {
   cancel: '/auto-resume off',
 } as const;
 export type TabWorkAction = keyof typeof commands;
+
+export async function detachTabWork(session: RunnerSession, inspection: DetachInspection) {
+  const { control, quick } = session;
+  const { selection, connection } = inspection;
+  const reference = control.recovery.connectedReference ?? control.recovery.saved?.reference;
+  const exact = reference?.family === 'task-run' && selection.run_mode === reference.family
+    ? reference.task_workload_id === selection.workload_id
+    : reference?.family === 'issue-run' && selection.run_mode === reference.family
+      && reference.issue_run_id === selection.workload_id;
+  const serial = control.snapshot.observationSerial;
+  quick.showCommandDetail(msg('tabMenu.detaching'));
+  const delivery = await control.detach(inspection);
+  const sameConnection = () => control.sessionId === connection.id
+    && control.snapshot.features?.generation === connection.generation
+    && control.snapshot.runnerSessionId === connection.runnerSessionId
+    && control.snapshot.presentationGeneration === connection.connectionGeneration;
+  const result = 'result' in delivery ? delivery.result : undefined;
+  const reply = record(result?.reply) ? result.reply : undefined;
+  const detail = [result?.code || reply?.owner_status || (!('result' in delivery) ? delivery.detail : undefined),
+    reply?.failed_step ?? reply?.step, reply?.actual_result, reply?.recommended_next_action]
+    .filter((value): value is string => typeof value === 'string' && !!value).join(' · ');
+  const completed = result?.phase === 'completed' && reply?.outcome_unknown === false && same(reply.selection, selection);
+  if (completed && result.state === 'accepted' && reply.detach_status === 'detached' && reply.owner_status === 'SUCCESS')
+    return quick.showCommandDetail(msg('tabMenu.detached'));
+  const notSent = !('result' in delivery) && delivery.state === 'not-sent';
+  if ((completed && reply.detach_status === 'not_detached') || result?.admission === 'rejected'
+    || result?.state === 'not-sent' || notSent) {
+    return quick.showCommandDetail(detail ? msg('tabMenu.detachFailedDetail', { detail })
+      : (notSent && delivery.detail) || msg('tabMenu.detachFailed'));
+  }
+  quick.showCommandDetail(detail ? msg('tabMenu.detachUnknownDetail', { detail }) : msg('tabMenu.detachUnknown'));
+  if (!sameConnection() || control.snapshot.state !== 'ready') return;
+  if (!control.observationFresh || serial === control.snapshot.observationSerial)
+    await control.fresh().catch(() => {});
+  if (!sameConnection()) return;
+  await control.recovery.refreshConnected();
+  if (!sameConnection() || !exact || !reference) return;
+  const ownership = await control.recovery.inspectOwnership(reference);
+  if (!sameConnection() || !ownership) return;
+  if (ownership === 'in_use' && same(reference, control.recovery.connectedReference))
+    control.restoreDetachInspection(inspection);
+  quick.showCommandDetail(msg('tabMenu.detachOwnership', {
+    result: detail ? msg('tabMenu.detachUnknownDetail', { detail }) : msg('tabMenu.detachUnknown'),
+    ownership: msg(ownership === 'available' ? 'tabMenu.detachRecoveryAvailable' : 'tabMenu.detachRecoveryInUse'),
+  }));
+}
 
 export function tabWorkActions(session?: RunnerSession) {
   if (!session || session.view.status !== 'running' || session.view.closing) return;

@@ -678,7 +678,19 @@
     "interruptDetail": "작업을 중단하면 일시 중지될 수 있습니다. 이후 재개 가능 여부는 Runner 상태에 따라 달라집니다.",
     "no": "아니요",
     "yes": "예",
-    "autoResumeUnconfirmed": "Runner에서 자동 재개가 꺼졌는지 확인하지 못했습니다."
+    "autoResumeUnconfirmed": "Runner에서 자동 재개가 꺼졌는지 확인하지 못했습니다.",
+    "detach": "작업 분리",
+    "detachDetail": "{{name}}에서 작업을 분리할까요? 작업 관리에서 나중에 복구할 수 있습니다.",
+    "detaching": "작업 분리 중…",
+    "detached": "작업을 분리했습니다. 작업 관리에서 복구할 수 있습니다.",
+    "detachStale": "선택한 작업 또는 Runner 연결이 변경되었습니다. 탭 메뉴를 다시 열어 현재 작업을 확인하세요.",
+    "detachFailed": "작업이 분리되지 않았습니다.",
+    "detachFailedDetail": "작업이 분리되지 않았습니다. {{detail}}",
+    "detachUnknown": "작업 분리 결과를 확인할 수 없습니다. 다음 작업을 진행하기 전에 Runner 상태와 작업 관리에서 해당 작업을 확인하세요.",
+    "detachUnknownDetail": "작업 분리 결과를 확인할 수 없습니다. {{detail}} 작업 관리에서 해당 작업을 확인하세요.",
+    "detachOwnership": "{{result}} 복구 소유 상태: {{ownership}}.",
+    "detachRecoveryAvailable": "사용 가능",
+    "detachRecoveryInUse": "사용 중"
   },
   "tabs": {
     "confirmPreference": "러너 탭 제거 전 확인",

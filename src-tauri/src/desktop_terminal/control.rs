@@ -21,6 +21,7 @@ pub mod work;
 #[path = "recovery.rs"]
 pub mod recovery;
 pub mod workload_actions;
+pub mod workload_detach;
 #[path = "brief.rs"]
 pub mod brief;
 #[path = "run.rs"]
@@ -416,6 +417,11 @@ impl Protocol {
     }
     fn feature_request(&mut self, request: features::Request, key: &str) -> Result<Vec<u8>, &'static str> {
         request.validate()?;
+        // The native hello generation rotates even when a recovery handoff retains feature results.
+        if matches!(&request, features::Request::WorkloadDetach(detach)
+            if detach.connection_generation() != self.snapshot.presentation_generation) {
+            return Err("DETACH_CONNECTION_CHANGED");
+        }
         if self.recovering_direct() && !(self.adopting_direct() && matches!(&request, features::Request::Interaction(_))) {
             return Err("Recovery handoff pending");
         }
