@@ -2,6 +2,7 @@ import { msg, errorText, HubError, type HubText } from './i18n';
 import type { RunnerObservation } from './runnerControl';
 import { observedSettings } from './runnerConfigDefaults';
 import { RunnerOptionCatalogs } from './RunnerOptionCatalogs';
+import { destinationPage, type DestinationSelector, type ConfigModelOption } from './runnerConfigContract';
 import { copy, same, record, isInspection, isTestSelection, isSessionProvider, sameInstallation, isPlan, isApply, validatePage, uniqueOptions,
   type ConfigAccount, type ConfigCapability, type ConfigCatalog, type ConfigDesired, type ConfigIdentity,
   type ConfigInspect, type ConfigPlan, type ConfigApply, type ConfigRequest, type FeatureSnapshot,
@@ -574,6 +575,60 @@ export class RunnerConfigService {
   private get canLoadOptions() {
     return !this.closed && !this.busy && !this.backgroundCollection
       && !this.backgroundWait && this.transport.backgroundAvailable();
+  }
+  destination(selector: DestinationSelector) {
+    const scope = this.scope, account = selector.account;
+    const provider = account?.agent_id ?? selector.agent_id!;
+    const kind = account ? 'models' : 'accounts';
+    const key = account ? this.optionKey(account) : JSON.stringify(['accounts', provider]);
+    const catalogSupported = this.supports('catalog') && this.capability?.destination_catalogs?.includes(kind);
+    const local = this.inspectionApplicable && this.reservedProvider === null && provider === this.observedAgentId;
+    const inspectionKey = account ? key : local ? this.optionKey() : '';
+    const data = scope && {
+      accounts: account ? undefined : this.optionCatalogs.accountsFor(scope, provider),
+      models: account ? this.optionCatalogs.modelsFor(scope, account) : undefined,
+    };
+    const pending = scope && (this.optionCatalogs.pending(scope, key) || this.optionCatalogs.pending(scope, inspectionKey));
+    const cached = data && (data.accounts || data.models);
+    return { ...data || {}, loading: !!pending,
+      error: !cached && (scope && (this.optionCatalogs.error(scope, key)
+        || !catalogSupported && this.optionCatalogs.error(scope, inspectionKey))
+        || (!catalogSupported && !local ? msg('quick.destinationCatalogUnsupported') : '')) || '',
+      load: () => {
+        if (!scope || cached || pending || !this.canLoadOptions) return;
+        if (!catalogSupported) return local ? this.lookupOptions(account) : undefined;
+        return this.loadDestination(scope, key, selector);
+      } };
+  }
+  private loadDestination(scope: string, key: string, selector: DestinationSelector) {
+    const identity = this.transport.identity(), size = this.capability?.options_page_size;
+    if (!identity || !size) return;
+    this.backgroundCollection = true;
+    return this.optionCatalogs.load(scope, key, async () => {
+      try {
+        const accounts: ConfigAccount[] = [], models: ConfigModelOption[] = [];
+        const version = this.optionCatalogs.observationVersion(scope);
+        let offset: number | null = 0, first: { revision: string; total: number } | undefined;
+        while (offset !== null) {
+          this.assertIdentity(identity);
+          if (scope !== this.scope || offset && !this.transport.backgroundAvailable()) return;
+          const receipt = await this.request({ ...selector, operation: 'session_config.catalog', api_version: 1,
+            offset, ...(first ? { options_revision: first.revision } : {}) }, true);
+          this.assertIdentity(identity);
+          const reply = this.completion(receipt);
+          if (receipt.state !== 'accepted')
+            throw new HubError(msg('config.requestFailed', { code: receipt.code ?? 'CONFIG_CATALOG_RETRIEVAL_FAILED' }));
+          const page = destinationPage(reply, selector, offset, size, first);
+          if (!page) throw new HubError(msg('config.incomplete'));
+          first ??= page;
+          accounts.push(...page.accounts ?? []); models.push(...page.models ?? []);
+          offset = page.next;
+        }
+        if (!uniqueOptions({ accounts, models, targets: [], run_modes: [] })) throw new HubError(msg('config.incomplete'));
+        if (scope === this.scope) this.optionCatalogs.publishDestination(scope, selector.account?.agent_id ?? selector.agent_id!,
+          version, selector.account ? { account: selector.account, models } : { accounts });
+      } finally { this.backgroundCollection = false; this.changed(); }
+    });
   }
   prepareOptions() {
     const scope = this.scope, root = this.snapshot?.runnerRoot, provider = this.observedAgentId;

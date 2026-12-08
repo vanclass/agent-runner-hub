@@ -475,8 +475,12 @@ export class RunnerControl {
       wake();
     });
   }
-  get pending() { return this.recovery.busy || this.controlBusy || this.config.busy || this.work.writing || this.brief.busy; }
+  private get pendingExceptAssignment() {
+    return this.otherControlBusy || this.config.busy || this.work.writing || this.brief.busy;
+  }
+  get pending() { return this.assignmentLocked || this.pendingExceptAssignment; }
   get busy() { return this.tabClosing || this.pending; }
+  get busyExceptAssignment() { return this.tabClosing || this.pendingExceptAssignment; }
   canRunTabCommand(text: string) {
     if (!this.observationFresh || this.stopped || !this.id || this.tabClosing
       || this.assignmentLocked || this.attachmentLocked || this.recovery.busy || this.config.busy
@@ -486,9 +490,6 @@ export class RunnerControl {
         .some(command => command.id === 'auto_resume' && command.visible && command.enabled);
     }
     return commandNamed(this.snapshot, text)?.enabled === true;
-  }
-  private get controlBusy() {
-    return this.assignmentLocked || this.otherControlBusy;
   }
   private get otherControlBusy() {
     return this.attachmentLocked || this.otherControlBusyExceptAttachments;

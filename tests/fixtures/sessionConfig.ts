@@ -129,6 +129,22 @@ export class ConfigFixture {
         }
         result.reply = page;
       }
+    } else if (request.operation === 'session_config.catalog') {
+      const { account, offset } = request;
+      const provider = account?.agent_id ?? request.agent_id;
+      const kind = account ? 'models' : 'accounts', size = this.features.sessionConfig!.options_page_size;
+      const models = account ? Array.from({ length: 5 }, (_, index) => ({
+        id: `${account.profile_name === 'second' ? 's' : 'm'}${index}`,
+        reasoning_efforts: ['medium', 'high'], service_tiers: index % 2 ? ['default'] : ['default', 'fast'],
+      })) : [];
+      const all = account ? models : this.accounts.filter(candidate => candidate.agent_id === provider);
+      const revision = 'e'.repeat(64);
+      if (offset && request.options_revision !== revision) {
+        result.state = 'rejected'; result.code = 'CONFIG_OPTIONS_REVISION_STALE';
+      } else result.reply = { api_version: 1, agent_id: provider, account: account ?? null,
+        options_revision: offset && this.fault === 'token' ? 'f'.repeat(64) : revision,
+        options: { [kind]: all.slice(offset, offset + size) }, options_page: { offset,
+          totals: { [kind]: all.length }, next_offset: offset + size < all.length ? offset + size : null } };
     } else if (request.operation === 'session_config.providers') {
       result.reply = { api_version: 1, current_agent_id: this.current.account.agent_id,
         providers: ['codex', 'claude', 'none'].map(id => ({

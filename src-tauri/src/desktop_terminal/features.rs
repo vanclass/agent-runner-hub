@@ -50,6 +50,7 @@ impl Request {
 pub struct Capability { pub version: u32, pub operations: Vec<String>, pub options_page_size: u32,
     pub options_revision: bool,
     #[serde(default)] pub test_account_selection: bool,
+    #[serde(default)] pub destination_catalogs: Vec<String>,
     #[serde(default)] pub provider_selection_scope: Option<String>,
     #[serde(default)] pub provider_reservation: bool,
     #[serde(default)] pub dependent_account_reservation: bool,
@@ -59,7 +60,8 @@ impl Capability {
         let mut cap: Self = serde_json::from_value(value.clone()).ok()?;
         cap.operations.retain(|operation| matches!(operation.as_str(),
             "session_config.inspect" | "session_config.plan" | "session_config.apply"
-            | "session_config.providers" | "session_config.select_provider" | "session_config.reserve_provider"));
+            | "session_config.providers" | "session_config.select_provider" | "session_config.reserve_provider"
+            | "session_config.catalog"));
         if cap.provider_selection_scope.as_deref() != Some("session") {
             cap.operations.retain(|op| op != "session_config.select_provider" && op != "session_config.reserve_provider");
         }
@@ -76,6 +78,8 @@ impl Capability {
             && match request {
                 Request::SessionConfig(session_config::Request::Inspect { execution_context: Some(_), agent_id, .. }) =>
                     self.test_account_selection && agent_id.as_ref().is_some_and(|id| self.test_account_providers.contains(id)),
+                Request::SessionConfig(session_config::Request::Catalog { account, .. }) =>
+                    self.destination_catalogs.iter().any(|kind| kind == if account.is_some() { "models" } else { "accounts" }),
                 _ => true,
             }
     }

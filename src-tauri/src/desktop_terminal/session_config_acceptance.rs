@@ -100,6 +100,70 @@ pub(super) fn configure_test_session(harness: &mut Harness, session: &Arc<Sessio
     selection
 }
 
+fn read_destination(harness: &mut Harness, session: &Arc<Session>, cap: &features::Capability, provider: &str) {
+    let mut account = None;
+    for kind in ["accounts", "models"] {
+        assert!(cap.destination_catalogs.iter().any(|value| value == kind));
+        let mut offset = Some(0);
+        let mut revision = None;
+        let mut total = None;
+        let mut first_account = None;
+        while let Some(index) = offset {
+            let result = call(harness, session, config::Request::Catalog { api_version: 1,
+                agent_id: account.is_none().then(|| provider.to_string()), account: account.clone(),
+                offset: Some(index), options_revision: revision.clone() });
+            let Some(features::Response::SessionConfig(config::Response::Catalog(page))) = result.reply else {
+                panic!("{provider} {kind}: {}", result.code.as_deref().unwrap_or("missing catalog receipt"));
+            };
+            let count = page.options_page.totals[kind];
+            assert_eq!(*total.get_or_insert(count), count);
+            let length = match page.options {
+                config::CatalogOptions::Accounts { accounts } => {
+                    if index == 0 { first_account = accounts.first().cloned(); }
+                    accounts.len()
+                },
+                config::CatalogOptions::Models { models } => models.len(),
+            };
+            assert_eq!(length, cap.options_page_size.min(count - index) as usize);
+            offset = page.options_page.next_offset;
+            let next = index + cap.options_page_size;
+            assert_eq!(offset, (next < count).then_some(next));
+            revision.get_or_insert(page.options_revision);
+        }
+        println!("DESTINATION_CATALOG {provider} {kind} rows={}", total.unwrap_or_default());
+        if kind == "accounts" { account = Some(first_account.expect("A registered destination account")); }
+    }
+}
+
+#[test]
+#[ignore = "Read-only catalog discovery at explicitly selected HUB_RUNNER_ACCEPTANCE_ROOT"]
+fn installed_destination_catalog_discovery() {
+    let root = std::env::var("HUB_RUNNER_ACCEPTANCE_ROOT").unwrap();
+    let mut harness = Harness::new();
+    let id = harness.open_runner(&root);
+    let session = harness.sessions.owned(&id, "test-window").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(45);
+    while session.control_snapshot().unwrap().state == "connecting" {
+        assert!(Instant::now() < deadline, "Installed Runner authentication deadline");
+        harness.pump_for(Duration::from_millis(50));
+    }
+    let snapshot = session.control_snapshot().unwrap();
+    assert_eq!(snapshot.state, "ready");
+    let cap = snapshot.features.session_config.expect("Authenticated configuration capability");
+    if cap.operations.iter().any(|op| op == "session_config.catalog") {
+        let before = snapshot.observation.unwrap();
+        for provider in ["codex", "claude"] { read_destination(&mut harness, &session, &cap, provider); }
+        let after = session.control_snapshot().unwrap().observation.unwrap();
+        assert_eq!(before.selection.agent_id, after.selection.agent_id);
+        assert_eq!(before.session_config.unwrap().current_account, after.session_config.unwrap().current_account);
+        assert_eq!(before.run_mode, after.run_mode);
+    } else {
+        assert!(cap.destination_catalogs.is_empty());
+        println!("DESTINATION_CATALOG_UNAVAILABLE: installed Runner did not advertise session_config.catalog");
+    }
+    session.close().unwrap(); harness.exited(&id);
+}
+
 #[test]
 #[ignore = "Read-only capability discovery at explicitly selected HUB_RUNNER_ACCEPTANCE_ROOT"]
 fn installed_session_config_read_only_discovery() {

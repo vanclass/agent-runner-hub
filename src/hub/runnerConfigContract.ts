@@ -28,7 +28,7 @@ export type ConfigModelOption = { id: string; reasoning_efforts: string[]; servi
 export type ConfigOptions = { targets: ConfigTarget[]; accounts: ConfigAccount[]; models: ConfigModelOption[]; run_modes: string[] };
 export type ConfigCapability = { version: 1; operations: string[]; options_page_size: number; options_revision: boolean;
   provider_selection_scope?: string; provider_reservation?: boolean; dependent_account_reservation?: boolean;
-  test_account_selection?: boolean; test_account_providers?: string[] };
+  test_account_selection?: boolean; test_account_providers?: string[]; destination_catalogs?: string[] };
 export type SessionProvider = 'codex' | 'claude';
 export const isSessionProvider = (value: unknown): value is SessionProvider => value === 'codex' || value === 'claude';
 export type ProviderOption = { agent_id: string; label: string; selected: boolean; available: boolean; disabled_reason: string };
@@ -85,12 +85,15 @@ export type ConfigApply = { api_version: 1; apply_status: 'applied' | 'partial' 
   current?: ConfigSettings | null; reserved_account?: ConfigAccount | null;
   revision?: string | null; code?: string | null; plan?: ConfigPlan | null };
 
+export type DestinationSelector = { agent_id: SessionProvider; account?: never }
+  | { account: ConfigAccount; agent_id?: never };
 export type ConfigRequest = { operation: 'session_config.inspect'; api_version: 1; execution_context?: never; account?: ConfigAccount; offset: number; options_revision?: string }
   | { operation: 'session_config.inspect'; api_version: 1; execution_context: 'test'; agent_id: SessionProvider;
       account?: never; offset?: never; options_revision?: never }
   | { operation: 'session_config.plan'; api_version: 1; desired: ConfigDesired }
   | { operation: 'session_config.apply'; api_version: 1; desired: ConfigDesired; revision: string; plan_id: string }
   | { operation: 'session_config.providers'; api_version: 1 }
+  | ({ operation: 'session_config.catalog'; api_version: 1; offset: number; options_revision?: string } & DestinationSelector)
   | { operation: 'session_config.select_provider' | 'session_config.reserve_provider'; api_version: 1;
       agent_id: string; expected_agent_id: string };
 export type ConfigAction = ConfigRequest['operation'] extends `session_config.${infer Action}` ? Action : never;
@@ -127,6 +130,9 @@ export const isDigest = (v: unknown): v is string => typeof v === 'string' && /^
 export function isAccount(v: unknown): v is ConfigAccount {
   return record(v) && typeof v.agent_id === 'string' && typeof v.profile_name === 'string';
 }
+function isModelOption(v: unknown): v is ConfigModelOption {
+  return record(v) && typeof v.id === 'string' && strings(v.reasoning_efforts) && strings(v.service_tiers);
+}
 export function isTestSelection(v: unknown): v is ConfigTestSelection {
   const text = (s: unknown): s is string => typeof s === 'string' && !!s && s.trim() === s && !s.includes('\0');
   const path = (s: unknown) => text(s) && /^(?:[A-Za-z]:\/|\/)/.test(s)
@@ -159,7 +165,7 @@ export function isInspection(v: unknown): v is ConfigInspect {
   return Array.isArray(o.targets) && o.targets.every(x => record(x) && typeof x.id === 'string'
     && typeof x.owner === 'string' && typeof x.project === 'string')
     && Array.isArray(o.accounts) && o.accounts.every(isAccount) && Array.isArray(o.models)
-    && o.models.every(x => record(x) && typeof x.id === 'string' && strings(x.reasoning_efforts) && strings(x.service_tiers))
+    && o.models.every(isModelOption)
     && strings(o.run_modes) && Number.isSafeInteger(p.offset) && record(p.totals)
     && ['targets', 'accounts', 'models'].every(k => Number.isSafeInteger((p.totals as Record<string, unknown>)[k])
       && Number((p.totals as Record<string, unknown>)[k]) >= 0)
@@ -221,6 +227,27 @@ export function validatePage(page: ConfigInspect, first: ConfigInspect, offset: 
   const expected = lists.some(k => first.options_page.totals[k] > offset + size) ? offset + size : null;
   return page.options_page.next_offset === expected;
 }
+export function destinationPage(reply: unknown, selector: DestinationSelector, offset: number, size: number,
+  first?: { revision: string; total: number }) {
+  const kind = selector.account ? 'models' : 'accounts';
+  if (!record(reply) || reply.api_version !== 1 || reply.agent_id !== (selector.account?.agent_id ?? selector.agent_id)
+    || !same(reply.account, selector.account ?? null) || !isDigest(reply.options_revision)
+    || !record(reply.options_page) || !record(reply.options)) return;
+  const { options, options_page: page, options_revision: revision } = reply;
+  if (Object.keys(options).length !== 1 || !record(page.totals) || Object.keys(page.totals).length !== 1
+    || page.offset !== offset || !Array.isArray(options[kind])) return;
+  const total = Number(page.totals[kind]), rows: unknown[] = options[kind];
+  if (!Number.isSafeInteger(page.totals[kind]) || total < offset || first && (first.revision !== revision || first.total !== total)
+    || rows.length !== Math.min(size, total - offset)) return;
+  const next = offset + size < total ? offset + size : null;
+  if (page.next_offset !== next) return;
+  if (kind === 'models' && rows.every(isModelOption) && rows.every(model => !!model.id))
+    return { revision, total, next, models: rows };
+  if (kind === 'accounts' && rows.every(isAccount)
+    && rows.every(account => account.agent_id === selector.agent_id && !!account.profile_name))
+    return { revision, total, next, accounts: rows };
+}
+
 export function uniqueOptions(options: ConfigOptions) {
   return new Set(options.targets.map(t => t.id)).size === options.targets.length
     && new Set(options.accounts.map(a => JSON.stringify([a.agent_id, a.profile_name]))).size === options.accounts.length

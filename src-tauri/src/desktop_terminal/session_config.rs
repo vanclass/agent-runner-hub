@@ -40,6 +40,12 @@ pub enum Request {
         #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")] agent_id: Option<String> },
     #[serde(rename = "session_config.plan")]
     Plan { api_version: u32, desired: Desired },
+    #[serde(rename = "session_config.catalog")]
+    Catalog { api_version: u32,
+        #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")] agent_id: Option<String>,
+        #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")] account: Option<Account>,
+        #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")] offset: Option<u32>,
+        #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")] options_revision: Option<String> },
     #[serde(rename = "session_config.apply")]
     Apply { api_version: u32, desired: Desired, revision: String, plan_id: String },
     #[serde(rename = "session_config.providers")]
@@ -68,6 +74,7 @@ impl Request {
         Self::Inspect { .. } => "session_config.inspect", Self::Plan { .. } => "session_config.plan",
         Self::Apply { .. } => "session_config.apply",
         Self::Providers { .. } => "session_config.providers",
+        Self::Catalog { .. } => "session_config.catalog",
         Self::SelectProvider { .. } => "session_config.select_provider",
         Self::ReserveProvider { .. } => "session_config.reserve_provider",
     } }
@@ -82,6 +89,11 @@ impl Request {
                     _ => false,
                 },
             Self::Plan { api_version, desired } => *api_version == 1 && desired.valid(),
+            Self::Catalog { api_version, agent_id, account: selected, offset, options_revision } => *api_version == 1
+                && agent_id.is_some() != selected.is_some()
+                && agent_id.as_deref().is_none_or(text) && selected.as_ref().is_none_or(account)
+                && options_revision.as_deref().is_none_or(digest)
+                && (offset.unwrap_or_default() == 0 || options_revision.is_some()),
             Self::Apply { api_version, desired, revision, plan_id } => *api_version == 1
                 && desired.valid() && digest(revision) && digest(plan_id),
             Self::Providers { api_version } => *api_version == 1,
@@ -95,7 +107,7 @@ impl Request {
         // model/list owns up to 32 RPC pages at 10 seconds each; plan adds
         // policy checks and apply repeats validation around canonical commits.
         std::time::Duration::from_secs(match self {
-            Self::Inspect { .. } => 420, Self::Plan { .. } => 600, Self::Apply { .. } => 1800,
+            Self::Inspect { .. } | Self::Catalog { .. } => 420, Self::Plan { .. } => 600, Self::Apply { .. } => 1800,
             Self::Providers { .. } => 420, Self::SelectProvider { .. } | Self::ReserveProvider { .. } => 1800,
         })
     }
@@ -117,6 +129,18 @@ impl Request {
             },
             Self::Plan { .. } if packet.get("plan_status").is_some() =>
                 serde_json::from_value(packet.clone()).map(Response::Plan),
+            Self::Catalog { agent_id, account, offset, options_revision, .. } if packet["status"] == "accepted" => {
+                let page: Catalog = serde_json::from_value(packet.clone())?;
+                let provider = agent_id.as_deref().or_else(|| account.as_ref().map(|a| a.agent_id.as_str()));
+                if page.api_version != 1 || !text(&page.session_id) || Some(page.agent_id.as_str()) != provider
+                    || &page.account != account || page.options_page.offset != offset.unwrap_or_default()
+                    || !digest(&page.options_revision)
+                    || options_revision.as_ref().is_some_and(|revision| revision != &page.options_revision)
+                    || !page.options.valid(&page.agent_id, account.is_some()) {
+                    return Err(serde::de::Error::custom("Invalid destination catalog evidence"));
+                }
+                Ok(Response::Catalog(page))
+            },
             Self::Apply { .. } if packet.get("apply_status").is_some() =>
                 serde_json::from_value(packet.clone()).map(Response::Apply),
             Self::Providers { .. } if packet["status"] == "accepted" =>
@@ -140,6 +164,19 @@ pub struct Options { pub targets: Vec<TargetOption>, pub accounts: Vec<Account>,
     pub models: Vec<ModelOption>, pub run_modes: Vec<String> }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Page { pub offset: u32, pub totals: BTreeMap<String, u32>, pub next_offset: Option<u32> }
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Catalog { pub api_version: u32, #[serde(skip_serializing)] pub session_id: String,
+    pub agent_id: String, pub account: Option<Account>,
+    pub options_revision: String, pub options: CatalogOptions, pub options_page: Page }
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum CatalogOptions { Accounts { accounts: Vec<Account> }, Models { models: Vec<ModelOption> } }
+impl CatalogOptions {
+    fn valid(&self, provider: &str, models: bool) -> bool { match self {
+        Self::Accounts { accounts } => !models && accounts.iter().all(|a| account(a) && a.agent_id == provider),
+        Self::Models { models: choices } => models && choices.iter().all(|m| text(&m.id)),
+    } }
+}
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Inspection { pub api_version: u32, pub revision: String, pub options_revision: String,
     pub current: Settings, pub effective: super::Selection, pub runner_kind: String, pub setup_required: bool,
@@ -172,7 +209,7 @@ pub struct Failure { pub api_version: Option<u32>, pub code: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")] pub recommended_next_action: Option<String> }
 #[derive(Clone, Debug, Serialize)]
 #[serde(untagged)]
-pub enum Response { Inspect(Inspection), TestSelection(TestSelection), Plan(Plan), Apply(Apply),
+pub enum Response { Inspect(Inspection), Catalog(Catalog), TestSelection(TestSelection), Plan(Plan), Apply(Apply),
     Providers(Providers), ProviderSelection(ProviderSelection), Error(Failure) }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

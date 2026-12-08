@@ -46,6 +46,8 @@ A new Runner can return a complete catalog with Target unset. The available choi
 
 Native and frontend admission require options_revision capability support and a valid options digest on every inspection page, including a complete single page. Incomplete/unverifiable selections remain disabled. Missing or unsupported session configuration does not disable supported authenticated commands, references or images; terminal logs remain read-only.
 
+For Single Entry, `session_config.catalog` v1 reads Provider-qualified Accounts or Models for the exact Provider and profile spelling. Hub discovers each read kind through `destination_catalogs`. It reads from an authenticated session without changing its selection. Continuation repeats the same selector with the first page's options revision and the exact next offset. Only complete, consistent and unique lists enter `RunnerOptionCatalogs`. Single Entry and Runner tabs reuse those lists and equivalent pending reads. On older Runners, applicable current-Provider inspection can supply options. A cold catalog for another Provider remains unavailable.
+
 ## Draft, plan and apply
 
 Actual configured settings, effective execution settings, next execution settings, and saved Hub requests have separate lifetimes. Runner validates account, model, reasoning, tier, Target and Direct Root changes through its existing configuration contract.
@@ -58,11 +60,11 @@ Completed receipts preserve ordered per-setting outcomes and earlier successes i
 
 ## Preferences and Single Entry boundary
 
-Single Entry matches optional Provider and Run Mode selections against observed settings during allocation. It forwards instructions and references through the assigned Runner's existing delivery paths. Task Run instruction metadata is sent unchanged so Runner decides Target admission. Saved Target, account, model and Root fields from older Single Entry records carry no submission authority.
+Single Entry snapshots explicit preferences with each instruction. Its optional execution record carries Account, Model, Reasoning, service tier and Direct Root, including an explicit Default tier. Unset fields keep the destination values. A model change with unset Reasoning carries forward the observed effort in Runner's required model-and-effort pair. Historical Single Entry Target, account, model and Root fields carry no submission authority.
 
-Standby promotion and eligible idle reuse filter candidates by the requested Provider and mode before reserving the session. Fresh launch uses Runner startup settings. Every assigned destination is checked before delivery, and a mismatch at that point leaves the instruction unsent.
+Standby promotion and eligible idle reuse filter candidates by the requested Provider and mode before reserving the session. Fresh launch begins with Runner startup settings. Single Entry uses its reservation token to invoke the same immediate Provider selection and revision-bound configuration operations used by Runner tabs.
 
-The authenticated configuration boundary after assignment is the destination session's `RunnerConfigService`. An immediate Provider change uses `session_config.select_provider` with the expected Provider, followed by a refreshed observation and destination catalogs. Account, model and reasoning, tier, mode, and Target or Root use `session_config.plan` and its revision- and plan-ID-bound `session_config.apply`. The existing tab UI handler rejects the assignment lock. A future submission integration needs to retain the reservation token, bind each step to the assigned session and generation, and verify committed settings before reference admission or instruction delivery. A reservation, a plan requiring confirmation, a partial apply or an uncertain outcome cannot stand in for verified effective settings. Runner still owns any required confirmation and Direct Root preference commit.
+The assignment holds the configuration lock through immediate Provider selection, plan/apply, and verification. Explicit settings must match authenticated observations before references are admitted. Confirmation, partial application, unknown outcomes and mismatches keep the instruction recoverable and unsent. Runner owns consent and any Direct Root preference commit. Task and Issue Run instructions retain their original text, including Target metadata, for Runner admission. Commands and Brief keep their existing delivery paths.
 
 ## Restoring saved Runner tabs
 
@@ -82,7 +84,7 @@ Both surfaces use [QuickSettings.tsx](../../src/hub/QuickSettings.tsx) for field
 
 [RunnerQuickSettings.tsx](../../src/hub/RunnerQuickSettings.tsx) binds all seven controls to the observed session and delegates changes and confirmation to [RunnerQuickConfig.ts](../../src/hub/RunnerQuickConfig.ts). Its proportional row scrolls at narrow widths.
 
-[SingleEntryQuickSettings.tsx](../../src/hub/SingleEntryQuickSettings.tsx) binds Provider and Run Mode to the [Single Entry allocation preferences](hub_preferences.md#single-entry-boundary-and-reuse). Its compact, left-aligned controls include an unset choice, and each unset trigger shows its field name. Choosing either preference leaves Runner session settings alone.
+[SingleEntryQuickSettings.tsx](../../src/hub/SingleEntryQuickSettings.tsx) binds the same seven controls and proportional row to the [Single Entry preferences](hub_preferences.md#single-entry-boundary-and-reuse). A Provider change clears Account and model-dependent choices. An Account change clears model-dependent choices. The Fast menu distinguishes unset, Default and advertised Fast. The location control opens the shared directory picker in Direct-family modes and explains instruction-owned Target admission in other modes.
 
 Both surfaces show text values on the triggers and Provider graphics in the Provider list. The Runner Account list includes avatars that open the [shared appearance editor](hub_preferences.md#account-avatars) independently of selecting the account.
 

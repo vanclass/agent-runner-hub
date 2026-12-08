@@ -82,7 +82,7 @@ export function RunnerQuickSettings({ session }: { session: RunnerSession }) {
   const dependent = reservedProvider !== null;
   const activeContext = direct(mode);
   const setting = {
-    provider: 'select_provider', account: 'account', model: 'model', reasoning: 'model',
+    provider: 'select_provider', account: 'account', model: 'model', reasoning: 'model', fast: 'service_tier',
     mode: 'run_mode', location: activeContext ? 'root' : 'target',
   };
   const canReleaseTarget = available && !targetRelease.blocked;
@@ -180,7 +180,7 @@ export function RunnerQuickSettings({ session }: { session: RunnerSession }) {
       const request = opening.current;
       void quick.change({ account: candidate }).then(result => {
         if (request !== opening.current) return;
-        if (result) setAccount(result.account);
+        if (result) setAccount('account' in result ? result.account : undefined);
         else close(true);
       });
     }, '', same(candidate, config.reservedAccount));

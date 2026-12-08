@@ -1,9 +1,11 @@
 import { msg, errorText, HubError, type HubText } from './i18n';
-import { projectEntryDefaults } from './preferences';
+import { projectSingleEntryDefaults } from './preferences';
 import type { RunnerSession } from './RunnerSessions';
 import { commandNamed, isRunnerCommand, type RunnerObservation } from './runnerControl';
 import { FailedSubmissionDrafts, SubmissionQueue, submissionOutcome, type SubmissionReceipt } from './runnerSubmission';
-import { copy, type ConfigAccount, type SessionProvider } from './runnerConfigContract';
+import { copy, isDirectRunMode, same, sameInstallation, type ConfigAccount, type ConfigDesired, type SessionProvider } from './runnerConfigContract';
+import { settingChanges } from './runnerConfigDefaults';
+import { modeAssignmentMessages } from './RunnerQuickConfig';
 import { RunnerReferenceSelection } from './referenceSelection';
 import { InstructionHistory } from './instructionHistory';
 import { runModes } from './runnerWork';
@@ -16,9 +18,12 @@ export type ProviderPreferences = Partial<Record<SessionProvider, { accountIdent
 export type EntryDefaults = { target?: Target; model?: Model; accountIdentity?: ConfigAccount;
   provider?: SessionProvider; providerPreferences?: ProviderPreferences;
   runMode?: string; root?: string; allocationPolicy?: 'always-new' | 'reuse-idle' | 'reuse-same-mode'; initialized?: true };
+export type EntryExecution = { account?: ConfigAccount; model?: string; reasoning?: string;
+  tier?: 'default' | 'fast'; root?: string };
+export type SingleEntryDefaults = Pick<EntryDefaults, 'allocationPolicy' | 'runMode' | 'provider'> & { execution?: EntryExecution };
 
 type EntrySubmission = {
-  text: string; defaults: EntryDefaults; brief: boolean; command: boolean;
+  text: string; defaults: SingleEntryDefaults; brief: boolean; command: boolean;
   selection?: RunnerReferenceSelection; revision: number; token: symbol;
   completionUrl?: WorkCompletionUrl;
 };
@@ -51,8 +56,9 @@ export class SingleEntry {
   readonly instructionHistory = new InstructionHistory();
   composerCompact = false;
   readonly attachments: RunnerReferenceSelection;
-  defaults: EntryDefaults;
-  get providerOptions() { return this.optionsSource()?.control.config.providers?.providers; }
+  defaults: SingleEntryDefaults;
+  get catalogConfig() { return this.optionsSource()?.control.config; }
+  get providerOptions() { return this.catalogConfig?.providers?.providers; }
   detail: HubText = '';
   runnerId?: string;
   private readonly submissions = new SubmissionQueue();
@@ -71,13 +77,13 @@ export class SingleEntry {
     private readonly create: (location: string, token: symbol, provider?: string, mode?: RunMode, executionMode?: string) => {
       session: RunnerSession; launched: Promise<void>; settlePlacement?: (verifiedMode?: string) => void;
     },
-    private readonly changed: () => void, defaults: EntryDefaults = {},
-    private readonly saveDefaults: (value: EntryDefaults) => void = () => {},
+    private readonly changed: () => void, defaults: SingleEntryDefaults = {},
+    private readonly saveDefaults: (value: SingleEntryDefaults) => void = () => {},
     private readonly optionsSource: () => RunnerSession | undefined = () => this.list()[0],
     private readonly affiliation: (id: string) => string | undefined = () => undefined,
     private readonly completionUrlSettings?: EntryCompletionUrlSettings) {
-    const { allocationPolicy, runMode, provider } = defaults;
-    this.defaults = { allocationPolicy, runMode, provider };
+    const { allocationPolicy, runMode, provider, execution } = projectSingleEntryDefaults(defaults) ?? {};
+    this.defaults = { allocationPolicy, runMode, provider, execution };
     this.attachments = new RunnerReferenceSelection(undefined, changed);
     this.completionUrl = completionUrlSettings?.initial;
   }
@@ -123,12 +129,26 @@ export class SingleEntry {
       this.setDraft(text);
     }
   }
-  setDefault<K extends 'allocationPolicy' | 'runMode' | 'provider'>(key: K, value: EntryDefaults[K]) {
-    const defaults = projectEntryDefaults({ ...this.defaults, [key]: value });
+  setDefault<K extends keyof SingleEntryDefaults>(key: K, value: SingleEntryDefaults[K]) {
+    const { execution } = this.defaults;
+    const next = { ...this.defaults, [key]: value };
+    if (key === 'provider' && value !== this.defaults.provider) next.execution = { root: execution?.root };
+    if (key === 'runMode' && !isDirectRunMode(next.runMode) && execution) next.execution = { ...execution, root: undefined };
+    const defaults = projectSingleEntryDefaults(next);
     if (!defaults) return;
     this.defaults = defaults;
     this.saveDefaults(copy(defaults));
     this.changed();
+  }
+  setExecution(patch: Partial<EntryExecution>) {
+    const previous = this.defaults.execution;
+    const next = { ...previous, ...patch };
+    if ('account' in patch && !same(next.account, previous?.account)) {
+      next.model = undefined;
+      next.reasoning = undefined;
+      next.tier = undefined;
+    }
+    this.setDefault('execution', next);
   }
   async submit(location?: string, focus: (id: string) => void = () => {}, brief = false) {
     const text = this.draft;
@@ -163,6 +183,7 @@ export class SingleEntry {
     let session: RunnerSession | undefined;
     let settlePlacement: ((verifiedMode?: string) => void) | undefined;
     let verifiedMode: string | undefined;
+    let configuring = false;
     this.reported = token;
     this.detail = msg('runtime.entry.checking'); this.changed();
     try {
@@ -182,13 +203,14 @@ export class SingleEntry {
       } else await control.fresh(true);
       const reason = assigned.reused ? idleReason(session) : '';
       if (reason) throw new HubError(msg('runtime.entry.unsent', { reason }));
-      const observation = control.snapshot.observation;
-      verifiedMode = observation?.run_mode;
-      const { defaults } = submission;
-      if (!submission.command && (defaults.provider && observation?.selection.agent_id !== defaults.provider
-        || defaults.runMode && observation?.run_mode !== defaults.runMode)) {
-        this.failedDrafts.retain(submission.text);
-        throw new HubError(msg('runtime.entry.selectionMismatch'));
+      verifiedMode = control.snapshot.observation?.run_mode;
+      if (!submission.command) {
+        configuring = true;
+        try { await this.configureAssignment(submission, session); }
+        finally {
+          if (control.observationFresh) verifiedMode = control.snapshot.observation?.run_mode;
+        }
+        configuring = false;
       }
       const receipt = await this.dispatch(submission, session);
       this.receipts.set(receipt, { submission, session });
@@ -196,12 +218,61 @@ export class SingleEntry {
       this.observe();
       if (this.receipts.has(receipt) && !selection?.ownsPendingReferences) session.release(token);
     } catch (reason) {
-      this.settle(submission, session, false);
+      this.settle(submission, session, false, !configuring);
       this.detail = errorText(reason);
     } finally {
       settlePlacement?.(verifiedMode);
       this.changed();
     }
+  }
+
+  private async configureAssignment(submission: EntrySubmission, session: RunnerSession) {
+    const { defaults, token, brief } = submission;
+    const { control, quick } = session, { config } = control;
+    const { provider, execution } = defaults;
+    const mode = brief ? 'issue-run' : defaults.runMode;
+    const mismatch = () => new HubError(msg('runtime.entry.selectionMismatch'));
+    if (provider && control.snapshot.observation?.selection.agent_id !== provider
+      && !await quick.selectAssignedProvider(provider, token)) throw new HubError(quick.detail || msg('config.notSent'));
+    if (!provider && !mode && !execution?.root) return;
+    if (!session.ownsAssignment(token) || !config.settings || config.uncertain) throw mismatch();
+    const current = config.settings;
+    const desired: ConfigDesired = { ...(mode && { run_mode: mode }),
+      ...(execution?.root && { root: execution.root }), ...(execution?.account && { account: execution.account }),
+      ...(execution?.tier && { service_tier: execution.tier }) };
+    if (execution?.model) {
+      const effort = execution.reasoning ?? current.model?.reasoning_effort;
+      if (!effort) throw mismatch();
+      desired.model = { id: execution.model, reasoning_effort: effort };
+    }
+    const changes = settingChanges(desired, current);
+    if (Object.keys(changes).length) {
+      const result = await quick.change(changes, undefined, token);
+      if (!result?.application || result.application.verification !== 'verified'
+        || result.application.result?.apply_status !== 'applied') throw new HubError(quick.detail
+        || (result?.failure ? msg(modeAssignmentMessages[result.failure.status]) : msg('config.receiptUnknown')));
+      await control.fresh();
+    }
+    this.assertSettings(submission, session);
+  }
+
+  private assertSettings({ defaults, brief }: EntrySubmission, session: RunnerSession) {
+    const { provider, execution } = defaults;
+    const mode = brief ? 'issue-run' : defaults.runMode;
+    if (!provider && !mode && !execution?.root) return;
+    const { config, snapshot } = session.control;
+    const settings = config.settings;
+    if (config.uncertain || !settings
+      || provider && (snapshot.observation?.selection.agent_id !== provider
+        || config.reservedProvider && config.reservedProvider !== provider)
+      || execution?.account && (!same(settings.account, execution.account)
+        || config.reservedAccount && !same(config.reservedAccount, execution.account))
+      || execution?.model && execution.model !== settings.model?.id
+      || execution?.reasoning && execution.reasoning !== settings.model?.reasoning_effort
+      || execution?.tier && execution.tier !== settings.service_tier
+      || mode && mode !== settings.run_mode
+      || execution?.root && (!settings.root || !sameInstallation(settings.root, execution.root)))
+      throw new HubError(msg('runtime.entry.selectionMismatch'));
   }
 
   private async dispatch(submission: EntrySubmission, session: RunnerSession) {
@@ -225,6 +296,7 @@ export class SingleEntry {
     const lease = await this.admitAttachments(attachments, session, token);
     if (control.config.providerRevision !== providerRevision || control.snapshot.observation?.run_mode !== mode)
       throw new HubError(msg('runtime.session.ownershipChanged'));
+    this.assertSettings(submission, session);
     if (completionUrl) session.setWorkCompletionUrl(completionUrl);
     const receipt = brief ? await control.brief.submit(text, lease) : await control.work.submit(text, lease);
     if (!attachments.ownsPendingReferences) attachments.finishSubmission(false);

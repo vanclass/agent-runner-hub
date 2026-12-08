@@ -120,7 +120,7 @@ After entry, the user controls the composer text. Hub invokes the enabled Send b
 
 ## Single Entry boundary and reuse
 
-Single Entry persists allocation policy and optional Provider and Run Mode choices. Always-new is the default. Reuse-idle considers eligible idle Runners. Reuse-same-mode also checks tab affinity. The [shared Quick Settings row](runner_session_config.md#runner-quick-settings) presents the two allocation preferences, including their unset choices. To change execution settings, use the destination Runner tab or its commands.
+Single Entry persists allocation policy and explicit choices from the [shared Quick Settings row](runner_session_config.md#runner-quick-settings). Provider and mode remain top-level choices. The optional Single Entry execution record scopes Account to its Provider, Model to its Account, Reasoning and service tier to the Model, and Root to a Direct-family mode. Legacy execution values outside that record stay inactive. Choice edits save preferences only. A submission applies its captured choices after assignment. Always-new is the default. Reuse-idle considers eligible idle Runners. Reuse-same-mode also checks tab affinity.
 
 `HubPreferences.update` owns preference writes. `HubSelections` saves each tab's confirmed explicit non-Target settings for the next initial Hub startup. Exact Provider-qualified account and model values and Direct Root remain independently applicable. Legacy labels and Target fields are accepted for storage compatibility without authorizing changes. See [Runner session configuration](runner_session_config.md#restoring-saved-runner-tabs).
 

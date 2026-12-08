@@ -1,4 +1,4 @@
-import type { EntryDefaults } from './singleEntry';
+import type { EntryDefaults, SingleEntryDefaults } from './singleEntry';
 import { isWorkCompletionTrigger, restoreWorkCompletionUrl, type WorkCompletionTrigger, type WorkCompletionUrl } from './workCompletionUrl';
 import { hubStorage } from './hubStorage';
 import { isSessionProvider } from './runnerConfigContract';
@@ -14,7 +14,7 @@ import { restoreNotificationSounds, validNotificationSound, type NotificationCat
 export type HubLanguage = 'en' | 'ko';
 export type HubTheme = 'light' | 'black';
 export type HubCloseBehavior = 'exit' | 'tray';
-export type HubPreferencesValue = { version: 1; language: HubLanguage; theme: HubTheme; terminalTheme?: TerminalThemePreference; singleEntry: EntryDefaults;
+export type HubPreferencesValue = { version: 1; language: HubLanguage; theme: HubTheme; terminalTheme?: TerminalThemePreference; singleEntry: SingleEntryDefaults;
   closeBehavior?: HubCloseBehavior;
   runnerSelections?: Record<string, EntryDefaults>; confirmRunnerRemoval: boolean; shortcuts?: ShortcutMap; domainDisplay?: DomainDisplay;
   hubLogRetentionDays?: number; notificationSounds?: NotificationSoundSelections;
@@ -104,6 +104,23 @@ export function projectEntryDefaults(value: unknown): EntryDefaults | undefined 
   return result;
 }
 
+export function projectSingleEntryDefaults(value: unknown): SingleEntryDefaults | undefined {
+  if (!object(value)) return;
+  const { execution, ...legacy } = value;
+  const defaults = projectEntryDefaults(legacy);
+  if (!defaults || execution === undefined) return defaults;
+  if (!object(execution) || !keys(execution, ['account', 'model', 'reasoning', 'tier', 'root'])) return;
+  const { account, model, reasoning, tier, root } = execution;
+  const projected = projectEntryDefaults({ accountIdentity: account, root });
+  if (!projected || account !== undefined && projected.accountIdentity?.agent_id !== defaults.provider
+    || model !== undefined && (!account || !text(model))
+    || reasoning !== undefined && (!model || !text(reasoning))
+    || tier !== undefined && (!model || tier !== 'default' && tier !== 'fast')
+    || root !== undefined && defaults.runMode !== 'direct-run' && defaults.runMode !== 'pure-direct-run') return;
+  return { ...defaults, execution: { account: projected.accountIdentity, model: model as string | undefined,
+    reasoning: reasoning as string | undefined, tier: tier as 'default' | 'fast' | undefined, root: projected.root } };
+}
+
 function projectRunnerSelections(value: unknown): Record<string, EntryDefaults> | undefined {
   if (!object(value)) return;
   const entries: [string, EntryDefaults][] = [];
@@ -156,7 +173,7 @@ export class HubPreferences {
         || (value.language !== 'en' && value.language !== 'ko') || (value.theme !== 'light' && value.theme !== 'black')) {
         this.retainOriginal(); return;
       }
-      const singleEntry = projectEntryDefaults(value.singleEntry);
+      const singleEntry = projectSingleEntryDefaults(value.singleEntry);
       if (!singleEntry) { this.retainOriginal(); return; }
       const runnerSelections = value.runnerSelections === undefined ? undefined : projectRunnerSelections(value.runnerSelections);
       if (value.runnerSelections !== undefined && !runnerSelections) { this.retainOriginal(); return; }
@@ -244,7 +261,7 @@ export class HubPreferences {
     if ('terminalTheme' in change && !validTerminalTheme(change.terminalTheme)) return;
     if (change.hubLogRetentionDays !== undefined && !validRetentionDays(change.hubLogRetentionDays)) return;
     if (change.domainDisplay !== undefined && !['unified', 'run-mode'].includes(change.domainDisplay)) return;
-    const singleEntry = projectEntryDefaults(change.singleEntry ?? this.value.singleEntry);
+    const singleEntry = projectSingleEntryDefaults(change.singleEntry ?? this.value.singleEntry);
     if (!singleEntry) return;
     const runnerSelections = change.runnerSelections === undefined ? undefined : projectRunnerSelections(change.runnerSelections);
     if (change.runnerSelections !== undefined && !runnerSelections) return;

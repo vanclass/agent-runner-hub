@@ -64,6 +64,19 @@ export class RunnerOptionCatalogs {
 
   providers(scope: string) { return this.installation(scope).providers; }
   accountsFor(scope: string, provider: string) { return this.installation(scope).accounts.get(provider); }
+  modelsFor(scope: string, account: ConfigAccount) {
+    const entry = this.installation(scope).models.get(RunnerOptionCatalogs.accountKey(account));
+    return entry?.status === 'available' ? entry.models : undefined;
+  }
+
+  publishDestination(scope: string, provider: string, version: number,
+    rows: { accounts: ConfigAccount[] } | { account: ConfigAccount; models: ConfigOptions['models'] }) {
+    const catalogs = this.installation(scope);
+    if (catalogs.observationVersion !== version) return;
+    if ('accounts' in rows) catalogs.accounts.set(provider, rows.accounts);
+    else catalogs.models.set(RunnerOptionCatalogs.accountKey(rows.account), { status: 'available', models: rows.models });
+    this.notify();
+  }
 
   publishProviders(scope: string, catalog: ProviderCatalog) {
     this.installation(scope).providers = {

@@ -9,7 +9,7 @@ import { startupSettings, isUnboundTarget, observedSettings, savedProvider, sett
 type Choice = { choice_id: string; label: string; description: string; enabled: boolean; disabled_reason: string };
 type Interaction = { interaction_id: string; state: 'active'; prompt: string; context: string;
   actions: InteractionAction['action'][]; choices: Choice[]; consequences?: { text: string; role: string; details: string[] }[] };
-type Control = Pick<RunnerControl, 'snapshot' | 'config' | 'work' | 'assignmentLocked' | 'busy'
+type Control = Pick<RunnerControl, 'snapshot' | 'config' | 'work' | 'assignmentLocked' | 'busyExceptAssignment'
   | 'observationFresh' | 'commandUnresolved' | 'fresh' | 'command' | 'interaction' | 'when'>;
 const applyOutcomes = { partial: 'quick.partial', rejected: 'quick.rejected', cancelled: 'quick.cancelled',
   failed: 'quick.failed', unknown: 'quick.unknown' } as const;
@@ -65,17 +65,20 @@ export class RunnerQuickConfig {
   private observedProviderReservation?: { current: string; destination: string };
   constructor(private readonly control: Control, private readonly selections: () => HubSelections | undefined,
     private readonly editable: () => boolean, private readonly changed: () => void,
-    private readonly canRestore: () => boolean = () => false) {}
+    private readonly canRestore: () => boolean = () => false,
+    private readonly ownsAssignment: (token: symbol) => boolean = () => false) {}
 
   get available() { return !this.unavailableReason; }
   get unavailableReason() { return this.blocked(); }
 
-  private blocked(): HubText {
+  private blocked(assignment?: symbol): HubText {
     const { config, snapshot } = this.control;
     if (snapshot.state === 'connecting') return msg('quick.connecting');
     if (snapshot.state !== 'ready') return msg('runtime.control.unavailable');
     if (config.uncertain) return msg('config.receiptUnknown');
-    if (!this.editable() || this.interactionBusy || this.control.assignmentLocked || this.control.busy
+    const editable = assignment === undefined ? this.editable() && !this.control.assignmentLocked
+      : this.control.assignmentLocked && this.ownsAssignment(assignment);
+    if (!editable || this.interactionBusy || this.control.busyExceptAssignment
       || this.control.work.writing || this.control.commandUnresolved || snapshot.observation?.attention.foreground_interaction_active)
       return msg('runtime.control.finishPending');
     if (!this.control.observationFresh)
@@ -151,10 +154,10 @@ export class RunnerQuickConfig {
     this.changed();
   }
 
-  async change(desired: ConfigDesired, reasoningAccount?: ConfigAccount) {
+  async change(desired: ConfigDesired, reasoningAccount?: ConfigAccount, assignment?: symbol) {
     this.finishRestoration();
     const { config } = this.control;
-    const blocked = this.blocked();
+    const blocked = this.blocked(assignment);
     if (blocked) {
       this.rejectBeforeDispatch(blocked);
       return { failure: { status: 'unavailable' } } as const;
@@ -164,7 +167,7 @@ export class RunnerQuickConfig {
       this.restorationFinished = true;
       this.detail = ''; this.confirmations = [];
       config.beginPresentation();
-      this.selections()?.synchronizeConfirmed(config, desired);
+      if (assignment === undefined) this.selections()?.synchronizeConfirmed(config, desired);
       this.changed();
       return;
     }
@@ -173,8 +176,8 @@ export class RunnerQuickConfig {
       return { failure: { status: 'unsupported' } } as const;
     }
     this.restorationFinished = true;
-    const owner = this.selections();
-    this.control.assignmentLocked = true;
+    const owner = assignment === undefined ? this.selections() : undefined;
+    if (assignment === undefined) this.control.assignmentLocked = true;
     this.changing = true;
     config.beginPresentation();
     this.detail = ''; this.confirmations = []; this.accountReservationConfirmation = false; this.changed();
@@ -194,7 +197,7 @@ export class RunnerQuickConfig {
       this.confirmations = plan?.plan_status === 'confirmation_required' ? plan.required_confirmations : [];
       this.accountReservationConfirmation = plan?.impact.account_selection === 'reservation';
       if (!plan || !config.canApply) {
-        if (config.reservedProvider === null && !this.accountReservationConfirmation && desired.account && !desired.model && plan?.errors.length
+        if (assignment === undefined && config.reservedProvider === null && !this.accountReservationConfirmation && desired.account && !desired.model && plan?.errors.length
           && plan.errors.every(code => code === 'CONFIG_MODEL_INVALID' || code === 'CONFIG_SERVICE_TIER_INVALID')) {
           const inspection = await config.inspect(desired.account, true);
           if (inspection?.catalog?.inspection.model_catalog_status === 'available') {
@@ -218,6 +221,10 @@ export class RunnerQuickConfig {
       if (reasoningAccount && (!same(reasoningAccount, config.settings?.account)
         || change && desired.model?.id !== (change.from as ConfigDesired['model'])?.id))
         throw new HubError(msg('config.stalePlan'));
+      if (assignment !== undefined && this.accountReservationConfirmation) {
+        this.detail = msg('runtime.entry.selectionMismatch');
+        return { failure: { status: 'mismatch' } } as const;
+      }
       const application = await config.apply(application => {
         if (owner !== this.selections() || !application.result) return;
         const committed: ConfigDesired = {};
@@ -243,7 +250,7 @@ export class RunnerQuickConfig {
         }
         if (Object.keys(committed).some(key => key !== 'target'))
           owner?.synchronizeConfirmed(config, committed, confirmedSettings(application));
-      });
+      }, assignment === undefined ? undefined : () => this.ownsAssignment(assignment));
       const result = application?.result;
       const stopped = result?.results.find(step => step.outcome !== 'success');
       // Owner failures and cancellations are presented by Runner. Revalidation
@@ -271,13 +278,14 @@ export class RunnerQuickConfig {
           return { failure };
         }
       }
+      if (assignment !== undefined) return { application };
     } catch (reason) {
       this.detail = errorText(reason);
       return { failure: { status: 'failed' } } as const;
     }
     finally {
       this.changing = false;
-      this.control.assignmentLocked = false;
+      if (assignment === undefined) this.control.assignmentLocked = false;
       this.changed();
     }
   }
@@ -287,13 +295,19 @@ export class RunnerQuickConfig {
     await this.changeProvider(agentId, true);
   }
 
-  private async changeProvider(agentId: string, explicit = false) {
-    if (!this.available) {
-      if (explicit) this.rejectBeforeDispatch(this.unavailableReason);
+  selectAssignedProvider(agentId: string, token: symbol) {
+    this.finishRestoration();
+    return this.changeProvider(agentId, true, token);
+  }
+
+  private async changeProvider(agentId: string, explicit = false, assignment?: symbol) {
+    const blocked = this.blocked(assignment);
+    if (blocked) {
+      if (explicit) this.rejectBeforeDispatch(blocked);
       return;
     }
     const { config } = this.control;
-    const action = explicit ? config.providerAction : 'select_provider';
+    const action = explicit && assignment === undefined ? config.providerAction : 'select_provider';
     if (!action) {
       this.rejectBeforeDispatch(msg('quick.settingBlocked'));
       return;
@@ -304,7 +318,7 @@ export class RunnerQuickConfig {
       return true;
     }
     const owner = this.selections();
-    this.control.assignmentLocked = true;
+    if (assignment === undefined) this.control.assignmentLocked = true;
     if (explicit) {
       this.changing = true;
       config.beginPresentation();
@@ -321,12 +335,12 @@ export class RunnerQuickConfig {
       if (result.reservation) return true;
       const observed = await this.control.fresh(config.observedAgentId === agentId);
       if (observed.observation?.selection.agent_id !== agentId) throw new HubError(msg('config.identityChanged'));
-      if (explicit) this.adoptProvider(owner);
+      if (explicit && assignment === undefined) this.adoptProvider(owner);
       return true;
     } catch (reason) { this.detail = errorText(reason); }
     finally {
       this.changing = false;
-      this.control.assignmentLocked = false;
+      if (assignment === undefined) this.control.assignmentLocked = false;
       this.changed();
     }
   }

@@ -187,6 +187,10 @@ export function installRunnerTransport({ freshTarget, referenceOptions }, native
             if (startup.providerRejection) fixture.config.providerRejection = startup.providerRejection;
           }
           if (referenceOptions.quick) fixture.features.sessionConfig.operations.push('session_config.providers', 'session_config.select_provider');
+          if (referenceOptions.destinationCatalogs) {
+            fixture.features.sessionConfig.operations.push('session_config.catalog');
+            fixture.features.sessionConfig.destination_catalogs = referenceOptions.destinationCatalogs;
+          }
           if (referenceOptions.quickConfirm) {
             fixture.features.interaction = { version: 1, operations: ['interaction.observe', 'interaction.respond'] };
             sessions.get(id).control.observation.commands.push({ id: 'provider', text: '/provider',

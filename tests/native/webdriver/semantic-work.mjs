@@ -76,7 +76,13 @@ async function semanticWork(browser, hub, connection, workRoot, route, presentat
   const backgroundToast = popupMode === 'background' && !completionOnly;
   const quick = route === 'runner-quick';
   const surface = single ? 'single-entry' : 'runner';
-  const { result: { reply: canonicalConfig } } = await inspection(browser, connection);
+  let canonicalConfig;
+  if (single) {
+    await hub.wait(async () => {
+      canonicalConfig = await mountedRunner(browser, 'quick-state', connection.session);
+      return canonicalConfig?.current?.account && canonicalConfig.model_catalog_status === 'available';
+    }, 'The assigned-work probe needs the startup Account and Model catalog from Hub');
+  } else ({ result: { reply: canonicalConfig } } = await inspection(browser, connection));
   const quickSettings = quick ? await quickDirect(browser, hub, connection, workRoot) : undefined;
   if (!quick) {
     await hub.selectProviderAccount(canonicalConfig.effective.agent_id, canonicalConfig.current.account);
@@ -96,10 +102,21 @@ async function semanticWork(browser, hub, connection, workRoot, route, presentat
         && location.path.replaceAll('\\', '/').toLowerCase() === workRoot.replaceAll('\\', '/').toLowerCase();
     }, 'The Runner did not confirm the requested Pure Direct mode and root');
   }
+  let entryEffort;
   if (single) {
-    await hub.settings.edit('allocation', 'reuse-idle');
+    await hub.settings.edit('allocationPolicy', 'reuse-idle');
     await hub.selectSingleEntry();
     await hub.selectEntrySetting('mode', 'pure-direct-run');
+    const { account, model } = canonicalConfig.current;
+    entryEffort = canonicalConfig.options.models.find(choice => choice.id === model.id)?.reasoning_efforts
+      .find(effort => effort !== model.reasoning_effort);
+    if (!entryEffort) throw new BlockedPrerequisite('Startup model does not advertise another reasoning effort');
+    await hub.selectEntrySetting('provider', account.agent_id);
+    await hub.selectEntrySetting('account', account.profile_name);
+    await hub.selectEntrySetting('model', model.id);
+    await hub.selectEntrySetting('reasoning', entryEffort);
+    const { observation } = await hub.observations.snapshot(connection);
+    assert.equal(observation.selection.next_reasoning_effort ?? observation.selection.reasoning_effort, model.reasoning_effort);
   }
   const instruction = completionOnly
     ? 'Reply with exactly HUB_CLAUDE_WORK_OK. Do not use tools or change files or settings.'
@@ -217,7 +234,17 @@ async function semanticWork(browser, hub, connection, workRoot, route, presentat
     }
   }
   assert.ok(completed.started_event_id > 0, 'Canonical work start must be observed');
-  const result = { ...settlement, draftCleared: true };
+  let entryApplyRequestId;
+  if (single) {
+    assert.equal(connection.tab, originatingTab, 'Single Entry reused the eligible Runner');
+    const snapshot = await hub.observations.snapshot(connection);
+    const configured = snapshot.features.results.find(result => result.operation === 'session_config.apply'
+      && result.phase === 'completed' && result.reply?.apply_status === 'applied'
+      && result.reply.results.some(step => step.committed?.model?.reasoning_effort === entryEffort));
+    assert.ok(configured && configured.id < submitted.id, 'Assigned settings committed before work admission');
+    entryApplyRequestId = configured.id;
+  }
+  const result = { ...settlement, draftCleared: true, ...(single && { entryApplyRequestId }) };
   if (!presentation) {
     await hub.wait(async () => {
       return executionReleased(await hub.observations.snapshot(connection));
@@ -294,12 +321,12 @@ async function semanticWork(browser, hub, connection, workRoot, route, presentat
       matchingRows: output.split('\n').filter(line => /Reply|HUB_SINGLE|tools|changes/.test(line)) }));
   return { originalRequestId: submitted.id, started: completed.started_event_id > 0, outcome: completed.outcome,
     terminalReplyObserved: true, instructionCount: count, buffer, canonical, released,
-    ...(single ? { live: live ?? null } : {}),
+    ...(single ? { live: live ?? null, entryApplyRequestId } : {}),
     originalInstructionBufferCount,
     identity: { tab: connection.tab, session: connection.session, generation: connection.generation },
     geometry: { compact, editing, entered, confirmed }, instructionPublication,
     scrollback,
-    accountAndModel: 'inherited from verified canonical startup configuration' };
+    accountAndModel: single ? 'explicit Single Entry choices verified before admission' : 'inherited from verified canonical startup configuration' };
 }
 
 export function runnerToastCase(runnerRoot, workRoot, mode, provider, directRoot) {
@@ -356,7 +383,7 @@ export function semanticWorkCase(runnerRoot, workRoot, route = 'runner', present
   return defineNativeCase({
     id: presentation ? id + '-presentation' : id,
     presentation: presentation ? 'nonactivating' : 'background',
-    configuredRunnerProfile: route === 'single-entry' && presentation,
+    configuredRunnerProfile: route === 'single-entry',
     ready: browser => readyInstalledHub(browser, runnerRoot),
     async run(browser) {
       const hub = new HubActions(browser);

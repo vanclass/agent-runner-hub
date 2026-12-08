@@ -22,6 +22,35 @@ test('shared option collection joins overlapping sessions without borrowing sett
     model: { id: 'm0', reasoning_efforts: ['medium', 'high'], service_tiers: ['default', 'fast'] } });
 });
 
+for (const fault of ['', 'token']) test(`destination models share a guarded read across sessions (${fault || 'complete'})`, async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async fault => {
+    const { RunnerOptionCatalogs } = await import('/src/hub/RunnerOptionCatalogs.ts');
+    const { createConfigHarness } = await import('/tests/fixtures/sessionConfig.ts');
+    const catalogs = new RunnerOptionCatalogs();
+    const a = createConfigHarness('a', 1, catalogs), b = createConfigHarness('b', 2, catalogs);
+    for (const client of [a, b]) {
+      client.fixture.features.sessionConfig.operations.push('session_config.catalog');
+      client.fixture.features.sessionConfig.destination_catalogs = ['models'];
+      client.fixture.changed();
+    }
+    const selector = { account: a.fixture.accounts[2] };
+    a.fixture.fault = fault;
+    a.fixture.hold = true;
+    const first = a.service.destination(selector).load();
+    const joined = b.service.destination(selector).loading;
+    b.service.destination(selector).load();
+    a.fixture.hold = false;
+    a.fixture.complete();
+    await first;
+    return { joined, offsets: a.fixture.requests.map(r => r.offset), peerRequests: b.fixture.requests.length,
+      models: b.service.destination(selector).models?.map(model => model.id) ?? [],
+      error: !!b.service.destination(selector).error, settings: b.fixture.current.account.agent_id };
+  }, fault);
+  expect(result).toEqual({ joined: true, offsets: fault ? [0, 2] : [0, 2, 4], peerRequests: 0,
+    models: fault ? [] : ['m0', 'm1', 'm2', 'm3', 'm4'], error: !!fault, settings: 'codex' });
+});
+
 test('startup warms saved accounts through the matching effective Provider and reuses them on return', async ({ page }) => {
   await page.goto('/');
   const result = await page.evaluate(async () => {

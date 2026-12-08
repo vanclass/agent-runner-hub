@@ -70,8 +70,8 @@ export function quickSettings(runnerRoot) {
       });
       try {
         const singleEntryLayout = await layout();
-        assert.deepEqual(singleEntryLayout, { fields: 2, aligned: true, panel: false });
-        const entryMode = '.quick-grid-compact > button[name="mode"]';
+        assert.deepEqual(singleEntryLayout, { fields: 7, aligned: true, panel: false });
+        const entryMode = '.quick-grid > button[name="mode"]';
         await hub.dom.click(entryMode);
         assert.equal((await hub.dom.state('.quick-heading')).text, 'Run Mode');
         assert.deepEqual((await choices()).map(option => option.value),

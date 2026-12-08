@@ -11,12 +11,12 @@ const fields = {
   account: 'fields.account',
   model: 'fields.model',
   reasoning: 'config.reasoning',
-  fast: 'quick.fastUnavailable',
+  fast: 'quick.fastMode',
   mode: 'fields.runMode',
   location: 'fields.target',
 } as const;
 
-export type QuickField = Exclude<keyof typeof fields, 'fast'>;
+export type QuickField = keyof typeof fields;
 type FieldView = { value?: string; unavailable?: boolean; reason?: string };
 
 export function useQuickPopover(onClose?: () => void) {
@@ -45,25 +45,26 @@ export function useQuickPopover(onClose?: () => void) {
 
 type QuickPanel = { contents: ReactNode; error?: HubText; loading?: boolean; incomplete?: boolean };
 type FastSetting = { model?: ConfigModelOption; tier?: string; blocked: boolean;
-  reason?: string; onSelect: (tier: string) => void };
+  reason?: string } & ({ onSelect: (tier: string) => void; menu?: never } | { menu: true; onSelect?: never });
 
-export function QuickSettings({ values, popover, panel, onOpen, fast, directRoot, compact, busy, feedback }: {
+export function QuickSettings({ values, popover, panel, onOpen, fast, directRoot, labelWhenUnset, busy, feedback }: {
   values: Partial<Record<QuickField, FieldView>>;
   popover: ReturnType<typeof useQuickPopover>; panel?: QuickPanel;
   onOpen?: (field: QuickField) => void;
-  fast?: FastSetting; directRoot?: boolean; compact?: boolean; busy?: boolean; feedback?: ReactNode;
+  fast?: FastSetting; directRoot?: boolean; labelWhenUnset?: boolean; busy?: boolean; feedback?: ReactNode;
 }) {
   useHubTranslation();
   const { open, close, toggle } = popover;
   const label = (field: QuickField) => t(field === 'location' && directRoot ? 'config.root' : fields[field]);
   return <section className="runner-quick-settings" aria-label={t('quick.label')} aria-busy={busy}>
     <div className="quick-scroll">
-      <div className={compact ? 'quick-grid quick-grid-compact' : 'quick-grid'}>
+      <div className="quick-grid">
         {(Object.keys(fields) as (keyof typeof fields)[]).map(field => {
-          if (field === 'fast') return fast && <QuickFast key={field} {...fast} />;
+          if (field === 'fast' && fast) return <QuickFast key={field} {...fast} open={open?.field === field}
+            onOpen={anchor => { if (toggle(field, anchor)) onOpen?.(field); }} />;
           const view = values[field];
           return view && <QuickTrigger key={field} name={field} label={label(field)} {...view}
-            labelWhenUnset={compact} open={open?.field === field} onActivate={anchor => {
+            labelWhenUnset={labelWhenUnset} open={open?.field === field} onActivate={anchor => {
               if (toggle(field, anchor)) onOpen?.(field);
             }} />;
         })}
@@ -83,14 +84,18 @@ function QuickOptionsStatus({ contents, error, loading, incomplete }: QuickPanel
     return <p role="status">{t(loading ? 'config.inspecting' : 'quick.noOptions')}</p>;
 }
 
-function QuickFast({ model, tier, blocked, reason, onSelect }: FastSetting) {
+function QuickFast({ model, tier, blocked, reason, onSelect, menu, open, onOpen }: FastSetting & {
+  open: boolean; onOpen: (anchor: HTMLButtonElement) => void;
+}) {
   const active = tier === 'fast', next = active ? 'default' : 'fast';
   const supported = !!model?.service_tiers.includes('fast');
-  const label = t(!model ? fields.fast : !supported ? 'quick.fastUnsupported'
+  const label = t(!model ? 'quick.fastUnavailable' : !supported ? 'quick.fastUnsupported'
     : active ? 'quick.fastActive' : 'quick.fastInactive');
-  return <QuickButton className="quick-fast" aria-label={label} aria-pressed={active}
-    data-supported={supported} unavailable={blocked || !supported || !model?.service_tiers.includes(next)}
-    title={reason || label} onActivate={() => onSelect(next)}>⚡︎</QuickButton>;
+  const title = menu ? t(tier === undefined ? 'quick.unset' : tier === 'fast' ? 'quick.fastActive' : 'quick.defaultTier') : label;
+  return <QuickButton className="quick-fast" aria-label={menu ? t(fields.fast) : label} aria-pressed={active}
+    aria-haspopup={menu ? 'dialog' : undefined} aria-expanded={menu ? open : undefined}
+    data-supported={supported} unavailable={blocked || !menu && (!supported || !model?.service_tiers.includes(next))}
+    title={reason || title} onActivate={menu ? onOpen : () => onSelect(next)}>⚡︎</QuickButton>;
 }
 
 function QuickButton({ children, onActivate, unavailable, ...props }: {

@@ -377,7 +377,7 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
     await configure(page);
     const provider = quickField(page, 'Provider');
     const mode = quickField(page, 'Run Mode');
-    await expect(quickBar(page).locator('.quick-grid > button')).toHaveCount(2);
+    await expect(quickBar(page).locator('.quick-grid > button')).toHaveCount(7);
     await expect(provider).toHaveText('Provider · —');
     await expect(mode).toHaveText('Run Mode · —');
     const before = (await evidence(page)).map(({ id, settings }) => ({ id, settings }));
@@ -391,6 +391,9 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
     await menu.getByRole('button', { name: 'Claude', exact: true }).click();
     await expect(provider).toHaveText('Claude');
     await expect(provider).toBeFocused();
+    await quickField(page, 'Account').click();
+    await expect(menu.getByRole('status')).toContainText('does not support the requested destination catalog');
+    await page.keyboard.press('Escape');
     await provider.click();
     await expect(menu.getByRole('button', { name: 'Claude', exact: true })).toHaveAttribute('aria-current', 'true');
     await menu.getByRole('button', { name: '—', exact: true }).click();
@@ -559,7 +562,10 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
         [entryProvider.boundingBox(), entryMode.boundingBox(), bar.boundingBox()]);
       expect(providerBounds.x).toBe(rowBounds.x);
       expect(modeBounds.y).toBe(providerBounds.y);
-      expect(modeBounds.x - providerBounds.x - providerBounds.width).toBe(5);
+      const entryWidths = await grid.locator('button').evaluateAll(buttons => buttons.map(button => button.getBoundingClientRect().width));
+      expect(entryWidths).toHaveLength(7);
+      expect(entryWidths[4]).toBe(30);
+      expect(Math.abs(modeBounds.x - providerBounds.x - entryWidths.slice(0, 5).reduce((a, b) => a + b, 0) - 25)).toBeLessThan(1);
       await entryMode.click();
       await expect(quickMenu(page).locator('[aria-current="true"]')).toHaveText('✓—');
       await info.attach('single-entry-settings-' + theme, { body: await page.screenshot(), contentType: 'image/png' });

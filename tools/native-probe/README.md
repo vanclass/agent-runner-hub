@@ -97,7 +97,9 @@ The explicitly selected background cases `semantic-work` and `single-entry-work`
 one harmless Pure Direct instruction each through the Runner and Single Entry
 composers. They require canonical work start, successful completion, execution
 release and clearing of the originating draft. Both use the installed Runner's
-startup account and model. The separately selected `semantic-work-presentation`
+startup account and model. The Single Entry case selects them explicitly, chooses
+a different advertised reasoning effort, and correlates the assigned Runner's
+completed configuration receipt with work admission. The separately selected `semantic-work-presentation`
 and `single-entry-work-presentation` repeat the corresponding work to check xterm
 output, instruction retention and composer layout.
 

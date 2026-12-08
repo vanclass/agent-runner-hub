@@ -10,7 +10,7 @@ import { RunnerGeometry } from './runnerGeometry';
 import { RunnerControl, commandNamed, isRunnerCommand, isWorkDeliveryCommand, typedRunArguments, type ControlSnapshot, type RunnerObservation } from './runnerControl';
 import { RunnerReferenceSelection } from './referenceSelection';
 import type { RunnerRemovalRisk, RunnerRemovalTarget, RunnerView } from './model';
-import { SingleEntry, idleReason, type EntryCompletionUrlSettings, type EntryDefaults } from './singleEntry';
+import { SingleEntry, idleReason, type EntryCompletionUrlSettings, type EntryDefaults, type SingleEntryDefaults } from './singleEntry';
 import type { WorkCompletionUrl } from './workCompletionUrl';
 import { FailedSubmissionDrafts, hasSubmissionRejectionDiagnostic, instructionCardKey,
   presentSubmission, SubmissionQueue, submissionOutcome, submissionOutputRows, submissionRejectionCode,
@@ -361,7 +361,7 @@ export class RunnerSession {
         && !this.recoveringCrash && !this.view.submitting && !this.submissionUncertain,
       () => {
         if (!this.disposed) { this.captureVerified(); this.changed(); }
-      }, () => this.canRestoreSelections());
+      }, () => this.canRestoreSelections(), token => this.ownsAssignment(token));
     this.restoration.initialize(this.control.recovery, record);
     this.references = new RunnerReferenceSelection(this.control, () => { if (!this.disposed) this.changed(); });
     if (this.presentation.usesConPty) this.geometry = new RunnerGeometry(this.terminal,
@@ -1089,7 +1089,7 @@ export class RunnerSessions {
   readonly entry: SingleEntry;
   private readonly selections = new Map<string, HubSelections>();
   private readonly savedSelections: Record<string, EntryDefaults>;
-  constructor(defaults: EntryDefaults = {}, saveDefaults: (value: EntryDefaults) => void = () => {},
+  constructor(defaults: SingleEntryDefaults = {}, saveDefaults: (value: SingleEntryDefaults) => void = () => {},
     savedSelections: Record<string, EntryDefaults> = {},
     private readonly saveSelections: (id: string, value: EntryDefaults) => void = () => {},
     private readonly forgetSelection: (id: string) => void = () => {},

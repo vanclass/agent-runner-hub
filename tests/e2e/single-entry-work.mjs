@@ -1,7 +1,7 @@
 import { chooseAppPreference } from './application-menu.mjs';
 import { registerInstructionPresentation } from './instruction-presentation.mjs';
 import { drop } from './composer-attachments.mjs';
-import { chooseQuick, quickField } from './quick-settings-actions.mjs';
+import { chooseQuick, quickField, setQuickRoot } from './quick-settings-actions.mjs';
 
 export function registerSingleEntryWork({ test, expect, transport, configure, create }) {
   test('work Single Entry stale cleanup cannot release a newer reservation', async ({ page }) => {
@@ -41,20 +41,127 @@ export function registerSingleEntryWork({ test, expect, transport, configure, cr
     await configure(page);
     await expect(page.locator('.spare-status')).toHaveCount(0);
   }
-  test('Single Entry refuses a fresh Runner with a different explicitly selected Provider', async ({ page }) => {
-    await ready(page, { quick: true });
+  test('Single Entry keeps a fresh instruction unsent after a Provider consent requirement', async ({ page }) => {
+    const rejected = { providerRejection: 'CONFIG_CONFIRMATION_REQUIRED' };
+    await ready(page, { quick: true, startupConfig: { 'pty-1': rejected, 'pty-2': rejected } });
     await chooseQuick(page, 'Provider', 'Claude');
     const editor = page.locator('textarea[data-instruction]');
     await editor.fill('Leave this instruction unsent');
     await assign(page);
-    await expect(page.locator('.hub-activity')).toContainText('different Provider or Run Mode');
+    await expect(page.locator('.hub-activity')).toContainText('CONFIG_CONFIRMATION_REQUIRED');
     await home(page);
     await page.getByRole('button', { name: /Restore failed draft/ }).click();
     await expect(editor).toHaveValue('Leave this instruction unsent');
     expect(await page.evaluate(() => [...window.__nativeFixture.sessions.values()].flatMap(session => [
-      ...session.feature.config.requests.filter(r => /\.(apply|select_provider)$/.test(r.operation)),
+      ...session.feature.config.requests.filter(r => /\.apply$/.test(r.operation)),
       ...session.feature.requests.filter(r => r.operation === 'work.submit'),
     ]))).toEqual([]);
+    expect(await page.evaluate(() => [...window.__nativeFixture.sessions.values()].flatMap(session =>
+      session.feature.config.requests.filter(r => r.operation === 'session_config.select_provider'))))
+      .toEqual([{ operation: 'session_config.select_provider', api_version: 1, expected_agent_id: 'codex', agent_id: 'claude' }]);
+  });
+  test('Single Entry restores seven shared controls and applies cold destination choices before work', async ({ page }) => {
+    await ready(page, { quick: true, destinationCatalogs: ['accounts', 'models'] });
+    const grid = page.locator('.quick-grid');
+    const dialog = page.locator('.quick-popover');
+    const fast = grid.getByRole('button', { name: 'Fast Mode' });
+    expect(await grid.locator('button').evaluateAll(buttons => buttons.map(button => button.name || button.className)))
+      .toEqual(['provider', 'account', 'model', 'reasoning', 'quick-fast', 'mode', 'location']);
+    await chooseQuick(page, 'Provider', 'Claude');
+    await expect(quickField(page, 'Provider')).toBeFocused();
+    await chooseQuick(page, 'Account', 'first');
+    await chooseQuick(page, 'Model', 'm4');
+    await chooseQuick(page, 'Reasoning effort', 'high');
+    await fast.click();
+    await dialog.getByRole('button', { name: 'Default', exact: true }).click();
+    await expect(fast).toBeFocused();
+    const reads = () => page.evaluate(() => [...window.__nativeFixture.sessions.values()].flatMap(session =>
+      session.feature.config.requests.filter(r => r.operation === 'session_config.catalog')));
+    expect((await reads()).map(r => [r.agent_id ?? r.account.agent_id, r.account?.profile_name, r.offset, !!r.options_revision]))
+      .toEqual([['claude', undefined, 0, false], ['claude', 'first', 0, false], ['claude', 'first', 2, true], ['claude', 'first', 4, true]]);
+    expect(await page.evaluate(() => [...window.__nativeFixture.sessions.values()].flatMap(session =>
+      session.feature.config.requests.filter(r => /\.(select_provider|plan|apply)$/.test(r.operation))))).toEqual([]);
+    await page.setViewportSize({ width: 520, height: 750 });
+    await expect(grid).toHaveCSS('min-width', '460px');
+    await page.reload();
+    await home(page);
+    await expect(quickField(page, 'Account')).toHaveText('first');
+    await expect(quickField(page, 'Model')).toHaveText('m4');
+    await expect(quickField(page, 'Reasoning effort')).toHaveText('high');
+    await expect(fast).toHaveAttribute('title', 'Default');
+    const instruction = 'Target\nOwner: Project\nProject: Exact\n\nGoal\nPreserve this text.';
+    await page.locator('textarea[data-instruction]').fill(instruction);
+    await assign(page);
+    await expect.poll(() => page.evaluate(text => [...window.__nativeFixture.sessions.values()]
+      .filter(s => s.feature.requests.some(r => r.operation === 'work.submit' && r.instruction === text))
+      .map(s => ({ settings: s.feature.config.current,
+        operations: s.feature.config.requests.filter(r => /\.(select_provider|plan|apply)$/.test(r.operation)).map(r => r.operation) })), instruction))
+      .toEqual([{ settings: { target: 'workspace', account: { agent_id: 'claude', profile_name: 'first' },
+        model: { id: 'm4', reasoning_effort: 'high' }, service_tier: 'default', run_mode: 'task-run', root: '' },
+        operations: ['session_config.select_provider', 'session_config.plan', 'session_config.apply'] }]);
+  });
+  test('Single Entry configures the promoted standby and leaves its replacement untouched', async ({ page }) => {
+    await ready(page, { quick: true });
+    await chooseQuick(page, 'Provider', 'Codex');
+    await chooseQuick(page, 'Account', 'first');
+    await chooseQuick(page, 'Model', 'm2');
+    await chooseQuick(page, 'Reasoning effort', 'high');
+    await chooseQuick(page, 'Account', 'second');
+    await expect(quickField(page, 'Model')).toHaveText('Model · —');
+    await expect(quickField(page, 'Reasoning effort')).toBeDisabled();
+    await chooseQuick(page, 'Model', 's2');
+    await page.locator('textarea[data-instruction]').fill('Configure the promoted standby');
+    await assign(page);
+    await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1')?.feature.work?.started_event_id))
+      .toBeGreaterThan(0);
+    const settings = await page.evaluate(() => [...window.__nativeFixture.sessions].map(([id, session]) =>
+      [id, session.feature.config.current.account.profile_name, session.feature.config.current.model,
+        session.feature.config.requests.filter(r => r.operation === 'session_config.apply').map(r => r.desired)]));
+    expect(settings).toEqual([
+      ['pty-1', 'second', { id: 's2', reasoning_effort: 'medium' },
+        [{ account: { agent_id: 'codex', profile_name: 'second' }, model: { id: 's2', reasoning_effort: 'medium' } }]],
+      ['pty-2', 'first', { id: 'm0', reasoning_effort: 'medium' }, []],
+    ]);
+  });
+  test('Single Entry retains the instruction after partial configuration without registering references', async ({ page }) => {
+    const partial = { applyOutcome: 'partial' };
+    await ready(page, { quick: true, startupConfig: { 'pty-1': partial, 'pty-2': partial } });
+    await chooseQuick(page, 'Provider', 'Codex');
+    await chooseQuick(page, 'Account', 'first');
+    await chooseQuick(page, 'Model', 'm2');
+    await chooseQuick(page, 'Reasoning effort', 'high');
+    await page.getByRole('button', { name: 'Fast Mode' }).click();
+    await page.getByRole('dialog', { name: 'Fast Mode' }).getByRole('button', { name: 'Fast on', exact: true }).click();
+    await drop(page, ['/fixture/not-admitted.png']);
+    await page.locator('textarea[data-instruction]').fill('Unsent after a partial apply');
+    await assign(page);
+    await expect(page.locator('.hub-activity')).toContainText('Only some settings were applied');
+    expect(await page.evaluate(() => window.__nativeFixture.referenceRequests
+      .filter(({ request }) => request.operation === 'references.register'))).toEqual([]);
+    expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
+    expect(await page.evaluate(() => [...window.__nativeFixture.sessions.values()].flatMap(session =>
+      session.feature.requests.filter(r => r.operation === 'work.submit')))).toEqual([]);
+    await home(page);
+    await page.getByRole('button', { name: /Restore failed draft/ }).click();
+    await expect(page.locator('textarea[data-instruction]')).toHaveValue('Unsent after a partial apply');
+    await expect(page.getByRole('button', { name: 'Open attachment not-admitted.png' })).toBeVisible();
+  });
+  test('Single Entry restores a Direct Root and keeps Task Target instruction-owned', async ({ page }) => {
+    await ready(page);
+    await chooseQuick(page, 'Run Mode', 'Direct Run');
+    const root = quickField(page, 'Direct / Pure Direct Root');
+    await root.click();
+    await setQuickRoot(page, 'D:/chosen directory');
+    await expect(root).toHaveText('D:/chosen directory');
+    await page.reload();
+    await home(page);
+    await expect(root).toHaveText('D:/chosen directory');
+    await chooseQuick(page, 'Run Mode', 'Task Run');
+    await quickField(page, 'Project / Target').click();
+    await expect(page.getByRole('dialog')).toContainText('Runner resolves the Target from the instruction');
+    await page.keyboard.press('Escape');
+    await chooseQuick(page, 'Run Mode', 'Direct Run');
+    await expect(root).toHaveText('Direct / Pure Direct Root · —');
   });
   test('work Single Entry settles matching Discussion before the Work start marker', async ({ page }) => {
     await ready(page, { workMode: 'dispatch', startupConfig: { 'pty-1': { current: { run_mode: 'issue-run' } } } });
@@ -140,9 +247,13 @@ export function registerSingleEntryWork({ test, expect, transport, configure, cr
     await info.attach('single-entry-work-start-summary', { body: await page.screenshot(), contentType: 'image/png' });
   });
   test('work Single Entry explicit reuse preserves the selected visible process while always-new ignores it', async ({ page }) => {
-    await ready(page); await create(page);
+    await ready(page, { quick: true }); await create(page);
     await expect(quickField(page, 'Account')).toBeEnabled();
     await home(page);
+    await chooseQuick(page, 'Provider', 'Codex');
+    await chooseQuick(page, 'Account', 'first');
+    await chooseQuick(page, 'Model', 'm2');
+    await chooseQuick(page, 'Reasoning effort', 'high');
 
     await chooseAppPreference(page, 'runner', 'allocation', 'reuse-idle');
     await page.keyboard.press('Escape');
@@ -151,6 +262,8 @@ export function registerSingleEntryWork({ test, expect, transport, configure, cr
     await expect(page.locator('.runner-row .nav-row[aria-current="page"]')).toContainText('Runner 1');
     await expect.poll(() => page.evaluate(() => [...window.__nativeFixture.sessions.values()].map(s => s.feature.work).filter(Boolean)), { timeout: 35000 }).toEqual(expect.arrayContaining([expect.objectContaining({ started_event_id: expect.any(Number), work_id: expect.any(Object) })]));
     expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests.filter(r => r.operation === 'work.submit').length)).toBe(1);
+    expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.config.current.model))
+      .toEqual({ id: 'm2', reasoning_effort: 'high' });
     await home(page);
     await chooseAppPreference(page, 'runner', 'allocation', 'always-new');
     await page.keyboard.press('Escape');
@@ -169,19 +282,23 @@ export function registerSingleEntryWork({ test, expect, transport, configure, cr
     expect(await page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.preferences.v1')).singleEntry.allocationPolicy)).toBe('always-new');
   });
   test('work Single Entry falls back to supported fresh launch when no spare is ready', async ({ page }) => {
-    await transport(page, undefined, { work: true, auto: true, inputBeforeReady: true }); await page.goto('/');
+    await transport(page, undefined, { work: true, auto: true, quick: true, inputBeforeReady: true }); await page.goto('/');
     const result = await page.evaluate(async () => {
       const { RunnerSessions } = await import('/src/hub/RunnerSessions.ts');
-      const owner = new RunnerSessions({ accountIdentity: { agent_id: 'codex', profile_name: 'first' }, runMode: 'task-run',
-        target: { binding_state: 'bound', owner: 'Workspace', project: '' } });
+      const owner = new RunnerSessions({ provider: 'codex', runMode: 'direct-run',
+        execution: { account: { agent_id: 'codex', profile_name: 'second' }, model: 's2', reasoning: 'high',
+          tier: 'fast', root: 'C:/explicit-root' } });
       owner.entry.setDraft('fresh launch once');
       await owner.entry.submit('/fixture/install');
       const session = owner.get(owner.entry.runnerId);
-      const result = { count: window.__nativeFixture.count(),
-        id: session.control.sessionId, starts: session.control.work.current.work.started_event_id };
+      const result = { count: window.__nativeFixture.count(), id: session.control.sessionId,
+        starts: session.control.work.current?.work.started_event_id, settings: session.control.config.settings,
+        detail: owner.entry.detail };
       await owner.dispose(); return result;
     });
-    expect(result).toEqual({ count: 1, id: 'pty-1', starts: 3 });
+    expect(result, JSON.stringify(result.detail)).toMatchObject({ count: 1, id: 'pty-1', starts: 3, settings: {
+      account: { agent_id: 'codex', profile_name: 'second' }, model: { id: 's2', reasoning_effort: 'high' },
+      service_tier: 'fast', run_mode: 'direct-run', root: 'C:/explicit-root' } });
   });
   test('work Single Entry simultaneous reuse assignments reserve distinct exact sessions', async ({ page }) => {
     await transport(page, undefined, { work: true, auto: true, inputBeforeReady: true }); await page.goto('/');

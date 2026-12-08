@@ -10,6 +10,40 @@ fn configured() -> Protocol {
     protocol
 }
 #[test]
+fn destination_catalog_selectors_capability_and_guarded_receipts() {
+    let mut protocol = configured();
+    let revision = "a".repeat(64);
+    let input = json!({"operation":"session_config.catalog","api_version":1,
+        "account":{"agent_id":"claude","profile_name":"Exact"},"offset":32,"options_revision":revision});
+    let request: session_config::Request = serde_json::from_value(input.clone()).unwrap();
+    assert!(request.validate().is_ok());
+    let mut crossed = input.clone(); crossed["agent_id"] = json!("claude");
+    assert!(serde_json::from_value::<session_config::Request>(crossed).unwrap().validate().is_err());
+    let mut unguarded = input.clone(); unguarded.as_object_mut().unwrap().remove("options_revision");
+    assert!(serde_json::from_value::<session_config::Request>(unguarded).unwrap().validate().is_err());
+    let wrapper = features::Request::SessionConfig(request.clone());
+    assert!(!protocol.snapshot.features.supports(&wrapper));
+    let mut cap = capability();
+    cap["operations"].as_array_mut().unwrap().push(json!("session_config.catalog"));
+    cap["destination_catalogs"] = json!(["accounts"]);
+    protocol.snapshot.features.discover(&json!({"session_config":cap}));
+    assert!(!protocol.snapshot.features.supports(&wrapper));
+    cap["destination_catalogs"] = json!(["models"]);
+    protocol.snapshot.features.discover(&json!({"session_config":cap}));
+    let wire: Value = serde_json::from_slice(&protocol.feature_request(wrapper, "private").unwrap()).unwrap();
+    assert_eq!(wire["account"], input["account"]);
+    assert_eq!(wire["options_revision"], input["options_revision"]);
+    let reply = json!({"status":"accepted","api_version":1,"session_id":"expected","agent_id":"claude",
+        "account":input["account"],"options_revision":revision,"options":{"models":[]},
+        "options_page":{"offset":32,"next_offset":null,"totals":{"models":32}}});
+    assert!(matches!(request.response(&reply), Ok(session_config::Response::Catalog(_))));
+    for (field, value) in [("agent_id", json!("codex")), ("options_revision", json!("b".repeat(64))),
+        ("account", json!({"agent_id":"claude","profile_name":"exact"})), ("options", json!({"accounts":[]}))] {
+        let mut crossed = reply.clone(); crossed[field] = value;
+        assert!(request.response(&crossed).is_err(), "{field}");
+    }
+}
+#[test]
 fn inspected_provider_state_is_left_to_runner() {
     let mut protocol = configured();
     let mut cap = capability();
