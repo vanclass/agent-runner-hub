@@ -105,14 +105,24 @@ output, instruction retention and composer layout.
 
 On Windows, select `single-entry-settings-fresh` and
 `single-entry-settings-promotion` with the same `--runner-root` argument.
-Both use the configured startup Provider, Account and Model, an advertised
-alternate reasoning effort, and the existing saved Direct Root. The Root must
-be a usable directory. The fresh case requests a different Direct-family mode so
-the ready standby is ineligible. The promotion case requires a Direct-family
-startup mode so the matching standby can accept the read-only instruction.
-Each probe checks allocation identity, the completed configuration receipt
-before work dispatch, canonical work start and successful release, and settings
-isolation. Missing prerequisites block submission.
+Both use the authenticated startup Provider and Account and select an advertised
+model or reasoning effort that differs from the assigned Runner's initial
+setting. Fresh allocation prefers Task Run and uses a standby in a different
+mode, applying a session-only mode change to the owned standby when needed.
+Promotion uses the exact authenticated standby and its observed mode.
+
+Task Run uses the existing disposable Project fixture, a report-only
+instruction and a local Git peer. Its registration and files are retired after
+owned process teardown. When the installation can deliver Telegram settlement
+notifications, the probes verify allocation and completed settings application,
+then stop at the dispatch boundary before admitting work. Work start, completion
+and execution release remain unverified in that case. Direct-family work uses a
+usable saved Direct Root only when that mode is exercised.
+
+With contained settlement, each probe checks that settings application precedes
+work admission, that canonical work starts and completes successfully, and that
+execution releases. The probes verify unrelated Runner settings and saved
+preferences in both cases.
 
 `video-reference-input` uses the installed Runner and its startup account.
 Pass `--attachment-video <absolute fixture MP4 path>`. The probe stages a video
