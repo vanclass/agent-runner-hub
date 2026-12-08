@@ -2,7 +2,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { errorText, initializeHubLanguage, msg, type HubText } from './i18n';
-import { useProjectRegistration, type RegistrationEntryPoint } from './useProjectRegistration';
+import { useProjectRegistration, type RegistrationEdit, type RegistrationEntryPoint,
+  type RegistrationSettlement } from './useProjectRegistration';
 import {
   cancelQueuedProject, continueProject, draftKey, managementAppearanceEvent, managementRequest, projectJobId, projectKey,
   projectRequestsSettled, readManagementAppearance, registrationKey, releaseProjectOrder, subscribeProjectManagement,
@@ -304,12 +305,14 @@ export function useProjectManagement() {
       live.completions.delete(completion);
     });
     live.completions.add(completion);
+    return completion;
   }
 
-  async function editRegistration(kind: RegistrationEntryPoint, method: string, params?: Record<string, unknown>) {
-    const view = registration.views[kind];
-    if (!view || view.busy || view.closed || view.unavailable) return;
-    let acceptedId: string | undefined;
+  async function editRegistration(kind: RegistrationEntryPoint, method: string, params?: Record<string, unknown>,
+    expected?: RegistrationView) {
+    const view = registration.currentView(kind);
+    if (!view || view.busy || view.closed || view.unavailable || (expected && view !== expected)) return;
+    let admission: Awaited<ReturnType<RegistrationEdit>>;
     await act(async () => {
       const action = params?.action_id;
       const executes = method === 'registration.invoke' && view.entries.some(row =>
@@ -326,7 +329,13 @@ export function useProjectManagement() {
       }
       const jobId = projectJobId();
       const sent = await registration.send(kind, method, params, jobId, jobUpdates(jobId, effect, project))
-        .catch(error => { failedJob(jobId, error); throw error; });
+        .catch(error => {
+          failedJob(jobId, error);
+          if (error && typeof error === 'object' && error.unsent && registration.currentView(kind) === view) {
+            admission = { settled: Promise.resolve({ view, outcome: 'unsent' }) };
+          }
+          throw error;
+        });
       if (!sent) return;
       const { reply, operationId } = sent;
       feedback(reply);
@@ -335,19 +344,23 @@ export function useProjectManagement() {
       live.intent = undefined;
       if (!operationId || !key) {
         jobFeedback(jobId, reply.outcome);
-        await registration.refreshRejected(kind, sent.active);
+        const updated = await registration.refreshRejected(kind, sent.active);
+        admission = { settled: Promise.resolve({ view: updated, outcome: reply.outcome, diagnostic: reply.diagnostic }) };
         return;
       }
-      acceptedId = operationId;
       observer.bind(operationId, view.kind, { draftId: view.draft_id, workerId, jobId, live: true,
         effect, project, entryPoint: kind, interactionId: reply.result?.interaction_id }, key);
-      follow(reply, view.draft_id, reply.result?.interaction_id, key, async result => {
-        if (!result.operation) return;
+      let settlement: RegistrationSettlement | undefined;
+      const completion = follow(reply, view.draft_id, reply.result?.interaction_id, key, async result => {
+        if (result.workerId !== workerId || result.operation?.request_id !== operationId) return;
         const updated = registration.settle(kind, sent.active, result.draft as RegistrationView | undefined, result.operation);
+        settlement = { view: updated, operation: result.operation, outcome: result.operation.outcome,
+          diagnostic: updated?.diagnostic ?? result.operation.diagnostic };
         if (updated?.closed && updated.result != null) await refreshProjects();
       });
+      admission = { operationId, settled: completion?.then(() => settlement) };
     });
-    return acceptedId;
+    return admission;
   }
 
   function openSettings(project: ProjectIdentity) {

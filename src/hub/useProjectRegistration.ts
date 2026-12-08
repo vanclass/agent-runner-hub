@@ -1,10 +1,20 @@
 import { useRef, useState } from 'react';
 import {
-  managementRequest, type Operation, type ProjectJobUpdate, type RegistrationAccepted, type RegistrationKind,
+  managementRequest, type Diagnostic, type Operation, type ProjectJobUpdate, type RegistrationAccepted, type RegistrationKind,
   type RegistrationView,
 } from './projectManagement';
 
 export type RegistrationEntryPoint = RegistrationKind | 'reconnect';
+
+export type RegistrationEdit = (method: string, params?: Record<string, unknown>,
+  expected?: RegistrationView) => Promise<{
+    operationId?: string;
+    settled?: Promise<RegistrationSettlement | undefined>;
+  } | undefined>;
+
+export type RegistrationSettlement = {
+  view?: RegistrationView; operation?: Operation; outcome?: string; diagnostic?: Diagnostic;
+};
 
 export function useProjectRegistration() {
   const [views, setViews] = useState<Partial<Record<RegistrationEntryPoint, RegistrationView>>>({});
@@ -47,8 +57,9 @@ export function useProjectRegistration() {
     const { draft_id: draftId, workerId } = previous;
     const active = current.current[kind];
     if (lost.has(workerId) || active?.draft_id !== draftId || active.workerId !== workerId ||
-        (operationId && active.operation_id !== operationId)) return;
-    if (next?.draft_id === draftId && (!operationId || next.operation_id === operationId)) {
+        (operationId ? active.operation_id !== operationId : active.interaction_id !== previous.interaction_id)) return;
+    if (next?.draft_id === draftId && !next.busy &&
+        (!operationId || (next.operation_id === operationId && next.interaction_id === operationId))) {
       const before = previous.user_action;
       const after = next.user_action;
       const sameInput = rejected && before?.kind === 'input' && after?.kind === 'input' &&
@@ -90,6 +101,7 @@ export function useProjectRegistration() {
 
   function settle(kind: RegistrationEntryPoint, previous: RegistrationView, next: RegistrationView | undefined,
     operation: Operation) {
+    if (!operation.terminal || operation.draft_id !== previous.draft_id) return;
     return projectView(kind, previous, next, operation.request_id, operation.action === 'submit' &&
       ['rejected', 'failed'].includes(operation.outcome ?? ''));
   }
@@ -101,5 +113,6 @@ export function useProjectRegistration() {
     return projectView(kind, previous, reply.result, undefined, true);
   }
 
-  return { views, uncertain, disconnect, open, send, settle, refreshRejected, entryForDraft };
+  return { views, uncertain, disconnect, open, send, settle, refreshRejected, entryForDraft,
+    currentView: (kind: RegistrationEntryPoint) => current.current[kind] };
 }

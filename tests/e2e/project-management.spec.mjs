@@ -26,6 +26,19 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
       review: undefined, entries: [], user_action: { kind: 'input', continuation: 'registration.submit',
         setting_id: 'count', prompt: 'Count', required: true, empty_allowed: false, types: ['integer'] } };
     const wizard = typeof interactive === 'string' && interactive.endsWith('-wizard');
+    const inline = interactive === 'inline-information';
+    const inlineIds = ['__project_id__', 'project.metadata.product_name', 'project.metadata.company_name',
+      '__project_folder__'];
+    const inlineValues = { __project_folder__: 'existing-folder' };
+    const inlineRows = () => [
+      ...inlineIds.map(id => row(id, id, { kind: 'scalar', field: {
+        id, type: 'string', editable: true, value: inlineValues[id] ?? '',
+      } })),
+      row('continue', 'Continue', { kind: 'continue', enabled: !!inlineValues['project.metadata.company_name'] }),
+    ];
+    const info = 'new_project_information';
+    if (inline) view = { ...view, screen: info, phase: info, interaction_id: 'information',
+      user_action: undefined, review_id: undefined, review: undefined, entries: inlineRows() };
     const wizardPhases = interactive === 'link-wizard'
       ? ['link_existing_project_information', 'link_existing_project_folder', 'link_existing_scm',
         'link_existing_versioning', 'link_existing_review', 'link_existing_execution']
@@ -131,6 +144,30 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
           case 'registration.invoke':
           case 'registration.submit':
           case 'registration.back':
+            if (inline) {
+              if (params.interaction_id !== view.interaction_id) throw Error('Stale inline interaction');
+              const id = 'inline-' + ++stepSequence;
+              const invalid = method === 'registration.submit' && ['/invalid', 'invalid organization'].includes(params.value);
+              const uncertain = method === 'registration.submit' && params.value === 'uncertain';
+              if (method === 'registration.submit' && !invalid && !uncertain) {
+                inlineValues[view.user_action.setting_id] = params.value;
+                view = { ...view, screen: info, user_action: undefined, entries: inlineRows(),
+                  project_id: inlineValues.__project_id__ };
+              }
+              if (params.action_id === 'continue') {
+                view = { ...view, screen: 'new_project_type', phase: 'new_project_type', entries: [] };
+              } else if (method === 'registration.invoke') {
+                view = { ...view, screen: 'new_project_scalar', entries: [], user_action: { kind: 'input',
+                  continuation: 'registration.submit', types: ['string'], setting_id: params.action_id } };
+              }
+              const diagnostic = invalid ? { actual_result: params.value === '/invalid'
+                ? 'Use a valid Project Name.' : 'Use a valid Organization Name.' } : undefined;
+              view = { ...view, interaction_id: uncertain ? 'different-view' : id, operation_id: id, diagnostic };
+              emit({ kind: 'event', record: { event: 'completion', operation_id: id, operation: { ...operation, request_id: id,
+                operation_id: id, action: method === 'registration.submit' ? 'submit' : params.action_id,
+                terminal: true, state: 'completed', outcome: invalid ? 'rejected' : 'success', diagnostic } } });
+              return response({ draft_id: 'draft', interaction_id: id, operation_id: id }, 'accepted');
+            }
             if (wizard) {
               phaseIndex += method === 'registration.back' ? -1 : 1;
               const id = 'step-' + ++stepSequence;
@@ -339,6 +376,58 @@ test('uses Runner input, SSH readiness, confirmation choices, and Back', async (
     ['registration.invoke', { draft_id: 'draft', interaction_id: 'ssh-attempt', action_id: 'confirm' }],
     ['registration.back', { draft_id: 'draft', interaction_id: 'confirmation-attempt' }],
   ]);
+});
+
+test('inline information retains staged edits and resumes after the rejected field', async ({ page }) => {
+  await openManagement(page, 'inline-information');
+  await show(page, 'new');
+  const name = page.getByRole('textbox', { name: 'Project Name', exact: true });
+  const product = page.getByRole('textbox', { name: 'Product Display Name (optional)' });
+  const organization = page.getByRole('textbox', { name: 'Organization Name' });
+  const next = page.getByRole('button', { name: 'Continue', exact: true });
+  await name.pressSequentially('/invalid');
+  await expect(product).toHaveAttribute('placeholder', '/invalid');
+  await product.fill('Temporary display');
+  await product.press('Control+a');
+  await product.press('Backspace');
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.evaluate(() => navigator.clipboard.writeText('Retained organization'));
+  await organization.press('Control+v');
+  await expect(organization).toHaveValue('Retained organization');
+  const mutations = () => page.evaluate(() => window.managementFixture.requests.filter(([method]) =>
+    method === 'registration.invoke' || method === 'registration.submit'));
+  expect(await mutations()).toHaveLength(0);
+  await next.click();
+  await expect(name).toBeFocused();
+  await expect(name).toHaveAttribute('aria-invalid', 'true');
+  await expect(page.locator('[data-entry-id="__project_id__"]').getByLabel('Actual result'))
+    .toHaveText('Use a valid Project Name.');
+  await expect(organization).toHaveValue('Retained organization');
+  expect(await mutations()).toHaveLength(2);
+  await name.fill('Fixed');
+  await organization.fill('invalid organization');
+  await next.click();
+  await expect(organization).toHaveAttribute('aria-invalid', 'true');
+  await expect(name).toHaveValue('Fixed');
+  await organization.fill('Retained organization');
+  await next.click();
+  await expect(page.getByRole('heading', { name: 'Project Type' })).toBeVisible();
+  expect((await mutations()).filter(([method]) => method === 'registration.submit').map(([, p]) => p.value))
+    .toEqual(['/invalid', 'Fixed', '', 'invalid organization', 'Retained organization']);
+});
+
+test('inline information stops when the updated view does not match the terminal receipt', async ({ page }) => {
+  await openManagement(page, 'inline-information');
+  await show(page, 'new');
+  await page.getByRole('textbox', { name: 'Project Name', exact: true }).fill('uncertain');
+  await page.getByRole('textbox', { name: 'Organization Name' }).fill('Unsubmitted organization');
+  const next = page.getByRole('button', { name: 'Continue', exact: true });
+  await next.click();
+  await expect(next).toBeDisabled();
+  await expect(page.getByText('Registration controls are unavailable on this Runner connection.')).toBeVisible();
+  const values = await page.evaluate(() => window.managementFixture.requests.filter(([method]) =>
+    method === 'registration.submit').map(([, params]) => params.value));
+  expect(values).toEqual(['uncertain']);
 });
 
 for (const kind of ['new', 'link']) {

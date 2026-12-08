@@ -92,7 +92,7 @@ export type RegistrationView = {
   workerId: number;
   kind: RegistrationKind; draft_id: string; interaction_id: string; operation_id?: string;
   inputIdentity?: string; unavailable?: boolean;
-  screen: string; phase?: string; project_id?: string; directory?: string;
+  screen: string; phase?: string; project_id?: string; project_folder?: string | null; directory?: string | null;
   busy: boolean; closed: boolean; entries: SettingsEntry[]; guidance?: string;
   back_available?: boolean; selection_executes?: boolean; consequences?: Json[];
   review_id?: string; review?: Json; recovery?: Json; result?: Json;

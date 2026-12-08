@@ -5,7 +5,8 @@ import { DiagnosticDetails } from './ProjectDiagnostic';
 import { ProjectRegistrationView } from './ProjectRegistrationView';
 import { registrationKey, type RegistrationView } from './projectManagement';
 import type { useProjectManagement } from './useProjectManagement';
-import type { RegistrationEntryPoint } from './useProjectRegistration';
+import type { RegistrationEdit, RegistrationEntryPoint } from './useProjectRegistration';
+import { useRegistrationInformation } from './useRegistrationInformation';
 
 const newPhases: [string, MessageKey][] = [
   ['new_project_information', 'project.informationStep'],
@@ -47,8 +48,9 @@ export function ProjectRegistrationScreen({ kind, view, model, active, disabled,
   const [reached, setReached] = useState<Set<number>>(() => new Set());
   const [route, setRoute] = useState<BackRoute>();
   const [stopped, setStopped] = useState(false);
-  const edit = (method: string, params?: Record<string, unknown>) => model.editRegistration(kind, method, params);
+  const edit: RegistrationEdit = (method, params, expected) => model.editRegistration(kind, method, params, expected);
   const locked = disabled || view.busy || view.closed || view.unavailable;
+  const information = useRegistrationInformation(view, edit, locked || !!route);
   const operation = attempt?.operation;
   const outcome = operation?.outcome ?? operation?.state;
   const progress = attempt && (attempt.operation.last_progress ??
@@ -64,7 +66,8 @@ export function ProjectRegistrationScreen({ kind, view, model, active, disabled,
     const previous = Math.max(...[...reached].filter(index => index < phase));
     const next = { target, from: phase, previous, visited: new Set([...visited, signature(view)]) };
     setRoute(next);
-    void edit('registration.back').then(operationId => {
+    void edit('registration.back').then(admission => {
+      const operationId = admission?.operationId;
       if (operationId) setRoute(current => current === next ? { ...next, operationId } : current);
       else { setRoute(current => current === next ? undefined : current); setStopped(true); }
     });
@@ -97,7 +100,7 @@ export function ProjectRegistrationScreen({ kind, view, model, active, disabled,
         const previous = index < phase && reached.has(index);
         return <li key={id}><button type="button" data-step={index + 1} data-completed={previous}
           aria-current={phase === index ? 'step' : undefined}
-          disabled={!previous || locked || !!route || !view.back_available}
+          disabled={!previous || locked || information.working || !!route || !view.back_available}
           onClick={() => { setStopped(false); back(index, new Set()); }}>
           <span className="project-step-number" aria-hidden="true">{previous ? '✓' : index + 1}</span>
           <span>{t(label)}</span>
@@ -110,7 +113,8 @@ export function ProjectRegistrationScreen({ kind, view, model, active, disabled,
       </button>}
       {stopped && <p role="status">{t('project.backStopped')}</p>}
       {view.unavailable && <p role="alert">{t('project.registrationUnavailable')}</p>}
-      <ProjectRegistrationView view={view} entryPoint={kind} title={phases[phase]?.[1]}
+      <ProjectRegistrationView view={view} entryPoint={kind} title={phases[phase]?.[1]} active={active}
+        information={information}
         disabled={disabled || !!route || !!view.unavailable} edit={(method, params) => {
           setStopped(false);
           void edit(method, params);
@@ -121,7 +125,7 @@ export function ProjectRegistrationScreen({ kind, view, model, active, disabled,
           data-operation-terminal={operation.terminal} data-operation-outcome={outcome}>
           <p className="project-outcome" data-outcome={outcome} role="status">{outcomeLabel(outcome!, t)}</p>
           {view.busy && progress && <p>{progressLabel(progress, t)}</p>}
-          {diagnostic && !view.diagnostic && <DiagnosticDetails diagnostic={diagnostic}
+          {diagnostic && !view.diagnostic && !information.fields.some(field => field.issue) && <DiagnosticDetails diagnostic={diagnostic}
             openLog={() => openDetails(key)} />}
           {operation.cancellable && !operation.terminal && <button disabled={!canInspect}
             onClick={() => void model.cancel(key)}>{t('project.cancelOperation')}</button>}

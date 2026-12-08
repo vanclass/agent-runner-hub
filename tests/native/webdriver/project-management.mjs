@@ -623,6 +623,7 @@ export function projectManagementCase(installed, isolated = true, partial = fals
         }));
         return view;
       }
+      const continueInline = registration + ' form button[type="submit"]';
       const selectRegistration = (id, hide, outcome) =>
         registrationStep(registration + ' ' + entry(id) + ' :is(button, input[type="radio"], input[type="checkbox"])', hide, outcome);
       async function registrationInput(id, value) {
@@ -635,10 +636,19 @@ export function projectManagementCase(installed, isolated = true, partial = fals
         await open(kind);
         await hub.wait(() => hub.dom.state(registration), 'Registration view did not open');
       }
+      const field = id => registration + ' ' + entry(id) + ' input';
+      async function typeField(id, value) {
+        const input = await browser.$(field(id));
+        await input.addValue('\uE009a\uE000\uE003');
+        if (value) await input.addValue(value);
+        assert.equal(await input.getValue(), value);
+      }
+      const browse = registration + ' ' + entry('__project_folder__') + ' button';
       const folderId = folder => 'path:' + Buffer.from(folder.toLowerCase()).toString('hex');
       async function browseExisting(checkBack = false) {
-        await registrationInput('__link_project_id__', 'linked');
-        await registrationInput(company, 'Fixture Co');
+        await typeField('__link_project_id__', 'linked');
+        await typeField('project.metadata.product_name', 'Fixture Display');
+        await typeField(company, 'Fixture Co');
         const folder = await selectRegistration('continue');
         assert.equal(folder.phase, 'link_existing_project_folder');
         if (checkBack) {
@@ -649,10 +659,18 @@ export function projectManagementCase(installed, isolated = true, partial = fals
             'The unreached Link step became available');
           await selectRegistration('continue');
         }
+        await typeField('__project_folder__', 'missing-registration-fixture');
+        await registrationStep(continueInline, false, 'failed');
+        assert.equal(await browser.execute(selector => document.activeElement.matches(selector), field('__project_folder__')), true);
+        assert.equal((await hub.dom.state(field('__project_folder__'))).value, 'missing-registration-fixture');
+        await registrationStep(browse);
         await selectRegistration(folderId(path.join(installation.root, 'sources')));
         const view = await selectRegistration(folderId(path.join(installation.root, 'sources', 'Existing')));
         assert.equal(await fs.realpath(view.directory), await fs.realpath(path.join(installation.root, 'sources', 'Existing')));
-        return selectRegistration('current');
+        assert.equal((await hub.dom.state(field('__project_folder__'))).value, 'missing-registration-fixture');
+        if (checkBack) return selectRegistration('current');
+        await typeField('__project_folder__', 'sources/Existing');
+        return registrationStep(continueInline);
       }
       async function checkRegistrationList() {
         const list = (await request(browser, 'projects.list')).result.projects;
@@ -665,6 +683,8 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       await selectRegistration(link.entries.find(row => row.choice === 'git').id);
       link = await selectRegistration('continue');
       assert.equal(link.review_id, link.interaction_id);
+      assert.equal(link.review.product_name, 'Fixture Display');
+      assert.equal(link.review.organization_name, 'Fixture Co');
       await selectRegistration('link', true);
       const linked = (await checkRegistrationList()).find(item => item.owner === 'Project' && item.project === 'linked');
       assert.ok(linked);
@@ -679,25 +699,26 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       const reconnect = await browseExisting();
       assert.equal(reconnect.review.operation, 'reconnect');
       assert.equal(reconnect.review_id, reconnect.interaction_id);
+      assert.equal(reconnect.review.product_name, 'Fixture Display');
       await selectRegistration('link');
       assert.ok((await checkRegistrationList()).some(item => item.owner === 'Project' && item.project === 'linked'));
 
       await openRegistration('new');
-      const input = await selectRegistration('__project_id__');
-      await hub.dom.changeValue(registration + ' .management-input input', 'fresh-project');
+      const input = await registrationView();
+      await typeField('__project_id__', 'fresh-project');
+      await typeField(company, 'Fixture Co');
+      await typeField('__project_folder__', 'test-repository');
       await browser.closeWindow();
       await browser.waitUntil(async () => !await visible(browser), { timeout: commandMs });
       await browser.switchToWindow('main');
       await openRegistration('new');
       assert.equal((await registrationView()).interaction_id, input.interaction_id);
-      assert.equal((await hub.dom.state(registration + ' .management-input input')).value, 'fresh-project');
-      await registrationStep(registration + ' form button[type="submit"]');
-      await selectRegistration('__project_folder__');
+      assert.equal((await hub.dom.state(field('__project_id__'))).value, 'fresh-project');
+      await registrationStep(browse);
       await registrationInput('create_directory', 'test-repository');
       assert.ok((await fs.stat(path.join(installation.root, 'test-repository'))).isDirectory());
-      await selectRegistration(folderId(path.join(installation.root, 'test-repository')));
-      await selectRegistration('current');
-      await registrationInput(company, 'Fixture Co');
+      await registrationStep(registration + ' > button:last-child');
+      assert.equal((await hub.dom.state(field('__project_folder__'))).value, 'test-repository');
       await selectRegistration('continue');
       await selectRegistration('type:General');
       await selectRegistration('continue');

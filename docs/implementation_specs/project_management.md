@@ -21,7 +21,11 @@ New Project displays Project Information, Project Type, SCM, Add-ons, Review, an
 
 Reconnect has a separate destination and Link draft. Runner recognizes the exact existing folder and identity and supplies the reconnect Review, which can bypass ordinary Link phases. Unlink displays eligible connected Projects and Runner's consequences. Selecting a Project dispatches the supplied selection directly when selection executes. The return control opens Project Management and retains the Unlink draft.
 
-Registration attempts are identified by their originating Worker, draft, and operation. The accepted response binds the operation to its interaction, and the observer can attach matching earlier events. A terminal receipt and its draft view settle the owning wizard and trigger the applicable Project-list refresh. A rejected input keeps its local value for the same pending field when Runner's accepted value remains unchanged. Protected inputs follow the supplied contract and are cleared on submission. Worker loss invalidates that Worker's connection-local state and preserves uncertain attempts for explicit recovery.
+The [registration information form](../../src/hub/useRegistrationInformation.ts) keeps edits in the Hub for the lifetime of the draft. Continue submits staged values through Runner's advertised actions and waits for each exact terminal receipt and matching settled view before sending the next field. Runner continues to own validation and accepted values. The optional Product Display Name shows the Project Name as a placeholder when empty. Clearing an existing display name submits an explicit blank.
+
+The folder field supports typing and Browse. Link and Reconnect enable typing when Runner projects an editable folder-path action and a Project Folder value. The form uses Runner's accepted folder and keeps staged text when browsing is cancelled. A rejected field keeps its entered value, shows the Runner feedback and regains focus. Other unsubmitted edits remain available.
+
+Registration attempts are identified by their originating Worker, draft, and operation. The accepted response binds the operation to its interaction, and the observer can attach matching earlier events. A terminal receipt and its draft view settle the owning wizard and trigger the applicable Project-list refresh. Protected inputs follow the supplied contract and are cleared on submission. Worker loss invalidates that Worker's connection-local state and preserves uncertain attempts for explicit recovery.
 
 ## Operation details
 
