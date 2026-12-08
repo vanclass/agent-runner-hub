@@ -303,6 +303,7 @@ export class RunnerControl {
     return entry.read;
   }
   private async readDetach(connection: DetachConnection): Promise<DetachInspection | undefined> {
+    const uncertain = this.uncertainDetach;
     const delivery = await this.sendDetachFeature(connection, { operation: 'workload.detach.inspect' });
     const result = 'result' in delivery ? delivery.result : undefined;
     if (result?.phase !== 'completed' || result.state !== 'accepted' || !record(result.reply)
@@ -318,6 +319,8 @@ export class RunnerControl {
       || typeof selection.claim_id !== 'string' || !selection.claim_id
       || Object.keys(selection).length !== 3 || !same(this.detachConnection, connection)) return;
     const inspected = { connection, selection: Object.freeze(selection) as DetachSelection };
+    if (!this.detachPending && this.uncertainDetach === uncertain && same(inspected, uncertain))
+      this.uncertainDetach = undefined;
     if (this.canDetachInspected(inspected)) return inspected;
   }
   async detach(inspection: DetachInspection): Promise<DetachDelivery> {
@@ -352,7 +355,7 @@ export class RunnerControl {
     } catch { return { state: 'unknown' }; }
   }
   restoreDetachInspection(inspection: DetachInspection) {
-    if (same(inspection, this.uncertainDetach)) {
+    if (inspection === this.uncertainDetach) {
       this.uncertainDetach = undefined;
       this.detachInspection = undefined;
     }

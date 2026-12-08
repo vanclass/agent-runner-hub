@@ -106,6 +106,31 @@ export function registerRunnerTabMenu({ test, expect, transport, configure, crea
       const expected = { detached: 'Workload detached.', not_detached: 'DETACH_BINDING_CHANGED', unknown: 'Detach outcome is unknown.' };
       await expect(page.locator('.quick-feedback')).toContainText(expected[outcome]);
       expect(await calls()).toHaveLength(2);
+      if (outcome === 'unknown') {
+        const setAvailability = available => page.evaluate(available => {
+          window.__detach.available = available;
+        }, available);
+        const feedback = page.locator('.quick-feedback');
+        await expect(feedback).toContainText('Inspect current status.');
+        await setAvailability(false);
+        await state(page, { active: true });
+        const menu = await openTabMenu(target);
+        await expect.poll(calls).toHaveLength(3);
+        await expect(menu.getByRole('menuitem', { name: 'Detach Workload' })).toHaveCount(0);
+        await page.keyboard.press('Escape');
+
+        await setAvailability(true);
+        await state(page, { active: false });
+        await tabAction(target, 'detach');
+        await expect(feedback).toContainText('Detach outcome is unknown.');
+        expect((await calls()).slice(2).map(call => call.request.operation))
+          .toEqual(['workload.detach.inspect', 'workload.detach.inspect']);
+        await dialog.getByRole('button', { name: 'Detach Workload' }).click();
+        await expect.poll(async () => (await calls())[4]).toEqual({
+          id, request: { operation: 'workload.detach', api_version: 1, connection_generation: 123, selection },
+        });
+        await expect(feedback).toHaveText('Detaching workload…');
+      }
       if (outcome === 'detached') {
         const instruction = 'Independent work after detach';
         await draft(page).fill(instruction);
