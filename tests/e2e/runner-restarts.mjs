@@ -55,6 +55,7 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
       })).toBe(true);
       expect(batch.failures).toHaveLength(code ? 1 : 0);
       if (code) expect(batch.items).toEqual([{ ...batch.failures[0],
+        globalRequest: 1,
         status: scenario === 'blocked' ? 'restoration-failed' : 'restoration-uncertain' }]);
       if (code) expect(batch.failures[0].detail).toMatchObject({
         key: scenario === 'blocked' ? 'restart.restorationFailed' : 'restart.restorationUncertain',
@@ -96,11 +97,17 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
     const failure = await page.evaluate(() => {
       const id = window.__originals[0].view.id, replacement = window.__restartOwner.get(id);
       const tab = JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).tabs.find(tab => tab.id === id);
-      return { status: replacement.view.status, receipt: replacement.control.recovery.outcome, tab };
+      const termination = tab.incidents?.findLast(incident => incident.kind === 'termination');
+      return { status: replacement.view.status, receipt: replacement.control.recovery.outcome, tab, termination };
     });
-    expect(failure).toMatchObject({ status: 'failed', receipt: 'recovered', tab: { manualRecoveryRequired: true,
-      recovery: { reference: context.reference, runMode: context.runMode },
-      failure: { exitCode: 31, diagnostic: expect.stringContaining('Replacement failed after recovery receipt') } } });
+    expect(failure).toMatchObject({
+      status: 'failed', receipt: 'recovered',
+      tab: { manualRecoveryRequired: true, recovery: { reference: context.reference, runMode: context.runMode } },
+      termination: {
+        status: { key: 'lifecycle.terminationExitCode', values: { code: 31 } },
+        text: expect.stringContaining('Replacement failed after recovery receipt'),
+      },
+    });
     await cleanup(page);
   });
   test('individual restart waits for authenticated replacement despite a dispatching diagnostic', async ({ page }) => {
