@@ -2,8 +2,6 @@ import { useHubTranslation } from './i18n';
 import { DiagnosticDetails, Review } from './ProjectDiagnostic';
 import { formatHubTimestamp } from './HubLog';
 import { activeActivity, effectDetails, workloadCancelToken, type Activity } from './useWorkloadOperations';
-import { batchMemberStatus, batchProgress, type WorkloadBatch } from './WorkloadBatchPresentation';
-import { workloadTarget } from './WorkloadOperationPresentation';
 import { methodLabels, statusLabels, type Effect } from './workloadManagement';
 import type { Json } from './projectManagement';
 
@@ -41,25 +39,8 @@ function EffectResult({ effect }: { effect: Effect }) {
   </div>;
 }
 
-function BatchLogEntry({ batch, select }: { batch: WorkloadBatch; select: (id: number) => void }) {
-  const { t } = useHubTranslation();
-  const { completed, total, active, waiting } = batchProgress(batch);
-  return <details className="workload-log-batch" data-batch-id={batch.id}>
-    <summary>{t('workloads.batchAction', { action: t(methodLabels[batch.method]) })}
-      {' · '}{t('workloads.batchSettled', { completed, total })}</summary>
-    <div className="workload-meta">{t('workloads.batchCounts', { active, waiting })}</div>
-    <ul>{batch.members.map(member => <li key={member.requestId} title={workloadTarget(member.target)}>
-      {member.activity
-        ? <button type="button" onClick={() => select(member.activity!.id)}>
-          <span>{member.label}</span><WorkloadStatus status={batchMemberStatus(member)} />
-        </button>
-        : <>{member.label} · <WorkloadStatus status={batchMemberStatus(member)} /></>}
-    </li>)}</ul>
-  </details>;
-}
-
-export function WorkloadManagementLog({ log, batches, shown, selected, toggle, select, cancel, openArchiveFolder }: {
-  log: Activity[]; batches: readonly WorkloadBatch[]; shown: boolean; selected?: number;
+export function WorkloadManagementLog({ log, shown, selected, toggle, select, cancel, openArchiveFolder }: {
+  log: Activity[]; shown: boolean; selected?: number;
   toggle: () => void; select: (id: number) => void;
   cancel: (item: Activity) => void; openArchiveFolder: (archive: string) => void;
 }) {
@@ -88,7 +69,6 @@ export function WorkloadManagementLog({ log, batches, shown, selected, toggle, s
     {shown && <div id="workload-log-body" className="workload-log-body">
       {!item ? <p>{t('workloads.noActivity')}</p> : <>
         <nav aria-label={t('workloads.log')} className="workload-log-list">
-          {[...batches].reverse().map(batch => <BatchLogEntry key={batch.id} batch={batch} select={select} />)}
           {log.map(entry => <button key={entry.id} type="button" aria-current={item.id === entry.id}
             onClick={() => select(entry.id)} title={entry.identity}>
             <span className="workload-log-identity" title={entry.identity}>{entry.identity}</span>

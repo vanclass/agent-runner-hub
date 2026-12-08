@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { emitTo, listen } from '@tauri-apps/api/event';
-import type { ReviseHubOperation } from './HubOperations';
+import type { HubOperationGroup, ReviseHubOperation, UpdateHubOperations } from './HubOperations';
 import { msg, type HubText, type MessageKey } from './i18n';
+import { evidenceText } from './ProjectDiagnostic';
 import { projectManagementAvailable } from './projectManagement';
-import { useWorkloadBatchPresentation } from './WorkloadBatchPresentation';
 import { activeActivity, type Activity } from './useWorkloadOperations';
 import {
   projectWorkloadActivity, workloadDiagnosticText, workloadStatus, workloadTarget, type WorkloadRow,
 } from './WorkloadOperationPresentation';
-import { mainWindow, workloadActionWindow, type Selector } from './workloadManagement';
+import { mainWindow, workloadActionWindow, type Candidates, type Selector } from './workloadManagement';
 
 const updateEvent = 'workload-management-operation';
 const cancelEvent = 'workload-management-operation-cancel';
@@ -21,7 +21,9 @@ const categories = new Map<string, MessageKey>([
 ]);
 
 type Cancel = { requestId: string; token: string };
-type Update = { requestId: string } & ({ row?: WorkloadRow } | { cancelProblem: HubText });
+type Update = { requestId: string } & ({ row: WorkloadRow } | { cancelProblem: HubText }
+  | { resolution: 'cancelled' | 'unavailable'; detail?: HubText })
+  | { group: Omit<HubOperationGroup, 'children'>; children: WorkloadRow[] };
 type Decision = { requestId: string; label: string; target: Selector };
 
 function rowFor(requestId: string, method: string, target: string, selector?: Selector): WorkloadRow | undefined {
@@ -48,13 +50,7 @@ export function useWorkloadManagementPresentation(cancel: (requestId: string, to
   const send = useCallback((update: Update) => {
     sendTail.current = sendTail.current.then(() => emitTo(mainWindow, updateEvent, update)).catch(() => {});
   }, []);
-  const sendBatch = useCallback((id: string, row?: WorkloadRow) => send({
-    requestId: 'batch:' + id, row: row && { ...row, id: 'workload-management:batch:' + id },
-  }), [send]);
-  const batches = useWorkloadBatchPresentation(sendBatch);
-
-  function observe(item: Activity, terminal: boolean) {
-    batches.observe(item, terminal);
+  function observe(item: Activity) {
     const { requestId } = item;
     if (!requestId) return;
     if (item.presentationMethod && item.method.endsWith('.cancel')) {
@@ -71,31 +67,49 @@ export function useWorkloadManagementPresentation(cancel: (requestId: string, to
     send({ requestId, row: projectWorkloadActivity(row, decision ? { ...item, outcome: 'decision_required' } : item) });
   }
 
-  function decide(method: string, { requestId, label, target }: Decision) {
-    const row = rowFor(requestId, method, label, target);
-    if (row) send({ requestId, row: { ...row, status: 'decision', label: msg('workloads.decisionRequired') } });
+  function submit(method: string, members: readonly Decision[], decision = false) {
+    const children = members.flatMap(({ requestId, label, target }) => {
+      const row = rowFor(requestId, method, label, target);
+      return !row ? [] : decision ? [{ ...row, status: 'decision' as const, label: msg('workloads.decisionRequired') }] : [row];
+    });
+    if (children.length > 1)
+      send({ group: { id: 'workload-management:batch:' + crypto.randomUUID(), name: children[0].name }, children });
+    else if (children.length) send({ requestId: members[0].requestId, row: children[0] });
   }
 
-  function prepareExport({ requestId, label, target }: Decision) {
-    send({ requestId, row: rowFor(requestId, 'export.prepare', label, target) });
+  function resolveUnavailable(requestId: string, result?: Candidates) {
+    const detail = result && evidenceText({
+      code: result.code ?? null,
+      diagnostics: result.diagnostics,
+      candidates: result.rows.flatMap(({ title, unavailable }) => unavailable ? [{ title, ...unavailable }] : []),
+    });
+    send({ requestId, resolution: 'unavailable', detail });
   }
 
-  return { observe, decide, prepareExport, batches: batches.batches, registerBatch: batches.register,
-    settleResolution: batches.settleResolution, abandon: (requestId: string) => send({ requestId }) };
+  return { observe, submit, resolveUnavailable,
+    abandon: (requestId: string) => send({ requestId, resolution: 'cancelled' }) };
 }
 
-export function useWorkloadManagementFeed(revise: ReviseHubOperation) {
+export function useWorkloadManagementFeed(revise: ReviseHubOperation, update: UpdateHubOperations) {
   useEffect(() => {
     if (!projectManagementAvailable()) return;
     let live = true;
     const subscription = listen<Update>(updateEvent, ({ payload }) => {
       if (!live) return;
+      if ('group' in payload) {
+        update([], [{ ...payload.group, children: payload.children.map(row => ({ ...row, cancel: undefined })) }]);
+        return;
+      }
       const { requestId } = payload;
       revise('workload-management:' + requestId, previous => {
         if ('cancelProblem' in payload) return previous && previous.status !== 'problem'
           ? { ...previous, detail: payload.cancelProblem } : previous;
+        if ('resolution' in payload) return previous && {
+          ...previous, status: payload.resolution === 'cancelled' ? 'cancelled' : 'problem',
+          label: workloadStatus(payload.resolution), cancel: undefined, detail: payload.detail,
+          awaitingReceipt: undefined,
+        };
         const row = payload.row;
-        if (!row) return;
         const action = row.cancel;
         const cancel = action && {
           label: action.label,
@@ -103,9 +117,10 @@ export function useWorkloadManagementFeed(revise: ReviseHubOperation) {
             requestId, token: action.token,
           } satisfies Cancel).catch(() => {}); },
         };
-        return { ...row, cancel, detail: row.detail ?? (row.status !== 'problem' ? previous?.detail : undefined) };
+        return { ...row, cancel, fullTarget: row.fullTarget ?? previous?.fullTarget,
+          detail: row.detail ?? (row.status !== 'problem' ? previous?.detail : undefined) };
       });
     }, { target: mainWindow });
     return () => { live = false; void subscription.then(stop => stop()).catch(() => {}); };
-  }, [revise]);
+  }, [revise, update]);
 }

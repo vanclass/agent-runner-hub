@@ -134,7 +134,8 @@ export class RunnerTabs {
       if (!panel) return null;
       const bounds = panel.getBoundingClientRect();
       const body = panel.closest('.shell-body').getBoundingClientRect();
-      const rows = Array.from(panel.querySelectorAll('[data-operation-id^="restart:"]'));
+      const rows = Array.from(panel.querySelectorAll('.operation-list > [data-operation-id^="restart:"]'));
+      const members = Array.from(panel.querySelectorAll('.operation-children > [data-operation-id^="restart:"]'));
       return {
         expanded: panel.dataset.expanded === 'true',
         fits: bounds.top >= body.top && bounds.left >= body.left &&
@@ -143,6 +144,10 @@ export class RunnerTabs {
         count: Number(panel.querySelector('.operation-count').textContent),
         visibleRows: rows.filter(row => row.getClientRects().length > 0).length,
         statuses: rows.map(row => row.dataset.status),
+        members: members.map(row => row.dataset.status),
+        memberTargets: members.map(row => row.querySelector('.operation-target').textContent),
+        membersFit: members.every(row => row.querySelector('.operation-outcome').getBoundingClientRect().right <= bounds.right),
+        progress: rows.map(row => row.querySelector('.operation-group-row .operation-target')?.textContent),
       };
     });
   }

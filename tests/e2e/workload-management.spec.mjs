@@ -215,7 +215,10 @@ test('confirms exact ordered ZIP targets and applies per-archive collision choic
   await additional(page, 'Export ZIP');
   const dialog = page.getByRole('dialog', { name: 'Export ZIP' });
   await expect(dialog.locator('li strong')).toHaveText(['CHARLIE', 'ALPHA', 'BRAVO']);
-  await expect(batch).toHaveCount(0);
+  await expect(batch).toHaveCount(1);
+  await expect(panel.locator('.operation-list > li')).toHaveCount(1);
+  await expect(batch.locator('.operation-children > li')).toHaveCount(3);
+  const id = await batch.getAttribute('data-operation-id');
   await dialog.getByRole('combobox', { name: 'Archive collision handling', exact: true }).selectOption('overwrite');
   await expect(dialog.getByRole('button', { name: 'Export ZIP' })).toBeEnabled();
   await dialog.getByRole('combobox', { name: 'Archive collision handling', exact: true }).selectOption('individual');
@@ -226,15 +229,15 @@ test('confirms exact ordered ZIP targets and applies per-archive collision choic
   const starts = () => page.evaluate(() => window.fixture.requests.filter(item => item.method === 'export.start')
     .map(({ params }) => [params.workload.identity, params.strategy ?? null]));
   await expect.poll(starts).toEqual([['charlie', 'numbered'], ['alpha', 'overwrite'], ['bravo', null]]);
-  await expect(batch.locator('.operation-target')).toHaveText('2 / 3 settled');
+  await expect(batch.locator(':scope > .operation-row .operation-target')).toHaveText('2 / 3');
   await expect(batch).toHaveAttribute('data-status', 'decision');
-  const id = (await batch.getAttribute('data-operation-id')).split(':').at(-1);
+  await expect(batch).toHaveAttribute('data-operation-id', id);
   await page.getByRole('dialog').getByRole('button', { name: /numbered/i }).click();
   await expect.poll(() => page.evaluate(() => window.fixture.results?.map(item => item.archive).sort())).toEqual([
     'C:/exports/alpha.zip', 'C:/exports/bravo.zip', 'C:/exports/charlie-2.zip',
   ]);
   await expect(batch).toHaveCount(0);
-  await expect(page.locator('[data-batch-id="' + id + '"] summary')).toContainText('3 / 3 settled');
+  await expect(page.locator('.workload-log-list > button[title="charlie"]').first()).toContainText('Succeeded');
 
   await workloadRow(page, 'bravo').click();
   await workloadRow(page, 'delta').click({ modifiers: ['Control'] });
@@ -243,13 +246,11 @@ test('confirms exact ordered ZIP targets and applies per-archive collision choic
   await dialog.getByRole('button', { name: 'Export ZIP' }).click();
   const continuation = page.getByRole('dialog').getByRole('button', { name: /numbered/i });
   await expect(continuation).toBeVisible();
-  await expect(batch.locator('.operation-target')).toHaveText('1 / 2 settled');
+  await expect(batch.locator(':scope > .operation-row .operation-target')).toHaveText('1 / 2');
   await page.keyboard.press('Escape');
   await expect(batch).toHaveCount(0);
-  const cancelledBatch = page.locator('.workload-log-batch').first();
-  await expect(cancelledBatch.locator('summary')).toContainText('2 / 2 settled');
-  await cancelledBatch.locator('summary').click();
-  await expect(cancelledBatch.locator('li [data-status]')).toHaveText(['Cancelled', 'Succeeded']);
+  await expect(page.locator('.workload-log-list > button[title="bravo"]').first()).toContainText('Cancelled');
+  await expect(page.locator('.workload-log-list > button[title="delta"]').first()).toContainText('Succeeded');
 });
 
 test('deletes the confirmed selection with independent queued, partial, failed and removed outcomes', async ({ page }) => {
@@ -276,14 +277,19 @@ test('deletes the confirmed selection with independent queued, partial, failed a
   await page.keyboard.press('Control+a');
   await additional(page, 'Delete Workload');
   const dialog = page.getByRole('dialog', { name: 'Delete Workload' });
+  const group = panel.locator('.operation-list > li');
+  await expect(group).toHaveCount(1);
+  await expect(group.locator('.operation-children > li')).toHaveCount(4);
+  await expect(group).toHaveAttribute('data-status', 'decision');
   await expect(dialog.locator('li strong')).toHaveText(['ALPHA', 'BRAVO', 'CHARLIE', 'DELTA']);
   await expect(dialog).toContainText('C:/runs/bravo');
   await dialog.getByRole('button', { name: 'Delete Workload' }).click();
   await expect(workloadRow(page, 'bravo')).toHaveCount(0);
   await expect(workloadRow(page, 'delta')).toHaveCount(0);
   await expect(selection(page)).toHaveText('2 selected');
-  const waiting = panel.locator('[data-status="pending"]').filter({ hasText: 'CHARLIE' });
+  const waiting = group.locator('.operation-children > [data-status="pending"]').filter({ hasText: 'CHARLIE' });
   await panel.locator('.operation-toggle').click();
+  await group.locator('.operation-group-row').click();
   await waiting.locator('.operation-row').click();
   await waiting.getByRole('button', { name: 'Cancel Waiting Cleanup' }).click();
   const log = page.locator('.workload-log-list');
@@ -291,8 +297,32 @@ test('deletes the confirmed selection with independent queued, partial, failed a
   await expect(log.getByRole('button', { name: /bravo Delete Workload/ })).toContainText('Partial');
   await expect(log.getByRole('button', { name: /alpha Delete Workload/ })).toContainText('Rejected');
   await expect(log.getByRole('button', { name: /delta Delete Workload/ })).toContainText('Removed');
+  await expect(group.locator('.operation-outcome')).toHaveText(['Rejected', 'Partial', 'Cancelled', 'Removed']);
   expect(await page.evaluate(() => window.fixture.requests.filter(item => item.method === 'cleanup.start')
     .map(item => item.params.workload.identity))).toEqual(['alpha', 'bravo', 'delta']);
+});
+
+test('keeps separate delete submissions independent from a two-target deletion', async ({ page }) => {
+  await boot(page);
+  await seedWorkloads(page);
+  const panel = await mountPanel(page);
+  await page.evaluate(() => {
+    window.fixture.beforeAssignment = method => method === 'cleanup.start' ? new Promise(() => {}) : undefined;
+  });
+  const submit = async (...ids) => {
+    for (const [index, id] of ids.entries())
+      await workloadRow(page, id).click({ modifiers: index ? ['Control'] : [] });
+    await additional(page, 'Delete Workload');
+    await page.getByRole('dialog').getByRole('button', { name: 'Delete Workload' }).click();
+  };
+  const top = panel.locator('.operation-list > li');
+  await submit('alpha');
+  await submit('bravo');
+  await expect(top).toHaveCount(2);
+  await expect(top.locator(':scope > .operation-row .operation-target')).toHaveText(['ALPHA', 'BRAVO']);
+  await submit('charlie', 'delta');
+  await expect(top).toHaveCount(3);
+  await expect(top.last().locator('.operation-children .operation-target')).toHaveText(['CHARLIE', 'DELTA']);
 });
 
 test('typed workload delivery uses the operation receipt without a slash-command or interaction projection', async ({ page }) => {
@@ -705,6 +735,7 @@ for (const [action, kind, operation, label, outcome] of [
   ['settle', 'task-run', 'workload.settle', 'Force Publish', 'settled'],
 ]) test(`routes two exact ${action} candidates and their confirmations independently`, async ({ page }) => {
   await boot(page);
+  const panel = await mountPanel(page);
   await page.evaluate(({ action, kind, operation }) => {
     const fixture = window.fixture;
     fixture.actionRows = ['first', 'second'].map(generation => ({
@@ -723,6 +754,9 @@ for (const [action, kind, operation, label, outcome] of [
   await additional(page, label);
   const starts = await page.evaluate(() => window.fixture.actions.map(event => event.payload));
   expect(starts).toHaveLength(2);
+  const group = panel.locator('.operation-list > li');
+  await expect(group).toHaveCount(1);
+  await expect(group.locator('.operation-children > li')).toHaveCount(2);
   expect(starts[0].id).not.toEqual(starts[1].id);
   for (const [index, { candidate, background }] of starts.entries()) {
     expect(background).toBe(true);
@@ -741,6 +775,7 @@ for (const [action, kind, operation, label, outcome] of [
   }, starts);
   const dialog = page.getByRole('dialog');
   await expect(dialog).toContainText('Confirm target 0');
+  await expect(group.locator('.operation-outcome')).toHaveText(['Choose how to continue', 'Choose how to continue']);
   await dialog.getByRole('button', { name: 'Cancel' }).click();
   await expect(dialog).toContainText('Confirm target 1');
   await dialog.getByRole('button', { name: 'Cancel' }).click();
@@ -751,6 +786,7 @@ for (const [action, kind, operation, label, outcome] of [
     window.fixture.updates('workload-action-update', { id: starts[0].id, stage: 'finished', outcome });
   }, { starts, outcome });
   await expect(page.locator(`.workload-action-status [data-status="${outcome}"]`)).toBeVisible();
+  await expect(panel).toHaveCount(0);
   await page.getByRole('button', { name: 'Management Log' }).click();
   await expect(page.locator('.workload-log-list > button [data-status="cancelled"]')).toBeVisible();
   expect(await page.evaluate(() => window.fixture.requests.length)).toBe(requestCount);
@@ -780,7 +816,8 @@ test('retains exact members and outcomes in simultaneous batches while managemen
   const [alpha, bravo, charlie, otherAlpha, otherBravo, unrelated] =
     await page.evaluate(() => window.fixture.actions.map(event => event.payload.id));
   await expect(batches).toHaveCount(2);
-  const first = batches.filter({ hasText: '0 / 3 settled' });
+  await expect(panel.locator('.operation-list > li')).toHaveCount(3);
+  const first = batches.filter({ has: page.locator('.operation-group-row .operation-target', { hasText: '0 / 3' }) });
   const id = await first.getAttribute('data-operation-id');
   const batch = panel.locator('[data-operation-id="' + id + '"]');
   const update = (id, info) => page.evaluate(({ id, info }) => {
@@ -789,8 +826,8 @@ test('retains exact members and outcomes in simultaneous batches while managemen
   await update(charlie, { stage: 'confirmation', runner: 'Runner 3',
     interaction: { interaction_id: 'third', prompt: 'Confirm charlie', actions: ['cancel'] } });
   await expect(batch).toHaveAttribute('data-status', 'decision');
-  await expect(batch.locator('.operation-target')).toHaveText('0 / 3 settled');
-  await expect(batch.locator('.operation-icon')).toHaveAttribute('aria-label', '0 active · 3 waiting');
+  const count = batch.locator('.operation-group-row .operation-target');
+  await expect(count).toHaveText('0 / 3');
   await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
   await update(charlie, { stage: 'running' });
   await update(alpha, { stage: 'finished', outcome: 'settled' });
@@ -798,26 +835,24 @@ test('retains exact members and outcomes in simultaneous batches while managemen
   await update(otherBravo, { stage: 'finished', outcome: 'outcome_unknown' });
   await update(unrelated, { stage: 'finished', outcome: 'rejected' });
   await update(bravo, { stage: 'finished', outcome: 'failure', diagnostic: { failure_code: 'BRAVO_FAILED' } });
-  await expect(batch.locator('.operation-target')).toHaveText('2 / 3 settled');
-  await expect(batches.filter({ hasText: '2 / 2 settled' })).toHaveAttribute('data-status', 'problem');
+  await expect(count).toHaveText('2 / 3');
+  await expect(batches.filter({ has: page.locator('.operation-group-row .operation-target', { hasText: '2 / 2' }) }))
+    .toHaveAttribute('data-status', 'problem');
   const management = page.locator('main.workload-management');
   await management.evaluate(node => { node.style.display = 'none'; });
   await expect(management).toBeHidden();
   await panel.locator('.operation-toggle').click();
-  await batch.locator('.operation-row').click();
-  await expect(batch.locator('.operation-state')).toHaveText('1 active · 0 waiting');
+  await batch.locator('.operation-group-row').click();
+  await expect(batch.locator('.operation-outcome')).toHaveText(['Settled', 'Failed', 'Running']);
   await update(charlie, { stage: 'finished', outcome: 'cancelled' });
   await expect(batch).toHaveAttribute('data-status', 'problem');
-  await expect(batch.locator('.operation-detail')).toContainText('Cancelled');
-  const failure = panel.locator('[data-operation-id="workload-management:' + bravo + '"]');
+  await expect(batch.locator('.operation-outcome')).toHaveText(['Settled', 'Failed', 'Cancelled']);
+  const failure = batch.locator('[data-operation-id="workload-management:' + bravo + '"]');
   await failure.locator('.operation-row').click();
   await expect(failure.locator('pre')).toContainText('BRAVO_FAILED');
   await management.evaluate(node => { node.style.display = ''; });
   await page.getByRole('button', { name: 'Management Log', exact: true }).click();
-  const batchLog = page.locator('[data-batch-id="' + id.split(':').at(-1) + '"]');
-  await batchLog.locator('summary').click();
-  await expect(batchLog.locator('li [data-status]')).toHaveText(['Settled', 'Failed', 'Cancelled']);
-  await batchLog.getByRole('button', { name: /bravo/ }).click();
+  await page.locator('.workload-log-list > button[title="bravo"]').last().click();
   await expect(page.locator('.workload-log-detail')).toContainText('BRAVO_FAILED');
 });
 
@@ -852,10 +887,12 @@ test('keeps one history batch across candidate resolution, independent decisions
   await expect(batches).toHaveCount(1);
   const batch = batches.first();
   // Resolved candidates await decisions; only the unavailable candidate is settled.
-  await expect(batch.locator('.operation-target')).toHaveText('1 / 4 settled');
+  const count = batch.locator('.operation-group-row .operation-target');
+  const outcomes = batch.locator('.operation-outcome');
+  await expect(count).toHaveText('1 / 4');
+  await expect(panel.locator('.operation-list > li')).toHaveCount(1);
   await expect(batch).toHaveAttribute('data-status', 'decision');
-  const batchLog = page.locator('.workload-log-batch');
-  await expect(batchLog.locator('li [data-status]')).toHaveText(
+  await expect(outcomes).toHaveText(
     ['Choose how to continue', 'Choose how to continue', 'Unavailable', 'Finding candidates']);
   const dialog = page.getByRole('dialog');
   const decide = async (expected, choose) => {
@@ -866,9 +903,8 @@ test('keeps one history batch across candidate resolution, independent decisions
   await decide('BRAVO', 'Close');
   await decide('CHARLIE', 'Close');
   await expect(dialog).toHaveCount(0);
-  await batchLog.locator('summary').click();
-  await expect(batch.locator('.operation-target')).toHaveText('2 / 4 settled');
-  await expect(batchLog.locator('li [data-status]')).toHaveText(['Waiting', 'Not selected', 'Unavailable', 'Finding candidates']);
+  await expect(count).toHaveText('2 / 4');
+  await expect(outcomes).toHaveText(['Preparing', 'Cancelled', 'Unavailable', 'Finding candidates']);
   const starts = () => page.evaluate(() => window.fixture.actions
     .filter(event => event.event === 'workload-action-start').map(event => event.payload));
   const [alpha] = await starts();
@@ -884,15 +920,15 @@ test('keeps one history batch across candidate resolution, independent decisions
   await decide('DELTA', 'Recover');
   const [, delta] = await starts();
   await update(delta.id, { stage: 'running', runner: 'Runner 2', requestId: 4 });
-  await expect(batch.locator('.operation-target')).toHaveText('3 / 4 settled');
+  await expect(count).toHaveText('3 / 4');
   await expect(batch).toHaveAttribute('data-status', 'running');
   await update(delta.id, { stage: 'finished', outcome: 'recovered' });
-  await expect(batchLog.locator('li [data-status]')).toHaveText(['Cancelled', 'Not selected', 'Unavailable', 'Recovered']);
-  await expect(batch.locator('.operation-target')).toHaveText('4 / 4 settled');
+  await expect(outcomes).toHaveText(['Cancelled', 'Cancelled', 'Unavailable', 'Recovered']);
+  await expect(count).toHaveText('4 / 4');
   await expect(batch).toHaveAttribute('data-status', 'problem');
   await expect(batches).toHaveCount(1);
   const requestIds = await page.evaluate(() => [...new Set(window.fixture.panelEvents
-    .map(event => event.payload.requestId).filter(id => !id.startsWith('batch:')))]);
+    .map(event => event.payload.requestId).filter(Boolean))]);
   expect(requestIds).toHaveLength(4);
   expect(requestIds).toEqual(expect.arrayContaining([alpha.id, delta.id]));
   expect(alpha.candidate.delivery.fields.reference).toEqual({ generation: 'alpha' });
@@ -925,7 +961,8 @@ test('applies a late Runner receipt only to its original Force Publish request a
     await update(id, { stage: 'finished', outcome: 'outcome_unknown', awaitingReceipt: true, diagnostic });
   await update(bravo, settled('bravo'));
   const batch = panel.locator('[data-operation-id^="workload-management:batch:"]');
-  await expect(batch.locator('.operation-target')).toHaveText('3 / 3 settled');
+  const count = batch.locator('.operation-group-row .operation-target');
+  await expect(count).toHaveText('1 / 3');
   await expect(batch).toHaveAttribute('data-status', 'problem');
   await expect(workloadRow(page, 'bravo')).toHaveCount(0);
   await page.getByRole('button', { name: 'Management Log', exact: true }).click();
@@ -936,18 +973,22 @@ test('applies a late Runner receipt only to its original Force Publish request a
   await update(alpha, { stage: 'running' });
   await update(alpha, { ...settled('alpha'), requestId: 99 });
   await update(bravo, { stage: 'finished', outcome: 'failure' });
-  // Charlie's connection ended without a receipt; its outcome stays unknown and is not announced again.
-  await update(charlie, { stage: 'finished', outcome: 'outcome_unknown', diagnostic });
   await update(alpha, settled('alpha'));
   await expect(workloadRow(page, 'alpha')).toHaveCount(0);
   await expect(workloadRow(page, 'charlie')).toBeVisible();
-  const batchLog = page.locator('.workload-log-batch');
-  await batchLog.locator('summary').click();
-  await expect(batchLog.locator('li [data-status]')).toHaveText(['Settled', 'Settled', 'Outcome unknown']);
+  await expect(batch.locator('.operation-outcome')).toHaveText(['Settled', 'Settled', 'Outcome unknown']);
+  await expect(count).toHaveText('2 / 3');
   await expect(batch).toHaveAttribute('data-status', 'problem');
   await expect(page.locator('.workload-log-detail h3')).toContainText('Settled');
+  await panel.locator('.operation-toggle').click();
+  await batch.locator('.operation-group-row').click();
+  await batch.getByRole('button', { name: 'Remove from list' }).click();
+  await expect(panel).toHaveCount(0);
+  // Charlie's connection ended without a receipt after dismissal.
+  await update(charlie, { stage: 'finished', outcome: 'outcome_unknown', diagnostic });
   await page.locator('.workload-log-list > button[title="charlie"]').click();
   await expect(page.locator('.workload-log-detail')).toContainText('stopped reporting this result');
+  await expect(panel).toHaveCount(0);
   await update(charlie, settled('charlie'));
   await page.waitForTimeout(200);
   await expect(workloadRow(page, 'charlie')).toBeVisible();
@@ -965,6 +1006,37 @@ test('cancels a waiting cleanup on the originating Worker using the exact worklo
   const cancel = await page.evaluate(() => window.fixture.requests.find(request => request.method === 'cleanup.cancel'));
   expect(cancel).toMatchObject({ workerId: 1, params: { scope: { kind: 'direct-run' },
     workload: { kind: 'direct-run', identity: 'saved-direct-workload', target_folder: '', role_id: '', run_id: '' } } });
+});
+
+test('groups one waiting-cleanup cancellation submission independently of its deletions', async ({ page }) => {
+  await boot(page);
+  await seedWorkloads(page);
+  const panel = await mountPanel(page);
+  await page.evaluate(() => {
+    const fixture = window.fixture;
+    const release = new Promise(resolve => { fixture.releaseCancellation = resolve; });
+    fixture.reply = async (method, params) => {
+      if (method === 'cleanup.start') return { outcome: 'accepted', result: { operation_id: params.workload.identity } };
+      if (method === 'operations.get') return { outcome: 'success', result: {
+        operation_id: params.operation_id, state: 'queued', can_cancel: true,
+      } };
+      if (method === 'cleanup.cancel') {
+        await release;
+        return { outcome: 'success', result: { cancelled: true } };
+      }
+    };
+  });
+  for (const [index, id] of ['alpha', 'bravo'].entries())
+    await workloadRow(page, id).click({ modifiers: index ? ['Control'] : [] });
+  await additional(page, 'Delete Workload');
+  await page.getByRole('dialog').getByRole('button', { name: 'Delete Workload' }).click();
+  for (const id of ['alpha', 'bravo']) await expect(workloadRow(page, id).locator('[data-status="queued"]')).toBeVisible();
+  await additional(page, 'Cancel Waiting Cleanup');
+  const top = panel.locator('.operation-list > li');
+  await expect(top).toHaveCount(2);
+  await expect(top.last().locator('.operation-children > li')).toHaveCount(2);
+  await page.evaluate(() => window.fixture.releaseCancellation());
+  await expect(top).toHaveCount(1);
 });
 
 test('preserves unknown export outcome across explicit refresh on a replacement Worker', async ({ page }) => {

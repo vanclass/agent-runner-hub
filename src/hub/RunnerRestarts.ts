@@ -13,7 +13,7 @@ export type RestartTarget = Readonly<{
 }>;
 type RestartItem = { id: string; name: string; target?: RestartTarget;
   state: Exclude<RestartOutcome, object> | RestartProblem['state'] | 'running' | 'cancelled'; detail?: HubText;
-  waiting?: { key?: string }; wasReady?: boolean };
+  waiting?: { key?: string }; wasReady?: boolean; globalRequest?: number };
 
 function immutableDetail(detail: HubText): HubText {
   if (typeof detail === 'string') return detail;
@@ -29,6 +29,7 @@ export class RunnerRestarts {
   private scheduled = false;
   private requested = false;
   private batch = 0;
+  private globalRequest = 0;
   constructor(private readonly changed: () => void) {}
   get pending() { return this.items.some(item => item.state === 'pending' || item.state === 'running'); }
   private outstanding(id: string) { return this.items.find(item => item.id === id && item.target); }
@@ -41,8 +42,8 @@ export class RunnerRestarts {
       contextRestored: count('context-restored'),
       restorationFailed: count('restoration-failed'), restorationUncertain: count('restoration-uncertain'),
       failures: this.items.filter(item => item.detail !== undefined).map(item => ({ name: item.name, detail: item.detail! })),
-      items: Object.freeze(this.items.map(({ name, state, detail }) => Object.freeze({
-        name, status: state, ...(detail !== undefined && { detail }),
+      items: Object.freeze(this.items.map(({ name, state, detail, globalRequest }) => Object.freeze({
+        name, status: state, ...(detail !== undefined && { detail }), ...(globalRequest !== undefined && { globalRequest }),
       }))) };
   }
   request(targets: readonly RestartTarget[], additionalOnly = false) {
@@ -57,6 +58,10 @@ export class RunnerRestarts {
       additions.push({ id: target.id, target, name: target.name, state: 'pending' });
     }
     if (!additions.length) return false;
+    if (additionalOnly) {
+      const request = ++this.globalRequest;
+      for (const item of additions) item.globalRequest = request;
+    }
     this.requested = true;
     if (!active) { this.batch += 1; this.items = []; }
     this.items.push(...additions);

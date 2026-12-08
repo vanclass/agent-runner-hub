@@ -105,14 +105,12 @@ export function useWorkloadExport({ run, local }: Operations) {
     return false;
   }
 
-  async function prepareBatch(inputs: ExportInput[], abandon: (requestId: string) => void) {
+  async function prepareBatch(inputs: ExportInput[]) {
     const results = await Promise.allSettled(inputs.map(readPlan));
-    const batch = results.flatMap((result, index) => {
+    const batch = results.flatMap(result => {
       if (result.status === 'fulfilled' && result.value?.plan) {
         return [{ ...result.value.item, plan: result.value.plan }];
       }
-      const id = inputs[index].requestId;
-      if (id && result.status === 'fulfilled') abandon(id);
       return [];
     });
     if (batch.length) {
@@ -136,10 +134,8 @@ export function useWorkloadExport({ run, local }: Operations) {
     return true;
   }
 
-  async function submitBatch(batch: ExportDecision[], strategies: ReadonlyMap<ExportDecision, ExportStrategy>,
-    confirmed: (items: readonly ExportDecision[]) => void) {
+  async function submitBatch(batch: ExportDecision[], strategies: ReadonlyMap<ExportDecision, ExportStrategy>) {
     if (!dismissBatch(batch)) return;
-    confirmed(batch);
     await submitWorkloadBatch(batch, (item, registered) => start(item, strategies.get(item), registered));
   }
 

@@ -21,7 +21,7 @@ import { singleEntrySettingsCase } from '../../tests/native/webdriver/single-ent
 import { issueSidebarLifecycle } from '../../tests/native/webdriver/issue-sidebar-lifecycle.mjs';
 import { domInteractions } from '../../tests/native/webdriver/dom-interactions.mjs';
 import { attachmentTileCase, attachmentWorkCase, videoReferenceCase } from '../../tests/native/webdriver/attachment-work.mjs';
-import { backgroundWorkspace } from '../../tests/native/webdriver/background-workspace.mjs';
+import { backgroundWorkspace, restartOperationPanel } from '../../tests/native/webdriver/background-workspace.mjs';
 import { runnerPoolCase } from '../../tests/native/webdriver/runner-pool.mjs';
 import { runnerTabMenu } from '../../tests/native/webdriver/runner-tab-menu.mjs';
 import { hubModalInteractions } from '../../tests/native/webdriver/hub-modal-interactions.mjs';
@@ -93,7 +93,7 @@ export async function runProbe(args, { smoke = false } = {}) {
   cases.push(attachmentWorkCase(runnerRoot, root));
   if (process.platform === 'win32') cases.push(attachmentTileCase(runnerRoot));
   cases.push(videoReferenceCase(runnerRoot, values.get('--attachment-video'), root));
-  cases.push(backgroundWorkspace(runnerRoot), runnerPoolCase(runnerRoot), domainLocalAdd(runnerRoot));
+  cases.push(backgroundWorkspace(runnerRoot), restartOperationPanel(runnerRoot), runnerPoolCase(runnerRoot), domainLocalAdd(runnerRoot));
   cases.push(parallelRecoveryCase(runnerRoot, root));
   cases.push(replayProvenanceCase(runnerRoot));
   cases.push(claudeResumptionCase(runnerRoot));

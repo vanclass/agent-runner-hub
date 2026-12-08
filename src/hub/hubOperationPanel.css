@@ -65,6 +65,16 @@
   background: var(--inset); color: var(--muted); font-size: 10px;
 }
 .operation-target { flex: 1; min-width: 0; font-weight: 600; }
+.operation-group-name { flex: 1; min-width: 0; font-weight: 650; overflow-wrap: anywhere; }
+.operation-group-row .operation-target { flex: none; }
+.operation-children { list-style: none; margin: 0 0 0 12px; padding: 0; border-inline-start: 1px solid var(--border); }
+.operation-children .operation-row {
+  display: grid; grid-template-columns: 14px minmax(0, 1fr); column-gap: 6px; row-gap: 2px;
+}
+.operation-children .operation-name { grid-column: 2; justify-self: start; max-width: 100%; }
+.operation-children .operation-target { grid-column: 2; grid-row: 2; }
+.operation-outcome { grid-column: 2; color: var(--muted); overflow-wrap: anywhere; }
+.operation-children [data-status='problem'] > .operation-row .operation-outcome { color: var(--attention); }
 .operation-detail { padding: 1px 8px 8px 28px; overflow-wrap: anywhere; }
 .operation-full-target { overflow-wrap: anywhere; font-weight: 600; }
 .operation-state { margin-top: 2px; color: var(--muted); }

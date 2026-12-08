@@ -58,21 +58,21 @@ function cleanupFacts(effects: readonly Effect[]) {
 }
 
 const normal = new Set(['success', 'cancelled', 'removed', 'already_absent', 'recovered', 'settled', 'allocated']);
-export const workloadActivityRetires = ({ method, outcome }: Activity) =>
-  normal.has(outcome) || method === 'cleanup.cancel' && outcome === 'skipped';
-
-export function projectWorkloadActivity(row: WorkloadRow, item: Activity): WorkloadRow | undefined {
+export function projectWorkloadActivity(row: WorkloadRow, item: Activity): WorkloadRow {
   const { operation } = item;
   const outcome = item.method === 'cleanup.start' && operation?.result?.failure_code === 'reservation_cancelled'
     ? 'cancelled' : item.outcome;
-  if (workloadActivityRetires({ ...item, outcome })) return undefined;
   const active = activeActivity(item);
-  const status = outcome === 'decision_required' ? 'decision'
+  const status = outcome === 'cancelled' ? 'cancelled'
+    : normal.has(outcome) || item.method === 'cleanup.cancel' && outcome === 'skipped' ? 'success'
+    : outcome === 'decision_required' ? 'decision'
     : !active ? 'problem' : outcome === 'running' ? 'running' : 'pending';
   const token = workloadCancelToken(item);
   const cancel = token && { token, label: msg(item.method.startsWith('export.') ? 'workloads.cancelExport'
     : item.method === 'cleanup.start' ? 'workloads.cancelWaiting' : 'workloads.cancel') };
   const facts: HubText[] = [];
+  if (item.awaitingReceipt) facts.push(msg('workloads.awaitingFinalReceipt'));
+  if (operation?.result?.archive) facts.push(operation.result.archive);
   if (item.method === 'cleanup.start' && active && operation?.position != null)
     facts.push(msg('workloads.position', { position: operation.position }));
   if (status === 'problem' && item.method.startsWith('cleanup.') && operation) {
@@ -82,8 +82,10 @@ export function projectWorkloadActivity(row: WorkloadRow, item: Activity): Workl
   return {
     ...row,
     fullTarget: (item.target && workloadTarget(item.target)) || row.fullTarget,
-    label: outcome === 'pending' && !operation ? msg('operations.preparing') : workloadStatus(outcome),
+    label: item.method === 'actions.resolve' && active ? msg('workloads.resolving')
+      : outcome === 'pending' && !operation ? msg('operations.preparing') : workloadStatus(outcome),
     status,
+    awaitingReceipt: item.awaitingReceipt,
     progress: operation && { completed: operation.completed, total: operation.total },
     facts,
     cancel: cancel || (status === 'decision' && item.cancelInteraction

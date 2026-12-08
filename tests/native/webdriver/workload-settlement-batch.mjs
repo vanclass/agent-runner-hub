@@ -83,12 +83,10 @@ export function workloadSettlementBatchCase(installed) {
       await hub.wait(async () => !await hub.dom.state('[data-operation-id^="workload-management:batch:"]'),
         'Successful batch did not retire from the main Hub');
       await openManager(hub);
-      const log = '.workload-log-batch';
-      assert.match((await hub.dom.state(log + ' summary')).text, /2 \/ 2 settled/);
-      await hub.dom.click(log + ' summary');
-      assert.equal(await browser.execute(selector => document.querySelectorAll(selector).length,
-        log + ' [data-status="settled"]'), 2);
+      if (!await hub.dom.state('.workload-log-list')) await hub.dom.click('.workload-log-bar button');
       for (const identity of identities) {
+        assert.ok(await hub.dom.state('.workload-log-list > button[title=' + JSON.stringify(identity)
+          + '] [data-status="settled"]'));
         assert.equal(await hub.dom.state('[data-workload-id=' + JSON.stringify(identity) + ']'), null);
       }
       return { project: record.project, batch, compact, remainingCandidates: 0 };

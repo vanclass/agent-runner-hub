@@ -120,7 +120,8 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
       Promise.reject(new Error(t('project.connectionProblem'))), operations.revise);
   useEffect(() => sessions.retain(), [sessions]);
   const settleWorkloads = useHubWorkloadManagement(hubLog, dispatchNotification,
-    { language, theme }, sessions, setSelectedId, operations.revise, installation?.root, preferences.externalRunnerCount);
+    { language, theme }, sessions, setSelectedId, operations.revise, operations.update,
+    installation?.root, preferences.externalRunnerCount);
   const { exportRecent, dialog: workloadExport } = useHubWorkloadExport(operations.revise);
   const settleManagement = useCallback(async () => {
     await projectStatus.settle(await settleWorkloads());
@@ -140,6 +141,8 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
   const selected = allRunners.find(runner => runner.id === selectedId) ?? sessions.failures.find(runner => runner.id === selectedId);
   const dropHost = useRef<HTMLDivElement>(null);
   const workspace = useRef<HTMLDivElement>(null);
+  const focusOperationWorkspace = useCallback(() => workspace.current
+    ?.querySelector<HTMLButtonElement>('.sidebar .single-entry')?.focus({ preventScroll: true }), []);
   const dropSession = sessions.get(selectedId ?? undefined) ?? sessions.getFailure(selectedId ?? undefined);
   const fileDrop = useHubFileDrop(dropHost, selectedId === null ? {
     key: 'single-entry', selection: sessions.entry.attachments,
@@ -249,8 +252,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
         installation={installation} hubLog={hubLog}
         entry={sessions.entry} onSelectRunner={setSelectedId} />
       <HubOperationPanel rows={operations.rows} dismiss={operations.dismiss}
-        focusWorkspace={() => workspace.current?.querySelector<HTMLButtonElement>('.sidebar .single-entry')
-          ?.focus({ preventScroll: true })} />
+        focusWorkspace={focusOperationWorkspace} />
     </div>}
     {setup && <InstallationDialog installation={installation} onVerified={appPreferences.onVerified}
       onClose={() => {}} setup={{ ...appPreferences, draft: setup }} />}

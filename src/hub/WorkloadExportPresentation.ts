@@ -32,7 +32,6 @@ export function workloadExportPresentation(producer: string, revise: ReviseHubOp
     revise(id, row => {
       if (!row) return;
       const next = projectWorkloadActivity({ ...row, cancel: undefined }, item);
-      if (!next) return;
       return {
         ...next,
         cancel: next.cancel

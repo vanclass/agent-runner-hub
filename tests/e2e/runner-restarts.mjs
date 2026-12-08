@@ -167,8 +167,8 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
       RunnerRestarts.prototype.request = function (_targets, additionalOnly) {
         window.__restartOwner = { restarts: this };
         const target = (id, name, restart, ready = () => true) => ({ id, name, restart, ready });
-        window.__appendPending = (...names) => request.call(this, names.map(name =>
-          target(name, name, async () => 'restarted', () => false)), true);
+        window.__appendPending = (global, ...names) => request.call(this, names.map(name =>
+          target(name, name, async () => 'restarted', () => false)), global);
         const held = target('held', 'Held restart', () => new Promise(resolve => { window.__settleRestart = resolve; }));
         return request.call(this, this.snapshot.batch ? [held] : [
           target('problem', 'Same Runner name', async () => { throw new Error('Fixture restart failed'); }),
@@ -183,7 +183,10 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
     });
     await create(page);
     const panel = operationPanel(page), toggle = operationToggle(page);
-    const rows = panel.locator('[data-operation-id]');
+    const top = panel.locator('.operation-list > li');
+    const global = top.first();
+    const disclosure = global.locator('.operation-group-row');
+    const rows = global.locator('.operation-children > li');
     const composer = page.getByRole('textbox', { name: 'Runner instructions', exact: true });
     await composer.fill('Retained draft');
     await page.evaluate(() => {
@@ -216,38 +219,45 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
     expect(baseline.scroll[0]).toBeLessThan(baseline.scroll[1]);
     expect(baseline.resizes).toEqual([]);
     await restartAll(page);
+    await expect(top).toHaveCount(1);
+    await expect(top).toHaveAttribute('data-operation-id', 'restart:global:1');
+    await restartAll(page);
+    await expect(top).toHaveCount(1);
     await expect(rows.locator('.operation-target')).toHaveText([
-      'Same Runner name', 'Same Runner name', 'Held restart', 'Awaiting restart for a Runner with a very long target name',
+      'Same Runner name', 'Same Runner name', 'Held restart', 'Awaiting restart for a Runner with a very long target name', 'Removed Runner',
     ]);
     await expect(panel).toHaveCSS('width', '32px');
-    await expect(toggle).toHaveAccessibleName('Expand operations. Operations (4). Problems (2)');
-    await expect(panel.locator('.operation-count')).toHaveText('4');
-    await expect(panel.locator('.operation-problems')).toHaveText('!2');
-    await expect(panel.locator('.operation-problems')).toBeVisible();
+    await expect(toggle).toHaveAccessibleName('Expand operations. Operations (1). Problems (1)');
+    await expect(panel.locator('.operation-count')).toHaveText('1');
+    await expect(panel.locator('.operation-problems').first()).toHaveText('!1');
+    await expect(panel.locator('.operation-problems').first()).toBeVisible();
     await expect(rows.first()).toBeHidden();
-    await page.evaluate(() => window.__appendPending('Added while collapsed'));
-    await expect(panel.locator('.operation-count')).toHaveText('5');
+    await page.evaluate(() => window.__appendPending(false, 'Added while collapsed'));
+    await expect(panel.locator('.operation-count')).toHaveText('2');
+    await expect(top.last().locator('.operation-target')).toHaveText('Added while collapsed');
     await expect(toggle).toHaveAttribute('aria-expanded', 'false');
     await page.evaluate(() => window.__restartOwner.restarts.cancel('Added while collapsed'));
     await toggle.click();
-    await expect(rows.locator('.operation-name')).toHaveText(Array(4).fill('Runner restart'));
+    await expect(disclosure).toHaveAccessibleName(/Restart all Runners\. 3 \/ 5 completed/);
+    await disclosure.click();
+    await expect(rows.locator('.operation-name')).toHaveText(Array(5).fill('Runner restart'));
     expect(await rows.locator('.operation-icon').evaluateAll(icons => icons.map(icon => icon.getAttribute('aria-label')))).toEqual([
-      'Restart failed', 'Restoration unconfirmed', 'Running', 'Pending',
+      'Restart failed', 'Restoration unconfirmed', 'Running', 'Pending', 'Runner removed',
     ]);
     await expect(panel.locator('[data-status="problem"] .operation-icon').first()).toHaveText('⚠');
-    const runningIcon = panel.locator('[data-status="running"] .operation-icon');
+    const runningIcon = global.locator('.operation-children > [data-status="running"] .operation-icon');
     expect(await runningIcon.evaluate(icon => getComputedStyle(icon, '::before').animationName)).toBe('operation-spin');
     const pending = panel.locator('[data-status="pending"] .operation-row').first();
     expect(await pending.locator('.operation-icon').evaluate(icon =>
       getComputedStyle(icon, '::after').borderLeftStyle)).toBe('solid');
     expect(await pending.evaluate(node => Array.from(node.children, child => child.className)))
-      .toEqual(['operation-icon', 'operation-name', 'operation-target']);
+      .toEqual(['operation-icon', 'operation-name', 'operation-target', 'operation-outcome']);
     const target = pending.locator('.operation-target');
     await expect(target).toHaveCSS('text-overflow', 'ellipsis');
     expect(await target.evaluate(node => node.scrollWidth > node.clientWidth)).toBe(true);
     await pending.press('Enter');
-    await expect(rows.last().locator('.operation-full-target')).toHaveText(await target.textContent());
-    await expect(rows.last().locator('.operation-state')).toHaveText('Pending');
+    await expect(rows.nth(3).locator('.operation-full-target')).toHaveText(await target.textContent());
+    await expect(rows.nth(3).locator('.operation-state')).toHaveText('Pending');
     await pending.press('Escape');
     await expect(pending).toBeFocused();
     await expect(pending).toHaveAttribute('aria-expanded', 'false');
@@ -257,11 +267,10 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
     const scrollTop = await list.evaluate(node => node.scrollTop);
     expect(scrollTop).toBeGreaterThan(0);
     const idsBeforeAppend = await rows.evaluateAll(nodes => nodes.map(row => row.dataset.operationId));
-    await page.evaluate(() => window.__appendPending('First appended target', 'Second appended target'));
-    await expect(rows).toHaveCount(6);
-    await expect(rows.locator('.operation-target').nth(4)).toHaveText('First appended target');
-    await expect(rows.locator('.operation-target').nth(5)).toHaveText('Second appended target');
-    expect((await rows.evaluateAll(nodes => nodes.map(row => row.dataset.operationId))).slice(0, 4)).toEqual(idsBeforeAppend);
+    await page.evaluate(() => window.__appendPending(true, 'First appended target', 'Second appended target'));
+    await expect(top).toHaveCount(2);
+    await expect(top.last().locator('.operation-children .operation-target')).toHaveText(['First appended target', 'Second appended target']);
+    expect(await rows.evaluateAll(nodes => nodes.map(row => row.dataset.operationId))).toEqual(idsBeforeAppend);
     await expect(toggle).toHaveAttribute('aria-expanded', 'true');
     await expect(pending).toBeFocused();
     expect(await list.evaluate(node => node.scrollTop)).toBe(scrollTop);
@@ -279,9 +288,9 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
 
     await toggle.click();
     await expect(panel).toHaveCSS('width', '32px');
-    await expect(toggle).toHaveAccessibleName('Expand operations. Operations (4). Problems (2)');
-    await expect(panel.locator('.operation-count')).toHaveText('4');
-    await expect(panel.locator('.operation-problems')).toBeVisible();
+    await expect(toggle).toHaveAccessibleName('Expand operations. Operations (1). Problems (1)');
+    await expect(panel.locator('.operation-count')).toHaveText('1');
+    await expect(panel.locator('.operation-problems').first()).toBeVisible();
     await expect(rows.first()).toBeHidden();
     expect(await geometry()).toEqual(baseline);
     await toggle.click();
@@ -289,19 +298,17 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
     await expect(composer).toBeFocused();
     expect(await geometry()).toEqual(baseline);
 
-    const originalProblems = await panel.locator('[data-status="problem"]')
-      .evaluateAll(nodes => nodes.map(row => row.dataset.operationId));
     await page.evaluate(() => window.__restartOwner.restarts.cancel('waiting'));
-    await expect(rows).toHaveCount(3);
-    await page.evaluate(() => window.__settleRestart('restarted'));
-    await expect(rows).toHaveCount(2);
+    await expect(disclosure.locator('.operation-target')).toHaveText('4 / 5');
+    await page.evaluate(() => window.__settleRestart('context-restored'));
+    await expect(disclosure.locator('.operation-target')).toHaveText('5 / 5');
+    await expect(rows.nth(2).locator('.operation-outcome')).toHaveText('Context restored');
     expect(await geometry()).toEqual(baseline);
 
-    const firstLog = panel.locator('[data-status="problem"] .operation-row').first();
-    const detail = panel.locator('.operation-detail');
+    const firstLog = global.locator('.operation-children > [data-status="problem"] > .operation-row').first();
+    const detail = global.locator('.operation-children .operation-detail');
     await firstLog.click();
     await expect(detail.locator('pre')).toContainText('Fixture restart failed');
-    await expect(detail.getByRole('button', { name: 'Close log' })).toBeFocused();
     await detail.getByRole('button', { name: 'Close log' }).press('Escape');
     await expect(firstLog).toBeFocused();
     await expect(detail).toHaveCount(0);
@@ -314,33 +321,25 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
 
     const { batch } = await snapshot(page);
     await restartAll(page);
-    await expect(rows).toHaveCount(3);
+    await expect(top).toHaveCount(2);
     expect((await snapshot(page)).batch).toBe(batch + 1);
-    const nextIds = await rows.evaluateAll(nodes => nodes.map(row => row.dataset.operationId));
-    expect(nextIds.slice(0, 2)).toEqual(originalProblems);
+    expect(await rows.evaluateAll(nodes => nodes.map(row => row.dataset.operationId))).toEqual(idsBeforeAppend);
     await toggle.click();
     await page.locator('.single-entry').click();
     await expect(toggle).toHaveAttribute('aria-expanded', 'false');
     await page.locator('.runner-row .nav-row').click();
     await expect(composer).toHaveValue('Retained draft');
     await toggle.click();
-    await firstLog.click();
-    await detail.getByRole('button', { name: 'Remove from list' }).click();
+    await rows.nth(1).locator('.operation-row').click();
+    await expect(rows.nth(1).locator('pre')).toHaveText('Fixture restoration unconfirmed');
+    await global.getByRole('button', { name: 'Remove from list' }).click();
     await expect(toggle).toBeFocused();
-    await expect(rows).toHaveCount(2);
-    await expect(rows.first().locator('.operation-icon')).toHaveAccessibleName('Restoration unconfirmed');
-    await expect(rows.last().locator('.operation-icon')).toHaveAccessibleName('Running');
+    await expect(top).toHaveCount(1);
+    await expect(top.first().locator('.operation-children .operation-outcome')).toHaveText('Running');
     await page.evaluate(() => window.__settleRestart('restarted'));
-    await expect(rows).toHaveCount(1);
-    const settled = await snapshot(page);
-    await panel.locator('.operation-row').click();
-    await expect(detail.locator('pre')).toHaveText('Fixture restoration unconfirmed');
-    const beforeDismissal = await geometry();
-    await detail.getByRole('button', { name: 'Remove from list' }).click();
     await expect(panel).toHaveCount(0);
-    expect(await geometry()).toEqual(beforeDismissal);
+    expect(await geometry()).toEqual(baseline);
     await expect(page.getByRole('button', { name: 'Single Entry', exact: true })).toBeFocused();
-    expect(await snapshot(page)).toEqual(settled);
     await restartAll(page);
     await expect(toggle).toHaveAttribute('aria-expanded', 'false');
     await page.evaluate(() => window.__settleRestart('restarted'));
@@ -1130,8 +1129,9 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
     const before = await snapshot(page);
     await expect(operationToggle(page)).toHaveAccessibleName('Expand operations. Operations (1). Problems (1)');
     await operationToggle(page).click();
-    await panel.locator('[data-status="problem"] .operation-row').click();
-    const detail = panel.locator('.operation-detail');
+    await panel.locator('.operation-group-row').click();
+    await panel.locator('.operation-children > [data-status="problem"] > .operation-row').click();
+    const detail = panel.locator('.operation-children .operation-detail');
     await expect(detail.locator('.operation-state')).toHaveText('Restart failed');
     const diagnostic = detail.locator('pre');
     await expect(diagnostic).toContainText('Restart stopped because the previous Runner did not confirm cleanup');
@@ -1150,7 +1150,7 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
     await expect.poll(async () => (await retained()).history.length).toBe(1);
     await expect.poll(async () => (await retained()).output).toContain('ORIGINAL_RESTART_OUTPUT');
     const evidence = await retained();
-    await detail.getByRole('button', { name: 'Remove from list' }).click();
+    await panel.getByRole('button', { name: 'Remove from list' }).click();
     await expect(panel).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Single Entry', exact: true })).toBeFocused();
     expect(await snapshot(page)).toEqual(before);
@@ -1194,7 +1194,7 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
       await expect(appItem(page, 'restart-all')).toHaveAccessibleName(label);
       await appItem(page, 'restart-all').press('Enter');
       const restart = operationPanel(page), disclosure = operationToggle(page);
-      await expect(restart.locator('[data-status="pending"]')).toHaveCount(1);
+      await expect(restart.locator('.operation-children > [data-status="pending"]')).toHaveCount(1);
       if (!usageFirst) { await addUsage(); await expect(usage).toBeVisible(); }
       expect(await groups.locator('.sidebar-group').evaluateAll(nodes => nodes.map(node => node.dataset.sidebarGroup)))
         .toEqual(['account-usage']);
@@ -1210,7 +1210,8 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
       await disclosure.click();
       await expect(usageDisclosure).toHaveAttribute('aria-expanded', 'false');
       await expect(disclosure).toHaveAttribute('aria-expanded', 'true');
-      await expect(restart.locator('[data-status="pending"]')).toBeInViewport({ ratio: 1 });
+      await restart.locator('.operation-group-row').click();
+      await expect(restart.locator('.operation-children > [data-status="pending"]')).toBeInViewport({ ratio: 1 });
       await expect(page.locator('.workspace textarea')).toHaveValue('retained Single Entry draft');
       const image = info.outputPath('restart-pending.png');
       await page.screenshot({ path: image });

@@ -4,8 +4,8 @@ import { useHubOperations } from '../../src/hub/HubOperations';
 import { useWorkloadManagementFeed } from '../../src/hub/WorkloadManagementPresentation';
 
 function Panel() {
-  const { rows, revise, dismiss } = useHubOperations();
-  useWorkloadManagementFeed(revise);
+  const { rows, revise, update, dismiss } = useHubOperations();
+  useWorkloadManagementFeed(revise, update);
   return <HubOperationPanel rows={rows} dismiss={dismiss} focusWorkspace={() => {}} />;
 }
 

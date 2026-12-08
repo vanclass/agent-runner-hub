@@ -119,8 +119,6 @@
 }
 .workload-log-list, .workload-log-detail { min-width: 0; overflow: auto; padding: 6px 10px; }
 .workload-log-list { border-right: 1px solid var(--border); }
-.workload-log-batch { padding: 4px 0; border-bottom: 1px solid var(--border); }
-.workload-log-batch ul { margin: 3px 0; padding-inline-start: 14px; }
 .workload-log-list button {
   display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 5px;
   width: 100%; border-color: transparent; text-align: start; background: transparent;

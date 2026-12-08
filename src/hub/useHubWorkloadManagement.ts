@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { emitTo, listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import type { HubLog } from './HubLog';
-import type { ReviseHubOperation } from './HubOperations';
+import type { ReviseHubOperation, UpdateHubOperations } from './HubOperations';
 import { useWorkloadManagementFeed } from './WorkloadManagementPresentation';
 import type { DesktopNotification } from './desktopNotifications';
 import { errorText, t, tr } from './i18n';
@@ -17,8 +17,8 @@ import { methodLabels, mainWindow, syncWorkloadAppearance, workloadActionInput, 
 
 export function useHubWorkloadManagement(log: HubLog, dispatch: DispatchNotification, { language, theme }: Appearance,
   sessions: Pick<RunnerSessions, 'deliverWorkloadAction'>, select: (tab: string) => void, revise: ReviseHubOperation,
-  root: string | undefined, externalRunnerCount: number) {
-  useWorkloadManagementFeed(revise);
+  update: UpdateHubOperations, root: string | undefined, externalRunnerCount: number) {
+  useWorkloadManagementFeed(revise, update);
   const delivered = useRef(new Set<string>());
   const configuration = useRef(Promise.resolve());
   useEffect(() => {

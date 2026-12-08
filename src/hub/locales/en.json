@@ -256,9 +256,6 @@
     "position": "Queue position {{position}}",
     "total": "{{total}} workloads",
     "progress": "{{completed}} / {{total}} processed",
-    "batchAction": "{{action}} batch",
-    "batchSettled": "{{completed}} / {{total}} settled",
-    "batchCounts": "{{active}} active · {{waiting}} waiting",
     "activeCount": "{{count}} active",
     "uncertain": "The originating process stopped reporting this result. Verify the affected workload or archive before taking further action.",
     "awaitingFinalReceipt": "Runner did not report the final result before the Hub deadline. The original request remains open, and Runner’s final result will update this entry if it arrives."
@@ -598,6 +595,9 @@
   "restart": {
     "title": "Runner restart",
     "status": {
+      "restarted": "Restarted",
+      "context-restored": "Context restored",
+      "removed": "Runner removed",
       "failed": "Restart failed",
       "unconfirmed": "Restart unconfirmed",
       "restoration-failed": "Restoration failed",

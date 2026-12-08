@@ -475,16 +475,16 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     await expect(panel).toHaveCount(0);
   });
 
-  test('independent export and restart rows retain registration order through partial and unknown outcomes', async ({ page }) => {
+  test('independent exports and a restart group retain registration order through partial and unknown outcomes', async ({ page }) => {
     await exportTransport(page, transport);
     await configure(page);
     await page.evaluate(async () => {
       window.exportFixture.uniqueOperations = 1;
       const { RunnerRestarts } = await import('/src/hub/RunnerRestarts.ts');
       const request = RunnerRestarts.prototype.request;
-      RunnerRestarts.prototype.request = function () {
+      RunnerRestarts.prototype.request = function (_targets, global) {
         return request.call(this, [{ id: 'held', name: 'Runner 1', ready: () => true,
-          restart: () => new Promise(resolve => { window.finishExportTestRestart = resolve; }) }]);
+          restart: () => new Promise(resolve => { window.finishExportTestRestart = resolve; }) }], global);
       };
     });
     await create(page);
@@ -494,13 +494,15 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     await openAppEntry(page, 'runner', 'restart-all');
     await tabAction(row, 'export');
     const panel = page.locator('.hub-operation-panel');
-    const operations = panel.locator('[data-operation-id]');
+    const operations = panel.locator('.operation-list > li');
     await panel.locator('.operation-toggle').click();
-    await expect(operations.locator('.operation-name')).toHaveText(['Export ZIP', 'Runner restart', 'Export ZIP']);
+    await expect(operations.locator(':scope > button :is(.operation-name, .operation-group-name)'))
+      .toHaveText(['Export ZIP', 'Restart all Runners', 'Export ZIP']);
     const ids = () => operations.evaluateAll(rows => rows.map(row => row.dataset.operationId));
     const original = await ids();
     expect(new Set(original).size).toBe(3);
-    await expect(operations.locator('.operation-target')).toHaveText(['Runner 1', 'Runner 1', 'Runner 1']);
+    await expect(operations.locator(':scope > button .operation-target')).toHaveText(['Runner 1', '0 / 1', 'Runner 1']);
+    await expect(operations.nth(1).locator('.operation-children .operation-target')).toHaveText('Runner 1');
     await expect(operations.last()).toHaveAttribute('data-status', 'running');
     await page.evaluate(() => {
       window.exportFixture.operationResults = { 'operation-2': { status: 'partial', failure_code: 'EXPORT_PARTIAL',

@@ -1,90 +1,140 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { isTauri } from '@tauri-apps/api/core';
 import { writeText } from '@tauri-apps/plugin-clipboard-manager';
-import type { HubOperation } from './HubOperations';
+import { operationHasProblem, summarizeOperationGroup, type HubOperation,
+  type HubOperationEntry, type HubOperationGroup } from './HubOperations';
 import { useHubTranslation } from './i18n';
 import './hubOperationPanel.css';
 
 type PanelProps = {
-  rows: ReadonlyMap<string, HubOperation>;
+  rows: ReadonlyMap<string, HubOperationEntry>;
   dismiss: (id: string) => void;
   focusWorkspace: () => void;
 };
 
-export function HubOperationPanel(props: PanelProps) {
-  return props.rows.size > 0 ? <OperationPanel {...props} /> : null;
-}
-
-function OperationPanel({ rows, dismiss, focusWorkspace }: PanelProps) {
-  const { t, tr } = useHubTranslation();
+export function HubOperationPanel({ rows, dismiss, focusWorkspace }: PanelProps) {
+  const { t } = useHubTranslation();
   const [expanded, setExpanded] = useState(false);
-  const [selected, setSelected] = useState<{ id: string; opener: HTMLButtonElement }>();
   const toggle = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLElement>(null);
+  const focused = useRef<{ entry: string; row: string }>();
   const listId = useId();
-  const problemCount = Array.from(rows.values()).filter(row => row.status === 'problem' || row.detail).length;
+  const problemCount = Array.from(rows.values()).filter(entry => 'children' in entry
+    ? summarizeOperationGroup(entry).problem : operationHasProblem(entry)).length;
   const countLabel = t('operations.count', { count: rows.size });
   const problemLabel = t('operations.problems', { count: problemCount });
   const toggleLabel = t(expanded ? 'operations.collapse' : 'operations.expand');
 
-  function closeDetail(remove: boolean) {
-    if (!selected) return;
-    setSelected(undefined);
-    if (!remove) {
-      selected.opener.focus({ preventScroll: true });
-    } else {
-      dismiss(selected.id);
-      if (rows.size > 1) toggle.current?.focus({ preventScroll: true });
-      else focusWorkspace();
+  useLayoutEffect(() => {
+    if (!rows.size) {
+      if (focused.current) focusWorkspace();
+      focused.current = undefined;
+      setExpanded(false);
+    } else if (focused.current && document.activeElement === document.body) {
+      const { entry, row } = focused.current;
+      const items = panel.current?.querySelectorAll<HTMLLIElement>('li[data-operation-id]');
+      const opener = Array.from(items ?? []).find(item => item.dataset.operationId === row)
+        ?? Array.from(items ?? []).find(item => item.dataset.operationId === entry);
+      (opener?.querySelector('button') ?? toggle.current)?.focus({ preventScroll: true });
     }
-  }
+  }, [rows, focusWorkspace]);
+  if (!rows.size) return null;
 
-  return <section className="hub-operation-panel" aria-label={t('operations.title')} data-expanded={expanded}>
+  return <section className="hub-operation-panel" ref={panel} aria-label={t('operations.title')} data-expanded={expanded}
+    onFocusCapture={event => {
+      const row = (event.target as HTMLElement).closest<HTMLElement>('[data-operation-id]');
+      const entry = row?.parentElement?.closest<HTMLElement>('[data-operation-id]') ?? row;
+      focused.current = { entry: entry?.dataset.operationId ?? '', row: row?.dataset.operationId ?? '' };
+    }}
+    onBlurCapture={event => {
+      if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) focused.current = undefined;
+    }}>
     <button type="button" className="operation-toggle" ref={toggle} aria-controls={listId}
       aria-expanded={expanded} aria-label={[toggleLabel, countLabel, problemCount ? problemLabel : ''].filter(Boolean).join('. ')}
       title={toggleLabel}
-      onClick={() => { setSelected(undefined); setExpanded(value => !value); }}>
+      onClick={() => setExpanded(value => !value)}>
       <span aria-hidden="true" className="operation-chevron">{expanded ? '›' : '‹'}</span>
       {expanded && <span className="operation-title">{t('operations.title')}</span>}
       <span className="operation-count" aria-label={countLabel} title={countLabel}>{rows.size}</span>
       {problemCount > 0 && <span className="operation-problems" aria-hidden="true" title={problemLabel}>!{problemCount}</span>}
     </button>
     <ul id={listId} className="operation-list" hidden={!expanded}>
-      {Array.from(rows.values(), row => {
-        const open = selected?.id === row.id;
-        const label = tr(row.label);
-        const target = tr(row.target);
-        return <li key={row.id} data-operation-id={row.id} data-status={row.status} onKeyDown={event => {
-          if (open && event.key === 'Escape') {
-            event.stopPropagation();
-            closeDetail(false);
-          }
-        }}>
-          <button type="button" className="operation-row" aria-expanded={open}
-            title={row.fullTarget ?? target} onClick={event => open
-              ? closeDetail(false) : setSelected({ id: row.id, opener: event.currentTarget })}>
-            <span className="operation-icon" role="img" aria-label={label}>
-              {row.status === 'problem' && <span aria-hidden="true">⚠</span>}
-              {row.status === 'decision' && <span aria-hidden="true">?</span>}
-            </span>
-            <span className="operation-name">{tr(row.name)}</span>
-            <span className="operation-target">{target}</span>
-          </button>
-          {open && <div className="operation-detail">
-            <div className="operation-full-target">{row.fullTarget ?? target}</div>
-            <div className="operation-state">{label}</div>
-            {row.progress && <OperationProgress {...row.progress} />}
-            {row.facts?.map((fact, index) => <div key={index}>{tr(fact)}</div>)}
-            {row.cancel && <div className="operation-detail-actions">
-              <button type="button" onClick={row.cancel.run}>{tr(row.cancel.label)}</button>
-            </div>}
-            {(row.detail || row.status === 'problem') &&
-              <OperationDiagnostic detail={tr(row.detail)} onClose={() => closeDetail(false)}
-                onDismiss={row.status === 'problem' ? () => closeDetail(true) : undefined} />}
-          </div>}
-        </li>;
-      })}
+      {Array.from(rows.values(), entry => 'children' in entry
+        ? <OperationGroup key={entry.id} group={entry} dismiss={() => dismiss(entry.id)} />
+        : <OperationRow key={entry.id} row={entry} dismiss={() => dismiss(entry.id)} />)}
     </ul>
   </section>;
+}
+
+function OperationRow({ row, dismiss }: { row: HubOperation; dismiss?: () => void }) {
+  const { tr } = useHubTranslation();
+  const [open, setOpen] = useState(false);
+  const opener = useRef<HTMLButtonElement>(null);
+  const close = () => { setOpen(false); opener.current?.focus({ preventScroll: true }); };
+  const label = tr(row.label);
+  const target = tr(row.target);
+  return <li data-operation-id={row.id} data-status={row.status} onKeyDown={event => {
+    if (open && event.key === 'Escape') {
+      event.stopPropagation();
+      close();
+    }
+  }}>
+    <button type="button" className="operation-row" ref={opener} aria-expanded={open}
+      title={row.fullTarget ?? target} onClick={() => setOpen(value => !value)}>
+      <span className="operation-icon" role="img" aria-label={label}>
+        {row.status === 'problem' && <span aria-hidden="true">⚠</span>}
+        {row.status === 'decision' && <span aria-hidden="true">?</span>}
+        {row.status === 'success' && <span aria-hidden="true">✓</span>}
+        {row.status === 'cancelled' && <span aria-hidden="true">×</span>}
+      </span>
+      <span className="operation-name">{tr(row.name)}</span>
+      <span className="operation-target">{target}</span>
+      {!dismiss && <span className="operation-outcome">{label}</span>}
+    </button>
+    {open && <div className="operation-detail">
+      <div className="operation-full-target">{row.fullTarget ?? target}</div>
+      <div className="operation-state">{label}</div>
+      {row.progress && <OperationProgress {...row.progress} />}
+      {row.facts?.map((fact, index) => <div key={index}>{tr(fact)}</div>)}
+      {row.cancel && <div className="operation-detail-actions">
+        <button type="button" onClick={row.cancel.run}>{tr(row.cancel.label)}</button>
+      </div>}
+      {(row.detail || row.status === 'problem') &&
+        <OperationDiagnostic detail={tr(row.detail)} onClose={close}
+          onDismiss={row.status === 'problem' ? dismiss : undefined} />}
+    </div>}
+  </li>;
+}
+
+function OperationGroup({ group, dismiss }: { group: HubOperationGroup; dismiss: () => void }) {
+  const { t, tr } = useHubTranslation();
+  const [open, setOpen] = useState(false);
+  const opener = useRef<HTMLButtonElement>(null);
+  const listId = useId();
+  const { completed, total, status, problem, dismissible } = summarizeOperationGroup(group);
+  const name = tr(group.name);
+  const progress = t('operations.progress', { completed, total });
+  return <li data-operation-id={group.id} data-status={status} onKeyDown={event => {
+    if (!open || event.key !== 'Escape') return;
+    event.stopPropagation();
+    setOpen(false);
+    opener.current?.focus({ preventScroll: true });
+  }}>
+    <button type="button" ref={opener} className="operation-row operation-group-row" aria-expanded={open}
+      aria-controls={listId} aria-label={[name, progress, problem ? t('operations.problems', { count: 1 }) : '']
+        .filter(Boolean).join('. ')} onClick={() => setOpen(value => !value)}>
+      <span aria-hidden="true">{open ? '▾' : '▸'}</span>
+      <span className="operation-group-name">{name}</span>
+      {problem && <span className="operation-problems" aria-hidden="true">!</span>}
+      <span className="operation-target" title={progress}>{completed} / {total}</span>
+    </button>
+    <ul id={listId} className="operation-children" hidden={!open}>
+      {group.children.map(row => <OperationRow key={row.id} row={row} />)}
+    </ul>
+    {open && dismissible && <div className="operation-detail operation-detail-actions">
+      <button type="button" onClick={dismiss}>{t('operations.dismiss')}</button>
+    </div>}
+  </li>;
 }
 
 function OperationProgress({ completed, total }: NonNullable<HubOperation['progress']>) {

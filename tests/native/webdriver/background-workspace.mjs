@@ -49,7 +49,7 @@ async function waitForStandby(browser, hub, runnerRoot, excluded) {
   return standby;
 }
 
-async function observeRestartPanel(browser, hub) {
+async function observeRestartPanel(browser, hub, trace = false) {
   const { tabs, dom } = hub;
   const geometry = () => mountedRunner(browser, 'geometry-state');
   let baseline;
@@ -61,7 +61,7 @@ async function observeRestartPanel(browser, hub) {
   const workspace = () => browser.execute(() => document.querySelector('.workspace').getBoundingClientRect().toJSON());
   const baselineWorkspace = await workspace();
   const dimensions = ({ width, height, rows, cols }) => ({ width, height, rows, cols });
-  await traceRestartRequests(browser);
+  if (trace) await traceRestartRequests(browser);
   await tabs.restartAll();
   const states = [];
   for (const expanded of [false, true, false, true]) {
@@ -71,21 +71,26 @@ async function observeRestartPanel(browser, hub) {
       return progress?.expanded === expanded && progress.fits && progress;
     }, { timeoutMsg: 'The restart panel did not expose the requested visible state' });
     assert.equal(state.bounds.width, expanded ? 240 : 32);
+    assert.equal(state.count, 1);
     assert.equal(state.count, state.statuses.length);
     assert.equal(state.visibleRows, expanded ? state.count : 0);
     assert.deepEqual(dimensions(await geometry()), dimensions(baseline));
     assert.deepEqual(await workspace(), baselineWorkspace);
     states.push(state);
   }
-  assert.ok(states.some(state => state.statuses.filter(status => status === 'running').length >= 3));
+  if (trace) assert.ok(states.some(state => state.members.filter(status => status === 'running').length >= 3));
+  const group = '.operation-list > li > .operation-group-row';
+  await dom.click(group);
   if (process.env.HUB_RESTART_PANEL_SCREENSHOT) {
     await browser.saveScreenshot(process.env.HUB_RESTART_PANEL_SCREENSHOT);
   }
   await hub.wait(async () => {
-    const statuses = (await tabs.inspectRestartProgress())?.statuses;
-    return statuses?.length === 1 && statuses[0] === 'pending';
+    const state = await tabs.inspectRestartProgress();
+    return state?.members.filter(status => status === 'pending').length === 1
+      && state.members.every(status => status === 'pending' || status === 'success')
+      && state.progress[0] === `${state.members.length - 1} / ${state.members.length}`;
   }, 'Eligible Runners did not finish while the attachment kept its Runner pending');
-  const pending = '.operation-list [data-status="pending"] .operation-row';
+  const pending = '.operation-children > [data-status="pending"] > .operation-row';
   await dom.click(pending);
   const detail = await browser.execute(selector => {
     const row = document.querySelector(selector);
@@ -102,7 +107,82 @@ async function observeRestartPanel(browser, hub) {
   assert.equal(await browser.execute(() => document.querySelector('.operation-detail')), null);
   assert.deepEqual(dimensions(await geometry()), dimensions(baseline));
   assert.deepEqual(await workspace(), baselineWorkspace);
+  await dom.key(pending, 'Escape');
+  assert.equal(await browser.execute(() => document.activeElement.classList.contains('operation-group-row')), true);
   return { geometry: dimensions(baseline), workspace: baselineWorkspace, states, detail };
+}
+
+async function measureNestedRestart(browser, hub) {
+  const { x, y, width, height } = await browser.getWindowRect();
+  const group = '.operation-list > li > .operation-group-row';
+  const geometry = async () => {
+    let state;
+    await hub.wait(async () => {
+      state = await mountedRunner(browser, 'geometry-state');
+      return state && !state.fitting && !state.suspended && state.fit?.cols === state.cols && state.fit?.rows === state.rows;
+    }, 'Terminal geometry did not settle at the measured window size');
+    const { width, height, rows, cols } = state;
+    return { width, height, rows, cols };
+  };
+  const measure = async () => {
+    const before = await geometry();
+    await hub.dom.click(group);
+    const state = await hub.tabs.inspectRestartProgress();
+    assert.equal(state.count, 1);
+    assert.equal(state.members.length, 4);
+    assert.equal(state.membersFit, true);
+    assert.equal(state.fits, true);
+    assert.deepEqual(await geometry(), before);
+    await hub.dom.click(group);
+    return { viewport: state.viewport, theme: (await hub.settings.appearance()).theme,
+      geometry: before, children: state.memberTargets };
+  };
+  await hub.settings.setTheme('black');
+  const regular = [await measure()];
+  await hub.settings.setTheme('light');
+  regular.push(await measure());
+  await browser.setWindowRect(x, y, 680, 495);
+  await hub.wait(() => browser.execute(() => innerWidth < 700), 'Hub did not reach compact size');
+  const compact = [await measure()];
+  await hub.settings.setTheme('black');
+  compact.push(await measure());
+  await browser.setWindowRect(x, y, width, height);
+  return { regular, compact };
+}
+
+async function holdRestart(hub, runnerRoot) {
+  const attachment = path.join(runnerRoot, 'src/runner/__main__.py');
+  await hub.wait(() => hub.attachments.stageFixturePaths('runner', [attachment]),
+    'The mounted Runner did not expose an available attachment selection');
+  await hub.wait(async () => (await hub.attachments.inventory('runner'))?.items.length === 1,
+    'The staged attachment did not hold the observed Runner pending');
+}
+
+export function restartOperationPanel(runnerRoot) {
+  return defineNativeCase({
+    id: 'restart-operation-panel', presentation: 'background',
+    ready: browser => readyInstalledHub(browser, runnerRoot),
+    async run(browser) {
+      const hub = new HubActions(browser);
+      const original = [];
+      for (let i = 0; i < 3; i++) {
+        await hub.tabs.add('runner');
+        original.push(await visibleConnection(browser, runnerRoot));
+      }
+      const guard = original[2];
+      await holdRestart(hub, runnerRoot);
+      const standby = await waitForStandby(browser, hub, runnerRoot, original.map(connection => connection.session));
+      const panel = await observeRestartPanel(browser, hub);
+      const nested = await measureNestedRestart(browser, hub);
+      for (const { session } of [original[0], original[1], standby])
+        assert.equal(await hub.observations.exited(session), true);
+      assert.equal(await hub.observations.exited(guard.session), false);
+      await hub.tabs.openMenu(guard.tab);
+      await hub.dom.click('.hub-context-menu [data-context-item="pending"]');
+      await hub.wait(async () => !await hub.dom.state('.hub-operation-panel'), 'Settled restart group did not retire');
+      return { panel, nested };
+    },
+  });
 }
 
 export function backgroundWorkspace(runnerRoot) {
@@ -196,13 +276,11 @@ export function backgroundWorkspace(runnerRoot) {
       // Keep a live terminal mounted while the other Runners replace their processes.
       const guard = await tabs.add('runner');
       const guarded = await visibleConnection(browser, runnerRoot);
-      await hub.attachments.dropPaths('runner', [path.join(runnerRoot, 'src/runner/__main__.py')]);
-      await hub.wait(async () => (await hub.attachments.inventory('runner'))?.items.length === 1,
-        'The staged attachment did not hold the observed Runner pending');
+      await holdRestart(hub, runnerRoot);
       const originals = [firstConnection.session, secondConnection.session];
       const standby = await waitForStandby(browser, hub, runnerRoot, [...originals, guarded.session]);
       const sequence = (await logs.history()).records.at(-1)?.sequence ?? 0;
-      const panel = await observeRestartPanel(browser, hub);
+      const panel = await observeRestartPanel(browser, hub, true);
       const requests = await browser.execute(() => {
         const trace = window.__restartRequests;
         trace.restore();
