@@ -1,10 +1,39 @@
 import { appTrigger, appItem, openAppMenu, openAppEntry, chooseAppPreference } from './application-menu.mjs';
 import { test, expect } from '../../.project-config/managed/web-app-testing/fixture.mjs';
+import { installRunnerTransport } from '../fixtures/runner-transport.mjs';
 
 test.use({ locale: 'ko-KR', navigationTimeout: 60_000 });
 test.setTimeout(90_000);
 const key = 'agent-runner-hub.preferences.v1';
 const defaults = { version: 1, language: 'en', theme: 'light', singleEntry: {}, confirmRunnerRemoval: true };
+
+test('external Runner count starts after verification, resizes live, and restores after reload', async ({ page }) => {
+  await seed(page, JSON.stringify(defaults));
+  await page.addInitScript(installRunnerTransport, {});
+  await page.addInitScript(() => Object.defineProperty(navigator, 'userAgent', { value: 'Windows desktop fixture' }));
+  await page.goto('/');
+  const counts = () => page.evaluate(() => (window.externalWorkConfigurations ?? []).map(({ count }) => count));
+  const location = page.getByRole('textbox', { name: 'AgentRunner location', exact: true });
+  await expect(location).toBeVisible();
+  expect(await counts()).toEqual([]);
+  await location.fill('/fixture/install');
+  await page.getByRole('button', { name: 'Verify and Start', exact: true }).click();
+  await expect.poll(counts).toEqual([2]);
+  await openAppEntry(page, 'settings', 'external-runners');
+  const field = page.getByRole('spinbutton', { name: 'External Runner Count' });
+  const apply = page.getByRole('button', { name: 'Apply', exact: true });
+  await expect(field).toHaveValue('2');
+  await field.fill('0');
+  await apply.click();
+  await expect(field).toHaveAttribute('aria-invalid', 'true');
+  expect(await counts()).toEqual([2]);
+  await field.fill('1');
+  await apply.click();
+  await expect.poll(counts).toEqual([2, 1]);
+  expect(await page.evaluate(key => JSON.parse(localStorage.getItem(key)).externalRunnerCount, key)).toBe(1);
+  await page.reload();
+  await expect.poll(counts).toEqual([1]);
+});
 test('close behavior restores legacy v1 without rewriting and round-trips both choices', async ({ page }) => {
   const legacy = JSON.stringify(defaults, null, 2);
   await seed(page, legacy);

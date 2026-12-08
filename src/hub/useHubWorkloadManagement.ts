@@ -16,9 +16,19 @@ import { methodLabels, mainWindow, syncWorkloadAppearance, workloadActionInput, 
   type WorkloadActionStart, type WorkloadActionUpdate, type WorkloadResultNotice } from './workloadManagement';
 
 export function useHubWorkloadManagement(log: HubLog, dispatch: DispatchNotification, { language, theme }: Appearance,
-  sessions: Pick<RunnerSessions, 'deliverWorkloadAction'>, select: (tab: string) => void, revise: ReviseHubOperation) {
+  sessions: Pick<RunnerSessions, 'deliverWorkloadAction'>, select: (tab: string) => void, revise: ReviseHubOperation,
+  root: string | undefined, externalRunnerCount: number) {
   useWorkloadManagementFeed(revise);
   const delivered = useRef(new Set<string>());
+  const configuration = useRef(Promise.resolve());
+  useEffect(() => {
+    if (!root || !projectManagementAvailable()) return;
+    configuration.current = configuration.current.then(() =>
+      invoke<void>('external_work_configure', { root, count: externalRunnerCount })).catch(async error => {
+      await log.record({ component: 'workload', operation: 'configure-external-runners', runner: '', target: '',
+        expected: 'configured', actual: tr(errorText(error)), code: '', nextAction: 'inspect-workload-management-log' });
+    });
+  }, [root, externalRunnerCount, log]);
   useEffect(() => {
     if (projectManagementAvailable()) void syncWorkloadAppearance({ language, theme }).catch(() => {});
   }, [language, theme]);
@@ -89,7 +99,8 @@ export function useHubWorkloadManagement(log: HubLog, dispatch: DispatchNotifica
   }, [sessions, select]);
   const settle = useCallback(async () => {
     if (!projectManagementAvailable()) return;
-    const stopped = await invoke<boolean | null>('workload_management_settle');
+    await configuration.current;
+    const stopped = await invoke<boolean | null>('external_work_settle');
     if (stopped === false) await log.record({ component: 'workload', operation: 'shutdown', runner: '',
       target: '', expected: 'confirmed-outcome', actual: 'outcome_unknown', code: '', nextAction: 'inspect-workload-management-log' });
   }, [log]);

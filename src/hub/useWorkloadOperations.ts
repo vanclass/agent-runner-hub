@@ -3,27 +3,35 @@ import { emitTo, listen } from '@tauri-apps/api/event';
 import type { Diagnostic, Json } from './projectManagement';
 import type { InteractionAction } from './runnerConfigContract';
 import {
-  actionDelivery, announceWorkloadResult, candidateKey, identityKey, mainWindow, workloadActionInput, workloadActionStart,
-  workloadActionUpdate, workloadActionWindow, workloadDiagnostic, workloadRequest, workloadResult, WorkloadRequestError,
+  actionDelivery, announceWorkloadResult, cancelWorkload, candidateKey, identityKey, mainWindow, workloadActionInput, workloadActionStart,
+  workloadActionUpdate, workloadActionWindow, workloadDiagnostic, workloadRequest, WorkloadRequestError,
   type Action, type Candidate, type WorkloadActionStart, type WorkloadActionUpdate,
-  type Effect, type Operation, type Reservation, type Selector, type WorkloadChange, type WorkloadLink,
+  type Effect, type Operation, type Reservation, type Selector, type WorkloadChange, type WorkloadUpdate,
 } from './workloadManagement';
 
 type Request = { method: string; params: object; target?: Selector; identity: string;
-  requestId?: string; sourceTabName?: string; displayTarget?: string; presentationMethod?: string };
+  requestId?: string; sourceTabName?: string; displayTarget?: string; presentationMethod?: string; root?: string };
 export type Activity = Request & { id: number; time: number; outcome: string; diagnostic?: Diagnostic;
-  data?: Json; origin?: WorkloadLink; operation?: Operation; cancelInteraction?: string };
+  data?: Json; jobId?: string; workerId?: number; operation?: Operation;
+  queueConfirmed?: boolean; reservations?: Reservation[]; cancelInteraction?: string };
 type SelectedAction = { item: Activity; action: Action; candidate: Candidate;
   update: WorkloadActionUpdate; inputPending?: boolean };
 
 const activeStates = new Set(['accepted', 'pending', 'queued', 'running']);
 export const activeActivity = (item: Activity) => activeStates.has(item.outcome);
+export function workloadCancelToken(item: Activity) {
+  if (!item.jobId || !activeActivity(item)) return;
+  if (item.outcome === 'queued' && item.queueConfirmed && item.workerId === undefined) return item.jobId;
+  if (item.operation?.can_cancel && (item.method === 'export.start' || item.method === 'cleanup.start')) {
+    return item.operation.operation_id;
+  }
+}
 
-const observationIntervalMs = 500;
 const uncertain = (error: unknown) => !(error instanceof WorkloadRequestError) &&
   !(error && typeof error === 'object' && 'unsent' in error && error.unsent === true);
 function settledOutcome(operation: Operation) {
-  if (operation.result) return operation.result.status;
+  if (operation.result) return operation.result.failure_code === 'reservation_cancelled'
+    ? 'cancelled' : operation.result.status;
   const statuses = new Set(operation.results?.map(result => result.status));
   if (operation.discovery_complete === false) return 'partial';
   if (!statuses.size) return 'settled';
@@ -34,17 +42,15 @@ function settledOutcome(operation: Operation) {
   return 'partial';
 }
 
-export function useWorkloadOperations(connection?: WorkloadLink, onChange?: (change: WorkloadChange) => void,
+export function useWorkloadOperations(onChange?: (change: WorkloadChange) => void,
   onActivity?: (item: Activity) => void) {
   const management = !!onChange;
   const [log, setLog] = useState<Activity[]>([]);
-  const [bulkReservations, setBulkReservations] = useState<{ connectionId: number; rows: Reservation[] }>();
   const active = useRef(new Map<number, Activity>());
   const sequence = useRef(0);
   const notificationScope = useRef<string>();
   const change = useRef(onChange);
   change.current = onChange;
-  const [observing, setObserving] = useState(false);
   const [actionReady, setActionReady] = useState(false);
   const [actions, setActions] = useState<SelectedAction[]>([]);
   const pendingActions = useRef(new Map<string, SelectedAction>());
@@ -75,6 +81,7 @@ export function useWorkloadOperations(connection?: WorkloadLink, onChange?: (cha
         deliveryId: (notificationScope.current ??= crypto.randomUUID()) + ':' + item.id,
         code: item.diagnostic?.failure_code ?? effect?.failure_code, archive,
         operationId: item.operation?.operation_id,
+        ...(item.operation?.workload && { workload: item.operation.workload, workerId: item.workerId }),
         requestId: item.sourceTabName != null ? item.requestId : undefined, sourceTabName: item.sourceTabName }).catch(() => {});
     }
   }
@@ -102,23 +109,52 @@ export function useWorkloadOperations(connection?: WorkloadLink, onChange?: (cha
     return () => { live = false; void subscription.then(stop => stop()).catch(() => {}); };
   }, [management]);
 
-  async function run<T extends object>(link: WorkloadLink, request: Request, mutating = false) {
-    const item: Activity = { ...request, origin: link, id: ++sequence.current, time: Date.now(), outcome: 'pending' };
-    record(item);
+  async function run<T extends object>(request: Request, mutating = false) {
+    const jobId = crypto.randomUUID();
+    const item: Activity = { ...request, jobId, id: ++sequence.current, time: Date.now(), outcome: 'queued' };
+    function update(next: Activity) {
+      active.current.set(item.id, next);
+      record(next);
+    }
+    function progress(notice: WorkloadUpdate) {
+      const current = active.current.get(item.id);
+      if (!current || notice.kind === 'event') return;
+      if (notice.kind === 'queued') {
+        if (current.workerId === undefined) update({ ...current, queueConfirmed: true });
+      } else if (notice.kind === 'assigned') {
+        update({ ...current, workerId: notice.workerId, outcome: 'pending' });
+      } else if (notice.kind === 'accepted') {
+        const id = notice.response.result?.operation_id;
+        update({ ...current, workerId: notice.workerId, outcome: 'accepted', operation: id
+          ? { operation_id: id, kind: request.method, state: 'pending' } : undefined });
+      } else if (notice.response.result) {
+        const operation = notice.response.result;
+        update({ ...current, workerId: notice.workerId, operation, outcome: operation.state,
+          reservations: notice.related?.result?.reservations });
+      }
+    }
+    update(item);
     try {
-      const response = await workloadRequest<T & { operation_id?: string }>(link.id, request.method, request.params);
-      if (response.outcome === 'accepted' && response.result?.operation_id) {
-        const accepted: Activity = { ...item, outcome: 'accepted', operation: {
-          operation_id: response.result.operation_id, kind: request.method, state: 'pending',
-        } };
-        active.current.set(item.id, accepted);
-        setObserving(true);
-        record(accepted);
+      const { workerId, response, operation, followFailure } =
+        await workloadRequest<T & { operation_id?: string }>(request.method, request.params, request.root, jobId, progress);
+      if (response.outcome === 'accepted') {
+        const retained = { ...active.current.get(item.id) ?? item, workerId };
+        if (operation) {
+          const settled = { ...retained, outcome: settledOutcome(operation), operation };
+          record(settled, true);
+          if (item.method.startsWith('cleanup.')) {
+            const identities = removedIdentities(settled);
+            if (identities.size) change.current?.({ kind: 'removed', identities });
+          }
+        } else {
+          const id = response.result?.operation_id;
+          record({ ...retained, outcome: 'outcome_unknown', operation: retained.operation ?? (id
+            ? { operation_id: id, state: 'pending', kind: request.method } : undefined),
+            diagnostic: workloadDiagnostic(followFailure ?? new Error('Runner returned no final receipt.')) }, true);
+        }
       } else if (response.outcome === 'success' || response.outcome === 'decision_required') {
-        const cancellation = response.result as { cancelled?: boolean; cancellation_requested?: boolean } | undefined;
-        const outcome = response.outcome === 'decision_required' ? response.outcome :
-          cancellation?.cancelled === false || cancellation?.cancellation_requested === false ? 'skipped' : 'success';
-        record({ ...item, outcome, data: request.method === 'actions.resolve' ? undefined : response.result as Json },
+        const outcome = response.outcome;
+        record({ ...item, workerId, outcome, data: request.method === 'actions.resolve' ? undefined : response.result as Json },
           mutating && response.outcome !== 'decision_required');
         if (request.method === 'tag.write' && request.target?.workload && outcome === 'success') {
           const tag = (response.result as { tag?: unknown } | undefined)?.tag;
@@ -126,18 +162,20 @@ export function useWorkloadOperations(connection?: WorkloadLink, onChange?: (cha
             kind: 'tag', identity: identityKey(request.target.workload), tag,
           });
         }
-      } else if (response.outcome === 'accepted') {
-        throw new Error('Runner accepted the operation without returning an operation ID.');
       } else {
         throw new WorkloadRequestError(response.outcome, response.diagnostic ?? { actual_result: response.outcome });
       }
       return response;
     } catch (error) {
-      const outcome = error instanceof WorkloadRequestError ? error.outcome :
+      const cancelled = (error as { kind?: string } | undefined)?.kind === 'cancelled';
+      const outcome = cancelled ? 'cancelled' : error instanceof WorkloadRequestError ? error.outcome :
         mutating && uncertain(error) ? 'outcome_unknown' : 'not_sent';
-      record({ ...item, outcome, diagnostic: workloadDiagnostic(error) },
+      record({ ...active.current.get(item.id) ?? item, outcome,
+        diagnostic: cancelled ? undefined : workloadDiagnostic(error) },
         mutating || (!management && request.method === 'export.prepare'));
-      throw error;
+      if (!cancelled) throw error;
+    } finally {
+      active.current.delete(item.id);
     }
   }
 
@@ -146,13 +184,13 @@ export function useWorkloadOperations(connection?: WorkloadLink, onChange?: (cha
       outcome: error ? 'failure' : 'success', diagnostic: error ? workloadDiagnostic(error) : undefined }, !!error);
   }
 
-  function startAction(link: WorkloadLink, action: Action, candidate: Candidate, target: Selector,
+  function startAction(action: Action, candidate: Candidate, target: Selector,
     requestId: string = crypto.randomUUID(), displayTarget?: string) {
     const delivery = actionDelivery(action, candidate);
     if (!actionReady || !delivery || !candidate.workload) return;
     const id = requestId;
     const item = { id: ++sequence.current, time: Date.now(), method: delivery.operation, identity: candidate.workload.identity,
-      target, params: {}, origin: link, outcome: 'pending', requestId, displayTarget };
+      target, params: {}, outcome: 'pending', requestId, displayTarget };
     const start: WorkloadActionStart = { id, action, candidate };
     publishAction({ item, action, candidate, update: { id, stage: 'allocating' } });
     record(item);
@@ -165,47 +203,38 @@ export function useWorkloadOperations(connection?: WorkloadLink, onChange?: (cha
     });
   }
 
-  useEffect(() => {
-    if (!observing) return;
-    let stopped = false;
-    let timer: number;
-    async function observe() {
-      const items = [...active.current.values()];
-      const updates = await Promise.all(items.map(async item => {
-        try {
-          const operation = await workloadResult<Operation>(item.origin!.id, 'operations.get', {
-            operation_id: item.operation!.operation_id,
-          });
-          if (operation.operation_id !== item.operation!.operation_id) throw new Error('Runner returned a different operation ID.');
-          return { ...item, outcome: operation.state === 'settled' ? settledOutcome(operation) : operation.state, operation };
-        } catch (error) {
-          return { ...item, outcome: 'outcome_unknown', diagnostic: workloadDiagnostic(error) };
-        }
-      }));
-      if (stopped) return;
-      for (const item of updates) {
-        const terminal = item.operation?.state === 'settled' || item.outcome === 'outcome_unknown';
-        if (terminal) active.current.delete(item.id);
-        else active.current.set(item.id, item);
-        record(item, terminal);
-        if (item.operation?.state === 'settled' && item.method.startsWith('cleanup.')) {
-          const identities = removedIdentities(item);
-          if (identities.size) change.current?.({ kind: 'removed', identities });
-        }
-      }
-      // Individual receipts already carry their reservation. Bulk receipts do not identify waiting members.
-      const bulk = [...active.current.values()].find(item => item.method === 'cleanup.bulk')?.origin;
-      const reserved = bulk?.methods.includes('cleanup.reservations')
-        ? await workloadResult<{ reservations: Reservation[] }>(bulk.id, 'cleanup.reservations').catch(() => undefined)
-        : undefined;
-      if (stopped) return;
-      setBulkReservations(reserved && bulk ? { connectionId: bulk.id, rows: reserved.reservations } : undefined);
-      if (active.current.size) timer = window.setTimeout(() => void observe(), observationIntervalMs);
-      else setObserving(false);
+  async function cancel(request: Request, selection: { jobId: string } | { selector: Selector }) {
+    const item: Activity = { ...request, id: ++sequence.current, time: Date.now(), outcome: 'pending' };
+    record(item);
+    try {
+      const result = await cancelWorkload(selection);
+      const replies = result.replies.map(({ response }) => response);
+      const rejected = replies.find(reply => reply.outcome !== 'success');
+      const problem = rejected?.diagnostic ?? (result.failures[0] && workloadDiagnostic(result.failures[0]));
+      const confirmed = result.queued > 0 || replies.some(({ result }) => result?.cancelled || result?.cancellation_requested);
+      const outcome = rejected || result.failures.length
+        ? confirmed ? 'partial' : result.failures.some(uncertain) ? 'outcome_unknown' : rejected?.outcome ?? 'failed'
+        : confirmed ? 'success' : 'skipped';
+      record({ ...item, outcome, diagnostic: problem, data: result as Json }, true);
+    } catch (error) {
+      record({ ...item, outcome: uncertain(error) ? 'outcome_unknown' : 'not_sent', diagnostic: workloadDiagnostic(error) }, true);
+      throw error;
     }
-    void observe();
-    return () => { stopped = true; clearTimeout(timer); };
-  }, [observing]);
+  }
+
+  function cancelExternal(item: Activity) {
+    const current = active.current.get(item.id);
+    if (!current?.jobId || !workloadCancelToken(current)) return Promise.resolve();
+    const method = current.method.startsWith('export.') ? 'export.cancel'
+      : current.method.startsWith('cleanup.') ? 'cleanup.cancel' : 'queue.cancel';
+    return cancel({ method, identity: current.identity, target: current.target, params: {}, requestId: current.requestId,
+      sourceTabName: current.sourceTabName, presentationMethod: current.method }, { jobId: current.jobId });
+  }
+
+  function cancelWaiting(selector: Selector, identity: string) {
+    return cancel({ method: 'cleanup.cancel', identity, target: selector, params: selector,
+      requestId: crypto.randomUUID() }, { selector });
+  }
 
   function respondAction(id: string, input: InteractionAction) {
     const item = pendingActions.current.get(id);
@@ -224,8 +253,7 @@ export function useWorkloadOperations(connection?: WorkloadLink, onChange?: (cha
       return;
     }
     for (const item of active.current.values()) {
-      if (item.requestId === requestId && item.operation?.operation_id === token && item.operation.can_cancel
-        && (item.method === 'export.start' || item.method === 'cleanup.start' && item.target?.workload)) {
+      if (item.requestId === requestId && workloadCancelToken(item) === token) {
         cancelOperation(item);
         return;
       }
@@ -233,20 +261,19 @@ export function useWorkloadOperations(connection?: WorkloadLink, onChange?: (cha
   }
 
   const reservations = new Map<string, Reservation>();
-  if (bulkReservations && bulkReservations.connectionId === connection?.id) {
-    for (const row of bulkReservations.rows) reservations.set(identityKey(row.workload), row);
-  }
   for (const item of log) {
+    if (!activeActivity(item)) continue;
+    for (const row of item.reservations ?? []) reservations.set(identityKey(row.workload), row);
     const { operation } = item;
     const workload = item.target?.workload;
-    if (item.method !== 'cleanup.start' || item.origin?.id !== connection?.id || !operation || !workload) continue;
-    if (item.outcome === 'queued' || item.outcome === 'running') {
-      reservations.set(identityKey(workload), { workload, state: operation.state, position: operation.position,
-        can_cancel: operation.can_cancel === true });
+    if (item.method === 'cleanup.start' && workload && (item.outcome === 'queued' || item.outcome === 'running')) {
+      reservations.set(identityKey(workload), { workload, state: item.outcome, position: operation?.position,
+        can_cancel: workloadCancelToken(item) !== undefined });
     }
   }
   const dismiss = (id: number) => setLog(previous => previous.filter(item => item.id !== id));
-  return { log, reservations, run, local, actions, actionReady, startAction, respondAction, cancelFromPanel, dismiss };
+  return { log, reservations, run, local, actions, actionReady, startAction, respondAction, cancelFromPanel,
+    cancelExternal, cancelWaiting, dismiss };
 }
 
 export function effectDetails(effect: Effect) {

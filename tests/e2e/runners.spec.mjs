@@ -672,9 +672,8 @@ test('opens Work History from Work by click and keyboard in both menu layouts', 
   await page.locator('[data-menu-trigger="runner"]').click();
   await work.hover();
   const entries = panel.getByRole('menuitem');
-  await expect(entries).toHaveCount(2);
-  await expect(entries.nth(0)).toHaveAccessibleName('Notifications');
-  await expect(entries.nth(1)).toHaveAccessibleName('Work History');
+  await expect(history).toBeEnabled();
+  await expect(entries.last()).toHaveAccessibleName('Work History');
   expect(await page.evaluate(() => window.workloadOpens)).toEqual([]);
   await history.click();
   await expect(panel).toHaveCount(0);

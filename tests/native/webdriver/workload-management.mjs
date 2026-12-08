@@ -27,6 +27,30 @@ export function workloadFixture(root) {
     { timeout: startupMs, windowsHide: true })).stdout);
 }
 
+async function writeExportPayload(directory, megabytes) {
+  const file = await fs.open(path.join(directory, 'pool-export.bin'), 'wx');
+  try {
+    const block = randomBytes(1024 * 1024);
+    for (let i = 0; i < megabytes; i++) await file.writeFile(block);
+  } finally { await file.close(); }
+}
+
+async function managementChildren(pid) {
+  assert.ok(Number.isInteger(pid) && pid > 0);
+  // Read only. The test never opens or terminates a process from this inventory.
+  const command = '$children = Get-CimInstance Win32_Process -Filter "ParentProcessId = ' + pid + '"'
+    + ' | Where-Object { $_.CommandLine -like \'* "manage" "--repo-root" *\' };'
+    + ' ConvertTo-Json -Compress -InputObject @($children | Select-Object -ExpandProperty ProcessId)';
+  const { stdout } = await exec('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command],
+    { windowsHide: true, timeout: startupMs });
+  return JSON.parse(stdout);
+}
+
+async function setExternalCount(hub, count) {
+  await hub.settings.edit('externalRunnerCount', count);
+  assert.equal((await hub.settings.saved()).externalRunnerCount, count);
+}
+
 async function additional(browser, text) {
   await press(browser, '.workload-selection', 'Additional Actions ▾');
   await press(browser, '.workload-selection .workload-menu-items', text);
@@ -336,6 +360,97 @@ async function verifyManagementSettlement(hub, { row, record, numbered, openSele
   }
   return await verifyManagementCleanup(hub, { row, record, openSelection, settle, exports });
 }
+
+async function exerciseExternalPool(hub, pid, original, records) {
+  const { browser } = hub;
+  const jobs = () => browser.execute(() => window.externalPoolProbe);
+  await browser.execute(records => {
+    const native = window.__TAURI_INTERNALS__;
+    window.externalPoolProbe = [];
+    window.submitPoolProbe = identity => {
+      const job = { assigned: [], accepted: [], running: false };
+      const callback = native.transformCallback(({ message, end }) => {
+        if (end) native.unregisterCallback(callback);
+        if (message?.kind === 'assigned') job.assigned.push(message.workerId);
+        if (message?.kind === 'accepted') job.accepted.push(message.response.result.operation_id);
+        if (message?.kind === 'progress') job.running = message.response.result.state === 'running';
+      });
+      const workload = { kind: 'direct-run', identity, target_folder: '', role_id: '', run_id: '' };
+      void native.invoke('workload_management_submit', {
+        jobId: crypto.randomUUID(), method: 'workload.export.start', updates: '__CHANNEL__:' + callback,
+        params: { scope: { kind: 'direct-run' }, workload },
+      }).then(result => { job.result = result; }, error => { job.error = String(error?.detail ?? error); });
+      window.externalPoolProbe.push(job);
+    };
+    records.forEach(({ identity }) => window.submitPoolProbe(identity));
+  }, records.slice(0, 2));
+  const twoActive = async () => {
+    const current = await jobs();
+    assert.ok(current.every(job => !job.error), JSON.stringify(current));
+    return current.filter(job => job.running && !job.result).length === 2;
+  };
+  await hub.wait(twoActive, 'Two actual exports did not occupy separate Workers');
+  await browser.execute(identity => window.submitPoolProbe(identity), records[2].identity);
+  await setExternalCount(hub, 1);
+  let reduced;
+  await hub.wait(async () => (reduced = await managementChildren(pid)).length === 1,
+    'Surplus Worker did not retire when its export settled');
+  const waiting = await jobs();
+  assert.equal(waiting.length, 3);
+  assert.equal(waiting[2].assigned.length, 0, 'Waiting export acquired a retiring Worker');
+  assert.equal(waiting.filter(job => job.result).length, 1, 'Expected the other original export to remain active');
+  await setExternalCount(hub, 2);
+  await hub.wait(async () => {
+    const current = await jobs();
+    return current[2].assigned.length === 1 && current.slice(0, 2).some(job => !job.result);
+  }, 'Increase did not dispatch the waiting export while the surviving Worker was active');
+  const expanded = await managementChildren(pid);
+  assert.equal(expanded.length, 2);
+  assert.ok(expanded.includes(reduced[0]) && original.includes(reduced[0]));
+  await hub.wait(async () => (await jobs()).every(job => job.result), 'Native ZIP results did not settle');
+  const results = (await jobs()).map((job, index) => {
+    assert.deepEqual(job.assigned, [job.result.workerId]);
+    assert.deepEqual(job.accepted, [job.result.operation.operation_id]);
+    assert.equal(job.result.response.domain, 'workload');
+    assert.equal(job.result.operation.result.status, 'success');
+    assert.equal(job.result.operation.workload.identity, records[index].identity);
+    assert.equal(path.normalize(job.result.operation.result.archive), path.normalize(records[index].archive));
+    return { worker: job.result.workerId, operation: job.result.operation.operation_id };
+  });
+  assert.equal(new Set(results.map(result => result.worker)).size, 3);
+  assert.equal(new Set(results.map(result => result.operation)).size, 3);
+  await Promise.all(records.map(async ({ archive }) => assert.ok((await fs.stat(archive)).size > 0)));
+  return { original, reduced, expanded, results, childrenAtSettlement: 0 };
+}
+
+export const externalWorkPoolCase = root => defineNativeCase({
+  id: 'external-work-pool', presentation: 'background', configuredRunnerProfile: true, concurrent: true,
+  ready: browser => workloadManagementCase(root).ready(browser),
+  async run(browser, { snapshot }) {
+    const hub = new HubActions(browser);
+    const { pid } = await snapshot();
+    let original;
+    await hub.wait(async () => (original = await managementChildren(pid)).length === 2,
+      'Default external Runner count was unavailable');
+    const python = path.join(root, 'local/runtime/python-env/Scripts/python.exe');
+    const records = [];
+    try {
+      for (const size of [192, 768, 1]) {
+        const identity = 'hub-probe-' + randomUUID().replaceAll('-', '') + '-long-workload-identity';
+        const { stdout } = await exec(python, ['-I', '-B', fixture, root, identity], { timeout: startupMs, windowsHide: true });
+        const record = { ...JSON.parse(stdout), identity };
+        records.push(record);
+        await writeExportPayload(record.workload, size);
+      }
+      return await exerciseExternalPool(hub, pid, original, records);
+    } finally {
+      await browser.execute(() => window.__TAURI_INTERNALS__.invoke('external_work_settle'));
+      await hub.wait(async () => (await managementChildren(pid)).length === 0, 'Hub did not settle every management child');
+      for (const { identity, session, workload, archive } of records)
+        await removeOwned(root, identity, [session, workload, archive]);
+    }
+  },
+});
 
 export const workloadManagementCase = (root, id = 'workload-management') => defineNativeCase({
   id, presentation: 'background', configuredRunnerProfile: true,

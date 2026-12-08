@@ -2,13 +2,13 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Diagnostic } from './projectManagement';
 import {
   candidateKey, identityKey, workloadDiagnostic, workloadResult,
-  type Action, type Candidates, type Connection, type DiscoveryFilter, type Inventory, type Kind, type Scope, type Target, type WorkloadChange,
+  type Action, type Candidates, type DiscoveryFilter, type Inventory, type Kind, type Scope, type Target, type WorkloadCatalog, type WorkloadChange,
 } from './workloadManagement';
 
 type Observation = Inventory | Candidates;
 type Entry<T> = { value?: T; issue?: Diagnostic };
 type Discovery = { scope: Scope; source: Action | 'export' | 'cleanup' };
-type Pending = { connectionId: number; changes: WorkloadChange[] };
+type Pending = { changes: WorkloadChange[] };
 
 function indexInventory(value: Observation | undefined) {
   return new Map((value && 'bulk_cleanup' in value ? value.rows : []).map(row => [identityKey(row.workload), row]));
@@ -32,14 +32,14 @@ function projectChange(observation: Observation, source: Discovery['source'], ch
   return observation;
 }
 
-export function useWorkloadInventory(connection: Connection | undefined, filter: DiscoveryFilter, kind: Kind,
+export function useWorkloadInventory(catalog: WorkloadCatalog | undefined, filter: DiscoveryFilter, kind: Kind,
   projectIndex: number, roleIndex: number) {
   const [entries, setEntries] = useState(new Map<string, Entry<Observation>>());
   const [projects, setProjects] = useState<Entry<Target[]>>({});
-  const projectsRequest = useRef<number>();
+  const projectsLoading = useRef(false);
   const pending = useRef(new Map<string, Pending>());
   const project = projects.value?.[projectIndex];
-  const role = connection?.catalog.roles[roleIndex];
+  const role = catalog?.catalog.roles[roleIndex];
   const scope: Scope | undefined = kind === 'task-run' ? project && { kind, project }
     : kind === 'subagent-run' ? role && { kind, role_id: role.role_id } : { kind };
   const view = filter === 'cleanup' ? 'cleanup' : 'export';
@@ -54,22 +54,20 @@ export function useWorkloadInventory(connection: Connection | undefined, filter:
     cleanup: indexInventory(cleanupKey ? entries.get(cleanupKey)?.value : undefined),
   }), [entries, historyKey, cleanupKey]);
 
-  function loadProjects(link: Connection) {
-    if (projectsRequest.current === link.id) return;
-    projectsRequest.current = link.id;
-    void workloadResult<{ projects: Target[] }>(link.id, 'projects').then(
-      result => { if (projectsRequest.current === link.id) setProjects({ value: result.projects }); },
-      error => { if (projectsRequest.current === link.id) setProjects({ issue: workloadDiagnostic(error) }); },
-    ).finally(() => {
-      if (projectsRequest.current === link.id) projectsRequest.current = undefined;
-    });
+  function loadProjects() {
+    if (projectsLoading.current) return;
+    projectsLoading.current = true;
+    void workloadResult<{ projects: Target[] }>('projects').then(
+      result => setProjects({ value: result.projects }),
+      error => setProjects({ issue: workloadDiagnostic(error) }),
+    ).finally(() => { projectsLoading.current = false; });
   }
 
-  function load(link: Connection, requestKey: string, selection: Scope) {
-    if (pending.current.get(requestKey)?.connectionId === link.id) return;
-    const request: Pending = { connectionId: link.id, changes: [] };
+  function load(requestKey: string, selection: Scope) {
+    if (pending.current.has(requestKey)) return;
+    const request: Pending = { changes: [] };
     pending.current.set(requestKey, request);
-    void workloadResult<Observation>(link.id, action ? 'actions.discover' : 'inventory',
+    void workloadResult<Observation>(action ? 'actions.discover' : 'inventory',
       action ? { scope: selection, action } : { scope: selection, view }).then(result => {
       if (pending.current.get(requestKey) !== request) return;
       const value = request.changes.reduce((value, change) => projectChange(value, source, change), result);
@@ -84,16 +82,16 @@ export function useWorkloadInventory(connection: Connection | undefined, filter:
   }
 
   useEffect(() => {
-    if (connection && kind === 'task-run' && !projects.value && !projects.issue) loadProjects(connection);
-  }, [connection, kind, projects]);
+    if (catalog && kind === 'task-run' && !projects.value && !projects.issue) loadProjects();
+  }, [catalog, kind, projects]);
 
   useEffect(() => {
-    if (connection && key && scope && !entry) load(connection, key, scope);
-  }, [connection, key, entry]);
+    if (catalog && key && scope && !entry) load(key, scope);
+  }, [catalog, key, entry]);
 
-  function refresh(link: Connection) {
-    if (kind === 'task-run' && !projects.value) loadProjects(link);
-    else if (key && scope) load(link, key, scope);
+  function refresh() {
+    if (kind === 'task-run' && !projects.value) loadProjects();
+    else if (key && scope) load(key, scope);
   }
 
   function apply(change: WorkloadChange) {

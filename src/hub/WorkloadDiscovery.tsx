@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useHubTranslation, type MessageKey } from './i18n';
 import type { PresentedWorkload } from './WorkloadInventoryList';
 import { kindLabels, kinds, statusLabels, supportsScope,
-  type Catalog, type Connection, type Destination, type DiscoveryFilter, type Kind, type Target } from './workloadManagement';
+  type Catalog, type WorkloadCatalog, type Destination, type DiscoveryFilter, type Kind, type Target } from './workloadManagement';
 
 const discoveryLabels: Record<DiscoveryFilter, MessageKey> = {
   history: 'workloads.allHistory', recover: 'workloads.recoveryCandidates', reissue: 'workloads.reissueCandidates',
@@ -31,7 +31,7 @@ export function filterWorkloadRows(rows: PresentedWorkload[], { status, search }
   return { statuses, activeStatus: active ? status : '', visible };
 }
 
-export function useWorkloadDiscovery(connection: Connection | undefined) {
+export function useWorkloadDiscovery(connection: WorkloadCatalog | undefined) {
   const [selection, setSelection] = useState<{ kind: Kind; filter: DiscoveryFilter; status: string }>(
     { kind: 'direct-run', filter: 'history', status: '' });
   const [projectIndex, setProjectIndex] = useState(0);

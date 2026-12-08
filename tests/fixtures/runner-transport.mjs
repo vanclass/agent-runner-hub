@@ -102,6 +102,10 @@ export function installRunnerTransport({ freshTarget, referenceOptions }, native
     unregisterCallback: () => {},
     invoke: async (command, args) => {
       if (command === 'hub_instance_language') return;
+      if (command === 'external_work_configure') {
+        (window.externalWorkConfigurations ??= []).push(args);
+        return;
+      }
       if (command === 'runner_location_read' || command === 'runner_location_save') {
         if (referenceOptions?.sharedInstallation) return window.fixtureInstallationStore(command, args);
         const key = 'fixture.runner-installation-root';
@@ -117,7 +121,7 @@ export function installRunnerTransport({ freshTarget, referenceOptions }, native
       }
       if (referenceOptions?.tray) {
         if (command === 'desktop_notifications_settings' || command === 'project_management_appearance') return;
-        if (['project_management_settle', 'workload_management_settle'].includes(command) || command.startsWith('plugin:window|')) {
+        if (['project_management_settle', 'external_work_settle'].includes(command) || command.startsWith('plugin:window|')) {
           const action = command.replace('plugin:window|', '');
           tray.commands.push(action);
           if (action === tray.failure) throw new Error('Fixture could not present the window');

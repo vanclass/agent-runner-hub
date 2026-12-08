@@ -22,6 +22,8 @@ The mandatory setup dialog provides preferences before admission. Changes retain
 
 The store projects known nonsecret selection fields and writes atomic replacements after initialization or explicit edits. Missing choices remain empty until installation admission and authenticated options readiness. Malformed, unsupported and unreadable records remain untouched; this window disables preference writes. Concurrent record changes are retained rather than overwritten. A failed write retains the saved record and shows a translated warning while current window choices continue working.
 
+Settings → External Runner Count persists the capacity of the [External Work Manager](workload_management.md#shared-external-execution). New and older preferences without this field use two Workers. The native manager starts after installation verification and applies changes while Hub remains open. Active assignments retain their own Worker until settlement. Runner tabs and the standby Runner pool have separate lifetimes and allocation rules.
+
 Tab selection preferences are deleted after the workspace owner commits tab removal. If the independent preference write fails, a later intact workspace load prunes selection entries whose tab IDs are absent. The workspace remains the authority for which tabs restore.
 
 ### Account avatars

@@ -6,11 +6,21 @@ export function RetentionPopover({ value, onApply, onCancel }: {
   value: number; onApply: (value: number) => void; onCancel: () => void;
 }) {
   const { t } = useHubTranslation();
+  return <NumericPreferencePopover value={value} onApply={onApply} onCancel={onCancel}
+    id="retention-days" label={t('hubLog.retention')} invalidMessage={t('menu.invalidRetention')}
+    max={0xffffffff} valid={validRetentionDays} />;
+}
+
+export function NumericPreferencePopover({ value, onApply, onCancel, id, label, invalidMessage, max, valid }: {
+  value: number; onApply: (value: number) => void; onCancel: () => void;
+  id: string; label: string; invalidMessage: string; max: number; valid: (value: number) => boolean;
+}) {
+  const { t } = useHubTranslation();
   const input = useRef<HTMLInputElement>(null);
   const [invalid, setInvalid] = useState(false);
   useLayoutEffect(() => { input.current?.select(); input.current?.focus(); }, []);
   return <form className="application-menu-panel retention-popover" id="application-menu-panel"
-    role="dialog" aria-labelledby="retention-label" noValidate
+    role="dialog" aria-labelledby={id + '-label'} noValidate
     onKeyDown={event => {
       if (event.key !== 'Tab') return;
       const buttons = event.currentTarget.querySelectorAll('button');
@@ -23,15 +33,15 @@ export function RetentionPopover({ value, onApply, onCancel }: {
     }}
     onSubmit={event => {
       event.preventDefault();
-      const days = input.current?.valueAsNumber;
-      if (typeof days === 'number' && validRetentionDays(days)) onApply(days);
+      const number = input.current?.valueAsNumber;
+      if (typeof number === 'number' && valid(number)) onApply(number);
       else { setInvalid(true); input.current?.focus(); }
     }}>
-    <label id="retention-label" htmlFor="retention-days">{t('hubLog.retention')}</label>
-    <input id="retention-days" type="number" min="1" max="4294967295" step="1" ref={input}
+    <label id={id + '-label'} htmlFor={id}>{label}</label>
+    <input id={id} type="number" min="1" max={max} step="1" ref={input}
       defaultValue={value} onChange={() => setInvalid(false)} aria-invalid={invalid}
-      aria-describedby={invalid ? 'retention-error' : undefined} required />
-    {invalid && <p id="retention-error" className="runner-error" role="alert">{t('menu.invalidRetention')}</p>}
+      aria-describedby={invalid ? id + '-error' : undefined} required />
+    {invalid && <p id={id + '-error'} className="runner-error" role="alert">{invalidMessage}</p>}
     <div className="retention-actions">
       <button type="button" onClick={onCancel}>{t('menu.cancel')}</button>
       <button type="submit">{t('menu.apply')}</button>

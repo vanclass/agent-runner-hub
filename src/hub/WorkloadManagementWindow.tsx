@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { initializeHubLanguage, useHubTranslation } from './i18n';
 import { Review } from './ProjectDiagnostic';
 import type { Appearance, Diagnostic } from './projectManagement';
@@ -16,19 +16,19 @@ import { WorkloadDiagnostics, WorkloadUnavailable } from './WorkloadDiagnostics'
 import {
   actionDelivery, actionLabels, actionOperations, candidateKey, candidateStatus, connectWorkloads, identityKey, kindLabels, listenWorkload, openWorkloadFolder,
   readWorkloadAppearance, readWorkloadDestination, supportsScope, workloadDiagnostic,
-  type Action, type Candidate, type Candidates, type Connection, type InventoryRow, type Selector, type Target,
+  type Action, type Candidate, type Candidates, type WorkloadCatalog, type InventoryRow, type Selector, type Target,
 } from './workloadManagement';
 import './projectManagement.css';
 import './workloadManagement.css';
 
-type Decision = { origin: Connection; requestId: string } & (
+type Decision = { requestId: string } & (
   | { kind: 'cleanup'; target: Selector; label: string; row?: InventoryRow; policy?: string }
   | { kind: 'tag'; target: Selector; label: string; tag: string }
   | { kind: 'resolve'; label: string; action: Action; target: Selector; result: Candidates });
 export function WorkloadManagement() {
   const { t } = useHubTranslation();
   const [appearance, setAppearance] = useState<Appearance>({ language: 'en', theme: 'light' });
-  const [connection, setConnection] = useState<Connection>();
+  const [connection, setConnection] = useState<WorkloadCatalog>();
   const [connectionIssue, setConnectionIssue] = useState<Diagnostic>();
   const [connecting, setConnecting] = useState(true);
   const discovery = useWorkloadDiscovery(connection);
@@ -49,13 +49,12 @@ export function WorkloadManagement() {
     takeDecision();
   };
   const [folderIssue, setFolderIssue] = useState<{ key?: string; path: string; detail: Diagnostic }>();
-  const link = useRef<Connection>();
   const inventoryState = useWorkloadInventory(connection, filter, kind, projectIndex, roleIndex);
   const { action, scope, key, projects, issue, observation, inventory, candidates, records } = inventoryState;
 
   const presentation = useWorkloadManagementPresentation((requestId, token) =>
     operations.cancelFromPanel(requestId, token, cancelActivity));
-  const operations = useWorkloadOperations(connection, inventoryState.apply, presentation.observe);
+  const operations = useWorkloadOperations(inventoryState.apply, presentation.observe);
   const { log, reservations, run, local, actions, actionReady, startAction, respondAction } = operations;
   const exports = useWorkloadExport(operations);
   const confirming = actions.find(item => item.update.interaction);
@@ -66,7 +65,6 @@ export function WorkloadManagement() {
     setConnectionIssue(undefined);
     try {
       const next = await connectWorkloads();
-      link.current = next;
       setConnection(next);
       return next;
     } catch (error) { setConnectionIssue(workloadDiagnostic(error)); }
@@ -88,20 +86,12 @@ export function WorkloadManagement() {
     }
     const appearance = listenWorkload<Appearance>('appearance', appearanceChanged);
     const dest = listenWorkload('destination', () => { void destinationChanged().catch(() => {}); });
-    const events = listenWorkload<{ kind: string; connectionId?: number; failure?: unknown }>('event', notice => {
-      if (!live || notice.kind !== 'failure' || notice.connectionId !== link.current?.id) return;
-      link.current = undefined;
-      setConnection(undefined);
-      setConnectionIssue(workloadDiagnostic(notice.failure));
-    });
     void appearance.then(readWorkloadAppearance).then(appearanceChanged).catch(() => {});
     void dest.then(destinationChanged).catch(() => {});
-    void events.then(() => { if (live) return connect(); }).catch(error => {
-      if (live) { setConnecting(false); setConnectionIssue(workloadDiagnostic(error)); }
-    });
+    void connect();
     return () => {
       live = false;
-      for (const subscription of [appearance, dest, events]) void subscription.then(stop => stop()).catch(() => {});
+      for (const subscription of [appearance, dest]) void subscription.then(stop => stop()).catch(() => {});
     };
   }, []);
 
@@ -135,37 +125,33 @@ export function WorkloadManagement() {
   }
 
   async function refresh() {
-    const origin = connection ?? await connect();
-    if (origin) inventoryState.refresh(origin);
+    if (connection ?? await connect()) inventoryState.refresh();
   }
 
   function cancelActivity(item: Activity) {
-    if (!item.origin || !item.operation) return;
-    if (item.method === 'export.start') void perform(() => exports.cancel(item));
-    else if (item.target) cancelWaiting(item.origin, item.target, item.identity, item.requestId);
+    void perform(() => operations.cancelExternal(item));
   }
 
-  function cancelWaiting(origin: NonNullable<Activity['origin']>, target: Selector, identity: string, parentRequestId?: string) {
-    void perform(() => run(origin, { method: 'cleanup.cancel', target, identity, params: target,
-      requestId: parentRequestId ?? crypto.randomUUID(), presentationMethod: parentRequestId ? 'cleanup.start' : undefined }, true));
+  function cancelWaiting(target: Selector, identity: string) {
+    void perform(() => operations.cancelWaiting(target, identity));
   }
 
-  function resolve(origin: Connection, action: Action, selector: Selector, label: string) {
+  function resolve(action: Action, selector: Selector, label: string) {
     const requestId = crypto.randomUUID();
     void perform(async () => {
-      const response = await run<Candidates>(origin, { method: 'actions.resolve', target: selector, identity: label,
+      const response = await run<Candidates>({ method: 'actions.resolve', target: selector, identity: label,
         requestId, presentationMethod: actionOperations[action], params: { ...selector, action } });
-      if (response.result) offerDecision({ kind: 'resolve', origin, action, label, result: response.result, target: selector, requestId });
+      if (response?.result) offerDecision({ kind: 'resolve', action, label, result: response.result, target: selector, requestId });
       else presentation.abandon(requestId);
     });
   }
 
-  function execute(origin: Connection, action: Action, candidate: Candidate, scope: Selector['scope'], label: string, requestId?: string) {
-    if (link.current?.id !== origin.id || !candidate.workload) {
+  function execute(action: Action, candidate: Candidate, scope: Selector['scope'], label: string, requestId?: string) {
+    if (!candidate.workload) {
       if (requestId) presentation.abandon(requestId);
       return;
     }
-    startAction(origin, action, candidate, { scope, workload: candidate.workload }, requestId, label);
+    startAction(action, candidate, { scope, workload: candidate.workload }, requestId, label);
   }
 
   const primary: WorkloadControl[] = [];
@@ -181,32 +167,32 @@ export function WorkloadManagement() {
         primary.push({ label: 'workloads.exportZip', run: () => {
           const requestId = crypto.randomUUID();
           presentation.prepareExport({ requestId, label: title, target: selector });
-          void perform(() => exports.prepare({ selection: { selector }, label: title, requestId }, () => connection));
+          void perform(() => exports.prepare({ selection: { selector }, label: title, requestId }));
         } });
       }
       if (chosen.folder) primary.push({ label: 'workloads.openFolder', run: () => void folder(chosen.folder) });
       if (row.history && allows('actions.resolve')) {
         for (const next of ['recover', 'reissue', 'settle'] as const) {
           if (next !== action && supportsScope(next, kind)) additional.push({
-            label: actionLabels[next], run: () => resolve(connection, next, target, title),
+            label: actionLabels[next], run: () => resolve(next, target, title),
           });
         }
       }
       if (row.history && kind === 'direct-run' && allows('tag.write')) additional.push({
         label: 'workloads.editTag', run: () =>
-          offerDecision({ kind: 'tag', origin: connection, target, tag: row.tag ?? '', label: title, requestId: crypto.randomUUID() }),
+          offerDecision({ kind: 'tag', target, tag: row.tag ?? '', label: title, requestId: crypto.randomUUID() }),
       });
       if (capability?.cleanup && allows('cleanup.start')) additional.push({
         label: 'workloads.cleanSelected', run: () =>
-          offerDecision({ kind: 'cleanup', origin: connection, target, row: chosen, label: title, requestId: crypto.randomUUID() }),
+          offerDecision({ kind: 'cleanup', target, row: chosen, label: title, requestId: crypto.randomUUID() }),
       });
       if (row.reservation?.can_cancel && allows('cleanup.cancel')) additional.push({
-        label: 'workloads.cancelWaiting', run: () => cancelWaiting(connection, target, chosen.workload.identity),
+        label: 'workloads.cancelWaiting', run: () => cancelWaiting(target, chosen.workload.identity),
       });
     }
     const candidate = row.candidate;
     if (candidate && action && actionDelivery(action, candidate)) directAction = {
-      label: actionLabels[action], disabled: !actionReady, run: () => execute(connection, action, candidate, scope, title),
+      label: actionLabels[action], disabled: !actionReady, run: () => execute(action, candidate, scope, title),
     };
   }
 
@@ -214,7 +200,7 @@ export function WorkloadManagement() {
     : !observation ? 'workloads.loading'
     : !visible.length ? (rows.length ? 'workloads.noMatch' : observation.complete ? 'workloads.empty' : 'workloads.incompleteEmpty')
     : undefined;
-  const diagnosticKey = JSON.stringify([connection?.id, key]);
+  const diagnosticKey = key;
   return <main className="hub workload-management" data-theme={appearance.theme}>
     <header className="workload-header"><h1>{t('workloads.title')}</h1></header>
     <div className="workload-layout">
@@ -228,13 +214,13 @@ export function WorkloadManagement() {
           {connection && scope && <WorkloadCleanup key={key} scope={scope}
             bulk={!!capability?.bulk_cleanup && allows('cleanup.bulk')}
             cancel={allows('cleanup.cancel')}
-            onCleanup={policy => offerDecision({ kind: 'cleanup', origin: connection, target: { scope }, label: scopeName,
+            onCleanup={policy => offerDecision({ kind: 'cleanup', target: { scope }, label: scopeName,
               policy, requestId: crypto.randomUUID() })}
-            onCancel={() => cancelWaiting(connection, { scope }, scopeName)} />}
+            onCancel={() => cancelWaiting({ scope }, scopeName)} />}
         </WorkloadFilters>
         <WorkloadDiagnostics key={diagnosticKey} inventory={inventory} candidates={candidates}
           folderIssue={visibleFolderIssue} issue={connection && observation ? issue : undefined}
-          requesting={log.some(item => item.outcome === 'pending' && !item.operation)} />
+          requesting={log.some(item => (item.outcome === 'pending' || item.outcome === 'queued') && !item.operation)} />
         <WorkloadInventoryList observationKey={observation && key} rows={visible} selected={row} language={appearance.language}
           select={item => { if (key) setSelected(previous => ({ ...previous, [key]: item.key })); }}>
           {!connecting && (!connection || (issue && !observation))
@@ -265,9 +251,8 @@ export function WorkloadManagement() {
       }}
       choose={strategy => {
         const item = exports.decision!;
-        void perform(async () => {
-          if (await exports.choose(item, strategy)) { setActivity(undefined); setLogShown(true); }
-        });
+        setActivity(undefined); setLogShown(true);
+        void perform(() => exports.choose(item, strategy));
       }} />}
     {decision && !confirmation && <DecisionDialog title={decision.kind === 'resolve' ? t(actionLabels[decision.action])
       : t(decision.kind === 'cleanup' ? 'workloads.cleanup' : 'workloads.editTag')}
@@ -281,19 +266,17 @@ export function WorkloadManagement() {
         <div className="workload-dialog-buttons"><button onClick={closeDecision}>{t('workloads.cancel')}</button>
           <button className="workload-danger" onClick={() => {
             takeDecision();
-            void perform(async () => {
-              await run(decision.origin, { method: decision.policy ? 'cleanup.bulk' : 'cleanup.start',
+            setActivity(undefined); setLogShown(true);
+            void perform(() => run({ method: decision.policy ? 'cleanup.bulk' : 'cleanup.start',
                 identity: decision.target.workload?.identity ?? decision.label, target: decision.target,
                 requestId: decision.requestId, displayTarget: decision.label,
-                params: { ...decision.target, ...(decision.policy ? { policy: decision.policy } : {}) } }, true);
-              setActivity(undefined); setLogShown(true);
-            });
+                params: { ...decision.target, ...(decision.policy ? { policy: decision.policy } : {}) } }, true));
           }}>{t(decision.policy ? 'workloads.cleanScope' : 'workloads.cleanSelected')}</button></div>
       </>}
       {decision.kind === 'tag' && <form onSubmit={event => {
         event.preventDefault();
         takeDecision();
-        void perform(() => run(decision.origin, { method: 'tag.write', target: decision.target,
+        void perform(() => run({ method: 'tag.write', target: decision.target,
           identity: decision.target.workload!.identity, requestId: decision.requestId, displayTarget: decision.label,
           params: { ...decision.target, tag: decision.tag } }, true));
       }}>
@@ -323,10 +306,10 @@ export function WorkloadManagement() {
                 <CandidateEvidence candidate={item} />
               </details>
               {actionDelivery(decision.action, item) && <button type="button" className="workload-primary"
-                disabled={!actionReady || decision.origin.id !== connection?.id}
+                disabled={!actionReady}
                 onClick={() => {
                   takeDecision();
-                  execute(decision.origin, decision.action, item, decision.target.scope, label, decision.requestId);
+                  execute(decision.action, item, decision.target.scope, label, decision.requestId);
                 }}>{t(actionLabels[decision.action])}</button>}
             </div>;
           })}

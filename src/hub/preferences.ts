@@ -15,7 +15,7 @@ export type HubLanguage = 'en' | 'ko';
 export type HubTheme = 'light' | 'black';
 export type HubCloseBehavior = 'exit' | 'tray';
 export type HubPreferencesValue = { version: 1; language: HubLanguage; theme: HubTheme; terminalTheme?: TerminalThemePreference; singleEntry: SingleEntryDefaults;
-  closeBehavior?: HubCloseBehavior;
+  closeBehavior?: HubCloseBehavior; externalRunnerCount?: number;
   runnerSelections?: Record<string, EntryDefaults>; confirmRunnerRemoval: boolean; shortcuts?: ShortcutMap; domainDisplay?: DomainDisplay;
   hubLogRetentionDays?: number; notificationSounds?: NotificationSoundSelections;
   accountAvatars?: Record<string, AccountAvatarAppearance>;
@@ -25,6 +25,11 @@ export type HubPreferencesValue = { version: 1; language: HubLanguage; theme: Hu
   singleEntryCompletionUrl?: WorkCompletionUrl };
 export const hubPreferencesKey = 'agent-runner-hub.preferences.v1';
 export const defaultHubPreferences = (): HubPreferencesValue => ({ version: 1, language: 'en', theme: 'light', singleEntry: {}, confirmRunnerRemoval: true });
+// 외부 관리 작업을 실행할 Runner의 기본 개수다. 늘리면 동시에 실행할 수 있는 작업과 메모리 사용량이 늘고, 줄이면 둘 다 줄어든다.
+const defaultExternalRunnerCount = 2;
+export const maxExternalRunnerCount = 0xff;
+export const validExternalRunnerCount = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= maxExternalRunnerCount;
 const validTerminalTheme = (value: unknown): value is TerminalThemePreference =>
   terminalThemeChoices.some(choice => choice === value);
 const validCloseBehavior = (value: unknown): value is HubCloseBehavior => value === 'exit' || value === 'tray';
@@ -157,10 +162,11 @@ export class HubPreferences {
       const value: unknown = JSON.parse(raw);
       if (!object(value) || !keys(value, ['version', 'language', 'theme', 'terminalTheme', 'singleEntry', 'runnerSelections', 'confirmRunnerRemoval', 'shortcuts', 'domainDisplay', 'hubLogRetentionDays', 'notificationSounds',
         'desktopWorkPopups', 'desktopWorkDisplay', 'desktopWorkDisplayName', 'desktopWorkCopyRevision', 'desktopWorkActivateHub',
-        'workCompletionUrlEnabled', 'workCompletionLastTrigger', 'singleEntryCompletionUrl', 'accountAvatars', 'closeBehavior']) || value.version !== 1
+        'workCompletionUrlEnabled', 'workCompletionLastTrigger', 'singleEntryCompletionUrl', 'accountAvatars', 'closeBehavior', 'externalRunnerCount']) || value.version !== 1
         || (value.workCompletionUrlEnabled !== undefined && typeof value.workCompletionUrlEnabled !== 'boolean')
         || (value.workCompletionLastTrigger !== undefined && !isWorkCompletionTrigger(value.workCompletionLastTrigger))
         || (value.closeBehavior !== undefined && !validCloseBehavior(value.closeBehavior))
+        || (value.externalRunnerCount !== undefined && !validExternalRunnerCount(value.externalRunnerCount))
         || (value.desktopWorkPopups !== undefined && typeof value.desktopWorkPopups !== 'boolean')
         || (value.desktopWorkCopyRevision !== undefined && typeof value.desktopWorkCopyRevision !== 'boolean')
         || (value.desktopWorkActivateHub !== undefined && typeof value.desktopWorkActivateHub !== 'boolean')
@@ -182,6 +188,7 @@ export class HubPreferences {
       const shortcuts = value.shortcuts === undefined ? undefined : restoreShortcuts(value.shortcuts);
       const singleEntryCompletionUrl = restoreWorkCompletionUrl(value.singleEntryCompletionUrl);
       this.value = { version: 1, language: value.language as HubLanguage, theme: value.theme as HubTheme, singleEntry,
+        ...(value.externalRunnerCount !== undefined ? { externalRunnerCount: value.externalRunnerCount as number } : {}),
         ...(value.closeBehavior !== undefined ? { closeBehavior: value.closeBehavior } : {}),
         ...(value.terminalTheme !== undefined ? { terminalTheme: value.terminalTheme } : {}),
         ...(value.hubLogRetentionDays !== undefined ? { hubLogRetentionDays: value.hubLogRetentionDays as number } : {}),
@@ -230,6 +237,7 @@ export class HubPreferences {
     return false;
   }
   get logRetentionDays() { return this.value.hubLogRetentionDays ?? defaultRetentionDays; }
+  get externalRunnerCount() { return this.value.externalRunnerCount ?? defaultExternalRunnerCount; }
   get terminalTheme() { return this.value.terminalTheme ?? 'follow'; }
   get notificationSounds() { return this.value.notificationSounds ?? restoreNotificationSounds(undefined); }
   get desktopNotificationPopups() { return this.value.desktopWorkPopups ?? false; }
@@ -249,6 +257,7 @@ export class HubPreferences {
     this.update({ notificationSounds: { ...this.notificationSounds, [category]: sound } });
   }
   update(change: Partial<Omit<HubPreferencesValue, 'version'>>) {
+    if ('externalRunnerCount' in change && !validExternalRunnerCount(change.externalRunnerCount)) return;
     if ('closeBehavior' in change && !validCloseBehavior(change.closeBehavior)) return;
     if ('desktopWorkPopups' in change && typeof change.desktopWorkPopups !== 'boolean') return;
     if ('desktopWorkDisplay' in change && !validDesktopWorkDisplay(change.desktopWorkDisplay)) return;

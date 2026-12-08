@@ -9,7 +9,9 @@ const entries = {
   domainDisplay: ['view', 'domain'],
   terminalTheme: ['view', 'terminal-theme'],
   retentionDays: ['settings', 'retention'],
+  externalRunnerCount: ['settings', 'external-runners'],
 };
+const numericFields = { retentionDays: '#retention-days', externalRunnerCount: '#external-runners-count' };
 const shortcutControls = {
   assign: '.shortcut-row:nth-of-type(1) button',
   entry: '.shortcut-row:nth-of-type(2) button',
@@ -35,13 +37,13 @@ export class ApplicationSettings {
     const [group, id] = entries[name];
     await this.openMenu(group);
     if (name !== 'confirmRemoval') await this.dom.click(item(id));
-    const state = await this.browser.execute((id, name) => {
+    const state = await this.browser.execute((id, name, field) => {
       if (name === 'confirmRemoval') {
         return { checked: document.querySelector(`[data-menu-item="${id}"]`)?.getAttribute('aria-checked') === 'true' };
       }
-      return { value: name === 'retentionDays' ? document.querySelector('#retention-days')?.value
+      return { value: field ? document.querySelector(field)?.value
         : document.querySelector('[role="menuitemradio"][aria-checked="true"]')?.dataset.menuItem };
-    }, id, name);
+    }, id, name, numericFields[name]);
     await this.dom.click(shield);
     return state;
   }
@@ -59,8 +61,8 @@ export class ApplicationSettings {
       if (checked !== value) await this.dom.click(item(id));
     } else {
       await this.dom.click(item(id));
-      if (name === 'retentionDays') {
-        await this.dom.changeValue('#retention-days', String(value));
+      if (numericFields[name]) {
+        await this.dom.changeValue(numericFields[name], String(value));
         await this.dom.click('.retention-actions button[type="submit"]');
       } else await this.dom.click(item(value));
     }

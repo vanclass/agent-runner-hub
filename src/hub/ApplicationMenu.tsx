@@ -7,12 +7,12 @@ import { PreviewHelp } from './PreviewHelp';
 import { VideoEditor } from './videoEditor/VideoEditor';
 import type { VideoDropDestination } from './hubFileDrop';
 import { ShortcutSettings } from './ShortcutSettings';
-import { RetentionPopover } from './RetentionPopover';
+import { NumericPreferencePopover, RetentionPopover } from './RetentionPopover';
 import { NotificationPopupSettings, NotificationSoundSettings,
   type NotificationPopupSettingsProps, type NotificationSoundSettingsProps } from './NotificationSoundSettings';
 import { desktopNotificationsAvailable } from './desktopNotifications';
 import type { RunnerInstallation } from './runnerInstallation';
-import type { HubCloseBehavior, HubLanguage } from './preferences';
+import { maxExternalRunnerCount, validExternalRunnerCount, type HubCloseBehavior, type HubLanguage } from './preferences';
 import type { TerminalThemePreference } from './terminalTheme';
 import type { ShortcutMap } from './shortcuts';
 import { projectManagementAvailable, showProjectManagement, type ManagementDestination } from './projectManagement';
@@ -35,6 +35,7 @@ export type ApplicationPreferences = {
   onLanguage: (value: HubLanguage) => void;
   closeBehavior?: HubCloseBehavior; onCloseBehavior: (value: HubCloseBehavior) => void;
   retentionDays: number; onRetentionDays: (value: number) => void;
+  externalRunnerCount: number; onExternalRunnerCount: (value: number) => void;
   shortcuts: ShortcutMap; onShortcutsSave: (value: ShortcutMap) => HubText;
   notificationPopups: NotificationPopupSettingsProps;
   notificationSounds: NotificationSoundSettingsProps;
@@ -47,7 +48,7 @@ const groups = Object.keys(groupLabels) as Group[];
 type Trigger = Group | 'compact';
 type Editor = 'installation' | 'shortcuts' | 'preview' | 'video-editor';
 type Submenu = 'allocation' | 'theme' | 'terminal-theme' | 'domain' | 'language' | 'close-behavior' | 'retention'
-  | 'notification-sounds' | 'desktop-notification-settings';
+  | 'external-runners' | 'notification-sounds' | 'desktop-notification-settings';
 type MenuPath = {
   trigger: Trigger; group?: Group; submenu?: Submenu; focusItem?: string;
   mouse?: 'click' | 'hover'; flyout?: Submenu;
@@ -159,7 +160,7 @@ export function ApplicationMenu({ workspace, projectStatus, videoDrop, onRestart
     const item = items.find(button => button === target);
     const key = event.key;
     if (path && key === 'Escape') { event.preventDefault(); event.stopPropagation(); goBack(); return; }
-    if (submenu === 'retention') return;
+    if (submenu === 'retention' || submenu === 'external-runners') return;
     if (path && key === 'Tab') {
       focusTrigger(path.trigger);
       setPath(undefined);
@@ -313,6 +314,9 @@ export function ApplicationMenu({ workspace, projectStatus, videoDrop, onRestart
       <MenuItem id="retention" label={t('hubLog.retention')} icon="◷" dialog
         value={new Intl.NumberFormat(language).format(props.retentionDays)}
         onSelect={() => setPath({ ...path!, flyout: undefined, submenu: 'retention' })} />
+      {projectManagementAvailable() && <MenuItem id="external-runners" label={t('preferences.externalRunnerCount')} dialog
+        value={new Intl.NumberFormat(language).format(props.externalRunnerCount)}
+        onSelect={() => setPath({ ...path!, flyout: undefined, submenu: 'external-runners' })} />}
       {editorItem('shortcuts', 'shortcuts.title', '⌨')}
     </>,
     help: () => editorItem('preview', 'preview.help', '?'),
@@ -324,6 +328,11 @@ export function ApplicationMenu({ workspace, projectStatus, videoDrop, onRestart
     if (id === 'notification-sounds') return <NotificationSoundSettings {...props.notificationSounds} onBack={goBack} flyout={flyout} />;
     if (id === 'retention') return <RetentionPopover value={props.retentionDays}
       onApply={value => { props.onRetentionDays(value); goBack(); }} onCancel={goBack} />;
+    if (id === 'external-runners') return <NumericPreferencePopover id="external-runners-count"
+      value={props.externalRunnerCount} label={t('preferences.externalRunnerCount')}
+      invalidMessage={t('preferences.invalidExternalRunnerCount', { max: maxExternalRunnerCount })}
+      max={maxExternalRunnerCount} valid={validExternalRunnerCount}
+      onApply={value => { props.onExternalRunnerCount(value); goBack(); }} onCancel={goBack} />;
     if (id === 'allocation') return choicePanel('work.allocationPolicy', allocationOptions, props.allocationPolicy, props.onAllocationPolicy, flyout);
     if (id === 'theme') return choicePanel('preferences.theme', themes, props.theme, props.onTheme, flyout);
     if (id === 'terminal-theme') return choicePanel('preferences.terminalTheme', terminalThemes, props.terminalTheme, props.onTerminalTheme, flyout);
@@ -355,7 +364,7 @@ export function ApplicationMenu({ workspace, projectStatus, videoDrop, onRestart
       aria-expanded={path?.trigger === id}
       aria-controls={path?.trigger === id ? 'application-menu-panel' : undefined}
       onPointerMove={event => {
-        if (path?.mouse && path.trigger !== id && id !== 'compact' && submenu !== 'retention'
+        if (path?.mouse && path.trigger !== id && id !== 'compact' && submenu !== 'retention' && submenu !== 'external-runners'
           && event.pointerType === 'mouse' && !event.buttons) open(id, 'hover');
       }}
       onClick={event => {

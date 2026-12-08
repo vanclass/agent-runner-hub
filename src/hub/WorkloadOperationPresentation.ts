@@ -2,7 +2,7 @@ import type { HubOperation } from './HubOperations';
 import { msg, type HubText } from './i18n';
 import { evidenceText } from './ProjectDiagnostic';
 import type { Json } from './projectManagement';
-import { activeActivity, type Activity } from './useWorkloadOperations';
+import { activeActivity, workloadCancelToken, type Activity } from './useWorkloadOperations';
 import { statusLabels, type Effect, type Selector } from './workloadManagement';
 
 export type WorkloadRow = Omit<HubOperation, 'cancel'> & { cancel?: { label: HubText; token: string } };
@@ -66,11 +66,9 @@ export function projectWorkloadActivity(row: WorkloadRow, item: Activity): Workl
   const active = activeActivity(item);
   const status = outcome === 'decision_required' ? 'decision'
     : !active ? 'problem' : outcome === 'running' ? 'running' : 'pending';
-  const cancel = active && operation?.can_cancel && item.origin && (
-    item.method === 'export.start' && item.origin.methods.includes('export.cancel')
-      ? { label: msg('workloads.cancelExport'), token: operation.operation_id }
-      : item.method === 'cleanup.start' && item.target?.workload && item.origin.methods.includes('cleanup.cancel')
-        ? { label: msg('workloads.cancelWaiting'), token: operation.operation_id } : undefined);
+  const token = workloadCancelToken(item);
+  const cancel = token && { token, label: msg(item.method.startsWith('export.') ? 'workloads.cancelExport'
+    : item.method === 'cleanup.start' ? 'workloads.cancelWaiting' : 'workloads.cancel') };
   const facts: HubText[] = [];
   if (item.method === 'cleanup.start' && active && operation?.position != null)
     facts.push(msg('workloads.position', { position: operation.position }));

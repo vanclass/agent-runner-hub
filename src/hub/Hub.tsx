@@ -120,7 +120,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
       Promise.reject(new Error(t('project.connectionProblem'))));
   useEffect(() => sessions.retain(), [sessions]);
   const settleWorkloads = useHubWorkloadManagement(hubLog, dispatchNotification,
-    { language, theme }, sessions, setSelectedId, operations.revise);
+    { language, theme }, sessions, setSelectedId, operations.revise, installation?.root, preferences.externalRunnerCount);
   const { exportRecent, dialog: workloadExport } = useHubWorkloadExport(operations.revise);
   const settleManagement = useCallback(async () => {
     await Promise.all([projectStatus.settle(), settleWorkloads()]);
@@ -168,6 +168,11 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
   }
   const appPreferences: ApplicationPreferences = {
     installation, theme, terminalTheme, confirmRemoval, domainDisplay, retentionDays, shortcuts,
+    externalRunnerCount: preferences.externalRunnerCount,
+    onExternalRunnerCount: externalRunnerCount => {
+      preferences.update({ externalRunnerCount });
+      refreshPreferences(revision => revision + 1);
+    },
     closeBehavior: trayAvailable ? closeBehavior : undefined,
     onCloseBehavior: value => { preferences.update({ closeBehavior: value }); refreshPreferences(revision => revision + 1); },
     notificationPopups: { desktopNotifications, preferences,

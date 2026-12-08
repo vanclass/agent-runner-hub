@@ -7,8 +7,6 @@ pub(super) const FEATURE: Feature = Feature {
     label: "project-management",
     title: "Project Management",
     korean_title: "프로젝트 관리",
-    protocol: "runner.project-management.v1",
-    command: "project",
     size: (890., 640.),
     minimum: (520., 380.),
     single_destination: false,
@@ -59,7 +57,7 @@ pub async fn project_management_connect<R: Runtime>(window: Window<R>) -> Result
 
 #[tauri::command]
 pub async fn project_management_request<R: Runtime>(window: Window<R>, method: String, params: Value) -> Result<Value, Failure> {
-    ProjectManagementProcess::request(window, FEATURE, None, method, params).await
+    ProjectManagementProcess::request(window, FEATURE, method, params).await
 }
 
 pub fn on_window_event<R: Runtime>(window: &Window<R>, event: &WindowEvent) {

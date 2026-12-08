@@ -18,6 +18,8 @@ mod workload_management;
 mod video_editor;
 #[cfg(all(feature = "desktop-terminal", windows))]
 mod management_desktop;
+#[cfg(all(feature = "desktop-terminal", windows))]
+mod external_work;
 #[cfg(all(feature = "desktop-terminal", any(target_os = "windows", target_os = "macos")))]
 mod hub_log;
 #[cfg(all(feature = "desktop-terminal", any(target_os = "windows", target_os = "macos")))]
@@ -124,7 +126,7 @@ pub fn run() {
                 #[cfg(all(target_arch = "x86_64", feature = "native-io"))]
                 video_editor::shutdown(app);
                 project_management::shutdown(app);
-                workload_management::shutdown(app);
+                external_work::shutdown(app);
             }
         });
         if code != 0 { std::process::exit(code); }

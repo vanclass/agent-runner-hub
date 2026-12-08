@@ -1,8 +1,8 @@
 
 use super::*;
-use crate::project_management::{ProjectManagementProcess, FEATURE};
+use crate::project_management::ProjectManagementProcess;
 
-const PROTOCOL: &str = FEATURE.protocol;
+const PROTOCOL: &str = "runner.project-management.v1";
 
 fn python(script: &str) -> Command {
     let root = std::env::var("HUB_RUNNER_ACCEPTANCE_ROOT").expect("fixture requires an installed Runner");
@@ -85,11 +85,42 @@ fn missing_executable_is_a_startup_failure() {
 }
 
 #[test]
+#[ignore = "Requires managed Python at HUB_RUNNER_ACCEPTANCE_ROOT"]
+fn unified_management_preserves_event_domain_and_rejects_crossed_response() {
+    let command = python(r#"
+import json,sys
+def emit(**record):
+    print(json.dumps(dict(protocol='runner.management.v1', **record)), flush=True)
+emit(type='ready', methods=['workload.sample', 'project.sample'])
+request = json.loads(sys.stdin.readline())
+emit(type='event', event='sample', domain='workload')
+emit(type='response', id=request['id'], outcome='success', domain='workload')
+request = json.loads(sys.stdin.readline())
+emit(type='event', event='sample', domain='project')
+emit(type='response', id=request['id'], outcome='success', domain='workload')
+sys.stdin.read()
+"#);
+    let (events, observed) = mpsc::channel();
+    let process = Process::start(&command, UNIFIED_PROTOCOL, move |event| { let _ = events.send(event); }).unwrap();
+    process.connection.methods().unwrap();
+    assert_eq!(process.connection.request("workload.sample".into(), json!({})).unwrap()["domain"], "workload");
+    let failure = process.connection.request("project.sample".into(), json!({})).unwrap_err();
+    assert!(matches!(failure.kind, FailureKind::Transport));
+    assert_eq!(failure.request_id.as_deref(), Some("2"));
+    assert!(!failure.was_unsent());
+    process.stop().unwrap();
+    let domains: Vec<_> = observed.try_iter().filter_map(|event| match event {
+        Notice::Event { record } => Some(record["domain"].clone()), _ => None,
+    }).collect();
+    assert_eq!(domains, [json!("workload"), json!("project")]);
+}
+
+#[test]
 #[ignore = "Requires the installed Runner at HUB_RUNNER_ACCEPTANCE_ROOT"]
 fn installed_runner_reports_owner_qualified_projects() {
     let root = std::env::var("HUB_RUNNER_ACCEPTANCE_ROOT").unwrap();
     let owner = ProjectManagementProcess::default();
-    let (_, methods) = owner.connect(root, FEATURE, |_| {}).unwrap();
+    let (_, methods) = owner.connect(root, |_| {}).unwrap();
     assert!(methods.iter().any(|method| method == "projects.list"));
     let (_, process) = owner.process.lock().unwrap().take().unwrap();
     let response = process.connection.request("projects.list".into(), json!({})).unwrap();

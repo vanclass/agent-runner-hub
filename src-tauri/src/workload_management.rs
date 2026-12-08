@@ -1,14 +1,19 @@
-use crate::management_desktop::{Appearance, Failure, FailureKind, Feature, Management};
+pub(crate) mod requests;
+
+use crate::{
+    external_work::ExternalWorkManager,
+    management_desktop::{hide_on_close, Appearance, Feature, ManagementWindow},
+};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use tauri::{AppHandle, Runtime, Window, WindowEvent};
+use std::sync::Arc;
+use tauri::{Manager, Runtime, Window, WindowEvent};
+
+const LABEL: &str = "workload-management";
 
 pub(super) const FEATURE: Feature = Feature {
-    label: "workload-management",
+    label: LABEL,
     title: "Workload Management",
     korean_title: "작업 이력 관리",
-    protocol: "runner.workload-management.v1",
-    command: "workloads",
     size: (1060., 700.),
     minimum: (610., 410.),
     single_destination: true,
@@ -19,55 +24,35 @@ pub(super) const FEATURE: Feature = Feature {
 pub struct Destination {
     page: String,
 }
-pub type WorkloadManagementProcess = Management<Destination>;
+pub(super) type WorkloadWindow = ManagementWindow<Destination>;
 
 #[tauri::command]
 pub async fn workload_management_open<R: Runtime>(window: Window<R>, root: String, appearance: Appearance,
     destination: Option<Destination>, activate: Option<bool>) -> Result<(), String> {
-    WorkloadManagementProcess::open(window, FEATURE, root, appearance, destination, activate.unwrap_or(false)).await
+    if window.label() != "main" { return Err("Workload Management opens from the Hub menu".into()); }
+    let manager = window.state::<Arc<ExternalWorkManager>>();
+    manager.claim_root(&root)?;
+    window.state::<WorkloadWindow>().open(&window, FEATURE, appearance, destination, activate.unwrap_or(false),
+        || manager.closing()).await
 }
 
 #[tauri::command]
 pub fn workload_management_destination<R: Runtime>(window: Window<R>) -> Result<Option<Destination>, String> {
-    WorkloadManagementProcess::destination(window, FEATURE)
+    window.state::<WorkloadWindow>().destination(&window, FEATURE)
 }
 
 #[tauri::command]
 pub fn workload_management_appearance<R: Runtime>(window: Window<R>, appearance: Option<Appearance>) -> Result<Option<Appearance>, String> {
-    WorkloadManagementProcess::appearance(&window, FEATURE, appearance)
-}
-
-#[tauri::command]
-pub async fn workload_management_connect<R: Runtime>(window: Window<R>, root: Option<String>) -> Result<(u32, Vec<String>), Failure> {
-    if window.label() == "main" {
-        let root = root.ok_or_else(|| Failure::new(FailureKind::Startup, "No verified Runner installation is selected"))?;
-        return WorkloadManagementProcess::connect_transport(window, FEATURE, Some(root)).await;
-    }
-    WorkloadManagementProcess::connect_window(window, FEATURE).await
-}
-
-#[tauri::command]
-pub async fn workload_management_request<R: Runtime>(window: Window<R>, connection_id: u32, method: String, params: Value) -> Result<Value, Failure> {
-    if window.label() == "main" {
-        if !matches!(method.as_str(), "inventory" | "export.prepare" | "export.start" | "export.cancel" | "operations.get") {
-            return Err(Failure::new(FailureKind::Request, "Expected a workload export method").unsent());
-        }
-        return WorkloadManagementProcess::request_on_connection(window, Some(connection_id), method, params).await;
-    }
-    WorkloadManagementProcess::request(window, FEATURE, Some(connection_id), method, params).await
+    window.state::<WorkloadWindow>().appearance(&window, FEATURE, appearance)
 }
 
 pub fn on_window_event<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
-    WorkloadManagementProcess::on_window_event(window, event, FEATURE);
-}
-
-pub fn shutdown<R: Runtime>(app: &AppHandle<R>) {
-    WorkloadManagementProcess::shutdown(app, FEATURE);
-}
-
-#[tauri::command]
-pub async fn workload_management_settle<R: Runtime>(window: Window<R>) -> Result<Option<bool>, String> {
-    WorkloadManagementProcess::settle_window(window, FEATURE).await
+    hide_on_close(window, event, LABEL);
+    if window.label() == "main" && matches!(event, WindowEvent::Destroyed) {
+        if let Some(secondary) = window.app_handle().get_webview_window(LABEL) {
+            let _ = secondary.destroy();
+        }
+    }
 }
 
 #[tauri::command]

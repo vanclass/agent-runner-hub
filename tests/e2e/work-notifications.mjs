@@ -2,6 +2,7 @@ import { activeFixtureSession, openTabMenu, tabAction } from './runner-tab-actio
 import { openAppEntry, appItem, chooseAppPreference } from './application-menu.mjs';
 import { fixtureWav } from '../fixtures/notification-audio.mjs';
 import { registerWorkCompletionUrl } from './work-completion-url.mjs';
+import { externalWorkFixture } from '../fixtures/external-work.mjs';
 
 async function publishExportWork(page, id, event, state, fields = {}) {
   await page.evaluate(async ({ id, event, state, fields }) => {
@@ -45,22 +46,17 @@ async function checkExportNotification(page, row, notice, expect) {
 
 async function exportTransport(page, transport) {
   await transport(page, undefined, { work: true, auto: true, captureHubLog: true, recoveryContexts: true });
-  await page.addInitScript(() => {
+  await page.addInitScript({ content: `(${(makeTransport => {
     Object.defineProperty(navigator, 'userAgent', { value: 'Windows desktop fixture' });
     const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
     const fixture = window.exportFixture = { actions: [], cards: [], requests: [], windowCalls: [] };
+    fixture.beforeAssignment = method => {
+      if (method === 'export.start' && fixture.holdQueue) return new Promise(resolve => { fixture.releaseQueue = resolve; });
+    };
     window.exportEvent = (event, payload) => invoke('plugin:event|emit_to', {
       target: { kind: 'WebviewWindow', label: 'main' }, event, payload,
     });
-    native.invoke = async (command, args) => {
-      if (command === 'workload_management_open') { fixture.windowCalls.push(args); return; }
-      if (command === 'workload_management_connect') {
-        if (fixture.holdConnect) await new Promise(resolve => { fixture.releaseConnect = resolve; });
-        return [fixture.connectionId ?? 1, ['inventory', 'export.prepare', 'export.start', 'export.cancel', 'operations.get']];
-      }
-      if (command === 'workload_management_request') {
-        const { method, params } = args;
-        fixture.requests.push(args);
+    const transport = makeTransport(fixture, [], async (method, params) => {
         if (method === 'inventory') return { outcome: 'success', result: { rows: fixture.inventory } };
         const plan = { base_archive: fixture.baseArchive ?? 'C:\\exports\\base.zip',
           collision: true, strategies: ['overwrite', 'numbered'] };
@@ -83,7 +79,11 @@ async function exportTransport(page, transport) {
             ...fixture.progress, can_cancel: fixture.canCancel, result,
           } };
         }
-      }
+    });
+    native.invoke = async (command, args) => {
+      if (command === 'workload_management_open') { fixture.windowCalls.push(args); return; }
+      if (command === 'workload_management_submit') return transport.submit(args);
+      if (command === 'workload_management_cancel') return transport.cancel(args);
       if (command === 'desktop_notification_displays') return [{ number: 2, primary: false, name: 'DISPLAY6' }];
       if (command === 'desktop_notifications_settings') { fixture.settings = args.settings; return; }
       if (command === 'desktop_notifications_open') return window.exportEvent('desktop-notifications-ready');
@@ -111,7 +111,7 @@ async function exportTransport(page, transport) {
       }
       return invoke(command, args);
     };
-  });
+  }).toString()})(${externalWorkFixture.toString()});` });
 }
 
 export function registerWorkNotifications({ test, expect, transport, configure, create }) {
@@ -274,7 +274,7 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     const geometry = () => page.evaluate(() => ['.workspace', '.terminal-host', '.xterm-screen'].map(selector =>
       document.querySelector(selector).getBoundingClientRect().toJSON()));
     const baseline = await geometry();
-    await page.evaluate(() => Object.assign(window.exportFixture, { holdConnect: true, holdStart: true, state: 'queued' }));
+    await page.evaluate(() => Object.assign(window.exportFixture, { holdQueue: true, holdStart: true, state: 'queued' }));
     await exportItem.click();
     const panel = page.locator('.hub-operation-panel');
     const operation = panel.locator('[data-operation-id]');
@@ -292,12 +292,12 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     expect(controls.x + controls.width).toBeLessThan(mark.x);
     await bookmark.click({ trial: true });
     await search.getByRole('textbox').press('Escape');
-    await expect(operation.locator('.operation-detail')).toContainText('Preparing');
+    await expect(operation.locator('.operation-state')).toHaveText('Waiting');
     await expect(operation.locator('.operation-name')).toHaveText('Export ZIP');
     await expect(operation.locator('.operation-target')).toHaveText('Runner 1');
     await expect(page.locator('.workload-export-status')).toHaveCount(0);
     await expect.poll(geometry).toEqual(baseline);
-    await page.evaluate(() => window.exportFixture.releaseConnect());
+    await page.evaluate(() => window.exportFixture.releaseQueue());
     await expect.poll(() => page.evaluate(() => !!window.exportFixture.releaseStart)).toBe(true);
     await page.evaluate(() => window.exportFixture.releaseStart());
     await expect(operation.locator('.operation-state')).toHaveText('Waiting');
@@ -413,7 +413,7 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
       archive: baseArchive, baseArchive, rejectStart: false, collision: true, uniqueOperations: 1,
     }), baseArchive);
     await expect(active).toHaveCount(0);
-    await page.evaluate(() => { window.exportFixture.connectionId = 2; });
+    await page.evaluate(() => { window.exportFixture.workerId = 2; });
     await tabAction(row, 'export');
     const dialog = page.getByRole('dialog', { name: 'Export ZIP' });
     await expect(dialog).toContainText('AgentRunnerHub #572');
@@ -440,8 +440,8 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
       archive, requestId: captured.split(':').at(-1), sourceTabName: 'Runner 1', outcome: 'success',
     });
     const submitted = await requests();
-    expect(submitted.filter(({ method }) => method === 'inventory').map(({ connectionId }) => connectionId)).toEqual([1, 2]);
-    expect(submitted.at(-1)).toMatchObject({ connectionId: 2, method: 'export.start', params: { scope, workload, strategy: 'numbered' } });
+    expect(submitted.filter(({ method }) => method === 'inventory').map(({ workerId }) => workerId)).toEqual([1]);
+    expect(submitted.at(-1)).toMatchObject({ workerId: 2, method: 'export.start', params: { scope, workload, strategy: 'numbered' } });
     await openTabMenu(row);
     await expect(exportItem).toContainText('CoreLinkAction #572');
   });
@@ -470,7 +470,7 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     await expect.poll(() => page.evaluate(() => window.exportFixture.result)).toMatchObject({ method: 'export.cancel', outcome: 'success' });
     await expect(operation).toHaveAttribute('data-operation-id', id);
     expect(await page.evaluate(() => window.exportFixture.requests.filter(({ method }) => method === 'export.cancel')))
-      .toEqual(Array.from({ length: 2 }, () => ({ connectionId: 1, method: 'export.cancel', params: { operation_id: 'exact-operation' } })));
+      .toEqual(Array.from({ length: 2 }, () => ({ workerId: 1, method: 'export.cancel', params: { operation_id: 'exact-operation' } })));
     await page.evaluate(() => { window.exportFixture.settlement = { status: 'cancelled' }; });
     await expect(panel).toHaveCount(0);
   });

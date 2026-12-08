@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core';
+import { Channel, invoke } from '@tauri-apps/api/core';
 import { listen, emitTo } from '@tauri-apps/api/event';
 import type { Appearance, Diagnostic, Json, ManagementResponse } from './projectManagement';
 import type { RunnerInstallation } from './runnerInstallation';
@@ -62,11 +62,24 @@ export type Effect = { status: string; workload?: Identity | null; archive?: str
   primary_removed?: boolean; secondary_outcomes?: SourceCleanupOutcome[];
   included_count?: number; skipped_count?: number; [field: string]: Json | undefined };
 export type Operation = { operation_id: string; kind: string; state: string; can_cancel?: boolean; position?: number;
-  total?: number; completed?: number; result?: Effect; results?: Effect[]; discovery_complete?: boolean };
+  total?: number; completed?: number; result?: Effect; results?: Effect[]; discovery_complete?: boolean; workload?: Identity };
 export type WorkloadResultNotice = { method: string; outcome: string; code?: string; archive?: string;
-  operationId?: string; requestId?: string; sourceTabName?: string; deliveryId?: string };
-export type WorkloadLink = { id: number; methods: string[] };
-export type Connection = WorkloadLink & { catalog: Catalog };
+  operationId?: string; requestId?: string; sourceTabName?: string; deliveryId?: string;
+  workerId?: number; workload?: Identity };
+export type WorkloadCatalog = { methods: string[]; catalog: Catalog };
+type WorkloadResponse<T> = ManagementResponse<T> & { protocol: 'runner.management.v1'; domain: 'workload' };
+type WorkerFailure = { kind?: string; detail?: string; unsent?: boolean };
+type ReservationResponse = WorkloadResponse<{ reservations: Reservation[] }>;
+export type WorkloadUpdate =
+  | { kind: 'queued' }
+  | { kind: 'assigned'; workerId: number }
+  | { kind: 'accepted'; workerId: number; response: WorkloadResponse<{ operation_id: string }> }
+  | { kind: 'progress'; workerId: number; response: WorkloadResponse<Operation>; related?: ReservationResponse }
+  | { kind: 'event'; record: Json };
+type Completion<T> = { workerId: number; response: WorkloadResponse<T>; operation?: Operation;
+  followFailure?: WorkerFailure; methods?: string[] };
+export type Cancellation = { queued: number; failures: WorkerFailure[];
+  replies: { workerId: number; response: WorkloadResponse<{ cancelled?: boolean; cancellation_requested?: boolean }> }[] };
 export type WorkloadChange =
   | { kind: 'removed'; identities: ReadonlySet<string> }
   | { kind: 'tag'; identity: string; tag: string }
@@ -97,6 +110,7 @@ export const methodLabels: Record<string, MessageKey> = {
   'export.start': 'workloads.export', 'export.prepare': 'workloads.export',
   'export.cancel': 'workloads.cancelExport', 'cleanup.start': 'workloads.cleanSelected',
   'cleanup.bulk': 'workloads.cleanScope', 'cleanup.cancel': 'workloads.cancelWaiting',
+  'queue.cancel': 'workloads.cancel',
   'tag.write': 'workloads.saveTag', folder: 'workloads.openFolder',
   inventory: 'workloads.inventory', 'actions.resolve': 'workloads.inspectCandidates',
   'recovery.adopt': 'workloads.recover', 'workload.reissue': 'workloads.reissue', 'workload.settle': 'workloads.settle',
@@ -141,27 +155,32 @@ export class WorkloadRequestError extends Error {
 export function workloadDiagnostic(error: unknown): Diagnostic {
   return error instanceof WorkloadRequestError ? error.diagnostic : { actual_result: String(errorText(error)) };
 }
-export function workloadRequest<T>(connectionId: number, method: string, params: object = {}) {
-  return invoke<ManagementResponse<T>>('workload_management_request', { connectionId, method, params });
+export function workloadRequest<T>(method: string, params: object = {}, root?: string,
+  jobId: string = crypto.randomUUID(), onUpdate?: (update: WorkloadUpdate) => void) {
+  return invoke<Completion<T>>('workload_management_submit', {
+    jobId, root, method: 'workload.' + method, params, updates: new Channel<WorkloadUpdate>(onUpdate),
+  });
 }
-export async function workloadResult<T>(connectionId: number, method: string, params: object = {}) {
-  const response = await workloadRequest<T>(connectionId, method, params);
+export const cancelWorkload = (selection: { jobId: string } | { selector: Selector }) =>
+  invoke<Cancellation>('workload_management_cancel', selection);
+
+function resultOf<T>(response: WorkloadResponse<T>) {
   if (response.outcome !== 'success' || response.result == null) {
     throw new WorkloadRequestError(response.outcome, response.diagnostic ?? { actual_result: response.outcome });
   }
   return response.result;
 }
 
-export async function connectWorkloadExport(root: string): Promise<WorkloadLink> {
-  const [id, methods] = await invoke<[number, string[]]>('workload_management_connect', { root });
-  return { id, methods };
+export async function workloadResult<T>(method: string, params: object = {}, root?: string) {
+  return resultOf((await workloadRequest<T>(method, params, root)).response);
 }
 
-let opening: Promise<Connection> | undefined;
+let opening: Promise<WorkloadCatalog> | undefined;
 export function connectWorkloads() {
-  opening ??= invoke<[number, string[]]>('workload_management_connect').then(async ([id, methods]) => ({
-    id, methods, catalog: await workloadResult<Catalog>(id, 'scopes'),
-  })).finally(() => { opening = undefined; });
+  opening ??= workloadRequest<Catalog>('scopes').then(({ response, methods }) => ({
+    catalog: resultOf(response),
+    methods: (methods ?? []).filter(method => method.startsWith('workload.')).map(method => method.slice('workload.'.length)),
+  })).catch(error => { opening = undefined; throw error; });
   return opening;
 }
 export const listenWorkload = <T>(suffix: string, receive: (data: T) => void) =>

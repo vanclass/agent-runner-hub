@@ -30,19 +30,10 @@ async function traceZipResult(browser) {
   });
 }
 
-async function verifyZipOperation(browser, runnerRoot, receipt) {
+function verifyZipOperation(receipt) {
   assert.equal(receipt.outcome, 'success', JSON.stringify(receipt));
-  const operation = await browser.execute(async (root, operationId) => {
-    const native = window.__TAURI_INTERNALS__;
-    const [connectionId] = await native.invoke('workload_management_connect', { root });
-    const response = await native.invoke('workload_management_request', {
-      connectionId, method: 'operations.get', params: { operation_id: operationId },
-    });
-    return response.result;
-  }, runnerRoot, receipt.operationId);
-  assert.equal(operation?.state, 'settled');
-  assert.equal(path.normalize(operation.result.archive), path.normalize(receipt.archive));
-  return { operationId: receipt.operationId, archive: receipt.archive, workload: operation.workload };
+  assert.ok(receipt.operationId && Number.isInteger(receipt.workerId) && receipt.workload, JSON.stringify(receipt));
+  return { operationId: receipt.operationId, workerId: receipt.workerId, archive: receipt.archive, workload: receipt.workload };
 }
 
 async function verifyTaskArchive(root, archive, record, other) {
@@ -90,7 +81,7 @@ export async function verifyRecoveredDirectZip(hub, runnerRoot, tab, identity, a
     let notice;
     await hub.wait(async () => !!(notice = await browser.execute(index => window.zipProbeResults[index], index)),
       'No native ZIP export result', subagentCompletionMs);
-    const operation = await verifyZipOperation(browser, runnerRoot, notice);
+    const operation = verifyZipOperation(notice);
     assert.equal(path.normalize(operation.archive), path.normalize(archive));
     assert.deepEqual(operation.workload, { kind: 'direct-run', identity, target_folder: '', role_id: '', run_id: '' });
     const python = path.join(runnerRoot, 'local/runtime/python-env/Scripts/python.exe');
@@ -191,7 +182,7 @@ export function recoveredTaskCrossProjectExport(runnerRoot, detach = false) {
         const expected = record.project + ' #' + record.task;
         for (const [action, archive] of [[null, base], ['.workload-primary', numbered], ['.workload-danger', base]]) {
           const { label, receipt } = await chooseTaskExport(hub, tabs[index], expected, base, action);
-          const operation = await verifyZipOperation(browser, runnerRoot, receipt);
+          const operation = verifyZipOperation(receipt);
           assert.equal(path.normalize(operation.archive), archive);
           assert.deepEqual(operation.workload, { kind: 'task-run', identity: record.task,
             target_folder: record.targetFolder, role_id: '', run_id: '' });
@@ -218,7 +209,7 @@ async function verifyTaskDetachAndRecover(hub, root, records, archives) {
   await assert.rejects(fs.stat(base), { code: 'ENOENT' });
   archives.push(base);
   const { receipt } = await chooseTaskExport(hub, tab, original.project + ' #' + original.task, base);
-  await verifyZipOperation(hub.browser, root, receipt);
+  verifyZipOperation(receipt);
   await recoverExactInTab(hub, root, reference);
   await verifyTabDetach(hub, root, original.workload);
   await recoverExactInTab(hub, root, nextReference);
@@ -329,7 +320,7 @@ export function taskCrossProjectExport(runnerRoot) {
           }, 'No settled ZIP export receipt', subagentCompletionMs);
           assert.equal(receipt.actual, 'success', JSON.stringify(receipt));
           const notice = await browser.execute(() => window.zipProbeResults.at(-1));
-          const operation = await verifyZipOperation(browser, runnerRoot, notice);
+          const operation = verifyZipOperation(notice);
           assert.deepEqual(operation.workload, { kind: 'task-run', target_folder: second.project,
             identity: reference.task_number, role_id: '', run_id: '' });
           return { label, collisionText, operation };

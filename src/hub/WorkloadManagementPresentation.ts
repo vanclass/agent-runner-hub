@@ -51,11 +51,11 @@ export function useWorkloadManagementPresentation(cancel: (requestId: string, to
   function observe(item: Activity) {
     const { requestId } = item;
     if (!requestId) return;
-    if (item.method === 'export.cancel' || item.method === 'cleanup.cancel' && item.presentationMethod) {
+    if (item.presentationMethod && item.method.endsWith('.cancel')) {
       if (!activeActivity(item) && !['success', 'cancelled'].includes(item.outcome)) {
-        send({ requestId, cancelProblem: msg(item.method === 'export.cancel' ? 'workloads.exportCancelResult' : 'workloads.cleanupCancelResult', {
-          status: workloadStatus(item.outcome), detail: workloadDiagnosticText(item),
-        }) });
+        const message = item.method === 'export.cancel' ? 'workloads.exportCancelResult'
+          : item.method === 'cleanup.cancel' ? 'workloads.cleanupCancelResult' : 'workloads.queueCancelResult';
+        send({ requestId, cancelProblem: msg(message, { status: workloadStatus(item.outcome), detail: workloadDiagnosticText(item) }) });
       }
       return;
     }

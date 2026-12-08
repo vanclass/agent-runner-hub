@@ -2,7 +2,7 @@ use super::OpenRequest;
 use serde::Serialize;
 use std::{path::Path, process::{Command, Stdio}, time::{Duration, Instant}};
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Installation {
     pub root: String, pub python: String,

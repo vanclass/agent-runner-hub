@@ -5,7 +5,7 @@ pub(crate) mod job;
 pub(crate) use pty::runner as installation;
 use crate::hub_instance::installation_location;
 #[cfg(windows)]
-use crate::{desktop_notifications, hub_window, project_management, workload_management};
+use crate::{desktop_notifications, external_work, hub_window, project_management, workload_management};
 use pty::{control, runner, OpenRequest, PtyEvent, Sessions};
 use std::sync::Arc;
 use tauri::{ipc::Channel, Manager, Runtime, State, Window};
@@ -28,9 +28,10 @@ pub fn configure<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
         project_management::project_management_request, project_management::project_management_destination,
         project_management::project_management_settle, project_management::project_management_set_title,
         workload_management::workload_management_open, workload_management::workload_management_appearance,
-        workload_management::workload_management_connect, workload_management::workload_management_request,
+        workload_management::requests::workload_management_submit, workload_management::requests::workload_management_cancel,
         workload_management::workload_management_destination, workload_management::workload_management_open_folder,
-        workload_management::workload_management_settle, workload_management::workload_management_select_archive,
+        workload_management::workload_management_select_archive,
+        external_work::external_work_configure, external_work::external_work_settle,
         #[cfg(all(target_arch = "x86_64", feature = "native-io"))]
         crate::video_editor::video_editor]);
     #[cfg(not(windows))]
@@ -44,7 +45,8 @@ pub fn configure<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
     let builder = builder.manage(desktop_notifications::State::default())
         .manage(hub_window::CloseToTray::default())
         .manage(Arc::new(project_management::ProjectManagementProcess::default()))
-        .manage(Arc::new(workload_management::WorkloadManagementProcess::default()));
+        .manage(workload_management::WorkloadWindow::default())
+        .manage(Arc::new(external_work::ExternalWorkManager::default()));
     builder.manage(Arc::new(Sessions::default()))
         .on_window_event(|window, event| {
             #[cfg(windows)]
@@ -160,8 +162,11 @@ async fn runner_resolve<R: Runtime>(window: Window<R>, location: String) -> Resu
     if window.label() != "main" {
         return Err(runner::LaunchFailure::new("permission", "Runner configuration is available only to the main window"));
     }
-    tauri::async_runtime::spawn_blocking(move || runner::resolve(&location)).await
-        .map_err(|e| runner::LaunchFailure::new("installation-unavailable", e.to_string()))?
+    let verified = tauri::async_runtime::spawn_blocking(move || runner::resolve(&location)).await
+        .map_err(|e| runner::LaunchFailure::new("installation-unavailable", e.to_string()))??;
+    #[cfg(windows)]
+    window.state::<Arc<external_work::ExternalWorkManager>>().remember_installation(verified.clone());
+    Ok(verified)
 }
 
 #[tauri::command]

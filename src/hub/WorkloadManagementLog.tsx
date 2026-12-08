@@ -1,7 +1,7 @@
 import { useHubTranslation } from './i18n';
 import { DiagnosticDetails, Review } from './ProjectDiagnostic';
 import { formatHubTimestamp } from './HubLog';
-import { activeActivity, effectDetails, type Activity } from './useWorkloadOperations';
+import { activeActivity, effectDetails, workloadCancelToken, type Activity } from './useWorkloadOperations';
 import { methodLabels, statusLabels, type Effect } from './workloadManagement';
 import type { Json } from './projectManagement';
 
@@ -47,7 +47,7 @@ export function WorkloadManagementLog({ log, shown, selected, toggle, select, ca
   const action = (item: Activity) => methodLabels[item.method] ? t(methodLabels[item.method]) : item.method;
   const active = log.filter(activeActivity);
   const item = log.find(entry => entry.id === selected) ?? log[0];
-  const canCancel = (item: Activity) => activeActivity(item) && item.operation?.can_cancel;
+  const canCancel = (item: Activity) => workloadCancelToken(item) !== undefined;
   return <section className="management-log workload-log" aria-label={t('workloads.log')}>
     <div className="workload-log-bar">
       <button type="button" onClick={toggle} aria-expanded={shown} aria-controls="workload-log-body">
@@ -58,7 +58,8 @@ export function WorkloadManagementLog({ log, shown, selected, toggle, select, ca
     </div>
     {active.some(canCancel) && <div className="workload-active-controls">
       {active.filter(canCancel).map(entry => <button key={entry.id} type="button" title={entry.identity} onClick={() => cancel(entry)}>
-        {t(entry.method === 'export.start' ? 'workloads.cancelExport' : 'workloads.cancelWaiting')}
+        {t(entry.method.startsWith('export.') ? 'workloads.cancelExport'
+          : entry.method === 'cleanup.start' ? 'workloads.cancelWaiting' : 'workloads.cancel')}
         {entry.method === 'cleanup.start' && ' · ' + entry.identity}
       </button>)}
     </div>}
