@@ -212,6 +212,8 @@
     "removed": "Removed",
     "alreadyAbsent": "Already absent",
     "decisionRequired": "Choose how to continue",
+    "resolving": "Finding candidates",
+    "dismissed": "Not selected",
     "archiveCounts": "{{included}} included · {{skipped}} skipped",
     "exportZip": "Export ZIP",
     "cleanSelected": "Delete Workload",
@@ -258,7 +260,8 @@
     "batchSettled": "{{completed}} / {{total}} settled",
     "batchCounts": "{{active}} active · {{waiting}} waiting",
     "activeCount": "{{count}} active",
-    "uncertain": "The originating process stopped reporting this result. Verify the affected workload or archive before taking further action."
+    "uncertain": "The originating process stopped reporting this result. Verify the affected workload or archive before taking further action.",
+    "awaitingFinalReceipt": "Runner did not report the final result before the Hub deadline. The original request remains open, and Runner’s final result will update this entry if it arrives."
   },
   "project": {
     "latestActivity": "Latest Project activity",

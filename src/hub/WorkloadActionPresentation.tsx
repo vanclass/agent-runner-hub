@@ -26,7 +26,8 @@ export function WorkloadActionStatus({ item, update, showDetails }: {
     else if (typeof result?.worktree_name === 'string') detail = result.worktree_name;
   }
   else if (update.outcome === 'retained' && typeof result?.retained_reason === 'string') detail = result.retained_reason;
-  else if (update.outcome === 'outcome_unknown') detail = t('workloads.uncertain');
+  else if (update.outcome === 'outcome_unknown')
+    detail = t(update.awaitingReceipt ? 'workloads.awaitingFinalReceipt' : 'workloads.uncertain');
   else if (update.outcome !== 'cancelled') {
     detail = typeof update.diagnostic?.actual_result === 'string' ? update.diagnostic.actual_result
       : update.diagnostic?.failure_code || detail;

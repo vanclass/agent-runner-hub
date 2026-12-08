@@ -5,26 +5,35 @@ import { workloadActivityRetires, workloadStatus, workloadTarget, type WorkloadR
 import { methodLabels, type Selector } from './workloadManagement';
 
 type Member = { requestId: string; label: string; target: Selector };
-export type WorkloadBatch = {
-  id: string; method: string;
-  members: readonly (Member & { activity?: Activity; terminal?: boolean })[];
-};
+// History selections resolve candidates first. Closing the decision or finding no deliverable
+// candidate settles that member without an execution request.
+type Resolution = 'dismissed' | 'unavailable';
+type BatchMember = Member & { activity?: Activity; terminal?: boolean; resolution?: Resolution };
+export type WorkloadBatch = { id: string; method: string; members: readonly BatchMember[] };
+
+const resolving = (activity?: Activity) => activity?.method === 'actions.resolve';
+
+export function batchMemberStatus({ activity, resolution }: BatchMember) {
+  if (resolution) return resolution;
+  if (!activity) return 'queued';
+  if (!resolving(activity)) return activity.outcome;
+  return activeActivity(activity) ? 'resolving' : activity.outcome === 'success' ? 'decision_required' : activity.outcome;
+}
+
+const memberRetires = ({ activity, resolution }: BatchMember) =>
+  resolution ? resolution === 'dismissed' : !!activity && workloadActivityRetires(activity);
 
 export function batchProgress(batch: WorkloadBatch) {
   let completed = 0, active = 0, waiting = 0;
   let problem = false;
-  for (const { activity, terminal } of batch.members) {
-    if (terminal && activity) {
+  for (const member of batch.members) {
+    if (member.terminal) {
       completed++;
-      problem ||= !workloadActivityRetires(activity);
-    } else if (activity?.outcome === 'running') active++;
+      problem ||= !memberRetires(member);
+    } else if (member.activity?.outcome === 'running' && !resolving(member.activity)) active++;
     else waiting++;
   }
   return { completed, total: batch.members.length, active, waiting, problem };
-}
-
-export function batchMemberStatus(member: WorkloadBatch['members'][number]) {
-  return member.activity?.outcome ?? 'queued';
 }
 
 function projectBatch(batch: WorkloadBatch): WorkloadRow | undefined {
@@ -37,7 +46,7 @@ function projectBatch(batch: WorkloadBatch): WorkloadRow | undefined {
     target: msg('workloads.batchSettled', { completed, total }),
     label: msg('workloads.batchCounts', { active, waiting }),
     status: settled ? 'problem' : active ? 'running'
-      : batch.members.some(member => member.activity?.outcome === 'decision_required') ? 'decision' : 'pending',
+      : batch.members.some(member => batchMemberStatus(member) === 'decision_required') ? 'decision' : 'pending',
     progress: { completed, total },
     facts: batch.members.flatMap(member => {
       const archive = member.activity?.operation?.result?.archive;
@@ -65,18 +74,40 @@ export function useWorkloadBatchPresentation(send: (id: string, row?: WorkloadRo
     setBatches(previous => [...previous, batch]);
   }
 
-  function observe(item: Activity, terminal: boolean) {
-    if (!item.requestId || item.presentationMethod ||
-        (!terminal && !activeActivity(item) && item.outcome !== 'decision_required')) return;
+  function update(method: string | undefined, requestId: string,
+    revise: (member: BatchMember) => BatchMember | undefined) {
     setBatches(previous => {
-      const batch = previous.find(batch => batch.method === item.method &&
-        batch.members.some(member => member.requestId === item.requestId));
+      const batch = previous.find(batch => batch.method === method &&
+        batch.members.some(member => member.requestId === requestId));
       if (!batch) return previous;
-      const members = batch.members.map(member => member.requestId === item.requestId
-        ? { ...member, activity: item, terminal } : member);
-      return previous.map(entry => entry === batch ? { ...batch, members } : entry);
+      let changed = false;
+      const members = batch.members.map(member => {
+        const next = member.requestId === requestId && revise(member);
+        if (!next) return member;
+        changed = true;
+        return next;
+      });
+      return changed ? previous.map(entry => entry === batch ? { ...batch, members } : entry) : previous;
     });
   }
 
-  return { batches, register, observe };
+  function observe(item: Activity, terminal: boolean) {
+    const { requestId } = item;
+    if (!requestId) return;
+    if (resolving(item)) {
+      // Resolution success awaits the user's decision; a failed resolution settles the member.
+      update(item.presentationMethod, requestId, member => member.terminal ? undefined
+        : { ...member, activity: item, terminal: !activeActivity(item) && item.outcome !== 'success' });
+      return;
+    }
+    if (item.presentationMethod || (!terminal && !activeActivity(item) && item.outcome !== 'decision_required')) return;
+    update(item.method, requestId, member => ({ ...member, activity: item, terminal, resolution: undefined }));
+  }
+
+  function settleResolution(method: string, requestId: string, resolution: Resolution) {
+    update(method, requestId, member => member.terminal || !resolving(member.activity) ? undefined
+      : { ...member, resolution, terminal: true });
+  }
+
+  return { batches, register, observe, settleResolution };
 }

@@ -88,7 +88,10 @@ export function useHubWorkloadManagement(log: HubLog, dispatch: DispatchNotifica
       active.set(payload.id, flow);
       void sessions.deliverWorkloadAction(payload, flow, publish).catch(actionError).then(result => {
         active.delete(payload.id);
-        if (live) publish({ stage: 'finished', ...result });
+        const { finalReceipt } = flow;
+        if (live) publish({ stage: 'finished', ...result, ...(finalReceipt && { awaitingReceipt: true }) });
+        // A lost connection or closed tab ends observation and leaves the outcome unknown.
+        void finalReceipt?.then(late => { if (live) publish({ stage: 'finished', ...(late ?? result) }); });
         if (live && !payload.background && 'tab' in result && result.tab && result.outcome === 'recovered') {
           select(result.tab);
           void getCurrentWindow().setFocus().catch(() => {});

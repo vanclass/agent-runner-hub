@@ -17,7 +17,7 @@ export type WorkloadActionStart = { id: string; candidate: Candidate; action: Ac
 export type WorkloadActionInput = { id: string; interactionId: string; input: InteractionAction };
 export type WorkloadActionUpdate = { id: string; stage: 'allocating' | 'running' | 'confirmation' | 'finished';
   runner?: string; requestId?: number; interaction?: StructuredInteraction; outcome?: string;
-  diagnostic?: Diagnostic; result?: Json };
+  diagnostic?: Diagnostic; result?: Json; awaitingReceipt?: boolean };
 export const workloadActionStart = 'workload-action-start';
 export const workloadActionInput = 'workload-action-input';
 export const workloadActionUpdate = 'workload-action-update';
@@ -102,7 +102,7 @@ export const statusLabels: Record<string, MessageKey> = {
   not_evaluated: 'workloads.notEvaluated', outcome_unknown: 'workloads.outcomeUnknown',
   accepted: 'workloads.accepted', settled: 'workloads.settled', not_sent: 'workloads.notSent',
   removed: 'workloads.removed', already_absent: 'workloads.alreadyAbsent', in_use: 'workloads.inUse',
-  decision_required: 'workloads.decisionRequired',
+  decision_required: 'workloads.decisionRequired', resolving: 'workloads.resolving', dismissed: 'workloads.dismissed',
   recovered: 'workloads.recovered', allocated: 'workloads.allocated', blocked: 'workloads.blocked',
   incomplete: 'workloads.incompleteStatus', unverified: 'workloads.unverified', retained: 'workloads.retained',
 };

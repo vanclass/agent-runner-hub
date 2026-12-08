@@ -53,6 +53,8 @@ export function WorkloadManagement() {
   const closeDecision = () => {
     if (decision?.kind === 'delete') for (const target of decision.items) presentation.abandon(target.requestId);
     else if (decision) presentation.abandon(decision.requestId);
+    if (decision?.kind === 'resolve')
+      presentation.settleResolution(actionOperations[decision.action], decision.requestId, 'dismissed');
     takeDecision();
   };
   const [folderIssue, setFolderIssue] = useState<{ key?: string; path: string; detail: Diagnostic }>();
@@ -142,11 +144,13 @@ export function WorkloadManagement() {
     void perform(() => operations.cancelWaiting(target, identity, requestId));
   }
 
-  function resolve(action: Action, selector: Selector, label: string, background: boolean) {
-    const requestId = crypto.randomUUID();
+  function resolve(action: Action, selector: Selector, label: string, background: boolean, requestId = crypto.randomUUID()) {
     void perform(async () => {
       const response = await run<Candidates>({ method: 'actions.resolve', target: selector, identity: label,
         requestId, presentationMethod: actionOperations[action], params: { ...selector, action } });
+      // Resolution without a deliverable candidate settles the member; its decision remains informational.
+      if (!response?.result?.rows.some(row => row.workload && actionDelivery(action, row)))
+        presentation.settleResolution(actionOperations[action], requestId, 'unavailable');
       if (response?.result) offerDecision({ kind: 'resolve', action, label, result: response.result, target: selector, requestId, background });
       else presentation.abandon(requestId);
     });
@@ -154,7 +158,10 @@ export function WorkloadManagement() {
 
   function execute(action: Action, candidate: Candidate, scope: Selector['scope'], label: string, requestId?: string, background = false) {
     if (!candidate.workload) {
-      if (requestId) presentation.abandon(requestId);
+      if (requestId) {
+        presentation.settleResolution(actionOperations[action], requestId, 'unavailable');
+        presentation.abandon(requestId);
+      }
       return;
     }
     startAction(action, candidate, { scope, workload: candidate.workload }, requestId, label, background);
@@ -188,9 +195,14 @@ export function WorkloadManagement() {
         void perform(() => exports.prepareBatch(inputs, presentation.abandon));
         break;
       }
-      case 'resolve':
-        for (const { target, label } of command.targets) resolve(command.action, target, label, command.targets.length > 1);
+      case 'resolve': {
+        // Each history target keeps its request ID through resolution, decision and delivery.
+        const members = command.targets.map(({ target, label }) => ({ target, label, requestId: crypto.randomUUID() }));
+        presentation.registerBatch(actionOperations[command.action], members);
+        for (const { target, label, requestId } of members)
+          resolve(command.action, target, label, members.length > 1, requestId);
         break;
+      }
       case 'deliver': {
         const members = command.candidates.flatMap(({ candidate, label }) => candidate.workload
           ? [{ candidate, label, requestId: crypto.randomUUID(), target: { scope: command.scope, workload: candidate.workload } }]

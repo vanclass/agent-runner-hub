@@ -6,8 +6,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { BlockedPrerequisite, defineNativeCase, UnverifiedObservation } from '../../../tools/native-probe/case.mjs';
-import { startupMs } from '../../../tools/native-probe/limits.mjs';
+import { settlementMs, startupMs } from '../../../tools/native-probe/limits.mjs';
 import { HubActions } from './hub-actions.mjs';
+import { mountedRunner } from './mounted-runner.mjs';
 import { readyHub } from './probe.mjs';
 import { workSubmissions } from './runner-observations.mjs';
 import { ownedConnection, visibleConnection } from './runner-flow.mjs';
@@ -746,6 +747,10 @@ export async function runCandidateBatch(hub, root, open, action, identities) {
   if (!await hub.dom.state('.workload-log-list')) await hub.dom.click('.workload-log-bar button');
   const prompts = [];
   const outcome = recovery ? 'recovered' : settlement ? 'settled' : 'allocated';
+  // Settlement can outlive Hub's local completion deadline. Record when each target first
+  // shows a status so a late Runner receipt remains distinguishable from a lost result.
+  const started = Date.now();
+  const timeline = Object.fromEntries(identities.map(identity => [identity, {}]));
   await hub.wait(async () => {
     const choice = '.workload-confirmation[aria-busy="false"] .workload-confirm-choice:enabled';
     if (await hub.dom.state(choice)) {
@@ -755,18 +760,19 @@ export async function runCandidateBatch(hub, root, open, action, identities) {
       await hub.dom.click(choice);
       prompts.push(prompt);
     }
-    return browser.execute(([ids, outcome, settlement]) => ids.every(id => Array.from(document.querySelectorAll('.workload-log-list > button'))
-      .some(button => {
-        const status = button.querySelector('[data-status]')?.dataset.status;
-        return button.title === id && (settlement
-          ? status && !['pending', 'accepted', 'running', 'decision_required'].includes(status)
-          : status === outcome);
-      })), [identities, outcome, settlement]);
-  }, 'Batch ' + action + ' did not settle all candidates', settlement ? 2 * startupMs : startupMs).catch(async error => {
+    const statuses = await browser.execute(ids => ids.map(id => Array.from(document.querySelectorAll('.workload-log-list > button'))
+      .find(button => button.title === id)?.querySelector('[data-status]')?.dataset.status), identities);
+    for (const [index, status] of statuses.entries())
+      if (status) timeline[identities[index]][status] ??= Date.now() - started;
+    return statuses.every(status => settlement
+      ? status && !['pending', 'accepted', 'running', 'decision_required', 'outcome_unknown'].includes(status)
+      : status === outcome);
+  }, 'Batch ' + action + ' did not settle all candidates', settlement ? settlementMs : startupMs).catch(async error => {
     if (!settlement) throw error;
     const log = await hub.dom.state('.workload-log-list');
     const confirmation = await hub.dom.state('.workload-confirmation');
-    throw new UnverifiedObservation(error.message + ' ' + JSON.stringify({ log: log?.text, confirmation: confirmation?.text, prompts }));
+    throw new UnverifiedObservation(error.message + ' ' + JSON.stringify({ log: log?.text, confirmation: confirmation?.text,
+      prompts, timeline }));
   });
   let rendering;
   if (settlement) {
@@ -789,16 +795,20 @@ export async function runCandidateBatch(hub, root, open, action, identities) {
     const observed = native.features.results.filter(result =>
       result.operation === (recovery ? 'recovery.adopt' : 'workload.' + action));
     const matching = observed.filter(result => result.phase === 'completed' && result.reply);
+    // Runner's own settlement stage output distinguishes slow settlement from contention.
+    const terminal = settlement ? (await mountedRunner(browser, 'buffer'))?.full.split('\n')
+      .filter(line => line.trim()).slice(-40) : undefined;
     assert.equal(matching.length, 1, 'Destination Runner must report one final action receipt ' +
-      JSON.stringify({ tab: tab.id, mode: native.observation.run_mode, observed, rendering }));
+      JSON.stringify({ tab: tab.id, mode: native.observation.run_mode, state: native.state, observed, rendering,
+        timeline, terminal }));
     const [receipt] = matching;
     const identity = recovery ? receipt.reply.reference.session_id
       : settlement ? receipt.reply.task_number : receipt.reply.original_issue_run_id;
     assert.equal(workSubmissions(native).length, 0);
-    receipts.push({ identity, tab: tab.id, receipt: receipt.reply });
+    receipts.push({ identity, tab: tab.id, receipt: receipt.reply, ...(settlement && { terminal }) });
   }
   assert.deepEqual(receipts.map(item => item.identity).sort(), [...identities].sort());
-  return { receipts, prompts };
+  return { receipts, prompts, ...(settlement && { timeline }) };
 }
 
 async function selectedAction({ hub, root, open, record, action, identity, startupTab, onReceipt }) {

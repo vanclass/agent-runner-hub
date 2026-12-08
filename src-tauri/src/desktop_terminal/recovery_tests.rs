@@ -296,3 +296,57 @@ fn selected_workload_receipts_require_the_exact_selection() {
         assert_eq!(p.snapshot.features.results.last().unwrap().state, "accepted");
     }
 }
+
+#[test]
+fn expired_settlement_wait_applies_only_the_original_late_receipt() {
+    let body = json!({"operation":"workload.settle","api_version":1,
+        "selection":{"candidate_id":"task-1","evidence":"a".repeat(64)},
+        "project":{"owner":"Project","project":"settlement"}});
+    let request = |body: &Value| features::Request::WorkloadActions(serde_json::from_value(body.clone()).unwrap());
+    let mut p = ready();
+    p.snapshot.features.discover(&json!({"workload_actions":{"version":1,"operations":["workload.settle"]}}));
+    p.feature_request(request(&body), "private").unwrap();
+    let original = p.next;
+    p.response(packet(original, "accepted", "queued")).unwrap();
+    p.pending.get_mut(&original).unwrap().started = Instant::now() - COMPLETION_TIMEOUT - Duration::from_secs(1);
+    assert!(p.expire_completion());
+    let expired = p.snapshot.features.results.iter().find(|r| r.id == original).unwrap();
+    assert_eq!((expired.state.as_str(), expired.phase.as_deref(), expired.code.as_deref()),
+        ("outcome-unknown", Some("queued"), Some("CONTROL_COMPLETION_TIMEOUT")));
+    assert!(p.pending.contains_key(&original), "Runner still owns the admitted request");
+
+    // Another target receives its own request and wait while the first remains unresolved.
+    let mut other = body.clone();
+    other["selection"]["candidate_id"] = json!("task-2");
+    p.feature_request(request(&other), "private").unwrap();
+    let second = p.next;
+    p.response(packet(second, "accepted", "queued")).unwrap();
+    assert!(!p.expire_completion());
+
+    let mut late = packet(original, "accepted", "completed");
+    late["owner_status"] = json!("SUCCESS");
+    late["outcome_unknown"] = json!(false);
+    late["outcome"] = json!("success");
+    late["worktree_absent"] = json!(true);
+    late["task_number"] = json!("1");
+    late["selection"] = body["selection"].clone();
+    // The first target's receipt addressed to the second request is a crossed selection.
+    let mut crossed = late.clone();
+    crossed["request_id"] = json!(second);
+    p.response(late.clone()).unwrap();
+    let results = &p.snapshot.features.results;
+    let settled = results.iter().find(|r| r.id == original).unwrap();
+    assert_eq!((settled.state.as_str(), settled.phase.as_deref(), settled.code.as_deref()),
+        ("accepted", Some("completed"), None));
+    assert!(matches!(&settled.reply, Some(features::Response::WorkloadAction(reply))
+        if reply["task_number"] == "1" && reply["worktree_absent"] == true));
+    let waiting = results.iter().find(|r| r.id == second).unwrap();
+    assert_eq!((waiting.state.as_str(), waiting.reply.is_none()), ("queued", true));
+    assert!(!p.pending.contains_key(&original) && p.pending.contains_key(&second));
+    assert!(p.response(late).is_err(), "a settled request cannot accept a replayed receipt");
+
+    // The second request keeps its exact selection correlation after the first settled.
+    p.response(crossed).unwrap();
+    let crossed = p.snapshot.features.results.iter().find(|r| r.id == second).unwrap();
+    assert_eq!(crossed.state, "outcome-unknown");
+}

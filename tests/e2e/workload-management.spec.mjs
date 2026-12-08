@@ -752,7 +752,7 @@ for (const [action, kind, operation, label, outcome] of [
   }, { starts, outcome });
   await expect(page.locator(`.workload-action-status [data-status="${outcome}"]`)).toBeVisible();
   await page.getByRole('button', { name: 'Management Log' }).click();
-  await expect(page.locator('.workload-log-list [data-status="cancelled"]')).toBeVisible();
+  await expect(page.locator('.workload-log-list > button [data-status="cancelled"]')).toBeVisible();
   expect(await page.evaluate(() => window.fixture.requests.length)).toBe(requestCount);
 });
 
@@ -819,6 +819,140 @@ test('retains exact members and outcomes in simultaneous batches while managemen
   await expect(batchLog.locator('li [data-status]')).toHaveText(['Settled', 'Failed', 'Cancelled']);
   await batchLog.getByRole('button', { name: /bravo/ }).click();
   await expect(page.locator('.workload-log-detail')).toContainText('BRAVO_FAILED');
+});
+
+async function holdHistoryResolution(page) {
+  await page.evaluate(() => {
+    const fixture = window.fixture;
+    const held = new Promise(resolve => { fixture.releaseResolution = resolve; });
+    fixture.reply = async (method, params) => {
+      if (method !== 'actions.resolve') return;
+      const { identity } = params.workload;
+      if (identity === 'delta') await held;
+      const eligible = identity !== 'charlie', reference = { generation: identity };
+      const row = { workload: params.workload, title: identity.toUpperCase(), eligible, reference, ...(eligible
+        ? { delivery: { operation: 'recovery.adopt', fields: { api_version: 1, reference } } }
+        : { unavailable: { status: 'unavailable', code: 'SOURCE_UNAVAILABLE', reason: 'Source is unavailable' } }) };
+      return { outcome: 'success', result: { rows: [row], complete: true, diagnostics: [] } };
+    };
+  });
+}
+
+test('keeps one history batch across candidate resolution, independent decisions and execution', async ({ page }) => {
+  await boot(page);
+  const panel = await mountPanel(page);
+  await seedWorkloads(page);
+  await holdHistoryResolution(page);
+  // Open the log first; the candidate decision dialog is modal.
+  await page.getByRole('button', { name: 'Management Log', exact: true }).click();
+  for (const [index, id] of ['alpha', 'bravo', 'charlie', 'delta'].entries())
+    await workloadRow(page, id).click({ modifiers: index ? ['Control'] : [] });
+  await additional(page, 'Recover');
+  const batches = panel.locator('[data-operation-id^="workload-management:batch:"]');
+  await expect(batches).toHaveCount(1);
+  const batch = batches.first();
+  // Resolved candidates await decisions; only the unavailable candidate is settled.
+  await expect(batch.locator('.operation-target')).toHaveText('1 / 4 settled');
+  await expect(batch).toHaveAttribute('data-status', 'decision');
+  const batchLog = page.locator('.workload-log-batch');
+  await expect(batchLog.locator('li [data-status]')).toHaveText(
+    ['Choose how to continue', 'Choose how to continue', 'Unavailable', 'Finding candidates']);
+  const dialog = page.getByRole('dialog');
+  const decide = async (expected, choose) => {
+    await expect(dialog.locator('.workload-decision-label')).toHaveText(expected);
+    await dialog.getByRole('button', { name: choose, exact: true }).click();
+  };
+  await decide('ALPHA', 'Recover');
+  await decide('BRAVO', 'Close');
+  await decide('CHARLIE', 'Close');
+  await expect(dialog).toHaveCount(0);
+  await batchLog.locator('summary').click();
+  await expect(batch.locator('.operation-target')).toHaveText('2 / 4 settled');
+  await expect(batchLog.locator('li [data-status]')).toHaveText(['Waiting', 'Not selected', 'Unavailable', 'Finding candidates']);
+  const starts = () => page.evaluate(() => window.fixture.actions
+    .filter(event => event.event === 'workload-action-start').map(event => event.payload));
+  const [alpha] = await starts();
+  const update = (id, info) => page.evaluate(({ id, info }) => {
+    window.fixture.updates('workload-action-update', { id, ...info });
+  }, { id, info });
+  // Rejecting the first member's Runner confirmation leaves the held resolution free to proceed.
+  await update(alpha.id, { stage: 'confirmation', runner: 'Runner 1',
+    interaction: { interaction_id: 'alpha-prompt', prompt: 'Recover alpha', actions: ['cancel'] } });
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await update(alpha.id, { stage: 'finished', outcome: 'cancelled' });
+  await page.evaluate(() => window.fixture.releaseResolution());
+  await decide('DELTA', 'Recover');
+  const [, delta] = await starts();
+  await update(delta.id, { stage: 'running', runner: 'Runner 2', requestId: 4 });
+  await expect(batch.locator('.operation-target')).toHaveText('3 / 4 settled');
+  await expect(batch).toHaveAttribute('data-status', 'running');
+  await update(delta.id, { stage: 'finished', outcome: 'recovered' });
+  await expect(batchLog.locator('li [data-status]')).toHaveText(['Cancelled', 'Not selected', 'Unavailable', 'Recovered']);
+  await expect(batch.locator('.operation-target')).toHaveText('4 / 4 settled');
+  await expect(batch).toHaveAttribute('data-status', 'problem');
+  await expect(batches).toHaveCount(1);
+  const requestIds = await page.evaluate(() => [...new Set(window.fixture.panelEvents
+    .map(event => event.payload.requestId).filter(id => !id.startsWith('batch:')))]);
+  expect(requestIds).toHaveLength(4);
+  expect(requestIds).toEqual(expect.arrayContaining([alpha.id, delta.id]));
+  expect(alpha.candidate.delivery.fields.reference).toEqual({ generation: 'alpha' });
+  expect(delta.candidate.delivery.fields.reference).toEqual({ generation: 'delta' });
+  expect(await starts()).toHaveLength(2);
+});
+
+test('applies a late Runner receipt only to its original Force Publish request and batch member', async ({ page }) => {
+  await boot(page);
+  const panel = await mountPanel(page);
+  await page.evaluate(() => {
+    window.fixture.actionRows = ['alpha', 'bravo', 'charlie'].map(identity => ({
+      workload: { kind: 'task-run', identity }, title: identity, eligible: true,
+      delivery: { operation: 'workload.settle', fields: { api_version: 1, selection: { identity } } },
+    }));
+    window.fixture.navigate('settle');
+  });
+  for (const [index, id] of ['alpha', 'bravo', 'charlie'].entries())
+    await workloadRow(page, id).click({ modifiers: index ? ['Control'] : [] });
+  await additional(page, 'Force Publish');
+  const [alpha, bravo, charlie] = await page.evaluate(() => window.fixture.actions.map(event => event.payload.id));
+  const update = (id, info) => page.evaluate(({ id, info }) => {
+    window.fixture.updates('workload-action-update', { id, ...info });
+  }, { id, info });
+  const diagnostic = { failure_code: 'CONTROL_COMPLETION_TIMEOUT', operation: 'workload.settle' };
+  const settled = identity => ({ stage: 'finished', outcome: 'settled', result: { task_number: identity, worktree_absent: true } });
+  await update(alpha, { stage: 'running', runner: 'Runner 1', requestId: 4 });
+  await update(charlie, { stage: 'running', runner: 'Runner 3', requestId: 6 });
+  for (const id of [alpha, charlie])
+    await update(id, { stage: 'finished', outcome: 'outcome_unknown', awaitingReceipt: true, diagnostic });
+  await update(bravo, settled('bravo'));
+  const batch = panel.locator('[data-operation-id^="workload-management:batch:"]');
+  await expect(batch.locator('.operation-target')).toHaveText('3 / 3 settled');
+  await expect(batch).toHaveAttribute('data-status', 'problem');
+  await expect(workloadRow(page, 'bravo')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Management Log', exact: true }).click();
+  await page.locator('.workload-log-list > button[title="alpha"]').click();
+  await expect(page.locator('.workload-log-detail')).toContainText('The original request remains open');
+  await expect(page.locator('.workload-log-detail')).toContainText('CONTROL_COMPLETION_TIMEOUT');
+  // Progress, a different native request and a settled action cannot replace the expired result.
+  await update(alpha, { stage: 'running' });
+  await update(alpha, { ...settled('alpha'), requestId: 99 });
+  await update(bravo, { stage: 'finished', outcome: 'failure' });
+  // Charlie's connection ended without a receipt; its outcome stays unknown and is not announced again.
+  await update(charlie, { stage: 'finished', outcome: 'outcome_unknown', diagnostic });
+  await update(alpha, settled('alpha'));
+  await expect(workloadRow(page, 'alpha')).toHaveCount(0);
+  await expect(workloadRow(page, 'charlie')).toBeVisible();
+  const batchLog = page.locator('.workload-log-batch');
+  await batchLog.locator('summary').click();
+  await expect(batchLog.locator('li [data-status]')).toHaveText(['Settled', 'Settled', 'Outcome unknown']);
+  await expect(batch).toHaveAttribute('data-status', 'problem');
+  await expect(page.locator('.workload-log-detail h3')).toContainText('Settled');
+  await page.locator('.workload-log-list > button[title="charlie"]').click();
+  await expect(page.locator('.workload-log-detail')).toContainText('stopped reporting this result');
+  await update(charlie, settled('charlie'));
+  await page.waitForTimeout(200);
+  await expect(workloadRow(page, 'charlie')).toBeVisible();
+  const notices = await page.evaluate(() => window.fixture.results.map(result => result.outcome).sort());
+  expect(notices).toEqual(['outcome_unknown', 'outcome_unknown', 'settled', 'settled']);
 });
 
 test('cancels a waiting cleanup on the originating Worker using the exact workload', async ({ page }) => {

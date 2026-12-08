@@ -13,7 +13,7 @@ type Request = { method: string; params: object; target?: Selector; identity: st
   requestId?: string; sourceTabName?: string; displayTarget?: string; presentationMethod?: string; root?: string };
 export type Activity = Request & { id: number; time: number; outcome: string; diagnostic?: Diagnostic;
   data?: Json; jobId?: string; workerId?: number; operation?: Operation;
-  queueConfirmed?: boolean; reservations?: Reservation[]; cancelInteraction?: string };
+  queueConfirmed?: boolean; reservations?: Reservation[]; cancelInteraction?: string; awaitingReceipt?: boolean };
 type SelectedAction = { item: Activity; action: Action; candidate: Candidate;
   update: WorkloadActionUpdate; inputPending?: boolean };
 
@@ -56,8 +56,9 @@ export function useWorkloadOperations(onChange?: (change: WorkloadChange) => voi
   const pendingActions = useRef(new Map<string, SelectedAction>());
 
   function publishAction(next: SelectedAction) {
-    const { id, stage } = next.update;
-    if (stage === 'finished') pendingActions.current.delete(id);
+    const { id, stage, awaitingReceipt } = next.update;
+    // An expired local wait keeps the action addressable for its original final receipt.
+    if (stage === 'finished' && !awaitingReceipt) pendingActions.current.delete(id);
     else pendingActions.current.set(id, next);
     setActions(previous => {
       if (stage === 'finished') return [next, ...previous.filter(item => item.update.id !== id && item.update.stage !== 'finished')];
@@ -92,14 +93,20 @@ export function useWorkloadOperations(onChange?: (change: WorkloadChange) => voi
     const subscription = listen<WorkloadActionUpdate>(workloadActionUpdate, ({ payload }) => {
       const current = pendingActions.current.get(payload.id);
       if (!live || !current) return;
+      // After an expired local wait, only the original request's final receipt can follow.
+      const late = current.update.stage === 'finished';
+      if (late && (payload.stage !== 'finished'
+        || (payload.requestId !== undefined && payload.requestId !== current.update.requestId))) return;
       const next = { ...payload, runner: payload.runner ?? current.update.runner,
         requestId: payload.requestId ?? current.update.requestId };
       publishAction({ ...current, update: next, inputPending: false });
       const finished = next.stage === 'finished';
-      record({ ...current.item, outcome: finished ? next.outcome ?? 'outcome_unknown'
-        : next.stage === 'confirmation' ? 'decision_required' : next.stage === 'running' ? 'running' : 'pending',
-        diagnostic: next.diagnostic, data: next.result,
-        cancelInteraction: next.interaction?.actions.includes('cancel') ? next.interaction.interaction_id : undefined }, finished);
+      const outcome = finished ? next.outcome ?? 'outcome_unknown'
+        : next.stage === 'confirmation' ? 'decision_required' : next.stage === 'running' ? 'running' : 'pending';
+      record({ ...current.item, outcome, diagnostic: next.diagnostic, data: next.result,
+        awaitingReceipt: next.awaitingReceipt,
+        cancelInteraction: next.interaction?.actions.includes('cancel') ? next.interaction.interaction_id : undefined },
+      finished && !(late && outcome === current.update.outcome));
       if ((current.action === 'settle' && next.outcome === 'settled') ||
           (current.action === 'recover' && next.outcome === 'recovered')) {
         change.current?.({ kind: 'candidate', action: current.action, key: candidateKey(current.candidate) });

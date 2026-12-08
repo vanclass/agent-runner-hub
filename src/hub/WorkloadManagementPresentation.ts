@@ -81,7 +81,7 @@ export function useWorkloadManagementPresentation(cancel: (requestId: string, to
   }
 
   return { observe, decide, prepareExport, batches: batches.batches, registerBatch: batches.register,
-    abandon: (requestId: string) => send({ requestId }) };
+    settleResolution: batches.settleResolution, abandon: (requestId: string) => send({ requestId }) };
 }
 
 export function useWorkloadManagementFeed(revise: ReviseHubOperation) {

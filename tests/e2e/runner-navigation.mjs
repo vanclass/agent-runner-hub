@@ -126,6 +126,56 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
       }) });
     });
   }
+  for (const ending of ['late receipt', 'lost connection']) {
+    test(`Force Publish keeps its original receipt after the local deadline (${ending})`, async ({ page }) => {
+      await transport(page, undefined, { auto: true, work: true, tray: true });
+      await configure(page);
+      await create(page);
+      await expect.poll(() => page.evaluate(() => window.__nativeFixture.count())).toBe(2);
+      await expect.poll(() => page.evaluate(() => window.__nativeFixture.acknowledgements.some(a => a.id === 'pty-2'))).toBe(true);
+      await workloadPlacementFixture(page, true, 'settle');
+      const { selection } = await startWorkloadPlacement(page, 'settle');
+      const finished = () => page.evaluate(() => window.__workloadPlacement.updates.filter(r => r.stage === 'finished'));
+      // Each step replaces the native receipt for request 7900 on the dispatched tab only.
+      const receipt = (change, extra = {}) => page.evaluate(async ({ change, extra }) => {
+        const { dispatched } = window.__workloadPlacement, fixture = window.__nativeFixture;
+        const { control } = fixture.sessions.get(dispatched.id);
+        const results = control.features.results.filter(result => result.id !== 7900);
+        control.features.results = [...results, { id: 7900, feature: 'workload_actions', operation: 'workload.settle',
+          admission: 'queued', ...change }, ...(extra.other ? [extra.other] : [])];
+        if (extra.runnerSessionId) control.runnerSessionId = extra.runnerSessionId;
+        await fixture.publish(dispatched.id);
+      }, { change, extra });
+      await receipt({ state: 'outcome-unknown', phase: 'queued', code: 'CONTROL_COMPLETION_TIMEOUT', reply: null });
+      await expect.poll(finished).toEqual([expect.objectContaining({ id: 'workload-placement', outcome: 'outcome_unknown',
+        awaitingReceipt: true, diagnostic: expect.objectContaining({ failure_code: 'CONTROL_COMPLETION_TIMEOUT' }) })]);
+      const reply = { selection, outcome: 'success', outcome_unknown: false, owner_status: 'SUCCESS',
+        task_number: '7', worktree_absent: true };
+      // A completed receipt for another request on the same tab cannot settle the original.
+      await receipt({ state: 'outcome-unknown', phase: 'queued', code: 'CONTROL_COMPLETION_TIMEOUT', reply: null }, {
+        other: { id: 7901, feature: 'workload_actions', operation: 'workload.settle', admission: 'queued',
+          state: 'accepted', phase: 'completed', reply },
+        ...(ending === 'lost connection' && { runnerSessionId: 'competing-runner' }),
+      });
+      if (ending === 'late receipt') {
+        await page.waitForTimeout(200);
+        expect(await finished()).toHaveLength(1);
+        await receipt({ state: 'accepted', phase: 'completed', code: null, reply });
+        await expect.poll(finished).toHaveLength(2);
+        expect((await finished())[1]).toMatchObject({ id: 'workload-placement', outcome: 'settled',
+          result: { task_number: '7', worktree_absent: true } });
+        expect((await finished())[1].awaitingReceipt).toBeUndefined();
+      } else {
+        await expect.poll(finished).toHaveLength(2);
+        expect((await finished())[1]).toMatchObject({ outcome: 'outcome_unknown',
+          diagnostic: { failure_code: 'CONTROL_COMPLETION_TIMEOUT' } });
+        expect((await finished())[1].awaitingReceipt).toBeUndefined();
+        await receipt({ state: 'accepted', phase: 'completed', code: null, reply });
+        await page.waitForTimeout(200);
+        expect(await finished()).toHaveLength(2);
+      }
+    });
+  }
   async function publish(page, pty, mode, started = true, outcome = 'succeeded') {
     await page.evaluate(async ({ pty, mode, started, outcome }) => {
       const { terminalWork } = await import('/tests/fixtures/work.ts');

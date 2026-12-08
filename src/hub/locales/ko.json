@@ -212,6 +212,8 @@
     "removed": "삭제됨",
     "alreadyAbsent": "이미 없음",
     "decisionRequired": "계속할 방법 선택",
+    "resolving": "후보 찾는 중",
+    "dismissed": "선택하지 않음",
     "archiveCounts": "{{included}}개 포함 · {{skipped}}개 제외",
     "exportZip": "ZIP 내보내기",
     "cleanSelected": "작업 삭제",
@@ -258,7 +260,8 @@
     "batchSettled": "{{completed}} / {{total}}개 결과 확인",
     "batchCounts": "{{active}}개 진행 중 · {{waiting}}개 대기 중",
     "activeCount": "{{count}}개 처리 중",
-    "uncertain": "요청을 처리한 Runner에서 결과를 확인할 수 없습니다. 후속 작업 전에 해당 작업이나 ZIP을 확인하세요."
+    "uncertain": "요청을 처리한 Runner에서 결과를 확인할 수 없습니다. 후속 작업 전에 해당 작업이나 ZIP을 확인하세요.",
+    "awaitingFinalReceipt": "Hub 대기 시간 안에 Runner의 최종 결과를 받지 못했습니다. 원래 요청은 계속 유지되며, Runner가 최종 결과를 보고하면 이 항목이 갱신됩니다."
   },
   "project": {
     "latestActivity": "프로젝트 최신 활동",

@@ -154,7 +154,7 @@ Native `recovery.rs` validates requests, references, capabilities and final resu
 
 A validated exact-selection reply for incomplete discovery retains the reference and diagnostic without recording a partial adoption. Recovery receipts with ambiguous effects or missing validated replies preserve the previous attempt evidence for reconciliation.
 
-[Workload Management](workload_management.md#selected-actions) uses `recovery.adopt` for Runner-selected recovery, including Subagent Run. Direct adoption admits structured interaction input on its original connection before the successor handoff. Reissue and Settlement expose their separate `workload_actions` capability and return receipts correlated with the original selection. Startup recovery continues to use its connected recovery contract.
+[Workload Management](workload_management.md#selected-actions) uses `recovery.adopt` for Runner-selected recovery, including Subagent Run. Direct adoption admits structured interaction input on its original connection before the successor handoff. Reissue and Settlement expose their separate `workload_actions` capability and return receipts correlated with the original selection. After the local completion deadline, Hub keeps observing an acknowledged action's original receipt as described in [workload outcomes](workload_management.md#progress-results-and-connection-loss). Startup recovery continues to use its connected recovery contract.
 
 Runner's replay arrives on the existing tab's xterm. The `historical_replay` receipt reports the restoration outcome and diagnostics. Ordered OSC 6975 v1 on the PTY supplies the separate evidence for reconciling replay. Its coverage status can describe a gap even when individual placed ranges are usable.
 

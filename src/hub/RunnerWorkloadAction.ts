@@ -11,6 +11,10 @@ import type { RunMode } from './RunnerNavigation';
 
 const terminal = (receipt: FeatureResult) =>
   receipt.phase === 'completed' || ['accepted', 'rejected', 'failure', 'not-sent', 'outcome-unknown'].includes(receipt.state);
+// The native deadline settles only the local wait. An acknowledged request stays pending
+// on its original connection, which applies a later final reply to the same receipt.
+const awaitingFinalReceipt = (receipt: FeatureResult) => receipt.state === 'outcome-unknown'
+  && receipt.phase === 'queued' && receipt.code === 'CONTROL_COMPLETION_TIMEOUT';
 const unknown = { outcome: 'outcome_unknown', diagnostic: { failure_code: 'WORKLOAD_RECEIPT_UNVERIFIED' } };
 const projection = (reply: unknown): StructuredInteraction | undefined =>
   record(reply) && record(reply.interaction) && reply.interaction.state === 'active'
@@ -74,8 +78,12 @@ function resultOf(receipt: FeatureResult, action: WorkloadActionStart['action'])
   return { outcome, diagnostic, result };
 }
 
+export type WorkloadActionResult = Omit<WorkloadActionUpdate, 'id' | 'stage'>;
+
 export class RunnerWorkloadAction {
   private handleInput?: (input: WorkloadActionInput) => void;
+  /** Resolves with the original request's authoritative receipt after its local deadline expired. */
+  finalReceipt?: Promise<WorkloadActionResult | undefined>;
   constructor(private readonly start: WorkloadActionStart,
     private readonly publish: (update: Omit<WorkloadActionUpdate, 'id'>) => void) {}
 
@@ -111,12 +119,13 @@ export class RunnerWorkloadAction {
     const reference = delivery.fields.reference;
     const successor = action === 'recover' && record(reference) && reference.family === 'direct-run'
       ? reference.session_id : undefined;
-    const current = () => {
+    const connected = () => {
       const { runnerSessionId, state, features } = control.snapshot;
-      return ownsTab() && !!id && control.sessionId === id && features?.generation === generation
+      return !!id && control.sessionId === id && features?.generation === generation
         && !control.tabClosing && state !== 'disconnected'
         && (runnerSessionId === initial.runnerSessionId || !!successor && runnerSessionId === successor);
     };
+    const current = () => ownsTab() && connected();
     if (!current())
       return { outcome: 'not_sent', diagnostic: { failure_code: 'WORKLOAD_ACTION_UNSUPPORTED' } };
 
@@ -140,6 +149,15 @@ export class RunnerWorkloadAction {
       if (!current()) return unknown;
       const mode = confirmedMode(result, delivery);
       if (mode) place(mode);
+      if (awaitingFinalReceipt(result)) {
+        // Observe only the original receipt while its connection can still deliver it.
+        // Releasing the tab assignment does not change the request's native correlation.
+        this.finalReceipt = control.when(() => {
+          const late = connected() ? receipt() : undefined;
+          if (!late) return false;
+          return awaitingFinalReceipt(late) || !terminal(late) ? undefined : late;
+        }).then(late => late ? resultOf(late, action) : undefined);
+      }
       return resultOf(result, action);
     };
 

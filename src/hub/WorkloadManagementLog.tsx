@@ -99,7 +99,8 @@ export function WorkloadManagementLog({ log, batches, shown, selected, toggle, s
         <div className="workload-log-detail">
           <h3>{action(item)} <WorkloadStatus status={item.outcome} /></h3>
           <div className="workload-meta"><time>{formatHubTimestamp(item.time)}</time> · {item.identity}</div>
-          {item.outcome === 'outcome_unknown' && <p>{t('workloads.uncertain')}</p>}
+          {item.outcome === 'outcome_unknown' &&
+            <p>{t(item.awaitingReceipt ? 'workloads.awaitingFinalReceipt' : 'workloads.uncertain')}</p>}
           {item.diagnostic && <DiagnosticDetails diagnostic={item.diagnostic} />}
           {item.operation?.position != null && <p>{t('workloads.position', { position: item.operation.position })}</p>}
           {item.operation?.total != null && <p>{item.operation.completed == null
