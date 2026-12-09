@@ -308,6 +308,75 @@ export function registerAccountUsage({ test, expect, transport, configure, creat
     expect(await calls(page)).toHaveLength(2);
   });
 
+  test('a Claude manual refresh sampled before reset leaves the due automatic attempt available', async ({ page }) => {
+    await page.clock.install({ time: Date.UTC(2026, 0, 2) });
+    await transport(page, undefined, { auto: true, work: true, accountUsage: true });
+    await configure(page);
+    await create(page);
+    await advertise(page);
+    const start = await page.evaluate(() => Date.now() + 1000);
+    await page.clock.pauseAt(start);
+    const deadline = (start + 10_000) / 1000;
+    const usage = page.getByRole('region', { name: 'Account Usage' });
+    const meter = usage.getByRole('meter', { name: '5-hour' });
+    const observation = (at, fields) => sample('claude', 'Depleted', (start + at) * 1000, fields);
+    const depleted = { five_hour_remaining_percent: '0', five_hour_resets_at: deadline };
+    await send(page, 'pty-1', observation(0, depleted));
+    await usage.getByRole('button', { name: 'Refresh usage for Depleted' }).click();
+    await expect.poll(() => calls(page)).toHaveLength(1);
+    await page.clock.fastForward(16_000);
+    expect(await calls(page)).toHaveLength(1);
+    await finish(page, 0, 'accepted', { observation: observation(9000, depleted) });
+    await expect.poll(() => calls(page)).toHaveLength(2);
+    await expect(usage.getByText('Refreshing…')).toBeVisible();
+    await expect(meter).toHaveAttribute('aria-valuetext', '0%');
+    await finish(page, 1, 'accepted', { observation: observation(16_000, { five_hour_remaining_percent: '78' }) });
+    await expect(meter).toHaveAttribute('aria-valuetext', '78%');
+    await expect(usage.getByRole('status')).toHaveCount(0);
+    await expect(usage.locator('.account-usage-time')).toHaveCount(0);
+  });
+
+  test('staggered quota windows share only fresh applicable refresh evidence', async ({ page }) => {
+    await page.clock.install({ time: Date.UTC(2026, 0, 2) });
+    await transport(page, undefined, { auto: true, work: true, accountUsage: true });
+    await configure(page);
+    await create(page);
+    await advertise(page);
+    const start = await page.evaluate(() => Date.now() + 1000);
+    await page.clock.pauseAt(start);
+    const usage = page.getByRole('region', { name: 'Account Usage' });
+    const observation = (at, fields) => sample('codex', 'Two Windows', (start + at) * 1000, fields);
+    const unchanged = { five_hour_remaining_percent: '0', weekly_remaining_percent: '25' };
+    await send(page, 'pty-1', observation(0, { ...unchanged,
+      five_hour_resets_at: (start + 10_000) / 1000, weekly_resets_at: (start + 15_000) / 1000 }));
+    await page.clock.fastForward(15_000);
+    await expect.poll(() => calls(page)).toHaveLength(1);
+    await page.clock.fastForward(6000);
+    await finish(page, 0, 'accepted', { observation: observation(19_000, unchanged) });
+    await expect.poll(() => calls(page)).toHaveLength(2);
+    await page.clock.fastForward(4000);
+    await finish(page, 1, 'outcome-unknown');
+    await expect(usage.getByText('Refresh needed')).toBeVisible();
+    await page.clock.fastForward(5999);
+    expect(await calls(page)).toHaveLength(2);
+    await page.clock.fastForward(1);
+    await expect.poll(() => calls(page)).toHaveLength(3);
+    await page.clock.fastForward(4000);
+    expect(await calls(page)).toHaveLength(3);
+    await finish(page, 2, 'accepted', { observation: observation(35_000, unchanged) });
+    await expect(usage.getByText('Refresh needed')).toBeVisible();
+    await page.clock.fastForward(29_999);
+    expect(await calls(page)).toHaveLength(3);
+    await page.clock.fastForward(1);
+    await expect.poll(() => calls(page)).toHaveLength(4);
+    await finish(page, 3, 'accepted', { observation: observation(65_000, {
+      five_hour_remaining_percent: '86', weekly_remaining_percent: '93',
+    }) });
+    await expect(usage.getByRole('meter', { name: '5-hour' })).toHaveAttribute('aria-valuetext', '86%');
+    await expect(usage.getByRole('meter', { name: 'Weekly' })).toHaveAttribute('aria-valuetext', '93%');
+    await expect(usage.getByRole('status')).toHaveCount(0);
+  });
+
   test('simultaneous windows share requests and exhaust retries independently of other accounts', async ({ page }) => {
     await page.clock.install({ time: Date.UTC(2026, 0, 2) });
     await transport(page, undefined, { auto: true, work: true, accountUsage: true });
@@ -372,6 +441,58 @@ export function registerAccountUsage({ test, expect, transport, configure, creat
     await page.clock.fastForward(120_000);
     expect(await calls(page)).toHaveLength(6);
   });
+
+  for (const previous of ['recovered', 'exhausted']) {
+    test(`an overdue deadline starts its own quota cycle after the previous one has ${previous}`, async ({ page }) => {
+      await page.clock.install({ time: Date.UTC(2026, 0, 2) });
+      await transport(page, undefined, { auto: true, work: true, accountUsage: true });
+      await configure(page);
+      await create(page);
+      await advertise(page);
+      const start = await page.evaluate(() => Date.now() + 1000);
+      await page.clock.pauseAt(start);
+      const usage = page.getByRole('region', { name: 'Account Usage' });
+      const observation = (at, fields) => sample('claude', 'Rolling', at * 1000, fields);
+      const depleted = { five_hour_remaining_percent: '0', five_hour_resets_at: (start + 10_000) / 1000 };
+      await send(page, 'pty-1', observation(start, depleted));
+      const delays = previous === 'exhausted' ? [15_000, 10_000, 30_000, 60_000] : [15_000];
+      for (const [index, delay] of delays.entries()) {
+        await page.clock.fastForward(delay);
+        await expect.poll(() => calls(page)).toHaveLength(index + 1);
+        if (previous === 'exhausted') {
+          await finish(page, index, 'failure');
+          await expect(usage.getByText(index === 3 ? 'Refresh failed' : 'Refresh needed')).toBeVisible();
+        } else {
+          await finish(page, index, 'accepted', { observation: observation(start + 15_000, {
+            five_hour_remaining_percent: '84',
+          }) });
+          await expect(usage.getByRole('status')).toHaveCount(0);
+        }
+      }
+      const afterPrevious = await page.evaluate(() => Date.now());
+      await send(page, 'pty-1', observation(afterPrevious + 1, { five_hour_resets_at: depleted.five_hour_resets_at }));
+      await page.clock.fastForward(120_000);
+      expect(await calls(page)).toHaveLength(delays.length);
+      const now = await page.evaluate(() => Date.now());
+      const overdue = observation(now, { five_hour_remaining_percent: '0', five_hour_resets_at: (now - 6000) / 1000 });
+      if (previous === 'exhausted') {
+        await usage.getByRole('button', { name: 'Refresh usage for Rolling' }).click();
+        await expect.poll(() => calls(page)).toHaveLength(delays.length + 1);
+        await finish(page, delays.length, 'accepted', { observation: overdue });
+      } else {
+        await send(page, 'pty-1', overdue);
+      }
+      const automatic = delays.length + (previous === 'exhausted' ? 1 : 0);
+      await expect.poll(() => calls(page)).toHaveLength(automatic + 1);
+      await expect(usage.getByText('Refreshing…')).toBeVisible();
+      await expect(usage.getByRole('meter')).toHaveAttribute('aria-valuetext', '0%');
+      await finish(page, automatic, 'accepted', { observation: observation(now + 1, {
+        five_hour_remaining_percent: '76', five_hour_resets_at: null,
+      }) });
+      await expect(usage.getByRole('meter')).toHaveAttribute('aria-valuetext', '76%');
+      await expect(usage.getByRole('status')).toHaveCount(0);
+    });
+  }
 
   test('account usage refreshes exact accounts during active Runner work and keeps credit expiry separate', async ({ page }) => {
     await page.clock.install({ time: Date.UTC(2026, 0, 2) });

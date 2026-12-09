@@ -65,8 +65,7 @@ export class AccountUsageOperations {
     for (const [key, state] of this.refreshes) {
       if (!keys.has(key) && !state.pending) this.refreshes.delete(key);
     }
-    const now = Date.now();
-    for (const account of accounts) this.entry(usageKey(account)).quotas.observe(account.observations, now);
+    for (const account of accounts) this.entry(usageKey(account)).quotas.observe(account.observations);
     this.schedule();
   };
 
@@ -146,6 +145,7 @@ export class AccountUsageOperations {
     const currentAtStart = this.store.getSnapshot().find(candidate => usageKey(candidate) === key) ?? account;
     const startedAt = Date.now();
     const quotaWasDue = state.quotas.needsRefresh(startedAt);
+    const finishQuotaRefresh = state.quotas.startRefresh(startedAt);
     const expiry = creditExpiry(currentAtStart);
     if (expiry !== undefined && expiry <= startedAt) state.attemptedCreditExpiries.add(expiry);
     state.connection = connection;
@@ -155,9 +155,10 @@ export class AccountUsageOperations {
         const success = result.state === 'accepted' && this.store.receive(observation, account.installationRoot);
         const completedAt = Date.now();
         const observedAt = success && record(observation) && typeof observation.observed_at_unix_us === 'number'
-          ? observation.observed_at_unix_us / 1000 : completedAt;
-        if (expiry !== undefined && expiry <= observedAt) state.attemptedCreditExpiries.add(expiry);
-        state.quotas.refreshFinished(completedAt, success);
+          ? observation.observed_at_unix_us / 1000 : undefined;
+        if (expiry !== undefined && expiry <= (observedAt ?? completedAt)) state.attemptedCreditExpiries.add(expiry);
+        const fields = record(observation) && record(observation.observations) ? observation.observations : undefined;
+        finishQuotaRefresh(completedAt, success, observedAt, fields);
         const current = this.store.getSnapshot().find(candidate => usageKey(candidate) === key);
         const quotaReconciled = quotaWasDue && !state.quotas.needsRefresh(completedAt);
         state.failedAt = success || quotaReconciled ? undefined : current;
