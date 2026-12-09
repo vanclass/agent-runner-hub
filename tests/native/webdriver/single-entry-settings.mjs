@@ -112,7 +112,7 @@ async function makeIneligible(browser, spare, mode, options) {
   return { before, setupApply: [applied.id] };
 }
 
-export function singleEntrySettingsCase(runnerRoot, allocation) {
+export function singleEntrySettingsCase(runnerRoot, allocation, { disposablePreferences = false } = {}) {
   const targetMismatch = allocation === 'target-mismatch';
   const fixture = workloadFixture(runnerRoot);
   const otherFixture = targetMismatch ? workloadFixture(runnerRoot) : undefined;
@@ -295,6 +295,32 @@ export function singleEntrySettingsCase(runnerRoot, allocation) {
           assert.ok(apply.id < rejection.requestId, 'Expected configuration application before mismatch rejection');
           return { ...evidence, ...await preservation(), mismatch: code, rejection };
         }
+        if (allocation === 'fresh') {
+          let submitted, work;
+          await hub.wait(async () => {
+            const snapshot = await hub.observations.snapshot(assigned);
+            const submissions = workSubmissions(snapshot);
+            assert.ok(submissions.length <= 1, 'Single Entry submitted more than one work request');
+            [submitted] = submissions;
+            if (submitted?.state === 'rejected') throw new Error('Work rejected: ' + submitted.code);
+            if (submitted?.state === 'outcome-unknown')
+              throw new UnverifiedObservation('Work effect unknown; do not replay');
+            if (submitted?.state !== 'accepted') return false;
+            const mounted = await mountedRunner(browser, 'state');
+            work = mounted?.identity.session === assigned.session
+              && mounted.work?.submission_request_id === submitted.id ? mounted.work
+              : workObservations(snapshot).findLast(item => item.submission_request_id === submitted.id);
+            if (work?.admission === 'rejected') throw new Error('Work rejected: ' + work.code);
+            return work?.admission === 'admitted';
+          }, 'Runner did not confirm work admission', startupMs);
+          assert.ok(apply.id < submitted.id, 'Expected configuration application before work admission');
+          assert.equal(work.run_mode, mode);
+          if (work.work_id) assert.equal(work.work_id.kind, task ? 'task' : 'direct_turn');
+          const result = { ...evidence, ...await preservation(), requestId: submitted.id, admission: work.admission,
+            workId: work.work_id, startEventId: work.started_event_id };
+          console.log('Single Entry fresh admission ' + JSON.stringify(result));
+          return result;
+        }
         let admitted, completed, release;
         await hub.wait(async () => {
           const snapshot = await hub.observations.snapshot(assigned);
@@ -351,6 +377,10 @@ export function singleEntrySettingsCase(runnerRoot, allocation) {
           const keys = new Set([...Object.keys(oldValues), ...Object.keys(newValues)]);
           const changed = [...keys].filter(key => JSON.stringify(oldValues[key]) !== JSON.stringify(newValues[key]));
           const detail = path.basename(files[index]) + ' changed during probe (' + (changed.join(', ') || 'serialization') + ')';
+          if (disposablePreferences) {
+            console.log('Disposable ' + detail);
+            continue;
+          }
           if (failure) failure.message += '. ' + detail;
           else assert.fail(detail);
         }

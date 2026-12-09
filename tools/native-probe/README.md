@@ -128,10 +128,10 @@ then stop at the dispatch boundary before admitting work. Work start, completion
 and execution release remain unverified in that case. Direct-family work uses a
 usable saved Direct Root only when that mode is exercised.
 
-With contained settlement, each probe checks that settings application precedes
-work admission, that canonical work starts and completes successfully, and that
-execution releases. The probes verify unrelated Runner settings and saved
-preferences in both cases.
+With contained notifications, the fresh probe checks that settings application
+precedes Runner work admission on the newly allocated connection. The promotion
+probe also checks successful work completion and execution release. Both probes
+verify the settings and absence of work on unassigned connections.
 
 `video-reference-input` uses the installed Runner and its startup account.
 Pass `--attachment-video <absolute fixture MP4 path>`. The probe stages a video
