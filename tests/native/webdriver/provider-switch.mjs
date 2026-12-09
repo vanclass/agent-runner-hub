@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { defineNativeCase, BlockedPrerequisite, UnverifiedObservation } from '../../../tools/native-probe/case.mjs';
-import { startupMs } from '../../../tools/native-probe/limits.mjs';
+import { startupMs, subagentCompletionMs } from '../../../tools/native-probe/limits.mjs';
 import { HubActions } from './hub-actions.mjs';
 import { readyInstalledHub, visibleConnection, ownedConnection, inspectRequest, inspection, planRequest, receiptEvidence, stopWatching } from './runner-flow.mjs';
 import { executionReleased, workSubmissions } from './runner-observations.mjs';
@@ -502,81 +502,75 @@ async function observeDestination(hub, snapshot, active, reservation, destinatio
       throw new UnverifiedObservation('Runner reservation settlement: ' + JSON.stringify(settlements));
     return settlements.every(result => result?.outcome === 'completed')
       && view.observation.selection.agent_id === destination && view.observation.selection.model === model
+      && (await hub.dom.state(trigger(1)))?.text === providerLabels[destination]
       && (await hub.dom.state(trigger(2)))?.text === profile_name
       && (await hub.dom.state(trigger(3)))?.text === model;
-  }, 'Committed Provider, Account and Model were not observed after release', 2 * startupMs);
+  }, 'Committed Provider, Account and Model were not observed after release', subagentCompletionMs);
+  await hub.dom.click(trigger(1));
+  await hub.wait(() => hub.dom.state(choice.replace('.quick-option', '.quick-option[aria-current="true"]')),
+    'Committed Provider was not selected when Quick Settings reopened');
+  await hub.dom.key('.quick-popover', 'Escape');
   return { provider: destination, reservationReceipt: reservation.id, accountReceipt: apply.id,
-    modelReceipt: tuning.id, model, frozen: true, settlements };
+    modelReceipt: tuning.id, model, frozen: true, settlements, menuAfterCompletion: true };
 }
 
-async function confirmProviderReservation(hub, connection, snapshot, destination) {
+async function confirmProviderReservation(hub, snapshot, destination) {
   const continuation = '.quick-feedback button';
   await hub.wait(() => hub.dom.state(continuation), 'Runner Provider consent continuation unavailable');
+  const before = Math.max(0, ...(await snapshot()).results.map(result => result.id));
   await hub.dom.click(continuation);
-  let opened;
-  await hub.wait(async () => {
-    const state = await snapshot();
-    opened = state.results.findLast(result => result.command === '/provider' && result.phase === 'completed'
-      && result.state === 'accepted' && result.ownerStatus === 'OPENED');
-    return !!opened || !!await hub.dom.state('.quick-interaction');
-  }, 'Runner did not expose the Provider foreground operation');
-  if (opened) {
-    console.log('Runner completed the Provider command at opening ' + JSON.stringify({
-      command: opened.id, ownerStatus: opened.ownerStatus,
-    }));
-    const observe = async predicate => {
-      let view;
-      await hub.wait(async () => {
-        view = (await interaction(hub, connection, { operation: 'interaction.observe' })).interaction;
-        return view?.state === 'active' && predicate(view);
-      }, 'The Runner-owned Provider interaction did not become selectable');
-      return view;
-    };
-    const respond = (view, action, choice) => interaction(hub, connection, {
-      operation: 'interaction.respond', interaction_id: view.interaction_id, action,
-      ...(choice && { choice_id: choice.choice_id }),
-    });
-    const providerChoice = view => view.choices.find(choice => choice.label === providerLabels[destination] && choice.enabled);
-    const menu = await observe(providerChoice);
-    await respond(menu, 'select', providerChoice(menu));
-    const yes = view => view.choices.find(choice => ['Yes', '예'].includes(choice.label) && choice.enabled);
-    const confirmation = await observe(view => view.kind === 'confirmation' && yes(view));
-    await respond(confirmation, 'confirm', yes(confirmation));
-    await respond(await observe(providerChoice), 'back');
-  }
-  const choose = labels => hub.wait(() => hub.browser.execute(labels => {
-    const choice = [...document.querySelectorAll('.quick-interaction button')].find(button =>
-      !button.disabled && labels.includes(button.firstChild?.textContent.trim()));
-    choice?.click();
-    return !!choice;
-  }, labels), 'Runner interaction choice unavailable: ' + labels.join(' / ')).catch(async error => {
-    const state = await snapshot();
-    const commands = state.results.filter(result => result.command === '/provider')
-      .map(({ id, phase, state, code, ownerStatus }) => ({ id, phase, state, code, ownerStatus }));
-    const interactions = state.features.results.filter(result => result.feature === 'interaction')
-      .map(({ id, operation, state, code, reply }) => ({ id, operation, state, code,
-        interaction: reply?.interaction?.state, choices: reply?.interaction?.choices?.map(({ label, enabled }) => ({ label, enabled })) }));
-    throw new UnverifiedObservation(error.message + ' ' + JSON.stringify({ commands, interactions,
-      active: state.observation.attention.foreground_interaction_active }));
-  });
-  if (!opened) {
-    await choose([providerLabels[destination]]);
-    await choose(['Yes', '예']);
-  }
-  await hub.wait(async () => (await snapshot()).observation.session_config?.reserved_provider === destination,
-    'Runner did not register the confirmed Provider reservation');
-  if (!opened) await choose(['Back']);
   let command;
   await hub.wait(async () => {
+    command = (await snapshot()).results.find(result => result.id > before && result.command === '/provider');
+    return !!command;
+  }, 'Hub did not issue the Provider foreground command');
+  const commandId = command.id;
+  const outstanding = async stage => {
+    const current = (await snapshot()).results.find(result => result.id === commandId);
+    assert.ok(['sending', 'queued', 'pending-interaction'].includes(current?.state) && current.phase !== 'completed',
+      'Provider command settled during ' + stage + ': ' + JSON.stringify(current));
+    return { stage, state: current.state, phase: current.phase };
+  };
+  const pending = [await outstanding('preparation')];
+  const choose = async (stage, labels) => {
+    await hub.wait(() => hub.browser.execute(labels => {
+      const choice = [...document.querySelectorAll('.quick-interaction button')].find(button =>
+        !button.disabled && labels.includes(button.firstChild?.textContent.trim()));
+      if (!choice) {
+        [...document.querySelectorAll('.runner-quick-settings button')].find(button =>
+          !button.disabled && button.textContent === 'Refresh Runner interaction')?.click();
+      }
+      return !!choice;
+    }, labels), 'Runner interaction choice unavailable: ' + labels.join(' / ')).catch(async error => {
+      const state = await snapshot();
+      const command = state.results.find(result => result.id === commandId);
+      const interactions = state.features.results.filter(result => result.feature === 'interaction')
+        .map(({ id, operation, state, code, reply }) => ({ id, operation, state, code,
+          interaction: reply?.interaction?.state, choices: reply?.interaction?.choices?.map(({ label, enabled }) => ({ label, enabled })) }));
+      throw new UnverifiedObservation(error.message + ' ' + JSON.stringify({ command, interactions,
+        active: state.observation.attention.foreground_interaction_active }));
+    });
+    pending.push(await outstanding(stage));
+    await hub.browser.execute(labels => [...document.querySelectorAll('.quick-interaction button')]
+      .find(button => !button.disabled && labels.includes(button.firstChild?.textContent.trim())).click(), labels);
+  };
+  await choose('menu selection', [providerLabels[destination]]);
+  await choose('confirmation', ['Yes', '예']);
+  await hub.wait(async () => (await snapshot()).observation.session_config?.reserved_provider === destination,
+    'Runner did not register the confirmed Provider reservation');
+  await choose('menu closure', ['Back']);
+  await hub.wait(async () => {
     const state = await snapshot();
-    command = state.results.findLast(result => result.command === '/provider' && result.phase === 'completed');
-    return !state.observation.attention.foreground_interaction_active && command?.state === 'accepted';
+    command = state.results.find(result => result.id === commandId);
+    return !state.observation.attention.foreground_interaction_active && command?.phase === 'completed';
   }, 'Runner Provider confirmation did not settle');
-  return { command: command.id, route: opened ? 'runner-interaction' : 'quick-settings',
-    ...(opened && { openingOwnerStatus: opened.ownerStatus }) };
+  assert.equal(command.state, 'accepted', JSON.stringify(command));
+  assert.equal(command.ownerStatus, 'SUCCESS', JSON.stringify(command));
+  assert.equal(command.settingsChangeCount, 1, JSON.stringify(command));
+  return { command, pending };
 }
 
-async function observeReservation(hub, connection, original, destination) {
+async function observeReservation(hub, connection, destination) {
   const snapshot = () => hub.observations.snapshot(connection);
   const popover = '.quick-popover';
   const trigger = field => '.quick-grid > button:nth-child(' + field + ')';
@@ -584,7 +578,8 @@ async function observeReservation(hub, connection, original, destination) {
   await hub.wait(async () => !(await hub.field('provider'))?.disabled
     && await hub.observations.active().then(view => view?.fresh && !view.controlBusy),
   'Quick Settings were unavailable before starting the test Turn');
-  await hub.draft('runner', 'For this read-only acceptance Turn, wait 75 seconds using local shell sleep, then reply VERIFIED_RESERVATION. Modify no files.');
+  await hub.draft('runner', 'For this read-only acceptance Turn, run the PowerShell command Start-Sleep -Seconds 75 once, '
+    + 'then reply VERIFIED_RESERVATION. This is the entire task. Do not inspect or modify any files.');
   await hub.submit('runner');
   let active;
   await hub.wait(async () => {
@@ -597,18 +592,12 @@ async function observeReservation(hub, connection, original, destination) {
   await hub.dom.click(trigger(1));
   await hub.dom.click(choice);
   const reservation = await reservationReceipt(hub, snapshot, 'session_config.reserve_provider', 0, true);
-  if (reservation.code === 'CONFIG_CONFIRMATION_REQUIRED') {
-    assert.ok(reservation.reply.required_confirmations.includes('release_provider_context_in_runner_terminal'));
-    const confirmation = await confirmProviderReservation(hub, connection, snapshot, destination);
-    console.log('Provider reservation confirmed ' + JSON.stringify({ provider: destination,
-      rejectedRequest: reservation.id, ...confirmation }));
-    return { ...await observeDestination(hub, snapshot, active, reservation, destination, trigger, choice),
-      confirmation };
-  }
-  assert.equal(reservation.reply.current_agent_id, original);
-  assert.equal(reservation.reply.reserved_provider, destination);
-  assert.equal(reservation.reply.reservation_outcome, 'registered');
-  return await observeDestination(hub, snapshot, active, reservation, destination, trigger, choice);
+  assert.equal(reservation.code, 'CONFIG_CONFIRMATION_REQUIRED');
+  assert.ok(reservation.reply.required_confirmations.includes('release_provider_context_in_runner_terminal'));
+  const confirmation = await confirmProviderReservation(hub, snapshot, destination);
+  console.log('Provider reservation confirmed ' + JSON.stringify({ provider: destination,
+    rejectedRequest: reservation.id, ...confirmation }));
+  return { ...await observeDestination(hub, snapshot, active, reservation, destination, trigger, choice), confirmation };
 }
 
 export function providerReservationCase(runnerRoot, directRoot) {
@@ -670,7 +659,7 @@ export function providerReservationCase(runnerRoot, directRoot) {
           const { observation } = await snapshot();
           return observation.run_mode === directMode && sameInstallation(observation.context_location?.path ?? '', root);
         }, 'Owned Runner did not confirm the selected Direct Root');
-        return await observeReservation(hub, connection, original, destination);
+        return await observeReservation(hub, connection, destination);
       } finally {
         try { await stopWatching(browser); }
         finally {

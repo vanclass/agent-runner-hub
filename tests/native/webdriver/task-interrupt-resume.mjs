@@ -332,10 +332,27 @@ async function activeQuickSettings(hub, connection, observe, waitFor, before, sa
     return choice.label;
   };
   const targetStep = step => step.setting === 'target';
+  assert.ok(next.execution.workflow_kind === 'task' && next.target.owner === 'Project');
+  const declineStart = await lastId();
+  const declinedLabel = await chooseOtherTarget();
+  const targetDeclined = await reservationReceipt(browser, hub, connection, targetStep,
+    { after: declineStart, answer: 'no' });
+  assert.equal(targetDeclined.operation, 'session_config.confirm_reservation');
+  assert.equal(targetDeclined.code, 'CONFIG_CONFIRMATION_DECLINED', JSON.stringify(targetDeclined));
+  const declined = (await observe()).observation;
+  assert.deepEqual(declined.target, next.target);
+  assert.deepEqual(declined.selection, next.selection);
+  assert.deepEqual(declined.session_config.pending_settings, next.session_config.pending_settings);
+  assert.equal((await markers('location')).reserved, false);
+
   const targetStart = await lastId();
   const targetLabel = await chooseOtherTarget();
-  // TaskRun retains no Direct, Target conversation or Brief context, so Runner registers without consent.
+  assert.equal(targetLabel, declinedLabel);
+  const carryOverWarning = 'Any conversation retained from this TaskRun will carry over to the selected Target.';
+  await hub.wait(async () => (await hub.dom.state('.quick-interaction [data-role="warning"]'))?.text.includes(carryOverWarning),
+    'Runner did not present consent for a continuation this TaskRun can create');
   const targetReservation = await reservationReceipt(browser, hub, connection, targetStep, { after: targetStart });
+  assert.equal(targetReservation.confirmed, true, 'Target reservation did not use Runner consent');
   async function updateMode(label, outcome) {
     const after = await lastId();
     await openMenu('mode');
@@ -379,19 +396,20 @@ async function activeQuickSettings(hub, connection, observe, waitFor, before, sa
   }, 'No authoritative settlement for the registered reservations', subagentCompletionMs);
   for (const action of Object.values(actions)) assert.equal(action.run_phase, 'released');
   assert.equal(actions.mode.settlement.outcome, 'completed', JSON.stringify(actions.mode));
-  // Runner owns the Target outcome; the Hub must present exactly what it settled.
-  const targetSettled = actions.target.settlement;
+  assert.equal(actions.target.settlement.outcome, 'completed', JSON.stringify(actions.target));
   let settled;
   await waitFor(s => executionReleased(s) && (settled = s).observation.run_mode === 'issue-run'
     && s.observation.selection.reasoning_effort === effort.label, 'Settled Runner settings were not committed');
   assert.equal(settled.observation.selection.service_tier, tier);
-  const workspaceBound = settled.observation.target.binding_state === 'bound' && settled.observation.target.owner === 'Workspace';
-  assert.equal(workspaceBound, targetSettled.outcome === 'completed' && actions.target.settings.target === 'workspace',
-    'Committed Target does not match its settlement: ' + JSON.stringify({ target: settled.observation.target, action: actions.target }));
+  assert.equal(actions.target.settings.target, 'workspace');
+  assert.equal(settled.observation.target.binding_state, 'bound');
+  assert.equal(settled.observation.target.owner, 'Workspace');
+  const committedTargetLabel = settled.observation.context_location?.label;
+  assert.ok(committedTargetLabel, 'Runner did not publish the committed Target label');
   assert.deepEqual(unrelated(settled.observation), unrelated(before), 'Unrelated Runner settings changed');
   await hub.wait(async () => {
     const mode = await markers('mode'), location = await markers('location');
-    return mode.text === 'Issue Run' && !mode.reserved && !location.reserved
+    return mode.text === 'Issue Run' && location.text === committedTargetLabel && !mode.reserved && !location.reserved
       && (await markers('reasoning')).text === effort.label;
   }, 'Hub did not present the settled settings');
   const settledPresentation = { mode: await markers('mode'), location: await markers('location'),
@@ -399,8 +417,7 @@ async function activeQuickSettings(hub, connection, observe, waitFor, before, sa
   const feedback = await browser.execute(() => [...document.querySelectorAll('.runner-quick-settings .quick-feedback')]
     .map(node => node.textContent));
   assert.ok(feedback.includes('Run Mode reservation applied.'), JSON.stringify(feedback));
-  if (targetSettled.outcome === 'failed') assert.ok(feedback.includes('Project / Target reservation failed ('
-    + targetSettled.evidence + ').'), JSON.stringify(feedback));
+  assert.ok(feedback.includes('Project / Target reservation applied.'), JSON.stringify(feedback));
   let saved;
   await hub.wait(async () => {
     saved = await mountedRunner(browser, 'hub-selections', connection.session);
@@ -413,8 +430,13 @@ async function activeQuickSettings(hub, connection, observe, waitFor, before, sa
   const retained = new Set((await observe()).features.results.map(r => r.id));
   for (const id of applies.map(r => r.id).concat(targetReservation.id, modeReservation.id))
     assert.ok(retained.has(id), 'Originating Runner receipt was not retained: ' + id);
+  console.log('TaskRun Target reserved and committed:', JSON.stringify({
+    targetDeclined, targetReservation, settlement: actions.target.settlement,
+    pending: pendingPresentation.location, committed: settledPresentation.location, menusAfterCompletion: 7,
+  }));
   return { frozenBefore, activeTarget: active.target, effort: effort.label, tier, second,
-    requests: requests.map(receiptSummary), nextPresentation, targetLabel, targetReservation, modeReservation,
+    requests: requests.map(receiptSummary), nextPresentation, targetLabel, targetDeclined, carryOverWarning,
+    targetReservation, modeReservation,
     pendingPresentation, actions, settled: { runMode: settled.observation.run_mode, target: settled.observation.target,
       selection: settled.observation.selection }, unrelated: unrelated(settled.observation), settledPresentation,
     feedback, savedBefore, saved, modeUpdates, menusAfterCompletion: 7 };
