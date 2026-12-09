@@ -7,6 +7,7 @@ import { HubActions } from './hub-actions.mjs';
 import { commandMs } from '../../../tools/native-probe/limits.mjs';
 import { readyInstalledHub, visibleConnection, stopWatching } from './runner-flow.mjs';
 import { mountedRunner } from './mounted-runner.mjs';
+import { prepareRunnerToast, verifyRunnerToast } from './desktop-work-toasts.mjs';
 import { bundledSoundNames, fixtureWav, readBundledSound } from '../../fixtures/notification-audio.mjs';
 
 function addedName(bundled) {
@@ -70,10 +71,11 @@ export const notificationSoundEventsCase = runnerRoot => defineNativeCase({
     const added = addedName(bundled);
     const files = (await list(browser)).sort();
     assert.deepEqual(files, [added, ...bundled].sort());
-    const playback = await exerciseHubPlayback(browser, runnerRoot, added, bundled).finally(() => stopWatching(browser));
+    const { playback, taskAttention } = await exerciseHubPlayback(browser, runnerRoot, added, bundled)
+      .finally(() => stopWatching(browser));
     assert.ok(playback.duration > 0 && playback.elapsed >= playback.duration && playback.state === 'running',
       'Event playback must run through the full sound buffer');
-    return { files, playback, eventSource: 'simulated Work observation in the mounted Runner', selector: 'preview and select',
+    return { files, playback, taskAttention, eventSource: 'controlled observations in the mounted Runner', selector: 'preview and select',
       audibleOutput: 'not exercised (muted graph)' };
   },
 });
@@ -85,9 +87,28 @@ async function exerciseHubPlayback(browser, runnerRoot, added, bundled) {
   await browser.execute(observePlayback, true);
   const playback = index => browser.execute(i => window.notificationProbe.playbacks[i], index);
 
+  await selectSound(browser, hub, 'workCompleted', added, bundled, () => playback(0));
+  assert.equal(await mountedRunner(browser, 'notification-probe', { session, generation }), true);
+  await hub.wait(() => playback(1), 'Event sound did not finish in the WebView', commandMs);
+  const result = { playback: await playback(1) };
+  if (process.platform !== 'win32') return result;
+
+  await selectSound(browser, hub, 'userRequest', added, bundled, () => playback(2));
+  const popup = await prepareRunnerToast(browser, hub, 'background', true);
+  const tabName = await browser.execute(() => document.querySelector('.runner-row.active .runner-name').textContent);
+  const phases = [['MERGE_REQUIRED', false], ['MERGE_REQUIRED', true], ['MERGE_REQUIRED', true],
+    ['REVALIDATION_REQUIRED', false], ['VALIDATING', false], ['REPAIR_EXHAUSTED', false]];
+  assert.equal(await mountedRunner(browser, 'notification-attention-probe', { session, generation, phases }), true);
+  await hub.wait(() => playback(3), 'Request sound did not finish in the WebView', commandMs);
+  const card = await verifyRunnerToast(browser, popup, { tabName, heading: 'User Request' });
+  assert.equal(await browser.execute(() => window.notificationProbe.starts), 4);
+  return { ...result, taskAttention: { phases, card, playback: await playback(3) } };
+}
+
+async function selectSound(browser, hub, category, added, bundled, preview) {
   await hub.settings.openMenu('work');
   await hub.dom.click('[data-menu-item="notification-sounds"]');
-  await hub.dom.click('[data-menu-item="workCompleted"]');
+  await hub.dom.click(`[data-menu-item="${category}"]`);
   const dialog = '.notification-sound-selector[open]';
   const findOption = () => browser.execute(name => {
     const options = [...document.querySelectorAll('.notification-sound-selector[open] [role="option"]')];
@@ -101,23 +122,22 @@ async function exerciseHubPlayback(browser, runnerRoot, added, bundled) {
     '.notification-sound-selector[open] [role="option"][aria-selected="true"]')?.textContent), 'Silent');
   const option = await findOption();
   await hub.dom.click(`${dialog} [role="option"]:nth-child(${option})`);
-  await hub.wait(() => playback(0), 'Selector preview did not finish in the WebView', commandMs);
+  await hub.wait(preview, 'Selector preview did not finish in the WebView', commandMs);
   await hub.dom.click(dialog + ' .notification-sound-select');
   await hub.wait(() => browser.execute(() => !document.querySelector('.notification-sound-selector[open]')),
     'Select did not close the selector', commandMs);
-  assert.equal(await browser.execute(() => JSON.parse(localStorage.getItem('agent-runner-hub.preferences.v1') ?? '{}')
-    .notificationSounds?.workCompleted), added);
-  assert.equal(await mountedRunner(browser, 'notification-probe', { session, generation }), true);
-  await hub.wait(() => playback(1), 'Event sound did not finish in the WebView', commandMs);
-  return playback(1);
+  assert.equal(await browser.execute(category => JSON.parse(localStorage.getItem('agent-runner-hub.preferences.v1') ?? '{}')
+    .notificationSounds?.[category], category), added);
+  if (await hub.dom.state('.application-menu-shield')) await hub.dom.click('.application-menu-shield');
 }
 
 export function observePlayback(muted) {
   const playbacks = [];
-  window.notificationProbe = { playbacks };
+  const probe = window.notificationProbe = { playbacks, starts: 0 };
   const prototype = AudioBufferSourceNode.prototype;
   const start = prototype.start;
   prototype.start = function (...args) {
+    probe.starts++;
     const context = this.context, started = context.currentTime, duration = this.buffer.duration;
     const activated = navigator.userActivation.hasBeenActive;
     const hasSignal = !muted && this.buffer.getChannelData(0).some(sample => sample !== 0);

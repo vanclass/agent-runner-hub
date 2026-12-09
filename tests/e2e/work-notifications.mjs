@@ -714,6 +714,66 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     ]);
   });
 
+  test('Task Run requests require independent attention during merge and repair', async ({ page }) => {
+    await exportTransport(page, transport);
+    await page.addInitScript(audio => {
+      localStorage.setItem('agent-runner-hub.preferences.v1', JSON.stringify({
+        version: 1, language: 'en', theme: 'light', singleEntry: {}, desktopWorkPopups: true,
+        notificationSounds: { userRequest: 'request.wav' },
+      }));
+      const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
+      window.requestSounds = [];
+      native.invoke = (command, args) => {
+        if (command === 'list_notification_sounds') return Promise.resolve(['request.wav']);
+        if (command !== 'read_notification_sound') return invoke(command, args);
+        window.requestSounds.push(args.name);
+        return Promise.resolve(Uint8Array.from(audio).buffer);
+      };
+    }, [...fixtureWav()]);
+    await configure(page);
+    await create(page);
+    const id = await activeFixtureSession(page);
+    const observe = (lifecycle_state, attention) => page.evaluate(async ({ id, lifecycle_state, attention }) => {
+      const f = window.__nativeFixture, session = f.sessions.get(id);
+      const observation = session.control.observation;
+      session.feature.config.current.run_mode = 'task-run';
+      observation.execution = { ...observation.execution, lifecycle_state, workflow_kind: 'task' };
+      observation.attention = { ...observation.attention, ...attention };
+      await f.publish(id);
+    }, { id, lifecycle_state, attention });
+    const cards = () => page.evaluate(() => window.exportFixture.cards.map(card => card.heading));
+    const sounds = () => page.evaluate(() => window.requestSounds);
+    const expectRequests = count => expect.poll(async () => [await cards(), await sounds()])
+      .toEqual([Array(count).fill('User Request'), Array(count).fill('request.wav')]);
+    await observe('PUBLICATION_CONVERGING');
+    await observe('MERGE_REQUIRED', { foreground_interaction_active: true });
+    await observe('MERGE_REQUIRED', { foreground_interaction_active: false });
+    await observe('MERGE_REQUIRED', { restart_confirmation_required: true });
+    await expectRequests(1);
+    await observe('MERGE_REQUIRED');
+    await page.evaluate(async id => {
+      const f = window.__nativeFixture, session = f.sessions.get(id);
+      Object.assign(session, { subscription: null, incomplete: true });
+      await f.publish(id);
+      Object.assign(session, { subscription: 2, incomplete: false });
+      await f.publish(id);
+    }, id);
+    await observe('MERGE_REQUIRED');
+    await expectRequests(1);
+
+    await observe('REVALIDATION_REQUIRED', { restart_confirmation_required: false });
+    await observe('VALIDATING');
+    await observe('REPAIRING_WITH_CHILD');
+    await observe('REVALIDATING_AFTER_REPAIR');
+    await observe('REPAIR_EXHAUSTED');
+    await observe('TASK_SUSPENDED', { suspension_status: 'active', awaiting_user_command_reason: 'task_suspended' });
+    await observe('AWAITING_USER_COMMAND', { suspension_status: 'inactive', awaiting_user_command_reason: '' });
+    await observe('AWAITING_USER_COMMAND', { awaiting_user_command_reason: 'authentication_recovery' });
+    await expectRequests(2);
+    await observe('INTERACTIVE_READY', { awaiting_user_command_reason: '', account_setup_required: true });
+    await expectRequests(3);
+  });
+
   test('TaskRun interruption notification follows each suspension and keeps its own click action', async ({ page }) => {
     await exportTransport(page, transport);
     await configure(page);

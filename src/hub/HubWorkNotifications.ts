@@ -41,8 +41,7 @@ function userRequest(attempt: WorkAttempt | undefined, observation: RunnerObserv
     return { scope, keys: ['restart_confirmation'] };
   if (execution.lifecycle_state === 'AWAITING_USER_COMMAND'
     && ['authentication_recovery', 'model_recovery', 'capacity_exhausted'].includes(reason)) return { scope, keys: [reason] };
-  if (scope === 'task-run' && ['REPAIR_EXHAUSTED', 'MERGE_REQUIRED'].includes(execution.lifecycle_state))
-    return { scope, keys: [execution.lifecycle_state] };
+  // Task lifecycle progress and retained recovery states do not establish a user request.
   if (!reason && !attention.foreground_interaction_active && attention.suspension_status === 'inactive') return { scope, keys: [] };
 }
 

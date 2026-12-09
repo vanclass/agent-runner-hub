@@ -128,6 +128,22 @@ export function mountedRunner(browser, operation, argument) {
           };
           return true;
         }
+        case 'notification-attention-probe': {
+          const { control } = session, snapshot = control.snapshot;
+          if (identity.session !== argument.session || snapshot.features?.generation !== argument.generation
+            || !control.observationFresh) return false;
+          for (const [lifecycle_state, restart_confirmation_required] of argument.phases) {
+            const observation = snapshot.observation;
+            control.receive({ kind: 'snapshot', snapshot: { ...snapshot, observation: {
+              ...observation, run_mode: 'task-run',
+              execution: { ...observation.execution, lifecycle_state },
+              attention: { ...observation.attention, restart_confirmation_required },
+            } } });
+            if (control.snapshot.observation?.execution.lifecycle_state !== lifecycle_state) return false;
+          }
+          control.receive({ kind: 'snapshot', snapshot });
+          return true;
+        }
         case 'notification-probe': {
           const control = session.control;
           if (identity.session !== argument.session || control.snapshot.features?.generation !== argument.generation
