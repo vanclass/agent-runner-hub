@@ -109,6 +109,9 @@ const reviewFields: Readonly<Record<string, MessageKey>> = {
   scm: 'project.reviewFields.scm',
   repository: 'project.reviewFields.repository',
   versioning: 'project.reviewFields.versioning',
+  enabled: 'project.reviewFields.enabled',
+  baseline: 'project.reviewFields.baseline',
+  automatic_classification_mode: 'project.reviewFields.automatic_classification_mode',
   build_release: 'project.reviewFields.build_release',
   feature_access: 'project.reviewFields.feature_access',
   recovered_pending: 'project.reviewFields.recovered_pending',
@@ -127,6 +130,10 @@ const reviewFields: Readonly<Record<string, MessageKey>> = {
   value: 'project.reviewFields.value',
 };
 
+export function reviewFieldLabel(key: string): MessageKey | undefined {
+  return Object.hasOwn(reviewFields, key) ? reviewFields[key] : undefined;
+}
+
 export function Review({ value, settingLabels, localizeFields }: {
   value: Json; settingLabels?: Record<string, string>; localizeFields?: boolean;
 }) {
@@ -136,10 +143,11 @@ export function Review({ value, settingLabels, localizeFields }: {
   if (value && typeof value === 'object') {
     const label = typeof value.setting_id === 'string' && settingLabels &&
       Object.hasOwn(settingLabels, value.setting_id) && settingLabels[value.setting_id];
-    return <dl>{Object.entries(value).map(([key, item]) => <div key={key}>
-      <dt>{localizeFields && Object.hasOwn(reviewFields, key) ? t(reviewFields[key]) : key.replaceAll('_', ' ')}</dt>
-      <dd>{child(key === 'display_name' && label ? label : item)}</dd>
-    </div>)}</dl>;
+    return <dl>{Object.entries(value).map(([key, item]) => {
+      const heading = localizeFields && reviewFieldLabel(key);
+      return <div key={key}><dt>{heading ? t(heading) : key.replaceAll('_', ' ')}</dt>
+        <dd>{child(key === 'display_name' && label ? label : item)}</dd></div>;
+    })}</dl>;
   }
   return <>{typeof value === 'string' ? value : value == null ? '—' : JSON.stringify(value)}</>;
 }

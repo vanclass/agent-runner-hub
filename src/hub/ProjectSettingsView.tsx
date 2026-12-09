@@ -16,7 +16,7 @@ const display = (value: Json | undefined) => value == null ? '—'
 const rowControl = (id: string) => `[data-entry-id="${CSS.escape(id)}"] :is(input, button, select):enabled`;
 const actionControl = '.management-input :is(input, select, textarea, button):enabled';
 
-function hierarchyDepth(entry: SettingsEntry, entries: SettingsEntry[]) {
+export function hierarchyDepth(entry: SettingsEntry, entries: SettingsEntry[]) {
   const seen = new Set([entry.id]);
   let parent = entry.parent_id;
   while (parent && !seen.has(parent)) {
@@ -30,6 +30,21 @@ function inlineType(entry: SettingsEntry) {
   const field = entry.field;
   if (!field || field.protected || !['scalar', 'rename', 'browse'].includes(entry.kind)) return;
   if (field.type === 'string' || field.type === 'integer' || field.type === 'number') return field.type;
+}
+
+export function ScalarInput({ type, onValue, inputRef, ...props }: Omit<React.ComponentProps<'input'>, 'type' | 'onChange'> & {
+  inputRef?: React.Ref<HTMLInputElement>;
+  type: string; onValue: (value: string) => void;
+}) {
+  return <input {...props} ref={inputRef} type={type === 'string' ? 'text' : 'number'}
+    step={type === 'integer' ? 1 : type === 'number' ? 'any' : undefined}
+    onChange={event => onValue(event.target.value)} />;
+}
+
+export function ChoiceInput({ type, onSelect, ...props }: Omit<React.ComponentProps<'input'>, 'type' | 'onChange' | 'onSelect'> & {
+  type: 'radio' | 'checkbox'; onSelect: (checked: boolean) => void;
+}) {
+  return <input {...props} type={type} onChange={event => onSelect(event.target.checked)} />;
 }
 
 export function InputAction({ action, disabled, edit, retained, remember, inputId = 'project-setting-input' }: {
@@ -124,13 +139,26 @@ function InlineSetting({ type, label, value, pickedPath, optional, disabled, set
       setIssue(true);
     } else if (text !== accepted) set(value);
   }}>
-    <input aria-label={label} type={type === 'string' ? 'text' : 'number'} value={text}
-      step={type === 'integer' ? 1 : type === 'number' ? 'any' : undefined}
+    <ScalarInput aria-label={label} type={type} value={text}
       required={type !== 'string' && !optional} disabled={disabled}
-      onChange={event => { setIssue(false); onChange(); setText(event.target.value); }} />
+      onValue={value => { setIssue(false); onChange(); setText(value); }} />
     {issue && <small role="alert">{t('project.invalidValue')}</small>}
     <button type="submit" disabled={disabled || text === accepted}>{t('project.submit')}</button>
   </form>;
+}
+
+export function SettingDependencies({ dependencies, label = id => id }: {
+  dependencies: NonNullable<NonNullable<SettingsEntry['field']>['dependencies']>;
+  label?: (id: string) => string;
+}) {
+  const { t } = useHubTranslation();
+  return <ul className="management-dependencies">
+    <li>{t('project.parentSetting')}: {label(dependencies.parent_setting)}</li>
+    {dependencies.requires.length > 0 && <li>{t('project.requires')}: {dependencies.requires.map(label).join(', ')}</li>}
+    {dependencies.conflicts.length > 0 && <li>{t('project.conflicts')}: {dependencies.conflicts.map(label).join(', ')}</li>}
+    {dependencies.exclusive && <li>{t('project.exclusive')}</li>}
+    {dependencies.creation_only && <li>{t('project.creationOnly')}</li>}
+  </ul>;
 }
 
 function Row({ entry, view, disabled, edit, browse, pickerPending, pickedPath, invalidate }: {
@@ -164,20 +192,13 @@ function Row({ entry, view, disabled, edit, browse, pickerPending, pickedPath, i
       {!entry.state_text && entry.expanded != null && !field?.protected && field?.value != null &&
         <small>{display(field.value)}</small>}
       {!entry.state_text && entry.kind === 'status' && label !== entry.label && <small>{entry.label}</small>}
-      {dependencies && <ul className="management-dependencies">
-        <li>{t('project.parentSetting')}: {dependencies.parent_setting}</li>
-        {dependencies.requires.length > 0 && <li>{t('project.requires')}: {dependencies.requires.join(', ')}</li>}
-        {dependencies.conflicts.length > 0 && <li>{t('project.conflicts')}: {dependencies.conflicts.join(', ')}</li>}
-        {dependencies.exclusive && <li>{t('project.exclusive')}</li>}
-        {dependencies.creation_only && <li>{t('project.creationOnly')}</li>}
-      </ul>}
+      {dependencies && <SettingDependencies dependencies={dependencies} />}
     </div>
     <div className="settings-controls">
     {type ? <InlineSetting type={type} label={label} value={field?.value} pickedPath={pickedPath} optional={field?.optional}
       disabled={locked} set={set} onChange={invalidate} />
     : entry.kind === 'toggle' && typeof boolean === 'boolean'
-      ? <input type="checkbox" aria-label={label} checked={boolean} disabled={locked}
-          onChange={event => set(event.target.checked)} />
+      ? <ChoiceInput type="checkbox" aria-label={label} checked={boolean} disabled={locked} onSelect={set} />
       : entry.kind === 'choice' && !!field?.choices?.length
         ? <select aria-label={label} disabled={locked}
             value={field.choices.findIndex(value => JSON.stringify(value) === JSON.stringify(field.value))}
@@ -186,8 +207,8 @@ function Row({ entry, view, disabled, edit, browse, pickerPending, pickedPath, i
             {field.choices.map((value, index) => <option key={index} value={index}>{display(value)}</option>)}
           </select>
         : typeof entry.selected === 'boolean' && entry.parent_id
-          ? <input type="radio" name={entry.parent_id} aria-label={label} checked={entry.selected} disabled={locked}
-              onChange={() => entryAction(entry, view, edit)} />
+          ? <ChoiceInput type="radio" name={entry.parent_id} aria-label={label} checked={entry.selected} disabled={locked}
+              onSelect={() => entryAction(entry, view, edit)} />
         : !browseOnly && (entry.enabled || entry.kind === 'disabled')
           ? <button type="button" className={entry.id === 'review' ? 'settings-review-trigger' : undefined}
               disabled={locked || (entry.id === 'apply' && !view.review_id)}

@@ -1,0 +1,39 @@
+# Session Report
+
+## 1. Task Info
+- Task Number: 618
+- Task Title: Modernize the Hub Project Registration Wizard
+- Task Title (KR): Hub 프로젝트 등록 마법사 개선
+- Summary: Use inline configuration controls and readable Review sections across the shared registration wizard, and correlate failure activity with the originating request.
+- Summary (KR): 공통 프로젝트 등록 마법사에 인라인 설정 컨트롤과 읽기 쉬운 검토 화면을 적용하고 실패 정보를 해당 요청에 연결한다.
+
+## 2. Work Plan
+- Trace Runner-projected field and action capabilities against the Hub Settings controls and registration settlement path.
+- Present typed fields, grouped choices, disclosure, and nested settings using the projected semantics. Flush staged inputs against the current interaction before navigation and preserve recovery and protected-input flows.
+- Improve Review and correlate registration activity, result, and log access with the actual request or operation.
+- Update the affected specification and verify renderer behavior and the disposable Windows Runner workflows. Record each stage and each outstanding Task 617 observation separately.
+
+## 3. Work Summary
+- The registration wizard uses the Settings scalar, radio, checkbox, hierarchy, and dependency presentation helpers. Registration retains its own staged input, native picker, interaction, and submission ownership. Project Type uses grouped radios. SCM shows repository and branch inputs and disclosed transport and visibility options. Add-ons and Link Version Management show the projected controls and child depth.
+- Runner remains the source of truth for accepted values and phase availability. The Hub buffers native text and numeric inputs, then settles each available edit through the advertised continuation before using a navigation action. Protected inputs and recovery decisions stay in their existing domain interactions.
+- Registration Review renders projected New Project sections and organizes Link and Reconnect values under localized headings. Activity displays the originating request failure or exact admitted operation and offers the corresponding evidence actions. Field feedback marks the place to correct an input.
+- Updated the existing Project Management implementation specification and extended its renderer and Windows probes. Applied the AgentRunnerHub project policy index and its Runner information retrieval policy.
+
+## 4. Validation Evidence
+- Project Information and the original Product Display Name symptom. The Windows WebView2 input case passed typing, selection replacement, clearing, and the Project Name placeholder on Runner 6673. Actual keyboard blockage did not reproduce. Its original cause remains unestablished. The renderer fixture passed actual browser paste and clearing. Paste in the Windows Hub remains unverified.
+- Renderer. All 40 focused Project Management checks passed in the final serial run. They cover nested numeric input, typed settlement before navigation, pending scalar rejection and correction, focus restoration, browser keyboard and paste, file and directory selection and cancellation through the picker bridge fixture, protected and consequential interaction routes, Settings regressions, and request versus operation diagnostics. TypeScript, Vite, the Windows native build, and both locale catalogs passed. Renderer results are under `test-results/web-app/796e2676-1191-4a11-b5a3-daa8942e0d53`.
+- Windows on installed Runner 6673. The actual Hub completed Link and detached Reconnect, including an edited Link version baseline retained after revisiting its page. The Link folder rejected invalid and empty submissions, retained the field, and accepted correction. Both long cases then stopped in the fixture because it waited for a mutation after clicking the already-selected General radio. The fixture now changes Type before asserting its settled result. The separate Windows cancellation case passed. These observations are under `temp/native-probe/a4c315ea-814b-4127-a74c-6b6d681f38c5`.
+- Project Type and SCM on Runner 6670. The actual Hub changed Project Type, showed the React checkbox at depth two after opening Frameworks, and retained the selected type on a revisit. It exercised visibility and transport radio choices using projected disclosure and used the protected password control with a disposable value. In the run under `temp/native-probe/23911996-6954-429e-9756-40c3931f4c94`, saving the SCM branch retained scroll through exact settlement. Focus fell to the document body. The final Windows flow passed both the branch scroll and focus assertions and retained the repository and branch values after a revisit.
+- Add-ons, Version Management and Review on Runner 6670. The final Windows flow retained the Add-ons Version Management checkbox and the Link version baseline across revisits. New Project Review rendered multiple projected sections and retained the edited display and organization names. New Project, Link and detached Reconnect completed after explicit Review execution through the actual Runner with disposable projects and local Git. Successful New Project activity cleared silently. Evidence is under `temp/native-probe/649a1980-d935-4dec-bd4a-080138d46ad3/project-registration-flows`.
+- Delayed Review and admitted failure on Runner 6670. A disposable Git peer delayed and rejected the New Project push. The actual Hub retained the Review DOM and content bounds at a 74.4-pixel page scroll position with execution disabled. The same partial attempt exposed Check Result and Open Log and produced the matching native indicator, notification and Hub Log entry. The process and profile owners released their resources. See `temp/native-probe/649a1980-d935-4dec-bd4a-080138d46ad3/project-management-partial`.
+- Focus regression. The renderer test added for the disappearing inline Submit button passed in `test-results/web-app/442864b8-708e-4baf-a204-f7d5fb968866`. That aggregate run exceeded its 120-second limit, with two page-load timeouts and 16 passing cases.
+- Runner protocol. On 6673, direct Link navigation and exact Link cancellation passed. New Project Review failed in Runner while resolving the missing English message key `project.setting.project.scm.git.management_mode.label`. The pending New recovery test also received `PROJECT_MANAGEMENT_PHASE_UNAVAILABLE` when returning to Project Information. Both exact New Project protocol checks passed in a disposable checkout of Runner 6670, the revision used by Task 617.
+- Comparison fixture. The Windows comparison used detached Runner revision `a12d11f00fa632018304c2c758b9fc11ccae9512` with the existing managed Python runtime and disposable profiles. Tool policy rejected removal of the comparison checkout, which remains at `temp/runner-6670-618`.
+- Native limits. The background WebView probe operates WebView controls. Direct Windows file and folder dialog selection and cancellation and Windows clipboard paste remain unverified. Pre-admission request error correlation was exercised with renderer transport fixtures. Fields without a projected native selection keep their domain-owned input action. Current Runner scalar rows use invoke/submit. Direct numeric assignment was covered with a projected continuation in the renderer fixture.
+
+## 5. User Verification Message
+- The Windows Hub completed reviewed New Project, Link and detached Reconnect on Runner 6670. Runner 6673 still has the New Project Review and pending-recovery limits listed above. Product Display Name accepted typing, replacement and clearing in Windows. Native clipboard paste and OS dialog selection and cancellation remain unverified.
+
+<!-- TASK_END_RUNTIME_METADATA_BEGIN -->
+artifact_ref_json: {"repository_namespace":"project-d095b183621fc82fa74029d3","task_number":"618","task_workload_id":"185c3314d5ee4b739ebba7376fc0fa7b"}
+<!-- TASK_END_RUNTIME_METADATA_END -->

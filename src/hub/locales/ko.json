@@ -261,8 +261,15 @@
     "awaitingFinalReceipt": "Hub 대기 시간 안에 Runner의 최종 결과를 받지 못했습니다. 원래 요청은 계속 유지되며, Runner가 최종 결과를 보고하면 이 항목이 갱신됩니다."
   },
   "project": {
+    "reviewProjectInformation": "프로젝트 정보",
+    "optionsFor": "{{field}} 옵션",
     "enterPath": "경로 입력",
     "reviewFields": {
+      "enabled": "사용",
+      "baseline": "버전 기준값",
+      "automatic_classification_mode": "자동 분류 방식",
+      "backend": "백엔드",
+      "details": "추가 세부 정보",
       "status": "상태",
       "state": "상태",
       "selected_package": "선택한 패키지",

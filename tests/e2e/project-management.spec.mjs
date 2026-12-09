@@ -317,6 +317,9 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
               if (method === 'registration.back') throw Error('Unexpected parent Back');
               const returning = method === 'registration.navigate' && destination === 1 && interactive === 'link-wizard';
               if (method === 'registration.set') {
+                if (requestFailure === 'field') return response(undefined, 'rejected', {
+                  failure_code: 'FIELD_REQUEST_REJECTED', actual_result: 'The field is no longer editable.',
+                });
                 view = { ...view, entries: view.entries.map(entry => entry.id === params.action_id
                   ? { ...entry, field: { ...entry.field, value: params.value } } : entry) };
               } else if (params.action_id === '__folder_path__') {
@@ -333,6 +336,12 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
                   entries.unshift(row('option', 'Example option', { kind: 'toggle', field: {
                     id: 'option', type: 'boolean', editable: true, value: false, continuation: 'registration.set',
                   } }));
+                  entries.unshift(row('profile', 'Profile', { kind: 'status' }),
+                    row('limits', 'Limits', { parent_id: 'profile', kind: 'status' }),
+                    row('count', 'Count: 4', {
+                      kind: 'scalar', parent_id: 'limits', semantic_label: 'Count',
+                      field: { id: 'count', type: 'integer', value: 4, editable: true, continuation: 'registration.set' },
+                    }));
                 }
                 if (returning) view = { ...view, project_folder: 'accepted-folder' };
                 view = { ...view, phase, screen: phase, entries, user_action: undefined, navigation: phases() };
@@ -482,6 +491,12 @@ for (const outcome of ['rejected', 'unsent', 'unverified']) {
     const [failure] = (await latest()).requestFailures;
     expect(failure.operationId).toBeUndefined();
     await expect(page.locator('[data-operation-id]')).toHaveCount(0);
+    const activity = page.locator('.project-registration-activity');
+    await expect(activity).toHaveAttribute('data-request-id', /.+/);
+    await expect(activity.getByRole('button', { name: 'Open log' })).toHaveCount(0);
+    await activity.getByRole('button', { name: 'Check result' }).click();
+    await expect(page.locator('.project-operation-screen')).toContainText(failure.code);
+    await page.locator('.project-operation-screen').getByRole('button', { name: 'Back' }).click();
     await page.evaluate(id => window.managementFixture.navigate(id), failure.requestNoticeId);
     const panel = page.locator('[data-request-diagnostic]');
     await expect(panel).toBeFocused();
@@ -619,8 +634,10 @@ test('inline information retains staged edits and resumes after the rejected fie
   await next.click();
   await expect(name).toBeFocused();
   await expect(name).toHaveAttribute('aria-invalid', 'true');
-  await expect(page.locator('[data-entry-id="__project_id__"]').getByLabel('Actual result'))
-    .toHaveText('Use a valid Project Name.');
+  await expect(page.locator('[data-entry-id="__project_id__"]').getByLabel('Actual result')).toHaveCount(0);
+  await page.locator('.project-registration-activity').getByRole('button', { name: 'Check result' }).click();
+  await expect(page.locator('.project-operation-screen').getByLabel('Actual result')).toHaveText('Use a valid Project Name.');
+  await page.locator('.project-operation-screen').getByRole('button', { name: 'Back' }).click();
   await expect(organization).toHaveValue('Retained organization');
   expect(await mutations()).toHaveLength(2);
   await name.fill('Fixed');
@@ -697,6 +714,54 @@ test('assigns a projected registration field with its typed continuation', async
     method === 'registration.set' || params.action_id === 'option'))).toEqual([
     ['registration.set', { draft_id: 'draft', interaction_id: 'step-1', action_id: 'option', value: true }],
   ]);
+});
+
+test('stages a nested numeric setting and submits it before sidebar navigation', async ({ page }) => {
+  await openManagement(page, 'new-wizard');
+  await show(page, 'new');
+  await page.getByRole('button', { name: 'Continue', exact: true }).click();
+  const count = page.getByRole('spinbutton', { name: 'Count', exact: true });
+  await expect(count).toHaveValue('4');
+  await expect(page.locator('[data-entry-id="count"]')).toHaveAttribute('data-depth', '2');
+  await count.fill('12');
+  const requests = () => page.evaluate(() => window.managementFixture.requests.filter(([method]) =>
+    ['registration.set', 'registration.navigate'].includes(method)));
+  expect(await requests()).toHaveLength(0);
+  await page.locator('[data-phase="new_project_information"]').click();
+  await expect(page.locator('[data-phase="new_project_information"]')).toHaveAttribute('aria-current', 'step');
+  expect(await requests()).toEqual([
+    ['registration.set', { draft_id: 'draft', interaction_id: 'step-1', action_id: 'count', value: 12 }],
+    ['registration.navigate', { draft_id: 'draft', interaction_id: 'step-2', phase_id: 'new_project_information' }],
+  ]);
+});
+
+test('a pre-admission field rejection supersedes previous registration activity', async ({ page }) => {
+  await openManagement(page, 'new-wizard', false, 'field');
+  await show(page, 'new');
+  await page.getByRole('button', { name: 'Continue', exact: true }).click();
+  const count = page.getByRole('spinbutton', { name: 'Count', exact: true });
+  await count.fill('12');
+  await count.press('Enter');
+  const activity = page.locator('.project-registration-activity');
+  await expect(activity).toHaveAttribute('data-operation-outcome', 'rejected');
+  expect(await activity.getAttribute('data-operation-id')).toBeNull();
+  await expect(activity.getByRole('button', { name: 'Open log' })).toHaveCount(0);
+  await expect(count).toHaveValue('12');
+  await activity.getByRole('button', { name: 'Check result' }).click();
+  await expect(page.locator('.project-operation-screen')).toContainText('FIELD_REQUEST_REJECTED');
+});
+
+test('returns focus to an inline field when its Submit button disappears', async ({ page }) => {
+  await openManagement(page, 'new-wizard');
+  await show(page, 'new');
+  await page.getByRole('button', { name: 'Continue', exact: true }).click();
+  const count = page.getByRole('spinbutton', { name: 'Count', exact: true });
+  const submit = page.getByRole('button', { name: 'Submit', exact: true });
+  await count.fill('12');
+  await submit.click();
+  await expect(submit).toHaveCount(0);
+  await expect(count).toBeFocused();
+  await expect(count).toHaveValue('12');
 });
 
 test('continues with the accepted Link folder after a direct visit', async ({ page }) => {
@@ -1020,6 +1085,7 @@ test('keeps an interrupted attempt unverified and opens Link recovery without mu
   await expect(page.locator('[data-operation-id="attempt"]')).toHaveAttribute('data-operation-outcome', 'unverified');
   await page.getByRole('button', { name: 'Connect to Runner' }).click();
   await show(page, 'reconnect');
+  await page.locator('.project-registration-activity').getByRole('button', { name: 'Check result' }).click();
   await expect(page.getByText('Recommended next action · Choose a detached registration.', { exact: true })).toBeVisible();
   await show(page, 'link');
   await expect(page.getByText('Pending Project found')).toBeVisible();

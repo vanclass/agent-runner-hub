@@ -37,9 +37,11 @@
   border: 1px solid var(--border); border-radius: 50%; font-variant-numeric: tabular-nums; box-sizing: border-box; }
 .project-steps [data-completed='true'] .project-step-number { color: var(--running); }
 .project-registration-content > * { max-width: 740px; }
+.project-registration-content { overflow-anchor: none; }
 .project-registration-content .management-review + .management-review { margin-top: 8px; }
 .project-registration .management-entry { flex-direction: row; }
-.project-screens .project-registration-entry { display: grid; justify-content: stretch; gap: 4px; }
+.project-screens .project-registration-entry { display: grid; justify-content: stretch; gap: 4px;
+  padding-inline-start: min(calc(var(--settings-depth) * 1rem), 22%); }
 .project-registration-entry > button { justify-self: start; }
 .project-registration-entry[data-kind='expand'] > button { width: 100%; font-weight: 600; background: var(--toolbar); }
 .project-registration-entry :is(button, input) { max-width: 100%; box-sizing: border-box; }
@@ -49,6 +51,16 @@
 .project-field > div { display: flex; gap: 8px; }
 .project-field input { flex: 1; min-width: 0; }
 .project-choice { display: flex; align-items: center; gap: 8px; }
+.registration-choice-group { list-style: none; }
+.registration-choice-group fieldset { min-width: 0; border: 0; padding: 0; margin: 0; }
+.registration-choice-group .management-entries { margin: 0; }
+.registration-choice-legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.registration-review { display: grid; gap: 8px; }
+.registration-review dl { margin-block: 0; }
+.registration-review dt { font-weight: 600; }
+.registration-review dd { margin-inline-start: 0; }
+.registration-review dd:empty { display: none; }
+.registration-review dl > div + div { margin-top: 5px; }
 .project-registration-activity { flex: none; block-size: 3em; box-sizing: border-box; padding: 0 12px;
   display: flex; align-items: center; flex-wrap: wrap; gap: 0 8px; overflow: auto; }
 .project-registration-activity > p { margin: 0; }

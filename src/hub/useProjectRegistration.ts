@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import type { HubLanguage } from './preferences';
-import { HubError, msg } from './i18n';
+import { errorText, HubError, msg, type HubText } from './i18n';
 import {
   managementRequest, type Diagnostic, type Operation, type ProjectJobUpdate, type RegistrationAccepted, type RegistrationKind,
   type RegistrationView,
@@ -18,6 +18,10 @@ export type RegistrationSettlement = {
   view?: RegistrationView; operation?: Operation; outcome?: string; diagnostic?: Diagnostic;
 };
 
+export type RegistrationRequestActivity = {
+  id: string; outcome: string; diagnostic?: Diagnostic; issue?: HubText; noticeId?: string;
+};
+
 export function sameRegistrationInteraction(a: RegistrationView | undefined, b: RegistrationView) {
   return a?.draft_id === b.draft_id && a.workerId === b.workerId && a.interaction_id === b.interaction_id;
 }
@@ -26,7 +30,7 @@ export function useProjectRegistration(language: HubLanguage) {
   const locale = useRef(language);
   locale.current = language;
   const [views, setViews] = useState<Partial<Record<RegistrationEntryPoint, RegistrationView>>>({});
-  const [uncertain, setUncertain] = useState(false);
+  const [requests, setRequests] = useState<Partial<Record<RegistrationEntryPoint, RegistrationRequestActivity>>>({});
   const current = useRef(views);
   const lost = useRef(new Set<number>()).current;
   const [refreshing, setRefreshing] = useState(false);
@@ -48,18 +52,32 @@ export function useProjectRegistration(language: HubLanguage) {
     for (const kind of Object.keys(current.current) as RegistrationEntryPoint[]) {
       const view = current.current[kind];
       if (view?.workerId !== workerId || view.closed) continue;
-      if (view.busy) setUncertain(true);
       keep(kind);
     }
   }
 
-  async function open(kind: RegistrationEntryPoint) {
-    const reply = await managementRequest<RegistrationView>('registration.open', { kind, language: locale.current });
+  function requestActivity(kind: RegistrationEntryPoint, activity?: RegistrationRequestActivity) {
+    setRequests(current => ({ ...current, [kind]: activity }));
+  }
+
+  function requestFailed(kind: RegistrationEntryPoint, jobId: string, error: unknown) {
+    const failure = error && typeof error === 'object' ? error : {};
+    const id = 'request_id' in failure && typeof failure.request_id === 'string' ? failure.request_id : jobId;
+    const outcome = 'kind' in failure && failure.kind === 'cancelled' ? 'cancelled'
+      : 'unsent' in failure && failure.unsent ? 'unsent' : 'unverified';
+    requestActivity(kind, { id, outcome, issue: errorText(error) });
+  }
+
+  async function open(kind: RegistrationEntryPoint, jobId: string) {
+    requestActivity(kind, { id: jobId, outcome: 'running' });
+    const reply = await managementRequest<RegistrationView>('registration.open', { kind, language: locale.current }, undefined, jobId);
     if (!lost.has(reply.workerId) && reply.result) {
       if (reply.result.intent !== kind) throw new HubError(msg('project.registrationUnavailable'));
       if (kind === 'unlink') unlinkRefreshDeferred.current = false;
       keep(kind, { ...reply.result, workerId: reply.workerId, inputIdentity: reply.result.interaction_id });
     }
+    requestActivity(kind, reply.outcome === 'success' ? undefined
+      : { id: reply.id || jobId, outcome: reply.outcome, diagnostic: reply.diagnostic });
     return reply;
   }
 
@@ -104,7 +122,6 @@ export function useProjectRegistration(language: HubLanguage) {
       return { reply, active, operationId: admitted?.operation_id };
     } catch (error) {
       if (!(error && typeof error === 'object' && 'unsent' in error && error.unsent)) {
-        setUncertain(true);
         keep(kind);
       }
       throw error;
@@ -176,7 +193,7 @@ export function useProjectRegistration(language: HubLanguage) {
     keep(kind, { ...previous, ...result, workerId: previous.workerId });
   }
 
-  return { views, uncertain, disconnect, open, send, settle, refreshRejected, refreshUnlink, refreshing, entryForDraft, localize,
+  return { views, requests, requestActivity, requestFailed, disconnect, open, send, settle, refreshRejected, refreshUnlink, refreshing, entryForDraft, localize,
     unlinkRefreshDeferred: () => unlinkRefreshDeferred.current,
     currentView: (kind: RegistrationEntryPoint) => current.current[kind] };
 }

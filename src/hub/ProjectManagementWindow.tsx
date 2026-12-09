@@ -55,8 +55,13 @@ export function ProjectManagement() {
   const interrupted = !currentDraft && page !== 'management' ? [...operations].reverse().find(attempt =>
     attempt.binding?.entryPoint === page && attempt.operation.outcome === 'unverified') : undefined;
   const registrationOperation = registration?.operation_id && registrationKey(registration.workerId, registration.operation_id);
-  const registrationActivity = (registrationOperation ? model.observer.attempts.get(registrationOperation) : undefined)
-    ?? interrupted;
+  const request = page === 'management' ? undefined : model.registrationRequests[page];
+  const notice = request?.noticeId ? model.observer.requestIssues.get(request.noticeId) : undefined;
+  const registrationRequest = request?.noticeId ? (notice && { ...request, diagnostic: notice.diagnostic }) : request;
+  const [requestDetails, setRequestDetails] = useState<string>();
+  const showingRequest = !requestIssue && !!registrationRequest && requestDetails === registrationRequest.id;
+  const registrationActivity = registrationRequest ? undefined
+    : (registrationOperation ? model.observer.attempts.get(registrationOperation) : undefined) ?? interrupted;
   const logRows = operations.filter(({ key, operation, binding, workerId }) =>
     key === (operationId ?? interrupted?.key) ||
     (page === 'management' ? operation.request_id === model.view?.operation_id :
@@ -100,6 +105,7 @@ export function ProjectManagement() {
     if (model.pending && destination.page !== 'operations' && destination.page !== 'diagnostic') return;
     model.clearFeedback();
     setDiagnosticId(undefined);
+    setRequestDetails(undefined);
     setOperationId(undefined);
     setLogOperation(undefined);
     setLogShown(false);
@@ -163,11 +169,11 @@ export function ProjectManagement() {
       <p>{projectResultText(requestIssue.effect, requestIssue.project ?? '', requestIssue.outcome)}</p>
       <DiagnosticDetails diagnostic={requestIssue.diagnostic} />
     </section>}
-    {(model.connectionIssue || model.issue || model.diagnostic || feedback) && <div className="management-feedback">
+    {(model.connectionIssue || (page === 'management' && (model.issue || model.diagnostic || feedback))) && <div className="management-feedback">
       {model.connectionIssue && <p role="alert">{t('project.connectionProblem')} {tr(model.connectionIssue)}</p>}
-      {model.issue && <p role="alert">{tr(model.issue)}</p>}
-      {model.diagnostic && <DiagnosticDetails diagnostic={model.diagnostic} />}
-      {feedback && <p role="status">{outcomeLabel(model.outcome!, t)}</p>}
+      {page === 'management' && model.issue && <p role="alert">{tr(model.issue)}</p>}
+      {page === 'management' && model.diagnostic && <DiagnosticDetails diagnostic={model.diagnostic} />}
+      {page === 'management' && feedback && <p role="status">{outcomeLabel(model.outcome!, t)}</p>}
       {model.connectionIssue &&
         <button onClick={model.connect} disabled={model.pending}>{t('project.reconnect')}</button>}
     </div>}
@@ -175,9 +181,8 @@ export function ProjectManagement() {
       windowGeneration={windowGeneration} openDetails={openDetails} />
     {registrationEntries.map(kind => {
       const view = model.registrations[kind];
-      const id = view?.operation_id && registrationKey(view.workerId, view.operation_id);
       return view && <ProjectRegistrationScreen key={draftKey(view.workerId, view.draft_id)} kind={kind} view={view}
-        active={page === kind && !operationId} windowGeneration={windowGeneration}
+        active={page === kind && !operationId && !showingRequest} windowGeneration={windowGeneration}
         disabled={model.pending || !model.canRegister(kind) || (kind === 'unlink' && model.unlinkRefreshing)}
         navigate={!!model.registrationNavigation?.includes(kind)}
         fieldEdit={!!model.registrationFieldEdit?.includes(kind)}
@@ -185,11 +190,9 @@ export function ProjectManagement() {
         isCurrent={candidate => model.registrationCurrent(kind, candidate)}
         refresh={kind === 'unlink' && model.canRefreshUnlink ? model.refreshUnlink : undefined}
         startAnother={() => void model.openRegistration(kind)}
-        returnToManagement={kind === 'unlink' ? () => setDestination({ page: 'management' }) : undefined}
-        openLog={id ? () => openLog(id) : undefined} />;
+        returnToManagement={kind === 'unlink' ? () => setDestination({ page: 'management' }) : undefined} />;
     })}
-    {page !== 'management' && !model.registrations[page] && !operationId && <section className="management-content">
-      {model.registrationUncertain && !interrupted && <p role="alert">{t('project.registrationUncertain')}</p>}
+    {page !== 'management' && !model.registrations[page] && !operationId && !showingRequest && <section className="management-content">
       {!model.pending && (canRegister
         ? <button onClick={() => model.openRegistration(page)}>{t(registrationLabels[page])}</button>
         : connected && <p role="status">{t('project.registrationUnavailable')}</p>)}
@@ -206,11 +209,23 @@ export function ProjectManagement() {
         inspect={() => void model.inspect(operationId)} cancel={() => void model.cancel(operationId)} /></ul>
         : <p role="status">{t('project.noOperations')}</p>}
     </section>}
-    {page !== 'management' && !operationId && <ProjectRegistrationActivity
+    {showingRequest && <section className="management-content project-operation-screen"
+      data-request-diagnostic={registrationRequest.id}>
+      <header className="project-content-heading"><h2>{t('project.diagnostics')}</h2>
+        <button autoFocus onClick={() => setRequestDetails(undefined)}>{t('menu.back')}</button>
+      </header>
+      <p role="status">{outcomeLabel(registrationRequest.outcome, t)}</p>
+      {registrationRequest.issue && <p role="alert">{tr(registrationRequest.issue)}</p>}
+      {registrationRequest.diagnostic && <DiagnosticDetails diagnostic={registrationRequest.diagnostic} />}
+    </section>}
+    {page !== 'management' && !operationId && !showingRequest && !requestIssue && <ProjectRegistrationActivity
       operation={registrationActivity?.operation}
+      request={registrationRequest}
       processing={!!registration?.busy || model.pending || (page === 'unlink' && model.unlinkRefreshing)}
       uncertain={!!registration?.unavailable}
-      checkResult={registrationActivity ? () => openDetails(registrationActivity.key) : undefined}
+      checkResult={registrationRequest && (registrationRequest.diagnostic || registrationRequest.issue)
+        ? () => setRequestDetails(registrationRequest.id)
+        : registrationActivity ? () => openDetails(registrationActivity.key) : undefined}
       openLog={registrationActivity ? () => openLog(registrationActivity.key) : undefined}
       cancel={registrationActivity && model.canInspect(registrationActivity.key)
         ? () => void model.cancel(registrationActivity.key) : undefined} />}

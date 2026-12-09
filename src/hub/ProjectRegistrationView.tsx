@@ -1,8 +1,9 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState, type CSSProperties } from 'react';
 import { useHubTranslation, type MessageKey } from './i18n';
 import type { RegistrationView, SettingsEntry } from './projectManagement';
-import { InputAction } from './ProjectSettingsView';
+import { ChoiceInput, hierarchyDepth, InputAction, ScalarInput, SettingDependencies } from './ProjectSettingsView';
 import { DiagnosticDetails, ResultEvidence, Review } from './ProjectDiagnostic';
+import { RegistrationReview } from './RegistrationReview';
 import type { RegistrationEdit, RegistrationEntryPoint } from './useProjectRegistration';
 import type { useRegistrationInformation } from './useRegistrationInformation';
 import { useNativePathPicker } from './useNativePathPicker';
@@ -12,37 +13,63 @@ export const registrationLabels: Record<RegistrationEntryPoint, MessageKey> = {
   new: 'project.newProject', link: 'project.linkProject', reconnect: 'project.reconnectProject', unlink: 'project.unlinkProject',
 };
 
+function radioGroup(entry: SettingsEntry) {
+  if (entry.selected != null || entry.field?.id === 'scm') return entry.parent_id ?? entry.field?.id;
+}
+
+function groupEntries(entries: SettingsEntry[]) {
+  const groups = new Map<string, SettingsEntry[]>();
+  return entries.flatMap(entry => {
+    const group = radioGroup(entry);
+    if (!group) return [{ group, rows: [entry] }];
+    const existing = groups.get(group);
+    if (existing) { existing.push(entry); return []; }
+    const rows = [entry];
+    groups.set(group, rows);
+    return [{ group, rows }];
+  });
+}
+
 const scalarControl = '.management-input :is(input, textarea, select, button[type="submit"]):enabled';
 const inlineControl = '.project-field input:enabled';
-const entryControl = (id: string) => `[data-entry-id="${CSS.escape(id)}"] :is(input, button):enabled`;
+const entryControl = (id: string) => `[data-entry-id="${CSS.escape(id)}"] :is(input, button, select):enabled`;
 
-function RegistrationEntry({ entry, disabled, invoke, directPath }: {
-  entry: SettingsEntry; disabled: boolean; invoke: () => void; directPath?: () => void;
+function RegistrationEntry({ entry, disabled, invoke, set, directPath }: {
+  entry: SettingsEntry; disabled: boolean; invoke: () => void;
+  set?: (value: NonNullable<SettingsEntry['field']>['value']) => void; directPath?: () => void;
 }) {
   const { t } = useHubTranslation();
   const path = entry.id === '__folder_path__';
-  const value = entry.field?.value;
-  const radio = entry.selected != null;
-  const toggle = entry.kind === 'toggle' && typeof value === 'boolean';
-  const expanded = entry.expanded ?? (entry.kind === 'expand' ? entry.label.startsWith('▾') : undefined);
-  return <li className="management-entry project-registration-entry" data-entry-id={entry.id}
-    data-child={!!entry.parent_id} data-kind={entry.kind}>
+  const value = entry.boolean_value ?? entry.field?.value;
+  const radio = entry.selected != null || entry.field?.id === 'scm';
+  const toggle = (entry.kind === 'toggle' || entry.kind === 'disabled') && typeof value === 'boolean';
+  const expanded = entry.expanded ?? undefined;
+  const label = path ? t('project.folderStep') : entry.semantic_label || entry.label;
+  const choices = entry.kind === 'choice' && set ? entry.field?.choices : undefined;
+  return <>
     {radio || toggle ? <label className="project-choice">
-      <input type={radio ? 'radio' : 'checkbox'} checked={radio ? !!entry.selected : value === true}
-        name={radio ? entry.field?.id ?? entry.parent_id ?? undefined : undefined}
-        disabled={disabled} readOnly onClick={invoke} />{entry.label}
-    </label> : <button type="button" disabled={disabled} aria-expanded={expanded} onClick={invoke}>
-      {path ? t('project.folderStep') : entry.label}</button>}
+      <ChoiceInput type={radio ? 'radio' : 'checkbox'} checked={radio ? !!entry.selected : value === true}
+        name={radioGroup(entry)}
+        disabled={disabled} onClick={entry.kind === 'scm' && entry.selected ? invoke : undefined}
+        onSelect={checked => toggle && set ? set(checked) : invoke()} />{label}
+    </label> : choices?.length ? <label className="project-choice">{label}
+      <select disabled={disabled} value={choices.findIndex(choice => JSON.stringify(choice) === JSON.stringify(value))}
+        onChange={event => set?.(choices[Number(event.target.value)])}>
+        <option value={-1} disabled>{entry.state_text || '—'}</option>
+        {choices.map((choice, index) => <option key={index} value={index}>{String(choice)}</option>)}
+      </select>
+    </label> : entry.kind === 'status' && expanded == null ? <strong>{label}</strong>
+      : <button type="button" disabled={disabled} aria-expanded={expanded} onClick={invoke}>
+        {expanded == null ? label : <><span aria-hidden="true">{expanded ? '▾' : '▸'} </span>{label.replace(/^[▸▾]\s*/, '')}</>}
+      </button>}
     {directPath && <button type="button" disabled={disabled} onClick={directPath}>{t('project.enterPath')}</button>}
-    {entry.state_text && <small>{entry.state_text}</small>}
-    {entry.description && <small>{entry.description}</small>}
-  </li>;
+  </>;
 }
 
-function InlineField({ field, information, active, browse, pickerPending, onChange, openLog }: {
+function InlineField({ field, information, active, browse, pickerPending, onChange, onSubmit, disclosure }: {
   field: ReturnType<typeof useRegistrationInformation>['fields'][number];
   information: ReturnType<typeof useRegistrationInformation>; active: boolean; browse?: () => void;
-  pickerPending: boolean; onChange: (value: string) => void; openLog?: () => void;
+  pickerPending: boolean; onChange: (value: string) => void; onSubmit: () => void; disclosure?: () => void;
 }) {
   const { t } = useHubTranslation();
   const id = useId();
@@ -55,31 +82,39 @@ function InlineField({ field, information, active, browse, pickerPending, onChan
     focusedIssue.current = issue;
     if (active) input.current?.focus({ preventScroll: true });
   }, [active, issue, disabled]);
-  return <li className="management-entry project-registration-entry" data-entry-id={field.id}>
-    <div className="project-field">
-      <label htmlFor={id}>{t(field.label)}</label>
-      <div><input ref={input} id={id} value={field.value} disabled={disabled}
+  const label = field.label ? t(field.label) : field.entry.semantic_label || field.entry.label;
+  const canSubmit = !disabled && (!information.pendingInline || information.pendingId === field.id);
+  return <div className="project-field">
+      <label htmlFor={id}>{label}</label>
+      <div><ScalarInput inputRef={input} id={id} type={field.type} value={field.value} disabled={disabled}
         placeholder={field.id === information.productId ? information.projectName : undefined}
         aria-invalid={issue && !issue.unverified ? true : undefined} aria-describedby={issue ? id + '-issue' : undefined}
-        onChange={event => onChange(event.target.value)} />
+        onValue={onChange}
+        onKeyDown={event => {
+          if (event.key !== 'Enter' || event.nativeEvent.isComposing || field.label) return;
+          event.preventDefault();
+          if (canSubmit && field.changed) onSubmit();
+        }} />
+        {disclosure && <button type="button" disabled={disabled} aria-expanded={field.entry.expanded ?? undefined}
+          aria-label={t('project.optionsFor', { field: label })} onClick={disclosure}>
+          {field.entry.expanded ? '▾' : '▸'}</button>}
         {browse && <button type="button" disabled={disabled || pickerPending} aria-busy={pickerPending}
-          onClick={browse}>{t('project.browseFolder')}</button>}</div>
-      {issue && <section id={id + '-issue'}>
-        {issue.diagnostic ? <DiagnosticDetails diagnostic={issue.diagnostic} openLog={openLog} />
-          : <small role="alert">{issue.guidance || t(issue.unverified ? 'project.registrationUncertain' : 'project.correctRegistrationField')}</small>}
-      </section>}
-    </div>
-  </li>;
+          onClick={browse}>{t(field.id === information.folderId ? 'project.browseFolder' : 'directory.browse')}</button>}
+        {!field.label && field.changed && <button type="button" disabled={!canSubmit}
+          onClick={onSubmit}>{t('project.submit')}</button>}
+      </div>
+      {issue && <small id={id + '-issue'} role="alert">{t(issue.invalid ? 'project.invalidValue'
+        : issue.unverified ? 'project.registrationUncertain' : 'project.correctRegistrationField')}</small>}
+    </div>;
 }
 
 export function ProjectRegistrationView({ view: page, entryPoint, title, active, disabled, information, edit, fieldEdit,
-  bindPathDestination, isCurrent, openLog }: {
+  bindPathDestination, isCurrent }: {
   view: RegistrationView; entryPoint: RegistrationEntryPoint; disabled: boolean; title?: string; fieldEdit: boolean;
   active: boolean; information: ReturnType<typeof useRegistrationInformation>;
   edit: RegistrationEdit;
   bindPathDestination: () => () => boolean;
   isCurrent: (view: RegistrationView) => boolean;
-  openLog?: () => void;
 }) {
   const { t, tr } = useHubTranslation();
   const picker = useNativePathPicker(page.interaction_id);
@@ -88,6 +123,8 @@ export function ProjectRegistrationView({ view: page, entryPoint, title, active,
   const action = view.user_action;
   const inputId = useId();
   const section = useRef<HTMLElement>(null);
+  const focusedEntry = useRef<string>();
+  const focusedControl = useRef<HTMLElement>();
   const scalarOrigin = useRef<string>();
   const previousPhase = useRef(view.phase);
   const [focusReturn, setFocusReturn] = useState<{ interaction: string; selector: string }>();
@@ -97,6 +134,12 @@ export function ProjectRegistrationView({ view: page, entryPoint, title, active,
 
   function restore(next: RegistrationView, selector = inlineControl) {
     setFocusReturn({ interaction: next.interaction_id, selector });
+  }
+
+  async function submitField(id: string) {
+    const destination = bindPathDestination();
+    const next = await information.submitInformation(undefined, id);
+    if (next && !next.closed && destination() && next.phase === view.phase) restore(next, entryControl(id));
   }
 
   async function editAndRestore(method: string, params?: Record<string, unknown>) {
@@ -150,8 +193,15 @@ export function ProjectRegistrationView({ view: page, entryPoint, title, active,
     const changedPhase = previousPhase.current !== view.phase;
     previousPhase.current = view.phase;
     if (focusReturn) setFocusReturn(undefined);
-    if (!active || view.closed || (!changedPhase && focusReturn?.interaction !== view.interaction_id)) return;
-    const selector = focusReturn?.interaction === view.interaction_id ? focusReturn.selector : inlineControl;
+    if (!active || view.closed) return;
+    const returning = focusReturn?.interaction === view.interaction_id;
+    const recover = document.activeElement === document.body && focusedEntry.current;
+    if (!changedPhase && !returning && !recover) return;
+    if (!changedPhase && !returning && focusedControl.current?.isConnected && focusedControl.current.matches(':enabled')) {
+      focusedControl.current.focus({ preventScroll: true });
+      return;
+    }
+    const selector = returning ? focusReturn.selector : !changedPhase && recover ? entryControl(recover) : inlineControl;
     const target = section.current?.querySelector<HTMLElement>(selector)
       ?? section.current?.querySelector<HTMLElement>(inlineControl)
       ?? section.current?.querySelector<HTMLElement>('h2');
@@ -167,6 +217,11 @@ export function ProjectRegistrationView({ view: page, entryPoint, title, active,
   const visibleEntries = pathPage?.entries ?? information.visibleEntries;
 
   return <section ref={section} className="management-registration" aria-busy={page.busy || information.working || !!pathPage}
+    onFocusCapture={event => {
+      const target = event.target as HTMLElement;
+      focusedControl.current = target;
+      focusedEntry.current = target.closest<HTMLElement>('[data-entry-id]')?.dataset.entryId;
+    }}
     data-registration-screen={view.screen} data-registration-draft={view.draft_id}
     data-registration-interaction={view.interaction_id} data-registration-review={view.review_id}
     data-registration-intent={view.intent} data-registration-operation={view.operation}>
@@ -174,14 +229,13 @@ export function ProjectRegistrationView({ view: page, entryPoint, title, active,
     {picker.error && <p role="alert">{t('project.pickPathFailed', { reason: tr(picker.error) })}</p>}
     {entryPoint === 'new' && action?.kind === 'input' && view.directory &&
       <p>{t('project.directory')} · {view.directory}</p>}
-    {!fieldFeedback && view.guidance && <p role="status">{view.guidance}</p>}
-    {!fieldFeedback && view.diagnostic && <DiagnosticDetails diagnostic={view.diagnostic} openLog={openLog} />}
+    {!fieldFeedback && !view.diagnostic && view.guidance && <p role="status">{view.guidance}</p>}
+    {view.diagnostic && !view.operation_id && <DiagnosticDetails diagnostic={view.diagnostic} />}
     {action?.kind === 'input' && !information.pendingInline && <div>
       <InputAction key={view.inputIdentity ?? view.interaction_id} inputId={inputId}
         action={action} disabled={locked} edit={(method, params) => void editAndRestore(method, params)} />
     </div>}
-    {view.review != null && <div className="management-review"><h3>{t('project.review')}</h3>
-      <Review value={view.review} settingLabels={view.review_labels} localizeFields /></div>}
+    {view.review != null && <RegistrationReview value={view.review} settingLabels={view.review_labels} />}
     {!!view.consequences?.length && <div className="management-review" role="note">
       <h3>{t('project.consequences')}</h3>
       <Review value={view.consequences} />
@@ -197,37 +251,73 @@ export function ProjectRegistrationView({ view: page, entryPoint, title, active,
       <a href={locked ? undefined : action.url} aria-disabled={locked} target="_blank" rel="noopener noreferrer">{t('project.openLink')}</a>}
     {entryPoint === 'unlink' && !view.closed && !view.entries.length && <p>{t('project.noEligibleProjects')}</p>}
     {information.folderIssue && <p role="status">{t('project.typedFolderUnavailable')}</p>}
-    {!!information.fields.length && <form onSubmit={event => {
+    <form noValidate onSubmit={event => {
       event.preventDefault();
       if (information.canContinue) void information.submitInformation();
     }}>
-      <ul className="management-entries">{information.fields.map(field => <InlineField
-        key={field.id} field={field} information={information} active={active} pickerPending={picker.pending}
-        browse={field.id === information.folderId && information.folderSelection?.kind === 'directory'
-          ? () => void browse(information.folderSelection, field.id, true) : undefined}
-        onChange={value => { picker.invalidate(); information.change(field.id, value); }} openLog={openLog} />)}</ul>
-      {information.advanceIssue && <p role="status">{t('project.completeRegistrationInformation')}</p>}
-      {information.showContinue && <div data-entry-id="continue"><button type="submit" disabled={!information.canContinue}>
-        {information.continueLabel ?? t('project.continueRegistration')}
-      </button></div>}
-    </form>}
-    {!!visibleEntries.length && <ul className="management-entries">{visibleEntries.map(entry => {
+    {!!visibleEntries.length && <ul className="management-entries">{groupEntries(visibleEntries).map(({ group, rows }) => {
+      const controls = rows.map(entry => {
       const direct = entry.id === 'direct_file' && visibleEntries.some(row => row.id === 'browse_files' &&
         row.enabled && supportsRegistrationPath(row.selection));
       const selection = direct ? undefined : entry.selection;
       const field = entry.field;
-      const value = entry.kind === 'toggle' && typeof field?.value === 'boolean' ? !field.value : entry.choice;
-      const invoke = () => void (fieldEdit && field?.continuation === 'registration.set' && value !== undefined
-        ? editAndRestore(field.continuation, { action_id: entry.id, value })
-        : editAndRestore('registration.invoke', { action_id: entry.id }));
-      return <RegistrationEntry
-        key={entry.registration_id ? JSON.stringify([entry.id, entry.registration_id]) : entry.id}
-        entry={entry} disabled={locked || !entry.enabled || (choices != null && !choices.includes(entry.id)) ||
-          (!!selection && (picker.pending || !supportsRegistrationPath(selection)))}
-        invoke={selection ? () => void browse(selection, entry.id) : invoke}
-        directPath={entry.kind === 'data_sheet' && supportsRegistrationPath(selection) &&
-          selection.invoke_actions.includes(entry.id) ? invoke : undefined} />;
+      const scalar = information.fields.find(row => row.entry.id === entry.id);
+      const canSet = fieldEdit && field?.continuation === 'registration.set';
+      function applyEntry(method: string, params: Record<string, unknown>) {
+        const hidesChildren = entry.expanded === true && !scalar;
+        const replacesScalar = entry.kind === 'git_inline_child' &&
+          information.fields.some(row => row.entry.id === entry.parent_id);
+        const changesChoices = ['choice', 'toggle', 'scm', 'exclusive_choice', 'project_type'].includes(entry.kind);
+        if (information.hasEdits && !action && (hidesChildren || replacesScalar || changesChoices)) {
+          void information.submitInformation(undefined, undefined, { method, params });
+        } else void editAndRestore(method, params);
+      }
+      const set = canSet ? (value: typeof entry.choice) =>
+        applyEntry('registration.set', { action_id: entry.id, value }) : undefined;
+      const invoke = () => {
+        if (set && entry.choice != null) { set(entry.choice); return; }
+        applyEntry('registration.invoke', { action_id: entry.id });
+      };
+      const depth = hierarchyDepth(entry, visibleEntries);
+      const id = scalar?.id ?? entry.id;
+      const rowDisabled = locked || information.pendingInline || !entry.enabled ||
+        (choices != null && !choices.includes(entry.id)) ||
+        (field?.editable === false && (entry.kind === 'choice' || entry.kind === 'toggle' || entry.selected != null));
+      return <li key={entry.registration_id ? JSON.stringify([id, entry.registration_id]) : id}
+        className="management-entry project-registration-entry" data-entry-id={id} data-kind={entry.kind}
+        data-depth={depth} style={{ '--settings-depth': depth } as CSSProperties}>
+        {scalar ? <InlineField field={scalar} information={information} active={active} pickerPending={picker.pending}
+          disclosure={entry.kind === 'git_inline_group' && !information.pendingInline ? invoke : undefined}
+          browse={supportsRegistrationPath(selection) ? () => void browse(selection, id, true) : undefined}
+          onSubmit={() => void submitField(id)}
+          onChange={value => { picker.invalidate(); information.change(id, value); }} />
+          : <RegistrationEntry entry={entry}
+            disabled={rowDisabled || (!!selection && (picker.pending || !supportsRegistrationPath(selection)))}
+            set={set} invoke={selection ? () => void browse(selection, id) : invoke}
+            directPath={entry.kind === 'data_sheet' && supportsRegistrationPath(selection) &&
+              selection.invoke_actions.includes(entry.id) ? invoke : undefined} />}
+        {entry.state_text && (!scalar || !entry.enabled) && <small>{entry.state_text}</small>}
+        {entry.description && <small>{entry.description}</small>}
+        {!entry.enabled && !entry.state_text && !entry.description && entry.semantic_label &&
+          entry.semantic_label !== entry.label && <small>{entry.label}</small>}
+        {field?.dependencies && <SettingDependencies dependencies={field.dependencies} label={id => {
+          const projected = visibleEntries.find(row => row.field?.id === id || row.id === id);
+          return projected?.semantic_label || projected?.label || id;
+        }} />}
+      </li>;
+      });
+      const parent = visibleEntries.find(entry => entry.id === group);
+      return group ? <li className="registration-choice-group" key={'group:' + group}>
+        <fieldset><legend className="registration-choice-legend">
+          {parent?.semantic_label || parent?.label || (group === 'scm' ? t('project.reviewFields.scm') : title ?? t('project.registration'))}
+        </legend><ul className="management-entries">{controls}</ul></fieldset>
+      </li> : controls;
     })}</ul>}
+      {information.advanceIssue && <p role="status">{t('project.completeRegistrationInformation')}</p>}
+      {information.showContinue && <div data-entry-id="continue"><button type="submit" disabled={!information.canContinue}>
+        {information.continueLabel ?? t('project.continueRegistration')}
+      </button></div>}
+    </form>
     {view.result != null && <div className="management-review"><h3>{t('project.result')}</h3>
       <ResultEvidence value={view.result} /></div>}
     {view.recovery != null && <div className="management-review"><h3>{t('project.recovery')}</h3>

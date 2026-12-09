@@ -989,9 +989,18 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       const continueInline = registration + ' form button[type="submit"]';
       const selectRegistration = (id, hide, outcome) =>
         registrationStep(registration + ' ' + entry(id) + ' :is(button, input[type="radio"], input[type="checkbox"])', hide, outcome);
+      async function showOptions(id) {
+        const row = (await registrationView()).entries.find(entry => entry.id === id);
+        assert.equal(typeof row?.expanded, 'boolean', 'Runner did not project disclosure for ' + id);
+        if (!row.expanded) await selectRegistration(id);
+      }
       async function registrationInput(id, value) {
         const view = await selectRegistration(id);
         assert.equal(view.user_action.kind, 'input');
+        if (view.user_action.protected) {
+          assert.equal(await (await browser.$(registration + ' .management-input input')).getAttribute('type'), 'password');
+          assert.equal(view.user_action.accepted_value, undefined);
+        }
         await hub.dom.changeValue(registration + ' .management-input input', value);
         return registrationStep(registration + ' form button[type="submit"]');
       }
@@ -1098,30 +1107,43 @@ export function projectManagementCase(installed, isolated = true, partial = fals
           return { rejectedReconnect: rejected.diagnostic.failure_code, staleUnlink: 'Other', rename };
         } finally { await peer.close(); }
       }
-      await openRegistration('link');
-      let link = await browseExisting(true);
-      await selectRegistration(link.entries.find(row => row.choice === 'git').id);
-      link = await selectRegistration('continue');
-      assert.equal(link.review_id, link.interaction_id);
-      assert.equal(link.review.product_name, 'Fixture Display');
-      assert.equal(link.review.organization_name, 'Fixture Co');
-      await selectRegistration('link', true);
-      const linked = (await checkRegistrationList()).find(item => item.owner === 'Project' && item.project === 'linked');
-      assert.ok(linked);
-      await browser.switchToWindow('main');
-      await open();
-      await hub.dom.click(projectRow(linked) + ' button');
-      await openRegistration('unlink');
-      assert.equal((await registrationView()).selection_executes, true, 'Unlink did not expose its executing selection');
-      await selectRegistration('linked');
-      assert.ok(!(await checkRegistrationList()).some(item => item.project === 'linked'));
-      await openRegistration('reconnect');
-      const reconnect = await browseExisting();
-      assert.equal(reconnect.review.operation, 'reconnect');
-      assert.equal(reconnect.review_id, reconnect.interaction_id);
-      assert.equal(reconnect.review.product_name, 'Fixture Display');
-      await selectRegistration('link');
-      assert.ok((await checkRegistrationList()).some(item => item.owner === 'Project' && item.project === 'linked'));
+      const versionEnabled = 'project.versioning.enabled';
+      async function exerciseConnectionFlows() {
+        await openRegistration('link');
+        let link = await browseExisting(true);
+        await selectRegistration(link.entries.find(row => row.choice === 'git').id);
+        const baseline = 'project.versioning.baseline';
+        if (!(await hub.dom.state(field(versionEnabled))).checked) await selectRegistration(versionEnabled);
+        await typeField(baseline, '1.2.3');
+        await registrationStep(phaseButton('link_existing_project_information'));
+        await registrationStep(phaseButton('link_existing_versioning'));
+        assert.equal((await hub.dom.state(field(baseline))).value, '1.2.3');
+        assert.equal((await hub.dom.state(field(versionEnabled))).checked, true);
+        link = await selectRegistration('continue');
+        assert.equal(link.review_id, link.interaction_id);
+        assert.equal(link.review.product_name, 'Fixture Display');
+        assert.equal(link.review.organization_name, 'Fixture Co');
+        assert.equal(link.review.versioning.baseline, '1.2.3');
+        const linkedResult = await selectRegistration('link', true);
+        const linked = (await checkRegistrationList()).find(item => item.owner === 'Project' && item.project === 'linked');
+        assert.ok(linked);
+        await browser.switchToWindow('main');
+        await open();
+        await hub.dom.click(projectRow(linked) + ' button');
+        await openRegistration('unlink');
+        assert.equal((await registrationView()).selection_executes, true, 'Unlink did not expose its executing selection');
+        await selectRegistration('linked');
+        assert.ok(!(await checkRegistrationList()).some(item => item.project === 'linked'));
+        await openRegistration('reconnect');
+        const reconnect = await browseExisting();
+        assert.equal(reconnect.review.operation, 'reconnect');
+        assert.equal(reconnect.review_id, reconnect.interaction_id);
+        assert.equal(reconnect.review.product_name, 'Fixture Display');
+        const reconnectedResult = await selectRegistration('link');
+        assert.ok((await checkRegistrationList()).some(item => item.owner === 'Project' && item.project === 'linked'));
+        return { linked: linkedResult.operation_id, reconnected: reconnectedResult.operation_id };
+      }
+      const connections = partial ? undefined : await exerciseConnectionFlows();
 
       await openRegistration('new');
       const input = await registrationView();
@@ -1140,6 +1162,11 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       assert.equal((await hub.dom.state(field('__project_id__'))).value, 'fresh-project');
       assert.equal((await hub.dom.state(field('__project_folder__'))).value, 'test-repository');
       await selectRegistration('continue');
+      await selectRegistration('type:WebApp');
+      await selectRegistration('expand:component.WebApp.Frameworks');
+      const framework = 'component.WebApp.Frameworks.React.selected';
+      assert.equal(await (await browser.$(registration + ' ' + entry(framework))).getAttribute('data-depth'), '2');
+      assert.equal(await (await browser.$(field(framework))).getAttribute('type'), 'checkbox');
       await selectRegistration('type:General');
       await selectRegistration('continue');
       const returned = await registrationStep(phaseButton('new_project_information'));
@@ -1166,10 +1193,45 @@ export function projectManagementCase(installed, isolated = true, partial = fals
         operation.draft_id === id && operation.action === 'back').length, resumed.draft_id), 0);
       await selectRegistration('project.git.github_token');
       await registrationInput('project.git.github_token/direct', 'fixture-token');
-      await selectRegistration('project.scm.git.transport');
+      await showOptions('project.scm.git.visibility');
+      const privateVisibility = 'project.scm.git.visibility::private';
+      const publicVisibility = 'project.scm.git.visibility::public';
+      assert.equal(await (await browser.$(field(privateVisibility))).getAttribute('type'), 'radio');
+      const initialVisibility = (await hub.dom.state(field(privateVisibility))).checked ? privateVisibility : publicVisibility;
+      await selectRegistration(initialVisibility === privateVisibility ? publicVisibility : privateVisibility);
+      await showOptions('project.scm.git.visibility');
+      await selectRegistration(initialVisibility);
+      await showOptions('project.scm.git.transport');
+      if ((await hub.dom.state(field('project.scm.git.transport::https'))).checked) {
+        await selectRegistration('project.scm.git.transport::ssh');
+        await showOptions('project.scm.git.transport');
+      }
       await selectRegistration('project.scm.git.transport::https');
+      const repository = 'project.scm.git.repository_name';
+      const branch = 'project.scm.git.default_branch';
+      await typeField(repository, 'test-repository');
+      await typeField(branch, 'fixture-branch');
+      const scroll = () => browser.execute(selector => document.querySelector(selector).parentElement.scrollTop, registration);
+      const beforeBranch = await scroll();
+      await registrationStep(registration + ' ' + entry(branch) + ' button:not([aria-expanded])');
+      assert.equal(await scroll(), beforeBranch);
+      await expectFocus(field(branch));
+      await registrationStep(phaseButton('new_project_type'));
+      assert.equal((await hub.dom.state(field('type:General'))).checked, true);
+      await registrationStep(phaseButton('new_project_scm'));
+      assert.equal((await hub.dom.state(field(branch))).value, 'fixture-branch');
+      assert.equal((await hub.dom.state(field(repository))).value, 'test-repository');
+      await typeField(branch, 'main');
       await selectRegistration('continue');
+      await showOptions('expand:version');
+      if (!(await hub.dom.state(field(versionEnabled))).checked) await selectRegistration(versionEnabled);
+      await registrationStep(phaseButton('new_project_scm'));
+      await registrationStep(phaseButton('new_project_components'));
+      await showOptions('expand:version');
+      assert.equal((await hub.dom.state(field(versionEnabled))).checked, true);
       const review = await selectRegistration('continue');
+      assert.ok(await browser.execute(selector => document.querySelectorAll(selector + ' .registration-review section h3').length > 1,
+        registration), 'New Review did not render its projected sections');
       assert.ok(JSON.stringify(review.review).includes('New Project Display'), 'New Review lost Product Display Name');
       assert.ok(JSON.stringify(review.review).includes('Revised Fixture Co'), 'New Review lost the sidebar edit');
       if (partial) {
@@ -1216,7 +1278,7 @@ export function projectManagementCase(installed, isolated = true, partial = fals
         'Project notification did not identify the partial Create');
         assert.equal(await browser.execute(() => document.hasFocus()), false);
         await browser.switchToWindow('main');
-        return { operation: failed.operation_id, heldReview, log: await projectLog(browser, 4),
+        return { operation: failed.operation_id, heldReview, log: await projectLog(browser, 1),
           externalService: 'scripted GitHub and rejecting local bare Git peer' };
       }
       const created = await selectRegistration('start', true);
@@ -1226,7 +1288,7 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       assert.deepEqual(attempts.split(/\r?\n/), ['owner/test-repository', '']);
       if (flowsOnly) {
         assert.equal((await hub.dom.state('.project-registration-activity')).text, '');
-        return { linked: link.operation_id, reconnected: reconnect.operation_id, created: created.operation_id,
+        return { ...connections, created: created.operation_id,
           directNavigation: true, invalidatedDestination: 'new_project_scm', productDisplayName: 'New Project Display' };
       }
       await browser.switchToWindow('main');

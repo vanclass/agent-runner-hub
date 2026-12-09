@@ -2,16 +2,18 @@ import { useHubTranslation } from './i18n';
 import type { Operation } from './projectManagement';
 import { outcomeLabel } from './ProjectOperationDetails';
 import { projectFailure } from './projectManagementResults';
+import type { RegistrationRequestActivity } from './useProjectRegistration';
 
-export function ProjectRegistrationActivity({ operation, processing, uncertain, checkResult, openLog, cancel }: {
+export function ProjectRegistrationActivity({ operation, request, processing, uncertain, checkResult, openLog, cancel }: {
   operation?: Operation; processing: boolean; uncertain: boolean;
+  request?: RegistrationRequestActivity;
   checkResult?: () => void; openLog?: () => void; cancel?: () => void;
 }) {
   const { t } = useHubTranslation();
-  const outcome = uncertain ? 'unverified' : operation?.outcome ?? operation?.state;
-  const failed = !!outcome && projectFailure(outcome);
+  const outcome = request?.outcome ?? (uncertain ? 'unverified' : operation?.outcome ?? operation?.state);
+  const failed = !!outcome && (outcome === 'unsent' || projectFailure(outcome));
   const cancelled = outcome === 'cancelled';
-  return <div className="project-registration-activity" data-operation-id={operation?.request_id}
+  return <div className="project-registration-activity" data-request-id={request?.id} data-operation-id={operation?.request_id}
     data-operation-terminal={operation?.terminal} data-operation-outcome={outcome}>
     {(failed || cancelled || processing) && <p role="status">
       {failed || cancelled ? outcomeLabel(outcome!, t) : t('project.working')}

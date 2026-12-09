@@ -261,8 +261,15 @@
     "awaitingFinalReceipt": "Runner did not report the final result before the Hub deadline. The original request remains open, and Runner’s final result will update this entry if it arrives."
   },
   "project": {
+    "reviewProjectInformation": "Project information",
+    "optionsFor": "Options for {{field}}",
     "enterPath": "Enter path",
     "reviewFields": {
+      "enabled": "Enabled",
+      "baseline": "Version baseline",
+      "automatic_classification_mode": "Automatic classification",
+      "backend": "Backend",
+      "details": "Additional details",
       "status": "Status",
       "state": "State",
       "selected_package": "Selected package",

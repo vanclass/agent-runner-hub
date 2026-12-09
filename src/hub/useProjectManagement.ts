@@ -293,8 +293,9 @@ export function useProjectManagement() {
       return;
     }
     return act(async () => {
-      const reply = await registration.open(kind);
-      feedback(reply);
+      const id = projectJobId();
+      try { await registration.open(kind, id); }
+      catch (error) { registration.requestFailed(kind, id, error); }
     });
   }
 
@@ -389,21 +390,35 @@ export function useProjectManagement() {
         live.intent = observer.beginRequest({ draftId: view.draft_id, workerId, action, effect, project, entryPoint: kind });
       }
       const jobId = projectJobId();
+      registration.requestActivity(kind, { id: jobId, outcome: 'running' });
       const sent = await registration.send(kind, method, params, jobId, jobUpdates(jobId, effect, project))
         .catch(error => {
           failedJob(jobId, error);
+          if (live.intent && !(error && typeof error === 'object' && error.kind === 'cancelled')) {
+            const intent = live.intent;
+            live.intent = undefined;
+            observer.requestFailed(intent, error);
+            const issue = observer.requestIssues.get(intent.identity);
+            registration.requestActivity(kind, issue
+              ? { id: jobId, outcome: issue.outcome, noticeId: intent.identity } : undefined);
+          } else registration.requestFailed(kind, jobId, error);
           if (error && typeof error === 'object' && error.unsent && registration.currentView(kind) === view) {
             admission = { settled: Promise.resolve({ view, outcome: 'unsent' }) };
           }
           throw error;
         });
-      if (!sent) { jobFeedback(jobId); return; }
+      if (!sent) { registration.requestActivity(kind); jobFeedback(jobId); return; }
       const { reply, operationId } = sent;
-      feedback(reply);
       const key = operationId ? registrationKey(workerId, operationId) : undefined;
+      const noticeId = live.intent?.identity;
       if (live.intent) observer.requestResponse(live.intent, reply, key);
       live.intent = undefined;
       if (!operationId || !key) {
+        const issue = noticeId ? observer.requestIssues.get(noticeId) : undefined;
+        registration.requestActivity(kind, issue
+          ? { id: reply.id || jobId, outcome: issue.outcome, noticeId }
+          : { id: reply.id || jobId, outcome: reply.outcome === 'accepted' ? 'unverified' : reply.outcome,
+            diagnostic: reply.diagnostic });
         jobFeedback(jobId, reply.outcome);
         if (kind === 'unlink') await refreshUnlink();
         const updated = kind === 'unlink' ? registration.currentView(kind)
@@ -411,6 +426,7 @@ export function useProjectManagement() {
         admission = { settled: Promise.resolve({ view: updated, outcome: reply.outcome, diagnostic: reply.diagnostic }) };
         return;
       }
+      registration.requestActivity(kind);
       observer.bind(operationId, view.operation, { draftId: view.draft_id, workerId, jobId, live: true,
         effect, project, entryPoint: kind, interactionId: reply.result?.interaction_id }, key);
       let settlement: RegistrationSettlement | undefined;
@@ -640,8 +656,9 @@ export function useProjectManagement() {
     setOutcome(undefined);
   }
   return { appearance, methods, projects, selected, view, pending, connectionIssue, issue, diagnostic, outcome, observer,
-    registrations: registration.views, registrationEntryForDraft: registration.entryForDraft,
-    registrationUncertain: registration.uncertain, openRegistration, editRegistration, canRegister,
+      registrations: registration.views, registrationRequests: registration.requests,
+      registrationEntryForDraft: registration.entryForDraft,
+    openRegistration, editRegistration, canRegister,
     registrationNavigation: registrationCapabilities?.navigation?.method === 'registration.navigate' &&
       methods.includes('registration.navigate') ? registrationCapabilities.navigation.kinds : undefined,
     registrationFieldEdit: registrationCapabilities?.field_edit?.method === 'registration.set' &&

@@ -7,16 +7,16 @@ import { registrationDestination, useRegistrationInformation } from './useRegist
 import { asRecord } from './projectManagementResults';
 
 export function ProjectRegistrationScreen({ kind, view, active, disabled, navigate, fieldEdit, edit, isCurrent,
-  refresh, openLog, returnToManagement, startAnother, windowGeneration }: {
+  refresh, returnToManagement, startAnother, windowGeneration }: {
   kind: RegistrationEntryPoint; view: RegistrationView;
   active: boolean; disabled: boolean; navigate: boolean; fieldEdit: boolean;
   edit: RegistrationEdit; isCurrent: (view: RegistrationView) => boolean;
-  refresh?: () => void; openLog?: () => void; returnToManagement?: () => void; startAnother: () => void;
+  refresh?: () => void; returnToManagement?: () => void; startAnother: () => void;
   windowGeneration: MutableRefObject<number>;
 }) {
   const { t } = useHubTranslation();
   const locked = disabled || view.busy || view.closed || !!view.unavailable;
-  const information = useRegistrationInformation(view, edit, locked);
+  const information = useRegistrationInformation(view, edit, locked, fieldEdit);
   const page = information.presentation;
   const lastNavigation = useRef(page.navigation);
   useLayoutEffect(() => {
@@ -60,7 +60,7 @@ export function ProjectRegistrationScreen({ kind, view, active, disabled, naviga
       <ProjectRegistrationView view={page} entryPoint={kind}
         title={currentPhase?.label} active={active} information={information}
         bindPathDestination={bindPathDestination} isCurrent={isCurrent}
-        disabled={locked} edit={edit} fieldEdit={fieldEdit} openLog={openLog} />
+        disabled={locked} edit={edit} fieldEdit={fieldEdit} />
       {page.closed && <button onClick={startAnother} disabled={disabled}>{t('project.startAnother')}</button>}
     </div>
   </div>;

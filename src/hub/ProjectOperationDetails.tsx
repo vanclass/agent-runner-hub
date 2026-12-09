@@ -7,7 +7,7 @@ const outcomes: Record<string, MessageKey> = {
   accepted: 'project.accepted', success: 'project.success', completed: 'project.completed',
   running: 'project.working', started: 'project.working', waiting: 'project.waiting', claimed: 'project.waiting', unchanged: 'project.unchanged',
   rejected: 'project.rejected', blocked: 'project.blocked', failed: 'project.failed', partial: 'project.partial',
-  cancelled: 'project.cancelled', unverified: 'project.unverified',
+  cancelled: 'project.cancelled', unverified: 'project.unverified', unsent: 'project.requestUnsent',
 };
 export const readableLabel = (value: string) => value.replace(/[_-]+/g, ' ');
 const operations: Record<string, MessageKey> = {
