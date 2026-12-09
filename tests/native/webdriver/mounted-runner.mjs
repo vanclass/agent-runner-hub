@@ -158,6 +158,20 @@ export function mountedRunner(browser, operation, argument) {
           return control.work.current?.work?.work_id?.id === 'fixture-turn';
         }
         case 'configuration': return identity.session === argument ? session.control.config.actual : null;
+        case 'selection-gate': {
+          // Read-only conditions of RunnerQuickConfig.waitForSelection, for diagnosis only.
+          const { control, quick, view } = session, { config } = control;
+          return { available: quick.available, uncertain: config.uncertain, viewStatus: view.status,
+            closing: view.closing, submitting: view.submitting, submissionUncertain: session.submissionUncertain,
+            reservation: !!session.reservation, recoveringCrash: !!session.recoveringCrash,
+            assignmentLocked: control.assignmentLocked, restoring: quick.restoring, changing: quick.changing,
+            interactionBusy: quick.interactionBusy, continuation: !!quick.continuation, configActivity: config.activity,
+            requestAvailable: config.requestAvailable, stopped: control.stopped, tabClosing: control.tabClosing,
+            briefBusy: control.brief.busy, briefBlocked: control.brief.blocked, attachmentLocked: control.attachmentLocked,
+            recoveryBusy: control.recovery.busy, workBusy: control.work.busy, workWriting: control.work.writing };
+        }
+        case 'hub-selections': return identity.session === argument && session.hubSelections
+          ? JSON.parse(JSON.stringify(session.hubSelections.defaults)) : null;
         case 'typed-run-observation': return identity.session === argument.session
           && session.control.snapshot.features?.generation === argument.generation
           ? [...session.control.typedRun.observedRuns] : null;

@@ -249,10 +249,11 @@ export class SubmissionQueue {
 
   enqueue<T>(deliver: () => Promise<T>) {
     const previous = this.tail ?? Promise.resolve();
-    const result = previous.then(deliver);
-    const next = result.then(() => {}, () => {}).finally(() => {
+    // Retire the tail before callers awaiting this delivery resume, so `pending` is current for them.
+    const result = previous.then(deliver).finally(() => {
       if (this.tail === next) this.tail = undefined;
     });
+    const next: Promise<void> = result.then(() => {}, () => {});
     this.tail = next;
     return result;
   }

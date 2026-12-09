@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import { BlockedPrerequisite, defineNativeCase, UnverifiedObservation } from '../../../tools/native-probe/case.mjs';
 import { startupMs, subagentCompletionMs } from '../../../tools/native-probe/limits.mjs';
 import { HubActions } from './hub-actions.mjs';
@@ -7,7 +9,7 @@ import { planRequest, readConfigRequest, readyInstalledHub, stopWatching, visibl
 import { executionReleased, observeSession, workSubmissions } from './runner-observations.mjs';
 import { prepareRunnerToast, verifyRunnerToast } from './desktop-work-toasts.mjs';
 import { workloadFixture } from './workload-management.mjs';
-import { reserveDuringWork } from './semantic-work.mjs';
+import { awaitActiveReservation, openQuickMenus, reservationReceipt } from './semantic-work.mjs';
 
 const pastCompletionDeadlineMs = 65_000;
 export const reportOnly = 'Complete the required Runner task report and leave every other file and setting unchanged. '
@@ -48,11 +50,15 @@ export async function bindFixture(browser, connection, project) {
   const { run_mode, target } = connection.snapshot.observation;
   if (run_mode === 'task-run' && target.binding_state === 'bound'
     && target.owner === 'Project' && target.project === project) return;
-  const desired = { run_mode: 'task-run', target: 'project:' + project };
+  await applyFixtureSettings(browser, connection, { run_mode: 'task-run', target: 'project:' + project }, 'TaskRun');
+}
+
+// Fixture setup through the authenticated Local Control channel; never acceptance evidence by itself.
+async function applyFixtureSettings(browser, connection, desired, label) {
   const { result } = await planRequest(browser, connection, desired);
   const plan = result.reply;
   if (result.state !== 'accepted' || plan?.plan_status !== 'ready' || plan.required_confirmations?.length) {
-    throw new BlockedPrerequisite('Disposable TaskRun fixture could not be bound: '
+    throw new BlockedPrerequisite('Disposable ' + label + ' fixture could not be configured: '
       + JSON.stringify({ code: result.code, errors: plan?.errors, confirmations: plan?.required_confirmations }));
   }
   const { result: applied } = await readConfigRequest(browser, connection, {
@@ -192,6 +198,248 @@ async function verifyTaskExportPanel(browser, hub, tab, taskNumber) {
   return { taskNumber, outcome: receipt.actual, workspaceAndTerminal: baseline };
 }
 
+const quickButton = name => '.quick-grid > button[name="' + name + '"]';
+const settingOperations = ['session_config.plan', 'session_config.apply', 'session_config.confirm_reservation'];
+const receiptSummary = r => ({ id: r.id, operation: r.operation, state: r.state, phase: r.phase, code: r.code ?? r.reply?.code });
+
+// One real TaskRun: next-execution edits queued behind each other, Target and Run Mode reservations,
+// and their authoritative settlement after release. Nothing here is synthesized.
+async function activeQuickSettings(hub, connection, observe, waitFor, before, savedBefore) {
+  const { browser } = hub;
+  const frozen = ({ selection: s }) => ({ model: s.model, reasoning: s.reasoning_effort, tier: s.service_tier });
+  const unrelated = ({ selection: s }) => ({ provider: s.agent_id, account: s.account, model: s.next_model });
+  const lastId = async () => Math.max(0, ...(await observe()).features.results.map(r => r.id));
+  const openMenu = async name => {
+    if ((await browser.execute(s => document.querySelector(s)?.getAttribute('aria-expanded'), quickButton(name))) !== 'true')
+      await hub.dom.click(quickButton(name));
+  };
+  const markers = name => browser.execute(selector => {
+    const button = document.querySelector(selector);
+    return { text: button?.textContent, description: button?.getAttribute('aria-description') ?? '',
+      reserved: !!button?.querySelector('.quick-reserved') };
+  }, quickButton(name));
+
+  await awaitActiveReservation(hub, connection, subagentCompletionMs);
+  const active = (await observe()).observation;
+  const frozenBefore = frozen(active);
+  await openQuickMenus(hub);
+
+  const start = await lastId();
+  await openMenu('reasoning');
+  let effort;
+  await hub.wait(async () => !!(effort = await browser.execute(() => [...document.querySelectorAll('.quick-popover .quick-option')]
+    .map((node, index) => ({ index, label: node.querySelector('.quick-option-label')?.textContent,
+      usable: node.getAttribute('aria-disabled') === 'false' && node.getAttribute('aria-current') !== 'true'
+        && !node.hasAttribute('aria-label') })).find(option => option.usable))), 'No alternative next-execution Reasoning value');
+  // Select Fast inside the same renderer task so the first request is provably still processing.
+  const second = await browser.execute(async (index, fast) => {
+    const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+    const busy = () => document.querySelector('.runner-quick-settings')?.getAttribute('aria-busy');
+    const t0 = performance.now(), elapsed = () => Math.round(performance.now() - t0);
+    document.querySelectorAll('.quick-popover .quick-option')[index].click();
+    for (let i = 0; i < 150 && busy() !== 'true'; i++) await pause(20);
+    const first = busy(), busyMs = elapsed();
+    const trigger = document.querySelector(fast);
+    if (trigger.getAttribute('aria-expanded') !== 'true') trigger.click();
+    for (let i = 0; i < 100; i++) {
+      const choice = trigger.getAttribute('aria-expanded') === 'true' && [...document.querySelectorAll('.quick-popover .quick-option')].find(node =>
+        node.getAttribute('aria-disabled') === 'false' && node.getAttribute('aria-current') !== 'true' && !node.hasAttribute('aria-label'));
+      if (choice) {
+        const label = choice.querySelector('.quick-option-label')?.textContent, during = busy();
+        choice.click();
+        return { label, busyAfterFirst: first, busyAtSecond: during, busyMs, secondMs: elapsed() };
+      }
+      await pause(20);
+    }
+    return { label: null, busyAfterFirst: first, busyMs, fastDisabled: trigger.getAttribute('aria-disabled'),
+      expanded: trigger.getAttribute('aria-expanded') };
+  }, effort.index, quickButton('fast'));
+  assert.ok(second.label, 'No alternative Fast tier: ' + JSON.stringify(second));
+  assert.equal(second.busyAtSecond, 'true', 'Second selection was not made while the first request was processing: '
+    + JSON.stringify({ second, gate: await mountedRunner(browser, 'selection-gate'),
+      feedback: await browser.execute(() => [...document.querySelectorAll('.runner-quick-settings [role="status"]')].map(n => n.textContent)),
+      requests: (await observe()).features.results.filter(r => r.id > start).map(receiptSummary) }));
+  let requests;
+  await waitFor(s => {
+    requests = s.features.results.filter(r => r.id > start && settingOperations.includes(r.operation));
+    if (requests.some(r => ['rejected', 'failure', 'outcome-unknown'].includes(r.state)))
+      throw new Error('Next-execution request failed: ' + JSON.stringify(requests.map(receiptSummary)));
+    return requests.filter(r => r.operation === 'session_config.apply' && r.phase === 'completed').length >= 2;
+  }, 'Both queued requests did not complete on the originating Runner', subagentCompletionMs);
+  // Native retains apply receipts (completed plans retire), so order comes from request IDs and each
+  // apply's post-commit Runner settings. A gap between the IDs is the second request's plan.
+  const applies = requests.filter(r => r.operation === 'session_config.apply').slice(0, 2);
+  for (const apply of applies) {
+    assert.equal(apply.state, 'accepted');
+    assert.equal(apply.reply.apply_status, 'applied', JSON.stringify(apply.reply));
+  }
+  assert.ok(applies[0].id > start + 1 && applies[1].id > applies[0].id + 1, JSON.stringify(requests.map(receiptSummary)));
+  const [afterFirst, afterSecond] = applies.map(apply => apply.reply.current);
+  const configuredTier = active.selection.next_service_tier;
+  assert.equal(afterFirst.model.reasoning_effort, effort.label);
+  assert.equal(afterFirst.service_tier, configuredTier, 'First apply changed more than Reasoning');
+  const tier = afterSecond.service_tier;
+  assert.notEqual(tier, configuredTier);
+  assert.equal(afterSecond.model.reasoning_effort, effort.label, 'Second apply lost the first request');
+  assert.deepEqual(applies.map(apply => apply.reply.results.map(step => [step.setting, step.outcome])),
+    [[['model', 'success']], [['service_tier', 'success']]]);
+  let next;
+  await waitFor(s => {
+    next = s.observation;
+    return next.selection.next_reasoning_effort === effort.label && next.selection.next_service_tier === tier;
+  }, 'Runner did not publish both next-execution values');
+  assert.deepEqual(frozen(next), frozenBefore, 'Frozen execution settings changed');
+  assert.ok(next.execution.owned_execution_alive, 'TaskRun released before next-execution evidence');
+  await hub.wait(async () => (await markers('reasoning')).text.includes(effort.label), 'Hub did not present next Reasoning');
+  const nextPresentation = { reasoning: await markers('reasoning'), fast: await markers('fast') };
+
+  const chooseOtherTarget = async () => {
+    await openMenu('location');
+    let choice;
+    await hub.wait(async () => !!(choice = await browser.execute(() => [...document.querySelectorAll('.quick-popover .quick-option')]
+      .map((node, index) => ({ index, label: node.querySelector('.quick-option-label')?.textContent,
+        usable: node.getAttribute('aria-disabled') === 'false' && node.getAttribute('aria-current') !== 'true'
+          && !node.hasAttribute('aria-label') }))
+      .find(option => option.usable && option.label !== 'Direct / Pure Direct Root'))), 'No alternative Target');
+    await hub.clickQuickOption(choice.index);
+    return choice.label;
+  };
+  const targetStep = step => step.setting === 'target';
+  const targetStart = await lastId();
+  const targetLabel = await chooseOtherTarget();
+  // TaskRun retains no Direct, Target conversation or Brief context, so Runner registers without consent.
+  const targetReservation = await reservationReceipt(browser, hub, connection, targetStep, { after: targetStart });
+  const modeStart = await lastId();
+  await openMenu('mode');
+  await hub.chooseQuickLabel('Issue Run');
+  const modeReservation = await reservationReceipt(browser, hub, connection, 'issue-run', { after: modeStart });
+  let pending;
+  await waitFor(s => {
+    pending = s.observation;
+    const reserved = pending.session_config?.pending_settings ?? {};
+    return reserved.run_mode === 'issue-run' && !!reserved.target;
+  }, 'Registered reservations were not pending');
+  assert.equal(pending.run_mode, 'task-run');
+  assert.deepEqual(pending.target, active.target, 'Reservation changed the frozen Target');
+  assert.deepEqual(frozen(pending), frozenBefore, 'Reservation changed frozen execution settings');
+  assert.ok(pending.execution.owned_execution_alive, 'Reservations were not registered during active work');
+  await hub.wait(async () => (await markers('mode')).reserved && (await markers('location')).reserved,
+    'Hub did not present the pending reservation markers');
+  const pendingPresentation = { mode: await markers('mode'), location: await markers('location') };
+
+  const actions = {};
+  await waitFor(s => {
+    for (const [name, reservation] of [['target', targetReservation], ['mode', modeReservation]])
+      actions[name] = s.observation?.session_config?.post_run_actions?.find(row =>
+        row.run_id === reservation.run && row.action_id === reservation.action);
+    return Object.values(actions).every(action => action?.settlement);
+  }, 'No authoritative settlement for the registered reservations', subagentCompletionMs);
+  for (const action of Object.values(actions)) assert.equal(action.run_phase, 'released');
+  assert.equal(actions.mode.settlement.outcome, 'completed', JSON.stringify(actions.mode));
+  // Runner owns the Target outcome; the Hub must present exactly what it settled.
+  const targetSettled = actions.target.settlement;
+  let settled;
+  await waitFor(s => executionReleased(s) && (settled = s).observation.run_mode === 'issue-run'
+    && s.observation.selection.reasoning_effort === effort.label, 'Settled Runner settings were not committed');
+  assert.equal(settled.observation.selection.service_tier, tier);
+  const workspaceBound = settled.observation.target.binding_state === 'bound' && settled.observation.target.owner === 'Workspace';
+  assert.equal(workspaceBound, targetSettled.outcome === 'completed' && actions.target.settings.target === 'workspace',
+    'Committed Target does not match its settlement: ' + JSON.stringify({ target: settled.observation.target, action: actions.target }));
+  assert.deepEqual(unrelated(settled.observation), unrelated(before), 'Unrelated Runner settings changed');
+  await hub.wait(async () => {
+    const mode = await markers('mode'), location = await markers('location');
+    return mode.text === 'Issue Run' && !mode.reserved && !location.reserved
+      && (await markers('reasoning')).text === effort.label;
+  }, 'Hub did not present the settled settings');
+  const settledPresentation = { mode: await markers('mode'), location: await markers('location'),
+    reasoning: await markers('reasoning'), fast: await markers('fast') };
+  const feedback = await browser.execute(() => [...document.querySelectorAll('.runner-quick-settings .quick-feedback')]
+    .map(node => node.textContent));
+  assert.ok(feedback.includes('Run Mode reservation applied.'), JSON.stringify(feedback));
+  if (targetSettled.outcome === 'failed') assert.ok(feedback.includes('Project / Target reservation failed ('
+    + targetSettled.evidence + ').'), JSON.stringify(feedback));
+  let saved;
+  await hub.wait(async () => {
+    saved = await mountedRunner(browser, 'hub-selections', connection.session);
+    return saved?.runMode === 'issue-run' && saved.model?.reasoning_effort === effort.label;
+  }, 'Tab preference did not record the committed settings');
+  assert.equal(saved.model.service_tier, tier);
+  assert.equal(saved.model.model, before.selection.model);
+  assert.equal(saved.provider ?? before.selection.agent_id, before.selection.agent_id);
+  await openQuickMenus(hub);
+  const retained = new Set((await observe()).features.results.map(r => r.id));
+  for (const id of applies.map(r => r.id).concat(targetReservation.id, modeReservation.id))
+    assert.ok(retained.has(id), 'Originating Runner receipt was not retained: ' + id);
+  return { frozenBefore, activeTarget: active.target, effort: effort.label, tier, second,
+    requests: requests.map(receiptSummary), nextPresentation, targetLabel, targetReservation, modeReservation,
+    pendingPresentation, actions, settled: { runMode: settled.observation.run_mode, target: settled.observation.target,
+      selection: settled.observation.selection }, unrelated: unrelated(settled.observation), settledPresentation,
+    feedback, savedBefore, saved, menusAfterCompletion: 7 };
+}
+
+// Active Pure Direct work retains a Direct session; reserving another Run Mode releases it, so Runner
+// itself asks for consent. Decline, then accept, then observe the settlement after release.
+const directRoots = [];
+
+async function directReservationConsent(hub, connection, observe, waitFor, submit) {
+  const { browser } = hub;
+  const lastId = async () => Math.max(0, ...(await observe()).features.results.map(r => r.id));
+  const reserved = async () => browser.execute(s => !!document.querySelector(s + ' .quick-reserved'), quickButton('mode'));
+  const chooseIssueRun = async () => {
+    if ((await browser.execute(s => document.querySelector(s)?.getAttribute('aria-expanded'), quickButton('mode'))) !== 'true')
+      await hub.dom.click(quickButton('mode'));
+    await hub.chooseQuickLabel('Issue Run');
+  };
+  // Pure Direct rejects roots inside a policy tree; the host temp root lives in the Workspace.
+  const root = await fs.mkdtemp(path.join(process.env.LOCALAPPDATA, 'Temp', 'hub-direct-consent-'));
+  directRoots.push(root);
+  await applyFixtureSettings(browser, connection, { run_mode: 'pure-direct-run', root }, 'Pure Direct');
+  await waitFor(s => executionReleased(s) && s.observation.run_mode === 'pure-direct-run'
+    && s.observation.context_location?.kind === 'direct_root', 'Pure Direct fixture context was not observed');
+  await submit('Run the shell command Start-Sleep -Seconds 90 once in the current directory, '
+    + 'then reply with the single word DONE. Do not create or modify any file.');
+  await awaitActiveReservation(hub, connection, subagentCompletionMs);
+  const active = (await observe()).observation;
+
+  const declineStart = await lastId();
+  await chooseIssueRun();
+  const declined = await reservationReceipt(browser, hub, connection, 'issue-run', { answer: 'no', after: declineStart });
+  assert.equal(declined.operation, 'session_config.confirm_reservation', JSON.stringify(declined));
+  assert.equal(declined.code, 'CONFIG_CONFIRMATION_DECLINED', JSON.stringify(declined));
+  const afterDecline = (await observe()).observation;
+  assert.equal(afterDecline.session_config.pending_settings.run_mode, undefined, 'Declined consent left a reservation');
+  assert.equal(await reserved(), false);
+
+  const acceptStart = await lastId();
+  await chooseIssueRun();
+  const accepted = await reservationReceipt(browser, hub, connection, 'issue-run', { after: acceptStart });
+  assert.equal(accepted.confirmed, true, 'Run Mode reservation did not use Runner consent');
+  let pending;
+  await waitFor(s => (pending = s.observation).session_config?.pending_settings?.run_mode === 'issue-run',
+    'Confirmed reservation was not pending');
+  assert.equal(pending.run_mode, 'pure-direct-run');
+  assert.deepEqual(pending.context_location, active.context_location, 'Reservation changed the frozen Direct context');
+  assert.ok(pending.execution.owned_execution_alive, 'Consent was not completed during active work');
+  await hub.wait(reserved, 'Hub did not present the confirmed reservation marker');
+
+  let action;
+  await waitFor(s => {
+    action = s.observation?.session_config?.post_run_actions?.find(row =>
+      row.run_id === accepted.run && row.action_id === accepted.action);
+    return !!action?.settlement;
+  }, 'No authoritative settlement for the confirmed reservation', subagentCompletionMs);
+  assert.equal(action.run_phase, 'released');
+  assert.equal(action.settlement.outcome, 'completed', JSON.stringify(action));
+  await waitFor(s => executionReleased(s) && s.observation.run_mode === 'issue-run', 'Confirmed Run Mode was not committed');
+  await hub.wait(async () => (await hub.dom.state(quickButton('mode'))).text === 'Issue Run' && !await reserved(),
+    'Hub did not present the settled Run Mode');
+  let saved;
+  await hub.wait(async () => (saved = await mountedRunner(browser, 'hub-selections', connection.session))?.runMode === 'issue-run',
+    'Tab preference did not record the confirmed Run Mode');
+  await openQuickMenus(hub);
+  return { activeContext: active.context_location, declined, accepted, action, savedRunMode: saved.runMode };
+}
+
 export function taskInterruptCase(runnerRoot, project, tabMenu = false) {
   const replacement = tabMenu === 'replacement';
   const notification = tabMenu === 'notification';
@@ -215,7 +463,11 @@ export function taskInterruptCase(runnerRoot, project, tabMenu = false) {
         project = (await fixture('notification-project')).project;
       }
     },
-    async afterOwnedExit() { if (fixtureStarted) return fixture('cleanup-actions'); },
+    async afterOwnedExit() {
+      // Only roots this module created by mkdtemp are removed, after the owned Runner exited.
+      for (const root of directRoots.splice(0)) await fs.rm(root, { recursive: true, force: true });
+      if (fixtureStarted) return fixture('cleanup-actions');
+    },
     async run(browser) {
       const hub = new HubActions(browser);
       try {
@@ -270,20 +522,13 @@ export function taskInterruptCase(runnerRoot, project, tabMenu = false) {
         if (settingsReservation) {
           if (!connection.snapshot.features.sessionConfig?.independent_quick_settings)
             throw new BlockedPrerequisite('Runner lacks independent Quick Settings capability');
-          await submit('TaskRun settings reservation acceptance. ' + reportOnly
-            + ' After writing Task Info and Work Plan, use Start-Sleep -Seconds 25 as validation, then complete the report.');
-          const reservation = await reserveDuringWork(hub, connection, 'issue-run', 'Issue Run');
-          let action;
-          await waitFor(s => {
-            action = s.observation?.session_config?.post_run_actions?.find(row =>
-              row.run_id === reservation.run && row.action_id === reservation.action);
-            return !!action?.settlement;
-          }, 'No authoritative settlement for the registered Run Mode reservation', subagentCompletionMs);
-          assert.equal(action.run_phase, 'released');
-          assert.equal(action.settlement.outcome, 'completed', action.settlement.evidence);
-          assert.equal((await observe()).observation.run_mode, 'issue-run');
-          assert.equal((await hub.dom.state('.quick-grid button[name="mode"]')).text, 'Issue Run');
-          return { ...evidence, reservation, action };
+          const before = (await observe()).observation;
+          const savedBefore = await mountedRunner(browser, 'hub-selections', connection.session);
+          await submit('Target\nOwner: Project\nProject: ' + project + '\n\nGoal\nTaskRun settings reservation acceptance. ' + reportOnly
+            + ' After writing Task Info and Work Plan, use Start-Sleep -Seconds 120 as validation, then complete the report.');
+          const taskRun = await activeQuickSettings(hub, connection, observe, waitFor, before, savedBefore);
+          const consent = await directReservationConsent(hub, connection, observe, waitFor, submit);
+          return { ...evidence, ...taskRun, consent };
         }
 
         await submit('TaskRun interruption acceptance. ' + reportOnly

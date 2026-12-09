@@ -705,6 +705,20 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
     expect(change).toEqual(['plan', 'apply']);
   });
 
+  test('Runner Quick Settings dispatches a selection after a composer work submission', async ({ page }) => {
+    await setup(page);
+    const input = page.locator('textarea[data-instruction]');
+    await input.fill('Submit work before changing a setting.');
+    await input.press('Enter');
+    await expect(input).toHaveValue('');
+    await expect.poll(async () => (await evidence(page))[0].work.filter(r => r.operation === 'work.submit').length).toBe(1);
+    const applies = async () => effects((await evidence(page))[0]).filter(r => r.operation === 'session_config.apply').length;
+    const before = await applies();
+    await chooseQuick(page, 'Fast Mode', 'Fast on');
+    await expect(quickField(page, 'Fast Mode')).toHaveAttribute('aria-pressed', 'true');
+    expect(await applies()).toBe(before + 1);
+  });
+
   test('Runner Quick Settings Activity stays stable through a second Fast change', async ({ page }) => {
     const bar = await setup(page);
     const activity = page.locator('.hub-activity');

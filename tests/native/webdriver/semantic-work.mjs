@@ -30,52 +30,82 @@ async function quickDirect(browser, hub, connection, root) {
   return current;
 }
 
-export async function reserveDuringWork(hub, connection, requestedMode, label) {
-  const { browser } = hub;
+export async function awaitActiveReservation(hub, connection, timeout) {
   const samples = new Set();
   await hub.wait(async () => {
-    const { observation } = await hub.observations.snapshot(connection);
+    const { observation, features } = await hub.observations.snapshot(connection);
     const application = observation?.session_config?.setting_application?.run_mode;
     const issueStatus = observation?.issue_run_execution?.status;
     const alive = observation?.execution.owned_execution_alive;
-    samples.add(JSON.stringify({ mode: observation?.run_mode, application, issueStatus, alive }));
+    const work = workSubmissions({ features }).at(-1);
+    const mounted = (await mountedRunner(hub.browser, 'state'))?.work;
+    samples.add(JSON.stringify({ mode: observation?.run_mode, application, issueStatus, alive,
+      lifecycle: observation?.execution.lifecycle_state, work: work && [work.id, work.state, work.phase, work.code],
+      mounted: mounted && [mounted.state, mounted.terminal, mounted.outcome, mounted.code] }));
+    if (['rejected', 'failure'].includes(work?.state) || mounted?.terminal && !alive && issueStatus !== 'running'
+      && work && mounted.submission_request_id === work.id)
+      throw new Error('Work did not start: ' + [...samples].at(-1));
     return (alive || issueStatus === 'running') && application === 'reservation';
-  }, 'Active Run did not advertise a Run Mode reservation').catch(error => {
+  }, 'Active Run did not advertise a Run Mode reservation', timeout).catch(error => {
     throw new UnverifiedObservation(error.message + ' ' + [...samples].join(' '));
   });
+}
+
+// Opens every control in order; `keepOpen` leaves that field's menu open for a choice.
+export async function openQuickMenus(hub, keepOpen) {
   for (const field of [1, 2, 3, 4, 5, 7, 6]) {
     const button = '.quick-grid > button:nth-child(' + field + ')';
-    assert.equal(await browser.execute(selector => document.querySelector(selector)?.getAttribute('aria-disabled'), button), 'false');
+    assert.equal(await hub.browser.execute(selector => document.querySelector(selector)?.getAttribute('aria-disabled'), button), 'false');
     await hub.dom.click(button);
     assert.ok(await hub.dom.state('.quick-popover'));
-    if (field !== 6) {
+    if (field !== keepOpen) {
       await hub.dom.key('.quick-popover', 'Escape');
       assert.equal((await hub.dom.state(button)).focused, true);
     }
   }
-  await hub.chooseQuickLabel(label);
-  return reservationReceipt(browser, hub, connection, requestedMode);
 }
 
-async function reservationReceipt(browser, hub, connection, mode) {
-  let confirmed = false, reservation;
+export async function reserveDuringWork(hub, connection, requestedMode, label) {
+  await awaitActiveReservation(hub, connection);
+  await openQuickMenus(hub, 6);
+  await hub.chooseQuickLabel(label);
+  return reservationReceipt(hub.browser, hub, connection, requestedMode);
+}
+
+const answers = { yes: ['Yes', '예'], no: ['No', '아니요', '아니오'] };
+
+// Answers Runner's own confirmation interaction; only receipts after `after` are considered.
+export async function reservationReceipt(browser, hub, connection, mode, { answer = 'yes', after = 0 } = {}) {
+  let answered = false, reservation, result;
   await hub.wait(async () => {
     const snapshot = await hub.observations.snapshot(connection);
-    const result = snapshot.features.results.findLast(r =>
-      ['session_config.confirm_reservation', 'session_config.apply'].includes(r.operation));
-    if (!confirmed && result?.state === 'pending-interaction') {
-      confirmed = await browser.execute(() => {
-        const yes = [...document.querySelectorAll('.quick-interaction button')].find(button =>
-          !button.disabled && ['Yes', '예'].includes(button.textContent.trim()));
-        yes?.click();
-        return !!yes;
-      });
+    result = snapshot.features.results.findLast(r => r.id > after
+      && ['session_config.confirm_reservation', 'session_config.apply'].includes(r.operation));
+    if (!answered && result?.state === 'pending-interaction') {
+      answered = await browser.execute(labels => {
+        const choice = [...document.querySelectorAll('.quick-interaction button')].find(button =>
+          !button.disabled && labels.includes(button.firstChild?.textContent.trim()));
+        choice?.click();
+        return !!choice;
+      }, answers[answer]);
     }
-    reservation = result?.reply?.results?.find(step => step.reservation_outcome === 'registered'
-      && step.reserved?.run_mode === mode);
+    if (answer === 'no') return answered && result?.phase === 'completed' && result.state !== 'pending-interaction';
+    const matches = typeof mode === 'function' ? mode : step => step.reserved?.run_mode === mode;
+    reservation = result?.reply?.results?.find(step => step.reservation_outcome === 'registered' && matches(step));
     return !!reservation;
-  }, 'Run Mode reservation did not deliver an authoritative registration receipt');
-  return { run: reservation.run_id, action: reservation.action_id, confirmed };
+  }, 'Run Mode reservation did not deliver an authoritative ' + (answer === 'no' ? 'declined' : 'registration') + ' receipt')
+    .catch(async error => {
+      const shown = await browser.execute(() => ({
+        interaction: [...document.querySelectorAll('.quick-interaction button')].map(b => [b.firstChild?.textContent, b.disabled]),
+        feedback: [...document.querySelectorAll('.runner-quick-settings [role="status"], .runner-quick-settings .quick-feedback button')]
+          .map(n => n.textContent) }));
+      throw new Error(error.message + ' ' + JSON.stringify({ answered, shown, result: result && {
+        id: result.id, operation: result.operation, state: result.state, phase: result.phase, code: result.code,
+        reply: result.reply && { status: result.reply.status, code: result.reply.code, apply_status: result.reply.apply_status } } }));
+    });
+  if (answer === 'no') return { declined: answered, id: result.id, state: result.state,
+    code: result.code ?? result.reply?.code, operation: result.operation };
+  return { run: reservation.run_id, action: reservation.action_id, confirmed: answered, id: result.id };
 }
 
 
