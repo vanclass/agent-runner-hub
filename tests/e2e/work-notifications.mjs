@@ -104,7 +104,7 @@ async function exportTransport(page, transport) {
         if (command === 'plugin:clipboard-manager|write_text' && fixture.clipboardRejected) throw new Error('fixture clipboard failure');
         if (command === 'activate_hub') {
           if (fixture.activationRejected) throw fixture.activationRejected;
-          return fixture.activatedForeground;
+          return;
         }
         if (command === 'work_completion_url') {
           if (fixture.browserFailure) throw fixture.browserFailure;

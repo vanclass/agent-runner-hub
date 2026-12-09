@@ -339,13 +339,13 @@ export function registerWorkCompletionUrl({ test, expect, transport, configure, 
       await expect.poll(cards).toHaveLength(1);
       expect(await actions()).toEqual([]);
     }
-    async function clickAndCheck(expected, foreground) {
-      await page.evaluate(foreground => {
+    async function clickAndCheck(expected) {
+      await page.evaluate(() => {
         const { cards, settings } = window.exportFixture;
         return window.exportEvent('desktop-notification-clicked', {
-          id: cards[0].id, generation: settings.generation, intent: 'execute', foreground,
+          id: cards[0].id, generation: settings.generation, intent: 'execute',
         });
-      }, foreground);
+      });
       await expect.poll(cards).toEqual([]);
       await expect.poll(actions).toEqual(expected);
       await page.evaluate(() => { window.exportFixture.actions = []; });
@@ -358,19 +358,14 @@ export function registerWorkCompletionUrl({ test, expect, transport, configure, 
     await configureUrl(page, ordinary, 'none');
     await completion(20, 'open-only');
     await runner(page, 1);
-    await page.evaluate(() => { window.exportFixture.activatedForeground = '234'; });
-    await clickAndCheck([
-      ['activate_hub', { foreground: '123' }],
-      ['work_completion_url', { url: ordinary, revision: undefined, foreground: '234' }],
-    ], '123');
-    await page.evaluate(() => { window.exportFixture.activatedForeground = undefined; });
+    await clickAndCheck([activate, browser(ordinary)]);
     await expect(row(page).locator('.nav-row')).toHaveAttribute('aria-current', 'page');
 
     await settings(page);
     await appItem(page, 'work-activate-hub').click();
     await dismissMenu(page);
     await completion(25, 'open-without-hub-activation');
-    await clickAndCheck([['work_completion_url', { url: ordinary, revision: undefined, foreground: '456' }]], '456');
+    await clickAndCheck([browser(ordinary)]);
     await settings(page);
     await appItem(page, 'work-activate-hub').click();
     await dismissMenu(page);
@@ -419,7 +414,7 @@ export function registerWorkCompletionUrl({ test, expect, transport, configure, 
       fixture.actions = [];
       fixture.browserFailure = null;
       fixture.browserOutcome = null;
-      fixture.activationRejected = { cause: 'SetForegroundWindow returned 0 (original window still foreground)', departed: false };
+      fixture.activationRejected = { cause: 'SetForegroundWindow returned 0 (a different window still foreground)' };
     });
     await clickAndCheck([copy(revision), activate, browser(projectConversation, revision)]);
     await expect.poll(() => page.evaluate(() => window.__nativeFixture.logRecords.some(
@@ -481,11 +476,11 @@ export function registerWorkCompletionUrl({ test, expect, transport, configure, 
     await expect.poll(actions).toEqual([activate, browser(ordinary)]);
     await expect.poll(cards).toMatchObject([{ result: { outcome: 'failed', reason: 'activationFailed' } }]);
     await page.evaluate(() => {
-      window.exportFixture.activationRejected = { cause: 'Foreground changed', departed: true };
+      window.exportFixture.activationRejected = { cause: 'Hub window restoration failed (target window no longer exists)' };
     });
     await click();
-    await expect.poll(actions).toEqual([activate, browser(ordinary), activate]);
-    await expect.poll(cards).toMatchObject([{ result: { outcome: 'interrupted', reason: 'browserDeparted' } }]);
+    await expect.poll(actions).toEqual([activate, browser(ordinary), activate, browser(ordinary)]);
+    await expect.poll(cards).toMatchObject([{ result: { outcome: 'failed', reason: 'activationFailed' } }]);
     await click('dismiss');
     await expect.poll(cards).toEqual([]);
     await page.evaluate(() => {

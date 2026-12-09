@@ -35,7 +35,7 @@ export function useWorkNotificationPopups(dismiss: DesktopNotificationQueue['dis
         titleTooltip: tabName,
         context: [runModeLabel(runMode), project].filter(Boolean).join(' · '),
       }),
-      async onClick({ report, isCurrent, foreground }) {
+      async onClick({ report, isCurrent }) {
         const { desktopWorkCopyRevision, desktopWorkActivateHub } = preferences;
         const config = completion && preferences.workCompletionUrlEnabled ? sessions.get(tabId)?.workCompletionUrl : undefined;
         const sendRevision = config?.url && config.trigger === 'send-revision' ? revision : undefined;
@@ -52,12 +52,8 @@ export function useWorkNotificationPopups(dismiss: DesktopNotificationQueue['dis
         const url = (!sendRevision || !clipboardFailed) ? config?.url : undefined;
         if (desktopWorkActivateHub && isCurrent()) {
           try {
-            const activated = await invoke<string>('activate_hub', url && foreground !== undefined ? { foreground } : {});
-            if (typeof activated === 'string') foreground = activated;
+            await invoke('activate_hub');
           } catch (failure) {
-            if (url && failure && typeof failure === 'object' && 'departed' in failure && failure.departed === true) {
-              return { outcome: 'interrupted', reason: 'browserDeparted' };
-            }
             if (!clipboardFailed) localResult = { outcome: 'failed', reason: 'activationFailed' };
             const cause = failure && typeof failure === 'object' && 'cause' in failure && typeof failure.cause === 'string'
               ? failure.cause : 'Could not activate the Hub window';
@@ -68,7 +64,7 @@ export function useWorkNotificationPopups(dismiss: DesktopNotificationQueue['dis
         if (url && isCurrent()) {
           try {
             const result = await invoke<BrowserActionOutcome>('work_completion_url', {
-              url, revision: sendRevision, ...(foreground === undefined ? {} : { foreground }),
+              url, revision: sendRevision,
             });
             if (result.outcome === 'completed') return sendRevision ? result : localResult;
             return { outcome: 'interrupted',

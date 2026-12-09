@@ -1,5 +1,5 @@
 use super::{conversation, web_url, BrowserActionOutcome, BrowserFailure, Interruption};
-use crate::window_activation::{ActivationError, Foreground, ACTIVATION_WAIT};
+use crate::window_activation::{self, ACTIVATION_WAIT};
 use std::{
     ffi::OsString, os::windows::ffi::OsStringExt, path::{Path, PathBuf}, process::Command,
     thread, time::{Duration, Instant},
@@ -118,27 +118,16 @@ fn poll<T>(deadline: Instant, mut observe: impl FnMut() -> Option<T>) -> Option<
     None
 }
 
-fn activate_window(foreground: &mut Foreground, hwnd: HWND, deadline: Instant) -> Result<bool, BrowserFailure> {
-    let result = (|| {
-        foreground.ready(hwnd.0, deadline)?;
+fn activate_window(hwnd: HWND, deadline: Instant) -> Result<(), BrowserFailure> {
+    (|| {
         if unsafe { IsIconic(hwnd).as_bool() } {
             if !unsafe { ShowWindowAsync(hwnd, SW_SHOWNOACTIVATE).as_bool() } {
-                if !unsafe { IsWindow(Some(hwnd)).as_bool() } { return Err(ActivationError::Departed); }
-                return Err(ActivationError::Failed("ShowWindowAsync returned 0 while restoring Chrome".into()));
+                return Err("ShowWindowAsync returned 0 while restoring Chrome".into());
             }
-            foreground.restored(hwnd.0, deadline)?;
+            window_activation::wait_until_restored(hwnd.0, deadline)?;
         }
-        foreground.activate(hwnd.0, deadline)
-    })();
-    activation_result(result)
-}
-
-fn activation_result(result: Result<(), ActivationError>) -> Result<bool, BrowserFailure> {
-    match result {
-        Ok(()) => Ok(true),
-        Err(ActivationError::Departed) => Ok(false),
-        Err(ActivationError::Failed(detail)) => Err(ACTIVATE_FAILED.with_detail(detail)),
-    }
+        window_activation::activate(hwnd.0, deadline)
+    })().map_err(|detail| ACTIVATE_FAILED.with_detail(detail))
 }
 
 fn foreground_matches(hwnd: HWND) -> Option<bool> {
@@ -278,7 +267,6 @@ enum TabSearch<T> {
     Found(T),
     Absent,
     Incomplete,
-    Departed,
 }
 
 type ChromeDestination = (HWND, IUIAutomationElement, ChromeTab);
@@ -368,35 +356,31 @@ impl Automation {
         Some(windows)
     }
 
-    fn matching_window(&self, url: &Url, foreground: &mut Foreground) -> Result<TabSearch<ChromeDestination>, BrowserFailure> {
+    fn matching_window(&self, url: &Url) -> Result<TabSearch<ChromeDestination>, BrowserFailure> {
         let Some(windows) = self.chrome_windows() else { return Ok(TabSearch::Incomplete); };
         let deadline = Instant::now() + DISCOVERY_WAIT;
         for (hwnd, window) in &windows {
             if Instant::now() >= deadline { return Ok(TabSearch::Incomplete); }
             if let Some(tab) = self.selected_destination(window, url) {
-                if !activate_window(foreground, *hwnd, deadline.min(Instant::now() + ACTIVATION_WAIT))? {
-                    return Ok(TabSearch::Departed);
-                }
+                activate_window(*hwnd, deadline.min(Instant::now() + ACTIVATION_WAIT))?;
                 return Ok(TabSearch::Found((*hwnd, window.clone(), tab)));
             }
         }
         let mut complete = true;
         let mut activation_failure = None;
         for (hwnd, window) in windows {
-            if Instant::now() >= deadline { return Ok(TabSearch::Incomplete); }
-            match activate_window(foreground, hwnd, deadline.min(Instant::now() + ACTIVATION_WAIT)) {
-                Ok(true) => {}
-                Ok(false) => return Ok(TabSearch::Departed),
-                Err(failure) => {
-                    activation_failure.get_or_insert(failure);
-                    continue;
-                }
+            if Instant::now() >= deadline { complete = false; break; }
+            if let Err(failure) = activate_window(hwnd, deadline.min(Instant::now() + ACTIVATION_WAIT)) {
+                activation_failure.get_or_insert(failure);
+                continue;
             }
             match self.scan_tabs(hwnd, &window, url, deadline) {
-                TabSearch::Found(tab) => return Ok(TabSearch::Found((hwnd, window, tab))),
+                TabSearch::Found(tab) => {
+                    activate_window(hwnd, deadline.min(Instant::now() + ACTIVATION_WAIT))?;
+                    return Ok(TabSearch::Found((hwnd, window, tab)));
+                }
                 TabSearch::Absent => {}
                 TabSearch::Incomplete => complete = false,
-                TabSearch::Departed => return Ok(TabSearch::Departed),
             }
         }
         if let Some(failure) = activation_failure { return Err(failure); }
@@ -476,77 +460,62 @@ impl Automation {
         else { return TabSearch::Incomplete; };
         let original = &tabs[original_index].1;
         let active_matches = self.address_matches(window, target);
-        match self.tab_is_active(window, original, hwnd) {
+        match self.tab_is_selected(window, original) {
             Some(true) if active_matches == Some(true) => return TabSearch::Found(original.clone()),
             Some(true) => {}
-            Some(false) => return TabSearch::Departed,
-            None => return TabSearch::Incomplete,
+            _ => return TabSearch::Incomplete,
         }
         let mut current = original;
         for (was_selected, tab) in &tabs {
             if *was_selected { continue; }
             if Instant::now() >= deadline { complete = false; break; }
-            match self.tab_is_active(window, current, hwnd) {
-                Some(true) => {}
-                Some(false) => return TabSearch::Departed,
-                None => return TabSearch::Incomplete,
-            }
+            if self.tab_is_selected(window, current) != Some(true) { return TabSearch::Incomplete; }
             if select_tab(&tab.selection).is_none() { return TabSearch::Incomplete; }
-            match self.observe_selected_tab(hwnd, window, tab, target, deadline) {
+            match self.observe_selected_tab(window, tab, target, deadline) {
                 TabSearch::Found(()) => return TabSearch::Found(tab.clone()),
                 TabSearch::Absent => current = tab,
                 TabSearch::Incomplete => {
                     complete = false;
-                    if self.tab_is_active(window, tab, hwnd) == Some(true) { current = tab; }
-                    else if Instant::now() < deadline && self.tab_is_active(window, current, hwnd) == Some(true) {
+                    if self.tab_is_selected(window, tab) == Some(true) { current = tab; }
+                    else if Instant::now() < deadline && self.tab_is_selected(window, current) == Some(true) {
                         continue;
                     }
                     break;
                 }
-                TabSearch::Departed => return TabSearch::Departed,
             }
         }
-        match self.tab_is_active(window, current, hwnd) {
-            Some(true) => {}
-            Some(false) => return TabSearch::Departed,
-            None => return TabSearch::Incomplete,
-        }
+        if self.tab_is_selected(window, current) != Some(true) { return TabSearch::Incomplete; }
         if !std::ptr::eq(current, original) && select_tab(&original.selection).is_none() {
             return TabSearch::Incomplete;
         }
         // The initially selected tab can also be restoring. Give its unknown
         // address the remaining discovery time before declaring the scan incomplete.
         if active_matches.is_none() {
-            match self.observe_selected_tab(hwnd, window, original, target, deadline) {
+            match self.observe_selected_tab(window, original, target, deadline) {
                 TabSearch::Found(()) => return TabSearch::Found(original.clone()),
                 TabSearch::Absent => {}
                 TabSearch::Incomplete => return TabSearch::Incomplete,
-                TabSearch::Departed => return TabSearch::Departed,
             }
         } else if selected(&original.selection) != Some(true) {
             return TabSearch::Incomplete;
         }
-        if complete && self.has_collapsed_group(window) == Some(false) { TabSearch::Absent }
+        if complete && unsafe { IsWindow(Some(hwnd)).as_bool() }
+            && self.has_collapsed_group(window) == Some(false) { TabSearch::Absent }
         else { TabSearch::Incomplete }
     }
 
-    fn observe_selected_tab(&self, hwnd: HWND, window: &IUIAutomationElement, tab: &ChromeTab,
+    fn observe_selected_tab(&self, window: &IUIAutomationElement, tab: &ChromeTab,
         target: &Url, deadline: Instant) -> TabSearch<()> {
         let selection_deadline = deadline.min(Instant::now() + SELECTION_WAIT);
-        match poll(selection_deadline, || {
-            if foreground_matches(hwnd) == Some(false) { return Some(TabSearch::Departed); }
-            (selected(&tab.selection) == Some(true)).then_some(TabSearch::Found(()))
-        }) {
-            Some(TabSearch::Found(())) => {}
-            Some(TabSearch::Departed) => return TabSearch::Departed,
-            _ => return TabSearch::Incomplete,
+        if poll(selection_deadline, || (selected(&tab.selection) == Some(true)).then_some(())).is_none() {
+            return TabSearch::Incomplete;
         }
 
         // Native selection can settle before Chrome can expose the tab's address.
         poll(deadline, || {
-            if !self.tab_is_active(window, tab, hwnd)? { return Some(TabSearch::Departed); }
+            if !self.tab_is_selected(window, tab)? { return Some(TabSearch::Incomplete); }
             let matches = self.address_matches(window, target)?;
-            if !self.tab_is_active(window, tab, hwnd)? { return Some(TabSearch::Departed); }
+            if !self.tab_is_selected(window, tab)? { return Some(TabSearch::Incomplete); }
             if Instant::now() >= deadline { return Some(TabSearch::Incomplete); }
             Some(if matches { TabSearch::Found(()) } else { TabSearch::Absent })
         }).unwrap_or(TabSearch::Incomplete)
@@ -631,6 +600,10 @@ impl Automation {
 
     fn tab_is_active(&self, window: &IUIAutomationElement, tab: &ChromeTab, hwnd: HWND) -> Option<bool> {
         if !foreground_matches(hwnd)? { return Some(false); }
+        self.tab_is_selected(window, tab)
+    }
+
+    fn tab_is_selected(&self, window: &IUIAutomationElement, tab: &ChromeTab) -> Option<bool> {
         selected(&tab.selection).or_else(|| {
             let active = self.active_tab(window)?;
             unsafe { self.client.CompareElements(&tab.element, &active.element).ok().map(|same| same.as_bool()) }
@@ -700,28 +673,22 @@ fn identify_renderer<T>(documents: impl Iterator<Item = T>, renderer_url: impl F
         .map_or(RendererDocument::Unavailable, RendererDocument::Matching)
 }
 
-pub(super) fn run(url: &Url, revision: Option<&str>, expected_foreground: isize)
+pub(super) fn run(url: &Url, revision: Option<&str>)
     -> Result<BrowserActionOutcome, BrowserFailure> {
-    let mut foreground = Foreground::new(Some(expected_foreground));
     let uia = Automation::connect().map_err(|_| UIA_FAILED)?;
-    let (hwnd, window, tab) = match uia.matching_window(url, &mut foreground)? {
+    let (hwnd, window, tab) = match uia.matching_window(url)? {
         TabSearch::Found(existing) => existing,
         TabSearch::Incomplete => return Err(TAB_UNAVAILABLE),
-        TabSearch::Departed => return Ok(BrowserActionOutcome::Interrupted { reason: Interruption::Departed }),
         TabSearch::Absent => {
-            if !activation_result(foreground.confirm_origin(Instant::now() + ACTIVATION_WAIT))? {
-                return Ok(BrowserActionOutcome::Interrupted { reason: Interruption::Departed });
-            }
             open(url)?;
             if revision.is_none() { return Ok(BrowserActionOutcome::Completed); }
             let destination = wait(Instant::now() + DISCOVERY_WAIT, || uia.selected_window(url))
                 .ok_or(TARGET_FAILED)?;
-            if !activate_window(&mut foreground, destination.0, Instant::now() + ACTIVATION_WAIT)? {
-                return Ok(BrowserActionOutcome::Interrupted { reason: Interruption::Departed });
-            }
+            activate_window(destination.0, Instant::now() + ACTIVATION_WAIT)?;
             destination
         }
     };
+    // The confirmed window and selected tab now belong to destination monitoring.
     if let Some(revision) = revision {
         let target = SubmissionTarget { hwnd, window: &window, url, tab, renderer_confirmed: false };
         submit(&uia, target, revision)

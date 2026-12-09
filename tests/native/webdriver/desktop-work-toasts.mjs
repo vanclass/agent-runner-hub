@@ -537,8 +537,8 @@ export const desktopWorkToastClickCase = defineNativeCase({
           if (payload.id === 'copy') await native.invoke('plugin:clipboard-manager|write_text', { text: revision });
           if (payload.id === 'activate') {
             try {
-              const foreground = await native.invoke('activate_hub', { foreground: payload.foreground });
-              window.toastProbeActivation = { foreground };
+              await native.invoke('activate_hub');
+              window.toastProbeActivation = { confirmed: true };
             } catch (failure) {
               window.toastProbeActivation = failure;
             }
@@ -580,8 +580,7 @@ export const desktopWorkToastClickCase = defineNativeCase({
       timeout: commandMs, timeoutMsg: 'Clipboard action did not settle in the native Hub listener',
     });
     const copied = await browser.execute(() => window.toastProbeClick);
-    assert.match(copied.foreground, /^\d+$/);
-    assert.deepEqual(copied, { id: 'copy', generation: 0, intent: 'execute', foreground: copied.foreground });
+    assert.deepEqual(copied, { id: 'copy', generation: 0, intent: 'execute' });
     assert.equal(await minimized(), true);
     await sendCards(browser, [{ ...card, id: 'activate', title: 'Activate probe' }]);
     await browser.switchToWindow(toast);
@@ -594,16 +593,12 @@ export const desktopWorkToastClickCase = defineNativeCase({
       timeout: commandMs, timeoutMsg: 'Activation action did not settle in the native Hub listener',
     });
     const activated = await browser.execute(() => window.toastProbeClick);
-    assert.match(activated.foreground, /^\d+$/);
-    assert.deepEqual(activated, { id: 'activate', generation: 0, intent: 'execute', foreground: activated.foreground });
+    assert.deepEqual(activated, { id: 'activate', generation: 0, intent: 'execute' });
     assert.equal(await minimized(), false);
     // The synthetic renderer click exercises IPC and restoration without granting
     // the fixture native mouse input or any special foreground eligibility.
     const activation = await browser.execute(() => window.toastProbeActivation);
-    if ('foreground' in activation) {
-      assert.match(activation.foreground, /^[1-9]\d*$/);
-    } else {
-      assert.equal(activation.departed, false);
+    if (!activation.confirmed) {
       assert.match(activation.cause, /SetForegroundWindow returned/);
     }
     await configure(browser, null, false, 1);

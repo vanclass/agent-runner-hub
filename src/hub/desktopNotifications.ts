@@ -39,7 +39,7 @@ export type DesktopNotification = {
   completedAt: number;
   runner?: string;
   content: () => NotificationContent;
-  onClick: (click: { report: (failure: PopupFailure) => void; isCurrent: () => boolean; foreground?: string }) => Promise<PopupActionOutcome>;
+  onClick: (click: { report: (failure: PopupFailure) => void; isCurrent: () => boolean }) => Promise<PopupActionOutcome>;
 };
 
 export type DesktopNotificationQueue = {
@@ -48,7 +48,7 @@ export type DesktopNotificationQueue = {
 };
 
 export type ToastClickIntent = 'execute' | 'dismiss';
-type ToastClick = { id: string; generation: number; intent: ToastClickIntent; foreground?: string };
+type ToastClick = { id: string; generation: number; intent: ToastClickIntent };
 type QueuedNotification = { notice: DesktopNotification; result?: RetainedOutcome };
 type QueueState = {
   cards: readonly QueuedNotification[];
@@ -146,7 +146,7 @@ export function useDesktopNotifications(theme: DesktopToastState['theme'], langu
         const reportClick = (failure: PopupFailure) => report(failure, false, card.notice);
         let result: PopupActionOutcome = { outcome: 'failed', reason: 'unexpectedFailure' };
         try {
-          result = await card.notice.onClick({ report: reportClick, isCurrent, foreground: payload.foreground });
+          result = await card.notice.onClick({ report: reportClick, isCurrent });
         } catch {
           reportClick({ operation: 'handle-click', code: 'WORK_POPUP_CLICK_ACTION_FAILED', cause: 'Notification action rejected' });
         } finally {

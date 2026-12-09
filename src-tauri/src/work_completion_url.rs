@@ -48,7 +48,6 @@ pub async fn work_completion_url<R: Runtime>(
     window: WebviewWindow<R>,
     url: String,
     revision: Option<String>,
-    foreground: Option<String>,
 ) -> Result<BrowserActionOutcome, BrowserFailure> {
     if window.label() != "main" {
         return Err(BrowserFailure::new("WORK_POPUP_BROWSER_ORIGIN", "Expected the Hub main window"));
@@ -64,9 +63,7 @@ pub async fn work_completion_url<R: Runtime>(
             return Err(BrowserFailure::new("WORK_POPUP_BROWSER_MESSAGE", "Invalid publication text"));
         }
     }
-    let expected = foreground.as_deref().and_then(|id| id.parse().ok())
-        .unwrap_or_else(crate::window_activation::foreground_id);
-    run_browser_action(move || chrome::run(&url, revision.as_deref(), expected)).await
+    run_browser_action(move || chrome::run(&url, revision.as_deref())).await
 }
 
 async fn run_browser_action(
