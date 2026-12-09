@@ -2,7 +2,7 @@ import { useCallback, useLayoutEffect, useRef, useState, type ButtonHTMLAttribut
 import { t, tr, useHubTranslation, type HubText } from './i18n';
 import { ProviderIcon, providerName } from './ProviderIcon';
 import { runModeLabel } from './runModeLabel';
-import { same, type ConfigAccount, type ConfigModelOption, type ConfigSettings, type ProviderOption } from './runnerConfigContract';
+import { same, type ConfigAccount, type ConfigModelOption, type ProviderOption } from './runnerConfigContract';
 import type { OptionCatalog } from './RunnerOptionCatalogs';
 import './runnerQuickSettings.css';
 
@@ -17,7 +17,8 @@ const fields = {
 } as const;
 
 export type QuickField = keyof typeof fields;
-type FieldView = { value?: string; unavailable?: boolean; reason?: string };
+type SettingMarkers = { reserved?: string; next?: string };
+type FieldView = SettingMarkers & { value?: string; unavailable?: boolean; reason?: string };
 
 export function useQuickPopover(onClose?: () => void) {
   const [open, setOpen] = useState<{ field: QuickField; anchor: HTMLButtonElement }>();
@@ -44,8 +45,7 @@ export function useQuickPopover(onClose?: () => void) {
 }
 
 type QuickPanel = { contents: ReactNode; error?: HubText; loading?: boolean; incomplete?: boolean };
-type FastSetting = { model?: ConfigModelOption; tier?: string; blocked: boolean;
-  reason?: string } & ({ onSelect: (tier: string) => void; menu?: never } | { menu: true; onSelect?: never });
+type FastSetting = SettingMarkers & { tier?: string; blocked: boolean };
 
 export function QuickSettings({ values, popover, panel, onOpen, fast, directRoot, labelWhenUnset, busy, feedback }: {
   values: Partial<Record<QuickField, FieldView>>;
@@ -88,37 +88,42 @@ export function quickTierLabel(tier: string) {
   return tier === 'fast' ? t('quick.fastActive') : tier === 'default' ? t('quick.defaultTier') : tier;
 }
 
-function QuickFast({ model, tier, blocked, reason, onSelect, menu, open, onOpen }: FastSetting & {
+function settingLabels({ reserved, next }: SettingMarkers) {
+  return [next && t('quick.nextValue', { value: next }), reserved && t('quick.reservedValue', { value: reserved })].filter(Boolean);
+}
+
+function QuickFast({ tier, blocked, open, onOpen, reserved, next }: FastSetting & {
   open: boolean; onOpen: (anchor: HTMLButtonElement) => void;
 }) {
-  const active = tier === 'fast', next = active ? 'default' : 'fast';
-  const supported = !!model?.service_tiers.includes('fast');
-  const label = t(!model ? 'quick.fastUnavailable' : !supported ? 'quick.fastUnsupported'
-    : active ? 'quick.fastActive' : 'quick.fastInactive');
-  const title = menu ? (tier === undefined ? t('quick.unset') : quickTierLabel(tier)) : label;
-  return <QuickButton className="quick-fast" aria-label={menu ? t(fields.fast) : label} aria-pressed={active}
-    aria-haspopup={menu ? 'dialog' : undefined} aria-expanded={menu ? open : undefined}
-    data-supported={menu || supported} unavailable={blocked || !menu && (!supported || !model?.service_tiers.includes(next))}
-    title={reason || title} onActivate={menu ? onOpen : () => onSelect(next)}>⚡︎</QuickButton>;
+  const title = tier === undefined ? t('quick.unset') : quickTierLabel(tier);
+  const markers = settingLabels({ reserved, next });
+  return <QuickButton className="quick-fast" name="fast" aria-label={t(fields.fast)} aria-pressed={tier === 'fast'}
+    aria-haspopup="dialog" aria-expanded={open} data-supported={true} unavailable={blocked}
+    title={[title, ...markers].join(' · ')} aria-description={markers.join(' · ') || undefined}
+    onActivate={onOpen}>⚡︎{reserved && <span className="quick-reserved" aria-hidden="true">◷</span>}</QuickButton>;
 }
 
 function QuickButton({ children, onActivate, unavailable, ...props }: {
   children: ReactNode; onActivate: (button: HTMLButtonElement) => void; unavailable?: boolean;
 } & Pick<ButtonHTMLAttributes<HTMLButtonElement>,
-  'name' | 'title' | 'className' | 'aria-label' | 'aria-pressed' | 'aria-expanded' | 'aria-haspopup'> & { 'data-supported'?: boolean }) {
+  'name' | 'title' | 'className' | 'aria-label' | 'aria-description' | 'aria-pressed' | 'aria-expanded' | 'aria-haspopup'> & { 'data-supported'?: boolean }) {
   return <button {...props} type="button" aria-disabled={!!unavailable}
     onClick={event => { if (!unavailable) onActivate(event.currentTarget); }}>{children}</button>;
 }
 
-function QuickTrigger({ name, label, value, labelWhenUnset, open, unavailable, reason, onActivate }: {
+function QuickTrigger({ name, label, value, labelWhenUnset, open, unavailable, reason, onActivate, reserved, next }: SettingMarkers & {
   name: string; label: string; value?: string; open: boolean;
   labelWhenUnset?: boolean; unavailable?: boolean; reason?: string; onActivate: (button: HTMLButtonElement) => void;
 }) {
   const shown = value || t('quick.unset');
   const accessibleName = t('quick.value', { field: label, value: shown });
+  const description = [reason, ...settingLabels({ reserved, next })].filter(Boolean).join(' · ');
   return <QuickButton name={name} aria-label={accessibleName} aria-expanded={open} unavailable={unavailable}
-    aria-haspopup="dialog" title={reason ? accessibleName + ' · ' + reason : accessibleName} onActivate={onActivate}>
+    aria-haspopup="dialog" aria-description={description || undefined}
+    title={[accessibleName, description].filter(Boolean).join(' · ')} onActivate={onActivate}>
+    {reserved && <span className="quick-reserved" aria-hidden="true">◷ </span>}
     {!value && labelWhenUnset ? accessibleName : shown}
+    {next && <small> · {t('quick.nextValue', { value: next })}</small>}
   </QuickButton>;
 }
 
@@ -177,52 +182,6 @@ export function QuickModeOptions({ choices, value, onSelect, onUnset, unavailabl
 
 export function quickModels(catalog?: OptionCatalog, account?: ConfigAccount) {
   if (account && same(account, catalog?.inspection.model_options_account)) return catalog?.options.models;
-}
-
-export type QuickModelDraft = { model: ConfigModelOption; effort: string; tier: string };
-
-export function quickModelDraft(model: ConfigModelOption, current: Pick<ConfigSettings, 'model' | 'service_tier'>) {
-  return { model,
-    effort: model.reasoning_efforts.includes(current.model.reasoning_effort) ? current.model.reasoning_effort : '',
-    tier: model.service_tiers.includes(current.service_tier) ? current.service_tier : '' };
-}
-
-export function QuickModelOptions({ models, value, onSelect, unavailable, supported }: {
-  models: readonly ConfigModelOption[]; value?: string; onSelect: (model: ConfigModelOption) => void;
-  unavailable?: boolean; supported: boolean;
-}) {
-  return models.map(model => <QuickOption key={model.id} label={model.id} selected={model.id === value}
-    unavailable={unavailable} reason={supported && model.reasoning_efforts.length && model.service_tiers.length
-      ? undefined : t('quick.unavailable')} onSelect={() => onSelect(model)} />);
-}
-
-export function QuickReasoningOptions({ model, value, onSelect, unavailable, supported }: {
-  model: ConfigModelOption; value?: string; onSelect: (effort: string) => void; unavailable?: boolean; supported: boolean;
-}) {
-  return model.reasoning_efforts.map(effort => <QuickOption key={effort} label={effort} selected={effort === value}
-    unavailable={unavailable} reason={supported ? undefined : t('quick.unavailable')} onSelect={() => onSelect(effort)} />);
-}
-
-export function QuickModelForm({ draft, onChange, onApply, unavailable }: {
-  draft: QuickModelDraft; onChange: (draft: QuickModelDraft) => void;
-  onApply: (draft: QuickModelDraft) => void; unavailable: boolean;
-}) {
-  const { model, effort, tier } = draft;
-  const ready = !unavailable && !!effort && !!tier;
-  return <form onSubmit={event => { event.preventDefault(); if (ready) onApply(draft); }}>
-    <p>{model.id}</p>
-    <label>{t('config.reasoning')}<select value={effort}
-      onChange={event => onChange({ ...draft, effort: event.target.value })}>
-      <option value="" disabled>{t('quick.choose')}</option>
-      {model.reasoning_efforts.map(value => <option key={value}>{value}</option>)}
-    </select></label>
-    <label>{t('quick.tier')}<select value={tier}
-      onChange={event => onChange({ ...draft, tier: event.target.value })}>
-      <option value="" disabled>{t('quick.choose')}</option>
-      {model.service_tiers.map(value => <option key={value}>{value}</option>)}
-    </select></label>
-    <button type="submit" disabled={!ready}>{t('quick.apply')}</button>
-  </form>;
 }
 
 function QuickPopover({ anchor, label, onDismiss, children }: {

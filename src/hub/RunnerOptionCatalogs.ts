@@ -194,6 +194,7 @@ export class RunnerOptionCatalogs {
   /** A verification page can replace complete lists and invalidate conflicting partial lists. */
   observePage(scope: string, inspection: ConfigInspect, optionsChanged: boolean) {
     const account = inspection.model_options_account;
+    if (!account) return;
     const catalogs = this.installation(scope), key = RunnerOptionCatalogs.accountKey(account);
     const { options, options_page: { totals }, model_catalog_status: status } = inspection;
     const version = catalogs.observationVersion;

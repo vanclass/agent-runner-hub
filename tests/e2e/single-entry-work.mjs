@@ -66,7 +66,7 @@ export function registerSingleEntryWork({ test, expect, transport, configure, cr
     const dialog = page.locator('.quick-popover');
     const fast = grid.getByRole('button', { name: 'Fast Mode' });
     expect(await grid.locator('button').evaluateAll(buttons => buttons.map(button => button.name || button.className)))
-      .toEqual(['provider', 'account', 'model', 'reasoning', 'quick-fast', 'mode', 'location']);
+      .toEqual(['provider', 'account', 'model', 'reasoning', 'fast', 'mode', 'location']);
     const openMenus = async () => {
       for (const trigger of await grid.locator('button').all()) {
         await expect(trigger).toBeEnabled();

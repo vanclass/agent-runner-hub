@@ -76,7 +76,7 @@ export function SingleEntryQuickSettings({ entry }: { entry: SingleEntry }) {
   return <QuickSettings labelWhenUnset popover={popover} directRoot={direct}
     onOpen={key => { if (key === 'location') setDirectory(root ?? ''); }}
     panel={{ contents: contents(), incomplete: catalogMissing }}
-    fast={{ menu: true, tier, blocked: false }}
+    fast={{ tier, blocked: false }}
     values={{
       provider: { value: providerLabel }, account: { value: account?.profile_name },
       model: { value: explicitModel }, reasoning: { value: reasoning },

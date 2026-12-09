@@ -1,10 +1,10 @@
 import { controlTiming, type CommandAttempt, type ControlResult, type RunnerControl } from './runnerControl';
 import { errorText, HubError, msg, type HubText } from './i18n';
-import { isSessionProvider, record, same, type ConfigAccount, type ConfigDesired,
+import { copy, isSessionProvider, record, same, type ConfigAccount, type ConfigDesired, type PostRunAction,
   type InteractionAction } from './runnerConfigContract';
 import type { HubSelections } from './HubSelections';
 import { appliedRunMode, confirmedSettings, type ConfigApplication } from './RunnerConfigService';
-import { startupSettings, isUnboundTarget, observedSettings, savedProvider, settingChanges } from './runnerConfigDefaults';
+import { startupSettings, isUnboundTarget, savedProvider, settingChanges } from './runnerConfigDefaults';
 
 type Choice = { choice_id: string; label: string; description: string; enabled: boolean; disabled_reason: string };
 type Interaction = { interaction_id: string; state: 'active'; prompt: string; context: string;
@@ -63,13 +63,32 @@ export class RunnerQuickConfig {
   private restorationFinished = false;
   private changing = false;
   private observedProviderReservation?: { current: string; destination: string };
+  private settledActions = new Map<string, string>();
+  private configInteractionRequest?: number;
+  private deferredConfirmation = false;
   constructor(private readonly control: Control, private readonly selections: () => HubSelections | undefined,
     private readonly editable: () => boolean, private readonly changed: () => void,
     private readonly canRestore: () => boolean = () => false,
     private readonly ownsAssignment: (token: symbol) => boolean = () => false) {}
 
   get available() { return !this.unavailableReason; }
-  get unavailableReason() { return this.blocked(); }
+  get unavailableReason(): HubText {
+    const { state } = this.control.snapshot;
+    return state === 'ready' ? '' : msg(state === 'connecting' ? 'quick.connecting' : 'runtime.control.unavailable');
+  }
+
+  private async waitForSelection() {
+    const ready = await this.control.when(() => {
+      const { config } = this.control;
+      if (!this.available || config.uncertain) return false;
+      if (this.editable() && !this.control.assignmentLocked && !this.restoring && !this.changing
+        && !this.interactionBusy && !this.continuation && !config.busy && config.requestAvailable) return true;
+    });
+    if (ready) return true;
+    this.rejectBeforeDispatch(this.unavailableReason || msg(this.control.config.uncertain
+      ? 'config.receiptUnknown' : 'config.notSent'));
+    return false;
+  }
 
   private blocked(assignment?: symbol): HubText {
     const { config, snapshot } = this.control;
@@ -99,20 +118,49 @@ export class RunnerQuickConfig {
     this.control.config.beginPresentation();
   }
 
-  observeProviderReservation() {
+  observeSettlements() {
     const { config, observationFresh } = this.control;
     if (!observationFresh || !config.observedAgentId) return;
     const previous = this.observedProviderReservation;
     this.observedProviderReservation = config.reservedProvider === null ? undefined
       : { current: config.observedAgentId, destination: config.reservedProvider };
-    if (previous && previous.current !== config.observedAgentId && previous.destination === config.observedAgentId)
+    if (!config.capability?.independent_quick_settings && previous
+      && previous.current !== config.observedAgentId && previous.destination === config.observedAgentId)
       this.adoptProvider(this.selections());
+    const actions = config.postRunActions;
+    const keys = new Set(actions.map(action => this.actionKey(action)));
+    for (const key of this.settledActions.keys()) if (!keys.has(key)) this.settledActions.delete(key);
+    for (const action of actions) this.observeSettlement(action);
+  }
+
+  private actionKey(action: PostRunAction) {
+    return JSON.stringify([action.run_id, action.action_id]);
+  }
+
+  private observeSettlement(action: PostRunAction) {
+    const { settlement } = action;
+    if (!settlement || !['account_change', 'provider_change', 'destination_settings_change',
+      'run_context_change', 'target_change'].includes(action.kind)) return;
+    const key = this.actionKey(action), previous = this.settledActions.get(key);
+    if (previous === settlement.outcome) return;
+    this.settledActions.set(key, settlement.outcome);
+    if (settlement.outcome !== 'completed') return;
+    const { config } = this.control, current = config.settings;
+    if (!current) return;
+    const committed: ConfigDesired = {};
+    if (action.kind === 'account_change') committed.account = current.account;
+    if (action.settings?.model) committed.model = current.model;
+    if (action.settings?.service_tier) committed.service_tier = current.service_tier;
+    if (action.settings?.run_mode) committed.run_mode = current.run_mode;
+    if (action.settings?.root) committed.root = current.root ?? action.settings.root;
+    if (Object.keys(committed).length || action.kind === 'provider_change')
+      this.selections()?.synchronizeConfirmed(config, committed, current, action.kind === 'provider_change');
   }
 
   async restoreSaved() {
     const owner = this.selections();
     if (!owner?.restoreAtStartup || !this.restorationPending || this.restoring || this.control.config.reservedProvider != null
-      || !this.available || !this.canRestore() || this.continuation) return;
+      || this.blocked() || !this.canRestore() || this.continuation) return;
     const snapshot = owner.defaults, { config } = this.control;
     const applicable = () => this.restorationPending === true && owner === this.selections() && snapshot === owner.defaults
       && this.canRestore() && !config.uncertain;
@@ -135,7 +183,9 @@ export class RunnerQuickConfig {
       config.resetDraft();
       config.setDraft(changes);
       await config.createPlan();
-      if (applicable() && config.canApply && config.plan?.steps.length) await config.apply(undefined, applicable);
+      if (applicable() && config.canApply && config.plan?.plan_status === 'ready'
+        && !Object.keys(config.plan.reservations ?? {}).length && config.plan.impact.account_selection !== 'reservation'
+        && config.plan.steps.length) await config.apply(undefined, applicable);
     } catch {
       // Saved settings are best-effort. Explicit operations report their own failures.
     } finally {
@@ -154,20 +204,32 @@ export class RunnerQuickConfig {
     this.changed();
   }
 
-  async change(desired: ConfigDesired, reasoningAccount?: ConfigAccount, assignment?: symbol) {
+  change(desired: ConfigDesired, destination?: ConfigAccount, assignment?: symbol) {
+    if (assignment !== undefined) return this.applySelection(desired, destination, assignment);
+    this.finishRestoration();
+    const selection = copy(desired), account = copy(destination);
+    return this.control.config.serializeSelection(async () => {
+      if (await this.waitForSelection()) return this.applySelection(selection, account);
+      return { failure: { status: 'unavailable' } } as const;
+    }, () => {
+      this.rejectBeforeDispatch(this.unavailableReason || msg('config.identityChanged'));
+      return { failure: { status: 'unavailable' } } as const;
+    });
+  }
+
+  private async applySelection(desired: ConfigDesired, destination?: ConfigAccount, assignment?: symbol) {
     this.finishRestoration();
     const { config } = this.control;
-    const blocked = this.blocked(assignment);
+    const blocked = assignment === undefined ? this.unavailableReason : this.blocked(assignment);
     if (blocked) {
       this.rejectBeforeDispatch(blocked);
       return { failure: { status: 'unavailable' } } as const;
     }
-    if (desired.run_mode && Object.keys(desired).length === 1
+    if (assignment !== undefined && desired.run_mode && Object.keys(desired).length === 1
       && this.control.snapshot.observation?.run_mode === desired.run_mode) {
       this.restorationFinished = true;
       this.detail = ''; this.confirmations = [];
       config.beginPresentation();
-      if (assignment === undefined) this.selections()?.synchronizeConfirmed(config, desired);
       this.changed();
       return;
     }
@@ -182,9 +244,8 @@ export class RunnerQuickConfig {
     config.beginPresentation();
     this.detail = ''; this.confirmations = []; this.accountReservationConfirmation = false; this.changed();
     try {
-      const observation = this.control.snapshot.observation;
-      const settings = observation && observedSettings(observation);
-      if (reasoningAccount && (!same(reasoningAccount, settings?.account) || settings?.model?.id !== desired.model?.id))
+      this.deferredConfirmation = false;
+      if (destination && !same(destination, config.tuningAccount))
         throw new HubError(msg('config.stalePlan'));
       config.resetDraft();
       config.setDraft(desired);
@@ -196,19 +257,9 @@ export class RunnerQuickConfig {
       const plan = config.plan;
       this.confirmations = plan?.plan_status === 'confirmation_required' ? plan.required_confirmations : [];
       this.accountReservationConfirmation = plan?.impact.account_selection === 'reservation';
-      if (!plan || !config.canApply) {
-        if (assignment === undefined && config.reservedProvider === null && !this.accountReservationConfirmation && desired.account && !desired.model && plan?.errors.length
-          && plan.errors.every(code => code === 'CONFIG_MODEL_INVALID' || code === 'CONFIG_SERVICE_TIER_INVALID')) {
-          const inspection = await config.inspect(desired.account, true);
-          if (inspection?.catalog?.inspection.model_catalog_status === 'available') {
-            config.beginPresentation();
-            return { account: desired.account };
-          }
-          if (inspection?.error) {
-            this.detail = inspection.error;
-            return { failure: { status: 'failed' } } as const;
-          }
-        }
+      this.deferredConfirmation = !!plan?.continuation;
+      if (!plan || !config.canApply || plan.continuation && !this.control.snapshot.features?.interaction
+        || assignment !== undefined && plan.plan_status !== 'ready') {
         if (plan?.errors.length) this.detail = msg('config.requestFailed', { code: plan.errors.join(', ') });
         else if (!this.confirmations.length) this.detail = config.error || msg('config.stalePlan');
         // A completed plan can carry validation or confirmation details in a rejected receipt.
@@ -217,11 +268,9 @@ export class RunnerQuickConfig {
           : planOutcome === 'rejected' ? 'rejected' : 'failed';
         return { failure: { status: planFailure } } as const;
       }
-      const change = plan.changes.model;
-      if (reasoningAccount && (!same(reasoningAccount, config.settings?.account)
-        || change && desired.model?.id !== (change.from as ConfigDesired['model'])?.id))
+      if (destination && !same(destination, config.tuningAccount))
         throw new HubError(msg('config.stalePlan'));
-      if (assignment !== undefined && this.accountReservationConfirmation) {
+      if (assignment !== undefined && (this.accountReservationConfirmation || Object.keys(plan.reservations ?? {}).length)) {
         this.detail = msg('runtime.entry.selectionMismatch');
         return { failure: { status: 'mismatch' } } as const;
       }
@@ -230,26 +279,15 @@ export class RunnerQuickConfig {
         const committed: ConfigDesired = {};
         for (const step of application.result.results) {
           if (step.outcome !== 'success' || !step.committed) continue;
+          if (step.setting === 'run_mode' && application.result.current
+            && application.result.current.run_mode !== step.committed.run_mode) continue;
           const verified = step.setting === 'run_mode' ? ['run_mode', 'root'] as const : [step.setting];
           for (const key of verified) Object.assign(committed, { [key]: step.committed[key] });
         }
-        if (application.result.apply_status === 'applied') {
-          const { account, run_mode, root, ...other } = application.plan.desired;
-          Object.assign(committed, other,
-            !run_mode && root !== undefined ? { root } : {},
-            application.plan.impact.account_selection !== 'reservation' && account ? { account } : {});
-        }
-        if (desired.run_mode) {
-          if (appliedRunMode(application) === desired.run_mode) {
-            committed.run_mode = desired.run_mode;
-            if (application.result.current?.root !== undefined) committed.root = application.result.current.root;
-          } else {
-            delete committed.run_mode;
-            delete committed.root;
-          }
-        }
         if (Object.keys(committed).some(key => key !== 'target'))
           owner?.synchronizeConfirmed(config, committed, confirmedSettings(application));
+        if (config.latestApplication === application && application.verification === 'verified'
+          && typeof this.detail !== 'string' && this.detail.key === 'config.receiptUnknown') this.detail = '';
       }, assignment === undefined ? undefined : () => this.ownsAssignment(assignment));
       const result = application?.result;
       const stopped = result?.results.find(step => step.outcome !== 'success');
@@ -261,6 +299,15 @@ export class RunnerQuickConfig {
       );
       if (result) {
         if (result.apply_status === 'applied') config.resetDraft();
+        const reservations = result.results.filter(step => step.reservation_outcome || step.reservation_changed != null);
+        if (result.apply_status === 'applied' && reservations.length) {
+          this.detail = msg(reservations.every(step => step.reservation_outcome === 'cancelled'
+            || step.reservation_changed === true && step.reserved_account === null)
+            ? 'quick.reservationCancelled' : 'quick.reservationSaved');
+          await this.control.fresh();
+        }
+        const accountCommit = result.results.find(step => step.setting === 'account')?.committed?.account;
+        if (accountCommit) await this.control.fresh(same(config.settings?.account, accountCommit));
         this.confirmations = result.plan?.required_confirmations ?? [];
         this.accountReservationConfirmation = (result.plan ?? plan).impact.account_selection === 'reservation';
         if (!published && result.apply_status !== 'applied') this.detail = msg('quick.outcome', {
@@ -271,7 +318,7 @@ export class RunnerQuickConfig {
       if (!this.confirmations.length) {
         if (config.error && !this.detail) this.detail = config.error;
       }
-      if (desired.run_mode) {
+      if (assignment !== undefined && desired.run_mode) {
         const failure = modeFailure(application, desired.run_mode);
         if (failure) {
           if (!this.detail && !published) this.detail = msg(modeAssignmentMessages[failure.status]);
@@ -292,7 +339,9 @@ export class RunnerQuickConfig {
 
   async selectProvider(agentId: string) {
     this.finishRestoration();
-    await this.changeProvider(agentId, true);
+    await this.control.config.serializeSelection(async () => {
+      if (await this.waitForSelection()) await this.changeProvider(agentId, true);
+    }, () => this.rejectBeforeDispatch(this.unavailableReason || msg('config.identityChanged')));
   }
 
   selectAssignedProvider(agentId: string, token: symbol) {
@@ -301,7 +350,7 @@ export class RunnerQuickConfig {
   }
 
   private async changeProvider(agentId: string, explicit = false, assignment?: symbol) {
-    const blocked = this.blocked(assignment);
+    const blocked = explicit && assignment === undefined ? this.unavailableReason : this.blocked(assignment);
     if (blocked) {
       if (explicit) this.rejectBeforeDispatch(blocked);
       return;
@@ -332,7 +381,11 @@ export class RunnerQuickConfig {
         this.detail = result.reason || msg('config.requestFailed', { code: result.code ?? 'CONFIG_PROVIDER_REJECTED' });
         return;
       }
-      if (result.reservation) return true;
+      if (result.reservation) {
+        this.detail = msg(result.reservation === 'cancelled' ? 'quick.reservationCancelled' : 'quick.reservationSaved');
+        await this.control.fresh();
+        return true;
+      }
       const observed = await this.control.fresh(config.observedAgentId === agentId);
       if (observed.observation?.selection.agent_id !== agentId) throw new HubError(msg('config.identityChanged'));
       if (explicit && assignment === undefined) this.adoptProvider(owner);
@@ -353,6 +406,7 @@ export class RunnerQuickConfig {
   }
 
   get continuationCommand() {
+    if (this.deferredConfirmation) return;
     const requirement = this.confirmations[0];
     if (requirement === 'release_provider_context_in_runner_terminal' || requirement === 'install_provider_in_runner_terminal') return '/provider';
     if (requirement === 'release_context_in_runner_terminal' && this.accountReservationConfirmation) return '/queue';
@@ -361,7 +415,7 @@ export class RunnerQuickConfig {
   }
 
   get continuationEnabled() {
-    return this.available && !!this.continuationCommand && !!this.control.snapshot.features?.interaction;
+    return !this.blocked() && !!this.continuationCommand && !!this.control.snapshot.features?.interaction;
   }
 
   get targetUnset() {
@@ -371,7 +425,8 @@ export class RunnerQuickConfig {
   get releaseTargetBlocked(): HubText {
     const { snapshot, config } = this.control;
     if (this.targetUnset) return '';
-    if (this.unavailableReason) return this.unavailableReason;
+    const blocked = this.blocked();
+    if (blocked) return blocked;
     if (this.changing || config.busy || this.continuation) return msg('runtime.control.finishPending');
     if (!snapshot.features?.interaction) return msg('quick.unsupportedInteraction');
     return '';
@@ -419,7 +474,8 @@ export class RunnerQuickConfig {
 
   async respond(action: InteractionAction) {
     if (this.interactionBusy || this.interactionUnknown) return;
-    if (!this.interaction?.actions.includes(action.action) || this.continuation?.attempt.state !== 'pending') {
+    if (!this.interaction?.actions.includes(action.action) || this.continuation?.attempt.state !== 'pending'
+      && !this.pendingConfigInteraction) {
       if (this.continuation) await this.refreshInteraction();
       else { this.detail = msg('quick.reviewAgain'); this.changed(); }
       return;
@@ -441,7 +497,16 @@ export class RunnerQuickConfig {
 
   private async readInteraction() {
     const continuation = this.continuation;
-    if (!continuation) return;
+    if (!continuation) {
+      const id = this.pendingConfigInteraction;
+      if (id === undefined) return;
+      const receipt = await this.control.interaction({ operation: 'interaction.observe' });
+      if (id !== this.pendingConfigInteraction) return;
+      const view = record(receipt.reply) ? receipt.reply.interaction : undefined;
+      if (record(view) && view.state === 'active') this.interaction = view as Interaction;
+      else this.detail = msg(receipt.state === 'accepted' ? 'quick.interactionPending' : 'quick.unsupportedInteraction');
+      return;
+    }
     const ready = await this.control.when(() => continuation.attempt.state !== 'pending'
       || this.control.snapshot.observation?.attention.foreground_interaction_active
       || continuation.attempt.result?.state === 'pending-interaction' ? true : undefined, controlTiming.refreshMs);
@@ -479,12 +544,31 @@ export class RunnerQuickConfig {
   }
 
   async refreshInteraction() {
-    if (this.interactionBusy || this.interactionUnknown || !this.continuation) return;
+    if (this.interactionBusy || this.interactionUnknown || !this.continuation && !this.pendingConfigInteraction) return;
     this.interactionBusy = true; this.changed();
     try { await this.readInteraction(); }
     catch (reason) { this.detail = errorText(reason); }
     finally { this.interactionBusy = false; this.changed(); }
   }
 
-  get canRefreshInteraction() { return !!this.continuation && !this.interaction && !this.interactionUnknown; }
+  private get pendingConfigInteraction() {
+    const { progress } = this.control.config;
+    if (progress?.state === 'pending-interaction') return progress.id;
+  }
+
+  observeConfigInteraction() {
+    const id = this.pendingConfigInteraction;
+    if (id === this.configInteractionRequest) return;
+    this.configInteractionRequest = id;
+    if (id === undefined) {
+      if (!this.continuation) this.interaction = undefined;
+    } else {
+      this.interactionUnknown = false;
+      void this.refreshInteraction();
+    }
+  }
+
+  get canRefreshInteraction() {
+    return !!(this.continuation || this.pendingConfigInteraction) && !this.interaction && !this.interactionUnknown;
+  }
 }

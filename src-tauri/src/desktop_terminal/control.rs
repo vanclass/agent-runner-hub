@@ -594,7 +594,8 @@ impl Protocol {
         if action_input_finished {
             for request in self.pending.values_mut() {
                 if request.feature.as_ref().is_some_and(|feature| matches!(feature,
-                    features::Request::Recovery(recovery::Request::Adopt { .. }) | features::Request::WorkloadActions(_))) {
+                    features::Request::Recovery(recovery::Request::Adopt { .. }) | features::Request::WorkloadActions(_)
+                    | features::Request::SessionConfig(session_config::Request::ConfirmReservation { .. }))) {
                     request.awaiting_interaction = false;
                     request.started = Instant::now();
                 }

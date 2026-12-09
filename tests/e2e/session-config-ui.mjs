@@ -21,9 +21,10 @@ export function registerSessionConfigUI({ test, expect, transport, configure }) 
     const owner = (await terminal.innerText()).match(/pty-\d+/)[0];
     await chooseQuick(page, 'Model', 'm2');
     await chooseQuick(page, 'Reasoning effort', 'high');
-    await page.getByRole('button', { name: 'Fast off', exact: true }).click();
+    await chooseQuick(page, 'Fast Mode', 'Fast on');
     await chooseQuick(page, 'Project / Target', 'Exact');
     await chooseQuick(page, 'Run Mode', 'Direct Run');
+    await quickField(page, 'Direct / Pure Direct Root').click();
     await setQuickRoot(page, 'C:/explicit-root');
     const read = () => page.evaluate(owner => {
       const { sessions, writes, observationReads } = window.__nativeFixture;
@@ -73,20 +74,20 @@ export function registerSessionConfigUI({ test, expect, transport, configure }) 
       s.control.observation.commands.push({ id: 'target', disabled_reason: 'Target is held by active work', children: [] });
       await f.publish(owner);
     }, owner);
-    const target = quickField(page, 'Project / Target');
-    await expect(target).toBeDisabled();
-    await expect(target).toHaveAttribute('title', /Target is held by active work/);
-    await target.click({ force: true });
-    await expect(page.locator('.quick-popover')).toHaveCount(0);
-    // Mode choices delegate admission to Runner's plan, including during work.
-    await expectQuickChoice(page, 'Run Mode', 'Task Run');
-    await expect(quickField(page, 'Account')).toBeDisabled();
+    for (const name of ['Provider', 'Account', 'Model', 'Reasoning effort', 'Fast Mode', 'Run Mode', 'Project / Target']) {
+      const trigger = quickField(page, name);
+      await expect(trigger).toBeEnabled();
+      await trigger.click();
+      await expect(quickMenu(page)).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(trigger).toBeFocused();
+    }
     await chooseQuick(page, 'Model', 'm2');
     await chooseQuick(page, 'Reasoning effort', 'high');
-    await page.getByRole('button', { name: 'Fast off', exact: true }).click();
-    await expect(quickField(page, 'Model')).toHaveText('m2');
-    await expect(quickField(page, 'Reasoning effort')).toHaveText('high');
-    await expect(page.getByRole('button', { name: 'Fast on', exact: true })).toBeVisible();
+    await chooseQuick(page, 'Fast Mode', 'Fast on');
+    await expect(quickField(page, 'Model')).toHaveAttribute('aria-description', 'Next execution: m2');
+    await expect(quickField(page, 'Reasoning effort')).toHaveAttribute('aria-description', 'Next execution: high');
+    await expect(quickField(page, 'Fast Mode')).toHaveAttribute('aria-description', 'Next execution: Fast on');
     const frozen = await page.evaluate(owner => window.__nativeFixture.sessions.get(owner).control.observation.selection, owner);
     expect(frozen).toMatchObject({ model: 'm0', reasoning_effort: 'medium', service_tier: 'default' });
   });
@@ -114,19 +115,127 @@ export function registerSessionConfigUI({ test, expect, transport, configure }) 
     await expect(page.locator('.hub-activity')).toContainText('Settings processing failed.');
     if (published) {
       await expect(page.locator('.xterm-rows')).toContainText(code);
-      await expect(page.locator('.quick-feedback')).toHaveCount(0);
+      await expect(page.locator('.runner-quick-settings')).toHaveAttribute('aria-busy', 'false');
     } else await expect(page.locator('.quick-feedback')).toContainText(code);
   });
-  test('Quick Settings retains the aggregate result of a partial apply', async ({ page }) => {
-    await open(page, { quick: true, startupConfig: { 'pty-1': { current: { service_tier: 'fast' }, applyOutcome: 'partial' } } });
-    await chooseQuick(page, 'Model', 'm1');
-    const menu = quickMenu(page);
-    await menu.getByLabel('Service tier').selectOption('default');
-    await menu.getByRole('button', { name: 'Apply', exact: true }).click();
-    await expect(quickField(page, 'Model')).toHaveText('m1');
-    await expect(page.locator('.quick-feedback')).toContainText('Some settings committed.');
-    await expect(page.locator('.hub-activity')).toContainText('Only some settings were applied.');
+  test('Quick Settings remain openable during the first catalog read', async ({ page }) => {
+    await open(page, { quick: true, startupConfig: { 'pty-1': { holdOperation: 'session_config.inspect' } } });
+    const inspection = () => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.config.features.results
+      .find(result => result.operation === 'session_config.inspect')?.state);
+    await expect.poll(inspection).toBe('queued');
+    for (const field of ['Provider', 'Account', 'Model', 'Reasoning effort', 'Fast Mode', 'Run Mode', 'Project / Target']) {
+      const trigger = quickField(page, field);
+      await trigger.click();
+      await expect(quickMenu(page)).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(trigger).toBeFocused();
+    }
+    expect(await inspection()).toBe('queued');
+    await page.evaluate(() => {
+      const config = window.__nativeFixture.sessions.get('pty-1').feature.config;
+      config.holdOperation = '';
+      config.complete();
+    });
+    await expectQuickChoice(page, 'Model', 'm2');
   });
+
+  test('Quick Settings retain independent edits while an earlier apply is pending', async ({ page }) => {
+    await open(page, { quick: true });
+    await expectQuickChoice(page, 'Model', 'm2');
+    const applies = () => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.config.requests
+      .filter(request => request.operation === 'session_config.apply').map(request => request.desired));
+    await page.evaluate(() => {
+      window.__nativeFixture.sessions.get('pty-1').feature.config.holdOperation = 'session_config.apply';
+    });
+    await chooseQuick(page, 'Model', 'm2');
+    await expect.poll(applies).toEqual([{ model: { id: 'm2' } }]);
+    await chooseQuick(page, 'Reasoning effort', 'high');
+    await chooseQuick(page, 'Fast Mode', 'Fast on');
+    expect(await applies()).toEqual([{ model: { id: 'm2' } }]);
+    await page.evaluate(() => {
+      const config = window.__nativeFixture.sessions.get('pty-1').feature.config;
+      config.holdOperation = '';
+      config.complete();
+    });
+    await expect.poll(applies).toEqual([{ model: { id: 'm2' } },
+      { model: { reasoning_effort: 'high' } }, { service_tier: 'fast' }]);
+  });
+  test('Quick Settings wait for the original reservation receipt and observe settlement', async ({ page }) => {
+    await open(page, { quick: true, quickConfirm: true, quickAccept: true });
+    await expectQuickChoice(page, 'Run Mode', 'Issue Run');
+    await page.evaluate(async () => {
+      const f = window.__nativeFixture, s = f.sessions.get('pty-1'), c = s.feature.config;
+      const operation = 'session_config.confirm_reservation';
+      const cap = s.feature.features.sessionConfig;
+      cap.independent_quick_settings = true;
+      cap.operations.push(operation);
+      s.control.observation.execution.owned_execution_alive = true;
+      const configuration = c.configuration.bind(c);
+      c.configuration = () => ({ ...configuration(), setting_application: { run_mode: 'reservation' },
+        pending_settings: c.pendingSettings ?? {}, post_run_actions: c.actions ?? [] });
+      const plan = c.plan.bind(c);
+      c.plan = desired => ({ ...plan(desired), plan_status: 'confirmation_required',
+        required_confirmations: ['release_direct_context_in_runner_terminal'],
+        reservations: { run_mode: desired }, continuation: { operation, interaction_owner: 'runner_terminal' } });
+      const submit = c.submit.bind(c);
+      c.holdOperation = operation;
+      c.submit = async (session, request) => {
+        const admission = await submit(session, request);
+        if (request.operation === operation) {
+          const receipt = c.features.results.find(result => result.id === admission.id);
+          Object.assign(receipt, { phase: 'awaiting_interaction', state: 'pending-interaction' });
+          c.changed();
+        }
+        return admission;
+      };
+      await f.publish('pty-1', true);
+    });
+    const trigger = quickField(page, 'Run Mode');
+    await chooseQuick(page, 'Run Mode', 'Issue Run');
+    await expect(page.getByText('Reserve this change after work?')).toBeVisible();
+    await page.getByRole('button', { name: 'Release context', exact: true }).click();
+    await expect.poll(() => page.evaluate(() =>
+      window.__nativeFixture.sessions.get('pty-1').feature.config.confirmationChoice)).toBe('yes');
+    await expect(trigger).toHaveAccessibleName('Run Mode · Task Run');
+    await expect(trigger).toBeFocused();
+    await expect(page.locator('.runner-quick-settings')).toHaveAttribute('aria-busy', 'true');
+    await page.evaluate(async () => {
+      const f = window.__nativeFixture, c = f.sessions.get('pty-1').feature.config;
+      const pending = c.requests.find(request => request.operation === 'session_config.confirm_reservation');
+      if (pending?.plan_id !== 'c'.repeat(64) || pending.revision !== 'a'.repeat(64)
+        || JSON.stringify(pending.desired) !== '{"run_mode":"issue-run"}' || f.commands.length)
+        throw new Error('The confirmation did not retain exact plan evidence');
+      const receipt = c.features.results.find(result => result.operation === pending.operation);
+      c.pendingSettings = pending.desired;
+      const reservation = { run_id: 'run', action_id: 'action', reserved: pending.desired };
+      c.actions = [{ ...reservation, kind: 'run_context_change', phase: 'pending', run_phase: 'bound',
+        settings: pending.desired, settlement: null }];
+      Object.assign(receipt, { phase: 'completed', state: 'accepted', reply: { api_version: 1, atomic: false,
+        apply_status: 'applied', outcome_unknown: false, current: c.current, pending_settings: c.pendingSettings,
+        results: [{ ...reservation, setting: 'run_mode', outcome: 'success', status: 'SUCCESS',
+          reservation_outcome: 'registered' }] } });
+      await f.publish('pty-1', true);
+    });
+    await expect(trigger).toHaveAttribute('aria-description', 'Reserved: Issue Run');
+    await expect(page.getByText('Runner recorded the reservation.')).toBeVisible();
+    const savedMode = () => page.evaluate(() => Object.values(
+      JSON.parse(localStorage.getItem('agent-runner-hub.preferences.v1'))?.runnerSelections ?? {},
+    )[0]?.runMode);
+    expect(await savedMode()).toBeUndefined();
+    await page.evaluate(async () => {
+      const f = window.__nativeFixture, s = f.sessions.get('pty-1'), c = s.feature.config;
+      c.current.run_mode = 'issue-run';
+      c.pendingSettings = {};
+      Object.assign(c.actions[0], { phase: 'completed', run_phase: 'released',
+        settlement: { outcome: 'completed', evidence: 'CONFIG_SETTINGS_COMMITTED' } });
+      s.control.observation.execution.owned_execution_alive = false;
+      await f.publish('pty-1', true);
+    });
+    await expect(trigger).toHaveAccessibleName('Run Mode · Issue Run');
+    await expect(page.getByText('Run Mode reservation applied.')).toBeVisible();
+    await expect.poll(savedMode).toBe('issue-run');
+  });
+
   test('Account reservation retains the current account until Runner switches it', async ({ page }) => {
     await open(page, { quick: true, startupConfig: { 'pty-1': { extraAccount: 'third' } } });
     await page.evaluate(async () => {
@@ -146,7 +255,7 @@ export function registerSessionConfigUI({ test, expect, transport, configure }) 
     await pick('third');
     await pick('first');
     await pick('second');
-    await expect(trigger).toHaveText('first');
+    await expect(trigger).toHaveAccessibleName('Account · first');
     const savedAccounts = await page.evaluate(() => Object.values(
       JSON.parse(localStorage.getItem('agent-runner-hub.preferences.v1'))?.runnerSelections ?? {},
     ).map(settings => settings.accountIdentity?.profile_name));
@@ -175,7 +284,9 @@ export function registerSessionConfigUI({ test, expect, transport, configure }) 
     await expect(page.getByRole('dialog', { name: '계정', exact: true }).locator('.quick-heading')).toHaveText('계정');
   });
   test('Quick Settings reserve a Provider and its Account while keeping the effective session', async ({ page }) => {
-    await open(page, { quick: true });
+    const startup = { extraAccount: { agent_id: 'claude', profile_name: 'destination' } };
+    await open(page, { quick: true, destinationCatalogs: ['accounts', 'models'],
+      startupConfig: { 'pty-1': startup, 'pty-2': startup, 'pty-3': startup } });
     await expectQuickChoice(page, 'Model', 'm2');
     await page.getByRole('button', { name: 'New Runner', exact: true }).click();
     const tab = index => page.locator('.runner-row').nth(index).locator('.nav-row');
@@ -189,7 +300,6 @@ export function registerSessionConfigUI({ test, expect, transport, configure }) 
           capability.operations.push('session_config.reserve_provider');
           if (id !== 'pty-1') await f.publish(id, true);
         }
-        c.accounts.push({ agent_id: 'claude', profile_name: 'destination' });
         Object.assign(c, { providerReservationAvailable: true, reservationAvailable: true, reservedAccount: c.accounts[1] });
         Object.assign(c.availability, { provider: false, account: false });
         s.control.observation.execution.owned_execution_alive = true;
@@ -201,6 +311,8 @@ export function registerSessionConfigUI({ test, expect, transport, configure }) 
       }
       if (changes) await f.publish('pty-1', true);
       return { current: c.current, frozen: s.control.observation.selection, requests: c.requests,
+        catalogs: [...f.sessions.values()].flatMap(session => session.feature.config.requests)
+          .filter(request => request.operation === 'session_config.catalog'),
         reservations: c.features.results.filter(r => r.operation === 'session_config.reserve_provider').map(r => r.reply),
         preferences: JSON.parse(localStorage.getItem('agent-runner-hub.preferences.v1'))?.runnerSelections ?? {} };
     }, changes);
@@ -211,15 +323,14 @@ export function registerSessionConfigUI({ test, expect, transport, configure }) 
       await quickMenu(page).getByRole('button', { name, exact: true }).click();
       await expect(trigger).toHaveAttribute('aria-expanded', 'false');
       await expect(quickField(page, 'Provider')).toBeEnabled();
-      await expect(page.locator('.quick-feedback')).toHaveCount(0);
+      await expect(page.locator('.runner-quick-settings')).toHaveAttribute('aria-busy', 'false');
     };
     await pick('Provider', 'Claude');
-    await expect(quickField(page, 'Provider')).toHaveText('Codex');
+    await expect(quickField(page, 'Provider')).toHaveAccessibleName('Provider · Codex');
     await quickField(page, 'Provider').click();
     await expect(quickMenu(page).getByRole('button', { name: 'Codex', exact: true })).toHaveAttribute('aria-current', 'true');
     await quickMenu(page).getByRole('button', { name: 'Claude Reserved', exact: true }).click();
     await quickField(page, 'Account').click();
-    await expect(page.locator('.quick-feedback')).toHaveCount(0);
     await expect(quickMenu(page).locator('.quick-heading')).toHaveText('Account');
     await expect(quickMenu(page).getByRole('button', { name: 'second', exact: true })).toHaveCount(0);
     await quickMenu(page).getByRole('button', { name: 'destination', exact: true }).click();
@@ -230,10 +341,10 @@ export function registerSessionConfigUI({ test, expect, transport, configure }) 
     await expectQuickChoice(page, 'Model', 'm2');
     await tab(0).click();
     await pick('Provider', 'Claude Reserved');
-    await pick('Account', 'Clear reserved account');
+    await pick('Account', 'Cancel reservation');
     await pick('Account', 'destination');
     await pick('Provider', 'None');
-    await expect(quickField(page, 'Account')).toBeDisabled();
+    await expect(quickField(page, 'Account')).toBeEnabled();
     await pick('Provider', 'Codex');
     await quickField(page, 'Account').click();
     await expect(quickMenu(page).locator('.quick-heading')).toHaveText('Account');
@@ -253,6 +364,9 @@ export function registerSessionConfigUI({ test, expect, transport, configure }) 
     expect(pending.requests.filter(r => r.desired?.account === null).map(r => r.operation))
       .toEqual(['session_config.plan', 'session_config.apply']);
     expect(pending.requests.filter(r => r.operation === 'session_config.inspect' && r.account)).toEqual([]);
+    expect(pending.catalogs).toContainEqual(expect.objectContaining({
+      operation: 'session_config.catalog', account: { agent_id: 'claude', profile_name: 'destination' }, offset: 0,
+    }));
     await state('settle');
     await expect(quickField(page, 'Provider')).toHaveText('Claude');
     await expect(quickField(page, 'Account')).toHaveText('destination');
@@ -278,14 +392,13 @@ export function registerSessionConfigUI({ test, expect, transport, configure }) 
     const commands = await page.evaluate(() => window.__nativeFixture.commands.map(item => item.command));
     expect(commands).toEqual(['/queue']);
   });
-  for (const fault of ['invalid', 'confirmation_required', 'partial', 'unknown-config', 'root', 'unsupported']) {
+  for (const fault of ['invalid', 'confirmation_required', 'unknown-config', 'root', 'unsupported']) {
     test('Runner Quick Settings keep the draft and surface ' + fault, async ({ page }) => {
       await open(page);
       await page.evaluate(async fault => {
         const config = window.__nativeFixture.sessions.get('pty-1').feature.config;
         if (['invalid', 'confirmation_required'].includes(fault)) config.planStatus = fault;
         if (fault === 'root') config.planStatus = 'invalid';
-        if (fault === 'partial') config.applyOutcome = 'partial';
         if (fault === 'unknown-config') config.applyOutcome = 'unknown';
         if (fault === 'unsupported') {
           config.features.sessionConfig.operations = config.features.sessionConfig.operations.filter(op => op !== 'session_config.inspect');
@@ -294,22 +407,20 @@ export function registerSessionConfigUI({ test, expect, transport, configure }) 
       }, fault);
       await composer(page).fill('keep me');
       if (fault === 'root') {
-        await chooseQuick(page, 'Run Mode', 'Direct Run');
+        await quickField(page, 'Project / Target').click();
+        await quickMenu(page).getByRole('button', { name: 'Direct / Pure Direct Root', exact: true }).click();
         await setQuickRoot(page, 'relative');
         await expect(quickField(page, 'Run Mode')).toHaveText('Task Run');
       } else if (fault === 'unsupported') {
-        await expect(quickField(page, 'Model')).toHaveAttribute('aria-disabled', 'true');
-      } else if (fault === 'partial') {
-        await chooseQuick(page, 'Account', 'second');
-        await chooseQuick(page, 'Account', 's2');
+        await expect(quickField(page, 'Model')).toBeEnabled();
+        await quickField(page, 'Model').click();
+        await expect(quickMenu(page)).toBeVisible();
       } else {
         await chooseQuick(page, 'Run Mode', 'Issue Run');
       }
       await expect(composer(page)).toHaveValue('keep me');
       if (fault === 'confirmation_required')
         await expect(page.locator('.runner-quick-settings')).toContainText('explicit confirmation');
-      if (fault === 'partial')
-        await expect(page.locator('.hub-activity')).toContainText('Only some settings were applied.');
       if (['invalid', 'confirmation_required', 'root', 'unsupported'].includes(fault))
         expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.config.requests
           .filter(r => r.operation.endsWith('.apply')))).toEqual([]);

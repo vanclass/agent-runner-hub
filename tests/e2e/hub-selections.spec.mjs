@@ -80,7 +80,10 @@ test('Hub Activity sentence follows both composer insets across responsive width
         const render = async props => { root.render(React.createElement(HubActivity, props)); await new Promise(r => setTimeout(r, 30)); };
         for (const language of ['en', 'ko']) {
           initializeHubLanguage(language);
-          await render({ config: { presentedApplications: [{ receipt: {}, result: { apply_status: 'applied' }, verification: 'verified' }] } });
+          await render({ config: { presentedApplications: [{
+            receipt: {}, plan: { desired: {}, steps: [] }, result: { apply_status: 'applied', results: [] },
+            verification: 'verified',
+          }] } });
           const line = mount.firstElementChild, message = line.firstElementChild;
           results.push({ language, text: line.textContent, aligned: message.getBoundingClientRect().left === composer.querySelector('.composer').getBoundingClientRect().left,
             readable: message.scrollWidth <= message.clientWidth, height: line.getBoundingClientRect().height });
@@ -106,11 +109,12 @@ test('Hub Activity projects every category without diagnostics or admission succ
     const requests = ['sending', 'queued', 'pending-interaction'].map(state =>
       key(undefined, { ...base, busy: true, activity: 'applying', presentedProgress: { state } }, true));
     const application = (receipt, result, verification = 'verified') => key({ detail: 'RAW_DIAGNOSTIC' },
-      { ...base, presentedApplications: [{ receipt, result, verification }] });
+      { ...base, presentedApplications: [{ receipt, plan: { desired: {}, steps: [] }, result, verification }] });
     return { active, requests, idle: key(), options: key({ loadingOptions: true }),
       outcomes: ['not-sent', 'rejected', 'failure'].map(state => application({ state })),
       unknown: application({}, undefined, 'unknown'), partial: application({}, { apply_status: 'partial' }, 'unavailable'),
       unavailable: application({}, { apply_status: 'applied' }, 'unavailable'),
+      reservation: application({}, { apply_status: 'applied', results: [{ reservation_outcome: 'registered' }] }),
       success: application({}, { apply_status: 'applied' }), accepted: application({ state: 'accepted' }),
       errors: ['chooseTarget', 'incomplete', 'unsupported', 'requestFailed'].map(k => key({ detail: { key: 'config.' + k } })) };
   });
@@ -119,7 +123,7 @@ test('Hub Activity projects every category without diagnostics or admission succ
   expect(result.requests).toEqual(['activity.changing', 'activity.changing', 'activity.changing']);
   expect(result).toMatchObject({ options: 'activity.options', outcomes: ['activity.notSent', 'activity.rejected', 'activity.failure'],
     unknown: 'activity.unknown', partial: 'activity.partial', unavailable: 'activity.finalUnavailable',
-    success: 'activity.success', accepted: 'activity.finalUnavailable' });
+    success: 'activity.success', reservation: 'activity.reserved', accepted: 'activity.finalUnavailable' });
   expect(result.idle).toBeUndefined();
   expect(result.errors).toEqual(['chooseTarget', 'incomplete', 'unsupported', 'inspectionFailed'].map(k => 'activity.' + k));
 });

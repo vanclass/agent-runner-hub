@@ -130,12 +130,16 @@ export class HubActions {
     if (name === 'directRoot') {
       const input = popup + ' .directory-input input';
       if (!await this.dom.state(input)) await this.dom.click(trigger(name));
+      if (!await this.dom.state(input)) await this.chooseQuickLabel('Direct / Pure Direct Root');
       await this.dom.changeValue(input, value);
       await this.dom.click(popup + ' form > button[type=submit]');
       return;
     }
     if (name === 'fast') {
-      if ((await this.field(name)).value !== value) await this.dom.click(trigger(name));
+      if ((await this.field(name)).value !== value) {
+        await this.dom.click(trigger(name));
+        await this.chooseQuickLabel(value ? 'Fast on' : 'Default');
+      }
       return;
     }
     const comparable = item => name === 'model' ? item?.model : item;
@@ -145,11 +149,15 @@ export class HubActions {
     await this.wait(async () => (index = await optionIndex()) >= 0, 'Quick Settings choice unavailable: ' + name);
     await this.dom.click(trigger(name));
     await this.clickQuickOption(index);
-    if (name === 'model' && await this.dom.state(popup + ' select')) {
-      await this.dom.changeValue(popup + ' label:nth-of-type(1) select', value.reasoning_effort);
-      await this.dom.changeValue(popup + ' label:nth-of-type(2) select', value.service_tier);
-      await this.dom.click(popup + ' form > button[type=submit]');
-    }
+  }
+  async chooseQuickLabel(label) {
+    const selector = popup + ' .quick-option';
+    let index;
+    await this.wait(async () => (index = await this.browser.execute((selector, label) =>
+      Array.from(document.querySelectorAll(selector)).findIndex(button =>
+        button.getAttribute('aria-disabled') === 'false' && button.querySelector('.quick-option-label')?.textContent === label),
+    selector, label)) >= 0, 'Quick Settings choice unavailable: ' + label);
+    await this.clickQuickOption(index);
   }
   clickQuickOption(index) {
     return this.browser.execute((selector, index) => {

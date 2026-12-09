@@ -58,7 +58,7 @@ pub(super) fn configure_test_session(harness: &mut Harness, session: &Arc<Sessio
             offset:Some(next), options_revision:guard.clone(), execution_context:None, agent_id:None });
         let Some(features::Response::SessionConfig(config::Response::Inspect(page))) = result.reply else { panic!("Missing test model catalog") };
         assert_eq!(result.state, "accepted"); assert_eq!(page.model_catalog_status, "available");
-        assert_eq!(page.model_options_account, selection.account); assert_eq!(page.revision, before.revision);
+        assert_eq!(page.model_options_account.as_ref(), Some(&selection.account)); assert_eq!(page.revision, before.revision);
         assert_eq!(page.options_page.offset, next);
         if let Some(expected) = &guard { assert_eq!(&page.options_revision, expected); }
         guard = Some(page.options_revision); models.extend(page.options.models);
@@ -70,8 +70,10 @@ pub(super) fn configure_test_session(harness: &mut Harness, session: &Arc<Sessio
         .or_else(|| model.reasoning_efforts.first()).expect("No reasoning effort");
     let tier = model.service_tiers.iter().find(|t| t.as_str() == "default").expect("No default service tier");
     let desired = config::Desired { account:Some(Some(selection.account.clone())),
-        model:Some(config::Model { id:model.id.clone(), reasoning_effort:effort.clone() }), service_tier:Some(tier.clone()),
-        run_mode:Some("direct-run".into()), root:Some(selection.runner_root.clone()), target:Some("workspace".into()) };
+        model:Some(Some(config::ModelEdit { id:Some(Some(model.id.clone())), reasoning_effort:Some(Some(effort.clone())) })),
+        service_tier:Some(Some(tier.clone())),
+        run_mode:Some(Some("direct-run".into())), root:Some(Some(selection.runner_root.clone())),
+        target:Some(Some("workspace".into())) };
     let planned = plan(harness, session, desired);
     let result = call(harness, session, apply_request(&planned));
     assert_eq!(result.state, "accepted", "{result:?}");
@@ -196,7 +198,7 @@ fn installed_session_config_read_only_discovery() {
         actual.effective.agent_id, actual.options_page.totals["accounts"], actual.options_page.totals["models"], actual.model_catalog_status);
     if let Some(provider @ ("codex" | "claude")) = actual.effective.agent_id.as_deref() {
         assert_eq!(actual.current.account.agent_id, provider);
-        assert_eq!(actual.model_options_account, actual.current.account);
+        assert_eq!(actual.model_options_account.as_ref(), Some(&actual.current.account));
         assert!(actual.options.accounts.iter().any(|account| account == &actual.current.account));
         assert_eq!(actual.model_catalog_status, "available");
         assert!(!actual.options.models.is_empty());
@@ -284,7 +286,7 @@ fn installed_session_config_two_sessions_and_authoritative_receipts() {
     assert_ne!(connected.features.generation, second.control_snapshot().unwrap().features.generation);
     let original = inspect(&mut harness, &first); let other = inspect(&mut harness, &second);
     assert!(config::digest(&original.options_revision));
-    let desired = config::Desired { target:Some("workspace".into()), run_mode:Some("issue-run".into()), ..Default::default() };
+    let desired = config::Desired { target:Some(Some("workspace".into())), run_mode:Some(Some("issue-run".into())), ..Default::default() };
     let planned = plan(&mut harness, &first, desired);
     let foreign = call(&mut harness, &second, apply_request(&planned));
     assert_eq!(foreign.code.as_deref(), Some("CONFIG_PLAN_MISMATCH"));
@@ -306,7 +308,8 @@ fn installed_session_config_two_sessions_and_authoritative_receipts() {
         options_revision:Some(original.options_revision.clone()), execution_context:None, agent_id:None });
     assert_eq!(stale_options.code.as_deref(), Some("CONFIG_OPTIONS_REVISION_STALE"));
     for (mode, direct_root) in [("direct-run", Some(root.clone())), ("task-run", None)] {
-        let planned = plan(&mut harness, &first, config::Desired { run_mode:Some(mode.into()), root:direct_root, ..Default::default() });
+        let planned = plan(&mut harness, &first, config::Desired {
+            run_mode:Some(Some(mode.into())), root:direct_root.map(Some), ..Default::default() });
         assert_eq!(call(&mut harness, &first, apply_request(&planned)).state, "accepted");
         assert_eq!(inspect(&mut harness, &first).current.run_mode, mode);
     }

@@ -16,7 +16,7 @@ export function hubActivityKey(selections?: SelectionActivity, config?: ConfigAc
   const planReceipt = config?.presentedRequests?.filter(r => r.operation === 'session_config.plan').at(-1);
   const plan = config?.presentedPlan ?? (!error && planReceipt?.phase === 'completed' && isPlan(planReceipt.reply)
     ? planReceipt.reply : undefined);
-  if (plan?.plan_status === 'confirmation_required') return 'activity.interaction';
+  if (plan?.plan_status === 'confirmation_required' && !plan.continuation) return 'activity.interaction';
   if (plan?.plan_status === 'invalid') return 'activity.rejected';
   const application = config?.presentedApplications.at(-1);
   if (application) {
@@ -29,6 +29,8 @@ export function hubActivityKey(selections?: SelectionActivity, config?: ConfigAc
     if (result?.apply_status === 'rejected') return 'activity.rejected';
     if (result?.apply_status === 'failed' || result?.apply_status === 'cancelled') return 'activity.failure';
     if (result?.apply_status === 'applied' && verification === 'verified') {
+      if (result.results?.some(step => step.reservation_outcome || step.reservation_changed != null))
+        return 'activity.reserved';
       const requestedMode = application.plan.desired.run_mode;
       if (!requestedMode) return 'activity.success';
       const mode = appliedRunMode(application);

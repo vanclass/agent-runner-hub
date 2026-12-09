@@ -71,18 +71,19 @@ export class ConfigFixture {
         next_offset: offset + 2 < Math.max(targets.length, accounts.length, models.length) ? offset + 2 : null } };
   }
   plan(desired: ConfigDesired): ConfigPlan {
-    const changes = Object.fromEntries(Object.entries(desired).filter(([key, value]) => !same(this.current[key as keyof typeof this.current], value))
+    const resolved = { ...desired, ...(desired.model && { model: { ...this.current.model, ...desired.model } }) };
+    const changes = Object.fromEntries(Object.entries(resolved).filter(([key, value]) => !same(this.current[key as keyof typeof this.current], value))
       .map(([key, value]) => [key, { from: this.current[key as keyof typeof this.current], to: value }]));
     if (desired.account && this.reservedAccount && !changes.account)
       changes.account = { from: this.current.account, to: desired.account };
     const reservation = !!changes.account && this.reservationAvailable;
     const steps = ['account', 'model', 'service_tier', 'run_mode', 'target'].filter(k => k in changes || k === 'run_mode' && 'root' in changes);
     const errors = this.planStatus === 'invalid' ? ['CONFIG_MODEL_INVALID'] : [];
-    if (!reservation && changes.account && !desired.model && desired.account?.profile_name === 'second'
-      && !this.current.model.id.startsWith('s')) errors.push('CONFIG_MODEL_INVALID');
+    if (desired.account?.profile_name === 'second' && desired.model?.id && !desired.model.id.startsWith('s'))
+      errors.push('CONFIG_MODEL_INVALID');
     if (desired.run_mode && !this.inspection().options.run_modes.includes(desired.run_mode)) errors.push('CONFIG_RUN_MODE_INVALID');
     const status = errors.length ? 'invalid' : this.planStatus as ConfigPlan['plan_status'];
-    return { api_version: 1, desired: copy(desired), revision: this.revision, changes, steps: steps as ConfigPlan['steps'], atomic: false,
+    return { api_version: 1, desired: copy(desired), resolved, revision: this.revision, changes, steps: steps as ConfigPlan['steps'], atomic: false,
       errors,
       required_confirmations: this.planStatus === 'confirmation_required' ? ['release_context_in_runner_terminal'] : [],
       impact: { existing_work: 'preserved', execution_settings: 'next_execution',
@@ -201,8 +202,10 @@ export class ConfigFixture {
               reserved_account: copy(destination ?? null), reservation_changed: changed };
           }
           const committed = setting === 'run_mode' ? { run_mode: request.desired.run_mode ?? this.current.run_mode,
-            root: request.desired.root ?? this.current.root } : { [setting]: request.desired[setting] };
+            root: request.desired.root ?? this.current.root } : { [setting]: plan.resolved?.[setting] };
           this.current = { ...this.current, ...committed };
+          if (setting === 'account' && !request.desired.model && request.desired.account?.profile_name === 'second')
+            this.current.model = { id: 's0', reasoning_effort: 'medium' };
           return { setting, outcome: 'success', owner_status: 'SUCCESS', committed };
         });
         this.revision = 'e'.repeat(64); this.applied = true;

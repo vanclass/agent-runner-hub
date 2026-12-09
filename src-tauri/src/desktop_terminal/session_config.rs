@@ -14,20 +14,51 @@ pub struct ObservedConfig {
     #[serde(default)] pub provider_reservation_available: bool,
     pub availability: BTreeMap<String, bool>,
     pub account_reservation_available: bool,
+    #[serde(flatten)] pub configuration: SettingApplication,
 }
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct SettingApplication {
+    #[serde(skip_serializing_if = "Option::is_none")] pub setting_application: Option<BTreeMap<String, String>>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub next_execution: Option<NextExecution>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub pending_settings: Option<Desired>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub post_run_actions: Option<Vec<PostRunAction>>,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct NextExecution { pub model: Model, pub service_tier: String }
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct PostRunAction {
+    pub run_id: String, pub action_id: String, pub kind: String, pub run_phase: String,
+    pub phase: String, pub terminal: bool, pub settlement: Option<Settlement>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub settings: Option<Desired>,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Settlement { pub outcome: String, pub evidence: String }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Model { pub id: String, pub reasoning_effort: String }
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ModelEdit {
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub id: Option<Option<String>>,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<Option<String>>,
+}
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Desired {
-    #[serde(skip_serializing_if = "Option::is_none")] pub target: Option<String>,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub target: Option<Option<String>>,
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     pub account: Option<Option<Account>>,
-    #[serde(skip_serializing_if = "Option::is_none")] pub model: Option<Model>,
-    #[serde(skip_serializing_if = "Option::is_none")] pub service_tier: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")] pub run_mode: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")] pub root: Option<String>,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub model: Option<Option<ModelEdit>>,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub service_tier: Option<Option<String>>,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub run_mode: Option<Option<String>>,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub root: Option<Option<String>>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "operation", deny_unknown_fields)]
@@ -48,6 +79,8 @@ pub enum Request {
         #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")] options_revision: Option<String> },
     #[serde(rename = "session_config.apply")]
     Apply { api_version: u32, desired: Desired, revision: String, plan_id: String },
+    #[serde(rename = "session_config.confirm_reservation")]
+    ConfirmReservation { api_version: u32, desired: Desired, revision: String, plan_id: String },
     #[serde(rename = "session_config.providers")]
     Providers { api_version: u32 },
     #[serde(rename = "session_config.select_provider")]
@@ -63,16 +96,19 @@ fn account(value: &Account) -> bool { text(&value.agent_id) && text(&value.profi
 pub fn digest(value: &str) -> bool { value.len() == 64 && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) }
 impl Desired {
     fn valid(&self) -> bool {
-        self.target.as_deref().is_none_or(text) && self.account.as_ref().and_then(Option::as_ref).is_none_or(account)
-            && self.model.as_ref().is_none_or(|m| text(&m.id) && text(&m.reasoning_effort))
-            && self.service_tier.as_deref().is_none_or(text) && self.run_mode.as_deref().is_none_or(text)
-            && self.root.as_ref().is_none_or(|root| !root.is_empty() && !root.contains('\0'))
+        let valid_text = |field: &Option<Option<String>>| field.as_ref().and_then(Option::as_deref).is_none_or(text);
+        valid_text(&self.target) && valid_text(&self.service_tier) && valid_text(&self.run_mode)
+            && self.account.as_ref().and_then(Option::as_ref).is_none_or(account)
+            && self.model.as_ref().and_then(Option::as_ref).is_none_or(|m|
+                (m.id.is_some() || m.reasoning_effort.is_some()) && valid_text(&m.id) && valid_text(&m.reasoning_effort))
+            && self.root.as_ref().and_then(Option::as_ref).is_none_or(|root| !root.is_empty() && !root.contains('\0'))
     }
 }
 impl Request {
     pub fn operation(&self) -> &'static str { match self {
         Self::Inspect { .. } => "session_config.inspect", Self::Plan { .. } => "session_config.plan",
         Self::Apply { .. } => "session_config.apply",
+        Self::ConfirmReservation { .. } => "session_config.confirm_reservation",
         Self::Providers { .. } => "session_config.providers",
         Self::Catalog { .. } => "session_config.catalog",
         Self::SelectProvider { .. } => "session_config.select_provider",
@@ -94,8 +130,9 @@ impl Request {
                 && agent_id.as_deref().is_none_or(text) && selected.as_ref().is_none_or(account)
                 && options_revision.as_deref().is_none_or(digest)
                 && (offset.unwrap_or_default() == 0 || options_revision.is_some()),
-            Self::Apply { api_version, desired, revision, plan_id } => *api_version == 1
-                && desired.valid() && digest(revision) && digest(plan_id),
+            Self::Apply { api_version, desired, revision, plan_id }
+            | Self::ConfirmReservation { api_version, desired, revision, plan_id } =>
+                *api_version == 1 && desired.valid() && digest(revision) && digest(plan_id),
             Self::Providers { api_version } => *api_version == 1,
             Self::SelectProvider { api_version, expected_agent_id, agent_id }
             | Self::ReserveProvider { api_version, expected_agent_id, agent_id } =>
@@ -107,7 +144,8 @@ impl Request {
         // model/list owns up to 32 RPC pages at 10 seconds each; plan adds
         // policy checks and apply repeats validation around canonical commits.
         std::time::Duration::from_secs(match self {
-            Self::Inspect { .. } | Self::Catalog { .. } => 420, Self::Plan { .. } => 600, Self::Apply { .. } => 1800,
+            Self::Inspect { .. } | Self::Catalog { .. } => 420, Self::Plan { .. } => 600,
+            Self::Apply { .. } | Self::ConfirmReservation { .. } => 1800,
             Self::Providers { .. } => 420, Self::SelectProvider { .. } | Self::ReserveProvider { .. } => 1800,
         })
     }
@@ -141,7 +179,7 @@ impl Request {
                 }
                 Ok(Response::Catalog(page))
             },
-            Self::Apply { .. } if packet.get("apply_status").is_some() =>
+            Self::Apply { .. } | Self::ConfirmReservation { .. } if packet.get("apply_status").is_some() =>
                 serde_json::from_value(packet.clone()).map(Response::Apply),
             Self::Providers { .. } if packet["status"] == "accepted" =>
                 serde_json::from_value(packet.clone()).map(Response::Providers),
@@ -183,25 +221,42 @@ pub struct Inspection { pub api_version: u32, pub revision: String, pub options_
     pub availability: BTreeMap<String, bool>, pub constraints: Vec<String>, pub root_requirements: BTreeMap<String, String>,
     pub reserved_account: Option<Account>, #[serde(default)] pub account_reservation_available: bool,
     pub reserved_provider: Option<String>, #[serde(default)] pub provider_reservation_available: bool,
-    pub model_catalog_status: String, pub model_options_account: Account, pub options: Options, pub options_page: Page }
+    pub model_catalog_status: String, pub model_options_account: Option<Account>, pub options: Options,
+    pub options_page: Page, #[serde(flatten)] pub configuration: SettingApplication }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Change { pub from: Value, pub to: Value }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Plan { pub api_version: u32, pub revision: String, pub desired: Desired,
     pub changes: BTreeMap<String, Change>, pub steps: Vec<String>, pub atomic: bool, pub errors: Vec<String>,
     pub required_confirmations: Vec<String>, pub impact: BTreeMap<String, String>, pub plan_status: String,
-    pub plan_id: Option<String> }
+    pub plan_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub resolved: Option<Desired>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub reservations: Option<BTreeMap<String, Desired>>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub continuation: Option<Continuation> }
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Continuation { pub operation: String, pub interaction_owner: String }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Outcome { Success, Rejected, Cancelled, Failed, Unknown, NotAttempted }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Receipt { pub setting: String, pub outcome: Outcome, pub owner_status: Option<String>,
-    pub reserved_account: Option<Account>, pub reservation_changed: Option<bool>,
-    pub committed: Option<Desired>, pub code: Option<String>, pub codes: Option<Vec<String>> }
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub reserved_account: Option<Option<Account>>,
+    pub reservation_changed: Option<bool>,
+    pub committed: Option<Desired>, pub code: Option<String>, pub codes: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub run_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub action_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub reserved: Option<Desired>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub reservation_outcome: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub status: Option<String> }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Apply { pub api_version: u32, pub apply_status: String, pub atomic: bool, pub results: Vec<Receipt>,
     pub outcome_unknown: bool, pub inspection_unavailable: Option<bool>, pub current: Option<Settings>,
-    pub reserved_account: Option<Account>,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub reserved_account: Option<Option<Account>>,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub reserved_provider: Option<Option<String>>,
+    #[serde(flatten)] pub configuration: SettingApplication,
     pub revision: Option<String>, pub code: Option<String>, pub plan: Option<Plan> }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Failure { pub api_version: Option<u32>, pub code: Option<String>,

@@ -14,6 +14,7 @@ import { prepareRunnerToast, verifyRunnerToast } from './desktop-work-toasts.mjs
 import { mountedRunner } from './mounted-runner.mjs';
 import { observePlayback } from './notification-sounds.mjs';
 import { bundledSoundNames } from '../../fixtures/notification-audio.mjs';
+import { reserveDuringWork } from './semantic-work.mjs';
 
 const producerRevision = 'ab3f4bd4523e13916ab6ccfe6b617b397e9e7822';
 const exactReply = 'Continue the same fixture Discussion.';
@@ -173,11 +174,12 @@ async function releasePeer(ready) {
 
 export function issueSidebarLifecycle(source, removalPresentation = false) {
   const soundOnly = removalPresentation === 'sound';
-  const completion = soundOnly || removalPresentation === 'completion';
+  const settingsReservation = removalPresentation === 'settings-reservation';
+  const completion = settingsReservation || soundOnly || removalPresentation === 'completion';
   if (completion) removalPresentation = false;
   let installation, producer, executableSha256, sound;
   return defineNativeCase({
-    id: soundOnly ? 'issue-completion-sound' : completion ? 'issue-completion-toast'
+    id: settingsReservation ? 'issue-settings-reservation' : soundOnly ? 'issue-completion-sound' : completion ? 'issue-completion-toast'
       : removalPresentation ? 'runner-removal-presentation' : 'issue-sidebar-lifecycle',
     presentation: removalPresentation ? 'nonactivating' : 'background',
     async ready(browser, { profile, executable }) {
@@ -243,7 +245,7 @@ export function issueSidebarLifecycle(source, removalPresentation = false) {
 
         if (completion) {
           const hub = new HubActions(browser);
-          const toast = soundOnly ? undefined : await prepareRunnerToast(browser, hub, 'background', true);
+          const toast = soundOnly || settingsReservation ? undefined : await prepareRunnerToast(browser, hub, 'background', true);
           if (soundOnly) {
             const preferences = await settings.saved();
             assert.equal(preferences.desktopWorkPopups, false);
@@ -253,6 +255,8 @@ export function issueSidebarLifecycle(source, removalPresentation = false) {
           const tabName = await browser.execute(() => document.querySelector('.runner-row.active .runner-name').textContent);
           await hub.draft('runner', 'Implement the fixture goal.');
           await hub.submit('runner', { brief: true });
+          const reservation = settingsReservation
+            ? await reserveDuringWork(hub, connection, 'task-run', 'Task Run') : undefined;
           let final;
           await hub.wait(async () => {
             const runs = await mountedRunner(browser, 'typed-run-observation', binding);
@@ -261,6 +265,19 @@ export function issueSidebarLifecycle(source, removalPresentation = false) {
           }, 'Missing committed IssueRun terminal receipt', subagentCompletionMs);
           assert.equal(final.lifecycle_status, 'finalized');
           assert.equal(final.terminal_reason, 'issue_run_finalized');
+          if (reservation) {
+            let action;
+            await hub.wait(async () => {
+              const { observation } = await hub.observations.snapshot(connection);
+              action = observation?.session_config?.post_run_actions?.find(row =>
+                row.run_id === reservation.run && row.action_id === reservation.action);
+              return !!action?.settlement && observation.run_mode === 'task-run';
+            }, 'Run Mode reservation did not settle on its released IssueRun', subagentCompletionMs);
+            assert.equal(action.run_phase, 'released');
+            assert.equal(action.settlement.outcome, 'completed', action.settlement.evidence);
+            assert.equal((await hub.dom.state('.quick-grid button[name="mode"]')).text, 'Task Run');
+            return { executableSha256, producer, binding, final, reservation, action };
+          }
           if (soundOnly) {
             const playbacks = () => browser.execute(() => window.notificationProbe.playbacks);
             await hub.wait(async () => (await playbacks()).length > 0, 'Issue completion sound did not finish', commandMs);

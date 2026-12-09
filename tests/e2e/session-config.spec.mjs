@@ -267,7 +267,7 @@ test('session config verifies destination pages and preserves exact plan/apply e
     const { service, fixture } = createConfigHarness();
     await service.inspect();
     const first = service.catalog.options.models.map(m => m.id);
-    service.setDraft({ account: fixture.accounts[1] });
+    service.setDraft({ account: fixture.accounts[1], model: { id: 'm0' } });
     await service.inspect(fixture.accounts[1], true);
     const destination = service.catalog.options.models.map(m => m.id);
     const unchanged = fixture.current.account.profile_name;

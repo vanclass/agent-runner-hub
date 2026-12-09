@@ -7,6 +7,7 @@ import { planRequest, readConfigRequest, readyInstalledHub, stopWatching, visibl
 import { executionReleased, observeSession, workSubmissions } from './runner-observations.mjs';
 import { prepareRunnerToast, verifyRunnerToast } from './desktop-work-toasts.mjs';
 import { workloadFixture } from './workload-management.mjs';
+import { reserveDuringWork } from './semantic-work.mjs';
 
 const pastCompletionDeadlineMs = 65_000;
 export const reportOnly = 'Complete the required Runner task report and leave every other file and setting unchanged. '
@@ -194,13 +195,14 @@ async function verifyTaskExportPanel(browser, hub, tab, taskNumber) {
 export function taskInterruptCase(runnerRoot, project, tabMenu = false) {
   const replacement = tabMenu === 'replacement';
   const notification = tabMenu === 'notification';
-  const fixture = notification ? workloadFixture(runnerRoot) : undefined;
+  const settingsReservation = tabMenu === 'settings-reservation';
+  const fixture = notification || settingsReservation ? workloadFixture(runnerRoot) : undefined;
   let fixtureStarted = false;
   return defineNativeCase({
-    id: notification ? 'task-interruption-toast'
+    id: settingsReservation ? 'task-settings-reservation' : notification ? 'task-interruption-toast'
       : replacement ? 'task-restart-recent-export' : tabMenu ? 'task-tab-interrupt-resume' : 'task-interrupt-resume',
     presentation: 'background',
-    configuredRunnerProfile: notification,
+    configuredRunnerProfile: notification || settingsReservation,
     async ready(browser) {
       if (!project && !fixture) throw new BlockedPrerequisite('Select an exact registered disposable TaskRun target using --task-target.');
       await readyInstalledHub(browser, runnerRoot);
@@ -264,6 +266,25 @@ export function taskInterruptCase(runnerRoot, project, tabMenu = false) {
         await bindFixture(browser, connection, project);
         await record('ready', 'idle', s => s.observation.run_mode === 'task-run' && s.observation.target.owner === 'Project'
           && s.observation.target.project === project && s.observation.target.binding_state === 'bound');
+
+        if (settingsReservation) {
+          if (!connection.snapshot.features.sessionConfig?.independent_quick_settings)
+            throw new BlockedPrerequisite('Runner lacks independent Quick Settings capability');
+          await submit('TaskRun settings reservation acceptance. ' + reportOnly
+            + ' After writing Task Info and Work Plan, use Start-Sleep -Seconds 25 as validation, then complete the report.');
+          const reservation = await reserveDuringWork(hub, connection, 'issue-run', 'Issue Run');
+          let action;
+          await waitFor(s => {
+            action = s.observation?.session_config?.post_run_actions?.find(row =>
+              row.run_id === reservation.run && row.action_id === reservation.action);
+            return !!action?.settlement;
+          }, 'No authoritative settlement for the registered Run Mode reservation', subagentCompletionMs);
+          assert.equal(action.run_phase, 'released');
+          assert.equal(action.settlement.outcome, 'completed', action.settlement.evidence);
+          assert.equal((await observe()).observation.run_mode, 'issue-run');
+          assert.equal((await hub.dom.state('.quick-grid button[name="mode"]')).text, 'Issue Run');
+          return { ...evidence, reservation, action };
+        }
 
         await submit('TaskRun interruption acceptance. ' + reportOnly
           + ' After authoring Task Info and Work Plan, use a harmless PowerShell Start-Sleep -Seconds 100 as validation. '

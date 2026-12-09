@@ -201,6 +201,8 @@ export function quickSettings(runnerRoot, entryOnly = false) {
         let fastToggled = false;
         if (model?.service_tiers.includes('fast') && model.service_tiers.includes('default')) {
           await click(5);
+          const speed = await choices();
+          await choose(speed, speed.find(o => o.enabled && !o.selected));
           await observe(o => o.selection.service_tier !== configured.effective.service_tier);
           fastToggled = true;
         }
@@ -212,16 +214,16 @@ export function quickSettings(runnerRoot, entryOnly = false) {
         await observe(o => o.run_mode === (mode.value === 'Issue Run' ? 'issue-run' : 'task-run'));
         await click(7);
         const targets = await choices();
-        const target = targets.find(o => !o.isAction && !o.selected && o.enabled);
+        const target = targets.find(o => !o.isAction && !o.selected && o.enabled && o.value !== 'Direct / Pure Direct Root');
         assert.ok(target, 'No enabled alternate Target (' + targets.length + ' choices, '
           + targets.filter(o => o.enabled).length + ' enabled)');
         await choose(targets, target);
         await observe(o => o.context_location?.kind === 'target');
-        await click(6);
-        const allModes = await choices();
-        const direct = allModes.find(o => o.enabled && o.value === 'Direct Run');
-        assert.ok(direct, 'Native Run Mode catalog must expose Direct Run');
-        await choose(allModes, direct);
+        await click(7);
+        const locationChoices = await choices();
+        const directRoot = locationChoices.find(o => o.enabled && o.value === 'Direct / Pure Direct Root');
+        assert.ok(directRoot, 'Direct Root is independently selectable in a Target-based mode');
+        await choose(locationChoices, directRoot);
         await hub.dom.changeValue('.quick-popover input', 'hub-relative-root-validation');
         await hub.dom.click('.quick-popover button[type="submit"]');
         await hub.wait(() => browser.execute(() => !!document.querySelector('.quick-feedback[role="status"]')),

@@ -26,8 +26,9 @@ export function observedSettings(observation: RunnerObservation) {
     target: isUnboundTarget(target) ? '' : configuredTarget(target),
     account: observation.session_config?.current_account
       ?? (selection.agent_id ? { agent_id: selection.agent_id, profile_name: selection.account } : undefined),
-    model: { id: selection.next_model ?? selection.model, reasoning_effort: selection.next_reasoning_effort ?? selection.reasoning_effort },
-    service_tier: selection.next_service_tier ?? selection.service_tier,
+    model: observation.session_config?.next_execution?.model
+      ?? { id: selection.next_model ?? selection.model, reasoning_effort: selection.next_reasoning_effort ?? selection.reasoning_effort },
+    service_tier: observation.session_config?.next_execution?.service_tier ?? selection.next_service_tier ?? selection.service_tier,
     run_mode, root: context_location?.kind === 'direct_root' ? context_location.path : undefined,
   };
 }

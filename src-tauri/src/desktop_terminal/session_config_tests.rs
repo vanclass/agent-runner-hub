@@ -322,7 +322,7 @@ fn test_selection_rejects_home_alias_and_registered_profile_escape() {
 }
 fn plan() -> features::Request {
     features::Request::SessionConfig(session_config::Request::Plan { api_version:1,
-        desired:session_config::Desired { target:Some("workspace".into()), ..Default::default() } })
+        desired:session_config::Desired { target:Some(Some("workspace".into())), ..Default::default() } })
 }
 #[test]
 fn inspection_requires_a_valid_options_revision_even_on_a_single_page() {
@@ -382,6 +382,31 @@ fn typed_requests_reject_extra_fields_bad_evidence_and_boolean_versions() {
         let parsed = serde_json::from_value::<session_config::Request>(value);
         assert!(parsed.is_err() || parsed.unwrap().validate().is_err());
     }
+}
+#[test]
+fn independent_settings_preserve_partial_edits_and_confirmed_reservation_evidence() {
+    let desired = json!({"target":null,"model":{"reasoning_effort":null},"root":"C:/fixture"});
+    let input = json!({"operation":"session_config.confirm_reservation","api_version":1,
+        "revision":"a".repeat(64),"plan_id":"b".repeat(64),"desired":desired});
+    let request: session_config::Request = serde_json::from_value(input.clone()).unwrap();
+    request.validate().unwrap();
+    assert_eq!(serde_json::to_value(&request).unwrap(), input);
+    for desired in [json!({"model":null}), json!({"model":{"id":"m2"}}), json!({"service_tier":null}), json!({})] {
+        let input = json!({"operation":"session_config.plan","api_version":1,"desired":desired});
+        let plan: session_config::Request = serde_json::from_value(input.clone()).unwrap();
+        plan.validate().unwrap();
+        assert_eq!(serde_json::to_value(plan).unwrap(), input);
+    }
+    let result = json!({"status":"SUCCESS","setting":"model","outcome":"success","reserved":{"model":{"id":"m2"}},
+        "run_id":"run","action_id":"action","reservation_outcome":"registered"});
+    let reply = json!({"api_version":1,"apply_status":"applied","atomic":false,"outcome_unknown":false,
+        "pending_settings":{"model":{"id":"m2"}},"results":[result],"reserved_account":null});
+    let parsed = serde_json::to_value(request.response(&reply).unwrap()).unwrap();
+    assert_eq!(parsed["results"][0]["reserved"], result["reserved"]);
+    assert!(parsed["results"][0].get("reserved_account").is_none());
+    assert_eq!(parsed["results"][0]["reservation_outcome"], "registered");
+    assert_eq!(parsed["pending_settings"], reply["pending_settings"]);
+    assert_eq!(parsed.get("reserved_account"), Some(&Value::Null));
 }
 #[test]
 fn feature_completion_is_not_an_observation_and_keeps_exact_correlation() {

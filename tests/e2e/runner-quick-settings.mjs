@@ -498,7 +498,7 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
     const grid = bar.locator('.quick-grid');
     await expect(grid.locator(':scope > button')).toHaveCount(7);
     expect(await grid.locator(':scope > button').evaluateAll(buttons => buttons.map(button => button.name || button.className)))
-      .toEqual(['provider', 'account', 'model', 'reasoning', 'quick-fast', 'mode', 'location']);
+      .toEqual(['provider', 'account', 'model', 'reasoning', 'fast', 'mode', 'location']);
     await expect(grid.locator(':scope > button:nth-child(-n+2) > *')).toHaveCount(0);
     await expect(grid.locator('.quick-fast')).toHaveText('⚡︎');
     for (const width of [1440, 1101, 900, 640, 520]) {
@@ -710,8 +710,8 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
     const activity = page.locator('.hub-activity');
     const progress = 'Hub Processing the settings change…';
     const success = 'Hub Settings application verified.';
-    await bar.getByRole('button', { name: 'Fast off' }).click();
-    await expect(bar.getByRole('button', { name: 'Fast on' })).toBeEnabled();
+    await chooseQuick(page, 'Fast Mode', 'Fast on');
+    await expect(quickField(page, 'Fast Mode')).toHaveAttribute('aria-pressed', 'true');
     await expect(activity).toHaveText(success);
 
     await activity.evaluate(node => {
@@ -726,7 +726,7 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
       window.__nativeFixture.sessions.get(window.__quickSession).feature.features.results
         .filter(result => ['session_config.plan', 'session_config.apply'].includes(result.operation)).at(-1));
 
-    await bar.getByRole('button', { name: 'Fast on' }).click();
+    await chooseQuick(page, 'Fast Mode', 'Default');
     await expect.poll(latestReceipt).toMatchObject({ operation: 'session_config.plan', phase: 'queued' });
     await expect(activity).toHaveText(progress);
     await page.evaluate(() => {
@@ -742,7 +742,7 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
       config.complete();
     });
     await expect(activity).toHaveText(success);
-    await expect(bar.getByRole('button', { name: 'Fast off' })).toHaveAttribute('aria-pressed', 'false');
+    await expect(quickField(page, 'Fast Mode')).toHaveAttribute('aria-pressed', 'false');
     expect(await latestReceipt()).toMatchObject({ operation: 'session_config.apply', phase: 'completed',
       reply: { apply_status: 'applied' } });
     expect(await page.evaluate(() => window.__activityMessages)).toEqual([progress, success]);
@@ -753,7 +753,7 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
       reply: { apply_status: 'applied' } });
   });
 
-  test('Runner Quick Settings Activity reports a failed destination catalog inspection', async ({ page }) => {
+  test('Runner Quick Settings Account selection does not require a destination model catalog', async ({ page }) => {
     const bar = await setup(page);
     await quickField(page, 'Account').click();
     const second = quickMenu(page).getByRole('button', { name: 'second', exact: true });
@@ -762,9 +762,8 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
       window.__nativeFixture.sessions.get(window.__quickSession).feature.config.fault = 'missing';
     });
     await second.click();
-    await expect(page.locator('.hub-activity')).toHaveText('Hub Settings processing failed.');
-    await expect(bar.getByText(/CONFIG_STATE_CHANGED/)).toBeVisible();
-    await expect(bar.getByRole('button', { name: 'Account · first' })).toBeVisible();
+    await expect(page.locator('.hub-activity')).toHaveText('Hub Settings application verified.');
+    await expect(bar.getByRole('button', { name: 'Account · second' })).toBeVisible();
   });
 
   test('Runner quick settings use the applicable model when changing reasoning', async ({ page }) => {
@@ -833,32 +832,28 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
     };
     await choose('Reasoning effort · medium', 'high');
     await expect(bar.getByRole('button', { name: 'Reasoning effort · high' })).toBeVisible();
-    await bar.getByRole('button', { name: 'Fast off' }).click();
-    await expect(bar.getByRole('button', { name: 'Fast on' })).toHaveAttribute('aria-pressed', 'true');
-    await bar.getByRole('button', { name: 'Fast on' }).click();
+    await chooseQuick(page, 'Fast Mode', 'Fast on');
+    await expect(quickField(page, 'Fast Mode')).toHaveAttribute('aria-pressed', 'true');
+    await chooseQuick(page, 'Fast Mode', 'Default');
     const accountReads = () => page.evaluate(() => window.__nativeFixture.sessions.get(window.__quickSession).feature.config.requests
       .filter(r => r.operation === 'session_config.inspect' && r.account?.profile_name === 'second').map(r => r.offset));
     expect(await accountReads()).toEqual([]);
     await choose('Account · first', 'second');
-    const destinationModel = bar.getByRole('dialog').getByRole('button', { name: 's0', exact: true });
-    await expect(destinationModel).toBeVisible();
-    await expect(page.locator('.hub-activity')).toBeEmpty();
-    await destinationModel.click();
     await expect.poll(() => page.evaluate(() => {
       const { current, requests } = window.__nativeFixture.sessions.get(window.__quickSession).feature.config;
       return { account: current.account.profile_name, last: requests.filter(r => !r.operation.endsWith('.inspect')).slice(-2) };
     })).toMatchObject({ account: 'second' });
     await expect(bar.getByRole('button', { name: 'Account · second' })).toBeVisible();
     await choose('Model · s0', 's1');
-    const disabledFast = bar.getByRole('button', { name: 'Fast unavailable for this model' });
-    await expect(disabledFast).toBeDisabled();
     await expect(bar).toHaveAttribute('aria-busy', 'false');
     const beforeDisabled = (await evidence(page)).flatMap(effects);
-    await disabledFast.press('Enter');
-    await disabledFast.dispatchEvent('click');
+    await quickField(page, 'Fast Mode').click();
+    await expect(quickMenu(page).getByRole('button', { name: 'Fast on', exact: true })).toHaveCount(0);
+    await page.keyboard.press('Escape');
     expect((await evidence(page)).flatMap(effects)).toEqual(beforeDisabled);
-    expect(await accountReads()).toEqual([0, 2, 4]);
+    expect(await accountReads()).toEqual([]);
     await choose('Run Mode · Task Run', 'Direct Run');
+    await quickField(page, 'Direct / Pure Direct Root').click();
     await bar.getByRole('dialog').getByRole('button', { name: /Browse/ }).click();
     await expect(bar.getByRole('button', { name: 'Direct / Pure Direct Root · /fixture/folder' })).toBeVisible();
 

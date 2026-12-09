@@ -54,6 +54,7 @@ pub struct Capability { pub version: u32, pub operations: Vec<String>, pub optio
     #[serde(default)] pub provider_selection_scope: Option<String>,
     #[serde(default)] pub provider_reservation: bool,
     #[serde(default)] pub dependent_account_reservation: bool,
+    #[serde(default)] pub independent_quick_settings: bool,
     #[serde(default)] pub test_account_providers: Vec<String> }
 impl Capability {
     fn read(value: &Value) -> Option<Self> {
@@ -61,7 +62,7 @@ impl Capability {
         cap.operations.retain(|operation| matches!(operation.as_str(),
             "session_config.inspect" | "session_config.plan" | "session_config.apply"
             | "session_config.providers" | "session_config.select_provider" | "session_config.reserve_provider"
-            | "session_config.catalog"));
+            | "session_config.catalog" | "session_config.confirm_reservation"));
         if cap.provider_selection_scope.as_deref() != Some("session") {
             cap.operations.retain(|op| op != "session_config.select_provider" && op != "session_config.reserve_provider");
         }
@@ -145,7 +146,8 @@ impl Features {
         // Completed reads/plans can retire; apply receipts and uncertain results survive.
         self.results.retain(|r| r.feature != request.name()
             || matches!(r.operation.as_str(), "session_config.apply" | "session_config.select_provider"
-                | "session_config.reserve_provider" | "work.submit" | "brief.stage" | "run.invoke")
+                | "session_config.reserve_provider" | "session_config.confirm_reservation"
+                | "work.submit" | "brief.stage" | "run.invoke")
             || r.operation == "recovery.adopt"
             || (r.operation == "workload.detach" && request.operation() == "workload.detach.inspect")
             || !matches!(r.state.as_str(), "accepted" | "rejected" | "failure"));

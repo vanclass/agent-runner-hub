@@ -1,7 +1,8 @@
 import { expect } from '@playwright/test';
 
 export const quickBar = page => page.locator('.runner-quick-settings');
-export const quickField = (page, field) => quickBar(page).locator(`.quick-grid button[aria-label^="${field} · "]`);
+export const quickField = (page, field) => quickBar(page).locator(
+  `.quick-grid button[aria-label^="${field} · "], .quick-grid button[aria-label="${field}"]`);
 export const quickMenu = page => quickBar(page).getByRole('dialog');
 export const quickRoot = page => quickMenu(page).getByRole('textbox');
 

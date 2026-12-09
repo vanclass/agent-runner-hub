@@ -30,31 +30,54 @@ async function quickDirect(browser, hub, connection, root) {
   return current;
 }
 
-async function cancelProviderRelease(browser, hub, connection, agent) {
-  const providerButton = '.quick-grid > button:first-child';
-  await hub.wait(async () => (await mountedRunner(browser, 'quick-state'))?.quick, 'Provider control unavailable after work');
-  await hub.dom.click(providerButton);
-  const choose = (selector, labels) => browser.execute(({ selector, labels }) => {
-    const option = [...document.querySelectorAll(selector)].find(button =>
-      button.getAttribute('aria-disabled') !== 'true' && !button.disabled
-      && labels.includes((button.querySelector('.quick-option-label') ?? button.firstChild)?.textContent.trim()));
-    option?.click();
-    return !!option;
-  }, { selector, labels });
-  const none = ['None', '없음'];
-  await hub.wait(() => choose('.quick-popover button.quick-option', none), 'No available alternate Provider');
-  await hub.wait(async () => (await hub.dom.state('.quick-feedback button'))
-    || (await hub.observations.snapshot(connection)).observation?.selection.agent_id === 'none',
-  'Provider change produced neither a continuation nor an effective selection');
-  if (!await hub.dom.state('.quick-feedback button')) return 'Runner did not require context release';
-  await hub.dom.click('.quick-feedback button');
-  await hub.wait(() => choose('.quick-interaction button', none), 'Structured Provider menu unavailable');
-  await hub.wait(() => choose('.quick-interaction button', ['No', '아니요', '아니오']), 'Structured release confirmation unavailable');
-  await hub.wait(() => choose('.quick-interaction button', ['Back', 'Cancel']), 'Provider menu did not return after cancellation');
-  await hub.wait(async () => (await mountedRunner(browser, 'quick-state'))?.quick, 'Cancelled Provider command did not settle');
-  assert.equal((await hub.observations.snapshot(connection)).observation.selection.agent_id, agent);
-  return 'explicit decline preserved the active Provider';
+export async function reserveDuringWork(hub, connection, requestedMode, label) {
+  const { browser } = hub;
+  const samples = new Set();
+  await hub.wait(async () => {
+    const { observation } = await hub.observations.snapshot(connection);
+    const application = observation?.session_config?.setting_application?.run_mode;
+    const issueStatus = observation?.issue_run_execution?.status;
+    const alive = observation?.execution.owned_execution_alive;
+    samples.add(JSON.stringify({ mode: observation?.run_mode, application, issueStatus, alive }));
+    return (alive || issueStatus === 'running') && application === 'reservation';
+  }, 'Active Run did not advertise a Run Mode reservation').catch(error => {
+    throw new UnverifiedObservation(error.message + ' ' + [...samples].join(' '));
+  });
+  for (const field of [1, 2, 3, 4, 5, 7, 6]) {
+    const button = '.quick-grid > button:nth-child(' + field + ')';
+    assert.equal(await browser.execute(selector => document.querySelector(selector)?.getAttribute('aria-disabled'), button), 'false');
+    await hub.dom.click(button);
+    assert.ok(await hub.dom.state('.quick-popover'));
+    if (field !== 6) {
+      await hub.dom.key('.quick-popover', 'Escape');
+      assert.equal((await hub.dom.state(button)).focused, true);
+    }
+  }
+  await hub.chooseQuickLabel(label);
+  return reservationReceipt(browser, hub, connection, requestedMode);
 }
+
+async function reservationReceipt(browser, hub, connection, mode) {
+  let confirmed = false, reservation;
+  await hub.wait(async () => {
+    const snapshot = await hub.observations.snapshot(connection);
+    const result = snapshot.features.results.findLast(r =>
+      ['session_config.confirm_reservation', 'session_config.apply'].includes(r.operation));
+    if (!confirmed && result?.state === 'pending-interaction') {
+      confirmed = await browser.execute(() => {
+        const yes = [...document.querySelectorAll('.quick-interaction button')].find(button =>
+          !button.disabled && ['Yes', '예'].includes(button.textContent.trim()));
+        yes?.click();
+        return !!yes;
+      });
+    }
+    reservation = result?.reply?.results?.find(step => step.reservation_outcome === 'registered'
+      && step.reserved?.run_mode === mode);
+    return !!reservation;
+  }, 'Run Mode reservation did not deliver an authoritative registration receipt');
+  return { run: reservation.run_id, action: reservation.action_id, confirmed };
+}
+
 
 async function geometry(browser) {
   return browser.execute(() => {
@@ -159,6 +182,7 @@ async function semanticWork(browser, hub, connection, workRoot, route, presentat
   const entered = presentation ? await geometry(browser) : undefined;
   connection = await visibleConnection(browser);
   const identity = { tab: connection.tab, session: connection.session, generation: connection.generation };
+  const reservation = quick ? await reserveDuringWork(hub, connection, 'task-run', 'Task Run') : undefined;
   if (backgroundToast) {
     assert.equal(identity.tab, originatingTab, 'Submission must retain the originating Runner tab');
     // Single Entry unmounts the Runner pane but completion still belongs to this session.
@@ -265,11 +289,19 @@ async function semanticWork(browser, hub, connection, workRoot, route, presentat
     if (single) await hub.selectSingleEntry();
     assert.equal((await hub.instructionState(surface)).value, '', 'Canonical start clears the originating draft');
     if (quickSettings) {
+      let action;
+      await hub.wait(async () => {
+        const { observation } = await hub.observations.snapshot(connection);
+        action = observation?.session_config?.post_run_actions?.find(row =>
+          row.run_id === reservation.run && row.action_id === reservation.action);
+        return !!action?.settlement;
+      }, 'No settlement for the exact registered Run Mode reservation');
+      assert.equal(action.run_phase, 'released');
+      assert.equal(action.settlement.outcome, 'completed', action.settlement.evidence);
       const verified = await visibleConfiguration(browser, connection);
-      assert.equal(verified.current.run_mode, quickSettings.current.run_mode);
+      assert.equal(verified.current.run_mode, 'task-run');
       assert.equal(verified.current.root, quickSettings.current.root);
-      const providerConfirmation = await cancelProviderRelease(browser, hub, connection, verified.effective.agent_id);
-      return { ...result, executionReleased: true, quickModeAndRootPreserved: true, providerConfirmation };
+      return { ...result, executionReleased: true, reservation, action };
     }
     if (checkSidebar) {
       await hub.wait(() => browser.execute(() => window.__sidebarWork.states.at(-1)?.state === 'idle'),

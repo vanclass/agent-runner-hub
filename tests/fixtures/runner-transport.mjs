@@ -174,10 +174,12 @@ export function installRunnerTransport({ freshTarget, referenceOptions }, native
           fixture.push = (work, change) => notify(id, 'work.changed', { work, change });
           const startup = referenceOptions.startupConfig?.[id];
           if (startup) {
-            if (startup.extraAccount) fixture.config.accounts.push({ agent_id: 'codex', profile_name: startup.extraAccount });
+            if (startup.extraAccount) fixture.config.accounts.push(typeof startup.extraAccount === 'string'
+              ? { agent_id: 'codex', profile_name: startup.extraAccount } : startup.extraAccount);
             if (startup.provider) fixture.config.current.account = fixture.config.accounts.find(a => a.agent_id === startup.provider);
             if (startup.current) Object.assign(fixture.config.current, startup.current);
             if (startup.fault) fixture.config.fault = startup.fault;
+            if (startup.holdOperation) fixture.config.holdOperation = startup.holdOperation;
             if (startup.planStatus) fixture.config.planStatus = startup.planStatus;
             if (startup.omitTargets) {
               const inspect = fixture.config.inspection.bind(fixture.config);
@@ -317,23 +319,30 @@ export function installRunnerTransport({ freshTarget, referenceOptions }, native
         const fixture = sessions.get(args.id).feature;
         if (args.request.feature === 'interaction' && referenceOptions.quickConfirm) {
           const request = args.request.request, control = sessions.get(args.id).control;
-          const reservation = control.results[0]?.command === '/queue';
+          const configConfirmation = fixture.features.results.find(result => result.operation === 'session_config.confirm_reservation'
+            && result.state === 'pending-interaction');
+          const reservation = configConfirmation || control.results[0]?.command === '/queue';
           const id = Math.max(1000, ...fixture.features.results.map(r => r.id)) + 1;
           if (request.operation === 'interaction.respond') {
             const accepted = referenceOptions.quickAccept && request.choice_id === 'yes';
             if (request.action !== 'confirm' || request.interaction_id !== 'fixture-confirmation'
               || (!accepted && request.choice_id !== 'no')) throw new Error('Expected an explicit confirmation choice');
-            if (accepted && reservation) fixture.config.reservedAccount = fixture.config.accounts[1];
-            if (accepted && !reservation) fixture.config.providerRejection = '';
-            if (accepted && control.results[0]?.command === '/clear') {
-              fixture.config.current.target = '';
-              fixture.config.planStatus = 'ready';
+            if (configConfirmation) {
+              fixture.config.confirmationChoice = request.choice_id;
+            } else {
+              if (accepted && reservation) fixture.config.reservedAccount = fixture.config.accounts[1];
+              if (accepted && !reservation) fixture.config.providerRejection = '';
+              if (accepted && control.results[0]?.command === '/clear') {
+                fixture.config.current.target = '';
+                fixture.config.planStatus = 'ready';
+              }
+              Object.assign(control.results[0], { state: 'accepted', phase: 'completed', ownerStatus: accepted ? 'SUCCESS' : 'CANCELLED' });
             }
-            Object.assign(control.results[0], { state: 'accepted', phase: 'completed', ownerStatus: accepted ? 'SUCCESS' : 'CANCELLED' });
             control.observation.attention.foreground_interaction_active = false;
           }
           const interaction = { state: 'active', interaction_id: 'fixture-confirmation', kind: 'confirmation',
-            prompt: reservation ? 'Release context when the reserved account switches?' : 'Release Provider context?',
+            prompt: configConfirmation ? 'Reserve this change after work?'
+              : reservation ? 'Release context when the reserved account switches?' : 'Release Provider context?',
             context: '', actions: ['confirm'], text_input: null,
             consequences: [{ role: 'destructive', text: reservation ? 'The switch will release the context after work.'
               : 'Current context will be released.', details: [] }],
@@ -341,7 +350,7 @@ export function installRunnerTransport({ freshTarget, referenceOptions }, native
               ...(referenceOptions.quickAccept ? [{ choice_id: 'yes', label: 'Release context', description: '', enabled: true, disabled_reason: '' }] : [])] };
           fixture.features.results.push({ id, feature: 'interaction', operation: request.operation, state: 'accepted',
             admission: 'queued', phase: 'completed', reply: request.operation === 'interaction.observe'
-              ? { interaction } : { input_status: 'accepted',
+              ? { interaction: configConfirmation && fixture.config.confirmationChoice ? null : interaction } : { input_status: 'accepted',
                 interaction_status: request.choice_id === 'yes' ? 'completed' : 'cancelled', outcome_unknown: false } });
           return { state: 'submitted', id, generation: fixture.features.generation };
         }

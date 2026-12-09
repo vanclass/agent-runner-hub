@@ -92,6 +92,7 @@ export async function runProbe(args, { smoke = false } = {}) {
   cases.push(issueSidebarLifecycle(values.get('--producer-source')));
   cases.push(issueSidebarLifecycle(values.get('--producer-source'), true));
   if (process.platform === 'win32') cases.push(issueSidebarLifecycle(values.get('--producer-source'), 'completion'));
+  if (process.platform === 'win32') cases.push(issueSidebarLifecycle(values.get('--producer-source'), 'settings-reservation'));
   if (process.platform === 'win32') cases.push(issueSidebarLifecycle(values.get('--producer-source'), 'sound'));
   cases.push(attachmentWorkCase(runnerRoot, root));
   if (process.platform === 'win32') cases.push(attachmentTileCase(runnerRoot));
@@ -110,6 +111,7 @@ export async function runProbe(args, { smoke = false } = {}) {
   cases.push(taskInterruptCase(runnerRoot, values.get('--task-target'), 'replacement'));
   if (process.platform === 'win32') cases.push(
     taskInterruptCase(runnerRoot, values.get('--task-target'), 'notification'),
+    taskInterruptCase(runnerRoot, values.get('--task-target'), 'settings-reservation'),
     taskCrossProjectExport(runnerRoot), recoveredTaskCrossProjectExport(runnerRoot),
     recoveredTaskCrossProjectExport(runnerRoot, true));
   cases.push(terminalGeometryCase(runnerRoot, values.get('--task-target')));

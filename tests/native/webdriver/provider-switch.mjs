@@ -497,6 +497,12 @@ async function observeReservation(hub, connection, original, destination) {
       && hub.browser.execute(selector => document.querySelector(selector)?.getAttribute('aria-disabled') === 'false', trigger(1));
   }, 'An authenticated active Turn with Provider reservation admission was not observed')
     .catch(error => { throw new UnverifiedObservation(error.message); });
+  for (const index of [2, 3, 4, 5, 6, 7]) {
+    await hub.dom.click(trigger(index));
+    assert.ok(await hub.dom.state(popover), 'Connected Quick Settings field did not open during the Run');
+    await hub.dom.key(popover, 'Escape');
+    assert.equal((await hub.dom.state(trigger(index))).focused, true);
+  }
   await hub.dom.click(trigger(1));
   await hub.dom.click(choice);
   const reservation = await reservationReceipt(hub, snapshot, 'session_config.reserve_provider');
