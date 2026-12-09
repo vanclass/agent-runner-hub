@@ -1201,6 +1201,12 @@
     "runners": "Runner",
     "domainDisplay": "Domain display",
     "unified": "Unified",
+    "custom": "Custom",
+    "defaultDomain": "Default Domain",
+    "newDomain": "New Domain",
+    "addDomain": "Add Domain",
+    "renameDomain": "Rename",
+    "domainName": "Domain name",
     "byMode": "By execution mode"
   },
   "entry": {

@@ -319,7 +319,14 @@ export function registerSingleEntryWork({ test, expect, transport, configure, cr
     await info.attach('single-entry-work-start-summary', { body: await page.screenshot(), contentType: 'image/png' });
   });
   test('work Single Entry explicit reuse preserves the selected visible process while always-new ignores it', async ({ page }) => {
-    await ready(page, { quick: true }); await create(page);
+    await ready(page, { quick: true });
+    await chooseAppPreference(page, 'view', 'domain', 'custom');
+    await page.keyboard.press('Escape');
+    const domains = page.locator('.runner-domain');
+    await domains.first().locator('.sidebar-label').click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Add Domain' }).click();
+    await page.getByRole('textbox', { name: 'Domain name' }).press('Enter');
+    await domains.last().locator('.add-runner').click();
     await expect(quickField(page, 'Account')).toBeEnabled();
     await home(page);
     await chooseQuick(page, 'Provider', 'Codex');
@@ -332,6 +339,8 @@ export function registerSingleEntryWork({ test, expect, transport, configure, cr
     await page.locator('textarea[data-instruction]').fill('reuse once');
     await assign(page);
     await expect(page.locator('.runner-row .nav-row[aria-current="page"]')).toContainText('Runner 1');
+    await expect(domains.first().locator('.runner-row')).toHaveCount(0);
+    await expect(domains.last().locator('.runner-row.active')).toContainText('Runner 1');
     await expect.poll(() => page.evaluate(() => [...window.__nativeFixture.sessions.values()].map(s => s.feature.work).filter(Boolean)), { timeout: 35000 }).toEqual(expect.arrayContaining([expect.objectContaining({ started_event_id: expect.any(Number), work_id: expect.any(Object) })]));
     expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests.filter(r => r.operation === 'work.submit').length)).toBe(1);
     expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.config.current.model))
@@ -343,6 +352,8 @@ export function registerSingleEntryWork({ test, expect, transport, configure, cr
     await page.locator('textarea[data-instruction]').fill(instruction);
     await assign(page);
     await expect(page.locator('.runner-row .nav-row[aria-current="page"]')).toContainText('Runner 2');
+    await expect(domains.first().locator('.runner-row.active')).toContainText('Runner 2');
+    await expect(domains.last().locator('.runner-row')).toContainText('Runner 1');
     await expect.poll(() => page.evaluate(instruction => [...window.__nativeFixture.sessions.values()]
       .filter(s => s.feature.requests.some(r => r.operation === 'work.submit' && r.instruction === instruction))
       .map(s => s.feature.work).filter(Boolean), instruction), { timeout: 35000 }).toEqual(expect.arrayContaining([expect.objectContaining({ started_event_id: expect.any(Number), work_id: expect.any(Object) })]));

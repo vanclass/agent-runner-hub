@@ -1,6 +1,7 @@
 export const domainOptions = [
   { value: 'unified', label: 'sidebar.unified' },
   { value: 'run-mode', label: 'sidebar.byMode' },
+  { value: 'custom', label: 'sidebar.custom' },
 ] as const;
 
 export const allocationOptions = [

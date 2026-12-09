@@ -156,7 +156,8 @@ test('navigation storage restores valid tabs when optional metadata is malformed
     localStorage.setItem(pref, JSON.stringify({ version: 1, language: 'en', theme: 'light', singleEntry: {} }));
     const preferences = new HubPreferences(), absent = preferences.value.domainDisplay;
     preferences.update({ domainDisplay: 'run-mode' }); const restored = new HubPreferences().value.domainDisplay;
-    return { initial, refused, noLeak, salvaged, warning, retained, repaired, restoredTabs, write, afterFailure, old, retry, absent, restored };
+    preferences.update({ domainDisplay: 'custom' }); const custom = new HubPreferences().value.domainDisplay;
+    return { initial, refused, noLeak, salvaged, warning, retained, repaired, restoredTabs, write, afterFailure, old, retry, absent, restored, custom };
   });
   expect(result.initial).toEqual({ executedModes: [], order: [], affinities: {} });
   expect(result.refused).toBe(false); expect(result.noLeak).toBe(true);
@@ -165,6 +166,40 @@ test('navigation storage restores valid tabs when optional metadata is malformed
   expect(result.repaired).toBe(true); expect(result.restoredTabs).toEqual(result.salvaged);
   expect(result.write).toBe(false); expect(result.afterFailure).toBe(result.old); expect(result.retry).toBe(true);
   expect(result.absent).toBeUndefined(); expect(result.restored).toBe('run-mode');
+  expect(result.custom).toBe('custom');
+});
+
+test('navigation seeds both legacy orders and restores Custom membership independently', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { RunnerWorkspace, runnerWorkspaceKey } = await import('/src/hub/RunnerWorkspace.ts');
+    const { RunnerNavigation } = await import('/src/hub/RunnerNavigation.ts');
+    const tabs = ['1', '2', '3'].map(n => ({
+      id: '12345678-1234-1234-1234-123456789ab' + n,
+      name: n, createdOrder: +n, installationRoot: '/fixture/install', launchOnOpen: false,
+    }));
+    const [, second, third] = tabs.map(tab => tab.id);
+    localStorage.setItem(runnerWorkspaceKey, JSON.stringify({ version: 1, tabs,
+      presentation: { order: [third, second], executedModes: [], affinities: {} } }));
+    const workspace = new RunnerWorkspace(), retained = workspace.load(), nav = new RunnerNavigation(() => {});
+    nav.restore(workspace.presentation, retained);
+    const names = display => nav.project(retained, display).flatMap(domain => domain.runners.map(runner => runner.name));
+    const legacy = ['unified', 'run-mode'].map(names);
+    nav.initializeCustom('Default Domain', nav.project(retained, 'unified')[0].runners);
+    const move = (display, id, before) => {
+      const [{ id: domain, runners }] = nav.project(retained, display);
+      const capture = { domain, ids: runners.map(runner => runner.id) };
+      nav.drop(retained, display, { id, before, source: capture, destination: capture }, true);
+    };
+    move('unified', third, null);
+    move('run-mode', second, third);
+    const saved = workspace.save(retained, nav.snapshot), reopened = new RunnerWorkspace();
+    const reloaded = reopened.load();
+    nav.restore(reopened.presentation, reloaded);
+    return { legacy, saved, orders: ['unified', 'run-mode', 'custom'].map(names) };
+  });
+  expect(result).toEqual({ legacy: [['3', '2', '1'], ['3', '2', '1']], saved: true,
+    orders: [['2', '1', '3'], ['2', '3', '1'], ['3', '2', '1']] });
 });
 
 test('navigation stale drag snapshot rejects removal, membership change and cancellation', async ({ page }) => {
@@ -176,28 +211,25 @@ test('navigation stale drag snapshot rejects removal, membership change and canc
     const tabs = ['a', 'b', 'c'].map((id, i) => ({ id, createdOrder: i + 1, name: id, status: 'idle' }));
     const task = { domain: 'task-run', ids: ['a', 'b'] }, issue = { domain: 'issue-run', ids: ['c'] };
     const drop = { id: 'a', before: null, source: task, destination: task };
-    nav.reorder(tabs, 'run-mode', { ...drop, source: issue, destination: issue, before: 'c' });
-    nav.reorder(tabs.slice(1), 'run-mode', drop);
+    nav.drop(tabs, 'run-mode', { ...drop, source: issue, destination: issue, before: 'c' }, true);
+    nav.drop(tabs.slice(1), 'run-mode', drop, true);
     const move = { ...drop, destination: issue, before: 'c' };
-    const prepare = candidate => nav.prepareDropOrder(tabs, 'run-mode', candidate);
-    const beforeMove = nav.snapshot;
-    const prepared = typeof prepare(move) === 'function';
-    const rejects = [
+    for (const candidate of [
       { ...move, source: { ...task, ids: ['b', 'a'] } },
       { ...move, destination: { ...issue, ids: ['c', 'd'] } },
       { ...move, destination: { domain: 'direct-run', ids: [] }, before: null },
       { ...move, before: 'b' },
-    ].map(candidate => !prepare(candidate));
-    const afterPrepare = nav.snapshot;
+    ]) nav.drop(tabs, 'run-mode', candidate, true);
     const { RunnerWork } = await import('/src/hub/runnerWork.ts');
     const work = new RunnerWork({ identity: () => undefined, available: () => false,
       submit: async () => ({ state: 'not-sent', detail: '' }) }, () => {});
     nav.confirmMode('b', work, 'issue-run'); work.close(); const afterIntent = writes;
-    nav.reorder(tabs, 'run-mode', drop);
-    const staleCrossDomain = !prepare(move);
-    return { order: nav.snapshot.order, writes, afterIntent, prepared, rejects, beforeMove, afterPrepare, staleCrossDomain };
+    nav.drop(tabs, 'run-mode', drop, true);
+    nav.drop(tabs, 'run-mode', move, true);
+    return { snapshot: nav.snapshot, writes, afterIntent };
   });
-  expect(result.order).toEqual([]); expect(result.writes).toBe(result.afterIntent);
-  expect(result.prepared).toBe(true); expect(result.rejects).toEqual([true, true, true, true]);
-  expect(result.afterPrepare).toEqual(result.beforeMove); expect(result.staleCrossDomain).toBe(true);
+  expect(result.snapshot.order).toEqual([]);
+  expect(result.snapshot.runModeOrder).toBeUndefined();
+  expect(result.snapshot.requestedPlacements).toBeUndefined();
+  expect(result.afterIntent).toBe(0); expect(result.writes).toBe(0);
 });

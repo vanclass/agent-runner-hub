@@ -18,7 +18,7 @@ import { FailedSubmissionDrafts, hasSubmissionRejectionDiagnostic, instructionCa
 import { RunnerWorkspace, type RunnerTabRecord } from './RunnerWorkspace';
 import type { StatusIncident } from './RunnerStatusNotifications';
 import { recoveryDetail } from './RunnerRecovery';
-import { RunnerNavigation, type DomainDisplay, type RunnerDrop, type RunMode } from './RunnerNavigation';
+import { RunnerNavigation, type RunnerPlacement, type RunMode } from './RunnerNavigation';
 import { RunnerPool, type PoolEvent } from './RunnerPool';
 import { RunnerRestarts, type RestartTarget, type RestartOutcome, type RestartProblem } from './RunnerRestarts';
 import type { RunnerInstallation } from './runnerInstallation';
@@ -41,7 +41,7 @@ type AllocationRequest = {
   token?: symbol;
   provider?: string;
   eligible?: (session: RunnerSession) => boolean;
-  placement?: { kind: 'manual' | 'provisional'; mode: RunMode };
+  placement?: RunnerPlacement;
 };
 function submissionDestination({ run_mode, target, context_location }: RunnerObservation) {
   return { run_mode, target, root: context_location?.kind === 'direct_root' ? context_location.path : undefined };
@@ -1054,7 +1054,7 @@ export class RunnerSessions {
     return () => { this.lifecycleListeners.delete(listener); };
   };
   private lifecycle(event: RunnerLifecycleEvent) { this.lifecycleListeners.forEach(listener => listener(event)); }
-  readonly navigation = new RunnerNavigation(() => this.changed());
+  readonly navigation = new RunnerNavigation(() => this.saveAndPublish());
   readonly recentWork = new RecentRunnerWork(() => this.changed());
   private readonly sessions = new Map<string, RunnerSession>();
   private readonly listeners = new Set<() => void>();
@@ -1182,10 +1182,13 @@ export class RunnerSessions {
     }
     this.pool.forEachSession(session => this.navigation.observe(undefined, session.control.work));
     this.scheduleSelectionRestoration();
+    return this.saveAndPublish();
+  };
+  private saveAndPublish() {
     const saved = !this.restored || this.workspace.save([...this.sessions.values()].map(session => session.tab), this.navigation.snapshot);
     this.publish();
     return saved;
-  };
+  }
   private publish() {
     this.snapshot = [...this.sessions.values()].map(session => session.tabView);
     this.listeners.forEach(listener => listener());
@@ -1201,23 +1204,6 @@ export class RunnerSessions {
     this.pool.forEachSession(consider);
     return candidates;
   };
-  canDropRunner(id: string, source: RunnerDrop['source']['domain'], destination: RunnerDrop['destination']['domain']) {
-    return source === destination || !!this.get(id) && destination !== 'runner';
-  }
-  dropRunner(fixtures: readonly RunnerView[], display: DomainDisplay, drop: RunnerDrop) {
-    const runners = [...fixtures, ...this.snapshot];
-    if (drop.source.domain === drop.destination.domain) {
-      this.navigation.reorder(runners, display, drop);
-      return;
-    }
-    const mode = drop.destination.domain;
-    if (!this.get(drop.id) || display !== 'run-mode' || mode === 'runner') return;
-    const commitOrder = this.navigation.prepareDropOrder(runners, display, drop);
-    if (!commitOrder) return;
-    this.navigation.requestPlacement(drop.id, mode);
-    commitOrder();
-    this.changed();
-  }
   restartAll() {
     if (this.disposed) return false;
     const wasPending = this.restarts.pending;
@@ -1416,7 +1402,7 @@ export class RunnerSessions {
         this.forgetSelection(id);
       }
     }
-    this.navigation.restore(this.workspace.presentation);
+    this.navigation.restore(this.workspace.presentation, tabs);
     for (const tab of tabs) {
       const session = this.newSession(tab, true);
       this.sessions.set(tab.id, session);
@@ -1430,16 +1416,15 @@ export class RunnerSessions {
   }
   private addSession(session: RunnerSession, placement?: AllocationRequest['placement']) {
     const id = session.view.id;
-    if (placement?.kind === 'provisional') this.navigation.beginPlacement(id, placement.mode);
-    if (placement?.kind === 'manual') this.navigation.requestPlacement(id, placement.mode);
+    this.navigation.placeNewTab(id, placement);
     this.sessions.set(id, session);
     this.bindSelections(session);
   }
   create(location: string, token?: symbol, mode?: RunMode) {
     return this.createSession({ location, token, placement: mode ? { kind: 'manual', mode } : undefined });
   }
-  add(location: string, mode?: RunMode) {
-    return this.allocate({ location, placement: mode ? { kind: 'manual', mode } : undefined });
+  add(location: string, placement?: RunnerPlacement) {
+    return this.allocate({ location, placement });
   }
   private createTabRecord(location: string): RunnerTabRecord {
     const occupiedNames = new Set(Array.from(this.sessions.values(), session => session.tab.name));

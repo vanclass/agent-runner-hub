@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { discardLegacyAccountUsage, transientHub } from './hubStorage';
 import { RunnerSessions } from './RunnerSessions';
@@ -33,7 +33,7 @@ import { InstallationDialog } from './InstallationDialog';
 import { loadRunnerInstallation, type InstallationDraft, type RunnerInstallation } from './runnerInstallation';
 import { defaultShortcuts, useHubShortcuts } from './shortcuts';
 import type { RunnerView } from './model';
-import type { DomainDisplay, RunMode } from './RunnerNavigation';
+import type { DomainDisplay, RunnerPlacement } from './RunnerNavigation';
 import './hub.css';
 
 export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerView[] }) {
@@ -78,6 +78,11 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
   const domains = sessions.navigation.project(allRunners, domainDisplay);
   const runners = domains.flatMap(domain => domain.runners);
   const installation = sessions.poolSnapshot.installation;
+  useLayoutEffect(() => {
+    if (domainDisplay !== 'custom' || !installation) return;
+    const restored = [...fixtures, ...sessions.getSnapshot()];
+    sessions.navigation.initializeCustom(t('sidebar.defaultDomain'), sessions.navigation.project(restored, 'unified')[0].runners);
+  }, [domainDisplay, installation, fixtures, sessions, t]);
   const [setup, setSetup] = useState<InstallationDraft | null>();
   const setupRequired = setup !== null;
   const [shortcuts, setShortcuts] = useState(preferences.value.shortcuts ?? defaultShortcuts);
@@ -157,9 +162,9 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
     if (session) { session.rename(name); return; }
     setRunners(current => current.map(runner => runner.id === id ? { ...runner, name } : runner));
   }
-  function createRunner(mode?: RunMode) {
+  function createRunner(placement?: RunnerPlacement) {
     if (!installation) return;
-    const { session } = sessions.add(installation.root, mode);
+    const { session } = sessions.add(installation.root, placement);
     setSelectedId(session.view.id);
   }
   function closeRunner(id: string) {
@@ -199,7 +204,11 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
       setRetentionDays(preferences.logRetentionDays);
       if (!preferences.issue) void hubLog.retention(preferences.logRetentionDays);
     },
-    onDomainDisplay: value => { preferences.update({ domainDisplay: value }); setDomainDisplay(value); },
+    onDomainDisplay: value => {
+      if (value === 'custom' && installation) sessions.navigation.initializeCustom(t('sidebar.defaultDomain'), runners);
+      preferences.update({ domainDisplay: value });
+      setDomainDisplay(value);
+    },
     onConfirmRemoval: value => { preferences.update({ confirmRunnerRemoval: value }); setConfirmRemoval(value); },
     onLanguage: language => { preferences.update({ language }); initializeHubLanguage(language); },
     onTheme: value => {
@@ -233,8 +242,9 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
       <Sidebar domains={domains} runners={allRunners} tabControls={sessions}
         managementGroups={[usageGroup]}
         selectedId={selectedId} onSelect={setSelectedId} onRename={rename}
-        canDropRunner={(id, source, destination) => sessions.canDropRunner(id, source, destination)}
-        onDropRunner={drop => sessions.dropRunner(fixtures, domainDisplay, drop)}
+        domainManagement={sessions.navigation}
+        canDropRunner={(id, source, destination) => sessions.navigation.canDrop(domainDisplay, source, destination, !!sessions.get(id))}
+        onDropRunner={drop => sessions.navigation.drop([...fixtures, ...sessions.getSnapshot()], domainDisplay, drop, !!sessions.get(drop.id))}
         onAdd={createRunner} addDisabled={!installation} onExport={exportRecent}
         onRemove={closeRunner} confirmRemoval={confirmRemoval} failures={sessions.failures} />
       <Workspace key={selectedId ?? 'single-entry'} runner={selected}

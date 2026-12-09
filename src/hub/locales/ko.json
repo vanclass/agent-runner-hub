@@ -1201,6 +1201,12 @@
     "runners": "Runner",
     "domainDisplay": "도메인 표시 방식",
     "unified": "통합",
+    "custom": "사용자 지정",
+    "defaultDomain": "기본 도메인",
+    "newDomain": "새 도메인",
+    "addDomain": "도메인 추가",
+    "renameDomain": "도메인 이름 변경",
+    "domainName": "도메인 이름",
     "byMode": "실행 모드별"
   },
   "entry": {

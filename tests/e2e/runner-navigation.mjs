@@ -1,6 +1,6 @@
 import { tabAction } from './runner-tab-actions.mjs';
 import { quickField, chooseQuick, setQuickRoot } from './quick-settings-actions.mjs';
-import { appItem, chooseAppPreference, openAppMenu } from './application-menu.mjs';
+import { appItem, chooseAppPreference, openAppEntry, openAppMenu } from './application-menu.mjs';
 export function registerRunnerNavigation({ test, expect, transport, configure, create }) {
   const modes = ['pure-direct-run', 'direct-run', 'task-run', 'issue-run'];
   const domain = (page, mode) => page.locator(`[data-domain="${mode}"]`);
@@ -86,6 +86,8 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
       await configure(page);
       await create(page);
       const peer = await page.locator('.runner-row.active').getAttribute('data-runner-id');
+      const checkCustom = ['fresh', 'promoted', 'reissue'].includes(scenario);
+      if (checkCustom) await display(page, 'custom');
       await expect.poll(() => page.evaluate(() => window.__nativeFixture.count())).toBe(2);
       await expect.poll(() => page.evaluate(() => window.__nativeFixture.acknowledgements.some(a => a.id === 'pty-2'))).toBe(true);
       await display(page, 'run-mode');
@@ -100,6 +102,7 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
       await expect.poll(async () => (await presentation(page)).affinities[destination]).toBe('task-run');
       const before = await presentation(page);
       expect(before.executedModes).toEqual([]);
+      if (checkCustom) expect(before.customDomains[0].tabs).toEqual([peer, destination]);
 
       await finishWorkloadPlacement(page, scenario, action, proof, promoted);
       const expected = { fresh: 'recovered', promoted: 'recovered', failed: 'blocked',
@@ -551,10 +554,149 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     expectPeerSettlement(reduced.observed, reduced.initial, reduced.expected, reduced.dragged);
     expect(reduced.observed.frames.every(frame => frame.rows.every(row => row.transform === 'none'))).toBe(true);
     const settled = await presentation(page);
-    expect(settled.order).toEqual(reduced.expected);
+    expect(settled.runModeOrder).toEqual(reduced.expected);
     expect(settled.executedModes).toEqual(initial.executedModes);
     expect(settled.affinities).toEqual(initial.affinities);
   });
+  test('navigation Custom creates peer domains, renames them and preserves the displayed seed order', async ({ page }, info) => {
+    await transport(page, undefined, { auto: true, work: true });
+    await configure(page);
+    await create(page);
+    await publish(page, await selectedPty(page), 'issue-run');
+    await create(page);
+    const unified = await ids(page);
+    await display(page, 'run-mode');
+    await expect.poll(() => ids(page)).toEqual([...unified].reverse());
+    await openAppEntry(page, 'view', 'domain');
+    const displayOptions = page.getByRole('menu', { name: 'Domain display' }).getByRole('menuitemradio');
+    for (const [i, name] of ['Unified', 'By execution mode', 'Custom'].entries()) {
+      await expect(displayOptions.nth(i)).toHaveAccessibleName(name);
+    }
+    await appItem(page, 'custom').click();
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape');
+    const headings = page.locator('.runner-domain > .sidebar-label');
+    await expect(headings).toHaveText(['Default Domain']);
+    await expect(headings).toHaveCSS('font-size', '10px');
+    expect(await ids(page)).toEqual([...unified].reverse());
+    const original = (await presentation(page)).customDomains[0].id;
+    await headings.first().dblclick();
+    const input = page.getByRole('textbox', { name: 'Domain name' });
+    await expect(input).toBeFocused();
+    await input.fill('Primary'); await input.press('Enter');
+    await headings.first().click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Add Domain' }).click();
+    await expect(input).toBeFocused();
+    await input.fill('Projects'); await input.press('Enter');
+    await headings.first().click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Add Domain' }).click();
+    await expect(input).toBeFocused();
+    await input.press('Escape');
+    await expect(headings).toHaveText(['Primary', 'New Domain', 'Projects']);
+    await headings.nth(1).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Rename' }).click();
+    await expect(input).toBeFocused();
+    await input.fill('Empty'); await input.press('Enter');
+    const layout = (await presentation(page)).customDomains;
+    expect(layout.map(d => d.name)).toEqual(['Primary', 'Empty', 'Projects']);
+    expect(layout[0].id).toBe(original);
+    await expect(page.locator('[data-empty-custom-domain] .add-runner')).toHaveCount(2);
+    for (const language of ['en', 'ko']) for (const theme of ['light', 'black']) {
+      await chooseAppPreference(page, 'settings', 'language', language);
+      await chooseAppPreference(page, 'view', 'theme', theme);
+      await expect(appItem(page, 'domain').locator('.menu-value')).toHaveText(language === 'en' ? 'Custom' : '사용자 지정');
+      await page.keyboard.press('Escape');
+      await expect(page.locator('.hub')).toHaveAttribute('data-theme', theme);
+      await headings.nth(1).click({ button: 'right' });
+      await expect(page.getByRole('menuitem', { name: language === 'en' ? 'Add Domain' : '도메인 추가' })).toBeVisible();
+      await expect(page.getByRole('menuitem', { name: language === 'en' ? 'Rename' : '도메인 이름 변경' })).toBeVisible();
+      await info.attach(`custom-${language}-${theme}`, { body: await page.screenshot(), contentType: 'image/png' });
+      await page.keyboard.press('Escape');
+    }
+    await page.reload();
+    await expect(headings).toHaveText(['Primary', 'Empty', 'Projects']);
+    expect((await presentation(page)).customDomains).toEqual(layout);
+    expect(await ids(page)).toEqual([...unified].reverse());
+  });
+
+  test('navigation Custom moves working tabs, preserves settings and applies local and default placement', async ({ page }) => {
+    await transport(page, undefined, { auto: true, work: true, quick: true });
+    await configure(page);
+    await create(page);
+    await create(page);
+    const [peer, moved] = await ids(page), pty = await selectedPty(page);
+    const row = page.locator(`.runner-row[data-runner-id="${moved}"]`);
+    const editor = page.locator('.composer textarea');
+    await editor.fill('Custom domain draft');
+    await display(page, 'custom');
+    const [primary] = (await presentation(page)).customDomains;
+    const from = domain(page, primary.id);
+    await hoverDrop(page, row, from.locator('.runner-row').first(), false);
+    await page.mouse.up();
+    await expect.poll(() => ids(from)).toEqual([moved, peer]);
+    await from.locator('.sidebar-label').click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Add Domain' }).click();
+    await page.getByRole('textbox', { name: 'Domain name' }).press('Enter');
+    const [, destination] = (await presentation(page)).customDomains;
+    const to = domain(page, destination.id);
+    const observeWork = active => page.evaluate(async ({ pty, active }) => {
+      const { terminalWork } = await import('/tests/fixtures/work.ts');
+      const fixture = window.__nativeFixture;
+      const { control, feature } = fixture.sessions.get(pty);
+      const work = terminalWork(1, active ? 1 : 2, { started_event_id: 1, state: active ? 'active' : 'succeeded',
+        terminal: !active, outcome: active ? 'pending' : 'succeeded' });
+      feature.observations.set(work.observation_id, work);
+      feature.push(work, active ? 'created' : 'updated');
+      control.activity = active ? 'running' : 'idle';
+      control.observation.execution.owned_execution_alive = active;
+      await fixture.publish(pty);
+    }, { pty, active });
+    await observeWork(true);
+    await expect(row.locator('.status-dot.running')).toBeVisible();
+    const ownership = () => page.evaluate(pty => {
+      const fixture = window.__nativeFixture;
+      const session = fixture.sessions.get(pty);
+      return { native: [...fixture.sessions.keys()], closed: fixture.closed, work: [...session.feature.observations.values()],
+        settings: session.feature.config.current, writes: session.feature.config.requests.filter(r => /\.(plan|apply)$/.test(r.operation)) };
+    }, pty);
+    const beforeMove = await ownership();
+    await hoverDrop(page, row, to.locator('.add-runner'), false);
+    await expect(to.locator('.runner-drop-space')).toBeVisible();
+    await page.mouse.up();
+    await expect(to.locator(row)).toHaveClass(/active/);
+    await expect(to.locator('.status-dot.running')).toBeVisible();
+    expect(await ownership()).toEqual(beforeMove);
+    expect(await selectedPty(page)).toBe(pty);
+    await expect(editor).toHaveValue('Custom domain draft');
+    await observeWork(false);
+    await expect(row.locator('.status-dot.running')).toHaveCount(0);
+    await chooseQuick(page, 'Run Mode', 'Direct Run');
+    await expect(quickField(page, 'Run Mode')).toHaveText('Direct Run');
+    expect(await ids(to)).toEqual([moved]);
+    expect(await selectedPty(page)).toBe(pty);
+    await expect(editor).toHaveValue('Custom domain draft');
+    await to.locator('.add-runner').click();
+    const added = await to.locator('.runner-row.active').getAttribute('data-runner-id');
+    expect(await ids(to)).toEqual([moved, added]);
+    await display(page, 'unified');
+    expect(await ids(page)).toEqual([peer, moved, added]);
+    await create(page);
+    const regular = await page.locator('.runner-row.active').getAttribute('data-runner-id');
+    await display(page, 'run-mode');
+    await expect(domain(page, 'direct-run').locator(row)).toBeVisible();
+    await display(page, 'custom');
+    expect(await ids(from)).toEqual([peer, regular]);
+    expect(await ids(to)).toEqual([moved, added]);
+    await page.keyboard.press('Control+3');
+    await expect(row.locator('.nav-row')).toHaveAttribute('aria-current', 'page');
+    await expect(editor).toHaveValue('Custom domain draft');
+    await row.locator('.nav-row').click({ button: 'middle' });
+    await page.getByRole('dialog', { name: 'Close Runner tab' }).locator('.tab-close-confirm').click();
+    await expect(row).toHaveCount(0);
+    await expect(to.locator('.runner-row.active')).toHaveAttribute('data-runner-id', added);
+    expect((await presentation(page)).customDomains.map(d => d.tabs)).toEqual([[peer, regular], [added]]);
+  });
+
   test('navigation cross-list pointer drop changes placement only', async ({ page }) => {
     await transport(page, undefined, { auto: true, work: true, quick: true });
     await configure(page);
@@ -623,7 +765,7 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     expect(unified[0]).toEqual(byMode[0]);
     for (const layout of [...unified, ...byMode]) {
       expect(layout).toMatchObject({ x: unified[0].x, tabX: unified[0].tabX,
-        gap: 24, tabOffset: unified[0].tabOffset, style: unified[0].style });
+        gap: 12, tabOffset: unified[0].tabOffset, style: unified[0].style });
     }
     await info.attach('navigation-unified-layout', { body: await page.screenshot(), contentType: 'image/png' });
     await info.attach('navigation-domain-geometry', { body: JSON.stringify({ unified, byMode }), contentType: 'application/json' });
@@ -704,7 +846,7 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
       await hoverDrop(page, rows.last(), rows.first(), false);
       await expect(page.locator('.runner-drop-space')).toHaveCount(1);
     };
-    const savedOrder = await page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).presentation.order);
+    const savedOrder = (await presentation(page)).runModeOrder;
     const settledRows = await rows.evaluateAll(items => items.map(row => row.getBoundingClientRect().y));
     await startHover();
     await expect.poll(async () => (await rows.first().boundingBox()).y).toBe(settledRows[1]);
@@ -741,7 +883,7 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
     await expect(domain(page, 'issue-run').locator('.runner-row')).toHaveCount(2);
     await expect(domain(page, 'issue-run').locator(`[data-runner-id="${addedTaskId}"]`)).toBeVisible();
     await expectDragCleared(page); await page.mouse.up();
-    expect(await page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).presentation.order)).toEqual(savedOrder);
+    expect((await presentation(page)).runModeOrder).toEqual(savedOrder);
   });
 
 }

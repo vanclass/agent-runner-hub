@@ -1,6 +1,6 @@
 import { msg, errorText, HubError, type HubText } from './i18n';
 import { hubStorage } from './hubStorage';
-import { emptyPresentation, type NavigationPresentation, type RunMode } from './RunnerNavigation';
+import { emptyPresentation, type CustomDomain, type NavigationPresentation, type RunMode } from './RunnerNavigation';
 import { runModes } from './runnerWork';
 import { detachedRecovery, recoveryRecord, type DetachedRecovery, type RecoveryRecord } from './RunnerRecovery';
 import { statusIncidents, type StatusIncident } from './RunnerStatusNotifications';
@@ -67,14 +67,37 @@ function record(value: unknown): RunnerTabRecord | undefined {
     ...(value.recovery !== undefined ? { recovery: recoveryRecord(value.recovery) ?? { state: 'unverified' as const } } : {}) };
 }
 
+const uuidList = (value: unknown): value is string[] => Array.isArray(value)
+  && value.every(id => typeof id === 'string' && uuid.test(id)) && new Set(value).size === value.length;
+
+function customDomains(value: unknown, retained: ReadonlySet<string>): CustomDomain[] | undefined {
+  if (!Array.isArray(value) || !value.length) return;
+  const ids = new Set<string>(), assigned = new Set<string>();
+  const domains: CustomDomain[] = [];
+  for (const domain of value) {
+    if (!object(domain) || typeof domain.id !== 'string' || !uuid.test(domain.id) || ids.has(domain.id.toLowerCase())
+      || typeof domain.name !== 'string' || !domain.name.trim() || !uuidList(domain.tabs)) return;
+    ids.add(domain.id.toLowerCase());
+    const tabs = domain.tabs.filter(id => retained.has(id));
+    for (const id of tabs) {
+      if (assigned.has(id)) return;
+      assigned.add(id);
+    }
+    domains.push({ id: domain.id, name: domain.name, tabs });
+  }
+  return domains;
+}
+
 function presentation(value: unknown, tabs: readonly RunnerTabRecord[]): NavigationPresentation | undefined {
-  if (!object(value) || Object.keys(value).some(k => !['executedModes', 'order', 'affinities', 'requestedPlacements'].includes(k))
-    || !Array.isArray(value.executedModes) || !Array.isArray(value.order) || !object(value.affinities)
+  if (!object(value) || Object.keys(value).some(k =>
+    !['executedModes', 'order', 'runModeOrder', 'affinities', 'requestedPlacements', 'customDomains'].includes(k))
+    || !Array.isArray(value.executedModes) || !uuidList(value.order) || !object(value.affinities)
     || value.executedModes.some(m => !text(m) || !m)
     || new Set(value.executedModes).size !== value.executedModes.length
-    || value.order.some(id => typeof id !== 'string' || !uuid.test(id))
-    || new Set(value.order).size !== value.order.length) return;
+    || (value.runModeOrder !== undefined && !uuidList(value.runModeOrder))) return;
   const ids = new Set(tabs.map(tab => tab.id));
+  const domains = customDomains(value.customDomains, ids);
+  if (value.customDomains !== undefined && !domains) return;
   const affinities: NavigationPresentation['affinities'] = {};
   for (const [id, mode] of Object.entries(value.affinities)) {
     if (!uuid.test(id) || !text(mode) || !mode) return;
@@ -89,6 +112,8 @@ function presentation(value: unknown, tabs: readonly RunnerTabRecord[]): Navigat
     }
   }
   return { executedModes: [...value.executedModes], order: value.order.filter(id => ids.has(id)), affinities,
+    ...(value.runModeOrder ? { runModeOrder: value.runModeOrder.filter(id => ids.has(id)) } : {}),
+    ...(domains ? { customDomains: domains } : {}),
     ...(Object.keys(requestedPlacements).length ? { requestedPlacements } : {}) };
 }
 

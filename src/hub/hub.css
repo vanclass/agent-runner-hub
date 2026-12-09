@@ -142,7 +142,9 @@
 .shell-body { position: relative; display: flex; flex: 1; min-height: 0; isolation: isolate; }
 .sidebar { width: 220px; flex-shrink: 0; display: flex; flex-direction: column; background: var(--sidebar); border-right: 1px solid var(--border); padding: 20px 12px 0; }
 .sidebar nav { flex: 1; min-height: 0; display: flex; flex-direction: column; margin-block-start: -12px; }
-.sidebar-label { margin: 0 10px 10px; color: var(--muted); font-size: 10px; font-weight: 650; letter-spacing: 1.1px; }
+.sidebar .sidebar-label { margin: 0 10px 10px; color: var(--muted); font-size: 10px; font-weight: 650; letter-spacing: 1.1px; }
+.custom-domain-label { display: block; max-width: calc(100% - 20px); border: 0; padding: 0; background: transparent; text-align: inherit; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rename-row.domain-rename { height: auto; margin-bottom: 10px; }
 .nav-row { width: 100%; height: 36px; flex-shrink: 0; border: 0; border-radius: 6px; background: transparent; display: flex; align-items: center; gap: 10px; padding: 0 10px; text-align: left; white-space: nowrap; }
 .nav-row[hidden] { display: none; }
 .nav-row:hover { background: var(--hover); }

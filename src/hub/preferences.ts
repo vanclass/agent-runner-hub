@@ -3,6 +3,7 @@ import { isWorkCompletionTrigger, restoreWorkCompletionUrl, type WorkCompletionT
 import { hubStorage } from './hubStorage';
 import { isSessionProvider, type SessionProvider } from './runnerConfigContract';
 import type { DomainDisplay } from './RunnerNavigation';
+import { domainOptions } from './applicationChoices';
 import { defaultRetentionDays, validRetentionDays } from './HubLog';
 import { msg, errorText, type HubText } from './i18n';
 import { projectShortcuts, restoreShortcuts, type ShortcutMap } from './shortcuts';
@@ -184,7 +185,7 @@ export class HubPreferences {
         || (value.desktopWorkDisplayName !== undefined && !validDesktopWorkDisplayName(value.desktopWorkDisplayName))
         || (value.terminalTheme !== undefined && !validTerminalTheme(value.terminalTheme))
         || (value.hubLogRetentionDays !== undefined && !validRetentionDays(value.hubLogRetentionDays))
-        || (value.domainDisplay !== undefined && !['unified', 'run-mode'].includes(String(value.domainDisplay)))
+        || (value.domainDisplay !== undefined && !domainOptions.some(option => option.value === value.domainDisplay))
         || (value.confirmRunnerRemoval !== undefined && typeof value.confirmRunnerRemoval !== 'boolean')
         || (value.language !== 'en' && value.language !== 'ko') || (value.theme !== 'light' && value.theme !== 'black')) {
         this.retainOriginal(); return;
@@ -279,7 +280,7 @@ export class HubPreferences {
     if ('singleEntryCompletionUrl' in change && !restoreWorkCompletionUrl(change.singleEntryCompletionUrl)) return;
     if ('terminalTheme' in change && !validTerminalTheme(change.terminalTheme)) return;
     if (change.hubLogRetentionDays !== undefined && !validRetentionDays(change.hubLogRetentionDays)) return;
-    if (change.domainDisplay !== undefined && !['unified', 'run-mode'].includes(change.domainDisplay)) return;
+    if (change.domainDisplay !== undefined && !domainOptions.some(option => option.value === change.domainDisplay)) return;
     const singleEntry = projectSingleEntryDefaults(change.singleEntry ?? this.value.singleEntry);
     if (!singleEntry) return;
     const runnerSelections = change.runnerSelections === undefined ? undefined : projectRunnerSelections(change.runnerSelections);

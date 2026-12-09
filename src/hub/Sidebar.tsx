@@ -2,8 +2,8 @@ import { useHubTranslation, t } from './i18n';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from 'react';
 import { flushSync } from 'react-dom';
 import { SidebarGroupContainer, type SidebarGroupRegistration } from './SidebarGroup';
-import type { DomainCapture, RunMode, RunnerDomain, RunnerDrop } from './RunnerNavigation';
-import { runModeLabel } from './runModeLabel';
+import type { DomainCapture, RunnerDomain, RunnerDrop, RunnerPlacement } from './RunnerNavigation';
+import { domainPlacement, InlineNavigationName, RunnerDomainHeading, type DomainManagement } from './RunnerDomainHeading';
 import type { RunnerView } from './model';
 import { AccountAvatar, EditAccountAvatarButton } from './AccountAvatar';
 import { ProviderIcon } from './ProviderIcon';
@@ -19,6 +19,7 @@ type SidebarProps = {
   onExport: (root: string, request: ExportRequest) => void;
   managementGroups: readonly (SidebarGroupRegistration | null)[];
   domains: readonly RunnerDomain[];
+  domainManagement: DomainManagement;
   runners: readonly RunnerView[];
   canDropRunner: (id: string, source: RunnerDomain['id'], destination: RunnerDomain['id']) => boolean;
   onDropRunner: (drop: RunnerDrop) => void;
@@ -28,7 +29,7 @@ type SidebarProps = {
   onRemove: (id: string) => void;
   confirmRemoval: boolean;
   failures: readonly RunnerView[];
-  onAdd: (mode?: RunMode) => void;
+  onAdd: (placement?: RunnerPlacement) => void;
   addDisabled: boolean;
 };
 
@@ -39,17 +40,15 @@ function RunnerRow({ runner, active, tabControls, onSelect, onRename, onRemove, 
   origin: boolean; offset: number;
 }) {
   const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(runner.name);
   const [menu, setMenu] = useState<ContextMenuAnchor>();
   const rowButton = useRef<HTMLButtonElement>(null);
   function startRename() {
     setMenu(undefined);
     onSelect();
-    setDraft(runner.name);
     setEditing(true);
   }
-  function finish(save: boolean, restoreFocus = false) {
-    if (save && draft.trim()) onRename(draft);
+  function finish(value: string | undefined, restoreFocus: boolean) {
+    if (value !== undefined) onRename(value);
     setEditing(false);
     if (restoreFocus) requestAnimationFrame(() => rowButton.current?.focus());
   }
@@ -87,12 +86,7 @@ function RunnerRow({ runner, active, tabControls, onSelect, onRename, onRemove, 
       <ProviderIcon provider={runner.provider} />
       {runner.accountIdentity && <AccountAvatar identity={runner.accountIdentity} />}
       <RunnerTabMarker runner={runner} />
-      <input aria-label={t('sidebar.runnerName')} value={draft} autoFocus onFocus={event => event.currentTarget.select()}
-        onChange={event => setDraft(event.target.value)} onBlur={() => finish(true)}
-        onKeyDown={event => {
-          if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); finish(true, true); }
-          if (event.key === 'Escape') { event.preventDefault(); finish(false, true); }
-        }} />
+      <InlineNavigationName name={runner.name} label={t('sidebar.runnerName')} finish={finish} />
     </div>}
     <RunnerTabMenu id={runner.id} name={runner.name} anchor={menu} controls={tabControls}
       onDismiss={() => setMenu(undefined)} onRename={startRename} onSelect={onSelect} onRemove={onRemove} onExport={onExport} />
@@ -170,13 +164,15 @@ function settleSameListDrop(list: HTMLUListElement, commit: () => void) {
 // Mouse motion below this distance in CSS pixels remains a normal tab press.
 const tabDragThreshold = 6;
 
-export function Sidebar({ managementGroups, domains, runners, tabControls, canDropRunner, onDropRunner, selectedId, onSelect, onRename, onRemove, onExport, confirmRemoval, failures, onAdd, addDisabled }: SidebarProps) {
+export function Sidebar({ managementGroups, domains, domainManagement, runners, tabControls, canDropRunner, onDropRunner,
+  selectedId, onSelect, onRename, onRemove, onExport, confirmRemoval, failures, onAdd, addDisabled }: SidebarProps) {
   useHubTranslation();
   const singleEntry = useRef<HTMLButtonElement>(null);
   const dragging = useRef<TabPress>();
   const skipClick = useRef(false);
   const skipDoubleClick = useRef(false);
   const [drag, setDrag] = useState<TabDrag>();
+  const [editingDomain, editDomain] = useState<string>();
   const eligible = (drop: RunnerDrop) => canDropRunner(drop.id, drop.source.domain, drop.destination.domain);
   const placement = drag?.drop && eligible(drag.drop) ? drag.drop : undefined;
   const preview = drag && runners.find(runner => runner.id === drag.id);
@@ -263,12 +259,14 @@ export function Sidebar({ managementGroups, domains, runners, tabControls, canDr
   function hitDrop(container: HTMLElement, current: TabPress, x: number, y: number): RunnerDrop | null {
     const geometry = current.geometry;
     if (!geometry || current.signature !== signature) return null;
-    const element = document.elementFromPoint(x, y)?.closest('.runner-list');
+    const hit = document.elementFromPoint(x, y);
+    const empty = hit?.closest('[data-empty-custom-domain]');
+    const element = hit?.closest('.runner-list') ?? empty?.querySelector('.runner-list');
     if (!element || !container.contains(element)) return null;
     const list = geometry.lists.find(list => list.element === element);
     if (!list) return null;
     const bounds = list.element.getBoundingClientRect();
-    if (x < bounds.left || x >= bounds.right || y < bounds.top || y >= bounds.bottom) return null;
+    if (!empty && (x < bounds.left || x >= bounds.right || y < bounds.top || y >= bounds.bottom)) return null;
     const baselineY = y - bounds.top + list.bounds.top;
     if (list.capture === current.source) {
       const { sourceIndex, pitch, grabY } = geometry;
@@ -355,8 +353,10 @@ export function Sidebar({ managementGroups, domains, runners, tabControls, canDr
           const list = drag?.geometry.lists.find(list => list.capture.domain === domain.id);
           const slot = listDisplacement(drag?.geometry, placement, list);
           const sameList = placement?.source.domain === domain.id && placement.destination.domain === domain.id;
-          return <section className="runner-domain" key={domain.id} data-domain={domain.id}>
-            <p className="sidebar-label">{domain.id === 'runner' ? t('sidebar.runners') : runModeLabel(domain.id)}</p>
+          return <section className="runner-domain" key={domain.id} data-domain={domain.id}
+            data-empty-custom-domain={domain.kind === 'custom' && !domain.runners.length || undefined}>
+            <RunnerDomainHeading domain={domain} management={domainManagement}
+              editing={editingDomain === domain.id} edit={editDomain} />
             <ul className="runner-list" style={slot?.extraSpace ? { paddingBottom: `calc(var(--runner-list-padding) + ${slot.extraSpace}px)` } : undefined}>
               {domain.runners.map((runner, index) => <RunnerRow key={runner.id} runner={runner} tabControls={tabControls}
                 origin={drag?.id === runner.id} offset={slot?.offset(index) ?? 0}
@@ -367,7 +367,7 @@ export function Sidebar({ managementGroups, domains, runners, tabControls, canDr
             </ul>
             <button type="button" className="add-runner nav-row" aria-label={t('hub.newRunner')}
               title={t(addDisabled ? 'hub.verifyFirst' : 'hub.newRunner')}
-              disabled={addDisabled} onClick={() => onAdd(domain.id === 'runner' ? undefined : domain.id)}>+</button>
+              disabled={addDisabled} onClick={() => onAdd(domainPlacement(domain))}>+</button>
           </section>;
         })}
       </div>
