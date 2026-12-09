@@ -1,4 +1,5 @@
 import { type HubAccountUsage, type TrackedAccount, usageKey } from './HubAccountUsage';
+import { AccountQuotaResets, type UsageQuota } from './AccountQuotaResets';
 import type { RunnerControl } from './runnerControl';
 import { record } from './runnerConfigContract';
 import {
@@ -6,24 +7,12 @@ import {
   type AccountIdentity, type CreditResult, type ResetCreditList, type UsageOperation,
 } from './accountUsageContract';
 
-export const usageQuotas = [
-  { percent: 'five_hour_remaining_percent', reset: 'five_hour_resets_at', label: 'accountUsage.fiveHour' },
-  { percent: 'weekly_remaining_percent', reset: 'weekly_resets_at', label: 'accountUsage.weekly' },
-] as const;
-
-function deadlines({ observations: o }: TrackedAccount) {
-  const candidates: { id: string; time: number }[] = [];
-  for (const quota of usageQuotas) {
-    const value = o[quota.reset]?.value;
-    if (typeof value === 'number' && (o[quota.percent]?.observed_at_unix_us ?? -Infinity) < value * 1_000_000)
-      candidates.push({ id: `${quota.reset}:${value}`, time: value * 1000 });
-  }
+function creditExpiry({ observations: o }: TrackedAccount) {
   const expiry = o.nearest_reset_credit_expires_at;
   const count = o.available_reset_credits?.value;
   if (typeof count === 'number' && count > 0 && typeof expiry?.value === 'number'
     && expiry.observed_at_unix_us < expiry.value * 1_000_000)
-    candidates.push({ id: `credit:${expiry.value}`, time: expiry.value * 1000 });
-  return candidates;
+    return expiry.value * 1000;
 }
 
 function identity({ agent_id, profile_name }: TrackedAccount): AccountIdentity {
@@ -33,7 +22,8 @@ function identity({ agent_id, profile_name }: TrackedAccount): AccountIdentity {
 type Connections = (root: string, account: AccountIdentity, ...operations: UsageOperation[]) => RunnerControl[];
 type Subscribe = (listener: () => void) => () => void;
 type RefreshState = {
-  attempted: Set<string>;
+  quotas: AccountQuotaResets;
+  attemptedCreditExpiries: Set<number>;
   connection?: RunnerControl;
   pending?: Promise<boolean>;
   failedAt?: TrackedAccount;
@@ -57,10 +47,10 @@ export class AccountUsageOperations {
   };
 
   start(subscribeConnections: Subscribe) {
-    const stopObserving = this.store.subscribe(this.schedule);
+    const stopObserving = this.store.subscribe(this.observe);
     const stopConnections = subscribeConnections(this.schedule);
     this.running = true;
-    this.schedule();
+    this.observe();
     return () => {
       this.running = false;
       stopObserving();
@@ -68,6 +58,17 @@ export class AccountUsageOperations {
       clearTimeout(this.timer);
     };
   }
+
+  private readonly observe = () => {
+    const accounts = this.store.getSnapshot();
+    const keys = new Set(accounts.map(usageKey));
+    for (const [key, state] of this.refreshes) {
+      if (!keys.has(key) && !state.pending) this.refreshes.delete(key);
+    }
+    const now = Date.now();
+    for (const account of accounts) this.entry(usageKey(account)).quotas.observe(account.observations, now);
+    this.schedule();
+  };
 
   private readonly schedule = () => {
     if (!this.running || this.scheduled) return;
@@ -80,29 +81,23 @@ export class AccountUsageOperations {
 
   private scheduleDeadlines() {
     clearTimeout(this.timer);
-    const accounts = this.store.getSnapshot();
-    const keys = new Set(accounts.map(usageKey));
-    for (const [key, state] of this.refreshes) {
-      if (!keys.has(key) && !state.pending) this.refreshes.delete(key);
-    }
     const now = Date.now();
     const active = new Set([...this.refreshes.values()].map(state => state.connection));
     let next = Infinity;
-    for (const account of accounts) {
+    for (const account of this.store.getSnapshot()) {
       const key = usageKey(account);
-      const state = this.refreshes.get(key);
-      if (state?.pending || this.consuming.has(key)) continue;
-      for (const deadline of deadlines(account)) {
-        if (state?.attempted.has(deadline.id)) continue;
-        if (deadline.time > now) {
-          next = Math.min(next, deadline.time);
-          continue;
-        }
+      const state = this.entry(key);
+      if (state.pending || this.consuming.has(key)) continue;
+      const expiry = creditExpiry(account);
+      const due = Math.min(state.quotas.nextAttempt(),
+        expiry !== undefined && !state.attemptedCreditExpiries.has(expiry) ? expiry : Infinity);
+      if (due > now) {
+        next = Math.min(next, due);
+      } else {
         const connection = this.available(account, refreshUsage).find(candidate => !active.has(candidate));
         if (connection) {
           active.add(connection);
           void this.refresh(account, connection);
-          break;
         }
       }
     }
@@ -120,12 +115,23 @@ export class AccountUsageOperations {
   refreshStatus(account: TrackedAccount, now: number) {
     const state = this.refreshes.get(usageKey(account));
     if (state?.pending) return 'refreshing';
+    if (state?.quotas.failed()) return 'refreshFailed';
+    if (state?.quotas.needsRefresh(now)) return 'refreshNeeded';
     if (state?.failedAt === account) return 'refreshFailed';
-    if (deadlines(account).some(deadline => deadline.time <= now)) return 'refreshNeeded';
+    const expiry = creditExpiry(account);
+    if (expiry !== undefined && expiry <= now) return 'refreshNeeded';
+  }
+
+  quotaResetTime(account: TrackedAccount, quota: UsageQuota) {
+    const resets = this.refreshes.get(usageKey(account))?.quotas;
+    const value = account.observations[quota.reset]?.value;
+    return typeof value === 'number' && !resets?.recovered(quota) ? value : undefined;
   }
 
   private entry(key: string) {
-    const state = this.refreshes.get(key) ?? { attempted: new Set<string>() };
+    const existing = this.refreshes.get(key);
+    if (existing) return existing;
+    const state: RefreshState = { quotas: new AccountQuotaResets(), attemptedCreditExpiries: new Set() };
     this.refreshes.set(key, state);
     return state;
   }
@@ -138,27 +144,28 @@ export class AccountUsageOperations {
     if (!connection) return Promise.resolve(false);
     const state = this.entry(key);
     const currentAtStart = this.store.getSnapshot().find(candidate => usageKey(candidate) === key) ?? account;
-    for (const deadline of deadlines(currentAtStart)) {
-      if (deadline.time <= Date.now()) state.attempted.add(deadline.id);
-    }
+    const startedAt = Date.now();
+    const quotaWasDue = state.quotas.needsRefresh(startedAt);
+    const expiry = creditExpiry(currentAtStart);
+    if (expiry !== undefined && expiry <= startedAt) state.attemptedCreditExpiries.add(expiry);
     state.connection = connection;
     const pending = connection.accountUsage({ operation: refreshUsage, account: identity(account) }, account.installationRoot)
       .then(result => {
         const observation = result.reply?.observation;
         const success = result.state === 'accepted' && this.store.receive(observation, account.installationRoot);
+        const completedAt = Date.now();
         const observedAt = success && record(observation) && typeof observation.observed_at_unix_us === 'number'
-          ? observation.observed_at_unix_us / 1000 : Date.now();
-        for (const deadline of deadlines(currentAtStart)) {
-          // A read that spans a deadline covers it only if its evidence was sampled after it became due.
-          // A failed read already in flight covers the automatic attempt, while manual retry remains available.
-          if (deadline.time <= observedAt) state.attempted.add(deadline.id);
-        }
+          ? observation.observed_at_unix_us / 1000 : completedAt;
+        if (expiry !== undefined && expiry <= observedAt) state.attemptedCreditExpiries.add(expiry);
+        state.quotas.refreshFinished(completedAt, success);
         const current = this.store.getSnapshot().find(candidate => usageKey(candidate) === key);
-        state.failedAt = success ? undefined : current;
+        const quotaReconciled = quotaWasDue && !state.quotas.needsRefresh(completedAt);
+        state.failedAt = success || quotaReconciled ? undefined : current;
         return success;
       }).finally(() => {
         state.pending = undefined;
         state.connection = undefined;
+        if (!this.store.getSnapshot().some(candidate => usageKey(candidate) === key)) this.refreshes.delete(key);
         this.changed();
         this.schedule();
       });
@@ -188,12 +195,8 @@ export class AccountUsageOperations {
       const post = receipt.reply?.post_refresh;
       if (post) {
         const current = this.store.getSnapshot().find(candidate => usageKey(candidate) === key);
-        if (current) {
-          const state = this.entry(key);
-          for (const deadline of deadlines(current)) {
-            if (deadline.time <= Date.now()) state.attempted.add(deadline.id);
-          }
-        }
+        const expiry = current && creditExpiry(current);
+        if (expiry !== undefined && expiry <= Date.now()) this.entry(key).attemptedCreditExpiries.add(expiry);
       }
       let outcome: CreditResult = 'failure';
       if (receipt.state === 'outcome-unknown' || consume?.outcome_unknown) outcome = 'unknown';

@@ -269,7 +269,111 @@ export function registerAccountUsage({ test, expect, transport, configure, creat
     await expect(fiveHour.locator('..')).toHaveAttribute('data-color', 'red');
   });
 
-  test('account usage refreshes exact accounts, coalesces a due request and retries failures only on demand', async ({ page }) => {
+  test('Claude five-hour usage retries an accepted refresh that still shows 0%', async ({ page }) => {
+    await page.clock.install({ time: Date.UTC(2026, 0, 2) });
+    await transport(page, undefined, { auto: true, work: true, accountUsage: true });
+    await configure(page);
+    await create(page);
+    await advertise(page);
+    const start = await page.evaluate(() => Date.now() + 1000);
+    await page.clock.pauseAt(start);
+    const deadline = (start + 10_000.125) / 1000;
+    const usage = page.getByRole('region', { name: 'Account Usage' });
+    const meter = usage.getByRole('meter', { name: '5-hour' });
+    const observation = (time, fields) => sample('claude', 'Depleted', time * 1000, fields);
+    const depleted = { five_hour_remaining_percent: '0', five_hour_resets_at: deadline };
+    await send(page, 'pty-1', observation(start, depleted));
+    await expect(meter).toHaveAttribute('aria-valuetext', '0%');
+    await send(page, 'pty-1', observation(start + 1, { five_hour_resets_at: null }));
+    await expect(usage.locator('.account-usage-time')).toHaveCount(0);
+    await page.clock.fastForward(15_000);
+    expect(await calls(page)).toHaveLength(0);
+    await page.clock.fastForward(1);
+    await expect.poll(() => calls(page)).toHaveLength(1);
+    await page.clock.fastForward(2000);
+    await finish(page, 0, 'accepted', { observation: observation(start + 17_001, depleted) });
+    await expect(meter).toHaveAttribute('aria-valuetext', '0%');
+    await expect(usage.getByText('Refreshing…')).toHaveCount(0);
+    await expect(usage.getByText('Refresh needed')).toBeVisible();
+    await page.clock.fastForward(9_999);
+    expect(await calls(page)).toHaveLength(1);
+    await page.clock.fastForward(1);
+    await expect.poll(() => calls(page)).toHaveLength(2);
+    await send(page, 'pty-1', observation(start + 27_001, { five_hour_remaining_percent: '82' }));
+    await expect(meter).toHaveAttribute('aria-valuetext', '82%');
+    await finish(page, 1, 'failure');
+    await expect(usage.getByRole('status')).toHaveCount(0);
+    await expect(usage.locator('.account-usage-time')).toHaveCount(0);
+    await page.clock.fastForward(120_000);
+    expect(await calls(page)).toHaveLength(2);
+  });
+
+  test('simultaneous windows share requests and exhaust retries independently of other accounts', async ({ page }) => {
+    await page.clock.install({ time: Date.UTC(2026, 0, 2) });
+    await transport(page, undefined, { auto: true, work: true, accountUsage: true });
+    await configure(page);
+    await create(page);
+    await advertise(page);
+    const start = await page.evaluate(() => Date.now() + 1000);
+    await page.clock.pauseAt(start);
+    const deadline = (start + 10_000) / 1000;
+    const usage = page.getByRole('region', { name: 'Account Usage' });
+    const codex = usage.getByRole('listitem').filter({ hasText: 'Two Windows' });
+    const claude = usage.getByRole('listitem').filter({ hasText: 'Other Account' });
+    const codexSample = (afterStart, fields) => sample('codex', 'Two Windows', (start + afterStart) * 1000, fields);
+    const claudeSample = (afterStart, fields) => sample('claude', 'Other Account', (start + afterStart) * 1000, fields);
+    await send(page, 'pty-1', codexSample(0, {
+      five_hour_remaining_percent: '0', five_hour_resets_at: deadline,
+      weekly_remaining_percent: '25', weekly_resets_at: deadline,
+    }));
+    await send(page, 'pty-1', claudeSample(0, { weekly_remaining_percent: '0', weekly_resets_at: deadline }));
+    await page.clock.fastForward(15_000);
+    await expect.poll(() => calls(page)).toHaveLength(1);
+    await expect(codex.getByText('Refreshing…')).toBeVisible();
+    await codex.getByRole('button', { name: 'Refresh usage for Two Windows' }).evaluate(button => button.click());
+    expect(await calls(page)).toHaveLength(1);
+    await finish(page, 0, 'accepted', { observation: codexSample(15_000, {
+      five_hour_remaining_percent: '0', five_hour_resets_at: deadline + 3600,
+      weekly_remaining_percent: '25', weekly_resets_at: deadline,
+    }) });
+    await expect(codex.getByText('Refresh needed')).toBeVisible();
+    await expect(codex.getByRole('meter', { name: '5-hour' })).toHaveAttribute('aria-valuetext', '0%');
+    await expect(codex).toContainText('59m');
+    await expect.poll(() => calls(page)).toHaveLength(2);
+    await expect(claude.getByText('Refreshing…')).toBeVisible();
+    await finish(page, 1, 'accepted', { observation: claudeSample(15_000, {
+      weekly_remaining_percent: '43', weekly_resets_at: null,
+    }) });
+    await expect(claude.getByRole('meter')).toHaveAttribute('aria-valuetext', '43%');
+    await expect(claude.getByText('Refresh needed')).toHaveCount(0);
+
+    for (const [index, delay, outcome] of [[2, 10_000, 'accepted'], [3, 30_000, 'failure'], [4, 60_000, 'failure']]) {
+      await page.clock.fastForward(delay - 1);
+      expect(await calls(page)).toHaveLength(index);
+      await page.clock.fastForward(1);
+      await expect.poll(() => calls(page)).toHaveLength(index + 1);
+      expect((await calls(page))[index].account).toEqual({ agent_id: 'codex', profile_name: 'Two Windows' });
+      const elapsed = await page.evaluate(anchor => Date.now() - anchor, start);
+      const reply = outcome === 'accepted' ? { observation: codexSample(elapsed, { weekly_remaining_percent: '25' }) } : undefined;
+      await finish(page, index, outcome, reply);
+      await expect(codex.getByText(index === 4 ? 'Refresh failed' : 'Refresh needed')).toBeVisible();
+    }
+    await page.clock.fastForward(120_000);
+    expect(await calls(page)).toHaveLength(5);
+    await codex.getByRole('button', { name: 'Refresh usage for Two Windows' }).click();
+    await expect.poll(() => calls(page)).toHaveLength(6);
+    await finish(page, 5, 'accepted', { observation: codexSample(245_000, {
+      weekly_remaining_percent: '71', weekly_resets_at: null,
+    }) });
+    await expect(codex.getByRole('meter', { name: 'Weekly' })).toHaveAttribute('aria-valuetext', '71%');
+    await expect(codex.getByRole('status')).toHaveCount(0);
+    await send(page, 'pty-1', codexSample(1000, { weekly_remaining_percent: '0', weekly_resets_at: deadline }));
+    await expect(codex.getByRole('meter', { name: 'Weekly' })).toHaveAttribute('aria-valuetext', '71%');
+    await page.clock.fastForward(120_000);
+    expect(await calls(page)).toHaveLength(6);
+  });
+
+  test('account usage refreshes exact accounts during active Runner work and keeps credit expiry separate', async ({ page }) => {
     await page.clock.install({ time: Date.UTC(2026, 0, 2) });
     await transport(page, undefined, { auto: true, work: true, accountUsage: true });
     await configure(page);
@@ -330,12 +434,13 @@ export function registerAccountUsage({ test, expect, transport, configure, creat
     await refreshButton.click();
     await expect(row.getByText('Refreshing…')).toBeVisible();
     await disclosure.click();
-    await page.clock.fastForward(46_000);
+    await page.clock.fastForward(51_000);
     expect(await calls(page)).toEqual([{ session: 'pty-1', operation: refresh, api_version: 1, account: codex }]);
     await finish(page, 0, 'accepted', { observation: sample(codex.agent_id, codex.profile_name, (deadline + 1) * 1_000_000,
       { five_hour_remaining_percent: '77', five_hour_resets_at: deadline + 3600 }) });
     await disclosure.click();
     await expect(row.getByRole('meter', { name: '5-hour' })).toHaveAttribute('aria-valuetext', '77%');
+    await expect(row.locator('.account-usage-quota').first()).toContainText('59m');
     await expect(row.getByText('Refreshing…')).toHaveCount(0);
 
     const expiry = deadline + 140;
@@ -347,15 +452,18 @@ export function registerAccountUsage({ test, expect, transport, configure, creat
     await expect.poll(() => calls(page)).toHaveLength(2);
     expect((await calls(page))[1]).toEqual({ session: 'pty-1', operation: refresh, api_version: 1, account: claude });
     await finish(page, 1, 'failure');
+    await disclosure.click();
+    const claudeRow = usage.getByRole('listitem').filter({ hasText: claude.profile_name });
+    await expect(claudeRow.getByText('Refresh needed')).toBeVisible();
+    await disclosure.click();
+    await send(page, 'pty-1', sample(claude.agent_id, claude.profile_name, (expiry + 6) * 1_000_000, {
+      weekly_remaining_percent: '85', weekly_resets_at: expiry + 7 * 86400,
+    }));
     await page.clock.fastForward(120_000);
     expect(await calls(page)).toHaveLength(2);
     await disclosure.click();
-    const failed = usage.getByRole('listitem').filter({ hasText: claude.profile_name });
-    await expect(failed.getByText('Refresh failed')).toBeVisible();
-    await expect(failed.getByRole('meter')).toHaveAttribute('aria-valuetext', '62%');
-    await failed.getByRole('button', { name: 'Refresh usage for Different' }).click();
-    await expect.poll(() => calls(page)).toHaveLength(3);
-    await finish(page, 2, 'failure');
+    await expect(claudeRow.getByRole('meter')).toHaveAttribute('aria-valuetext', '85%');
+    await expect(claudeRow).toContainText('6d 23h');
 
     const creditExpiry = await page.evaluate(() => Date.now() / 1000 + 30);
     await send(page, 'pty-1', sample(codex.agent_id, codex.profile_name, (creditExpiry - 20) * 1_000_000, {
@@ -363,24 +471,11 @@ export function registerAccountUsage({ test, expect, transport, configure, creat
     }));
     await disclosure.click();
     await page.clock.fastForward(31_000);
-    await expect.poll(() => calls(page)).toHaveLength(4);
-    expect((await calls(page))[3]).toEqual({ session: 'pty-1', operation: refresh, api_version: 1, account: codex });
-    await finish(page, 3, 'failure');
+    await expect.poll(() => calls(page)).toHaveLength(3);
+    expect((await calls(page))[2]).toEqual({ session: 'pty-1', operation: refresh, api_version: 1, account: codex });
+    await finish(page, 2, 'failure');
     await page.clock.fastForward(120_000);
-    expect(await calls(page)).toHaveLength(4);
-
-    const past = await page.evaluate(() => Date.now() / 1000 - 300);
-    const retained = { agent_id: 'claude', profile_name: 'Retained' };
-    const overdue = sample(retained.agent_id, retained.profile_name, (past - 1) * 1_000_000, {
-      five_hour_resets_at: past, five_hour_remaining_percent: '25',
-    });
-    await send(page, 'pty-1', overdue);
-    await expect.poll(() => calls(page)).toHaveLength(5);
-    expect((await calls(page))[4]).toEqual({ session: 'pty-1', operation: refresh, api_version: 1, account: retained });
-    await finish(page, 4, 'failure');
-    await send(page, 'pty-1', overdue);
-    await page.clock.fastForward(120_000);
-    expect(await calls(page)).toHaveLength(5);
+    expect(await calls(page)).toHaveLength(3);
     expect(await page.evaluate(() => window.__nativeFixture.commands.length)).toBe(priorCommands);
     expect(await page.evaluate(() => {
       const fixture = window.__nativeFixture;

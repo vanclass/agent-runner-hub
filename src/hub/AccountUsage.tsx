@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { type HubAccountUsage, type TrackedAccount, usageKey } from './HubAccountUsage';
-import { type AccountUsageOperations, usageQuotas } from './AccountUsageOperations';
+import type { AccountUsageOperations } from './AccountUsageOperations';
+import { type UsageQuota, usageQuotas } from './AccountQuotaResets';
 import { ResetCreditDialog } from './ResetCreditDialog';
 import type { SidebarGroupRegistration } from './SidebarGroup';
 import { i18n, msg, t, tr, useHubTranslation } from './i18n';
@@ -30,14 +31,13 @@ function UsageTime({ text, title }: { text: string; title?: string }) {
   </span>;
 }
 
-function AccountQuota({ quota, observations, now }: {
-  quota: typeof usageQuotas[number]; observations: Observations; now: number;
+function AccountQuota({ quota, observations, deadline, now }: {
+  quota: UsageQuota; observations: Observations; deadline?: number; now: number;
 }) {
   const measurement = observations[quota.percent];
   if (typeof measurement?.value !== 'string') return null;
   const percent = Number(measurement.value);
-  const deadline = observations[quota.reset]?.value;
-  const resetTime = typeof deadline === 'number' ? exactTime(deadline) : undefined;
+  const resetTime = deadline === undefined ? undefined : exactTime(deadline);
   const title = resetTime ? t('accountUsage.resetsAt', { time: resetTime }) : undefined;
   const label = t(quota.label);
   const value = percent === 0 && !/[1-9]/.test(measurement.value.split(/[eE]/, 1)[0])
@@ -45,7 +45,7 @@ function AccountQuota({ quota, observations, now }: {
   return <div className="account-usage-quota" data-color={quotaColor(measurement.value, percent)} title={title}>
     <div className="account-usage-value">
       <span className="account-usage-label">{label}</span>
-      {typeof deadline === 'number' && <UsageTime text={remainingTime(deadline, now)} />}
+      {deadline !== undefined && <UsageTime text={remainingTime(deadline, now)} />}
       <span className="account-usage-number">{value}</span>
     </div>
     <div className="account-usage-meter" role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100}
@@ -83,7 +83,7 @@ function AccountRow({ account, store, operations, now, onRemoved, openCredits }:
         <button type="button" className="account-usage-refresh" title={t('accountUsage.refresh')}
           aria-label={t('accountUsage.refreshNamed', { name })} aria-disabled={status === 'refreshing'}
           disabled={!operations.canRefresh(account)}
-          onClick={() => { if (status !== 'refreshing') void operations.refresh(account); }}>
+          onClick={() => { void operations.refresh(account); }}>
           <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7">
             <path d="M20 4v6h-6M4 20v-6h6M20 10A8 8 0 0 0 6 6l-2 2m16 8-2 2a8 8 0 0 1-14-4" />
           </svg>
@@ -100,7 +100,8 @@ function AccountRow({ account, store, operations, now, onRemoved, openCredits }:
         </button>
       </div>
     </div>
-    {usageQuotas.map(quota => <AccountQuota key={quota.percent} quota={quota} observations={observations} now={now} />)}
+    {usageQuotas.map(quota => <AccountQuota key={quota.percent} quota={quota} observations={observations}
+      deadline={operations.quotaResetTime(account, quota)} now={now} />)}
     {typeof credits === 'number' && credits > 0 &&
       <div className="account-usage-value account-usage-credits">
         <span className="account-usage-label">
@@ -140,7 +141,8 @@ function AccountUsage({ store, operations, expanded, restoreFocus }: {
   useHubTranslation();
   const accounts = useSyncExternalStore(store.subscribe, store.getSnapshot);
   useSyncExternalStore(operations.subscribe, operations.getSnapshot);
-  const [now, setNow] = useState(Date.now);
+  const [, tickClock] = useState(Date.now);
+  const now = Date.now();
   const [dialog, setDialog] = useState<{
     account: TrackedAccount; invoker: HTMLButtonElement; load: ReturnType<AccountUsageOperations['list']>;
   }>();
@@ -152,7 +154,7 @@ function AccountUsage({ store, operations, expanded, restoreFocus }: {
   }
   useEffect(() => {
     if (!expanded) return;
-    const tick = () => setNow(Date.now());
+    const tick = () => tickClock(Date.now());
     tick();
     const timer = window.setInterval(tick, 60_000);
     return () => window.clearInterval(timer);
