@@ -235,7 +235,6 @@ export function ApplicationMenu({ workspace, projectStatus, videoDrop, onRestart
   function choicePanel<T extends string>(label: MessageKey, options: Choice<T>, value: T, apply: (value: T) => void,
     flyout: boolean) {
     return <MenuPanel label={t(label)} focusItem={path?.focusItem} flyout={flyout}>
-      <MenuItem id="back" label={t('menu.back')} icon="‹" onSelect={goBack} />
       {options.map(option => <MenuItem key={option.value} id={option.value} label={t(option.label)}
         checked={option.value === value} radio onSelect={() => apply(option.value)} />)}
     </MenuPanel>;
@@ -324,8 +323,8 @@ export function ApplicationMenu({ workspace, projectStatus, videoDrop, onRestart
 
   function renderSubmenu(id: Submenu, flyout = false) {
     if (id === 'desktop-notification-settings') return <NotificationPopupSettings {...props.notificationPopups}
-      onBack={goBack} flyout={flyout} />;
-    if (id === 'notification-sounds') return <NotificationSoundSettings {...props.notificationSounds} onBack={goBack} flyout={flyout} />;
+      flyout={flyout} />;
+    if (id === 'notification-sounds') return <NotificationSoundSettings {...props.notificationSounds} flyout={flyout} />;
     if (id === 'retention') return <RetentionPopover value={props.retentionDays}
       onApply={value => { props.onRetentionDays(value); goBack(); }} onCancel={goBack} />;
     if (id === 'external-runners') return <NumericPreferencePopover id="external-runners-count"
@@ -347,10 +346,7 @@ export function ApplicationMenu({ workspace, projectStatus, videoDrop, onRestart
     return <div className="application-menu-panels">
       <MenuPanel key={group ?? 'compact'} label={t(group ? groupLabels[group] : 'menu.label')}
         focusItem={path?.focusItem} onPointerMove={onPanelPointerMove}>
-        {group ? <>
-          {path?.trigger === 'compact' && <MenuItem id="back" label={t('menu.back')} icon="‹" onSelect={goBack} />}
-          {entries[group]()}
-        </> : groups.map(id => <MenuItem key={id} id={id} label={t(groupLabels[id])} submenu
+        {group ? entries[group]() : groups.map(id => <MenuItem key={id} id={id} label={t(groupLabels[id])} submenu
           onSelect={() => setPath({ trigger: 'compact', group: id })} />)}
       </MenuPanel>
       {path?.flyout && renderSubmenu(path.flyout, true)}

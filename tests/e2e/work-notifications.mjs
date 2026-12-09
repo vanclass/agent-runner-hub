@@ -1052,10 +1052,23 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
 
     await configure(page);
     await openAppEntry(page, 'work', 'desktop-notification-settings');
+    await expect(appItem(page, 'back')).toHaveCount(0);
     await expect(appItem(page, 'notification-popups')).toHaveAccessibleName('Notification Popups');
     await expect(appItem(page, 'notification-popups')).toContainText('Do not show');
     await appItem(page, 'notification-popups').click();
     await page.keyboard.press('Tab');
+    const viewport = page.viewportSize();
+    await page.setViewportSize({ width: 400, height: 550 });
+    await openAppEntry(page, 'work', 'desktop-notification-settings');
+    await expect(appItem(page, 'back')).toHaveCount(0);
+    await expect(appItem(page, 'notification-popups')).toBeFocused();
+    await expect(appItem(page, 'notification-popups')).toHaveAttribute('aria-checked', 'true');
+    await page.keyboard.press('ArrowLeft');
+    await expect(appItem(page, 'desktop-notification-settings')).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(appItem(page, 'work')).toBeFocused();
+    await page.keyboard.press('Escape');
+    await page.setViewportSize(viewport);
     const activePty = async () => {
       const rows = page.locator('.terminal-host .xterm-rows');
       await expect(rows).toContainText(/pty-\d+:/);

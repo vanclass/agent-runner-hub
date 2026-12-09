@@ -165,6 +165,7 @@ export class RunnerRecovery {
     if (history && history.status !== 'displayed') {
       notifications.publish(history, {
         text: msg(history.status === 'incomplete' ? 'lifecycle.historyIncomplete' : 'lifecycle.historyUnverified'),
+        tone: 'warning',
       });
     }
   }

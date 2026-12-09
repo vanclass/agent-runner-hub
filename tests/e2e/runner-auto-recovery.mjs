@@ -259,6 +259,7 @@ export function registerAutoRecovery({ test, expect, transport }) {
     const notices = page.locator('.runner-output-diagnostics > div');
     await row.click();
     await expect(notices).toHaveCount(3);
+    await expect(notices.nth(1)).toHaveAttribute('data-tone', 'warning');
     const dismiss = async position => {
       await notices.nth(position).locator('.runner-status-toggle').click();
       await notices.nth(position).locator('.runner-status-dismiss').click();
@@ -276,6 +277,40 @@ export function registerAutoRecovery({ test, expect, transport }) {
     await row.click();
     await expect(notices).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Recover', exact: true })).toBeEnabled();
+  });
+
+  for (const theme of ['light', 'black']) test(`Runner incident cards share a frame and scroll above the terminal in ${theme}`, async ({ page }) => {
+    const output = 'Retained output\n' + '0123456789'.repeat(400);
+    await seed(page, [undefined], {}, [{ incidents: [
+      { id: '20000000-0000-4000-8000-000000000001', kind: 'termination', tone: 'previous',
+        title: 'Previous Runner termination', text: 'Previous failure', output },
+      { id: '20000000-0000-4000-8000-000000000002', tone: 'result', text: 'Earlier diagnostic result' },
+      { id: '20000000-0000-4000-8000-000000000003', tone: 'error', text: 'Current error' },
+    ] }]);
+    if (theme === 'black') {
+      await chooseAppPreference(page, 'view', 'theme', theme);
+      await page.keyboard.press('Escape');
+    }
+    await page.locator('.runner-row .nav-row').click();
+    const stack = page.locator('.runner-output-diagnostics');
+    const card = stack.locator('[data-tone="previous"]');
+    const detail = card.locator('.runner-status-detail');
+    await expect(detail).toBeHidden();
+    await card.locator('.runner-status-toggle').click();
+    await expect(detail).toHaveCSS('border-top-width', '1px');
+    await expect(card).toHaveCSS('border-top-width', '1px');
+    await expect(card.locator('.runner-status-header')).toHaveCSS('border-top-width', '0px');
+    await expect(card.locator('pre')).toHaveJSProperty('textContent', output);
+    await expect(stack.locator('[data-tone="error"] .runner-status-icon')).not.toHaveCSS('color',
+      await card.locator('.runner-status-icon').evaluate(el => getComputedStyle(el).color));
+    expect(await stack.evaluate(el => el.scrollHeight > el.clientHeight && el.scrollWidth === el.clientWidth)).toBe(true);
+    await expect(page.locator('.runner-log-viewport')).toBeVisible();
+    await card.locator('.runner-status-toggle').click();
+    await expect(detail).toBeHidden();
+    await card.locator('.runner-status-toggle').click();
+    await card.locator('.runner-status-dismiss').click();
+    await expect(card).toHaveCount(0);
+    await expect(stack.locator('.runner-status-incident')).toHaveCount(2);
   });
 
   for (const scenario of ['adopts the exact context', 'retains failed evidence',

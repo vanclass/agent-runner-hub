@@ -68,6 +68,7 @@ impl Instance {
         &self,
         builder: tauri::WebviewWindowBuilder<'a, R, M>,
     ) -> tauri::WebviewWindowBuilder<'a, R, M> {
+        let builder = builder.general_autofill_enabled(false);
         if !self.is_transient() {
             return builder;
         }

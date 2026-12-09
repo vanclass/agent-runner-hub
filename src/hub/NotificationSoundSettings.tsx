@@ -27,8 +27,8 @@ export type NotificationSoundSettingsProps = {
   onSave: (category: NotificationCategory, sound: NotificationSound) => void;
 };
 
-export function NotificationSoundSettings({ selections, player, onSave, onBack, flyout }: NotificationSoundSettingsProps & {
-  onBack: () => void; flyout?: boolean;
+export function NotificationSoundSettings({ selections, player, onSave, flyout }: NotificationSoundSettingsProps & {
+  flyout?: boolean;
 }) {
   const { t } = useHubTranslation();
   const [category, setCategory] = useState<typeof notificationSoundCategories[number]>();
@@ -42,7 +42,6 @@ export function NotificationSoundSettings({ selections, player, onSave, onBack, 
 
   return <>
     <MenuPanel label={t('notificationSounds.title')} flyout={flyout}>
-      <MenuItem id="back" label={t('menu.back')} icon="‹" onSelect={onBack} />
       {[...new Set(notificationSoundCategories.map(item => item.group))].map(group =>
         <div key={group} role="group" aria-label={t(group)}>
           <div className="notification-menu-heading">{t(group)}</div>
@@ -64,8 +63,8 @@ export function NotificationSoundSettings({ selections, player, onSave, onBack, 
   </>;
 }
 
-export function NotificationPopupSettings({ desktopNotifications, preferences, onCompletionUrlEnabled, onBack, flyout }:
-  NotificationPopupSettingsProps & { onBack: () => void; flyout?: boolean }) {
+export function NotificationPopupSettings({ desktopNotifications, preferences, onCompletionUrlEnabled, flyout }:
+  NotificationPopupSettingsProps & { flyout?: boolean }) {
   const { settings, setEnabled, setDisplay } = desktopNotifications;
   const { t } = useHubTranslation();
   const monitorLabel = useId();
@@ -94,7 +93,6 @@ export function NotificationPopupSettings({ desktopNotifications, preferences, o
   }, []);
 
   return <MenuPanel label={t('desktopNotifications.title')} flyout={flyout}>
-    <MenuItem id="back" label={t('menu.back')} icon="‹" onSelect={onBack} />
     <MenuItem id="notification-popups" label={t('desktopNotifications.popup')} checked={enabled}
       value={t(enabled ? 'desktopNotifications.show' : 'desktopNotifications.hide')} onSelect={() => setEnabled(!enabled)} />
     <MenuItem id="work-copy-revision" label={t('desktopNotifications.copyRevision')} checked={copyRevision}

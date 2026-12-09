@@ -22,7 +22,7 @@ export function DirectoryInput({ label, value, onChange, onPick = onChange, disa
   return <div className="directory-field setting">
     <label htmlFor={id}>{label}</label>
     <div className="directory-input">
-      <input id={id} aria-label={label} value={value} disabled={disabled} placeholder={placeholder}
+      <input id={id} aria-label={label} value={value} disabled={disabled} placeholder={placeholder} autoComplete="off"
         onChange={event => { invalidate(); onChange(event.target.value); }} />
       <button type="button" disabled={disabled || pending} aria-label={t('directory.browseFor', { field: label })}
         aria-busy={pending} onClick={() => void browse()}>{t(pending ? 'directory.picking' : 'directory.browse')}</button>

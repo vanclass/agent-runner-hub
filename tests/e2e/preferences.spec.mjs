@@ -298,7 +298,7 @@ test('saved Korean is ready for the first rendered shell and survives a new page
 });
 for (const { group, entry, taller } of [
   { group: 'work', entry: 'notification-sounds', taller: 'flyout' },
-  { group: 'view', entry: 'terminal-theme', taller: 'flyout' },
+  { group: 'view', entry: 'terminal-theme', taller: null },
   { group: 'settings', entry: 'language', taller: 'parent' },
 ]) {
   test(`application menu panels size independently for ${entry} in Korean/Black`, async ({ page }) => {
@@ -310,11 +310,13 @@ for (const { group, entry, taller } of [
     const flyout = page.locator('#application-menu-flyout');
     await expect(parent).toBeVisible();
     await expect(flyout).toBeVisible();
+    await expect(appItem(page, 'back')).toHaveCount(0);
     const parentBox = await parent.boundingBox();
     const flyoutBox = await flyout.boundingBox();
     expect(parentBox.y).toBeCloseTo(flyoutBox.y);
     const heightDifference = flyoutBox.height - parentBox.height;
-    expect(taller === 'flyout' ? heightDifference : -heightDifference).toBeGreaterThan(0);
+    if (taller) expect(taller === 'flyout' ? heightDifference : -heightDifference).toBeGreaterThan(0);
+    else expect(heightDifference).toBeCloseTo(0);
   });
 }
 
@@ -388,13 +390,15 @@ test('application menu retains compact pointer and keyboard navigation', async (
   await page.keyboard.press('ArrowDown');
   await expect(appItem(page, 'runner')).toBeFocused();
   await page.keyboard.press('Enter');
-  await expect(appItem(page, 'back')).toBeFocused();
+  await expect(appItem(page, 'installation')).toBeFocused();
+  await expect(appItem(page, 'back')).toHaveCount(0);
   await page.keyboard.press('ArrowLeft');
   await expect(appItem(page, 'runner')).toBeFocused();
   await appItem(page, 'work').click();
   await expect(appItem(page, 'workloads')).toHaveAttribute('aria-disabled', 'true');
   await appItem(page, 'notification-sounds').press('ArrowRight');
   await expect(appItem(page, 'userRequest')).toBeVisible();
+  await expect(appItem(page, 'back')).toHaveCount(0);
   await page.keyboard.press('Escape');
   await expect(appItem(page, 'notification-sounds')).toBeFocused();
   await page.keyboard.press('Escape');
@@ -759,7 +763,7 @@ test('retention popover validates, cancels and applies through existing preferen
   await expect(days).toHaveValue('7');
 });
 
-test('application menu Tab dismissal and compact Back restore navigation focus', async ({ page }) => {
+test('application menu Tab dismissal and compact ArrowLeft restore navigation focus', async ({ page }) => {
   await page.goto('/tests/fixtures/hub.html');
   const runner = appTrigger(page, 'runner');
   const compact = appTrigger(page, 'compact');
@@ -784,7 +788,7 @@ test('application menu Tab dismissal and compact Back restore navigation focus',
   await page.keyboard.press('Enter');
   await expect(appItem(page, 'runner')).toBeFocused();
   await page.keyboard.press('ArrowRight');
-  await expect(appItem(page, 'back')).toBeFocused();
+  await expect(appItem(page, 'installation')).toBeFocused();
   await appItem(page, 'allocation').click();
   await expect(appItem(page, 'reuse-idle')).toBeVisible();
   await expect(page.locator('#application-menu-flyout')).toHaveCount(0);

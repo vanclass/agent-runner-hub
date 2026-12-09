@@ -357,7 +357,8 @@ export function registerRunnerNavigation({ test, expect, transport, configure, c
       await expect(page.locator('.xterm-rows')).toContainText('pty-1: 안녕 🌍');
       expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual([]);
     }
-    await flyout.locator('[data-menu-item="back"]').click();
+    await expect(flyout.locator('[data-menu-item="back"]')).toHaveCount(0);
+    await page.keyboard.press('ArrowLeft');
     await expect(flyout).toHaveCount(0);
     await expect(appItem(page, 'domain')).toBeFocused();
     await page.keyboard.press('Escape');

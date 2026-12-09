@@ -564,6 +564,7 @@ test('keeps folder creation in the native dialog and retains typed paths', async
   await show(page, 'new');
   const folder = page.getByRole('textbox', { name: 'Project Folder' });
   await folder.fill('staged-location');
+  await expect(page.locator('[data-registration-draft] form')).toHaveAttribute('autocomplete', 'off');
   await expect(page.getByRole('button', { name: 'Create Folder', exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Previous Menu', exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: 'Browse', exact: true }).click();

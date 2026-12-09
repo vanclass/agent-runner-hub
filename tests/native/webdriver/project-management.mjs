@@ -935,6 +935,8 @@ export function projectManagementCase(installed, isolated = true, partial = fals
         const product = await browser.$(registration + ' ' + entry('project.metadata.product_name') + ' input');
         const name = await browser.$(registration + ' ' + entry('__project_id__') + ' input');
         const organization = await browser.$(registration + ' ' + entry(company) + ' input');
+        assert.equal(await browser.execute(selector =>
+          document.querySelector(selector + ' form').autocomplete, registration), 'off');
         assert.equal(await organization.getValue(), '');
         assert.equal(await browser.execute(selector => [...document.querySelectorAll(selector + ' button')]
           .some(button => /^(Create Folder|Previous Menu)$/.test(button.textContent)), registration), false);

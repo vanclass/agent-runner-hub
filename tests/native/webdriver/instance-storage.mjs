@@ -87,6 +87,22 @@ export function instanceStorage(runnerRoot) {
       await primary.wait(async () => (await tabList(primary)).some(row => row.id === tab),
         'Persistent Hub did not restore the existing workspace tab');
       await primary.tabs.select(tab);
+      const termination = '.runner-status-incident[data-tone="error"]:first-child';
+      await primary.dom.click(termination + ' .runner-status-toggle');
+      const frame = await browser.execute(selector => {
+        const card = document.querySelector(selector);
+        const header = card.querySelector('.runner-status-header');
+        const detail = card.querySelector('.runner-status-detail');
+        return { border: getComputedStyle(card).borderTopWidth,
+          headerBorder: getComputedStyle(header).borderTopWidth,
+          divider: getComputedStyle(detail).borderTopWidth,
+          retained: detail.querySelector('pre')?.textContent };
+      }, termination);
+      assert.ok(Number.parseFloat(frame.border) > 0, JSON.stringify(frame));
+      assert.equal(frame.divider, frame.border);
+      assert.equal(frame.headerBorder, '0px');
+      assert.equal(frame.retained, 'Persistent failed terminal fixture');
+      await primary.dom.click(termination + ' .runner-status-toggle');
       const recoveryNotice = '.runner-output-diagnostic:nth-child(2)';
       assert.match((await primary.dom.state(recoveryNotice)).text, /RECOVERY_DISCOVERY_INCOMPLETE/);
       await primary.dom.click(recoveryNotice + ' .runner-status-toggle');

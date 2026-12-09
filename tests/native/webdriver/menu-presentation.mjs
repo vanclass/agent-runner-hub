@@ -10,7 +10,8 @@ async function observePanelHeights(browser, { settings, dom }) {
   const observations = [];
   for (const { group, entry, taller } of [
     { group: 'work', entry: 'notification-sounds', taller: 'flyout' },
-    { group: 'view', entry: 'terminal-theme', taller: 'flyout' },
+    { group: 'work', entry: 'desktop-notification-settings', taller: 'flyout' },
+    { group: 'view', entry: 'terminal-theme', taller: null },
     { group: 'settings', entry: 'language', taller: 'parent' },
   ]) {
     await settings.openMenu(group);
@@ -28,6 +29,7 @@ async function observePanelHeights(browser, { settings, dom }) {
         return { visible, top, height, left, right, maxHeight, overflowY };
       }
       return { parent: measure('application-menu-panel'), flyout: measure('application-menu-flyout'),
+        backRows: document.querySelectorAll('.application-menu [data-menu-item="back"]').length,
         viewport: { width: innerWidth, height: innerHeight } };
     });
     await dom.click('.application-menu-shield');
@@ -126,13 +128,15 @@ export const menuPresentation = runnerRoot => defineNativeCase({
     await dom.click('.application-menu-shield');
     const panelHeights = await observePanelHeights(browser, hub);
     const detail = JSON.stringify(panelHeights);
-    for (const { parent, flyout, taller, viewport } of panelHeights) {
+    for (const { parent, flyout, taller, viewport, backRows } of panelHeights) {
+      assert.equal(backRows, 0, detail);
       assert.ok(parent?.visible && flyout?.visible, 'Both panels must be visible. ' + detail);
       assert.ok(Math.abs(parent.top - flyout.top) <= 1, 'Panel top edges must align. ' + detail);
       assert.ok(Math.abs(parent.right - flyout.left) <= 1, 'Flyout must adjoin the parent panel. ' + detail);
       assert.ok(parent.left >= -1 && flyout.right <= viewport.width + 1, 'Both panels must fit. ' + detail);
-      assert.ok(taller === 'flyout' ? flyout.height > parent.height : parent.height > flyout.height,
+      if (taller) assert.ok(taller === 'flyout' ? flyout.height > parent.height : parent.height > flyout.height,
         'The expected panel must be taller. ' + detail);
+      else assert.equal(flyout.height, parent.height, detail);
       for (const panel of [parent, flyout]) {
         const limit = Number.parseFloat(panel.maxHeight);
         assert.ok(panel.maxHeight.endsWith('px') && Number.isFinite(limit) &&

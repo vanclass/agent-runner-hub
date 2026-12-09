@@ -64,7 +64,9 @@ export class RunnerGeometry {
     const suspension = running ? this.suspended : undefined;
     if (suspension) {
       this.notifiedSuspension = suspension;
-      notifications.publish(suspension, { text: msg('lifecycle.geometrySuspended', { stage: suspension.stage }) }, true);
+      notifications.publish(suspension, {
+        text: msg('lifecycle.geometrySuspended', { stage: suspension.stage }), tone: 'warning',
+      }, true);
     } else if (this.notifiedSuspension) {
       notifications.remove(this.notifiedSuspension);
       this.notifiedSuspension = undefined;

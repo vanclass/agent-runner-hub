@@ -236,7 +236,7 @@ export function presentSubmission(notifications: RunnerStatusNotifications, sour
       return;
     }
     if (uncertainInput && detail.key === 'work.retained' && detail.values?.state === 'unknown') {
-      notifications.publish(source, { text: msg('lifecycle.submissionUnverified') }, true);
+      notifications.publish(source, { text: msg('lifecycle.submissionUnverified'), tone: 'warning' }, true);
       return;
     }
   }

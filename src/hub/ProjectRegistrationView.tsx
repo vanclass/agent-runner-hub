@@ -251,7 +251,7 @@ export function ProjectRegistrationView({ view: page, entryPoint, title, active,
       <a href={locked ? undefined : action.url} aria-disabled={locked} target="_blank" rel="noopener noreferrer">{t('project.openLink')}</a>}
     {entryPoint === 'unlink' && !view.closed && !view.entries.length && <p>{t('project.noEligibleProjects')}</p>}
     {information.folderIssue && <p role="status">{t('project.typedFolderUnavailable')}</p>}
-    <form noValidate onSubmit={event => {
+    <form noValidate autoComplete="off" onSubmit={event => {
       event.preventDefault();
       if (information.canContinue) void information.submitInformation();
     }}>

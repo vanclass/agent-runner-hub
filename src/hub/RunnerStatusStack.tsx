@@ -18,14 +18,16 @@ function StatusIncident({ entry, toggle, dismiss }: {
   const label = [title, status, summary].filter(Boolean).join(' · ');
   const dismissLabel = t('lifecycle.dismissMessage', { summary: title });
   const { expanded } = entry;
-  return <div className={entry.tone === 'result' ? 'runner-output-result' : 'runner-output-diagnostic'}>
-    <div className="runner-status-header" data-tone={entry.tone ?? 'error'}>
+  const tone = entry.kind === 'truncation' ? 'warning' : entry.tone ?? 'error';
+  const category = entry.tone === 'result' ? 'runner-output-result' : 'runner-output-diagnostic';
+  return <div className={'runner-status-incident ' + category} data-tone={tone}>
+    <div className="runner-status-header">
       <button type="button" className="runner-status-toggle" aria-expanded={expanded}
         aria-controls={details} aria-label={label}
         title={t(expanded ? 'lifecycle.collapseMessage' : 'lifecycle.expandMessage')} onClick={toggle}>
         <svg className="runner-status-icon" viewBox="0 0 24 24" aria-hidden="true">
           <circle cx="12" cy="12" r="9" />
-          <path d={entry.tone === 'result' ? 'm8 12 3 3 5-6' : 'M12 8v4m0 4h.01'} />
+          <path d={tone === 'result' ? 'm8 12 3 3 5-6' : 'M12 8v4m0 4h.01'} />
         </svg>
         <span className="runner-status-title">{title}</span>
         {status && <span className="runner-status-code">{status}</span>}

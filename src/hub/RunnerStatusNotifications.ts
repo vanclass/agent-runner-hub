@@ -4,7 +4,7 @@ type Notice = {
   title?: HubText;
   text: HubText;
   status?: HubText;
-  tone?: 'error' | 'previous' | 'result';
+  tone?: 'error' | 'previous' | 'result' | 'warning';
   kind?: 'termination' | 'truncation' | 'replacement' | 'recovery';
   output?: string;
   recoveryTarget?: string;
@@ -31,7 +31,7 @@ export function statusIncidents(value: unknown): StatusIncident[] | undefined {
     if (typeof id !== 'string' || !/^[a-f0-9-]{36}$/i.test(id) || incidents.has(id) || !hubText(text)) continue;
     incidents.set(id, { id, text,
       ...(hubText(title) ? { title } : {}), ...(hubText(status) ? { status } : {}),
-      ...(['error', 'previous', 'result'].includes(tone) ? { tone } : {}),
+      ...(['error', 'previous', 'result', 'warning'].includes(tone) ? { tone } : {}),
       ...(['termination', 'replacement', 'truncation', 'recovery'].includes(kind) ? { kind } : {}),
       ...(kind === 'termination' && typeof output === 'string' ? { output: output.slice(-64 * 1024) } : {}),
       ...(kind === 'recovery' && typeof recoveryTarget === 'string' ? { recoveryTarget } : {}),
