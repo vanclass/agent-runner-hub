@@ -262,10 +262,22 @@ export class RunnerSession {
       && !this.restartInventoryUnresolved && this.safeIdle(true);
   }
   get restartObservation() {
-    const { snapshot } = this.control;
+    const { control } = this, { snapshot, work, recovery, config } = control;
+    const { observation } = snapshot;
+    // Compare eligibility facts rather than observation serials or verification receipt IDs.
     return JSON.stringify([this.view.status, this.view.closing, snapshot.state, snapshot.subscription,
-      snapshot.observation, this.control.work.activity, this.restartInventoryUnresolved,
-      this.control.recovery.connectedReference, this.references.prepared]);
+      snapshot.runnerSessionId, control.observationFresh, observation?.execution, observation?.attention,
+      observation?.run_mode, observation?.target, this.retainedWorkloadSettled,
+      this.input.canSubmit, this.submissionUncertain, control.pending, idleReason(this),
+      work.activity, work.blocked, this.restartInventoryUnresolved,
+      config.uncertain, this.restartConfigurationUnsettled,
+      recovery.connectedReference, recovery.code === 'RECOVERY_SAVE_FAILED',
+      this.references.capable, this.references.prepared]);
+  }
+  private get restartConfigurationUnsettled() {
+    const { config } = this.control;
+    return !!config.plan || Object.entries(config.draft).some(([key, value]) =>
+      !same(value, config.settings?.[key as keyof typeof config.draft]));
   }
   retireTab(changed: () => void) {
     this.onChanged = changed;
@@ -277,17 +289,22 @@ export class RunnerSession {
     this.tabIdentity.observe(undefined, this.installationRoot, this.control.snapshot);
     this.update({ closing: true });
   }
-  verifyReusable() { return this.verifyIdle(false); }
-  verifyRestart() { return this.verifyIdle(true); }
-  private async verifyIdle(preserveDraft: boolean) {
+  verifyReusable(blocked?: () => void) { return this.verifyIdle(false, blocked); }
+  verifyRestart(blocked?: () => void) { return this.verifyIdle(true, blocked); }
+  private async verifyIdle(preserveDraft: boolean, blocked?: () => void) {
+    const checkIdle = () => {
+      const idle = this.safeIdle(preserveDraft);
+      if (!idle) blocked?.();
+      return idle;
+    };
     await this.control.fresh(true);
-    if (!this.safeIdle(preserveDraft)) return false;
+    if (!checkIdle()) return false;
     if (preserveDraft) await this.control.work.refreshInventory();
-    if (!this.safeIdle(preserveDraft)) return false;
+    if (!checkIdle()) return false;
     const retainedWithoutFileAccess = preserveDraft && this.retainedWorkloadSettled
       && commandNamed(this.control.snapshot, '/files')?.enabled === false;
     if (!retainedWithoutFileAccess) await this.references.verifyAssignment();
-    return this.safeIdle(preserveDraft);
+    return checkIdle();
   }
   constructor(tab: RunnerTabRecord | Pick<RunnerTabRecord, 'installationRoot'>,
     private onChanged: () => boolean | void, restored = false, catalogs?: RunnerOptionCatalogs,
@@ -488,8 +505,7 @@ export class RunnerSession {
       || control.pending || control.config.busy || control.config.uncertain || control.work.busy
       || control.work.blocked && !(retained && control.work.activity === 'attention')
       || !this.references.capable || this.references.prepared) return false;
-    if (control.config.plan || Object.entries(control.config.draft).some(([key, value]) =>
-      !same(value, control.config.settings?.[key as keyof typeof control.config.draft]))) return false;
+    if (this.restartConfigurationUnsettled) return false;
     const { execution, attention } = observation;
     if (!retained) {
       if (preserveDraft && (execution.lifecycle_state !== 'INTERACTIVE_READY' || execution.owned_execution_alive
@@ -1230,16 +1246,23 @@ export class RunnerSessions {
     return { id, name: session.view.name || 'Runner',
       ready: () => !owns() || session.restartReady || unavailable(),
       revalidation: () => JSON.stringify([owns(), session.restartObservation]),
-      restart: async () => {
+      restart: async blocked => {
+        const unconfirmed: RestartProblem = { state: 'unconfirmed', detail: msg('restart.unavailable') };
         if (!owns()) return 'removed';
-        if (unavailable()) return { state: 'unconfirmed', detail: msg('restart.unavailable') };
+        if (unavailable()) return unconfirmed;
         let verified = false;
-        try { verified = await session.verifyRestart(); } catch { /* Uncertain release defers an owned restart. */ }
+        try { verified = await session.verifyRestart(blocked); } catch { /* Uncertain release defers an owned restart. */ }
         if (!owns()) return 'removed';
-        if (!verified || !session.restartReady) return 'pending';
+        if (unavailable()) return unconfirmed;
+        if (!verified) return 'pending';
+        if (!session.restartReady) { blocked(); return 'pending'; }
         await session.control.recovery.refreshConnected();
         if (!owns()) return 'removed';
-        if (!session.restartReady || session.control.recovery.code === 'RECOVERY_SAVE_FAILED') return 'pending';
+        if (unavailable()) return unconfirmed;
+        if (!session.restartReady || session.control.recovery.code === 'RECOVERY_SAVE_FAILED') {
+          blocked();
+          return 'pending';
+        }
         return this.replaceForRestart(id, session);
       } };
   }

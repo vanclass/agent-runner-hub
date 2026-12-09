@@ -9,8 +9,9 @@ export type RestartTarget = Readonly<{
   name: string;
   ready: () => boolean;
   revalidation?: () => string;
-  restart: () => Promise<RestartOutcome>;
+  restart: (blocked: () => void) => Promise<RestartOutcome>;
 }>;
+type RestartObservation = { ready: boolean; key?: string };
 type RestartItem = { id: string; name: string; target?: RestartTarget;
   state: Exclude<RestartOutcome, object> | RestartProblem['state'] | 'running' | 'cancelled'; detail?: HubText;
   waiting?: { key?: string }; wasReady?: boolean; globalRequest?: number };
@@ -96,25 +97,30 @@ export class RunnerRestarts {
       const target = item.target;
       if (item.state !== 'pending' || !target) continue;
       const ready = target.ready(), observation = target.revalidation?.();
-      const becameReady = !observation && item.wasReady === false && ready;
+      const becameReady = item.wasReady === false && ready;
       item.wasReady = ready;
       if (!ready || item.waiting && !becameReady && observation === item.waiting.key) continue;
       item.state = 'running';
-      void this.run(item, target);
+      void this.run(item, target, { ready, key: observation });
     }
   }
-  private async run(item: RestartItem, target: RestartTarget) {
+  private async run(item: RestartItem, target: RestartTarget, attempted: RestartObservation) {
+    let blockedAt: RestartObservation | undefined;
     this.changed();
     try {
-      const outcome = await target.restart();
+      const outcome = await target.restart(() => {
+        blockedAt ??= { ready: target.ready(), key: target.revalidation?.() };
+      });
       if (typeof outcome === 'string') item.state = outcome;
       else { item.state = outcome.state; item.detail = immutableDetail(outcome.detail); }
     }
     catch (reason) { item.state = 'failed'; item.detail = immutableDetail(errorText(reason)); }
     if (item.state === 'pending') {
-      // Verification's own receipts must not re-admit the same unchanged context.
-      item.waiting = { key: target.revalidation?.() };
-      item.wasReady = target.ready();
+      // Compare with the check that deferred, or the attempt's inputs if inspection failed.
+      // Settlement can arrive before the pending outcome reaches the scheduler.
+      const observed = blockedAt ?? attempted;
+      item.waiting = { key: observed.key };
+      item.wasReady = observed.ready;
     } else item.target = undefined;
     if (!this.disposed) { this.changed(); this.observe(); }
   }

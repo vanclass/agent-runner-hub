@@ -249,6 +249,14 @@ mounted sidebar and Quick Settings values are observed independently. A second
 successful TaskRun must use the original tab, PTY session and control generation.
 Select it with `--case task-interrupt-resume --runner-root <installed-root> --task-target <fixture-project>`.
 
+The background Windows [deferred global restart case](../../tests/native/webdriver/task-deferred-restart.mjs)
+uses an installed Runner and a disposable local Task Run Project. It schedules
+one global restart during owned execution, then checks the original Work
+completion, original PTY exit, same-tab replacement, retained draft and terminal
+output, and retirement of the restart operation. Select
+`--case task-deferred-global-restart --runner-root <installed-root>`.
+The case requires an installation without external Task settlement notifications.
+
 [`issue-sidebar-lifecycle`](../../tests/native/webdriver/issue-sidebar-lifecycle.mjs)
 uses the background Windows WebView2 path to correlate the sidebar row and computed
 accessible marker with authentic Local Control observations. The case stages the

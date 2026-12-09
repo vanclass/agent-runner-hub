@@ -390,7 +390,7 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
       const { RunnerRestarts } = await import('/src/hub/RunnerRestarts.ts');
       let calls = 0, ready = true;
       const r = new RunnerRestarts(() => r.observe());
-      r.request([{ id: 'eligible', name: 'eligible', ready: () => ready, restart: async () => {
+      r.request([{ id: 'eligible', name: 'eligible', ready: () => ready, revalidation: () => 'unchanged', restart: async () => {
         if (++calls === 8) r.dispose(); // Bound the regression probe even on the broken scheduler.
         return 'pending';
       } }]);
@@ -507,6 +507,25 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
       });
     }
   }
+
+  test('global restart settles an original Runner that disconnects during verification', async ({ page }) => {
+    await owner(page);
+    await page.evaluate(() => {
+      const [s] = window.__originals, fixture = window.__nativeFixture;
+      const fresh = s.control.fresh.bind(s.control);
+      s.control.fresh = async (...args) => {
+        const ready = await fresh(...args);
+        fixture.sessions.get('pty-1').control.state = 'disconnected';
+        await fixture.publish('pty-1');
+        return ready;
+      };
+      window.__restartOwner.restartAll();
+    });
+    await expect.poll(async () => (await snapshot(page)).unconfirmed).toBe(1);
+    expect(await page.evaluate(() => window.__nativeFixture.count())).toBe(1);
+    expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual([]);
+    await cleanup(page);
+  });
 
   test('global restart unresolved native inventory stays single flight and the UI stays responsive', async ({ page }) => {
     await owner(page);
@@ -804,7 +823,7 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
     });
   }
 
-  for (const mode of ['direct-run', 'task-run', 'issue-run']) {
+  for (const mode of ['direct-run', 'pure-direct-run', 'task-run', 'issue-run']) {
     test(`global restart waits for authoritative whole ${mode} settlement and safe release`, async ({ page }) => {
       await owner(page, 2);
       await page.evaluate(async mode => {
@@ -816,7 +835,6 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
       }, mode);
       await expect.poll(async () => (await snapshot(page)).restarted).toBe(1);
       expect((await snapshot(page)).pending).toBe(1);
-      expect(await page.evaluate(() => window.__restartOwner.restartAll())).toBe(true);
       await page.evaluate(async () => {
         const s = window.__originals[0], f = window.__nativeFixture.sessions.get(s.control.sessionId);
         // An intermediate Turn / TaskRun / IssueRun completion cannot settle the outer Work observation.
@@ -845,6 +863,78 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
       await cleanup(page);
     });
   }
+
+  test('one global restart replaces active Task Runners in either settlement order', async ({ page }) => {
+    await owner(page, 3);
+    const tabs = () => page.evaluate(() => window.__restartOwner.getSnapshot().map(({ id, name, createdOrder }) =>
+      ({ id, name, createdOrder })));
+    const originalTabs = await tabs();
+    await page.evaluate(async () => {
+      for (const s of window.__originals.slice(0, 2)) {
+        const f = window.__nativeFixture.sessions.get(s.control.sessionId);
+        f.feature.config.current.run_mode = 'task-run';
+        await s.control.fresh(); await s.control.work.submit('one Task Run');
+        f.control.observation.execution = { lifecycle_state: 'TASK_RUNNING', owned_execution_alive: true, workflow_kind: 'task-run' };
+        await s.control.fresh();
+      }
+      window.__restartOwner.restartAll();
+    });
+    const closed = () => page.evaluate(() => window.__nativeFixture.closed);
+    await expect.poll(closed).toEqual(['pty-3']);
+    const release = (index, signal) => page.evaluate(async ({ index, signal }) => {
+      const s = window.__originals[index], f = window.__nativeFixture.sessions.get(s.control.sessionId);
+      if (signal === 'work') { f.feature.mode = 'succeeded'; await s.control.work.refreshStatus(); }
+      else {
+        f.control.observation.execution = { lifecycle_state: 'INTERACTIVE_READY', owned_execution_alive: false, workflow_kind: '' };
+        await s.control.fresh();
+      }
+    }, { index, signal });
+    await release(0, 'work'); await release(1, 'control');
+    expect((await snapshot(page)).pending).toBe(2);
+    await release(0, 'control');
+    await expect.poll(closed).toEqual(['pty-3', 'pty-1']);
+    await release(1, 'work');
+    await expect.poll(closed).toEqual(['pty-3', 'pty-1', 'pty-2']);
+    await expect.poll(async () => (await snapshot(page)).restarted).toBe(3);
+    expect(await tabs()).toEqual(originalTabs);
+    expect((await snapshot(page)).pending).toBe(0);
+    await cleanup(page);
+  });
+
+  test('global restart retains Task Run release observed during verification', async ({ page }) => {
+    await owner(page);
+    await page.evaluate(async () => {
+      const [session] = window.__originals, f = window.__nativeFixture.sessions.get('pty-1');
+      f.feature.config.current.run_mode = 'task-run';
+      await session.control.fresh(); await session.control.work.submit('original Task Run');
+      f.control.observation.execution = { lifecycle_state: 'TASK_RUNNING', owned_execution_alive: true, workflow_kind: 'task-run' };
+      await session.control.fresh(); window.__restartOwner.restartAll();
+      const verify = session.verifyRestart.bind(session);
+      session.verifyRestart = async (...args) => {
+        session.verifyRestart = verify;
+        f.control.observation.execution.workflow_kind = 'task-run';
+        await session.control.fresh();
+        window.__blockedVerification = !await verify(...args);
+        await new Promise(resolve => { window.__releaseVerification = resolve; });
+        return !window.__blockedVerification;
+      };
+      f.feature.mode = 'succeeded'; await session.control.work.refreshStatus();
+      f.control.observation.execution = { lifecycle_state: 'INTERACTIVE_READY', owned_execution_alive: false, workflow_kind: '' };
+      await session.control.fresh();
+    });
+    await expect.poll(() => page.evaluate(() => window.__blockedVerification)).toBe(true);
+    await page.evaluate(async () => {
+      const [session] = window.__originals, f = window.__nativeFixture.sessions.get('pty-1');
+      f.control.observation.execution.workflow_kind = '';
+      await session.control.fresh();
+    });
+    expect(await page.evaluate(() => window.__originals[0].tabView.activity)).toBe('idle');
+    expect(await page.evaluate(() => window.__originals[0].restartReady)).toBe(true);
+    await page.evaluate(() => window.__releaseVerification());
+    await expect.poll(async () => (await snapshot(page)).restarted).toBe(1);
+    expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual(['pty-1']);
+    await cleanup(page);
+  });
 
   for (const reason of ['suspended', 'confirmation', 'unknown', 'attachment', 'config-unknown', 'work-unknown', 'incomplete', 'input-unknown', 'reference-unknown']) {
     test(`global restart keeps ${reason} pending while independent idle neighbor restarts`, async ({ page }) => {
@@ -1086,7 +1176,12 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
     await owner(page);
     await page.evaluate(async () => {
       const { RunnerSessions } = await import('/src/hub/RunnerSessions.ts');
+      const key = 'agent-runner-hub.workspace.v1';
+      const workspace = JSON.parse(localStorage.getItem(key));
       await window.__restartOwner.dispose();
+      // Seed the legacy record that migrates lastVerified into a presentation-only hint.
+      delete workspace.tabs[0].incidents;
+      localStorage.setItem(key, JSON.stringify(workspace));
       const o = window.__restartOwner = new RunnerSessions();
       o.setInstallation({ root: '/fixture/install', python: '/fixture/python' });
       const id = o.getSnapshot()[0].id, s = o.get(id);

@@ -325,15 +325,17 @@ export class RunnerPool {
       const { session } = member;
       member.restartPending = true;
       const owns = () => this.owns(member) && ['opening', 'preparing', 'pooled'].includes(member.state);
+      const ready = () => member.state === 'pooled' && session.restartReady && session.reusableIdle;
       targets.push({ id: 'pool:' + member.id, name: session.view.name || 'Runner',
-        ready: () => !owns() || member.state === 'pooled' && session.restartReady,
+        ready: () => !owns() || ready(),
         revalidation: () => JSON.stringify([owns(), member.state, session.restartObservation]),
-        restart: async () => {
+        restart: async blocked => {
           if (!owns()) return 'removed';
-          try {
-            if (!await session.verifyReusable() || !session.restartReady || !session.reusableIdle) return 'pending';
-          } catch { return 'pending'; }
+          let verified = false;
+          try { verified = await session.verifyReusable(blocked); } catch { /* Uncertain release defers an owned restart. */ }
           if (!owns()) return 'removed';
+          if (!verified) return 'pending';
+          if (!ready()) { blocked(); return 'pending'; }
           return this.restart(member);
         },
       });
