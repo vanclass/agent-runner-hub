@@ -1,6 +1,6 @@
 import { chooseAppPreference, openAppEntry } from './application-menu.mjs';
 import { mountedRunner } from '../native/webdriver/mounted-runner.mjs';
-import { tabAction } from './runner-tab-actions.mjs';
+import { openTabMenu, tabAction } from './runner-tab-actions.mjs';
 
 export function registerAutoRecovery({ test, expect, transport }) {
   const key = 'agent-runner-hub.workspace.v1';
@@ -613,6 +613,63 @@ export function registerAutoRecovery({ test, expect, transport }) {
     await expect(page.locator('.runner-output-diagnostic')).toContainText('RECOVERY_SAVE_FAILED');
     expect((await saved(page)).tabs[0].recovery).toEqual(legacy);
     expect(await calls(page)).toEqual([]);
+  });
+  for (const state of ['detached', 'detaching', 'recovering']) test(
+    `Recover Last Workload survives Hub reload from ${state} without startup adoption`, async ({ page }) => {
+    const exact = { ...contexts[2], observation: { terminal: false } };
+    const detachedRecovery = { reference: exact.reference, state };
+    const connected = { runMode: 'task-run', state: 'eligible', ...(state === 'detaching' && { reference: exact.reference }) };
+    await seed(page, [connected], { recoveryContexts: [exact] }, [{ detachedRecovery }]);
+    const initial = (await saved(page)).tabs[0];
+    const settled = { ...detachedRecovery, state: state === 'detaching' ? 'detached' : state };
+    await expect.poll(async () => (await saved(page)).tabs[0]).toMatchObject({
+      recovery: expect.objectContaining({ state: 'eligible' }), detachedRecovery: settled,
+    });
+    expect(await calls(page)).toEqual([]);
+    await page.reload();
+    const target = page.locator('.runner-row');
+    await expect(target.locator('.status-dot')).toHaveClass(/idle/);
+    expect((await saved(page)).tabs[0]).toMatchObject({ id: initial.id, installationRoot: initial.installationRoot,
+      detachedRecovery: settled });
+    expect(await calls(page)).toEqual([]);
+    await tabAction(target, 'recoverLast');
+    await expect.poll(() => calls(page)).toEqual([{ operation: 'recovery.recover', api_version: 1,
+      reference: exact.reference, connection_generation: 1 }]);
+    await expect.poll(async () => (await saved(page)).tabs[0].recovery?.reference).toEqual(exact.reference);
+    expect((await saved(page)).tabs[0].detachedRecovery).toBeUndefined();
+  });
+  for (const [disposition, terminal, authoritative, ownership, eligibility] of [
+    ['completed', true, true, 'available', 'ineligible'],
+    ['absent', false, false, 'unavailable', 'unknown'],
+    ['in_use', false, true, 'in_use', 'eligible'],
+    ['unverified', false, false, 'unavailable', 'unknown'],
+  ]) test(`Recover Last Workload withholds ${disposition} candidates`, async ({ page }) => {
+    const exact = { ...contexts[2], observation: { disposition, terminal, authoritative, ownership, eligibility } };
+    const detachedRecovery = { reference: exact.reference, state: 'detached' };
+    await seed(page, [undefined], { recoveryContexts: [exact] }, [{ detachedRecovery }]);
+    const target = page.locator('.runner-row');
+    await expect(target.locator('.status-dot')).toHaveClass(/idle/);
+    const menu = await openTabMenu(target);
+    await expect.poll(() => operations(page)).toContain('recovery.observe');
+    await expect(menu.locator('[data-context-item="recoverLast"]')).toHaveCount(0);
+    expect((await saved(page)).tabs[0].detachedRecovery).toEqual(detachedRecovery);
+    expect(await calls(page)).toEqual([]);
+  });
+  test('Recover Last Workload is superseded by an allocation, after a draft and rejected submission', async ({ page }) => {
+    const detachedRecovery = { reference: contexts[2].reference, state: 'detached' };
+    await seed(page, [undefined], { recoveryContexts: contexts, workMode: 'rejected-before-work' }, [{ detachedRecovery }]);
+    await page.locator('.runner-row .nav-row').click();
+    const draft = page.locator('textarea[data-instruction]');
+    await draft.fill('Unsent work');
+    expect((await saved(page)).tabs[0].detachedRecovery).toEqual(detachedRecovery);
+    await draft.press('Enter');
+    await expect.poll(() => page.evaluate(() => window.__nativeFixture.deliveredSets.length)).toBe(1);
+    await expect(page.locator('.runner-output-diagnostic')).toContainText('FIXTURE_TARGET_REQUIRED');
+    expect((await saved(page)).tabs[0].detachedRecovery).toEqual(detachedRecovery);
+    await page.evaluate(() => { window.__nativeFixture.sessions.get('pty-1').feature.mode = 'started'; });
+    await draft.fill('New work allocation');
+    await draft.press('Enter');
+    await expect.poll(async () => (await saved(page)).tabs[0].detachedRecovery).toBeUndefined();
   });
   test('connected recovery preserves four exact contexts and replays only in their original tabs', async ({ page }) => {
     await seed(page, restoreRecords, { recoveryContexts: contexts });

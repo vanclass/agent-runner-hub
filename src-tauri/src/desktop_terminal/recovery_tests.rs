@@ -3,10 +3,30 @@ use super::*;
 #[test]
 fn unavailable_full_observation_preserves_recovery_transport() {
     let mut p = capable();
-    let request = features::Request::Recovery(recovery::Request::Recover { api_version: 1, reference: reference() });
+    let request = features::Request::Recovery(recovery::Request::Recover {
+        api_version: 1, reference: reference(), connection_generation: None,
+    });
     assert!(p.snapshot.features.supports(&request));
     p.snapshot.observation = None; p.observed_at = None;
     assert!(p.feature_request(request, "private").is_ok());
+}
+
+#[test]
+fn explicit_workload_recovery_checks_native_connection_at_dispatch() {
+    let mut p = capable();
+    let reference = json!({"version":1,"family":"task-run","task_number":"7",
+        "task_workload_id":"retained","repository_namespace":"project-exact"});
+    let generation = p.snapshot.presentation_generation;
+    let request = |connection_generation| serde_json::from_value::<features::Request>(json!({
+        "feature":"recovery","request":{"operation":"recovery.recover","api_version":1,
+            "reference":reference,"connection_generation":connection_generation}
+    })).unwrap();
+    assert!(matches!(p.feature_request(request(generation + 1), "private"), Err("RECOVERY_CONNECTION_CHANGED")));
+    let wire: Value = serde_json::from_slice(&p.feature_request(request(generation), "private").unwrap()).unwrap();
+    assert_eq!(wire["operation"], "recovery.recover");
+    assert_eq!(wire["reference"], reference);
+    assert_eq!(wire["connection_id"], hello()["connection_id"]);
+    assert!(wire.get("connection_generation").is_none());
 }
 fn lifecycle(reference: recovery::Reference) -> Value {
     let mut result = packet(1, "accepted", "completed");
@@ -46,7 +66,7 @@ fn reference() -> recovery::Reference {
 
 #[test]
 fn recovery_discovery_preserves_only_safe_optional_evidence_codes() {
-    let request = recovery::Request::Recover { api_version: 1, reference: reference() };
+    let request = recovery::Request::Recover { api_version: 1, reference: reference(), connection_generation: None };
     let mut reply = packet(1, "rejected", "completed");
     reply["reference"] = serde_json::to_value(reference()).unwrap();
     reply["recovery_status"] = json!("unverified");
@@ -107,7 +127,9 @@ fn lifecycle_capability_is_additive_to_legacy_recovery() {
     assert_eq!(legacy.operations, vec!["recovery.reference", "recovery.recover"]);
     value["operations"] = json!(["recovery.recover"]);
     let recover_only = recovery::Capability::read(&value).unwrap();
-    assert!(recover_only.supports(&recovery::Request::Recover { api_version: 1, reference: reference() }));
+    assert!(recover_only.supports(&recovery::Request::Recover {
+        api_version: 1, reference: reference(), connection_generation: None,
+    }));
     assert!(!recover_only.supports(&recovery::Request::Current { api_version: 1 }));
 }
 #[test]
@@ -145,7 +167,9 @@ fn connected_capability_and_completed_direct_evidence_are_additive() {
     }
 }
 fn request() -> features::Request {
-    features::Request::Recovery(recovery::Request::Recover { api_version: 1, reference: reference() })
+    features::Request::Recovery(recovery::Request::Recover {
+        api_version: 1, reference: reference(), connection_generation: None,
+    })
 }
 #[test]
 fn lifecycle_accepts_family_owned_terminal_and_uncertain_results() {

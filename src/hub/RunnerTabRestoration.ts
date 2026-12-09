@@ -30,8 +30,8 @@ export class RunnerTabRestoration {
 
   initialize(recovery: RunnerRecovery, tab?: RunnerTabRecord) {
     const restore = this.restored && tab?.launchOnOpen === true;
-    recovery.restore(tab?.recovery, restore, tab?.retiredRecoveryTargets);
-    if (restore && !tab?.recovery && tab?.recoveryHint?.workflowKind
+    recovery.restore(tab?.recovery, restore, tab?.retiredRecoveryTargets, tab?.detachedRecovery);
+    if (restore && !tab?.recovery && !tab?.detachedRecovery && tab?.recoveryHint?.workflowKind
       && !recovery.retiredTargets.has('legacy')) recovery.legacy();
   }
 

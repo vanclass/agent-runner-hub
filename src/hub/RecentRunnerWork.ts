@@ -1,7 +1,7 @@
 import type { RunnerControl, RunnerObservation } from './runnerControl';
 import type { RecoveryReference } from './RunnerRecovery';
 import { same } from './runnerConfigContract';
-import { isInputAttempt, workKey, workStartOrder, type WorkAttempt, type WorkObservation } from './runnerWork';
+import { allocatedWork, isInputAttempt, workKey, workStartOrder, type WorkAttempt, type WorkObservation } from './runnerWork';
 import type { ExportSelection, Target } from './workloadManagement';
 
 type WorkEvidence = Pick<RunnerControl, 'work' | 'snapshot' | 'observationFresh' | 'recovery' | 'sessionId' | 'typedRun'>;
@@ -77,19 +77,6 @@ function exportSelection(work: WorkObservation, reference?: RecoveryReference,
   }
 }
 
-function allocated(work: WorkObservation) {
-  if (work.admission !== 'admitted' || !work.work_id?.id.trim()) return false;
-  const id = work.work_id;
-  switch (work.run_mode) {
-    case 'task-run': return id.kind === 'task';
-    case 'issue-run': return id.kind === 'issue';
-    case 'direct-run':
-    case 'pure-direct-run': return id.kind === 'direct_turn';
-    case 'subagent-run': return id.kind === 'subagent_turn' && !!id.role_id?.trim() && !!id.workload_name?.trim();
-    default: return false;
-  }
-}
-
 export class RecentRunnerWork {
   private readonly tabs = new Map<string, Recent>();
   private readonly allocationOrder = new WeakMap<WorkAttempt, number>();
@@ -118,7 +105,7 @@ export class RecentRunnerWork {
     if (attempt.notSent || isInputAttempt(attempt)
       || attempt.identity.session !== control.sessionId
       || attempt.identity.generation !== control.snapshot.features?.generation) return 0;
-    if (!allocated(work) && !control.work.hasConfirmedStart(attempt)) return 0;
+    if (!allocatedWork(work) && !control.work.hasConfirmedStart(attempt)) return 0;
     // Updates and later starts keep the allocation's original place in this connection.
     const order = this.allocationOrder.get(attempt) ?? workStartOrder(work);
     this.allocationOrder.set(attempt, order);

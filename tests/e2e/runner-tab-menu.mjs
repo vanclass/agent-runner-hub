@@ -1,4 +1,5 @@
 import { activeFixtureSession, openTabMenu, tabAction } from './runner-tab-actions.mjs';
+import { drop } from './composer-attachments.mjs';
 
 export function registerRunnerTabMenu({ test, expect, transport, configure, create }) {
   const row = (page, index = 0) => page.locator('.runner-row').nth(index);
@@ -55,9 +56,40 @@ export function registerRunnerTabMenu({ test, expect, transport, configure, crea
       c.features.workloadDetach = { version: 1, operations: ['workload.detach.inspect', 'workload.detach'],
         run_modes: ['task-run', 'issue-run'] };
       const selection = { run_mode: mode, workload_id: mode === 'task-run' ? 'workload-1' : 'ir-7', claim_id: 'opaque/+ claim' };
-      const fixture = window.__detach = { calls: [], available, selection };
+      const reference = mode === 'task-run'
+        ? { version: 1, family: mode, repository_namespace: 'project-exact', task_number: '7', task_workload_id: selection.workload_id }
+        : { version: 1, family: mode, issue_run_id: selection.workload_id, created_by_runner_session_id: 'origin',
+          creation_provenance_digest: 'a'.repeat(64) };
+      c.features.recovery = { version: 1, operations: ['recovery.current', 'recovery.observe', 'recovery.recover'],
+        connected_version: 1, eligibility_version: 1, lifecycle_version: 1,
+        connected_run_modes: ['task-run', 'issue-run'], families: ['task-run', 'issue-run'] };
+      const fixture = window.__detach = { calls: [], recovery: [], available, selection, reference, connected: true };
+      const lifecycle = { reference, run_mode: mode, lifecycle_version: 1, authoritative: true,
+        ownership: 'available', disposition: 'suspended', terminal: false, eligibility: 'eligible' };
+      fixture.connectedResult = () => ({ connected_version: 1, run_mode: mode,
+        reference_status: fixture.connected ? 'present' : 'absent', reference: fixture.connected ? reference : null,
+        lifecycle: fixture.connected ? lifecycle : null });
       const invoke = window.__TAURI_INTERNALS__.invoke;
       window.__TAURI_INTERNALS__.invoke = async (operation, args) => {
+        if (operation === 'runner_feature' && args.id === id && args.request.feature === 'recovery') {
+          const request = args.request.request;
+          fixture.recovery.push(request);
+          const uncertain = request.operation === 'recovery.recover' && fixture.uncertainRecovery;
+          const reply = request.operation === 'recovery.current' ? fixture.connectedResult()
+            : request.operation === 'recovery.observe' ? { ...lifecycle, ...fixture.eligibility }
+            : { reference, run_mode: mode, recovery_status: uncertain ? 'partial' : 'recovered', outcome_unknown: !!uncertain };
+          if (request.operation === 'recovery.recover' && !uncertain) {
+            fixture.connected = true;
+            c.activity = 'suspended';
+            c.observation.commands.find(command => command.text === '/resume').enabled = true;
+            f.notify(id, 'recovery.changed', fixture.connectedResult());
+          }
+          const response = { id: 5000 + fixture.recovery.length, feature: 'recovery', operation: request.operation,
+            admission: 'queued', state: uncertain ? 'outcome-unknown' : 'accepted', phase: 'completed', reply };
+          c.features.results.push(response);
+          await f.publish(id);
+          return { state: 'submitted', id: response.id, generation: c.features.generation };
+        }
         if (operation !== 'runner_feature' || args.request.feature !== 'workload_detach') return invoke(operation, args);
         const request = args.request.request;
         fixture.calls.push({ id: args.id, request });
@@ -75,7 +107,7 @@ export function registerRunnerTabMenu({ test, expect, transport, configure, crea
     }, { mode, available });
   }
 
-  for (const [mode, outcome] of [['task-run', 'detached'], ['issue-run', 'not_detached'], ['issue-run', 'unknown']])
+  for (const [mode, outcome] of [['task-run', 'detached'], ['issue-run', 'detached'], ['issue-run', 'not_detached'], ['issue-run', 'unknown']])
     test(`Runner tab menu detach presents ${outcome} for ${mode} only after completion`, async ({ page }) => {
       const id = await setup(page, 2), target = row(page), neighbor = row(page, 1);
       const selection = await installDetach(page, mode);
@@ -94,17 +126,31 @@ export function registerRunnerTabMenu({ test, expect, transport, configure, crea
       await expect(neighbor.locator('.nav-row')).toHaveAttribute('aria-current', 'page');
       await target.locator('.nav-row').click();
       await expect(page.locator('.quick-feedback')).toHaveText('Detaching workload…');
-      await page.evaluate(async outcome => {
+      await page.evaluate(async ({ outcome, mode }) => {
         const id = window.__tabMenuTarget, f = window.__nativeFixture, c = f.sessions.get(id).control;
+        const fixture = window.__detach;
+        const release = () => {
+          fixture.connected = false;
+          c.activity = 'idle';
+          f.notify(id, 'recovery.changed', fixture.connectedResult());
+        };
+        if (outcome === 'detached' && mode === 'task-run') release();
         const reply = { selection: window.__detach.selection, detach_status: outcome, outcome_unknown: outcome === 'unknown',
           owner_status: outcome === 'detached' ? 'SUCCESS' : 'REJECTED', recommended_next_action: 'Inspect current status.' };
         Object.assign(c.features.results.find(r => r.operation === 'workload.detach'), { phase: 'completed', reply,
           state: outcome === 'detached' ? 'accepted' : outcome === 'unknown' ? 'outcome-unknown' : 'rejected',
           code: outcome === 'not_detached' ? 'DETACH_BINDING_CHANGED' : null });
         await f.publish(id);
-      }, outcome);
+      }, { outcome, mode });
       const expected = { detached: 'Workload detached.', not_detached: 'DETACH_BINDING_CHANGED', unknown: 'Detach outcome is unknown.' };
       await expect(page.locator('.quick-feedback')).toContainText(expected[outcome]);
+      if (outcome === 'detached' && mode === 'issue-run') await page.evaluate(async () => {
+        const id = window.__tabMenuTarget, f = window.__nativeFixture, fixture = window.__detach;
+        fixture.connected = false;
+        f.sessions.get(id).control.activity = 'idle';
+        f.notify(id, 'recovery.changed', fixture.connectedResult());
+        await f.publish(id);
+      });
       expect(await calls()).toHaveLength(2);
       if (outcome === 'unknown') {
         const setAvailability = available => page.evaluate(available => {
@@ -132,11 +178,45 @@ export function registerRunnerTabMenu({ test, expect, transport, configure, crea
         await expect(feedback).toHaveText('Detaching workload…');
       }
       if (outcome === 'detached') {
-        const instruction = 'Independent work after detach';
+        const saved = () => page.evaluate(() => {
+          const workspace = JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1'));
+          return { tab: workspace.tabs[0], reference: window.__detach.reference };
+        });
+        const { reference } = await saved();
+        await expect.poll(async () => (await saved()).tab.detachedRecovery).toEqual({ reference, state: 'detached' });
+        expect((await saved()).tab.recovery?.reference).toBeUndefined();
+        const instruction = 'Unsent draft during manual recovery';
         await draft(page).fill(instruction);
-        await draft(page).press('Enter');
-        await expect.poll(() => page.evaluate(() => window.__nativeFixture.deliveredSets))
-          .toEqual([{ id, instruction, ids: [] }]);
+        await drop(page, ['/fixture/retained.txt']);
+        await expect(page.getByText('retained.txt', { exact: true })).toBeVisible();
+        if (mode === 'issue-run') {
+          const menu = await openTabMenu(target);
+          const action = menu.locator('[data-context-item="recoverLast"]');
+          await expect(action).toBeVisible();
+          await page.evaluate(() => { window.__detach.eligibility = { ownership: 'in_use', disposition: 'in_use' }; });
+          await action.click();
+          await expect(page.locator('.quick-feedback')).toContainText('no longer verified');
+          expect(await page.evaluate(() => window.__detach.recovery.some(request => request.operation === 'recovery.recover'))).toBe(false);
+          await page.evaluate(() => { delete window.__detach.eligibility; });
+        } else {
+          await page.evaluate(() => { window.__detach.uncertainRecovery = true; });
+          await tabAction(target, 'recoverLast');
+          await expect(page.locator('.quick-feedback')).toContainText('Recovery outcome is unknown');
+          expect((await saved()).tab.detachedRecovery).toEqual({ reference, state: 'recovering' });
+          await page.evaluate(() => { window.__detach.uncertainRecovery = false; });
+        }
+        await neighbor.locator('.nav-row').click();
+        await tabAction(target, 'recoverLast');
+        await expect.poll(async () => (await saved()).tab.recovery?.reference).toEqual(reference);
+        expect((await saved()).tab.detachedRecovery).toBeUndefined();
+        await expect(neighbor.locator('.nav-row')).toHaveAttribute('aria-current', 'page');
+        await target.locator('.nav-row').click();
+        await expect(draft(page)).toHaveValue(instruction);
+        await expect(page.getByText('retained.txt', { exact: true })).toBeVisible();
+        await expect(target.locator('.status-dot')).toHaveClass(/suspended/);
+        expect(await commandLog(page)).toEqual([]);
+        await tabAction(target, 'resume');
+        await expect.poll(() => commandLog(page)).toEqual([{ id, command: '/resume' }]);
       }
     });
 
@@ -188,6 +268,30 @@ export function registerRunnerTabMenu({ test, expect, transport, configure, crea
     await page.getByRole('dialog', { name: 'Detach Workload' }).getByRole('button', { name: 'Detach Workload' }).click();
     await expect(page.locator('.quick-feedback')).toContainText('Runner connection changed');
     expect((await calls()).map(call => call.request.operation)).toEqual(Array(3).fill('workload.detach.inspect'));
+  });
+
+  test('Runner tab menu detach keeps the connected reference when the workspace is unwritable', async ({ page }) => {
+    await setup(page);
+    const target = row(page);
+    await installDetach(page, 'task-run');
+    await page.evaluate(() => {
+      const set = Storage.prototype.setItem;
+      Storage.prototype.setItem = function (key, value) {
+        if (key === 'agent-runner-hub.workspace.v1' && JSON.parse(value).tabs.some(tab => tab.detachedRecovery))
+          throw new Error('Workspace write failed');
+        return set.call(this, key, value);
+      };
+    });
+    await tabAction(target, 'detach');
+    await page.getByRole('dialog', { name: 'Detach Workload' }).getByRole('button', { name: 'Detach Workload' }).click();
+    await expect(page.locator('.quick-feedback')).toContainText('RECOVERY_SAVE_FAILED');
+    expect(await page.evaluate(() => window.__detach.calls.map(({ request }) => request.operation)))
+      .toEqual(['workload.detach.inspect']);
+    const [tab, reference] = await page.evaluate(() => [
+      JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).tabs[0], window.__detach.reference,
+    ]);
+    expect(tab.recovery.reference).toEqual(reference);
+    expect(tab.detachedRecovery).toBeUndefined();
   });
 
   test('Runner tab menu binds Interrupt and Resume to the background tab and its work context', async ({ page }) => {

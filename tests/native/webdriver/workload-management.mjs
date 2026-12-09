@@ -12,7 +12,7 @@ import { mountedRunner } from './mounted-runner.mjs';
 import { readyHub } from './probe.mjs';
 import { workSubmissions } from './runner-observations.mjs';
 import { ownedConnection, visibleConnection } from './runner-flow.mjs';
-import { recoverExactInTab, verifyTabDetach } from './runner-tab-menu.mjs';
+import { detachedHubReadiness, recoverExactInTab, recoverLastAfterRestart, recoverLastInTab, verifyTabDetach } from './runner-tab-menu.mjs';
 
 const exec = promisify(execFile);
 const label = 'workload-management';
@@ -930,7 +930,7 @@ async function selectedIssueRecovery({ hub, root, open, record }) {
 
 async function verifyIssueDetachAndRecover(hub, root, tab, record, secondFixture) {
   const exact = ({ recovery_readiness: readiness }) => {
-    if (!readiness?.reference)
+    if (!readiness?.reference || readiness.disposition !== 'suspended' || readiness.ownership !== 'available')
       throw new BlockedPrerequisite('The installed Runner did not expose an eligible Issue recovery reference. '
         + JSON.stringify(readiness));
     return readiness.reference;
@@ -950,11 +950,13 @@ async function verifyIssueDetachAndRecover(hub, root, tab, record, secondFixture
     return label?.split(' · ').at(-1);
   };
   assert.equal(await exportLabel(), record.original);
-  await recoverExactInTab(hub, root, exact(record));
+  await recoverLastInTab(hub, root, exact(record));
   await verifyTabDetach(hub, root, record.original);
   await recoverExactInTab(hub, root, exact(next));
   assert.equal(await exportLabel(), next.original);
-  return { detached, recovered: record.original, newer: next.original };
+  const restartDetach = await verifyTabDetach(hub, root, next.original);
+  return { detached: restartDetach, originalDetach: detached, restartReference: exact(next),
+    recovered: record.original, newer: next.original };
 }
 
 function verifyReissueResult(record, reply, observation, banner) {
@@ -1064,13 +1066,15 @@ export const workloadActionsCase = (root, id = 'workload-actions', exportProbe) 
     if ((await fixtureOperation('check-settlement-notifications')).configured)
       throw new BlockedPrerequisite('Settle could send through the installed Runner Telegram integration.');
   }
+  const ready = async browser => {
+    await workloadManagementCase(root).ready(browser);
+    if (id === 'workload-actions') await verifySettlementIsolation();
+  };
   return defineNativeCase({
   id,
   presentation: 'background', configuredRunnerProfile: true,
-  async ready(browser) {
-    await workloadManagementCase(root).ready(browser);
-    if (id === 'workload-actions') await verifySettlementIsolation();
-  },
+  ...(secondFixture && { afterRestart: (browser, before) => recoverLastAfterRestart(browser, root, before) }),
+  ready: secondFixture ? detachedHubReadiness(ready) : ready,
   async afterOwnedExit() {
     if (secondFixture) await secondFixture('cleanup-actions');
     if (seedStarted) return fixtureOperation('cleanup-actions', ...(fresh ? [fresh] : []));

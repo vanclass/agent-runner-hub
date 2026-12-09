@@ -1,5 +1,5 @@
 import { errorText, msg } from './i18n';
-import { autoResumeOff, controlTiming, type DetachInspection } from './runnerControl';
+import { autoResumeOff, controlTiming, detachOutcome, type DetachInspection } from './runnerControl';
 import { record, same } from './runnerConfigContract';
 import { publishedAutoResumeResult } from './RunnerQuickConfig';
 import type { RunnerSession } from './RunnerSessions';
@@ -33,12 +33,13 @@ export async function detachTabWork(session: RunnerSession, inspection: DetachIn
   const detail = [result?.code || reply?.owner_status || (!('result' in delivery) ? delivery.detail : undefined),
     reply?.failed_step ?? reply?.step, reply?.actual_result, reply?.recommended_next_action]
     .filter((value): value is string => typeof value === 'string' && !!value).join(' · ');
-  const completed = result?.phase === 'completed' && reply?.outcome_unknown === false && same(reply.selection, selection);
-  if (completed && result.state === 'accepted' && reply.detach_status === 'detached' && reply.owner_status === 'SUCCESS')
+  const outcome = detachOutcome(delivery, selection);
+  if (outcome === 'detached' && control.recovery.code === 'RECOVERY_SAVE_FAILED')
+    return quick.showCommandDetail(session.recoveryFailureDetail ?? msg('tabMenu.detachUnknown'));
+  if (outcome === 'detached')
     return quick.showCommandDetail(msg('tabMenu.detached'));
   const notSent = !('result' in delivery) && delivery.state === 'not-sent';
-  if ((completed && reply.detach_status === 'not_detached') || result?.admission === 'rejected'
-    || result?.state === 'not-sent' || notSent) {
+  if (outcome === 'rejected') {
     return quick.showCommandDetail(detail ? msg('tabMenu.detachFailedDetail', { detail })
       : (notSent && delivery.detail) || msg('tabMenu.detachFailed'));
   }

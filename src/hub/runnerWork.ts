@@ -41,6 +41,19 @@ export function workStartOrder(work: WorkObservation) {
   return work.started_event_id || work.event_id;
 }
 
+export function allocatedWork(work: WorkObservation) {
+  if (work.admission !== 'admitted' || !work.work_id?.id.trim()) return false;
+  const id = work.work_id;
+  switch (work.run_mode) {
+    case 'task-run': return id.kind === 'task';
+    case 'issue-run': return id.kind === 'issue';
+    case 'direct-run':
+    case 'pure-direct-run': return id.kind === 'direct_turn';
+    case 'subagent-run': return id.kind === 'subagent_turn' && !!id.role_id?.trim() && !!id.workload_name?.trim();
+    default: return false;
+  }
+}
+
 function successfulWork(work?: WorkObservation) {
   return work?.terminal === true && work.state === 'succeeded' && work.outcome === 'succeeded';
 }
@@ -216,6 +229,11 @@ export class RunnerWork {
   }
   hasLiveObservation(attempt: WorkAttempt) {
     return this.liveObservations.has(attempt);
+  }
+  get latestLiveAllocation() {
+    return this.latest(this.presentedAttempts.filter(attempt => !attempt.notSent && attempt.work
+      && same(attempt.identity, this.identity) && (attempt.instruction || this.hasLiveObservation(attempt))
+      && allocatedWork(attempt.work)), workStartOrder)?.work;
   }
   matchesAdmittedWork(mode: ConnectedRunMode, reference: RecoveryReference) {
     if (this.closed) return false;

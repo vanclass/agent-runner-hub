@@ -422,6 +422,10 @@ impl Protocol {
             if detach.connection_generation() != self.snapshot.presentation_generation) {
             return Err("DETACH_CONNECTION_CHANGED");
         }
+        if matches!(&request, features::Request::Recovery(recovery::Request::Recover { connection_generation: Some(generation), .. })
+            if *generation != self.snapshot.presentation_generation) {
+            return Err("RECOVERY_CONNECTION_CHANGED");
+        }
         if self.recovering_direct() && !(self.adopting_direct() && matches!(&request, features::Request::Interaction(_))) {
             return Err("Recovery handoff pending");
         }

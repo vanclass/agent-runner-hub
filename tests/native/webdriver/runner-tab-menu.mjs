@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { BlockedPrerequisite, defineNativeCase, UnverifiedObservation } from '../../../tools/native-probe/case.mjs';
 import { HubActions } from './hub-actions.mjs';
-import { readyInstalledHub, visibleConnection } from './runner-flow.mjs';
+import { readyInstalledHub, visibleConnection, watchObservations } from './runner-flow.mjs';
 import { executionReleased } from './runner-observations.mjs';
 
 export async function verifyTabDetach(hub, runnerRoot, workloadId) {
   const { browser, dom, tabs, terminal, observations } = hub;
   const original = await visibleConnection(browser, runnerRoot);
+  const priorReceipts = new Set(original.snapshot.features.results.map(result => result.id));
   if (original.snapshot.features.workloadDetach?.version !== 1)
     throw new BlockedPrerequisite('The installed Runner did not advertise workload_detach v1.');
   let retained = await terminal.buffer();
@@ -20,7 +21,8 @@ export async function verifyTabDetach(hub, runnerRoot, workloadId) {
   await tabs.openMenu(original.tab);
   await hub.wait(async () => {
     if (await dom.state(item)) return true;
-    const result = (await observations.snapshot(original)).features.results.find(r => r.operation === 'workload.detach.inspect');
+    const result = (await observations.snapshot(original)).features.results.find(r =>
+      r.operation === 'workload.detach.inspect' && !priorReceipts.has(r.id));
     if (result?.phase === 'completed' && result.reply?.available === false)
       throw new UnverifiedObservation('Runner reported detachment unavailable: ' + (result.code || 'no owner code'));
     return false;
@@ -30,7 +32,7 @@ export async function verifyTabDetach(hub, runnerRoot, workloadId) {
   await hub.wait(() => dom.state(confirm), 'Detach confirmation was absent');
   assert.equal((await dom.state(confirm)).text, 'Detach Workload');
   await dom.click(confirm);
-  return settleTabDetach(hub, original, retained, workloadId);
+  return settleTabDetach(hub, original, retained, workloadId, priorReceipts);
 }
 
 export async function recoverExactInTab(hub, runnerRoot, reference) {
@@ -56,12 +58,71 @@ export async function recoverExactInTab(hub, runnerRoot, reference) {
   }, 'Exact recovery did not bind the original Runner without starting work');
 }
 
-async function settleTabDetach(hub, connection, retained, workloadId) {
+export async function recoverLastInTab(hub, runnerRoot, reference) {
+  const { browser, tabs, dom, observations } = hub;
+  const connection = await visibleConnection(browser, runnerRoot);
+  const before = new Set(connection.snapshot.features.results.map(result => result.id));
+  await tabs.openMenu(connection.tab);
+  const item = '.hub-context-menu [data-context-item="recoverLast"]';
+  await hub.wait(() => dom.state(item), 'Runner did not offer Recover Last Workload for the detached suspension');
+  await dom.click(item);
+  let receipt, last;
+  await hub.wait(async () => {
+    const snapshot = await observations.snapshot(connection);
+    receipt ??= snapshot.features.results.find(r => r.operation === 'recovery.recover'
+      && r.phase === 'completed' && !before.has(r.id));
+    const state = await observations.active();
+    last = { activity: snapshot.activity, execution: snapshot.observation.execution.lifecycle_state,
+      connected: state?.connectedLifecycle?.disposition, receipt: receipt?.reply?.recovery_status };
+    if (!receipt || !state?.fresh || !state.connectedLifecycle) return false;
+    assert.equal(receipt.reply?.recovery_status, 'recovered', receipt.code);
+    assert.deepEqual(receipt.reply.reference, reference);
+    // The lifecycle observation can report in_use once this Runner holds the claim.
+    if (snapshot.activity !== 'suspended') return false;
+    assert.deepEqual(state.connectedLifecycle.reference, reference);
+    assert.equal(snapshot.observation.execution.owned_execution_alive, false);
+    assert.equal(snapshot.runnerSessionId, connection.snapshot.runnerSessionId);
+    assert.equal(snapshot.presentationGeneration, connection.snapshot.presentationGeneration);
+    assert.equal(await tabs.active(), connection.tab);
+    return true;
+  }, 'The original Runner did not reconnect its exact suspended workload').catch(error => {
+    throw new Error(error.message + ' ' + JSON.stringify(last), { cause: error });
+  });
+}
+
+export async function recoverLastAfterRestart(browser, runnerRoot, { detached, restartReference }) {
+  const hub = new HubActions(browser);
+  await hub.tabs.select(detached.tab);
+  const connection = await visibleConnection(browser, runnerRoot);
+  assert.equal(connection.tab, detached.tab);
+  assert.notEqual(connection.snapshot.runnerSessionId, detached.runnerSessionId);
+  assert.ok(executionReleased(connection.snapshot));
+  assert.equal(connection.snapshot.activity, 'idle');
+  assert.ok(!connection.snapshot.features.results.some(result => result.operation === 'recovery.recover'));
+  await recoverLastInTab(hub, runnerRoot, restartReference);
+  return { tab: connection.tab, exactReference: restartReference, idleOnOpen: true, manualRecovery: true };
+}
+
+export function detachedHubReadiness(initialize) {
+  let initialized = false;
+  return async browser => {
+    if (!initialized) {
+      await initialize(browser);
+      initialized = true;
+    } else {
+      await browser.waitUntil(() => browser.execute(() => document.readyState === 'complete'
+        && !!document.querySelector('.shell-body')), { timeoutMsg: 'Saved Hub workspace did not reopen' });
+      await watchObservations(browser);
+    }
+  };
+}
+
+async function settleTabDetach(hub, connection, retained, workloadId, priorReceipts) {
   const { tabs, terminal, observations } = hub;
   let snapshot, receipt;
   await hub.wait(async () => {
     snapshot = await observations.snapshot(connection);
-    receipt = snapshot.features.results.find(r => r.operation === 'workload.detach');
+    receipt = snapshot.features.results.find(r => r.operation === 'workload.detach' && !priorReceipts.has(r.id));
     if (receipt && ['failure', 'rejected', 'outcome-unknown', 'not-sent'].includes(receipt.state))
       throw new UnverifiedObservation('Runner detach did not confirm release: ' + (receipt.code || receipt.state));
     return receipt?.phase === 'completed' && receipt.reply?.detach_status === 'detached' && executionReleased(snapshot);
@@ -69,6 +130,7 @@ async function settleTabDetach(hub, connection, retained, workloadId) {
   assert.equal(receipt.reply.selection.workload_id, workloadId);
   assert.equal(receipt.reply.owner_status, 'SUCCESS');
   assert.equal(await tabs.active(), connection.tab);
+  assert.equal(snapshot.activity, 'idle');
   assert.equal(snapshot.runnerSessionId, connection.snapshot.runnerSessionId);
   assert.equal(snapshot.presentationGeneration, connection.snapshot.presentationGeneration);
   const before = connection.snapshot.observation, after = snapshot.observation;
@@ -85,7 +147,8 @@ async function settleTabDetach(hub, connection, retained, workloadId) {
   await hub.submit('runner');
   await hub.wait(async () => (await terminal.buffer()).full.split('/troubleshoot').length > helpCount,
     'Same Runner did not accept ordinary input');
-  return { tab: connection.tab, session: connection.session, requestId: receipt.id, workloadId };
+  return { tab: connection.tab, session: connection.session, runnerSessionId: snapshot.runnerSessionId,
+    requestId: receipt.id, workloadId };
 }
 
 export const runnerTabMenu = runnerRoot => defineNativeCase({

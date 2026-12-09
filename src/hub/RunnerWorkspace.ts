@@ -2,7 +2,7 @@ import { msg, errorText, HubError, type HubText } from './i18n';
 import { hubStorage } from './hubStorage';
 import { emptyPresentation, type NavigationPresentation, type RunMode } from './RunnerNavigation';
 import { runModes } from './runnerWork';
-import { recoveryRecord, type RecoveryRecord } from './RunnerRecovery';
+import { detachedRecovery, recoveryRecord, type DetachedRecovery, type RecoveryRecord } from './RunnerRecovery';
 import { statusIncidents, type StatusIncident } from './RunnerStatusNotifications';
 import { failureRecord, type RunnerFailure } from './RunnerTabRestoration';
 import { restoreWorkCompletionUrl, type WorkCompletionUrl } from './workCompletionUrl';
@@ -21,6 +21,7 @@ export type RunnerTabRecord = {
   lastVerified?: VerifiedContext;
   recoveryHint?: VerifiedContext;
   recovery?: RecoveryRecord;
+  detachedRecovery?: DetachedRecovery;
   failure?: RunnerFailure;
   incidents?: StatusIncident[];
   retiredRecoveryTargets?: string[];
@@ -51,6 +52,7 @@ function record(value: unknown): RunnerTabRecord | undefined {
   const incidents = statusIncidents(value.incidents);
   const failure = incidents === undefined ? failureRecord(value.failure) : undefined;
   const workCompletionUrl = restoreWorkCompletionUrl(value.workCompletionUrl);
+  const detached = detachedRecovery(value.detachedRecovery);
   const retiredRecoveryTargets = Array.isArray(value.retiredRecoveryTargets)
     ? [...new Set(value.retiredRecoveryTargets.filter((key): key is string => typeof key === 'string'))] : [];
   return { id: value.id, name: value.name, createdOrder: value.createdOrder as number,
@@ -59,6 +61,7 @@ function record(value: unknown): RunnerTabRecord | undefined {
     ...(incidents ? { incidents } : {}),
     ...(retiredRecoveryTargets.length ? { retiredRecoveryTargets } : {}),
     ...(workCompletionUrl ? { workCompletionUrl } : {}),
+    ...(detached ? { detachedRecovery: detached } : {}),
     ...(value.manualRecoveryRequired === true ? { manualRecoveryRequired: true as const } : {}),
     ...(lastVerified ? { lastVerified } : {}), ...(recoveryHint ? { recoveryHint } : {}),
     ...(value.recovery !== undefined ? { recovery: recoveryRecord(value.recovery) ?? { state: 'unverified' as const } } : {}) };

@@ -152,6 +152,7 @@ export function installRunnerTransport({ freshTarget, referenceOptions }, native
           currentCode: referenceOptions?.initialCurrent?.[id]?.code, control: {
           state: referenceOptions?.pendingStartups?.includes(id) ? 'connecting' : 'ready',
           runnerSessionId: id, activity: 'idle', observation: canonical(id), results: [],
+          presentationGeneration: opening,
           features: { generation: opening, results: [] },
           clipboardStaging: !!referenceOptions?.clipboard } });
         if (referenceOptions?.inputBeforeReady) {

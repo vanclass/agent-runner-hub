@@ -244,11 +244,12 @@ export class RunnerSession {
   }
   get tab() {
     if (!this.tabRecord) throw new Error('Hidden Runner has no workspace tab');
-    const { recovery: _prior, failure, incidents, retiredRecoveryTargets, ...tab } = this.tabRecord;
+    const { recovery: _prior, detachedRecovery: _detached, failure, incidents, retiredRecoveryTargets, ...tab } = this.tabRecord;
+    const { saved, lastDetached, retiredTargets } = this.control.recovery;
     return { ...tab,
       incidents: this.presentation.notifications.retained,
-      retiredRecoveryTargets: [...this.control.recovery.retiredTargets],
-      ...(this.control.recovery.saved ? { recovery: this.control.recovery.saved } : {}) };
+      retiredRecoveryTargets: [...retiredTargets],
+      ...(saved ? { recovery: saved } : {}), ...(lastDetached ? { detachedRecovery: lastDetached } : {}) };
   }
   get reusableIdle() { return !this.view.closing && this.idleForClose; }
   private get restartInventoryUnresolved() {
@@ -315,7 +316,7 @@ export class RunnerSession {
     this.replacementOutputPending = !!retainedPresentation;
     const record = 'id' in tab ? tab : undefined;
     if (record) {
-      const { recovery, failure, incidents, retiredRecoveryTargets, ...metadata } = record;
+      const { recovery, detachedRecovery, failure, incidents, retiredRecoveryTargets, ...metadata } = record;
       this.tabRecord = metadata;
     }
     this.restoration = new RunnerTabRestoration(restored);
@@ -761,6 +762,7 @@ export class RunnerSession {
 
   async submit(briefRun = false) {
     const text = this.view.draft ?? '';
+    if (this.control.recovery.explicitBusy) return this.submissionBlocked(new HubError(msg('runtime.entry.controlUnsettled')));
     if (!this.canCompose) { this.submissionBlocked(new HubError(msg('runtime.session.inputUnavailable'))); return; }
     const foreground = this.foregroundInteraction;
     if (!briefRun && (foreground || !text)) {

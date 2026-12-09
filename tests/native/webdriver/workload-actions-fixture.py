@@ -155,6 +155,29 @@ def seed(root, identity, *, include_settlement, project_only=False, recovery_acc
     return record
 
 
+def seed_issue_pause(issue_root, session_id):
+    from runner.issue_run.aggregate import claim_issue_run, release_issue_run_claim
+    from runner.issue_run.mutation import IssueRunMutationAuthority
+    from runner.issue_run.state_model import IssueRunUserPauseContext
+    from runner.issue_run.user_pause import IssueRunUserPauseService
+
+    claim, _ = claim_issue_run(issue_root, runner_session_id=session_id)
+    try:
+        owner_id = f"issue-run-mutation:{issue_root.name}"
+        with IssueRunMutationAuthority(issue_root, owner_id, claim) as mutation:
+            state = mutation.require_state(operation="seed_hub_pause")
+            action = asdict(state.front_end.action_authority)
+            pause = IssueRunUserPauseContext(
+                status="paused", request_id="hub-fixture-pause", operation_id="hub-fixture-operation",
+                operation="discussion", runner_session_id=session_id, claim_id=claim.claim_id,
+                lifecycle_stage=state.lifecycle.stage, lifecycle_status=state.lifecycle.status,
+                reserved_action=action, settled_action=action, settlement_kind="operation_boundary",
+            )
+            IssueRunUserPauseService._persist(mutation, state, pause)
+    finally:
+        release_issue_run_claim(issue_root, claim, reason="hub_fixture_paused")
+
+
 def seed_recover_warning(root, identity):
     from runner.workload_management.actions import WorkloadActionDiscovery
 
@@ -269,13 +292,19 @@ def run(root, identity, operation, args):
     if operation == "selected-actions":
         record = seed(root, identity, include_settlement=args == ["workload-actions"])
         if args == ["issue-tab-detach"]:
+            from runner.recovery.lifecycle import observe_lifecycle
             from runner.workload_management.actions import WorkloadActionDiscovery
 
-            rows, diagnostics, complete = WorkloadActionDiscovery(RunnerStoragePaths(root)).recover(
-                "issue_runs", None, None)
+            storage = RunnerStoragePaths(root)
+            seed_issue_pause(storage.resolve_issue_run_root(record["original"]), identity)
+            rows, diagnostics, complete = WorkloadActionDiscovery(storage).recover("issue_runs", None, None)
             candidate = next((row for row in rows if row["workload"]["identity"] == record["original"]), {})
+            reference = candidate.get("reference") if candidate.get("eligible") else None
+            lifecycle = observe_lifecycle(storage, reference) if reference else {}
             record["recovery_readiness"] = {
-                "reference": candidate.get("reference") if candidate.get("eligible") else None,
+                "reference": reference,
+                "disposition": lifecycle.get("disposition"),
+                "ownership": lifecycle.get("ownership"),
                 "unavailable": candidate.get("unavailable"),
                 "diagnostics": [item for item in diagnostics if record["original"] in item],
                 "complete": complete,

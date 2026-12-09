@@ -1,11 +1,13 @@
 import { useEffect, useId, useState } from 'react';
 import { ConfirmationDialog } from './ConfirmationDialog';
 import { HubContextMenu, type ContextMenuAnchor, type ContextMenuItem } from './HubContextMenu';
-import { t, type MessageKey } from './i18n';
+import { msg, t, type MessageKey } from './i18n';
 import type { RunnerSession, RunnerSessions } from './RunnerSessions';
 import { RunnerRecoveryConfirmation } from './RunnerRecoveryAction';
 import { detachTabWork, interruptContext, runTabWork, tabWorkActions } from './runnerTabWork';
 import type { DetachInspection } from './runnerControl';
+import { same } from './runnerConfigContract';
+import type { DetachedRecovery } from './RunnerRecovery';
 import { projectManagementAvailable } from './projectManagement';
 import { exportSelectionLabel, type ExportRequest } from './workloadManagement';
 
@@ -21,6 +23,7 @@ const icons = {
   pending: 'M6 6l12 12M18 6 6 18',
   running: 'M20 12a8 8 0 1 1-8-8',
   recover: 'M8 6H3v5m0 0a9 9 0 1 1 1 6M3 11l5-5',
+  recoverLast: 'M8 6H3v5m0 0a9 9 0 1 1 1 6M3 11l5-5',
   rename: 'm4 16-1 5 5-1L20 8l-4-4L4 16zm9-9 4 4',
   close: 'M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7',
 };
@@ -45,8 +48,15 @@ export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename,
 }) {
   const [confirmation, setConfirmation] = useState<Confirmation>();
   const [detach, setDetach] = useState<{ anchor: ContextMenuAnchor; inspection: DetachInspection }>();
+  const [manualRecovery, setManualRecovery] = useState<{
+    anchor: ContextMenuAnchor; candidate: DetachedRecovery; connection: string;
+  }>();
   const descriptionId = useId();
   const session = controls.get(id);
+  const candidate = session?.view.status === 'running' && session.control.recoveryIdle && !session.view.submitting
+    ? session.control.recovery.recoverableLast : undefined;
+  const authenticated = session?.control.authenticatedConnection;
+  const recoveryConnection = authenticated && JSON.stringify(authenticated);
   const connection = session?.control.detachConnection?.connectionGeneration;
   useEffect(() => {
     if (!anchor || !session || connection === undefined) return;
@@ -56,6 +66,14 @@ export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename,
     });
     return () => { open = false; };
   }, [anchor, session, connection]);
+  useEffect(() => {
+    if (!anchor || !session || !candidate || !recoveryConnection) return;
+    let open = true;
+    void session.control.recovery.inspectLast(candidate).then(available => {
+      if (open && available) setManualRecovery({ anchor, candidate, connection: recoveryConnection });
+    });
+    return () => { open = false; };
+  }, [anchor, session, candidate, recoveryConnection]);
   const closeConfirmation = () => setConfirmation(undefined);
   if (confirmation) {
     const { session, invoker } = confirmation;
@@ -102,6 +120,19 @@ export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename,
   if (session && detach?.anchor === anchor && session.control.canDetachInspected(detach.inspection))
     workItems.push(item('detach', 'tabMenu.detach', () =>
       setConfirmation({ kind: 'detach', session, inspection: detach.inspection, invoker: anchor.invoker })));
+  if (session && authenticated && candidate && manualRecovery?.anchor === anchor && manualRecovery.candidate === candidate
+    && manualRecovery.connection === recoveryConnection && restart !== 'running') {
+    const connection = authenticated;
+    workItems.push(item('recoverLast', 'tabMenu.recoverLast', () => {
+      const current = () => controls.get(id) === session && same(connection, session.control.authenticatedConnection);
+      if (!current() || !session.control.recoveryIdle || session.view.submitting) return;
+      session.quick.showCommandDetail(msg('tabMenu.recoveringLast'));
+      void session.control.recovery.recoverLast(candidate, connection.connectionGeneration, current, () =>
+        session.control.recoveryIdle && !session.view.submitting).then(detail => {
+        if (current()) session.quick.showCommandDetail(detail);
+      });
+    }));
+  }
   if (restart === 'ready') lifecycle.push(item('ready', 'tabMenu.restart', () => controls.restartRunner(id)));
   if (restart === 'deferred') lifecycle.push(item('deferred', 'tabMenu.scheduleRestart', () => controls.restartRunner(id)));
   if (restart === 'pending') lifecycle.push(item('pending', 'tabMenu.cancelRestart', () => controls.cancelRestart(id)));

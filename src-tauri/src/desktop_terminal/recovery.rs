@@ -47,7 +47,7 @@ pub enum Request {
     #[serde(rename = "recovery.reference")]
     Reference { api_version: u32, observation_id: String },
     #[serde(rename = "recovery.recover")]
-    Recover { api_version: u32, reference: Reference },
+    Recover { api_version: u32, reference: Reference, #[serde(skip_serializing)] connection_generation: Option<u64> },
     #[serde(rename = "recovery.adopt")]
     Adopt { api_version: u32, reference: Reference, #[serde(skip_serializing_if = "Option::is_none")] project: Option<super::workload_actions::Target> },
     #[serde(rename = "recovery.observe")]
@@ -74,7 +74,7 @@ impl Request {
                 },
             Self::Reference { api_version, observation_id } => *api_version == 1 && observation_id.split_once(':').is_some_and(|(origin, id)|
                 matches!(origin, "api" | "terminal") && !id.starts_with('0') && id.parse::<u64>().is_ok_and(|n| n > 0)),
-            Self::Recover { api_version, reference } | Self::Observe { api_version, reference } => *api_version == 1 && reference.valid(),
+            Self::Recover { api_version, reference, .. } | Self::Observe { api_version, reference } => *api_version == 1 && reference.valid(),
             Self::Current { api_version } => *api_version == 1,
         };
         if valid { Ok(()) } else { Err("INVALID_RECOVERY_REQUEST") }

@@ -11,7 +11,7 @@ import { readyInstalledHub, stopWatching, visibleConnection } from './runner-flo
 import { executionReleased, workSubmissions } from './runner-observations.mjs';
 import { interruptTask, reportOnly } from './task-interrupt-resume.mjs';
 import { additional, openManager, press, waitForAction, workloadFixture } from './workload-management.mjs';
-import { recoverExactInTab, verifyTabDetach } from './runner-tab-menu.mjs';
+import { detachedHubReadiness, recoverExactInTab, recoverLastAfterRestart, recoverLastInTab, verifyTabDetach } from './runner-tab-menu.mjs';
 
 const exec = promisify(execFile);
 const menu = '.hub-context-menu';
@@ -150,10 +150,12 @@ async function chooseTaskExport(hub, tab, expected, base, action) {
 export function recoveredTaskCrossProjectExport(runnerRoot, detach = false) {
   const fixtures = [workloadFixture(runnerRoot), workloadFixture(runnerRoot)];
   const archives = [];
+  const ready = browser => readyInstalledHub(browser, runnerRoot);
   return defineNativeCase({
     id: detach ? 'task-tab-detach' : 'recovered-cross-project-task-zip-export',
     presentation: 'background', configuredRunnerProfile: true,
-    ready: browser => readyInstalledHub(browser, runnerRoot),
+    ready: detach ? detachedHubReadiness(ready) : ready,
+    ...(detach && { afterRestart: (browser, before) => recoverLastAfterRestart(browser, runnerRoot, before) }),
     async afterOwnedExit() {
       for (const archive of archives) await fs.rm(archive, { force: true });
       for (const fixture of fixtures) await fixture('cleanup-actions');
@@ -210,13 +212,15 @@ async function verifyTaskDetachAndRecover(hub, root, records, archives) {
   archives.push(base);
   const { receipt } = await chooseTaskExport(hub, tab, original.project + ' #' + original.task, base);
   verifyZipOperation(receipt);
-  await recoverExactInTab(hub, root, reference);
+  await recoverLastInTab(hub, root, reference);
   await verifyTabDetach(hub, root, original.workload);
   await recoverExactInTab(hub, root, nextReference);
   await hub.tabs.openMenu(tab);
   assert.equal((await hub.dom.state(exportItem))?.text.split(' · ').at(-1), next.project + ' #' + next.task);
   await hub.dom.key(menu, 'Escape');
-  return { detached, archive: base, recovered: original.workload, newer: next.workload };
+  const restartDetach = await verifyTabDetach(hub, root, next.workload);
+  return { detached: restartDetach, originalDetach: detached, restartReference: nextReference,
+    archive: base, recovered: original.workload, newer: next.workload };
 }
 
 export function taskCrossProjectExport(runnerRoot) {

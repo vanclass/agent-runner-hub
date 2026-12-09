@@ -8,7 +8,7 @@ import { RunnerWork, type WorkObservationListener } from './runnerWork';
 import { RunnerBrief } from './RunnerBrief';
 import { RunnerTypedRun } from './RunnerTypedRun';
 import { supportsRun, type RunRequest } from './runnerRunContract';
-import { RunnerRecovery } from './RunnerRecovery';
+import { recoveryDetail, RunnerRecovery } from './RunnerRecovery';
 import type { FeatureSnapshot, FeatureAdmission, InteractionRequest, ObservedConfig } from './runnerConfigContract';
 import { sameInstallation, same, record, type DetachRequest, type DetachSelection, type FeatureResult } from './runnerConfigContract';
 import { refreshUsage, type AccountIdentity, type UsageOperation, type UsageReply, type UsageRequest } from './accountUsageContract';
@@ -102,6 +102,17 @@ export type CommandAttempt = { admission: FeatureAdmission; result?: ControlResu
 export type DetachConnection = Readonly<{ id: string; generation: number; runnerSessionId: string; connectionGeneration: number }>;
 export type DetachInspection = Readonly<{ connection: DetachConnection; selection: DetachSelection }>;
 type DetachDelivery = { result: FeatureResult } | { state: 'not-sent' | 'unknown'; detail?: HubText };
+export function detachOutcome(delivery: DetachDelivery, selection: DetachSelection) {
+  if (!('result' in delivery)) return delivery.state === 'not-sent' ? 'rejected' : 'unknown';
+  const { result } = delivery;
+  const reply = record(result.reply) ? result.reply : undefined;
+  if (result.phase === 'completed' && reply?.outcome_unknown === false && same(reply.selection, selection)) {
+    if (result.state === 'accepted' && reply.detach_status === 'detached' && reply.owner_status === 'SUCCESS')
+      return 'detached';
+    if (reply.detach_status === 'not_detached') return 'rejected';
+  }
+  return result.admission === 'rejected' || result.state === 'not-sent' ? 'rejected' : 'unknown';
+}
 
 export class RunnerControl {
   readonly images: RunnerImages;
@@ -232,7 +243,7 @@ export class RunnerControl {
       identity: () => this.id && this.snapshot.features
         ? { session: this.id, generation: this.snapshot.features.generation } : undefined,
       available: (operation, lease) => !this.stopped && (!this.tabClosing || operation === 'work.list') && this.snapshot.state === 'ready'
-        && (operation === 'work.submit' ? !this.attachmentLease || this.ownsAttachments(lease)
+        && (operation === 'work.submit' ? !this.recovery.explicitBusy && (!this.attachmentLease || this.ownsAttachments(lease))
           : !this.recovery.busy && !this.config.busy && (!this.images.busy || this.tabClosing && operation === 'work.list')
             && (operation !== 'work.list' || !this.otherControlBusy && !this.assignmentLocked
               && this.snapshot.observation?.selection.agent_id !== 'none')),
@@ -273,18 +284,33 @@ export class RunnerControl {
     return this.snapshot.state === 'ready' && this.snapshot.observationCurrent === true
       && this.covers('runner.observation.changed');
   }
-  get detachConnection(): DetachConnection | undefined {
-    const { features, runnerSessionId, presentationGeneration: connectionGeneration, observation, state } = this.snapshot;
-    const capability = features?.workloadDetach;
+  get authenticatedConnection(): DetachConnection | undefined {
+    const { features, runnerSessionId, presentationGeneration: connectionGeneration, state } = this.snapshot;
     if (!this.id || this.stopped || this.tabClosing || state !== 'ready' || !runnerSessionId
-      || connectionGeneration === undefined || !features || capability?.version !== 1
+      || connectionGeneration === undefined || !features) return;
+    return { id: this.id, generation: features.generation, runnerSessionId, connectionGeneration };
+  }
+  get recoveryIdle() {
+    const { observation, activity, deliveryIncomplete } = this.snapshot;
+    return !!this.authenticatedConnection && this.observationFresh && activity === 'idle' && !deliveryIncomplete
+      && observation?.execution.lifecycle_state === 'INTERACTIVE_READY' && !observation.execution.owned_execution_alive
+      && !observation.execution.workflow_kind && observation.attention.suspension_status === 'inactive'
+      && !observation.attention.foreground_interaction_active && !observation.attention.restart_confirmation_required
+      && !observation.attention.termination_confirmation_active && !observation.attention.account_setup_required
+      && !observation.attention.awaiting_user_command_reason && !this.otherControlBusyWithoutRecovery()
+      && !this.assignmentLocked && !this.attachmentLocked && !this.config.busy && !this.work.writing && !this.brief.busy;
+  }
+  get detachConnection(): DetachConnection | undefined {
+    const { features, observation } = this.snapshot;
+    const capability = features?.workloadDetach;
+    if (capability?.version !== 1
       || !capability.operations.includes('workload.detach.inspect') || !capability.operations.includes('workload.detach')
       || !capability.run_modes.some(mode => mode === observation?.run_mode
         && (mode === 'task-run' || mode === 'issue-run'))) return;
-    return { id: this.id, generation: features.generation, runnerSessionId, connectionGeneration };
+    return this.authenticatedConnection;
   }
   canDetachInspected(inspection: DetachInspection) {
-    return !this.detachPending && same(this.detachConnection, inspection.connection)
+    return !this.detachPending && !this.recovery.busy && same(this.detachConnection, inspection.connection)
       && this.snapshot.observation?.run_mode === inspection.selection.run_mode
       && !same(inspection, this.uncertainDetach);
   }
@@ -328,10 +354,18 @@ export class RunnerControl {
     this.detachPending = true;
     this.detachInspection = undefined;
     try {
-      const delivery = await this.sendDetachFeature(inspection.connection,
-        { operation: 'workload.detach', selection: inspection.selection });
-      if ('result' in delivery ? delivery.result.state === 'outcome-unknown' : delivery.state === 'unknown')
-        this.uncertainDetach = inspection;
+      const { connection, selection } = inspection;
+      let delivery: DetachDelivery = { state: 'not-sent', detail: msg('tabMenu.detachStale') };
+      const current = () => same(this.authenticatedConnection, connection);
+      const started = await this.recovery.release(selection, current, async () => {
+        if (!same(this.detachConnection, connection)) return 'rejected';
+        delivery = await this.sendDetachFeature(connection, { operation: 'workload.detach', selection });
+        const outcome = detachOutcome(delivery, selection);
+        if (outcome === 'unknown') this.uncertainDetach = inspection;
+        return outcome;
+      });
+      if (!started && this.recovery.code === 'RECOVERY_SAVE_FAILED')
+        return { state: 'not-sent', detail: recoveryDetail(this.recovery.failure) };
       return delivery;
     } finally { this.detachPending = false; }
   }
@@ -402,6 +436,7 @@ export class RunnerControl {
     const subscriptionChanged = (snapshot.subscription ?? null) !== (previous.subscription ?? null);
     if (subscriptionChanged || this.covers('recovery.changed') !== !!previous.coverage?.includes('recovery.changed')
       || snapshot.features?.generation !== previous.features?.generation
+      || snapshot.presentationGeneration !== previous.presentationGeneration
       || snapshot.runnerSessionId !== previous.runnerSessionId) this.recovery.invalidate();
     const workCovered = this.covers('work.changed');
     if (subscriptionChanged || workCovered !== !!previous.coverage?.includes('work.changed'))
@@ -423,6 +458,7 @@ export class RunnerControl {
   }
   private syncViews() {
     const snapshot = this.snapshot, observation = snapshot.observation;
+    this.recovery.observeAllocation(this.work.latestLiveAllocation, snapshot.features?.generation);
     this.recovery.observe(snapshot.features, this.observationFresh && !this.tabClosing,
       !this.assignmentLocked && !this.attachmentLocked && !this.otherControlBusyWithoutRecovery()
         && !observation?.attention.foreground_interaction_active && !this.config.busy && !this.work.busy && !this.brief.busy,
@@ -531,7 +567,7 @@ export class RunnerControl {
     this.order = ordered; this.changed();
   }
   private commandSession() {
-    if (this.stopped || this.tabClosing || !this.id || this.snapshot.state !== 'ready')
+    if (this.stopped || this.tabClosing || this.recovery.explicitBusy || !this.id || this.snapshot.state !== 'ready')
       throw new HubError(msg('runtime.control.unavailable'));
     return this.id;
   }
