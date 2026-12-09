@@ -25,7 +25,7 @@ fn lease_field(method: &str) -> Result<Option<&'static str>, Failure> {
         "settings.view" | "settings.set" | "settings.invoke" | "settings.submit" | "settings.back"
         | "settings.review" | "settings.apply" | "settings.discard" | "settings.retry_publication"
         | "registration.view" | "registration.refresh" | "registration.invoke" | "registration.submit"
-        | "registration.back" => Ok(Some("draft_id")),
+        | "registration.back" | "registration.navigate" | "registration.set" => Ok(Some("draft_id")),
         _ => Err(unavailable("Unavailable Project Management request")),
     }
 }

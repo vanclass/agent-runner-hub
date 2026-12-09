@@ -53,7 +53,7 @@ function InlineField({ field, information, active, browse, pickerPending, onChan
   useEffect(() => {
     if (!issue || disabled || focusedIssue.current === issue) return;
     focusedIssue.current = issue;
-    if (active) input.current?.focus();
+    if (active) input.current?.focus({ preventScroll: true });
   }, [active, issue, disabled]);
   return <li className="management-entry project-registration-entry" data-entry-id={field.id}>
     <div className="project-field">
@@ -72,26 +72,26 @@ function InlineField({ field, information, active, browse, pickerPending, onChan
   </li>;
 }
 
-export function ProjectRegistrationView({ view, entryPoint, title, active, disabled, information, edit, backInteraction,
+export function ProjectRegistrationView({ view: page, entryPoint, title, active, disabled, information, edit, fieldEdit,
   bindPathDestination, isCurrent, openLog }: {
-  view: RegistrationView; entryPoint: RegistrationEntryPoint; disabled: boolean; title?: MessageKey;
+  view: RegistrationView; entryPoint: RegistrationEntryPoint; disabled: boolean; title?: string; fieldEdit: boolean;
   active: boolean; information: ReturnType<typeof useRegistrationInformation>;
-  edit: RegistrationEdit; backInteraction?: string;
+  edit: RegistrationEdit;
   bindPathDestination: () => () => boolean;
   isCurrent: (view: RegistrationView) => boolean;
   openLog?: () => void;
 }) {
   const { t, tr } = useHubTranslation();
-  const picker = useNativePathPicker(view.interaction_id);
-  const [applyingPath, setApplyingPath] = useState(false);
-  const [creationFeedback, setCreationFeedback] = useState<{ interaction: string; text: string }>();
+  const picker = useNativePathPicker(page.interaction_id);
+  const [pathPage, setPathPage] = useState<RegistrationView>();
+  const view = pathPage ?? page;
   const action = view.user_action;
   const inputId = useId();
   const section = useRef<HTMLElement>(null);
   const scalarOrigin = useRef<string>();
-  const handledBack = useRef<string>();
+  const previousPhase = useRef(view.phase);
   const [focusReturn, setFocusReturn] = useState<{ interaction: string; selector: string }>();
-  const locked = disabled || information.working || applyingPath || view.busy || view.closed;
+  const locked = disabled || information.working || !!pathPage || view.busy || view.closed;
   const fieldFeedback = information.fields.some(field => !!field.issue);
   const choices = action?.kind === 'confirmation' || action?.kind === 'ssh_readiness' ? action.choices : undefined;
 
@@ -99,54 +99,16 @@ export function ProjectRegistrationView({ view, entryPoint, title, active, disab
     setFocusReturn({ interaction: next.interaction_id, selector });
   }
 
-  async function successfulEdit(current: RegistrationView, method: string, params?: Record<string, unknown>) {
-    const admission = await edit(method, params, current);
-    const result = await admission?.settled;
-    if (result?.operation?.terminal && result.outcome === 'success') return result.view;
-  }
-
-  async function leaveCreation(current: RegistrationView, destination = bindPathDestination()) {
-    const returnAction = current.entries.find(row => row.id === '__folder_path__' && row.enabled && row.selection);
-    if (!returnAction || !destination() || !isCurrent(current)) return;
-    const input = await successfulEdit(current, 'registration.invoke', { action_id: returnAction.id });
-    if (input?.user_action?.kind === 'input' && input.user_action.setting_id === information.folderId &&
-        destination() && isCurrent(input)) {
-      return successfulEdit(input, 'registration.back');
-    }
-  }
-
-  async function createFolder() {
-    if (locked || !supportsRegistrationPath(information.folderSelection)) return;
-    const [id] = information.folderSelection.invoke_actions;
-    if (id !== information.folderId) return;
+  async function editAndRestore(method: string, params?: Record<string, unknown>) {
+    if (locked) return;
     const destination = bindPathDestination();
-    setApplyingPath(true);
-    try {
-      const browser = await successfulEdit(view, 'registration.invoke', { action_id: id });
-      if (browser?.entries.some(row => row.id === 'create_directory' && row.enabled) &&
-          destination() && isCurrent(browser)) {
-        await editAndRestore('registration.invoke', { action_id: 'create_directory' }, browser);
-      }
-    } finally { setApplyingPath(false); }
-  }
-
-  async function editAndRestore(method: string, params?: Record<string, unknown>, expected = view) {
-    const destination = bindPathDestination();
-    const admission = await edit(method, params, expected);
+    const admission = await edit(method, params, view);
     const result = await admission?.settled;
     const next = result?.view;
-    if (!next || next.closed || !result.operation?.terminal) return;
+    if (!next || next.closed || !result.operation?.terminal || !destination()) return;
     const returning = result.outcome === 'success' && (method === 'registration.back' || method === 'registration.submit');
     const origin = action?.kind === 'input' ? scalarOrigin.current : undefined;
-    if (returning && origin === 'create_directory' && next.entries.some(row => row.id === '__folder_path__' && row.selection) &&
-        destination()) {
-      const returned = await leaveCreation(next, destination);
-      if (returned && destination()) {
-        scalarOrigin.current = undefined;
-        if (next.guidance) setCreationFeedback({ interaction: returned.interaction_id, text: next.guidance });
-        restore(returned, entryControl(information.folderId));
-      }
-    } else if (returning && origin && next.entries.some(entry => entry.id === origin && entry.enabled)) {
+    if (returning && origin && next.entries.some(entry => entry.id === origin && entry.enabled)) {
       scalarOrigin.current = undefined;
       restore(next, entryControl(origin));
     } else if (next.user_action?.kind === 'input') {
@@ -170,7 +132,7 @@ export function ProjectRegistrationView({ view, entryPoint, title, active, disab
       restore(view, target);
       return;
     }
-    setApplyingPath(true);
+    setPathPage({ ...view, entries: information.visibleEntries });
     try {
       const next = await submitRegistrationPath(view, selection, result.path, edit, current);
       if (next && current(next)) {
@@ -181,60 +143,63 @@ export function ProjectRegistrationView({ view, entryPoint, title, active, disab
           restore(next, target);
         }
       }
-    } finally { setApplyingPath(false); }
+    } finally { setPathPage(undefined); }
   }
   useEffect(() => {
     if (locked) return;
-    const fromBack = backInteraction === view.interaction_id && handledBack.current !== backInteraction;
-    if (fromBack) handledBack.current = backInteraction;
+    const changedPhase = previousPhase.current !== view.phase;
+    previousPhase.current = view.phase;
     if (focusReturn) setFocusReturn(undefined);
-    if (!active || view.closed || (!fromBack && focusReturn?.interaction !== view.interaction_id)) return;
-    const selector = fromBack ? inlineControl : focusReturn?.selector ?? inlineControl;
+    if (!active || view.closed || (!changedPhase && focusReturn?.interaction !== view.interaction_id)) return;
+    const selector = focusReturn?.interaction === view.interaction_id ? focusReturn.selector : inlineControl;
     const target = section.current?.querySelector<HTMLElement>(selector)
       ?? section.current?.querySelector<HTMLElement>(inlineControl)
       ?? section.current?.querySelector<HTMLElement>('h2');
-    target?.focus();
-  }, [active, backInteraction, focusReturn, locked, view.closed, view.interaction_id]);
+    target?.focus({ preventScroll: true });
+  }, [active, focusReturn, locked, view.closed, view.interaction_id, view.phase]);
 
-  return <section ref={section} className="management-registration" aria-busy={view.busy || information.working || applyingPath}
+  const parent = view.review != null || (view.navigation
+    ? view.navigation.phases.some(phase => phase.id === view.screen)
+    : view.screen === view.phase && view.recovery == null);
+  const contextualBack = (!!action || (!parent && !view.closed) ||
+    (!!view.directory && !information.fields.length)) &&
+    !view.entries.some(entry => entry.kind === 'back' && entry.enabled);
+  const visibleEntries = pathPage?.entries ?? information.visibleEntries;
+
+  return <section ref={section} className="management-registration" aria-busy={page.busy || information.working || !!pathPage}
     data-registration-screen={view.screen} data-registration-draft={view.draft_id}
     data-registration-interaction={view.interaction_id} data-registration-review={view.review_id}
     data-registration-intent={view.intent} data-registration-operation={view.operation}>
-    <h2 tabIndex={-1}>{t(title ?? (entryPoint === 'unlink' ? 'project.eligibleProjects' : 'project.registration'))}</h2>
-    {picker.pending && <p role="status">{t('project.pickingPath')}</p>}
+    <h2 tabIndex={-1}>{title ?? t(entryPoint === 'unlink' ? 'project.eligibleProjects' : 'project.registration')}</h2>
     {picker.error && <p role="alert">{t('project.pickPathFailed', { reason: tr(picker.error) })}</p>}
     {entryPoint === 'new' && action?.kind === 'input' && view.directory &&
       <p>{t('project.directory')} · {view.directory}</p>}
-    {creationFeedback?.interaction === view.interaction_id && <p role="status">{creationFeedback.text}</p>}
     {!fieldFeedback && view.guidance && <p role="status">{view.guidance}</p>}
     {!fieldFeedback && view.diagnostic && <DiagnosticDetails diagnostic={view.diagnostic} openLog={openLog} />}
-    {!view.unavailable && (view.busy || information.working || (disabled && !view.closed)) && <p role="status">{t('project.working')}</p>}
-      {action?.kind === 'input' && !information.pendingInline && <div hidden={view.busy || information.working}>
-        <InputAction key={view.inputIdentity ?? view.interaction_id} inputId={inputId}
-          action={action} disabled={locked} edit={(method, params) => void editAndRestore(method, params)} />
-      </div>}
-    {!view.busy && <>
-      {view.review != null && <div className="management-review"><h3>{t('project.review')}</h3>
-        <Review value={view.review} settingLabels={view.review_labels} localizeFields /></div>}
-      {!!view.consequences?.length && <div className="management-review" role="note">
-        <h3>{t('project.consequences')}</h3>
-        <Review value={view.consequences} />
-      </div>}
-      {action?.kind === 'confirmation' && <div className="management-review">
-        <h3>{action.action}</h3><Review value={action.target} /><Review value={action.consequences} />
-      </div>}
-      {action?.kind === 'ssh_readiness' && <div className="management-review">
-        <h3>{t('project.sshReadiness')}</h3><ResultEvidence value={action.evidence} />
-        {action.public_key && <pre className="management-public-key">{action.public_key}</pre>}
-      </div>}
-      {action?.kind === 'open_url' && /^https?:\/\//i.test(action.url) &&
-        <a href={action.url} target="_blank" rel="noopener noreferrer">{t('project.openLink')}</a>}
-      {entryPoint === 'unlink' && !view.closed && !view.entries.length && <p>{t('project.noEligibleProjects')}</p>}
-      {information.folderIssue && <p role="status">{t('project.typedFolderUnavailable')}</p>}
-    </>}
+    {action?.kind === 'input' && !information.pendingInline && <div>
+      <InputAction key={view.inputIdentity ?? view.interaction_id} inputId={inputId}
+        action={action} disabled={locked} edit={(method, params) => void editAndRestore(method, params)} />
+    </div>}
+    {view.review != null && <div className="management-review"><h3>{t('project.review')}</h3>
+      <Review value={view.review} settingLabels={view.review_labels} localizeFields /></div>}
+    {!!view.consequences?.length && <div className="management-review" role="note">
+      <h3>{t('project.consequences')}</h3>
+      <Review value={view.consequences} />
+    </div>}
+    {action?.kind === 'confirmation' && <div className="management-review">
+      <h3>{action.action}</h3><Review value={action.target} /><Review value={action.consequences} />
+    </div>}
+    {action?.kind === 'ssh_readiness' && <div className="management-review">
+      <h3>{t('project.sshReadiness')}</h3><ResultEvidence value={action.evidence} />
+      {action.public_key && <pre className="management-public-key">{action.public_key}</pre>}
+    </div>}
+    {action?.kind === 'open_url' && /^https?:\/\//i.test(action.url) &&
+      <a href={locked ? undefined : action.url} aria-disabled={locked} target="_blank" rel="noopener noreferrer">{t('project.openLink')}</a>}
+    {entryPoint === 'unlink' && !view.closed && !view.entries.length && <p>{t('project.noEligibleProjects')}</p>}
+    {information.folderIssue && <p role="status">{t('project.typedFolderUnavailable')}</p>}
     {!!information.fields.length && <form onSubmit={event => {
       event.preventDefault();
-      if (information.canContinue) void information.continueRegistration();
+      if (information.canContinue) void information.submitInformation();
     }}>
       <ul className="management-entries">{information.fields.map(field => <InlineField
         key={field.id} field={field} information={information} active={active} pickerPending={picker.pending}
@@ -242,37 +207,33 @@ export function ProjectRegistrationView({ view, entryPoint, title, active, disab
           ? () => void browse(information.folderSelection, field.id, true) : undefined}
         onChange={value => { picker.invalidate(); information.change(field.id, value); }} openLog={openLog} />)}</ul>
       {information.advanceIssue && <p role="status">{t('project.completeRegistrationInformation')}</p>}
-      {information.canCreateFolder && <button type="button" data-entry-id="create-folder"
-        disabled={locked || picker.pending || information.formLocked} onClick={() => void createFolder()}>
-        {t('project.createFolder')}</button>}
       {information.showContinue && <div data-entry-id="continue"><button type="submit" disabled={!information.canContinue}>
         {information.continueLabel ?? t('project.continueRegistration')}
       </button></div>}
     </form>}
-    {!view.busy && <>
-      {!!information.visibleEntries.length && <ul className="management-entries">{information.visibleEntries.map(entry => {
-        const direct = entry.id === 'direct_file' && information.visibleEntries.some(row => row.id === 'browse_files' &&
-          row.enabled && supportsRegistrationPath(row.selection));
-        const selection = direct ? undefined : entry.selection;
-        const invoke = () => void editAndRestore('registration.invoke', { action_id: entry.id });
-        return <RegistrationEntry
+    {!!visibleEntries.length && <ul className="management-entries">{visibleEntries.map(entry => {
+      const direct = entry.id === 'direct_file' && visibleEntries.some(row => row.id === 'browse_files' &&
+        row.enabled && supportsRegistrationPath(row.selection));
+      const selection = direct ? undefined : entry.selection;
+      const field = entry.field;
+      const value = entry.kind === 'toggle' && typeof field?.value === 'boolean' ? !field.value : entry.choice;
+      const invoke = () => void (fieldEdit && field?.continuation === 'registration.set' && value !== undefined
+        ? editAndRestore(field.continuation, { action_id: entry.id, value })
+        : editAndRestore('registration.invoke', { action_id: entry.id }));
+      return <RegistrationEntry
         key={entry.registration_id ? JSON.stringify([entry.id, entry.registration_id]) : entry.id}
         entry={entry} disabled={locked || !entry.enabled || (choices != null && !choices.includes(entry.id)) ||
           (!!selection && (picker.pending || !supportsRegistrationPath(selection)))}
         invoke={selection ? () => void browse(selection, entry.id) : invoke}
         directPath={entry.kind === 'data_sheet' && supportsRegistrationPath(selection) &&
           selection.invoke_actions.includes(entry.id) ? invoke : undefined} />;
-      })}</ul>}
-      {view.result != null && <div className="management-review"><h3>{t('project.result')}</h3>
-        <ResultEvidence value={view.result} /></div>}
-      {view.recovery != null && <div className="management-review"><h3>{t('project.recovery')}</h3>
-        <ResultEvidence value={view.recovery} /></div>}
-      {view.back_available && entryPoint !== 'unlink' && <button disabled={locked} onClick={() => {
-        if (entryPoint === 'new' && view.directory &&
-            view.entries.some(entry => entry.id === '__folder_path__' && entry.selection)) {
-          void leaveCreation(view).then(next => { if (next) restore(next, entryControl(information.folderId)); });
-        } else void editAndRestore('registration.back');
-      }}>{t('menu.back')}</button>}
-    </>}
+    })}</ul>}
+    {view.result != null && <div className="management-review"><h3>{t('project.result')}</h3>
+      <ResultEvidence value={view.result} /></div>}
+    {view.recovery != null && <div className="management-review"><h3>{t('project.recovery')}</h3>
+      <ResultEvidence value={view.recovery} /></div>}
+    {information.destinationUnavailable && <p role="status">{t('project.destinationUnavailable')}</p>}
+    {view.back_available && contextualBack && entryPoint !== 'unlink' &&
+      <button disabled={locked} onClick={() => void editAndRestore('registration.back')}>{t('menu.back')}</button>}
   </section>;
 }

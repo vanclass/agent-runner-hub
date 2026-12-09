@@ -22,7 +22,7 @@
 .project-outcome:is([data-outcome='waiting'], [data-outcome='claimed'], [data-outcome='accepted']) { color: var(--accent); }
 .project-outcome:is([data-outcome='failed'], [data-outcome='rejected'], [data-outcome='blocked'],
   [data-outcome='partial'], [data-outcome='unverified']) { color: var(--attention); }
-.project-activity-detail > p, .project-activity-list > li > p, .project-workflow-status > p { margin: 4px 0; }
+.project-activity-detail > p, .project-activity-list > li > p { margin: 4px 0; }
 
 .project-wizard, .project-connection-screen { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); }
 .project-wizard { grid-template-columns: minmax(157px, 28%) minmax(0, 1fr); }
@@ -49,8 +49,9 @@
 .project-field > div { display: flex; gap: 8px; }
 .project-field input { flex: 1; min-width: 0; }
 .project-choice { display: flex; align-items: center; gap: 8px; }
-.project-workflow-status { border-top: 1px solid var(--border); margin: 14px 0; padding-top: 8px; overflow-wrap: anywhere; }
-.project-workflow-status button { margin: 4px 6px 0 0; }
+.project-registration-activity { flex: none; block-size: 3em; box-sizing: border-box; padding: 0 12px;
+  display: flex; align-items: center; flex-wrap: wrap; gap: 0 8px; overflow: auto; }
+.project-registration-activity > p { margin: 0; }
 .project-operation-screen { flex: 1; }
 .project-screens .project-operation-screen .management-operations { list-style: none; padding: 0; margin: 0; }
 .project-screens .management-feedback { max-height: 30vh; overflow: auto; flex-shrink: 0; }

@@ -23,7 +23,8 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
       'settings.invoke', 'settings.view', 'settings.set', 'settings.submit', 'settings.review', 'settings.apply',
       'settings.back', 'settings.discard', 'settings.cancel_action', 'registration.open', 'registration.capabilities', 'registration.refresh',
       'registration.view', 'registration.invoke',
-      'registration.submit', 'registration.back', 'operations.list', 'operations.get', 'operations.cancel']
+      'registration.submit', 'registration.back', 'registration.navigate', 'registration.set',
+      'operations.list', 'operations.get', 'operations.cancel']
       .map(method => 'project.' + method);
     const row = (id, label, props = {}) => ({ id, label, kind: 'execute', enabled: true, ...props });
     const settingsFixture = interactive === 'settings-controls';
@@ -88,15 +89,10 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
     ];
     const info = 'new_project_information';
     const creation = interactive === 'create-folder';
-    const createDirectory = row('create_directory', 'Create directory', { kind: 'path_action' });
-    const folderAction = row('__folder_path__', 'Folder path', { kind: 'path_action',
-      selection: selection('directory', '__folder_path__') });
     const folderField = row('__project_folder__', 'Project Folder', { kind: 'scalar',
       field: { id: '__project_folder__', type: 'string', editable: true },
       selection: selection('directory', '__project_folder__', { runner_create_directory: true,
         invoke_actions: ['__project_folder__', '__folder_path__'] }) });
-    const folderInput = { kind: 'input', continuation: 'registration.submit', types: ['string'],
-      setting_id: '__project_folder__', prompt: 'Folder path', required: true };
     if (creation) view = { ...view, screen: info, phase: info, entries: [folderField], user_action: undefined };
     if (inline) view = { ...view, screen: info, phase: info, interaction_id: 'information',
       user_action: undefined, review_id: undefined, review: undefined, entries: inlineRows() };
@@ -112,9 +108,18 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
       : ['new_project_information', 'new_project_type', 'new_project_scm',
         'new_project_components', 'new_project_review', 'new_project_execution'];
     let phaseIndex = 0, stepSequence = 0;
+    const phaseLabels = interactive === 'link-wizard'
+      ? ['Project Information', 'Project Folder', 'SCM', 'Version Management', 'Review', 'Link']
+      : ['Project Information', 'Project Type', 'SCM', 'Add-ons', 'Review', 'Create'];
+    const visited = new Set([0]);
+    const phases = () => ({ method: 'registration.navigate', phases: wizardPhases.map((id, index) => ({
+      id, label: phaseLabels[index], current: index === phaseIndex, visited: visited.has(index),
+      complete: visited.has(index) && index < phaseIndex, available: index < 5 && index <= Math.max(...visited) + 1,
+    })) });
+    if (inline || creation) view.navigation = phases();
     if (wizard) view = { ...view, kind: interactive === 'link-wizard' ? 'link' : 'new', review_id: undefined,
       phase: wizardPhases[0], screen: wizardPhases[0], back_available: true,
-      project_id: 'Retained', user_action: undefined, entries: [row('continue', 'Continue')] };
+      project_id: 'Retained', user_action: undefined, entries: [row('continue', 'Continue')], navigation: phases() };
     const operation = {
       draft_id: 'draft', operation_id: 'attempt', request_id: 'attempt', operation: 'new',
       state: 'running', terminal: false, cancellable: true, elapsed_seconds: 1.5,
@@ -244,7 +249,8 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
             return response(nestedView(false), 'accepted');
           case 'operations.list': return response({ operations: activity.map(({ detail, ...summary }) => summary) });
           case 'registration.capabilities': return response({ kinds: ['new', 'link', 'reconnect', 'unlink'],
-            refreshable_kinds: ['unlink'] });
+            refreshable_kinds: ['unlink'], navigation: { method: 'registration.navigate', kinds: ['new', 'link', 'reconnect'] },
+            field_edit: { method: 'registration.set', kinds: ['new', 'link'] } });
           case 'registration.open':
             view = { ...view, kind: params.kind, intent: params.kind, operation: params.kind };
             if (params.kind === 'reconnect' && connected !== 1) return response(undefined, 'rejected',
@@ -262,6 +268,8 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
             return response(view);
           case 'registration.invoke':
           case 'registration.submit':
+          case 'registration.navigate':
+          case 'registration.set':
           case 'registration.back':
             if (unlink) return response(undefined, 'rejected',
               { failure_code: 'PROJECT_CONNECTION_SELECTION_CHANGED', recommended_next_action: 'Select again.' });
@@ -277,22 +285,6 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
                 terminal: true, state: 'completed', outcome: 'success' } } });
               return response({ draft_id: view.draft_id, interaction_id: id, operation_id: id }, 'accepted');
             }
-            if (creation) {
-              if (params.interaction_id !== view.interaction_id) throw Error('Stale creation interaction');
-              const id = 'folder-create-' + ++stepSequence;
-              const browser = { screen: 'new_project_scalar', directory: 'C:/fixture',
-                entries: [folderAction, createDirectory], user_action: folderInput };
-              const next = method === 'registration.back' ? { screen: info, directory: undefined,
-                entries: [folderField], user_action: undefined } : params.action_id === 'create_directory'
-                ? { ...browser, entries: [], user_action: { ...folderInput, prompt: 'Directory name' } }
-                : params.action_id === '__folder_path__' ? { ...browser, directory: undefined, entries: [] }
-                : browser;
-              view = { ...view, ...next, interaction_id: id, operation_id: id };
-              emit({ kind: 'event', record: { event: 'completion', operation_id: id, operation: { ...operation,
-                request_id: id, operation_id: id, action: params.action_id ?? (method === 'registration.back' ? 'back' : 'submit'),
-                terminal: true, state: 'completed', outcome: 'success' } } });
-              return response({ draft_id: view.draft_id, interaction_id: id, operation_id: id }, 'accepted');
-            }
             if (inline) {
               if (params.interaction_id !== view.interaction_id) throw Error('Stale inline interaction');
               const id = 'inline-' + ++stepSequence;
@@ -304,7 +296,9 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
                   project_id: inlineValues.__project_id__ };
               }
               if (params.action_id === 'continue') {
-                view = { ...view, screen: 'new_project_type', phase: 'new_project_type', entries: [] };
+                phaseIndex = 1;
+                visited.add(phaseIndex);
+                view = { ...view, screen: 'new_project_type', phase: 'new_project_type', entries: [], navigation: phases() };
               } else if (method === 'registration.invoke') {
                 view = { ...view, screen: 'new_project_scalar', entries: [], user_action: { kind: 'input',
                   continuation: 'registration.submit', types: ['string'], setting_id: params.action_id } };
@@ -318,18 +312,30 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
               return response({ draft_id: 'draft', interaction_id: id, operation_id: id }, 'accepted');
             }
             if (wizard) {
-              const returning = method === 'registration.back' && phaseIndex === 2 && interactive === 'link-wizard';
-              if (params.action_id === '__folder_path__') {
+              if (params.interaction_id !== view.interaction_id) throw Error('Stale navigation interaction');
+              const destination = method === 'registration.navigate' ? wizardPhases.indexOf(params.phase_id) : phaseIndex + 1;
+              if (method === 'registration.back') throw Error('Unexpected parent Back');
+              const returning = method === 'registration.navigate' && destination === 1 && interactive === 'link-wizard';
+              if (method === 'registration.set') {
+                view = { ...view, entries: view.entries.map(entry => entry.id === params.action_id
+                  ? { ...entry, field: { ...entry.field, value: params.value } } : entry) };
+              } else if (params.action_id === '__folder_path__') {
                 view = { ...view, screen: 'link_existing_scalar', entries: [], user_action: { kind: 'input',
                   continuation: 'registration.submit', types: ['string'], setting_id: '__project_folder__' } };
               } else {
-                phaseIndex += method === 'registration.back' ? -1 : 1;
+                phaseIndex = destination;
+                visited.add(phaseIndex);
                 const phase = wizardPhases[phaseIndex];
                 const entries = returning ? [row('__folder_path__', 'Folder path', { kind: 'path_action',
                   field: { id: '__project_folder__', type: 'string', editable: true, value: 'accepted-folder' } })]
                   : [row('continue', 'Continue')];
+                if (interactive === 'new-wizard' && phaseIndex === 1) {
+                  entries.unshift(row('option', 'Example option', { kind: 'toggle', field: {
+                    id: 'option', type: 'boolean', editable: true, value: false, continuation: 'registration.set',
+                  } }));
+                }
                 if (returning) view = { ...view, project_folder: 'accepted-folder' };
-                view = { ...view, phase, screen: phase, entries, user_action: undefined };
+                view = { ...view, phase, screen: phase, entries, user_action: undefined, navigation: phases() };
               }
               const id = 'step-' + ++stepSequence;
               view = { ...view, interaction_id: id, operation_id: id };
@@ -538,17 +544,16 @@ test('uses Runner input, SSH readiness, confirmation choices, and Back', async (
   ]);
 });
 
-test('returns to the staged folder field after explicit directory creation', async ({ page }) => {
+test('keeps folder creation in the native dialog and retains typed paths', async ({ page }) => {
   await openManagement(page, 'create-folder');
   await show(page, 'new');
   const folder = page.getByRole('textbox', { name: 'Project Folder' });
   await folder.fill('staged-location');
-  const create = page.getByRole('button', { name: 'Create Folder', exact: true });
-  await create.click();
-  const name = page.getByRole('textbox', { name: 'Directory name' });
-  await expect(name).toBeFocused();
-  await name.fill('New directory');
-  await page.getByRole('button', { name: 'Submit', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Create Folder', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Previous Menu', exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Browse', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => window.managementFixture.dialogs)).toHaveLength(1);
+  await page.evaluate(() => window.managementFixture.selectPath(null));
   await expect(folder).toHaveValue('staged-location');
   await expect(folder).toBeFocused();
   await expect(page.locator('[data-kind="path_choice"]')).toHaveCount(0);
@@ -596,12 +601,15 @@ test('inline information retains staged edits and resumes after the rejected fie
   const product = page.getByRole('textbox', { name: 'Product Display Name (optional)' });
   const organization = page.getByRole('textbox', { name: 'Organization Name' });
   const next = page.getByRole('button', { name: 'Continue', exact: true });
+  await expect(organization).toHaveValue('');
   await name.pressSequentially('/invalid');
   await expect(product).toHaveAttribute('placeholder', '/invalid');
-  await product.fill('Temporary display');
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.evaluate(() => navigator.clipboard.writeText('Temporary display'));
+  await product.press('Control+v');
+  await expect(product).toHaveValue('Temporary display');
   await product.press('Control+a');
   await product.press('Backspace');
-  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
   await page.evaluate(() => navigator.clipboard.writeText('Retained organization'));
   await organization.press('Control+v');
   await expect(organization).toHaveValue('Retained organization');
@@ -642,7 +650,7 @@ test('inline information stops when the updated view does not match the terminal
 });
 
 for (const kind of ['new', 'link']) {
-  test(kind + ' wizard follows Runner Back through the reached phases', async ({ page }) => {
+  test(kind + ' wizard navigates directly in both directions between visited phases', async ({ page }) => {
     await openManagement(page, kind + '-wizard');
     await show(page, kind);
     const steps = page.getByRole('navigation', { name: 'Registration steps' }).getByRole('button');
@@ -650,6 +658,8 @@ for (const kind of ['new', 'link']) {
       ? ['1Project Information', '2Project Type', '3SCM', '4Add-ons', '5Review', '6Create']
       : ['1Project Information', '2Project Folder', '3SCM', '4Version Management', '5Review', '6Link']);
     await expect(steps.nth(2)).toBeDisabled();
+    await expect(steps.nth(1)).toHaveAttribute('data-available', 'true');
+    await expect(steps.nth(1)).toBeDisabled();
     await page.getByRole('button', { name: 'Continue', exact: true }).click();
     await expect(steps.nth(1)).toHaveAttribute('aria-current', 'step');
     await page.getByRole('button', { name: 'Continue', exact: true }).click();
@@ -660,14 +670,36 @@ for (const kind of ['new', 'link']) {
     await expect(steps.nth(2)).toHaveAttribute('aria-current', 'step');
     await steps.first().click();
     await expect(steps.first()).toHaveAttribute('aria-current', 'step');
+    await steps.nth(2).click();
+    await expect(steps.nth(2)).toHaveAttribute('aria-current', 'step');
+    await expect(page.locator('.project-registration-activity')).toBeEmpty();
     expect(await page.evaluate(() => window.managementFixture.requests.filter(([method]) =>
-      method === 'registration.back').map(([, params]) => params.interaction_id))).toEqual(['step-2', 'step-3']);
+      ['registration.back', 'registration.navigate'].includes(method)))).toEqual([
+      ['registration.navigate', { draft_id: 'draft', interaction_id: 'step-2',
+        phase_id: kind === 'new' ? 'new_project_information' : 'link_existing_project_information' }],
+      ['registration.navigate', { draft_id: 'draft', interaction_id: 'step-3',
+        phase_id: kind === 'new' ? 'new_project_scm' : 'link_existing_scm' }],
+    ]);
     expect(await page.evaluate(() => window.managementFixture.requests.filter(([method]) =>
       method === 'registration.open').length)).toBe(1);
   });
 }
 
-test('continues with the accepted Link folder after Back', async ({ page }) => {
+test('assigns a projected registration field with its typed continuation', async ({ page }) => {
+  await openManagement(page, 'new-wizard');
+  await show(page, 'new');
+  await page.getByRole('button', { name: 'Continue', exact: true }).click();
+  const toggle = page.getByRole('checkbox', { name: 'Example option' });
+  await expect(toggle).not.toBeChecked();
+  await toggle.click();
+  await expect(toggle).toBeChecked();
+  expect(await page.evaluate(() => window.managementFixture.requests.filter(([method, params]) =>
+    method === 'registration.set' || params.action_id === 'option'))).toEqual([
+    ['registration.set', { draft_id: 'draft', interaction_id: 'step-1', action_id: 'option', value: true }],
+  ]);
+});
+
+test('continues with the accepted Link folder after a direct visit', async ({ page }) => {
   await openManagement(page, 'link-wizard');
   await show(page, 'link');
   const next = page.getByRole('button', { name: 'Continue', exact: true });
@@ -675,7 +707,7 @@ test('continues with the accepted Link folder after Back', async ({ page }) => {
   await expect(page.getByRole('heading', { name: 'Project Folder' })).toBeVisible();
   await next.click();
   await expect(page.getByRole('heading', { name: 'SCM' })).toBeVisible();
-  await page.getByRole('button', { name: 'Back', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Registration steps' }).getByRole('button', { name: /Project Folder/ }).click();
   const folder = page.getByRole('textbox', { name: 'Project Folder' });
   await expect(folder).toHaveValue('accepted-folder');
   await expect(next).toBeEnabled();
@@ -932,19 +964,26 @@ test('retains rejected input in the same pending field without a Project result'
 test('correlates the current Review and displays ordered progress, cancellation, and partial recovery', async ({ page }) => {
   await openManagement(page);
   await show(page, 'new');
+  const registration = page.locator('.project-registration-content');
+  const review = registration.locator('.management-review');
+  const originalReview = await review.elementHandle();
+  const bounds = await registration.boundingBox();
   await page.getByRole('button', { name: 'Start creation' }).click();
   const row = page.locator('[data-operation-id="attempt"]');
+  await expect(page.getByRole('button', { name: 'Start creation' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Start creation' })).toBeDisabled();
+  expect(await review.evaluate((node, original) => node === original, originalReview)).toBe(true);
+  expect(await registration.boundingBox()).toEqual(bounds);
+  await expect(row).not.toContainText('started');
+  await expect(row.locator('+ .management-log')).toHaveCount(1);
   await row.getByRole('button', { name: 'Cancel operation' }).click();
   await page.evaluate(() => window.managementFixture.settle());
   await expect(page.getByRole('button', { name: 'Resume pending Project' })).toBeVisible();
   await expect(row).toHaveAttribute('data-operation-outcome', 'partial');
-  await expect(row).toContainText('SETUP_FAILED');
-  await expect(row).toContainText('Use pending review');
+  await expect(row.getByRole('button', { name: 'Check result' })).toBeVisible();
+  await expect(row.getByRole('button', { name: 'Open log' })).toBeVisible();
   await expect(row).not.toContainText('trace must stay private');
   await expect(row.getByRole('button', { name: 'Cancel operation' })).toHaveCount(0);
-  await row.getByText('Diagnostic details').click();
-  await expect(row.getByText('GIT_FIXTURE_FAILED')).toBeVisible();
-  await expect(row.getByText('/fixture/result.md')).toBeVisible();
   await row.getByRole('button', { name: 'Open log' }).first().click();
   const log = page.getByRole('region', { name: 'Management log' });
   await expect(log.locator('.management-log-body ol > li')).toHaveText([/scaffold/, /setup/]);
@@ -959,6 +998,12 @@ test('correlates the current Review and displays ordered progress, cancellation,
   await expect.poll(() => page.evaluate(() => window.managementFixture.clipboard)).toMatch(/scaffold[\s\S]*setup/);
   await log.getByRole('button', { name: 'Management log' }).click();
   await expect(log.locator('[data-log-operation="attempt"]')).toBeHidden();
+  await row.getByRole('button', { name: 'Check result' }).click();
+  const details = page.locator('.project-operation-screen');
+  await expect(details.getByLabel('Diagnostic code')).toHaveText('SETUP_FAILED');
+  await details.locator('summary').filter({ hasText: 'Diagnostic details' }).click();
+  await expect(details.getByText('GIT_FIXTURE_FAILED')).toBeVisible();
+  await expect(details.getByText('/fixture/result.md')).toBeVisible();
   const requests = await page.evaluate(() => window.managementFixture.requests);
   expect(requests.find(([method]) => method === 'registration.invoke')?.[1]).toEqual({
     draft_id: 'draft', interaction_id: 'review', review_id: 'review', action_id: 'start',

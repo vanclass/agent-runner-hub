@@ -57,6 +57,7 @@ export const readManagementAppearance = () => invoke<Appearance>('project_manage
 
 export type Field = {
   id: string; type: string; value?: Json; choices?: Json[]; protected?: boolean; editable?: boolean; optional?: boolean;
+  continuation?: string;
   dependencies?: { parent_setting: string; requires: string[]; conflicts: string[];
     exclusive: boolean; creation_only: boolean } | null;
 };
@@ -103,7 +104,14 @@ export type Operation = {
 };
 
 export type RegistrationKind = 'new' | 'link' | 'reconnect' | 'unlink';
-export type RegistrationCapabilities = { kinds: RegistrationKind[]; refreshable_kinds: RegistrationKind[] };
+export type RegistrationPhase = {
+  id: string; label: string; current: boolean; visited: boolean; complete: boolean; available: boolean;
+};
+export type RegistrationCapabilities = {
+  kinds: RegistrationKind[]; refreshable_kinds: RegistrationKind[];
+  navigation?: { method: string; kinds: RegistrationKind[] };
+  field_edit?: { method: string; kinds: RegistrationKind[] };
+};
 export type RegistrationView = {
   workerId: number;
   kind: RegistrationKind; intent: RegistrationKind; operation: RegistrationKind;
@@ -111,6 +119,7 @@ export type RegistrationView = {
   inputIdentity?: string; unavailable?: boolean;
   screen: string; phase?: string; project_id?: string; project_folder?: string | null; directory?: string | null;
   busy: boolean; closed: boolean; entries: SettingsEntry[]; guidance?: string;
+  navigation?: { method: string; phases: RegistrationPhase[] };
   back_available?: boolean; selection_executes?: boolean; refresh_available?: boolean; consequences?: Json[];
   review_id?: string; review?: Json; recovery?: Json; result?: Json;
   language?: HubLanguage; review_labels?: Record<string, string>;

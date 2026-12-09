@@ -71,6 +71,8 @@ export async function runProbe(args, { smoke = false } = {}) {
       workloadActionsCase(runnerRoot, 'issue-tab-detach'),
       workloadActionsCase(runnerRoot, 'recovered-direct-run-tab-zip', verifyRecoveredDirectZip),
       projectManagementCase(runnerRoot), projectManagementCase(runnerRoot, false),
+      projectManagementCase(runnerRoot, true, false, false, { registration: 'input' }),
+      projectManagementCase(runnerRoot, true, false, false, { registration: 'flows' }),
       projectManagementCase(runnerRoot, true, true), projectManagementCase(runnerRoot, true, false, true),
       projectManagementCase(runnerRoot, true, false, false, { rename: true }),
       projectManagementCase(runnerRoot, true, false, false, { refresh: true }),

@@ -642,6 +642,10 @@ export function useProjectManagement() {
   return { appearance, methods, projects, selected, view, pending, connectionIssue, issue, diagnostic, outcome, observer,
     registrations: registration.views, registrationEntryForDraft: registration.entryForDraft,
     registrationUncertain: registration.uncertain, openRegistration, editRegistration, canRegister,
+    registrationNavigation: registrationCapabilities?.navigation?.method === 'registration.navigate' &&
+      methods.includes('registration.navigate') ? registrationCapabilities.navigation.kinds : undefined,
+    registrationFieldEdit: registrationCapabilities?.field_edit?.method === 'registration.set' &&
+      methods.includes('registration.set') ? registrationCapabilities.field_edit.kinds : undefined,
     unlinkRefreshing: registration.refreshing, canRefreshUnlink, refreshUnlink: () => act(refreshUnlink),
     registrationCurrent: (kind: RegistrationEntryPoint, view: RegistrationView) =>
       live.connected && !live.draining && !live.pending && !view.closed && !view.busy && !view.unavailable &&
