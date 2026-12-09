@@ -446,13 +446,13 @@ export function providerSwitchCase(runnerRoot) {
   });
 }
 
-async function reservationReceipt(hub, snapshot, operation, after = 0) {
+async function reservationReceipt(hub, snapshot, operation, after = 0, allowConfirmation = false) {
   let receipt;
   await hub.wait(async () => {
     receipt = (await snapshot()).features.results.find(result => result.operation === operation && result.id > after);
     return receipt?.phase === 'completed' || receipt?.state === 'outcome-unknown';
   }, 'Reservation receipt unavailable: ' + operation);
-  if (receipt.state !== 'accepted')
+  if (receipt.state !== 'accepted' && !(allowConfirmation && receipt.code === 'CONFIG_CONFIRMATION_REQUIRED'))
     throw new UnverifiedObservation(operation + ' ' + receipt.state + ' ' + (receipt.code ?? ''));
   return receipt;
 }
@@ -477,6 +477,30 @@ async function observeDependentAccount(hub, snapshot, active, reservation, desti
   await hub.wait(async () => (await snapshot()).observation.selection.agent_id === destination
     && (await hub.dom.state(trigger(2)))?.text === profile_name, 'Committed Provider and Account were not displayed');
   return { provider: destination, reservationReceipt: reservation.id, accountReceipt: apply.id, marker: 'Reserved', settled: true };
+}
+
+async function confirmProviderReservation(hub, snapshot, destination) {
+  const continuation = '.quick-feedback button';
+  await hub.wait(() => hub.dom.state(continuation), 'Runner Provider consent continuation unavailable');
+  await hub.dom.click(continuation);
+  const choose = labels => hub.wait(() => hub.browser.execute(labels => {
+    const choice = [...document.querySelectorAll('.quick-interaction button')].find(button =>
+      !button.disabled && labels.includes(button.firstChild?.textContent.trim()));
+    choice?.click();
+    return !!choice;
+  }, labels), 'Runner interaction choice unavailable: ' + labels.join(' / '));
+  await choose([providerLabels[destination]]);
+  await choose(['Yes', '예']);
+  await hub.wait(async () => (await snapshot()).observation.session_config?.reserved_provider === destination,
+    'Runner did not register the confirmed Provider reservation');
+  await choose(['Back']);
+  let command;
+  await hub.wait(async () => {
+    const state = await snapshot();
+    command = state.results.findLast(result => result.command === '/provider' && result.phase === 'completed');
+    return !state.observation.attention.foreground_interaction_active && command?.state === 'accepted';
+  }, 'Runner Provider confirmation did not settle');
+  return command.id;
 }
 
 async function observeReservation(hub, connection, original, destination) {
@@ -505,7 +529,13 @@ async function observeReservation(hub, connection, original, destination) {
   }
   await hub.dom.click(trigger(1));
   await hub.dom.click(choice);
-  const reservation = await reservationReceipt(hub, snapshot, 'session_config.reserve_provider');
+  const reservation = await reservationReceipt(hub, snapshot, 'session_config.reserve_provider', 0, true);
+  if (reservation.code === 'CONFIG_CONFIRMATION_REQUIRED') {
+    assert.ok(reservation.reply.required_confirmations.includes('release_provider_context_in_runner_terminal'));
+    const confirmationCommand = await confirmProviderReservation(hub, snapshot, destination);
+    return { ...await observeDependentAccount(hub, snapshot, active, reservation, destination, trigger, choice),
+      confirmationCommand };
+  }
   assert.equal(reservation.reply.current_agent_id, original);
   assert.equal(reservation.reply.reserved_provider, destination);
   assert.equal(reservation.reply.reservation_outcome, 'registered');

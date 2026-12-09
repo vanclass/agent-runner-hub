@@ -377,7 +377,7 @@ export class RunnerSession {
     }, reason => this.error(reason));
     this.quick = new RunnerQuickConfig(this.control, () => this.hubSelections,
       () => !this.disposed && !this.reservation && !this.view.closing && this.view.status === 'running'
-        && !this.recoveringCrash && !this.view.submitting && !this.submissionUncertain,
+        && !this.recoveringCrash,
       () => {
         if (!this.disposed) { this.captureVerified(); this.changed(); }
       }, () => this.canRestoreSelections(), token => this.ownsAssignment(token));
@@ -1129,7 +1129,7 @@ export class RunnerSessions {
               (current === session ? verifiedMode : undefined) ?? current.requestedRunMode ?? current.tab.lastVerified?.runMode);
         } };
       }, () => this.changed(), defaults, saveDefaults,
-      this.optionCatalogs.entryReader(() => this.pool.installation?.root),
+      () => this.optionCatalogs.quickSettings(this.pool.installation?.root),
       id => this.navigation.snapshot.affinities[id], completionUrlSettings);
   }
   getSelections(id?: string) { return id ? this.selections.get(id) : undefined; }

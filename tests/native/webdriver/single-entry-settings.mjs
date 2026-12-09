@@ -137,7 +137,7 @@ export function singleEntrySettingsCase(runnerRoot, allocation) {
         return null;
       });
       const preferences = await Promise.all(files.map(readPreference));
-      let phase = 'standby preparation';
+      let phase = 'standby preparation', failure;
       try {
         const original = await standby(hub, runnerRoot, []);
         const originalMode = original.snapshot.observation.run_mode;
@@ -191,8 +191,11 @@ export function singleEntrySettingsCase(runnerRoot, allocation) {
         }
         await hub.settings.edit('allocationPolicy', 'always-new');
         await hub.selectSingleEntry();
-        const providerLabel = account.agent_id === 'codex' ? 'Codex' : 'Claude';
-        await hub.selectEntrySetting('reasoning', reasoning, [model.id, providerLabel, account.profile_name].join(' / '));
+        if (model.id !== startupModel?.id) {
+          const providerLabel = account.agent_id === 'codex' ? 'Codex' : 'Claude';
+          await hub.selectEntrySetting('model', model.id, providerLabel);
+        }
+        await hub.selectEntrySetting('reasoning', reasoning);
         if (!promotion) await hub.selectEntrySetting('mode', mode);
         if (target) await hub.selectEntrySetting('location', target);
         await hub.draft('single-entry', instruction);
@@ -227,7 +230,8 @@ export function singleEntrySettingsCase(runnerRoot, allocation) {
         assert.ok(beforeWork.observationFresh);
         assert.deepEqual(beforeWork.submissions, []);
         const { root: capturedRoot, target: capturedTarget, tier, ...captured } = beforeWork.defaults.execution;
-        assert.deepEqual(captured, { modelAccount: account, model: model.id, modelImplied: true, reasoning });
+        assert.deepEqual(captured, model.id === startupModel?.id ? { reasoning }
+          : { model: model.id, modelProvider: account.agent_id, reasoning });
         assert.equal(capturedRoot ?? undefined, undefined);
         assert.equal(capturedTarget, target);
         assert.equal(tier ?? undefined, undefined);
@@ -322,22 +326,34 @@ export function singleEntrySettingsCase(runnerRoot, allocation) {
         assert.ok(apply.id < admitted.id, 'Expected configuration application before work admission');
         await hub.selectSingleEntry();
         assert.equal((await hub.instructionState('single-entry')).value, '');
-        return { ...evidence, ...await preservation(), requestId: admitted.id, workId: completed.work_id,
+        const observed = { ...evidence, ...await preservation(), requestId: admitted.id, workId: completed.work_id,
           startEventId: completed.started_event_id,
           executionId: completed.execution_id, outcome: completed.outcome, release: {
             lifecycle: release.lifecycle_state, ownedExecutionAlive: release.owned_execution_alive,
             workflow: release.workflow_kind
           } };
+        console.log('Single Entry Runner receipts ' + JSON.stringify({
+          apply: observed.apply, request: observed.requestId, start: observed.startEventId,
+          outcome: observed.outcome, release: observed.release,
+        }));
+        return observed;
       } catch (error) {
-        if (error instanceof UnverifiedObservation) throw new UnverifiedObservation(phase + ': ' + error.message);
-        throw error;
+        failure = error instanceof UnverifiedObservation ? new UnverifiedObservation(phase + ': ' + error.message) : error;
+        throw failure;
       } finally {
         await browser.execute(() => { window.__entrySettingsTrace?.restore(); delete window.__entrySettingsTrace; });
         await stopWatching(browser);
         const after = await Promise.all(files.map(readPreference));
-        for (const [index, before] of preferences.entries())
-          assert.ok(before === null ? after[index] === null : after[index] !== null && before.equals(after[index]),
-            path.basename(files[index]) + ' changed during probe');
+        for (const [index, before] of preferences.entries()) {
+          const current = after[index];
+          if (before === null ? current === null : current !== null && before.equals(current)) continue;
+          const oldValues = JSON.parse(before ?? '{}'), newValues = JSON.parse(current ?? '{}');
+          const keys = new Set([...Object.keys(oldValues), ...Object.keys(newValues)]);
+          const changed = [...keys].filter(key => JSON.stringify(oldValues[key]) !== JSON.stringify(newValues[key]));
+          const detail = path.basename(files[index]) + ' changed during probe (' + (changed.join(', ') || 'serialization') + ')';
+          if (failure) failure.message += '. ' + detail;
+          else assert.fail(detail);
+        }
       }
     }
   });

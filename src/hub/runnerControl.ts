@@ -230,9 +230,7 @@ export class RunnerControl {
     this.config = new RunnerConfigService({
       identity: () => this.id && this.snapshot.features
         ? { session: this.id, generation: this.snapshot.features.generation } : undefined,
-      available: () => !this.stopped && !this.tabClosing && !this.brief.busy && !this.brief.blocked
-        && this.snapshot.state === 'ready' && !this.attachmentLocked && !this.otherControlBusyWithoutRecovery()
-        && !this.recovery.busy,
+      available: () => !this.stopped && !this.tabClosing && this.snapshot.state === 'ready',
       backgroundAvailable: () => this.observationFresh && !this.busy && !this.work.busy
         && !this.brief.blocked && !this.images.busy
         && !this.snapshot.features?.results.some(result => result.feature !== 'account_usage'

@@ -176,8 +176,9 @@ export function registerRunnerAddDirectory({ test, expect, transport, configure,
     await ready(page, { quick: true }); await picker(page);
     await create(page);
     await chooseQuick(page, 'Run Mode', 'Direct Run');
-    await setQuickRoot(page, '/runner original');
     const rootField = quickField(page, 'Direct / Pure Direct Root');
+    await rootField.click();
+    await setQuickRoot(page, '/runner original');
     const runnerTab = page.locator('.runner-row .nav-row');
     await expect(rootField).toHaveText('/runner original');
     await rootField.click();

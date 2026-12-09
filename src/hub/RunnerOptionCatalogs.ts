@@ -58,18 +58,15 @@ export class RunnerOptionCatalogs {
     return /^(?:[a-z]:|\/\/)/i.test(normalized) ? normalized.toLowerCase() : normalized;
   }
 
-  entryReader(root: () => string | undefined): () => EntryCatalog {
-    return () => {
-      const selected = root();
-      const catalogs = selected ? this.installations.get(RunnerOptionCatalogs.rootKey(selected)) : undefined;
-      const accounts = [...(catalogs?.accounts.values() ?? [])].flat();
-      const models = [...(catalogs?.models.values() ?? [])]
-        .filter(entry => entry.status === 'available' && accounts.some(account => same(account, entry.account)))
-        .flatMap(entry => entry.models.map(model => ({ ...model, account: entry.account })));
-      const providers = catalogs?.providers?.choices.map(({ agent_id, label }) => ({ agent_id, label })) ?? [];
-      return { providers, accounts, models,
-        modes: catalogs?.modes ?? [], targets: catalogs?.targets ?? [] };
-    };
+  quickSettings(root?: string): EntryCatalog {
+    const catalogs = root ? this.installations.get(RunnerOptionCatalogs.rootKey(root)) : undefined;
+    const accounts = [...(catalogs?.accounts.values() ?? [])].flat();
+    const models = [...(catalogs?.models.values() ?? [])]
+      .filter(entry => entry.status === 'available' && !catalogs?.modelsIncomplete.has(RunnerOptionCatalogs.accountKey(entry.account))
+        && accounts.some(account => same(account, entry.account)))
+      .flatMap(entry => entry.models.map(model => ({ ...model, account: entry.account })));
+    return { providers: catalogs?.providers?.choices ?? [], accounts, models,
+      modes: catalogs?.modes ?? [], targets: catalogs?.targets ?? [] };
   }
 
   static accountKey(account: ConfigAccount) {

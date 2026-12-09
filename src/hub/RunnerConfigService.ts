@@ -7,8 +7,7 @@ import { copy, same, record, isInspection, isTestSelection, isSessionProvider, s
   type ConfigAccount, type ConfigCapability, type ConfigCatalog, type ConfigDesired, type ConfigIdentity,
   type ConfigInspect, type ConfigPlan, type ConfigApply, type ConfigRequest, type FeatureSnapshot,
   type FeatureAdmission, type FeatureResult, type BoundTestSelection, type SessionProvider,
-  isProviderCatalog, isProviderReservationReceipt, type ProviderCatalog, type ConfigAction,
-  type SettingKey, type SettingApplication } from './runnerConfigContract';
+  isProviderCatalog, isProviderReservationReceipt, type ProviderCatalog, type ConfigAction } from './runnerConfigContract';
 
 export interface ConfigTransport {
   identity(): ConfigIdentity | undefined;
@@ -55,18 +54,6 @@ export class RunnerConfigService {
   get tuningAccount() {
     return this.reservedAccount ?? (this.reservedProvider === null ? this.settings?.account : undefined);
   }
-  applicationFor(key: SettingKey): SettingApplication | undefined {
-    if (this.capability?.independent_quick_settings)
-      return this.projection?.setting_application?.[key];
-    if (key === 'provider') return this.providerAction === 'reserve_provider' ? 'reservation'
-      : this.providerAction === 'select_provider' ? 'immediate' : 'unavailable';
-    if (key === 'account' && this.accountReservationAvailable) return 'reservation';
-    const available = this.availability;
-    if (!available) return;
-    if (key === 'run_mode' || available[key === 'reasoning_effort' ? 'model' : key])
-      return ['model', 'reasoning_effort', 'service_tier'].includes(key) ? 'next_execution' : 'immediate';
-    return 'unavailable';
-  }
   get reservedAccount() { return this.observation?.session_config
     ? this.observation.session_config.reserved_account : this.actual?.reserved_account; }
   get reservedProvider() {
@@ -74,7 +61,7 @@ export class RunnerConfigService {
   }
   get providerAction() {
     if (this.capability?.independent_quick_settings) {
-      const mode = this.applicationFor('provider');
+      const mode = this.projection?.setting_application?.provider;
       if (mode === 'reservation' && this.supports('reserve_provider')) return 'reserve_provider';
       if (mode === 'immediate' && this.supports('select_provider')) return 'select_provider';
       return;
@@ -90,8 +77,6 @@ export class RunnerConfigService {
     if (scope && provider !== null)
       return this.optionCatalogs.accountsFor(scope, provider);
   }
-  get accountReservationAvailable() { return this.observation?.session_config?.account_reservation_available
-    ?? this.actual?.account_reservation_available; }
   catalog?: ConfigCatalog;
   private observedAccount?: string;
   private observedSettings?: string;
@@ -106,18 +91,7 @@ export class RunnerConfigService {
   get currentCatalog() {
     return this.optionsFor(undefined, true);
   }
-  get tuningCatalog() {
-    const scope = this.scope, account = this.tuningAccount;
-    if (scope && account && !this.providerOutcomeUnknown) return this.optionCatalogs.options(scope, account, true);
-  }
-  get tuningOptionsError() {
-    const scope = this.scope, account = this.tuningAccount;
-    return scope && account ? this.optionCatalogs.error(scope, this.optionKey(account)) : '';
-  }
-  get tuningOptionsRefreshing() {
-    const scope = this.scope, account = this.tuningAccount;
-    return !!(scope && account && this.optionCatalogs.pending(scope, this.optionKey(account)));
-  }
+  get quickSettingsCatalog() { return this.optionCatalogs.quickSettings(this.snapshot?.runnerRoot ?? undefined); }
   private get scope() {
     const root = this.snapshot?.runnerRoot;
     if (!this.capability) return;
@@ -622,22 +596,14 @@ export class RunnerConfigService {
     this.observeInspection(catalog.inspection);
   }
   private get reservationKey() { return JSON.stringify(['reserved-accounts', this.reservedProvider]); }
-  get dependentAccountsRefreshing() {
-    return !!this.scope && !!this.optionCatalogs.pending(this.scope, this.reservationKey);
-  }
-  get dependentAccountsError() {
-    return this.scope ? this.optionCatalogs.error(this.scope, this.reservationKey) : '';
-  }
   get optionsRefreshing() {
     return !!this.scope && !!this.optionCatalogs.pending(this.scope, this.optionKey());
-  }
-  get optionsError() {
-    return this.scope ? this.optionCatalogs.error(this.scope, this.optionKey()) : '';
   }
   private get canLoadOptions() {
     return !this.closed && !this.busy && !this.backgroundCollection
       && !this.backgroundWait && this.transport.backgroundAvailable();
   }
+
   private prepareDestination(scope: string, selector: DestinationSelector) {
     const account = selector.account, provider = account?.agent_id ?? selector.agent_id!;
     const key = account ? this.optionKey(account) : JSON.stringify(['accounts', provider]);

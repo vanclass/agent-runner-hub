@@ -1,7 +1,7 @@
 import type { EntryDefaults, SingleEntryDefaults } from './singleEntry';
 import { isWorkCompletionTrigger, restoreWorkCompletionUrl, type WorkCompletionTrigger, type WorkCompletionUrl } from './workCompletionUrl';
 import { hubStorage } from './hubStorage';
-import { isSessionProvider } from './runnerConfigContract';
+import { isSessionProvider, type SessionProvider } from './runnerConfigContract';
 import type { DomainDisplay } from './RunnerNavigation';
 import { defaultRetentionDays, validRetentionDays } from './HubLog';
 import { msg, errorText, type HubText } from './i18n';
@@ -114,28 +114,26 @@ export function projectSingleEntryDefaults(value: unknown): SingleEntryDefaults 
   const { execution, ...legacy } = value;
   const defaults = projectEntryDefaults(legacy);
   if (!defaults || execution === undefined) return defaults;
-  if (!object(execution) || !keys(execution, ['account', 'modelAccount', 'model', 'modelImplied', 'reasoning', 'tier', 'root', 'target'])) return;
-  const { account, modelAccount, model, modelImplied, reasoning, tier, root, target } = execution;
-  const projected = projectEntryDefaults({ accountIdentity: account, root });
-  const modelIdentity = projectEntryDefaults({ accountIdentity: modelAccount ?? (model === undefined ? undefined : account) });
-  if (!projected || !modelIdentity) return;
-  const selectedAccount = projected.accountIdentity, selectedModelAccount = modelIdentity.accountIdentity;
+  if (!object(execution) || !keys(execution, ['account', 'modelAccount', 'model', 'modelImplied', 'modelProvider',
+    'reasoning', 'tier', 'root', 'target'])) return;
+  const { account, modelAccount, model, modelImplied, modelProvider, reasoning, tier, root, target } = execution;
+  if (modelImplied !== undefined && modelImplied !== true || model !== undefined && !text(model)
+    || reasoning !== undefined && !text(reasoning) || tier !== undefined && !text(tier)
+    || target !== undefined && !text(target) || modelProvider !== undefined && !isSessionProvider(modelProvider)) return;
+  // Older explicit model rows bound an exact Account. Implied model rows represented only tuning.
+  const projected = projectEntryDefaults({ accountIdentity: account ?? (!modelImplied && model ? modelAccount : undefined), root });
+  if (!projected) return;
+  const selectedAccount = projected.accountIdentity;
+  const selectedModel = modelImplied ? undefined : model as string | undefined;
+  const selectedProvider = selectedModel ? modelProvider ?? selectedAccount?.agent_id ?? defaults.provider : undefined;
   if (selectedAccount && !isSessionProvider(selectedAccount.agent_id)
-    || selectedModelAccount && !isSessionProvider(selectedModelAccount.agent_id)
-    || defaults.provider && (selectedModelAccount ?? selectedAccount)
-      && (selectedModelAccount ?? selectedAccount)?.agent_id !== defaults.provider
-    || selectedAccount && selectedModelAccount && (selectedAccount.agent_id !== selectedModelAccount.agent_id
-      || selectedAccount.profile_name !== selectedModelAccount.profile_name)
-    || model !== undefined && (!selectedModelAccount || !text(model))
-    || model === undefined && selectedModelAccount
-    || modelImplied !== undefined && (modelImplied !== true || !model || !reasoning && !tier)
-    || reasoning !== undefined && (!model || !text(reasoning))
-    || tier !== undefined && (!model || !text(tier))
-    || target !== undefined && !text(target)
-    || root !== undefined && defaults.runMode !== 'direct-run' && defaults.runMode !== 'pure-direct-run') return;
-  return { ...defaults, execution: { account: selectedAccount, modelAccount: selectedModelAccount, model: model as string | undefined,
-    modelImplied, reasoning: reasoning as string | undefined, tier: tier as string | undefined,
-    root: projected.root, target: target as string | undefined } };
+    || defaults.provider && selectedAccount && selectedAccount.agent_id !== defaults.provider
+    || selectedModel && (!isSessionProvider(selectedProvider)
+      || (defaults.provider ?? selectedAccount?.agent_id ?? selectedProvider) !== selectedProvider)) return;
+  const picks = { account: selectedAccount, model: selectedModel, modelProvider: selectedProvider as SessionProvider | undefined,
+    reasoning: reasoning as string | undefined, tier: tier as string | undefined,
+    root: projected.root, target: target as string | undefined };
+  return { ...defaults, execution: picks };
 }
 
 function projectRunnerSelections(value: unknown): Record<string, EntryDefaults> | undefined {

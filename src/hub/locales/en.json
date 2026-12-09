@@ -887,7 +887,6 @@
     "chooseTarget": "Choose settings from the verified candidates. This new Runner has no selected Target.",
     "reasoning": "Reasoning effort",
     "root": "Direct / Pure Direct Root",
-    "inspecting": "Reading actual settings and verifying all options…",
     "notSent": "Confirmed not sent. No setting change was requested."
   },
   "spare": {
@@ -1105,14 +1104,11 @@
     "provider": "Provider",
     "value": "{{field}} · {{value}}",
     "unset": "—",
-    "unavailable": "Unavailable in the current Runner state",
+    "unsetRoot": "Clear Direct Root",
     "connecting": "Waiting for Runner to connect.",
-    "settingBlocked": "Runner currently blocks this setting.",
-    "settingsPending": "Waiting for Runner settings.",
     "fastActive": "Fast on",
     "fastMode": "Fast Mode",
     "defaultTier": "Default",
-    "instructionTarget": "Runner resolves the Target from the instruction and its admission rules.",
     "apply": "Apply",
     "noOptions": "No verified choices are available.",
     "outcome": "{{status}} {{code}}",

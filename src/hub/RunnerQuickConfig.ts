@@ -1,6 +1,6 @@
 import { controlTiming, type CommandAttempt, type ControlResult, type RunnerControl } from './runnerControl';
 import { errorText, HubError, msg, type HubText } from './i18n';
-import { copy, isSessionProvider, record, same, type ConfigAccount, type ConfigDesired, type PostRunAction,
+import { copy, isSessionProvider, record, same, type ConfigDesired, type PostRunAction,
   type InteractionAction } from './runnerConfigContract';
 import type { HubSelections } from './HubSelections';
 import { appliedRunMode, confirmedSettings, type ConfigApplication } from './RunnerConfigService';
@@ -77,26 +77,23 @@ export class RunnerQuickConfig {
     return state === 'ready' ? '' : msg(state === 'connecting' ? 'quick.connecting' : 'runtime.control.unavailable');
   }
 
-  private async waitForSelection() {
-    const ready = await this.control.when(() => {
-      const { config } = this.control;
-      if (!this.available || config.uncertain) return false;
-      if (this.editable() && !this.control.assignmentLocked && !this.restoring && !this.changing
-        && !this.interactionBusy && !this.continuation && !config.busy && config.requestAvailable) return true;
-    });
-    if (ready) return true;
-    this.rejectBeforeDispatch(this.unavailableReason || msg(this.control.config.uncertain
-      ? 'config.receiptUnknown' : 'config.notSent'));
-    return false;
+  private selectionBlocked(assignment?: symbol): HubText {
+    const { config } = this.control;
+    if (this.unavailableReason) return this.unavailableReason;
+    if (config.uncertain) return msg('config.receiptUnknown');
+    const ownsConnection = assignment === undefined ? this.editable() && !this.control.assignmentLocked
+      : this.ownsAssignment(assignment);
+    if (!ownsConnection || this.restoring || this.continuation?.attempt.state === 'pending' && this.interaction)
+      return msg('runtime.control.finishPending');
+    return '';
   }
 
-  private blocked(assignment?: symbol): HubText {
+  private startupBlocked(): HubText {
     const { config, snapshot } = this.control;
     if (snapshot.state === 'connecting') return msg('quick.connecting');
     if (snapshot.state !== 'ready') return msg('runtime.control.unavailable');
     if (config.uncertain) return msg('config.receiptUnknown');
-    const editable = assignment === undefined ? this.editable() && !this.control.assignmentLocked
-      : this.control.assignmentLocked && this.ownsAssignment(assignment);
+    const editable = this.editable() && !this.control.assignmentLocked;
     if (!editable || this.interactionBusy || this.control.busyExceptAssignment
       || this.control.work.writing || this.control.commandUnresolved || snapshot.observation?.attention.foreground_interaction_active)
       return msg('runtime.control.finishPending');
@@ -157,10 +154,15 @@ export class RunnerQuickConfig {
       this.selections()?.synchronizeConfirmed(config, committed, current, action.kind === 'provider_change');
   }
 
-  async restoreSaved() {
+  restoreSaved() {
+    if (!this.restoring && this.restorationPending)
+      return this.control.config.serializeSelection(() => this.restoreStartupSelection(), () => undefined);
+  }
+
+  private async restoreStartupSelection() {
     const owner = this.selections();
     if (!owner?.restoreAtStartup || !this.restorationPending || this.restoring || this.control.config.reservedProvider != null
-      || this.blocked() || !this.canRestore() || this.continuation) return;
+      || this.startupBlocked() || !this.canRestore() || this.continuation) return;
     const snapshot = owner.defaults, { config } = this.control;
     const applicable = () => this.restorationPending === true && owner === this.selections() && snapshot === owner.defaults
       && this.canRestore() && !config.uncertain;
@@ -204,34 +206,29 @@ export class RunnerQuickConfig {
     this.changed();
   }
 
-  change(desired: ConfigDesired, destination?: ConfigAccount, assignment?: symbol) {
-    if (assignment !== undefined) return this.applySelection(desired, destination, assignment);
+  change(desired: ConfigDesired, modelProvider?: string, assignment?: symbol): Promise<{
+    application?: ConfigApplication; failure?: ModeAssignmentFailure;
+  } | undefined> {
+    if (assignment !== undefined) return this.applySelection(desired, modelProvider, assignment);
     this.finishRestoration();
-    const selection = copy(desired), account = copy(destination);
-    return this.control.config.serializeSelection(async () => {
-      if (await this.waitForSelection()) return this.applySelection(selection, account);
-      return { failure: { status: 'unavailable' } } as const;
-    }, () => {
+    if (this.pendingConfigInteraction !== undefined) {
+      this.showCommandDetail(msg('quick.interactionPending'));
+      return Promise.resolve({ failure: { status: 'unavailable' } } as const);
+    }
+    const selection = copy(desired);
+    return this.control.config.serializeSelection(() => this.applySelection(selection, modelProvider), () => {
       this.rejectBeforeDispatch(this.unavailableReason || msg('config.identityChanged'));
       return { failure: { status: 'unavailable' } } as const;
     });
   }
 
-  private async applySelection(desired: ConfigDesired, destination?: ConfigAccount, assignment?: symbol) {
+  private async applySelection(desired: ConfigDesired, modelProvider?: string, assignment?: symbol) {
     this.finishRestoration();
     const { config } = this.control;
-    const blocked = assignment === undefined ? this.unavailableReason : this.blocked(assignment);
+    const blocked = this.selectionBlocked(assignment);
     if (blocked) {
       this.rejectBeforeDispatch(blocked);
       return { failure: { status: 'unavailable' } } as const;
-    }
-    if (assignment !== undefined && desired.run_mode && Object.keys(desired).length === 1
-      && this.control.snapshot.observation?.run_mode === desired.run_mode) {
-      this.restorationFinished = true;
-      this.detail = ''; this.confirmations = [];
-      config.beginPresentation();
-      this.changed();
-      return;
     }
     if (!config.supports('plan') || !config.supports('apply')) {
       this.rejectBeforeDispatch(msg('config.unsupported'));
@@ -245,8 +242,8 @@ export class RunnerQuickConfig {
     this.detail = ''; this.confirmations = []; this.accountReservationConfirmation = false; this.changed();
     try {
       this.deferredConfirmation = false;
-      if (destination && !same(destination, config.tuningAccount))
-        throw new HubError(msg('config.stalePlan'));
+      if (modelProvider && modelProvider !== (config.reservedProvider ?? config.observedAgentId))
+        throw new HubError(msg('config.identityChanged'));
       config.resetDraft();
       config.setDraft(desired);
       const planOutcome = await config.createPlan();
@@ -268,8 +265,6 @@ export class RunnerQuickConfig {
           : planOutcome === 'rejected' ? 'rejected' : 'failed';
         return { failure: { status: planFailure } } as const;
       }
-      if (destination && !same(destination, config.tuningAccount))
-        throw new HubError(msg('config.stalePlan'));
       if (assignment !== undefined && (this.accountReservationConfirmation || Object.keys(plan.reservations ?? {}).length)) {
         this.detail = msg('runtime.entry.selectionMismatch');
         return { failure: { status: 'mismatch' } } as const;
@@ -339,9 +334,12 @@ export class RunnerQuickConfig {
 
   async selectProvider(agentId: string) {
     this.finishRestoration();
-    await this.control.config.serializeSelection(async () => {
-      if (await this.waitForSelection()) await this.changeProvider(agentId, true);
-    }, () => this.rejectBeforeDispatch(this.unavailableReason || msg('config.identityChanged')));
+    if (this.pendingConfigInteraction !== undefined) {
+      this.showCommandDetail(msg('quick.interactionPending'));
+      return;
+    }
+    await this.control.config.serializeSelection(() => this.changeProvider(agentId, true),
+      () => { this.rejectBeforeDispatch(this.unavailableReason || msg('config.identityChanged')); return undefined; });
   }
 
   selectAssignedProvider(agentId: string, token: symbol) {
@@ -350,15 +348,15 @@ export class RunnerQuickConfig {
   }
 
   private async changeProvider(agentId: string, explicit = false, assignment?: symbol) {
-    const blocked = explicit && assignment === undefined ? this.unavailableReason : this.blocked(assignment);
+    const blocked = explicit ? this.selectionBlocked(assignment) : this.startupBlocked();
     if (blocked) {
       if (explicit) this.rejectBeforeDispatch(blocked);
       return;
     }
     const { config } = this.control;
-    const action = explicit && assignment === undefined ? config.providerAction : 'select_provider';
-    if (!action) {
-      this.rejectBeforeDispatch(msg('quick.settingBlocked'));
+    const action = assignment === undefined && explicit ? config.providerAction ?? 'select_provider' : 'select_provider';
+    if (!config.supports(action)) {
+      this.rejectBeforeDispatch(msg('config.unsupported'));
       return;
     }
     if (action === 'select_provider' && config.observedAgentId === agentId) {
@@ -370,6 +368,7 @@ export class RunnerQuickConfig {
     if (assignment === undefined) this.control.assignmentLocked = true;
     if (explicit) {
       this.changing = true;
+      this.deferredConfirmation = false;
       config.beginPresentation();
     }
     this.detail = ''; this.confirmations = []; this.changed();
@@ -415,7 +414,15 @@ export class RunnerQuickConfig {
   }
 
   get continuationEnabled() {
-    return !this.blocked() && !!this.continuationCommand && !!this.control.snapshot.features?.interaction;
+    return !!this.continuationCommand && !this.control.config.busy && !this.interactionBlocked();
+  }
+
+  private interactionBlocked(): HubText {
+    const blocked = this.selectionBlocked();
+    if (blocked) return blocked;
+    if (this.interactionBusy || this.pendingConfigInteraction !== undefined) return msg('quick.interactionPending');
+    if (!this.control.snapshot.features?.interaction) return msg('quick.unsupportedInteraction');
+    return '';
   }
 
   get targetUnset() {
@@ -423,20 +430,22 @@ export class RunnerQuickConfig {
   }
 
   get releaseTargetBlocked(): HubText {
-    const { snapshot, config } = this.control;
-    if (this.targetUnset) return '';
-    const blocked = this.blocked();
-    if (blocked) return blocked;
-    if (this.changing || config.busy || this.continuation) return msg('runtime.control.finishPending');
-    if (!snapshot.features?.interaction) return msg('quick.unsupportedInteraction');
-    return '';
+    return this.targetUnset ? '' : this.interactionBlocked();
   }
 
   async releaseTarget() {
     if (this.targetUnset || this.releaseTargetBlocked) return;
     this.finishRestoration();
-    this.confirmations = [];
-    await this.openCommand('/clear');
+    await this.control.config.serializeSelection(async () => {
+      if (this.targetUnset) return;
+      const blocked = this.releaseTargetBlocked;
+      if (blocked) {
+        this.showCommandDetail(blocked);
+        return;
+      }
+      this.confirmations = [];
+      await this.openCommand('/clear');
+    }, () => this.rejectBeforeDispatch(this.unavailableReason || msg('config.identityChanged')));
   }
 
   async openContinuation() {

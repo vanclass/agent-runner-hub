@@ -202,6 +202,33 @@ const quickButton = name => '.quick-grid > button[name="' + name + '"]';
 const settingOperations = ['session_config.plan', 'session_config.apply', 'session_config.confirm_reservation'];
 const receiptSummary = r => ({ id: r.id, operation: r.operation, state: r.state, phase: r.phase, code: r.code ?? r.reply?.code });
 
+async function changeReasoning(hub, observe, waitFor) {
+  const before = await observe();
+  const expectedFrozen = before.observation.execution.owned_execution_alive ? before.observation.selection : undefined;
+  const after = Math.max(0, ...before.features.results.map(result => result.id));
+  await hub.dom.click(quickButton('reasoning'));
+  let choice;
+  await hub.wait(async () => {
+    choice = await hub.browser.execute(() => [...document.querySelectorAll('.quick-popover .quick-option')]
+      .find(row => row.getAttribute('aria-current') === 'false' && row.getAttribute('aria-disabled') === 'false'
+        && !row.hasAttribute('aria-label'))?.querySelector('.quick-option-label')?.textContent);
+    return !!choice;
+  }, 'No alternate Reasoning value for the effective Model');
+  await hub.chooseQuickLabel(choice);
+  let receipt;
+  await waitFor(snapshot => {
+    receipt = snapshot.features.results.find(result => result.id > after && result.operation === 'session_config.apply'
+      && result.state === 'accepted' && result.reply?.apply_status === 'applied');
+    const { selection, execution } = snapshot.observation;
+    if (expectedFrozen) {
+      assert.equal(selection.reasoning_effort, expectedFrozen.reasoning_effort);
+      assert.ok(execution.owned_execution_alive);
+    }
+    return receipt && (selection.next_reasoning_effort ?? selection.reasoning_effort) === choice;
+  }, 'Runner did not apply and observe the explicit Reasoning change');
+  return { choice, receipt: receiptSummary(receipt) };
+}
+
 // One real TaskRun: next-execution edits queued behind each other, Target and Run Mode reservations,
 // and their authoritative settlement after release. Nothing here is synthesized.
 async function activeQuickSettings(hub, connection, observe, waitFor, before, savedBefore) {
@@ -309,6 +336,22 @@ async function activeQuickSettings(hub, connection, observe, waitFor, before, sa
   const targetLabel = await chooseOtherTarget();
   // TaskRun retains no Direct, Target conversation or Brief context, so Runner registers without consent.
   const targetReservation = await reservationReceipt(browser, hub, connection, targetStep, { after: targetStart });
+  async function updateMode(label, outcome) {
+    const after = await lastId();
+    await openMenu('mode');
+    await hub.chooseQuickLabel(label);
+    let receipt;
+    await waitFor(snapshot => (receipt = snapshot.features.results.find(result => result.id > after
+      && result.operation === 'session_config.apply' && result.state === 'accepted'
+      && result.reply?.results?.some(step => step.setting === 'run_mode' && step.reservation_outcome === outcome))),
+    'No Run Mode reservation receipt for ' + outcome);
+    return receiptSummary(receipt);
+  }
+  const modeUpdates = [
+    await updateMode('Issue Run', 'registered'),
+    await updateMode('Subagent Run', 'replaced'),
+    await updateMode('Cancel reservation', 'cancelled'),
+  ];
   const modeStart = await lastId();
   await openMenu('mode');
   await hub.chooseQuickLabel('Issue Run');
@@ -374,7 +417,7 @@ async function activeQuickSettings(hub, connection, observe, waitFor, before, sa
     requests: requests.map(receiptSummary), nextPresentation, targetLabel, targetReservation, modeReservation,
     pendingPresentation, actions, settled: { runMode: settled.observation.run_mode, target: settled.observation.target,
       selection: settled.observation.selection }, unrelated: unrelated(settled.observation), settledPresentation,
-    feedback, savedBefore, saved, menusAfterCompletion: 7 };
+    feedback, savedBefore, saved, modeUpdates, menusAfterCompletion: 7 };
 }
 
 // Active Pure Direct work retains a Direct session; reserving another Run Mode releases it, so Runner
@@ -401,6 +444,7 @@ async function directReservationConsent(hub, connection, observe, waitFor, submi
   await awaitActiveReservation(hub, connection, subagentCompletionMs);
   const active = (await observe()).observation;
 
+  const during = await changeReasoning(hub, observe, waitFor);
   const declineStart = await lastId();
   await chooseIssueRun();
   const declined = await reservationReceipt(browser, hub, connection, 'issue-run', { answer: 'no', after: declineStart });
@@ -437,7 +481,8 @@ async function directReservationConsent(hub, connection, observe, waitFor, submi
   await hub.wait(async () => (saved = await mountedRunner(browser, 'hub-selections', connection.session))?.runMode === 'issue-run',
     'Tab preference did not record the confirmed Run Mode');
   await openQuickMenus(hub);
-  return { activeContext: active.context_location, declined, accepted, action, savedRunMode: saved.runMode };
+  const after = await changeReasoning(hub, observe, waitFor);
+  return { activeContext: active.context_location, during, after, declined, accepted, action, savedRunMode: saved.runMode };
 }
 
 export function taskInterruptCase(runnerRoot, project, tabMenu = false) {
@@ -522,13 +567,15 @@ export function taskInterruptCase(runnerRoot, project, tabMenu = false) {
         if (settingsReservation) {
           if (!connection.snapshot.features.sessionConfig?.independent_quick_settings)
             throw new BlockedPrerequisite('Runner lacks independent Quick Settings capability');
+          const beforeFirst = await changeReasoning(hub, observe, waitFor);
           const before = (await observe()).observation;
           const savedBefore = await mountedRunner(browser, 'hub-selections', connection.session);
           await submit('Target\nOwner: Project\nProject: ' + project + '\n\nGoal\nTaskRun settings reservation acceptance. ' + reportOnly
             + ' After writing Task Info and Work Plan, use Start-Sleep -Seconds 120 as validation, then complete the report.');
           const taskRun = await activeQuickSettings(hub, connection, observe, waitFor, before, savedBefore);
+          const afterFirst = await changeReasoning(hub, observe, waitFor);
           const consent = await directReservationConsent(hub, connection, observe, waitFor, submit);
-          return { ...evidence, ...taskRun, consent };
+          return { ...evidence, ...taskRun, beforeFirst, afterFirst, consent };
         }
 
         await submit('TaskRun interruption acceptance. ' + reportOnly

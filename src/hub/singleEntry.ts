@@ -3,9 +3,10 @@ import { projectSingleEntryDefaults } from './preferences';
 import type { RunnerSession } from './RunnerSessions';
 import { commandNamed, isRunnerCommand, type RunnerObservation } from './runnerControl';
 import { FailedSubmissionDrafts, SubmissionQueue, submissionOutcome, type SubmissionReceipt } from './runnerSubmission';
-import { copy, isDirectRunMode, same, sameInstallation, type ConfigAccount, type ConfigDesired, type SessionProvider } from './runnerConfigContract';
+import { copy, isDirectRunMode, isSessionProvider, same, sameInstallation, type ConfigAccount, type ConfigDesired, type SessionProvider } from './runnerConfigContract';
 import type { EntryCatalog } from './RunnerOptionCatalogs';
-import { settingChanges } from './runnerConfigDefaults';
+import type { QuickChange } from './QuickSettings';
+import { confirmedSettings } from './RunnerConfigService';
 import { modeAssignmentMessages } from './RunnerQuickConfig';
 import { RunnerReferenceSelection } from './referenceSelection';
 import { InstructionHistory } from './instructionHistory';
@@ -20,13 +21,11 @@ export type EntryDefaults = { target?: Target; model?: Model; accountIdentity?: 
   provider?: SessionProvider; providerPreferences?: ProviderPreferences;
   runMode?: string; root?: string; allocationPolicy?: 'always-new' | 'reuse-idle' | 'reuse-same-mode'; initialized?: true };
 export type EntryExecution = { account?: ConfigAccount; model?: string; reasoning?: string;
-  modelAccount?: ConfigAccount; modelImplied?: true; tier?: string; root?: string; target?: string };
+  modelProvider?: SessionProvider; tier?: string; root?: string; target?: string };
 export type SingleEntryDefaults = Pick<EntryDefaults, 'allocationPolicy' | 'runMode' | 'provider'> & { execution?: EntryExecution };
 
 const emptyCatalog: EntryCatalog = { providers: [], accounts: [], models: [], modes: [], targets: [] };
-const accountFor = (execution?: EntryExecution) => execution?.modelAccount ?? execution?.account;
-const providerFor = (defaults: SingleEntryDefaults) => defaults.provider ?? accountFor(defaults.execution)?.agent_id;
-const withoutModel = ({ model, modelAccount, modelImplied, reasoning, tier, ...rest }: EntryExecution) => rest;
+const providerFor = ({ provider, execution }: SingleEntryDefaults) => provider ?? execution?.account?.agent_id ?? execution?.modelProvider;
 
 type EntrySubmission = {
   text: string; defaults: SingleEntryDefaults; brief: boolean; command: boolean;
@@ -113,6 +112,10 @@ export class SingleEntry {
   }
   get allocationPolicy() { return this.defaults.allocationPolicy ?? 'always-new'; }
 
+  setAllocationPolicy(value: SingleEntryDefaults['allocationPolicy']) {
+    this.saveSelection({ ...this.defaults, allocationPolicy: value });
+  }
+
   private clearSubmittedDraft(text: string) {
     this.instructionHistory.finishComposition(text);
     this.instructionHistory.record(text, '');
@@ -134,51 +137,44 @@ export class SingleEntry {
       this.setDraft(text);
     }
   }
-  setDefault<K extends keyof SingleEntryDefaults>(key: K, value: SingleEntryDefaults[K]) {
-    const next = { ...this.defaults, [key]: value };
-    if (key === 'provider' && next.provider && next.execution) {
-      if (next.execution.account && next.execution.account.agent_id !== next.provider)
-        next.execution = { ...next.execution, account: undefined };
-      if (next.execution.modelAccount && next.execution.modelAccount.agent_id !== next.provider)
-        next.execution = withoutModel(next.execution);
+  selectQuickSetting(change: QuickChange) {
+    let { provider, runMode } = this.defaults;
+    const execution = { ...this.defaults.execution };
+    if ('provider' in change) {
+      provider = isSessionProvider(change.provider) ? change.provider : undefined;
+      if (provider && execution.account?.agent_id !== provider) execution.account = undefined;
+    } else {
+      const { desired, modelProvider } = change;
+      if ('account' in desired) execution.account = desired.account ?? undefined;
+      if ('run_mode' in desired) runMode = desired.run_mode ?? undefined;
+      if ('root' in desired) execution.root = desired.root ?? undefined;
+      if ('target' in desired) execution.target = desired.target ?? undefined;
+      if ('service_tier' in desired) execution.tier = desired.service_tier ?? undefined;
+      if (desired.model && 'id' in desired.model) {
+        execution.model = desired.model.id ?? undefined;
+        execution.modelProvider = isSessionProvider(modelProvider) ? modelProvider : undefined;
+      }
+      if (desired.model && 'reasoning_effort' in desired.model) execution.reasoning = desired.model.reasoning_effort ?? undefined;
     }
-    if (key === 'runMode' && !isDirectRunMode(next.runMode) && next.execution)
-      next.execution = { ...next.execution, root: undefined };
-    this.saveSelection(next);
+    const selectedProvider = provider ?? execution.account?.agent_id;
+    const accountModels = execution.account && !same(execution.account, this.defaults.execution?.account)
+      ? this.catalog.models.filter(choice => same(choice.account, execution.account)) : [];
+    if (execution.model && (selectedProvider && selectedProvider !== execution.modelProvider
+      || accountModels.length && !accountModels.some(choice => choice.id === execution.model))) {
+      execution.model = undefined;
+      execution.modelProvider = undefined;
+    }
+    this.saveSelection({ ...this.defaults, provider, runMode, execution });
   }
 
   private saveSelection(next: SingleEntryDefaults) {
     const defaults = projectSingleEntryDefaults(next);
-    if (!defaults) return;
+    if (!defaults || same(defaults, this.defaults)) return;
     this.defaults = defaults;
     this.saveDefaults(copy(defaults));
     this.changed();
   }
-  setExecution(patch: Partial<EntryExecution>) {
-    const next = { ...this.defaults.execution, ...patch };
-    this.setDefault('execution', next.modelImplied && !next.reasoning && !next.tier ? withoutModel(next) : next);
-  }
-  selectAccount(account?: ConfigAccount) {
-    const { provider, execution = {} } = this.defaults;
-    const compatible = !account || !execution.modelAccount || same(account, execution.modelAccount);
-    this.saveSelection({ ...this.defaults, provider: account && provider !== account.agent_id ? undefined : provider,
-      execution: { ...(compatible ? execution : withoutModel(execution)), account } });
-  }
-  selectModelOption(choice: EntryCatalog['models'][number], request: Pick<EntryExecution, 'reasoning' | 'tier'> = {}) {
-    const { provider, execution = {} } = this.defaults;
-    const { account, id, reasoning_efforts, service_tiers } = choice;
-    const reasoning = execution.reasoning && reasoning_efforts.includes(execution.reasoning) ? execution.reasoning : undefined;
-    const tier = execution.tier && service_tiers.includes(execution.tier) ? execution.tier : undefined;
-    const sameExplicitModel = execution.model === id && same(execution.modelAccount, account) && !execution.modelImplied;
-    const modelImplied = (request.reasoning || request.tier) && !sameExplicitModel ? true : undefined;
-    this.saveSelection({ ...this.defaults, provider: provider !== account.agent_id ? undefined : provider,
-      execution: { ...execution, account: same(execution.account, account) ? execution.account : undefined,
-        modelAccount: account, model: id, modelImplied, reasoning, tier, ...request } });
-  }
-  clearModel() {
-    const execution = this.defaults.execution ?? {};
-    this.setDefault('execution', execution.reasoning || execution.tier ? { ...execution, modelImplied: true } : withoutModel(execution));
-  }
+
   async submit(location?: string, focus: (id: string) => void = () => {}, brief = false) {
     const text = this.draft;
     if (!text) return;
@@ -259,29 +255,31 @@ export class SingleEntry {
     const { defaults, token, brief } = submission;
     const { control, quick } = session, { config } = control;
     const { execution } = defaults;
-    const provider = providerFor(defaults), account = accountFor(execution);
+    const provider = providerFor(defaults), account = execution?.account;
     const mode = brief ? 'issue-run' : defaults.runMode;
     const mismatch = () => new HubError(msg('runtime.entry.selectionMismatch'));
     if (provider && control.snapshot.observation?.selection.agent_id !== provider
       && !await quick.selectAssignedProvider(provider, token)) throw new HubError(quick.detail || msg('config.notSent'));
-    if (!provider && !mode && !execution?.target && !execution?.root) return;
-    if (!session.ownsAssignment(token) || !config.settings || config.uncertain) throw mismatch();
-    const current = config.settings;
+    if (!session.ownsAssignment(token) || config.uncertain) throw mismatch();
     const desired: ConfigDesired = { ...(mode && { run_mode: mode }),
       ...(execution?.root && { root: execution.root }), ...(execution?.target && { target: execution.target }),
       ...(account && { account }),
       ...(execution?.tier && { service_tier: execution.tier }) };
-    if (execution?.model && (execution.reasoning || execution.model !== current.model?.id || !same(account, current.account))) {
-      const effort = execution.reasoning ?? current.model?.reasoning_effort;
-      if (!effort) throw mismatch();
-      desired.model = { id: execution.model, reasoning_effort: effort };
-    }
-    const changes = settingChanges(desired, current);
-    if (Object.keys(changes).length) {
-      const result = await quick.change(changes, undefined, token);
+    if (execution?.model || execution?.reasoning) desired.model = {
+      ...(execution?.model && { id: execution.model }),
+      ...(execution?.reasoning && { reasoning_effort: execution.reasoning }),
+    };
+    const current = config.settings;
+    const needsApply = Object.entries(desired).some(([key, value]) => key === 'model' && desired.model
+      ? Object.entries(desired.model).some(([field, pick]) => !same(pick, current?.model?.[field as 'id' | 'reasoning_effort']))
+      : !same(value, current?.[key as keyof ConfigDesired]));
+    if (needsApply) {
+      const result = await quick.change(desired, undefined, token);
       if (!result?.application || result.application.verification !== 'verified'
         || result.application.result?.apply_status !== 'applied') throw new HubError(quick.detail
         || (result?.failure ? msg(modeAssignmentMessages[result.failure.status]) : msg('config.receiptUnknown')));
+      const committedRoot = confirmedSettings(result.application).root;
+      if (desired.root && (!committedRoot || !sameInstallation(desired.root, committedRoot))) throw mismatch();
       await control.fresh();
     }
     this.assertSettings(submission, session);
@@ -289,9 +287,9 @@ export class SingleEntry {
 
   private assertSettings({ defaults, brief }: EntrySubmission, session: RunnerSession) {
     const { execution } = defaults;
-    const provider = providerFor(defaults), account = accountFor(execution);
+    const provider = providerFor(defaults), account = execution?.account;
     const mode = brief ? 'issue-run' : defaults.runMode;
-    if (!provider && !mode && !execution?.target && !execution?.root) return;
+    if (!provider && !mode && !Object.values(execution ?? {}).some(v => v !== undefined)) return;
     const { config, snapshot } = session.control;
     const settings = config.settings;
     if (config.uncertain || !settings
@@ -304,7 +302,7 @@ export class SingleEntry {
       || execution?.tier && execution.tier !== settings.service_tier
       || mode && mode !== settings.run_mode
       || execution?.target && execution.target !== settings.target
-      || execution?.root && (!settings.root || !sameInstallation(settings.root, execution.root)))
+      || execution?.root && isDirectRunMode(settings.run_mode) && (!settings.root || !sameInstallation(settings.root, execution.root)))
       throw new HubError(msg('runtime.entry.selectionMismatch'));
   }
 

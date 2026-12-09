@@ -159,7 +159,7 @@ export function mountedRunner(browser, operation, argument) {
         }
         case 'configuration': return identity.session === argument ? session.control.config.actual : null;
         case 'selection-gate': {
-          // Read-only conditions of RunnerQuickConfig.waitForSelection, for diagnosis only.
+          // Read-only connection, configuration and composer state for delivery diagnostics.
           const { control, quick, view } = session, { config } = control;
           return { available: quick.available, uncertain: config.uncertain, viewStatus: view.status,
             closing: view.closing, submitting: view.submitting, submissionUncertain: session.submissionUncertain,

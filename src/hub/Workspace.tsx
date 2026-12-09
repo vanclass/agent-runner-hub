@@ -51,7 +51,7 @@ export function Workspace({ runner, session, installation, entry, onSelectRunner
     {session && <div className="workspace-context">
       <RunnerImagePreviews images={session.control.images} />
     </div>}
-    {singleEntry ? <SingleEntryQuickSettings entry={entry} />
+    {singleEntry ? <SingleEntryQuickSettings entry={entry} installationRoot={installation?.root} />
       : session && <RunnerQuickSettings key={session.control.sessionId ?? session.view.id} session={session} />}
     {session ? <RunnerComposer session={session} /> : singleEntry ? <SingleEntryComposer entry={entry}
       location={installation?.root} onSelectRunner={onSelectRunner} /> : <section className="composer-area" aria-label={t('composer.label')}>

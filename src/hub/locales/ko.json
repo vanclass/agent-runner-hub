@@ -887,7 +887,6 @@
     "chooseTarget": "검증된 후보에서 설정을 선택하세요. 새 Runner에는 아직 선택된 Target이 없습니다.",
     "reasoning": "추론 수준",
     "root": "Direct / Pure Direct 작업 경로",
-    "inspecting": "실제 설정과 전체 후보를 검증하는 중…",
     "notSent": "미전송이 확인되었습니다. 설정 변경을 요청하지 않았습니다."
   },
   "spare": {
@@ -1105,14 +1104,11 @@
     "provider": "공급자",
     "value": "{{field}} · {{value}}",
     "unset": "—",
-    "unavailable": "현재 Runner 상태에서 사용할 수 없습니다",
+    "unsetRoot": "Direct 루트 지우기",
     "connecting": "Runner 연결을 기다리는 중입니다.",
-    "settingBlocked": "현재 Runner에서 이 설정을 변경할 수 없습니다.",
-    "settingsPending": "Runner 설정을 기다리는 중입니다.",
     "fastActive": "Fast 켜짐",
     "fastMode": "Fast 모드",
     "defaultTier": "기본값",
-    "instructionTarget": "Runner가 지시문과 접수 규칙에 따라 대상을 결정합니다.",
     "apply": "적용",
     "noOptions": "확인된 선택 항목이 없습니다.",
     "outcome": "{{status}} {{code}}",

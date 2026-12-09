@@ -52,8 +52,8 @@ for (const fault of ['', 'token']) test(`destination models share a guarded read
     a.fixture.complete();
     await first;
     a.service.close();
-    const options = catalogs.entryReader(() => 'd:\\Runner\\')();
-    const other = catalogs.entryReader(() => 'D:/Other')();
+    const options = catalogs.quickSettings('d:\\Runner\\');
+    const other = catalogs.quickSettings('D:/Other');
     return { joined: !!first, offsets: a.fixture.requests.map(r => r.offset), peerRequests: b.fixture.requests.length,
       models: options.models.filter(model => model.account.agent_id === 'claude').map(model => model.id),
       isolated: Object.values(other).every(rows => !rows.length),

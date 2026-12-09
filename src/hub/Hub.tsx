@@ -188,7 +188,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
         setSoundSelections(preferences.notificationSounds);
       } },
     allocationPolicy: sessions.entry.allocationPolicy,
-    onAllocationPolicy: value => sessions.entry.setDefault('allocationPolicy', value),
+    onAllocationPolicy: value => sessions.entry.setAllocationPolicy(value),
     onShortcutsSave: value => {
       preferences.update({ shortcuts: value });
       setShortcuts(preferences.value.shortcuts ?? defaultShortcuts);

@@ -1,6 +1,22 @@
 import { test, expect } from '../../.project-config/managed/web-app-testing/fixture.mjs';
 
 const key = 'agent-runner-hub.preferences.v1';
+test('Single Entry migrates legacy implied tuning and preserves an explicitly bound Model', async ({ page }) => {
+  await page.goto('/');
+  const restored = await page.evaluate(async () => {
+    const { projectSingleEntryDefaults } = await import('/src/hub/preferences.ts');
+    const account = { agent_id: 'codex', profile_name: 'first' };
+    const execution = { modelAccount: account, model: 'm0', reasoning: 'high', tier: 'fast',
+      root: '/fixture/direct-root', target: 'workspace' };
+    return [projectSingleEntryDefaults({ execution: { ...execution, modelImplied: true } }),
+      projectSingleEntryDefaults({ execution })].map(defaults => defaults.execution);
+  });
+  const independent = { reasoning: 'high', tier: 'fast', root: '/fixture/direct-root', target: 'workspace' };
+  expect(restored[0]).toEqual(independent);
+  expect(restored[1]).toEqual({ ...independent, account: { agent_id: 'codex', profile_name: 'first' },
+    model: 'm0', modelProvider: 'codex' });
+});
+
 test('explicit confirmed settings persist without persisting Target or observed values', async ({ page }) => {
   await page.goto('/');
   const evidence = await page.evaluate(async () => {

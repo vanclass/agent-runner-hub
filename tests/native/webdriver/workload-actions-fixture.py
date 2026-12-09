@@ -21,7 +21,6 @@ from runner.scm.core.discussion_source import (
 from runner.storage import RunnerStoragePaths
 from runner.storage.json_persistence import dump_json, load_json
 from runner.task.workload_store import TaskWorkloadStore
-from runner.workload_management.discussion_cleanup import capture_reference
 from tests.support.closed_settlement_fixtures import ClosedSettlementFixture
 from tests.support.package_lifecycle_acceptance import git, initialize_git
 from tests.support.recovery_scope_fixtures import create_issue_run
@@ -215,6 +214,8 @@ def verify_reissue(storage, record, fresh):
 
 
 def retire_reissue(storage, record, fresh):
+    from runner.workload_management.discussion_cleanup import capture_reference
+
     verify_reissue(storage, record, fresh)
     issue = storage.canonical_issue_run_root(fresh)
     allocation = IssueRunPaths(issue.parent).process_lock_path("allocation")

@@ -76,17 +76,20 @@ export function registerSingleEntryWork({ test, expect, transport, configure, cr
       }
     };
     await openMenus();
-    await chooseQuick(page, 'Reasoning effort', 'high m4 / Claude / first');
+    await chooseQuick(page, 'Reasoning effort', 'high');
+    await expect(quickField(page, 'Provider')).toHaveText('Provider · —');
+    await expect(quickField(page, 'Account')).toHaveText('Account · —');
+    await expect(quickField(page, 'Model')).toHaveText('Model · —');
     await expect(quickField(page, 'Reasoning effort')).toBeFocused();
-    await chooseQuick(page, 'Model', 'm4 Claude / first');
+    await chooseQuick(page, 'Model', 'm4 Claude');
     await fast.click();
-    await dialog.getByRole('button', { name: 'Fast on m4 / Claude / first', exact: true }).click();
+    await dialog.getByRole('button', { name: 'Fast on', exact: true }).click();
     await expect(fast).toBeFocused();
     await chooseQuick(page, 'Account', 'first Claude');
     await chooseQuick(page, 'Model', '—');
     await expect(quickField(page, 'Reasoning effort')).toHaveText('high');
     await expect(fast).toHaveAttribute('title', 'Fast on');
-    await chooseQuick(page, 'Model', 'm4 Claude / first');
+    await chooseQuick(page, 'Model', 'm4');
     await chooseQuick(page, 'Project / Target', 'Exact');
     await expect(quickField(page, 'Provider')).toHaveText('Provider · —');
     await expect(quickField(page, 'Run Mode')).toHaveText('Run Mode · —');
@@ -104,7 +107,7 @@ export function registerSingleEntryWork({ test, expect, transport, configure, cr
     await page.evaluate(() => window.__nativeFixture.exit('pty-1', 0));
     await openMenus();
     await quickField(page, 'Model').click();
-    await expect(dialog.getByRole('button', { name: 'm4 Claude / first', exact: true })).toBeVisible();
+    await expect(dialog.getByRole('button', { name: 'm4', exact: true })).toBeVisible();
     await page.keyboard.press('Escape');
     expect(await reads()).toEqual(prepared);
     await page.setViewportSize({ width: 520, height: 750 });
@@ -155,13 +158,13 @@ export function registerSingleEntryWork({ test, expect, transport, configure, cr
   });
   test('Single Entry configures the promoted standby and leaves its replacement untouched', async ({ page }) => {
     await ready(page, { quick: true, destinationCatalogs: ['models'] });
-    await chooseQuick(page, 'Reasoning effort', 'high m2 / Codex / first');
+    await chooseQuick(page, 'Reasoning effort', 'high');
     await chooseQuick(page, 'Provider', 'Codex');
     await expect(quickField(page, 'Reasoning effort')).toHaveText('high');
-    await chooseQuick(page, 'Account', 'second Codex');
+    await chooseQuick(page, 'Account', 'second');
     await expect(quickField(page, 'Model')).toHaveText('Model · —');
     await expect(quickField(page, 'Reasoning effort')).toBeEnabled();
-    await chooseQuick(page, 'Model', 's2 Codex / second');
+    await chooseQuick(page, 'Model', 's2');
     await page.locator('textarea[data-instruction]').fill('Configure the promoted standby');
     await assign(page);
     await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1')?.feature.work?.started_event_id))
@@ -170,20 +173,18 @@ export function registerSingleEntryWork({ test, expect, transport, configure, cr
       [id, session.feature.config.current.account.profile_name, session.feature.config.current.model,
         session.feature.config.requests.filter(r => r.operation === 'session_config.apply').map(r => r.desired)]));
     expect(settings).toEqual([
-      ['pty-1', 'second', { id: 's2', reasoning_effort: 'medium' },
-        [{ account: { agent_id: 'codex', profile_name: 'second' }, model: { id: 's2', reasoning_effort: 'medium' } }]],
+      ['pty-1', 'second', { id: 's2', reasoning_effort: 'high' },
+        [{ account: { agent_id: 'codex', profile_name: 'second' }, model: { id: 's2', reasoning_effort: 'high' } }]],
       ['pty-2', 'first', { id: 'm0', reasoning_effort: 'medium' }, []],
     ]);
   });
-  for (const field of ['Account', 'Fast Mode']) test(`Single Entry applies ${field} as the only explicit choice`, async ({ page }) => {
+  for (const field of ['Account', 'Fast Mode', 'Reasoning effort']) test(`Single Entry applies ${field} as the only explicit choice`, async ({ page }) => {
     await ready(page, { quick: true, startupConfig: { 'pty-1': { extraAccount: 'another' } } });
     const accountOnly = field === 'Account';
     if (accountOnly) await chooseQuick(page, field, 'another Codex');
-    else {
-      await page.getByRole('button', { name: field }).click();
-      await page.locator('.quick-popover').getByRole('button', { name: 'Fast on m0 / Codex / first', exact: true }).click();
-      await expect(quickField(page, 'Model')).toHaveText('Model · —');
-    }
+    else await chooseQuick(page, field, field === 'Fast Mode' ? 'Fast on' : 'high');
+    await expect(quickField(page, 'Provider')).toHaveText('Provider · —');
+    await expect(quickField(page, 'Model')).toHaveText('Model · —');
     const text = 'Apply the independent ' + field + ' selection';
     await page.locator('textarea[data-instruction]').fill(text);
     await assign(page);
@@ -193,15 +194,16 @@ export function registerSingleEntryWork({ test, expect, transport, configure, cr
         applied: feature.config.requests.find(request => request.operation === 'session_config.apply')?.desired };
     });
     await expect.poll(assigned).toEqual({ work: text, applied: accountOnly
-      ? { account: { agent_id: 'codex', profile_name: 'another' } } : { service_tier: 'fast' } });
+      ? { account: { agent_id: 'codex', profile_name: 'another' } }
+      : field === 'Fast Mode' ? { service_tier: 'fast' } : { model: { reasoning_effort: 'high' } } });
   });
   test('Single Entry retains the instruction after partial configuration without registering references', async ({ page }) => {
     const partial = { applyOutcome: 'partial' };
     await ready(page, { quick: true, startupConfig: { 'pty-1': partial, 'pty-2': partial } });
     await page.getByRole('button', { name: 'Fast Mode' }).click();
     await page.getByRole('dialog', { name: 'Fast Mode' })
-      .getByRole('button', { name: 'Fast on m2 / Codex / first', exact: true }).click();
-    await chooseQuick(page, 'Reasoning effort', 'high m2 / Codex / first');
+      .getByRole('button', { name: 'Fast on', exact: true }).click();
+    await chooseQuick(page, 'Reasoning effort', 'high');
     await drop(page, ['/fixture/not-admitted.png']);
     await page.locator('textarea[data-instruction]').fill('Unsent after a partial apply');
     await assign(page);
@@ -216,7 +218,7 @@ export function registerSingleEntryWork({ test, expect, transport, configure, cr
     await expect(page.locator('textarea[data-instruction]')).toHaveValue('Unsent after a partial apply');
     await expect(page.getByRole('button', { name: 'Open attachment not-admitted.png' })).toBeVisible();
   });
-  test('Single Entry restores a Direct Root and keeps Task Target instruction-owned', async ({ page }) => {
+  test('Single Entry preserves independently configured Direct Root and Target across mode changes', async ({ page }) => {
     await ready(page);
     await chooseQuick(page, 'Run Mode', 'Direct Run');
     const root = quickField(page, 'Direct / Pure Direct Root');
@@ -227,11 +229,11 @@ export function registerSingleEntryWork({ test, expect, transport, configure, cr
     await home(page);
     await expect(root).toHaveText('D:/chosen directory');
     await chooseQuick(page, 'Run Mode', 'Task Run');
-    await quickField(page, 'Project / Target').click();
-    await expect(page.getByRole('dialog')).toContainText('Runner resolves the Target from the instruction');
-    await page.keyboard.press('Escape');
+    await chooseQuick(page, 'Project / Target', 'Exact');
     await chooseQuick(page, 'Run Mode', 'Direct Run');
-    await expect(root).toHaveText('Direct / Pure Direct Root · —');
+    await expect(root).toHaveText('D:/chosen directory');
+    await chooseQuick(page, 'Run Mode', 'Task Run');
+    await expect(quickField(page, 'Project / Target')).toHaveText('Exact');
   });
   test('work Single Entry settles matching Discussion before the Work start marker', async ({ page }) => {
     await ready(page, { workMode: 'dispatch', startupConfig: { 'pty-1': { current: { run_mode: 'issue-run' } } } });

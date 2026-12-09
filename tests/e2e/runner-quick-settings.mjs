@@ -392,7 +392,8 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
     await expect(provider).toHaveText('Claude');
     await expect(provider).toBeFocused();
     await quickField(page, 'Account').click();
-    await expect(menu.getByRole('button', { name: 'first Codex', exact: true })).toBeVisible();
+    await expect(menu.locator('.quick-option-label')).toHaveText(['—']);
+    await expect(menu.locator('.provider-icon')).toHaveCount(0);
     await page.keyboard.press('Escape');
     await provider.click();
     await expect(menu.getByRole('button', { name: 'Claude', exact: true })).toHaveAttribute('aria-current', 'true');
@@ -412,6 +413,52 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
     expect(after.map(({ id, settings }) => ({ id, settings }))).toEqual(before);
     expect(after.flatMap(effects)).toEqual([]);
     expect(after.flatMap(entry => entry.config).filter(request => request.account?.agent_id === 'claude')).toEqual([]);
+  });
+
+  test('Quick Settings use the same seven menus on both surfaces for equivalent selections', async ({ page }) => {
+    const extraAccount = { extraAccount: 'another' };
+    await restore(page, [null], { startupConfig: { 'pty-1': extraAccount, 'pty-2': extraAccount },
+      singleEntry: { provider: 'codex', runMode: 'task-run',
+      execution: { account: { agent_id: 'codex', profile_name: 'first' }, model: 'm0', modelProvider: 'codex',
+        reasoning: 'medium', tier: 'default', target: 'workspace' } }, destinationCatalogs: ['accounts', 'models'] });
+    const menus = async () => {
+      await expectQuickChoice(page, 'Model', 'm2');
+      const options = {};
+      for (const field of ['Provider', 'Account', 'Model', 'Reasoning effort', 'Fast Mode', 'Run Mode', 'Project / Target']) {
+        const trigger = quickField(page, field);
+        await trigger.click();
+        const menu = quickMenu(page);
+        options[field] = (await menu.locator('.quick-option').evaluateAll(rows => rows.map(row => ({
+          label: row.querySelector('.quick-option-label').textContent,
+          selected: row.getAttribute('aria-current'),
+          provider: row.querySelector('.provider-icon')?.dataset.provider,
+        })))).filter(option => option.label !== '—' && !(field === 'Provider' && option.label === 'None'));
+        if (field === 'Account') {
+          await expect(menu.locator('.edit-account-avatar')).not.toHaveCount(0);
+          await expect(menu.locator('.provider-icon')).toHaveCount(0);
+        }
+        if (field === 'Model') await expect(menu.locator('.provider-icon')).toHaveCount(0);
+        await page.keyboard.press('Escape');
+        await expect(trigger).toBeFocused();
+      }
+      return options;
+    };
+    await runner(page, 0).click();
+    const live = await menus();
+    await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
+    expect(await menus()).toEqual(live);
+
+    await chooseQuick(page, 'Account', 'another');
+    await expectQuickChoice(page, 'Model', 'm0');
+    await chooseQuick(page, 'Account', '—');
+    await quickField(page, 'Model').click();
+    await expect(quickMenu(page).getByRole('button', { name: 'm0', exact: true })).toHaveCount(1);
+    await page.keyboard.press('Escape');
+    for (const [field, label] of [['Reasoning effort', 'high'], ['Fast Mode', 'Fast on']]) {
+      await quickField(page, field).click();
+      await expect(quickMenu(page).getByRole('button', { name: label, exact: true })).toHaveCount(1);
+      await page.keyboard.press('Escape');
+    }
   });
 
   test('Runner reconnect observes current state without replaying startup configuration', async ({ page }) => {
@@ -705,7 +752,7 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
     expect(change).toEqual(['plan', 'apply']);
   });
 
-  test('Runner Quick Settings dispatches a selection after a composer work submission', async ({ page }) => {
+  test('Runner Quick Settings dispatches after submission and with an unrelated command still queued', async ({ page }) => {
     await setup(page);
     const input = page.locator('textarea[data-instruction]');
     await input.fill('Submit work before changing a setting.');
@@ -717,6 +764,14 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
     await chooseQuick(page, 'Fast Mode', 'Fast on');
     await expect(quickField(page, 'Fast Mode')).toHaveAttribute('aria-pressed', 'true');
     expect(await applies()).toBe(before + 1);
+    await input.fill('/status');
+    await input.press('Enter');
+    const queued = () => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').control.results
+      .some(result => result.command === '/status' && result.state === 'queued'));
+    await expect.poll(queued).toBe(true);
+    await chooseQuick(page, 'Reasoning effort', 'high');
+    await expect.poll(applies).toBe(before + 2);
+    expect(await queued()).toBe(true);
   });
 
   test('Runner Quick Settings Activity stays stable through a second Fast change', async ({ page }) => {
