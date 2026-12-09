@@ -269,6 +269,14 @@ authenticated binding in a committed wait. This procedure exercises the
 fixture-provider path. Installed-provider and physical desktop input properties
 require their own observations.
 
+`issue-tab-run` uses the isolated producer's committed source. The fixture
+prepares one Brief through authenticated Local Control, then opens the background
+Runner tab's menu in WebView2. The case checks the typed request-accepted receipt
+on that connection, the retained composer draft and the absence of a second
+Brief staging receipt. The [renderer cases](../../tests/e2e/runner-tab-menu.mjs)
+separately check the exact argument-free request, attachments and delivery faults
+using simulated transport.
+
 Session deletion precedes native close. The Windows adapter sends `WM_CLOSE` only
 to its process-owned main HWND, waits, and uses its retained process handle only if
 forced cleanup is necessary. Forced exit is not a passing probe. Listener release

@@ -6,6 +6,7 @@ import type { RunnerSession } from './RunnerSessions';
 import { submissionOutcome } from './runnerSubmission';
 
 const commands = {
+  run: '/run',
   interrupt: '/interrupt',
   resume: '/resume',
   configure: '/auto-resume',
@@ -65,6 +66,8 @@ export function tabWorkActions(session?: RunnerSession) {
   const { control } = session;
   const { observation } = control.snapshot;
   return {
+    run: observation?.run_mode === 'issue-run' && !!control.authenticatedConnection
+      && control.canRunTyped && control.canRunTabCommand(commands.run),
     interrupt: control.canRunTabCommand(commands.interrupt),
     resume: control.canRunTabCommand(commands.resume),
     configure: control.canRunTabCommand(commands.configure) && observation?.account_exhaustion === true && autoResumeOff(observation)
@@ -89,6 +92,14 @@ export async function runTabWork(session: RunnerSession, action: TabWorkAction) 
   const { control, quick } = session;
   const generation = control.snapshot.features?.generation;
   try {
+    if (action === 'run') {
+      if (!tabWorkActions(session)?.run) return;
+      const pending = control.runTyped('');
+      quick.showCommandDetail(msg('brief.runRequesting'));
+      const attempt = await pending;
+      await control.when(() => attempt.settlement);
+      return quick.showCommandDetail(submissionOutcome(control, attempt, session.view.name).detail);
+    }
     const attempt = await control.command(commands[action]);
     if (attempt.state === 'pending') {
       await control.when(() => attempt.state !== 'pending' || undefined, controlTiming.completionMs);

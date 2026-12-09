@@ -112,9 +112,9 @@ function matchesMarker(marker, [state, label, color, shape]) {
     marker.label === label && marker.color === color && marker.shape === shape;
 }
 
-function feature(browser, connection, request) {
+function feature(browser, connection, request, feature = 'work') {
   return browser.execute(({ id, request }) => window.__TAURI_INTERNALS__.invoke('runner_feature',
-    { id, request: { feature: 'work', request } }), { id: connection.session, request });
+    { id, request }), { id: connection.session, request: { feature, request } });
 }
 
 async function sample(browser, connection) {
@@ -172,14 +172,56 @@ async function releasePeer(ready) {
   await fs.writeFile(ready.release, 'release\n', { flag: 'wx' });
 }
 
+async function runFromTabMenu(browser, connection) {
+  const hub = new HubActions(browser);
+  const menuRun = '.hub-context-menu [data-context-item="run"]';
+  const draft = 'This composer draft must stay local.';
+  const stage = await feature(browser, connection,
+    { operation: 'brief.stage', api_version: 1, body: 'Implement the fixture goal.' }, 'brief');
+  assert.equal(stage.state, 'submitted', JSON.stringify(stage));
+  let receipt;
+  await hub.wait(async () => {
+    const current = await observeConnection(browser, connection);
+    receipt = current.features.results.find(r => r.id === stage.id && r.phase === 'completed');
+    return receipt?.reply?.staging_status === 'staged'
+      && current.observation?.commands.some(c => c.text === '/run' && c.visible && c.enabled);
+  }, 'Fixture Brief did not make argument-free Run available', commandMs);
+  await hub.draft('runner', draft);
+  await hub.tabs.selectSingleEntry();
+  await hub.tabs.openMenu(connection.tab);
+  await hub.wait(async () => (await hub.dom.state(menuRun))?.rect.width > 0,
+    'Run was absent from the background Runner menu', commandMs);
+  await hub.dom.click(menuRun);
+  assert.equal(await hub.tabs.active(), null);
+  let snapshot, runs;
+  await hub.wait(async () => {
+    snapshot = await observeConnection(browser, connection);
+    runs = snapshot.features.results.filter(r => r.operation === 'run.invoke');
+    return runs.some(r => r.phase === 'completed');
+  }, 'Missing native typed Run receipt after tab menu invocation', commandMs);
+  assert.equal(runs.length, 1);
+  const [run] = runs;
+  assert.equal(run.state, 'accepted', JSON.stringify(run));
+  assert.equal(run.reply.receipt, 'request_accepted');
+  assert.equal(run.reply.run.invocation_request_id, run.id);
+  assert.deepEqual(snapshot.features.results.filter(r => r.operation === 'brief.stage').map(r => r.id), [stage.id]);
+  assert.ok(!snapshot.results.some(r => r.command === '/run'));
+  await hub.tabs.select(connection.tab);
+  assert.equal((await hub.dom.state('.runner-composer textarea')).value, draft);
+  await hub.wait(async () => (await hub.dom.state('.quick-feedback'))?.text === 'Runner accepted the Run request.',
+    'Invoking Runner tab did not display its acceptance receipt', commandMs);
+  return { stagingId: stage.id, run };
+}
+
 export function issueSidebarLifecycle(source, removalPresentation = false) {
   const soundOnly = removalPresentation === 'sound';
   const settingsReservation = removalPresentation === 'settings-reservation';
-  const completion = settingsReservation || soundOnly || removalPresentation === 'completion';
+  const tabRun = removalPresentation === 'tab-run';
+  const completion = tabRun || settingsReservation || soundOnly || removalPresentation === 'completion';
   if (completion) removalPresentation = false;
   let installation, producer, executableSha256, sound;
   return defineNativeCase({
-    id: settingsReservation ? 'issue-settings-reservation' : soundOnly ? 'issue-completion-sound' : completion ? 'issue-completion-toast'
+    id: tabRun ? 'issue-tab-run' : settingsReservation ? 'issue-settings-reservation' : soundOnly ? 'issue-completion-sound' : completion ? 'issue-completion-toast'
       : removalPresentation ? 'runner-removal-presentation' : 'issue-sidebar-lifecycle',
     presentation: removalPresentation ? 'nonactivating' : 'background',
     async ready(browser, { profile, executable }) {
@@ -243,6 +285,7 @@ export function issueSidebarLifecycle(source, removalPresentation = false) {
         const binding = { tab: connection.tab, session: connection.session, generation: connection.generation };
         observed('before-work', { executableSha256, producer, isolation: ready, binding, idle });
 
+        if (tabRun) return { executableSha256, producer, binding, ...await runFromTabMenu(browser, connection) };
         if (completion) {
           const hub = new HubActions(browser);
           const toast = soundOnly || settingsReservation ? undefined : await prepareRunnerToast(browser, hub, 'background', true);

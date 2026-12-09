@@ -12,6 +12,7 @@ import { projectManagementAvailable } from './projectManagement';
 import { exportSelectionLabel, type ExportRequest } from './workloadManagement';
 
 const icons = {
+  run: 'M8 5l12 7-12 7z',
   interrupt: 'M6 6h12v12H6z',
   resume: 'M8 5l12 7-12 7z',
   detach: 'M8 5H4v14h4m8-14h4v14h-4M8 12h8m-3-3 3 3-3 3',
@@ -99,6 +100,10 @@ export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename,
   const work = tabWorkActions(session);
   const workItems: ContextMenuItem[] = [], lifecycle: ContextMenuItem[] = [];
   if (session && work) {
+    if (work.run && authenticated) workItems.push(item('run', 'tabMenu.run', () => {
+      if (controls.get(id) === session && same(authenticated, session.control.authenticatedConnection))
+        void runTabWork(session, 'run');
+    }));
     if (work.interrupt) workItems.push(item('interrupt', 'tabMenu.interrupt', () =>
       setConfirmation({ kind: 'interrupt', name, session, context: interruptContext(session), invoker: anchor.invoker })));
     if (work.resume) workItems.push(item('resume', 'tabMenu.resume', () => void runTabWork(session, 'resume')));

@@ -789,6 +789,7 @@
     "presentationFailed": "Could not present or close the Hub exit confirmation. {{detail}}"
   },
   "tabMenu": {
+    "run": "Run",
     "exportRecentWorkload": "Export Recent Workload",
     "label": "Actions for {{name}}",
     "interrupt": "Interrupt",

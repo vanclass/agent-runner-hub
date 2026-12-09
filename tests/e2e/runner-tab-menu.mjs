@@ -6,8 +6,8 @@ export function registerRunnerTabMenu({ test, expect, transport, configure, crea
   const commandLog = page => page.evaluate(() => window.__nativeFixture.commands);
   const draft = page => page.locator('textarea[data-instruction]');
 
-  async function setup(page, count = 1) {
-    await transport(page, undefined, { auto: true, work: true });
+  async function setup(page, count = 1, options = {}) {
+    await transport(page, undefined, { auto: true, work: true, ...options });
     await configure(page);
     for (let i = 0; i < count; i++) await create(page);
     await row(page).locator('.nav-row').click();
@@ -24,6 +24,89 @@ export function registerRunnerTabMenu({ test, expect, transport, configure, crea
     }, targetId);
     return targetId;
   }
+
+  async function advertiseRun(page, options = {}) {
+    await page.evaluate(async ({ mode = 'issue-run', enabled = true, visible = true, capability = true }) => {
+      const f = window.__nativeFixture, id = window.__tabMenuTarget;
+      const { control, feature } = f.sessions.get(id);
+      feature.config.current.run_mode = mode;
+      control.observation.commands = control.observation.commands.filter(c => c.text !== '/run');
+      control.observation.commands.push({ id: 'run', text: '/run', enabled, visible, aliases: [], children: [] });
+      control.features.run = { version: 1, operations: capability ? ['run.invoke'] : ['run.status'] };
+      await f.publish(id);
+    }, options);
+  }
+
+  test('Runner tab menu offers Run only for an enabled, visible typed Issue Run command', async ({ page }) => {
+    await setup(page, 1, { brief: 'unsupported' });
+    for (const options of [{ mode: 'task-run' }, { mode: 'direct-run' }, { mode: 'subagent-run' },
+      { enabled: false }, { visible: false }, { capability: false }, {}]) {
+      await advertiseRun(page, options);
+      const menu = await openTabMenu(row(page));
+      await expect(menu).toBeVisible();
+      await expect(menu.getByRole('menuitem', { name: 'Run', exact: true })).toHaveCount(Object.keys(options).length ? 0 : 1);
+      await row(page).locator('.nav-row').click();
+    }
+  });
+
+  for (const [fault, detail] of [
+    ['held', 'Runner accepted the Run request.'],
+    ['rejected', 'admission rejected'],
+    ['outcome-unknown', 'Run delivery is unconfirmed'],
+  ]) test(`Runner tab menu Run preserves the composer after ${fault} delivery`, async ({ page }) => {
+    const background = fault === 'held';
+    await setup(page, background ? 2 : 1, { brief: 'accepted', runResult: background ? 'pending' : fault });
+    await advertiseRun(page);
+    if (background) await holdRunReceipt(page);
+    await draft(page).fill('Keep this draft');
+    await drop(page, ['/fixture/keep.txt']);
+    await expect(page.locator('.pending-attachments')).toContainText('keep.txt');
+    if (background) await row(page, 1).locator('.nav-row').click();
+    await tabAction(row(page), 'run');
+    await expect(row(page, Number(background))).toHaveClass(/active/);
+    if (background) {
+      await expect((await openTabMenu(row(page))).locator('[data-context-item="run"]')).toHaveCount(0);
+      await row(page).locator('.nav-row').click();
+      await expect(page.locator('.quick-feedback')).toHaveText('Requesting Run…');
+      await expect((await openTabMenu(row(page))).locator('[data-context-item="run"]')).toHaveCount(0);
+      await row(page).locator('.nav-row').click();
+      await releaseRunReceipt(page);
+    }
+    await expect(page.locator('.quick-feedback')).toContainText(detail);
+    await expect(draft(page)).toHaveValue('Keep this draft');
+    await expect(page.locator('.pending-attachments')).toContainText('keep.txt');
+    expect(await runTrace(page)).toEqual({ run: [{ operation: 'run.invoke', api_version: 1 }],
+      otherRun: [], brief: [], commands: [], writes: [] });
+  });
+
+  async function holdRunReceipt(page) {
+    await page.evaluate(() => {
+      const f = window.__nativeFixture, { run, control } = f.sessions.get(window.__tabMenuTarget);
+      const submit = run.submit.bind(run);
+      run.submit = async request => {
+        const admission = await submit(request);
+        const result = control.features.results.find(r => r.id === admission.id);
+        f.tabRunReceipt = structuredClone(result);
+        Object.assign(result, { state: 'queued', phase: 'queued', reply: undefined });
+        return admission;
+      };
+    });
+  }
+
+  async function releaseRunReceipt(page) {
+    await page.evaluate(async () => {
+      const f = window.__nativeFixture, id = window.__tabMenuTarget, receipt = f.tabRunReceipt;
+      Object.assign(f.sessions.get(id).control.features.results.find(r => r.id === receipt.id), receipt);
+      await f.publish(id);
+    });
+  }
+
+  const runTrace = page => page.evaluate(() => {
+    const f = window.__nativeFixture, id = window.__tabMenuTarget, sessions = [...f.sessions];
+    return { run: f.sessions.get(id).run.requests,
+      otherRun: sessions.filter(([key]) => key !== id).flatMap(([, s]) => s.run.requests),
+      brief: sessions.flatMap(([, s]) => s.briefRequests ?? []), commands: f.commands, writes: f.writes };
+  });
 
   async function state(page, values) {
     await page.evaluate(async values => {

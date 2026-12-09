@@ -789,6 +789,7 @@
     "presentationFailed": "허브 종료 확인을 표시하거나 닫지 못했습니다. {{detail}}"
   },
   "tabMenu": {
+    "run": "실행",
     "exportRecentWorkload": "최근 워크로드 내보내기",
     "label": "{{name}} 작업 메뉴",
     "interrupt": "작업 중단",
