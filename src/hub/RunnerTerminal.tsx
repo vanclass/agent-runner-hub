@@ -5,7 +5,7 @@ import { RunnerLogViewport } from './RunnerLogViewport';
 import { RunnerRecoveryAction } from './RunnerRecoveryAction';
 import { RunnerStatusStack } from './RunnerStatusStack';
 
-export type FailureActions = { retry: () => void; dismiss: () => void };
+export type FailureActions = { retry: () => void; dismiss?: () => void };
 
 export function RunnerTerminal({ session, failureActions, recover, bookmark }: {
   session: RunnerSession; failureActions?: FailureActions; recover?: () => void; bookmark?: ReactNode;
@@ -18,9 +18,9 @@ export function RunnerTerminal({ session, failureActions, recover, bookmark }: {
       {session.canRetryTermination && <button type="button" onClick={failureActions.retry}>
         {t('lifecycle.retryTermination')}
       </button>}
-      <button type="button" title={t('lifecycle.dismissHelp')} onClick={failureActions.dismiss}>
+      {failureActions.dismiss && <button type="button" title={t('lifecycle.dismissHelp')} onClick={failureActions.dismiss}>
         {t('lifecycle.dismissLog')}
-      </button>
+      </button>}
     </div>}
     <RunnerLogViewport key={session.view.id} session={session} bookmark={bookmark} />
   </section>;

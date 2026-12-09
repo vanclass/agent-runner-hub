@@ -1263,6 +1263,7 @@ export class RunnerSessions {
   getFailure(id?: string) { return id ? this.pool.getFailure(id) : undefined; }
   get failures() { return this.pool.failures; }
   retryFailure(id: string) { this.pool.retryFailure(id); }
+  canDismissFailure(id: string) { return this.pool.canDismissFailure(id); }
   dismissFailure(id: string) { this.pool.dismissFailure(id); }
   view(id: string | null) {
     for (const session of this.sessions.values()) session.control.work.setViewed(session.view.id === id);

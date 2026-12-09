@@ -266,7 +266,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
         recover={selectedId ? () => sessions.recover(selectedId) : undefined}
         failureActions={selectedId && sessions.getFailure(selectedId) ? {
           retry: () => sessions.retryFailure(selectedId),
-          dismiss: () => sessions.dismissFailure(selectedId),
+          dismiss: sessions.canDismissFailure(selectedId) ? () => sessions.dismissFailure(selectedId) : undefined,
         } : undefined}
         installation={installation} hubLog={hubLog}
         entry={sessions.entry} onSelectRunner={setSelectedId} />

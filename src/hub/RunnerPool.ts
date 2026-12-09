@@ -402,9 +402,13 @@ export class RunnerPool {
     void this.clean(member);
   }
 
+  canDismissFailure(id: string) {
+    return this.members.get(id)?.deletingDomain === undefined && !!this.getFailure(id);
+  }
+
   dismissFailure(id: string) {
     const member = this.members.get(id);
-    if (!member || !this.getFailure(id)) return;
+    if (!member || !this.canDismissFailure(id)) return;
     if (member.session.terminationSettled && member.state !== 'cleaning') {
       this.remove(member);
       void member.session.dispose();

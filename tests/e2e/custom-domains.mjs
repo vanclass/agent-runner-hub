@@ -148,10 +148,15 @@ export function registerCustomDomains({ test, expect, transport, configure, crea
       await page.keyboard.press('Escape');
       await failure.click();
       await expect(page.locator('.runner-output-diagnostic').last()).toContainText('fixture domain close denied');
-      await page.getByRole('button', { name: 'Retry termination' }).click();
+      const retry = page.getByRole('button', { name: 'Retry termination' });
+      await expect(page.getByRole('button', { name: 'Dismiss retained log' })).toHaveCount(0);
+      await expect(retry).toBeEnabled();
+      await retry.click();
       await expect(failure).toHaveCount(0);
       await expect(titles(page)).toHaveText([name, 'Keep']);
-      await (await deleteItem(page, name)).click();
+      const deleteDomain = await deleteItem(page, name);
+      await expect(deleteDomain).toBeEnabled();
+      await deleteDomain.click();
     }
     await expect(titles(page)).toHaveText(['Keep']);
     await expect.poll(() => closed(page)).toEqual([first, second]);
