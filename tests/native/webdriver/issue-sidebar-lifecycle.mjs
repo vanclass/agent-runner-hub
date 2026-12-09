@@ -15,6 +15,7 @@ import { mountedRunner } from './mounted-runner.mjs';
 import { observePlayback } from './notification-sounds.mjs';
 import { bundledSoundNames } from '../../fixtures/notification-audio.mjs';
 import { reserveDuringWork } from './semantic-work.mjs';
+import { prepareDomainNavigation } from './domain-work-continuity.mjs';
 
 const producerRevision = 'ab3f4bd4523e13916ab6ccfe6b617b397e9e7822';
 const exactReply = 'Continue the same fixture Discussion.';
@@ -217,12 +218,14 @@ export function issueSidebarLifecycle(source, removalPresentation = false) {
   const soundOnly = removalPresentation === 'sound';
   const settingsReservation = removalPresentation === 'settings-reservation';
   const tabRun = removalPresentation === 'tab-run';
+  const domainContinuity = removalPresentation === 'domain-continuity';
   const completion = tabRun || settingsReservation || soundOnly || removalPresentation === 'completion';
-  if (completion) removalPresentation = false;
+  if (completion || domainContinuity) removalPresentation = false;
   let installation, producer, executableSha256, sound;
   return defineNativeCase({
     id: tabRun ? 'issue-tab-run' : settingsReservation ? 'issue-settings-reservation' : soundOnly ? 'issue-completion-sound' : completion ? 'issue-completion-toast'
-      : removalPresentation ? 'runner-removal-presentation' : 'issue-sidebar-lifecycle',
+      : domainContinuity ? 'domain-work-continuity'
+        : removalPresentation ? 'runner-removal-presentation' : 'issue-sidebar-lifecycle',
     presentation: removalPresentation ? 'nonactivating' : 'background',
     async ready(browser, { profile, executable }) {
       installation = path.join(profile, 'issue-sidebar');
@@ -337,6 +340,7 @@ export function issueSidebarLifecycle(source, removalPresentation = false) {
           return { executableSha256, producer, binding, final, card };
         }
 
+        const navigate = domainContinuity ? await prepareDomainNavigation(new HubActions(browser), connection) : undefined;
         const initial = await workResult(browser, connection, {
           operation: 'work.submit', api_version: 1, instruction: 'Discuss the fixture goal.',
         });
@@ -353,9 +357,21 @@ export function issueSidebarLifecycle(source, removalPresentation = false) {
         }
         const id = first.execution.issue_run_id;
         const original = first.execution.interpreter;
+        const continuity = await navigate?.(async () => {
+          const current = await observeConnection(browser, connection);
+          const execution = current.observation?.issue_run_execution;
+          assert.equal(current.activity, 'running');
+          assert.equal(execution?.status, 'running');
+          assert.equal(execution?.issue_run_id, id);
+          assert.equal(execution.interpreter?.thread_id, original.thread_id);
+          assert.equal(execution.interpreter?.turn_id, original.turn_id);
+          return { session: connection.session, generation: connection.generation, issueRun: id,
+            thread: original.thread_id, turn: original.turn_id };
+        });
         await releasePeer(ready);
         const wait = await waitSample(browser, connection, root, 'Committed ordinary Discussion wait',
           s => discussion(s, first.execution.state_revision, id));
+        if (continuity) return { executableSha256, producer, binding, initial, first, work, continuity, wait };
         const gate = { issueRun: id, revision: wait.execution.state_revision, thread: original.thread_id,
           turn: original.turn_id, turnCount: 1 };
         observed('before-reply', { wait, gate });

@@ -1206,6 +1206,12 @@
     "newDomain": "새 도메인",
     "addDomain": "도메인 추가",
     "renameDomain": "도메인 이름 변경",
+    "moveDomain": "이동",
+    "mergeDomain": "병합",
+    "domainTop": "맨 위",
+    "domainBelow": "{{name}} 아래",
+    "domainBottom": "맨 아래",
+    "domainMergeTarget": "{{name}}에 병합",
     "domainName": "도메인 이름",
     "byMode": "실행 모드별"
   },

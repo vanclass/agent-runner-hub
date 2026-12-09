@@ -7,6 +7,7 @@ export type RunnerPlacement =
   | { kind: 'manual' | 'provisional'; mode: RunMode }
   | { kind: 'custom'; domainId: string };
 export type CustomDomain = { id: string; name: string; tabs: string[] };
+export type DomainMove = { edge: 'top' | 'bottom' } | { below: string };
 export type NavigationPresentation = {
   executedModes: string[];
   order: string[];
@@ -126,6 +127,29 @@ export class RunnerNavigation {
     const name = draft.trim();
     if (!domain || !name || domain.name === name) return;
     domain.name = name;
+    this.changed();
+  }
+  moveDomain(id: string, position: DomainMove) {
+    const domains = this.value.customDomains;
+    if (!domains) return;
+    const current = domains.findIndex(domain => domain.id === id);
+    if (current < 0) return;
+    const remaining = domains.filter(domain => domain.id !== id);
+    const index = 'below' in position ? remaining.findIndex(domain => domain.id === position.below) + 1
+      : position.edge === 'top' ? 0 : remaining.length;
+    if (index === current || ('below' in position && index === 0)) return;
+    remaining.splice(index, 0, domains[current]);
+    this.value.customDomains = remaining;
+    this.changed();
+  }
+  mergeDomain(sourceId: string, destinationId: string) {
+    const domains = this.value.customDomains;
+    if (!domains || sourceId === destinationId) return;
+    const source = domains.find(domain => domain.id === sourceId);
+    const destination = domains.find(domain => domain.id === destinationId);
+    if (!source || !destination) return;
+    destination.tabs = destination.tabs.concat(source.tabs);
+    this.value.customDomains = domains.filter(domain => domain !== source);
     this.changed();
   }
   project(runners: readonly RunnerView[], display: DomainDisplay): RunnerDomain[] {

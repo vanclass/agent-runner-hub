@@ -27,15 +27,28 @@ export function domainPlacement(domain: RunnerDomain): RunnerPlacement | undefin
   if (domain.kind === 'custom') return { kind: 'custom', domainId: domain.id };
 }
 
-export type DomainManagement = Pick<RunnerNavigation, 'addDomain' | 'renameDomain'>;
+export type DomainManagement = Pick<RunnerNavigation, 'addDomain' | 'renameDomain' | 'moveDomain' | 'mergeDomain'>;
+export type CustomDomainHeading = Extract<RunnerDomain, { kind: 'custom' }>;
 
-export function RunnerDomainHeading({ domain, management, editing, edit }: {
-  domain: RunnerDomain; management: DomainManagement; editing: boolean; edit: (id: string | undefined) => void;
+export function RunnerDomainHeading({ domain, domains, management, editing, edit, mergeTarget }: {
+  domain: RunnerDomain; domains: readonly RunnerDomain[]; management: DomainManagement;
+  editing: boolean; edit: (id: string | undefined) => void; mergeTarget: boolean;
 }) {
   const [menu, setMenu] = useState<ContextMenuAnchor>();
   const button = useRef<HTMLButtonElement>(null);
   if (domain.kind !== 'custom') {
     return <p className="sidebar-label">{domain.kind === 'unified' ? t('sidebar.runners') : runModeLabel(domain.id)}</p>;
+  }
+
+  const peers = domains.filter((peer): peer is CustomDomainHeading => peer.kind === 'custom' && peer.id !== domain.id);
+  function apply(action: () => void, focusId: string) {
+    const list = button.current?.closest('.runner-domains');
+    action();
+    requestAnimationFrame(() => {
+      const section = [...(list?.querySelectorAll<HTMLElement>(':scope > .runner-domain') ?? [])]
+        .find(section => section.dataset.domain === focusId);
+      section?.querySelector<HTMLButtonElement>('.custom-domain-label')?.focus({ preventScroll: true });
+    });
   }
 
   return <>
@@ -46,7 +59,7 @@ export function RunnerDomainHeading({ domain, management, editing, edit }: {
         if (restoreFocus) requestAnimationFrame(() => button.current?.focus({ preventScroll: true }));
       }} />
     </div> : <button ref={button} type="button" className="sidebar-label custom-domain-label" title={domain.name}
-      aria-haspopup="menu" aria-expanded={!!menu}
+      aria-label={domain.name} aria-haspopup="menu" aria-expanded={!!menu}
       onClick={event => {
         if (event.detail !== 0) return;
         const rect = event.currentTarget.getBoundingClientRect();
@@ -64,11 +77,20 @@ export function RunnerDomainHeading({ domain, management, editing, edit }: {
           const rect = event.currentTarget.getBoundingClientRect();
           setMenu({ x: rect.left, y: rect.bottom, invoker: event.currentTarget });
         }
-      }}>{domain.name}</button>}
+      }}>{mergeTarget ? <span role="status">{t('sidebar.domainMergeTarget', { name: domain.name })}</span> : domain.name}</button>}
     {menu && <HubContextMenu anchor={menu} label={domain.name} onDismiss={() => setMenu(undefined)} groups={[[
       { id: 'add-domain', label: t('sidebar.addDomain'), icon: '+',
         select: () => edit(management.addDomain(domain.id, t('sidebar.newDomain'))) },
       { id: 'rename', label: t('sidebar.renameDomain'), icon: '✎', select: () => edit(domain.id) },
+      { id: 'move-domain', label: t('sidebar.moveDomain'), children: [
+        { id: 'top', label: t('sidebar.domainTop'), select: () => apply(() => management.moveDomain(domain.id, { edge: 'top' }), domain.id) },
+        ...peers.map(peer => ({ id: peer.id, label: t('sidebar.domainBelow', { name: peer.name }),
+          select: () => apply(() => management.moveDomain(domain.id, { below: peer.id }), domain.id) })),
+        { id: 'bottom', label: t('sidebar.domainBottom'), select: () => apply(() => management.moveDomain(domain.id, { edge: 'bottom' }), domain.id) },
+      ] },
+      { id: 'merge-domain', label: t('sidebar.mergeDomain'), disabled: !peers.length, children: peers.map(peer => ({
+        id: peer.id, label: peer.name, select: () => apply(() => management.mergeDomain(domain.id, peer.id), peer.id),
+      })) },
     ]]} />}
   </>;
 }

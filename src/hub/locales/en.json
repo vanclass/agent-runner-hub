@@ -1206,6 +1206,12 @@
     "newDomain": "New Domain",
     "addDomain": "Add Domain",
     "renameDomain": "Rename",
+    "moveDomain": "Move",
+    "mergeDomain": "Merge",
+    "domainTop": "Top",
+    "domainBelow": "Below {{name}}",
+    "domainBottom": "Bottom",
+    "domainMergeTarget": "Merge into {{name}}",
     "domainName": "Domain name",
     "byMode": "By execution mode"
   },

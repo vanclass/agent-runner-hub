@@ -1,14 +1,17 @@
-import { useLayoutEffect, useRef, type ReactNode } from 'react';
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import './hubContextMenu.css';
 
-export type ContextMenuItem = {
+type ContextMenuAction = {
   id: string;
   label: string;
-  icon: ReactNode;
+  icon?: ReactNode;
   disabled?: boolean;
   select: () => void;
 };
+export type ContextMenuItem = ContextMenuAction | (Omit<ContextMenuAction, 'select'> & {
+  children: readonly ContextMenuAction[];
+});
 
 export type ContextMenuAnchor = { x: number; y: number; invoker: HTMLElement };
 
@@ -19,8 +22,26 @@ export function HubContextMenu({ anchor, label, groups, onDismiss }: {
   onDismiss: () => void;
 }) {
   const menu = useRef<HTMLDivElement>(null);
+  const flyout = useRef<HTMLDivElement>(null);
+  const branchButton = useRef<HTMLButtonElement>();
+  const focusFlyout = useRef(false);
+  const [branch, setBranch] = useState<Extract<ContextMenuItem, { children: unknown }>>();
+  const flyoutId = useId();
   const { x, y, invoker } = anchor;
-  const enabledItems = () => [...(menu.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? [])];
+  const enabledItems = (panel = menu.current) => [...(panel?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? [])];
+  function back() {
+    branchButton.current?.focus({ preventScroll: true });
+    setBranch(undefined);
+  }
+  function open(item: NonNullable<typeof branch>, button: HTMLButtonElement, focus: boolean) {
+    branchButton.current = button;
+    if (branch?.id === item.id && focus) {
+      enabledItems(flyout.current)[0]?.focus();
+      return;
+    }
+    focusFlyout.current = focus;
+    setBranch(item);
+  }
   const restoreFocus = () => { if (invoker.isConnected) invoker.focus({ preventScroll: true }); };
 
   useLayoutEffect(() => {
@@ -29,24 +50,41 @@ export function HubContextMenu({ anchor, label, groups, onDismiss }: {
       const margin = 4;
       panel.style.left = Math.max(margin, Math.min(x, window.innerWidth - panel.offsetWidth - margin)) + 'px';
       panel.style.top = Math.max(margin, Math.min(y, window.innerHeight - panel.offsetHeight - margin)) + 'px';
+      const child = flyout.current;
+      const row = branchButton.current;
+      if (!child || !row) return;
+      const bounds = panel.getBoundingClientRect();
+      const right = bounds.right;
+      const left = bounds.left - child.offsetWidth;
+      const preferred = right + child.offsetWidth <= window.innerWidth - margin || left < margin ? right : left;
+      child.style.left = Math.max(margin, Math.min(preferred, window.innerWidth - child.offsetWidth - margin)) + 'px';
+      child.style.top = Math.max(margin, Math.min(row.getBoundingClientRect().top - child.clientTop,
+        window.innerHeight - child.offsetHeight - margin)) + 'px';
     }
     function outside(event: PointerEvent) {
-      if (!panel.contains(event.target as Node)) onDismiss();
+      if (!panel.contains(event.target as Node) && !flyout.current?.contains(event.target as Node)) onDismiss();
     }
     function keydown(event: KeyboardEvent) {
       if (event.key !== 'Escape') return;
       event.preventDefault();
       event.stopPropagation();
-      restoreFocus();
-      onDismiss();
+      if (branch) back();
+      else { restoreFocus(); onDismiss(); }
     }
     place();
-    if (!panel.contains(document.activeElement)) (enabledItems()[0] ?? panel).focus({ preventScroll: true });
+    if (focusFlyout.current && flyout.current) {
+      enabledItems(flyout.current)[0]?.focus({ preventScroll: true });
+      focusFlyout.current = false;
+    } else if (!panel.contains(document.activeElement) && !flyout.current?.contains(document.activeElement)) {
+      (enabledItems()[0] ?? panel).focus({ preventScroll: true });
+    }
+    panel.addEventListener('scroll', place);
     window.addEventListener('resize', place);
     window.addEventListener('blur', onDismiss);
     document.addEventListener('pointerdown', outside, true);
     document.addEventListener('keydown', keydown, true);
     return () => {
+      panel.removeEventListener('scroll', place);
       window.removeEventListener('resize', place);
       window.removeEventListener('blur', onDismiss);
       document.removeEventListener('pointerdown', outside, true);
@@ -54,10 +92,21 @@ export function HubContextMenu({ anchor, label, groups, onDismiss }: {
     };
   });
 
-  return createPortal(<div ref={menu} className="hub-context-menu" role="menu" aria-label={label}
-    tabIndex={-1} onContextMenu={event => { event.preventDefault(); event.stopPropagation(); }}
+  return createPortal(<div onContextMenu={event => { event.preventDefault(); event.stopPropagation(); }}
     onKeyDown={event => {
-      const items = enabledItems();
+      const inFlyout = flyout.current?.contains(event.target as Node);
+      if (event.key === 'ArrowLeft' && branch) {
+        event.preventDefault();
+        back();
+        return;
+      }
+      if (event.key === 'ArrowRight' && event.target instanceof HTMLButtonElement &&
+          event.target.getAttribute('aria-haspopup') === 'menu') {
+        event.preventDefault();
+        event.target.click();
+        return;
+      }
+      const items = enabledItems(inFlyout ? flyout.current : menu.current);
       const current = items.indexOf(document.activeElement as HTMLButtonElement);
       const next = event.key === 'ArrowDown' ? (current + 1) % items.length
         : event.key === 'ArrowUp' ? (current <= 0 ? items.length - 1 : current - 1)
@@ -68,13 +117,36 @@ export function HubContextMenu({ anchor, label, groups, onDismiss }: {
         items[next]?.focus();
       }
     }}>
-    {groups.filter(group => group.length).map((group, index) => <div role="presentation" key={group[0].id}>
-      {index > 0 && <div role="separator" />}
-      {group.map(item => <button type="button" role="menuitem" key={item.id} data-context-item={item.id} disabled={item.disabled} tabIndex={-1}
-        onClick={() => { restoreFocus(); onDismiss(); item.select(); }}>
-        <span className="hub-context-menu-icon" aria-hidden="true">{item.icon}</span>
-        <span>{item.label}</span>
-      </button>)}
-    </div>)}
+    <div ref={menu} className="hub-context-menu" role="menu" aria-label={label} tabIndex={-1}>
+      {groups.filter(group => group.length).map((group, index) => <div role="presentation" key={group[0].id}>
+        {index > 0 && <div role="separator" />}
+        {group.map(item => {
+          const submenu = 'children' in item;
+          const expanded = submenu && item.id === branch?.id;
+          return <button type="button" role="menuitem" key={item.id} data-context-item={item.id}
+            disabled={item.disabled} tabIndex={-1} aria-haspopup={submenu ? 'menu' : undefined}
+            aria-expanded={submenu ? expanded : undefined} aria-controls={expanded ? flyoutId : undefined}
+            onPointerEnter={event => {
+              if (event.pointerType !== 'mouse' || event.buttons) return;
+              if (submenu && !item.disabled) open(item, event.currentTarget, false);
+              else if (branch) { event.currentTarget.focus(); setBranch(undefined); }
+            }}
+            onClick={event => {
+              if (submenu) open(item, event.currentTarget, true);
+              else { restoreFocus(); onDismiss(); item.select(); }
+            }}>
+            <span className="hub-context-menu-icon" aria-hidden="true">{item.icon}</span>
+            <span>{item.label}</span>
+            {submenu && <span className="menu-arrow" aria-hidden="true">›</span>}
+          </button>;
+        })}
+      </div>)}
+    </div>
+    {branch && <div ref={flyout} id={flyoutId} className="hub-context-menu hub-context-flyout"
+      role="menu" aria-label={branch.label}>
+      {branch.children.map(item => <button type="button" role="menuitem" tabIndex={-1}
+        key={item.id} data-context-item={item.id} disabled={item.disabled}
+        onClick={() => { restoreFocus(); onDismiss(); item.select(); }}>{item.label}</button>)}
+    </div>}
   </div>, invoker.closest('.hub') ?? document.body);
 }

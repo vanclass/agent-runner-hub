@@ -1,7 +1,9 @@
 import { tabAction } from './runner-tab-actions.mjs';
+import { registerCustomDomains } from './custom-domains.mjs';
 import { quickField, chooseQuick, setQuickRoot } from './quick-settings-actions.mjs';
 import { appItem, chooseAppPreference, openAppEntry, openAppMenu } from './application-menu.mjs';
 export function registerRunnerNavigation({ test, expect, transport, configure, create }) {
+  registerCustomDomains({ test, expect, transport, configure, create });
   const modes = ['pure-direct-run', 'direct-run', 'task-run', 'issue-run'];
   const domain = (page, mode) => page.locator(`[data-domain="${mode}"]`);
   const ids = locator => locator.locator('.runner-row').evaluateAll(rows => rows.map(r => r.dataset.runnerId));
