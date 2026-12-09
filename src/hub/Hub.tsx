@@ -168,11 +168,18 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
     setSelectedId(session.view.id);
   }
   function closeRunner(id: string) {
-    const index = runners.findIndex(runner => runner.id === id);
-    if (!sessions.close(id)) return;
-    const remaining = runners.filter(runner => runner.id !== id);
-    const next = remaining[index] ?? remaining.at(-1);
-    setSelectedId(current => current === id ? next?.id ?? null : current);
+    if (sessions.close(id)) selectAfterRemoval([id]);
+  }
+  function selectAfterRemoval(ids: readonly string[]) {
+    if (!ids.length) return;
+    const removed = new Set(ids);
+    setSelectedId(current => {
+      if (!current || !removed.has(current)) return current;
+      const index = runners.findIndex(runner => runner.id === current);
+      const next = runners.slice(index + 1).find(runner => !removed.has(runner.id))
+        ?? runners.filter(runner => !removed.has(runner.id)).at(-1);
+      return next?.id ?? null;
+    });
   }
   const appPreferences: ApplicationPreferences = {
     installation, theme, terminalTheme, confirmRemoval, domainDisplay, retentionDays, shortcuts,
@@ -243,6 +250,8 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
         managementGroups={[usageGroup]}
         selectedId={selectedId} onSelect={setSelectedId} onRename={rename}
         domainManagement={sessions.navigation}
+        domainDeletionReason={id => sessions.domainDeletionReason(id)}
+        onDeleteDomain={(id, tabs) => selectAfterRemoval(sessions.deleteDomain(id, tabs))}
         canDropRunner={(id, source, destination) => sessions.navigation.canDrop(domainDisplay, source, destination, !!sessions.get(id))}
         onDropRunner={drop => sessions.navigation.drop([...fixtures, ...sessions.getSnapshot()], domainDisplay, drop, !!sessions.get(drop.id))}
         onAdd={createRunner} addDisabled={!installation} onExport={exportRecent}

@@ -1,4 +1,4 @@
-import { appItem, chooseAppPreference } from './application-menu.mjs';
+import { appItem, chooseAppPreference, openAppMenu } from './application-menu.mjs';
 
 export function registerCustomDomains({ test, expect, transport, configure, create }) {
   const sections = page => page.locator('.runner-domains > .runner-domain');
@@ -6,6 +6,26 @@ export function registerCustomDomains({ test, expect, transport, configure, crea
   const active = page => page.locator('.runner-row.active');
   const tabIds = section => section.locator('.runner-row').evaluateAll(rows => rows.map(row => row.dataset.runnerId));
   const layout = page => page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).presentation.customDomains);
+  const heading = (page, name) => page.getByRole('button', { name, exact: true });
+  const prompt = page => page.getByRole('dialog', { name: 'Delete domain?' });
+  const closed = page => page.evaluate(() => window.__nativeFixture.closed);
+  async function deleteItem(page, name) {
+    await heading(page, name).press('Shift+F10');
+    return page.getByRole('menu', { name, exact: true }).getByRole('menuitem', { name: 'Delete', exact: true });
+  }
+  async function activePty(page) {
+    const output = page.locator('.xterm-rows');
+    await expect(output).toContainText(/pty-\d+:/);
+    return (await output.innerText()).match(/pty-\d+(?=:)/)[0];
+  }
+  async function setRunning(page, id, running) {
+    await page.evaluate(async ([id, running]) => {
+      const fixture = window.__nativeFixture, { control } = fixture.sessions.get(id);
+      control.observation.execution.owned_execution_alive = running;
+      control.activity = running ? 'running' : 'idle';
+      await fixture.publish(id);
+    }, [id, running]);
+  }
 
   async function display(page, value) {
     await chooseAppPreference(page, 'view', 'domain', value);
@@ -27,6 +47,116 @@ export function registerCustomDomains({ test, expect, transport, configure, crea
     const y = edge === 'end' ? to.y + to.height - 3 : edge === 'start' ? to.y + 3 : to.y + to.height / 2;
     await page.mouse.move(to.x + to.width / 2, y);
   }
+
+  test('navigation Custom domain deletion preserves the last domain and removes empty domains immediately', async ({ page }) => {
+    await transport(page, undefined, { auto: true, work: true, quick: true });
+    await configure(page); await display(page, 'custom');
+    const first = heading(page, 'Default Domain');
+    const last = await deleteItem(page, 'Default Domain');
+    await expect(last).toBeDisabled();
+    await expect(last).toHaveAccessibleDescription('At least one custom domain must remain.');
+    await expect(page.getByRole('menuitem').last()).toHaveText('Delete');
+    await expect(page.getByRole('separator')).toHaveCount(1);
+    await page.keyboard.press('Escape');
+    await addDomain(page, first, 'Next');
+    await (await deleteItem(page, 'Default Domain')).click();
+    await expect(titles(page)).toHaveText(['Next']);
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    expect(await closed(page)).toEqual([]);
+    await page.reload();
+    await expect(titles(page)).toHaveText(['Next']);
+    await create(page);
+    await expect(sections(page).first().locator('.runner-row')).toHaveCount(1);
+    expect((await layout(page))[0].tabs).toEqual(await tabIds(sections(page).first()));
+  });
+
+  test('navigation Custom domain deletion responds to work stopping, moving and starting during confirmation', async ({ page }) => {
+    await transport(page, undefined, { auto: true, work: true, quick: true });
+    await configure(page); await create(page); await display(page, 'custom');
+    const name = 'Default Domain', pty = await activePty(page);
+    await addDomain(page, heading(page, name), 'Next');
+    await setRunning(page, pty, true);
+    const disabled = await deleteItem(page, name);
+    await expect(disabled).toBeDisabled();
+    await expect(disabled).toHaveAccessibleDescription('This domain contains a Runner with active work.');
+    await page.keyboard.press('Escape');
+    await setRunning(page, pty, false);
+    await (await deleteItem(page, name)).click();
+    await expect(prompt(page)).toBeVisible();
+    await setRunning(page, pty, true);
+    await expect(prompt(page).getByRole('button', { name: 'Delete' })).toBeDisabled();
+    await expect(prompt(page).getByRole('status')).toHaveText('This domain contains a Runner with active work.');
+    await prompt(page).getByRole('button', { name: 'Cancel' }).click();
+    expect(await closed(page)).toEqual([]);
+    await dragTo(page, sections(page).first().locator('.runner-row .nav-row'), sections(page).last());
+    await page.mouse.up();
+    await expect(sections(page).last().locator('.runner-row')).toHaveCount(1);
+    await (await deleteItem(page, name)).click();
+    await expect(titles(page)).toHaveText(['Next']);
+    expect(await closed(page)).toEqual([]);
+    expect(await activePty(page)).toBe(pty);
+  });
+
+  for (const fails of [false, true]) test(`navigation Custom domain deletion waits for ${fails ? 'partial failure and retry' : 'all Runner terminations'}`, async ({ page }) => {
+    await transport(page, undefined, { auto: true, work: true, quick: true });
+    await configure(page); await create(page); const first = await activePty(page);
+    await create(page); const second = await activePty(page);
+    await display(page, 'custom');
+    const name = 'Default Domain';
+    await addDomain(page, heading(page, name), 'Keep');
+    await sections(page).last().locator('.add-runner').click();
+    const other = await activePty(page);
+    await sections(page).first().locator('.runner-row .nav-row').last().click();
+    await openAppMenu(page, 'runner');
+    await expect(appItem(page, 'removal')).toBeChecked();
+    await appItem(page, 'removal').click();
+    await page.keyboard.press('Escape');
+    await page.evaluate(async id => {
+      const fixture = window.__nativeFixture;
+      fixture.sessions.get(id).control.unverified = true;
+      await fixture.publish(id);
+    }, second);
+    await (await deleteItem(page, name)).click();
+    await expect(page.getByRole('dialog')).toHaveCount(1);
+    await expect(prompt(page).locator('dd')).toHaveText([name, '2']);
+    await expect(prompt(page)).toContainText('terminate its Runner processes');
+    await expect(prompt(page)).toContainText('current work state of some Runners could not be verified');
+    await prompt(page).getByRole('button', { name: 'Cancel' }).click();
+    await expect(sections(page).first().locator('.runner-row')).toHaveCount(2);
+    expect(await closed(page)).toEqual([]);
+    await page.evaluate(([second, fails]) => {
+      const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
+      native.invoke = (command, args) => command === 'pty_close' && args.id === second
+        ? new Promise((resolve, reject) => { window.releaseDomainClose = () => {
+          native.invoke = invoke;
+          if (fails) reject({ code: 'termination-failed', detail: 'fixture domain close denied' });
+          else resolve(invoke(command, args));
+        }; }) : invoke(command, args);
+    }, [second, fails]);
+    await (await deleteItem(page, name)).click();
+    await prompt(page).getByRole('button', { name: 'Delete' }).click();
+    await expect(prompt(page)).toHaveCount(0);
+    await expect.poll(() => closed(page)).toEqual([first]);
+    await expect(titles(page)).toHaveText([name, 'Keep']);
+    await expect(active(page)).toHaveText(/Runner 3/);
+    expect(await activePty(page)).toBe(other);
+    await page.evaluate(() => window.releaseDomainClose());
+    if (fails) {
+      const failure = page.locator('.termination-failures button');
+      await expect(failure).toHaveCount(1);
+      await expect(await deleteItem(page, name)).toHaveAccessibleDescription('Retry the failed Runner termination before deleting this domain.');
+      await page.keyboard.press('Escape');
+      await failure.click();
+      await expect(page.locator('.runner-output-diagnostic').last()).toContainText('fixture domain close denied');
+      await page.getByRole('button', { name: 'Retry termination' }).click();
+      await expect(failure).toHaveCount(0);
+      await expect(titles(page)).toHaveText([name, 'Keep']);
+      await (await deleteItem(page, name)).click();
+    }
+    await expect(titles(page)).toHaveText(['Keep']);
+    await expect.poll(() => closed(page)).toEqual([first, second]);
+    expect((await layout(page)).map(({ name }) => name)).toEqual(['Keep']);
+  });
 
   for (const interaction of ['menu', 'drag']) test('navigation Custom domain move and merge via ' + interaction, async ({ page }) => {
     await transport(page, undefined, { auto: true, work: true, quick: true });

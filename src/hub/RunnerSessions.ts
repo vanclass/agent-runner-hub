@@ -543,6 +543,12 @@ export class RunnerSession {
       || this.recoveringCrash || control.recovery.busy || control.recovery.adoptionUnresolved) return 'unknown';
     return 'settled';
   }
+  get hasActiveWork() {
+    const { activity } = this.control.snapshot;
+    return this.removalRisk === 'active' || this.process.running && (
+      activity !== undefined && activity !== 'idle' && activity !== 'unknown'
+      || this.control.work.activity === 'running');
+  }
   get tabView(): RunnerView {
     let activity: NonNullable<RunnerView['activity']>;
     const { state, observation, deliveryIncomplete, activity: observedActivity } = this.control.snapshot;
@@ -1363,13 +1369,40 @@ export class RunnerSessions {
       : (unknown ? 'runner-restart-unconfirmed' : 'runner-restart-failed');
     this.lifecycle({ operation, runner, actual: unknown ? 'unknown' : 'failed', detail: outcome.detail });
   }
-  close(id: string) {
+  private domainDeletion(id: string) {
+    const tabs = this.navigation.deletableDomainTabs(id);
+    if (!tabs) return { reason: 'sidebar.domainDeleteLast' } as const;
+    if (tabs.some(tab => this.sessions.get(tab)?.hasActiveWork))
+      return { reason: 'sidebar.domainDeleteActive' } as const;
+    const reason = this.pool.domainTerminationBlock(id);
+    return reason ? { reason } : { tabs };
+  }
+  domainDeletionReason(id: string) { return this.domainDeletion(id).reason; }
+  deleteDomain(id: string, confirmedTabs: readonly string[]) {
+    const { tabs } = this.domainDeletion(id);
+    if (this.disposed || !tabs || tabs.some(tab => !confirmedTabs.includes(tab))) return [];
+    const accepted: string[] = [];
+    const settlements = tabs.flatMap(tab => {
+      const settlement = this.requestClose(tab, id);
+      if (!settlement) return [];
+      accepted.push(tab);
+      return settlement;
+    });
+    if (!tabs.length) this.navigation.deleteEmptyDomain(id);
+    else void Promise.allSettled(settlements).then(results => {
+      if (!this.disposed && results.every(result => result.status === 'fulfilled' && result.value))
+        this.navigation.deleteEmptyDomain(id);
+    });
+    return accepted;
+  }
+  close(id: string) { return !!this.requestClose(id); }
+  private requestClose(id: string, deletingDomain?: string) {
     const session = this.sessions.get(id);
-    if (!session || this.disposed) return false;
+    if (!session || this.disposed) return;
     const remaining = [...this.sessions.values()].filter(candidate => candidate !== session);
     if (!this.workspace.save(remaining.map(candidate => candidate.tab))) {
       this.publish();
-      return false;
+      return;
     }
     this.sessions.delete(id);
     this.recentWork.forget(id);
@@ -1377,9 +1410,9 @@ export class RunnerSessions {
     delete this.savedSelections[id];
     this.forgetSelection(id);
     this.navigation.forget(id, session.control.work);
-    this.pool.terminateSession(id, session);
+    const settlement = this.pool.terminateSession(id, session, deletingDomain);
     this.changed();
-    return true;
+    return settlement;
   }
   retain() {
     this.consumers++;

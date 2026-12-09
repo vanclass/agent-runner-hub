@@ -1,6 +1,7 @@
-import { useRef, useState } from 'react';
+import { useId, useRef, useState } from 'react';
+import { ConfirmationDialog } from './ConfirmationDialog';
 import { HubContextMenu, type ContextMenuAnchor } from './HubContextMenu';
-import { t } from './i18n';
+import { t, type MessageKey } from './i18n';
 import type { RunnerDomain, RunnerNavigation, RunnerPlacement } from './RunnerNavigation';
 import { runModeLabel } from './runModeLabel';
 
@@ -30,17 +31,21 @@ export function domainPlacement(domain: RunnerDomain): RunnerPlacement | undefin
 export type DomainManagement = Pick<RunnerNavigation, 'addDomain' | 'renameDomain' | 'moveDomain' | 'mergeDomain'>;
 export type CustomDomainHeading = Extract<RunnerDomain, { kind: 'custom' }>;
 
-export function RunnerDomainHeading({ domain, domains, management, editing, edit, mergeTarget }: {
+export function RunnerDomainHeading({ domain, domains, management, editing, edit, mergeTarget, deleteBlocked, onDelete }: {
   domain: RunnerDomain; domains: readonly RunnerDomain[]; management: DomainManagement;
   editing: boolean; edit: (id: string | undefined) => void; mergeTarget: boolean;
+  deleteBlocked?: MessageKey; onDelete: (id: string, tabs: readonly string[]) => void;
 }) {
   const [menu, setMenu] = useState<ContextMenuAnchor>();
+  const [confirmingDeletion, confirmDeletion] = useState(false);
+  const descriptionId = useId();
   const button = useRef<HTMLButtonElement>(null);
   if (domain.kind !== 'custom') {
     return <p className="sidebar-label">{domain.kind === 'unified' ? t('sidebar.runners') : runModeLabel(domain.id)}</p>;
   }
 
   const peers = domains.filter((peer): peer is CustomDomainHeading => peer.kind === 'custom' && peer.id !== domain.id);
+  const uncertain = domain.runners.some(runner => runner.removalRisk === 'unknown');
   function apply(action: () => void, focusId: string) {
     const list = button.current?.closest('.runner-domains');
     action();
@@ -91,6 +96,27 @@ export function RunnerDomainHeading({ domain, domains, management, editing, edit
       { id: 'merge-domain', label: t('sidebar.mergeDomain'), disabled: !peers.length, children: peers.map(peer => ({
         id: peer.id, label: peer.name, select: () => apply(() => management.mergeDomain(domain.id, peer.id), peer.id),
       })) },
+    ], [
+      { id: 'delete-domain', label: t('sidebar.deleteDomain'), disabled: !!deleteBlocked,
+        disabledReason: deleteBlocked && t(deleteBlocked), select: () => {
+          if (domain.runners.length) confirmDeletion(true);
+          else apply(() => onDelete(domain.id, []), peers[0]?.id ?? domain.id);
+        } },
     ]]} />}
+    {confirmingDeletion && <ConfirmationDialog title={t('sidebar.domainDeleteTitle')}
+      invoker={button.current ?? undefined} describedBy={descriptionId}
+      cancelLabel={t('hubExit.cancel')} confirmLabel={t('sidebar.deleteDomain')} confirmDisabled={!!deleteBlocked}
+      onCancel={() => confirmDeletion(false)} onConfirm={() => {
+        confirmDeletion(false);
+        onDelete(domain.id, domain.runners.map(runner => runner.id));
+      }} description={<div id={descriptionId}>
+        <dl className="tab-close-target">
+          <dt>{t('sidebar.domainName')}</dt><dd>{domain.name}</dd>
+          <dt>{t('sidebar.domainDeleteTabs')}</dt><dd>{domain.runners.length}</dd>
+        </dl>
+        <p>{t('sidebar.domainDeleteConsequence')}</p>
+        {uncertain && <p>{t('sidebar.domainDeleteUnknown')}</p>}
+        {deleteBlocked && <p role="status">{t(deleteBlocked)}</p>}
+      </div>} />}
   </>;
 }

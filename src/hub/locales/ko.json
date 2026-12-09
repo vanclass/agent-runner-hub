@@ -1220,6 +1220,15 @@
     "domainBottom": "맨 아래",
     "domainMergeTarget": "{{name}}에 병합",
     "domainName": "도메인 이름",
+    "deleteDomain": "삭제",
+    "domainDeleteTitle": "도메인을 삭제할까요?",
+    "domainDeleteTabs": "러너 탭 수",
+    "domainDeleteConsequence": "이 도메인을 삭제하면 도메인에 속한 러너 프로세스도 종료되고 저장하지 않은 입력이 삭제됩니다.",
+    "domainDeleteUnknown": "일부 러너의 현재 작업 상태를 확인할 수 없습니다. 도메인을 삭제하면 해당 작업이 중단될 수 있습니다.",
+    "domainDeleteLast": "사용자 지정 도메인이 하나 이상 남아 있어야 합니다.",
+    "domainDeleteActive": "이 도메인에 활성 작업이 있는 러너가 있습니다.",
+    "domainDeletePending": "러너 종료가 진행 중입니다.",
+    "domainDeleteFailed": "이 도메인을 삭제하려면 실패한 러너 종료를 다시 시도하세요.",
     "byMode": "실행 모드별"
   },
   "entry": {

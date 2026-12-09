@@ -1220,6 +1220,15 @@
     "domainBottom": "Bottom",
     "domainMergeTarget": "Merge into {{name}}",
     "domainName": "Domain name",
+    "deleteDomain": "Delete",
+    "domainDeleteTitle": "Delete domain?",
+    "domainDeleteTabs": "Runner tabs",
+    "domainDeleteConsequence": "Deleting this domain will also terminate its Runner processes and discard unsaved input.",
+    "domainDeleteUnknown": "The current work state of some Runners could not be verified. Deleting this domain may interrupt their work.",
+    "domainDeleteLast": "At least one custom domain must remain.",
+    "domainDeleteActive": "This domain contains a Runner with active work.",
+    "domainDeletePending": "Runner termination is in progress.",
+    "domainDeleteFailed": "Retry the failed Runner termination before deleting this domain.",
     "byMode": "By execution mode"
   },
   "entry": {

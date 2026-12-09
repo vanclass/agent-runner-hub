@@ -1,9 +1,10 @@
 import { useId, useRef, type ReactNode } from 'react';
 import { HubModal } from './HubModal';
 
-export function ConfirmationDialog({ title, description, describedBy, cancelLabel, confirmLabel, invoker, onCancel, onConfirm, onPresentationError }: {
+export function ConfirmationDialog({ title, description, describedBy, cancelLabel, confirmLabel, confirmDisabled, invoker, onCancel, onConfirm, onPresentationError }: {
   title: string; description: ReactNode; describedBy: string; cancelLabel: string; confirmLabel: string;
   invoker?: HTMLElement; onCancel: () => void; onConfirm: () => void;
+  confirmDisabled?: boolean;
   onPresentationError?: (error: unknown) => void;
 }) {
   const titleId = useId();
@@ -15,7 +16,7 @@ export function ConfirmationDialog({ title, description, describedBy, cancelLabe
     {description}
     <div className="tab-close-actions">
       <button ref={cancel} type="button" onClick={onCancel}>{cancelLabel}</button>
-      <button className="tab-close-confirm" type="button" onClick={onConfirm}>{confirmLabel}</button>
+      <button className="tab-close-confirm" type="button" disabled={confirmDisabled} onClick={onConfirm}>{confirmLabel}</button>
     </div>
   </HubModal>;
 }

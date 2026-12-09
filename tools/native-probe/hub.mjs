@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { nativeSuite } from './suite.mjs';
 import { installationEntry } from '../../tests/native/webdriver/installation.mjs';
 import { configurationSelection, configurationPresentation } from '../../tests/native/webdriver/configuration.mjs';
-import { accountUsageReadOnly, domainLocalAdd, runnerReadOnly } from '../../tests/native/webdriver/runner-read-only.mjs';
+import { accountUsageReadOnly, customDomainDeletion, domainLocalAdd, runnerReadOnly } from '../../tests/native/webdriver/runner-read-only.mjs';
 import { rendererProbe } from '../../tests/native/webdriver/probe.mjs';
 import { languageCase } from '../../tests/native/webdriver/language.mjs';
 import { notificationSoundsCase, notificationSoundEventsCase } from '../../tests/native/webdriver/notification-sounds.mjs';
@@ -103,6 +103,7 @@ export async function runProbe(args, { smoke = false } = {}) {
   if (process.platform === 'win32') cases.push(attachmentTileCase(runnerRoot));
   cases.push(videoReferenceCase(runnerRoot, values.get('--attachment-video'), root));
   cases.push(backgroundWorkspace(runnerRoot), restartOperationPanel(runnerRoot), runnerPoolCase(runnerRoot), domainLocalAdd(runnerRoot));
+  if (process.platform === 'win32') cases.push(customDomainDeletion(runnerRoot));
   cases.push(parallelRecoveryCase(runnerRoot, root));
   cases.push(replayProvenanceCase(runnerRoot));
   cases.push(claudeResumptionCase(runnerRoot));

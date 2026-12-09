@@ -154,6 +154,41 @@ async function observeDomainAdd(browser, hub, runnerRoot, seed, requested) {
     diagnostics, settled: true };
 }
 
+export function customDomainDeletion(runnerRoot) {
+  return defineNativeCase({
+    id: 'custom-domain-deletion', presentation: 'background', configuredRunnerProfile: true,
+    ready: browser => readyInstalledHub(browser, runnerRoot),
+    async run(browser) {
+      const hub = new HubActions(browser);
+      const { tabs, dom, settings, observations } = hub;
+      try {
+        await tabs.add('runner');
+        const target = await visibleConnection(browser, runnerRoot);
+        await settings.edit('domainDisplay', 'custom');
+        const [source] = (await tabs.inventory()).domains;
+        const heading = (await tabs.domainSelector(source.id)) + ' .custom-domain-label';
+        const item = id => `.hub-context-menu [data-context-item="${id}"]`;
+        await dom.rightClick(heading);
+        await dom.click(item('add-domain'));
+        await dom.key('.domain-rename input', 'Enter');
+        const [, peer] = (await tabs.inventory()).domains;
+        await tabs.add(peer.id);
+        const retained = await visibleConnection(browser, runnerRoot);
+        await tabs.select(target.tab);
+        await dom.rightClick(heading);
+        await dom.click(item('delete-domain'));
+        await dom.click('dialog[open] .tab-close-confirm');
+        await hub.wait(async () => (await tabs.inventory()).domains.every(domain => domain.id !== source.id),
+          'Domain deletion did not settle', startupMs);
+        assert.equal(await observations.exited(target.session), true);
+        assert.equal(await tabs.active(), retained.tab);
+        assert.equal((await visibleConnection(browser, runnerRoot)).session, retained.session);
+        return { domainRemoved: true, ownedRunnerExited: true, unrelatedRunnerRetained: true };
+      } finally { await stopWatching(browser); }
+    },
+  });
+}
+
 export function runnerReadOnly(runnerRoot) {
   return defineNativeCase({
     id: 'runner-read-only', presentation: 'background',

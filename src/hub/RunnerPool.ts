@@ -15,6 +15,7 @@ type Member = {
   id: string;
   session: RunnerSession;
   state: PoolState;
+  deletingDomain?: string;
   deadline?: ReturnType<typeof setTimeout>;
   restartPending?: boolean;
   prepared?: boolean;
@@ -144,11 +145,17 @@ export class RunnerPool {
     this.schedule();
   }
 
-  terminateSession(id: string, session: RunnerSession) {
-    const member: Member = { id, session, state: 'cleaning' };
+  terminateSession(id: string, session: RunnerSession, deletingDomain?: string) {
+    const member: Member = { id, session, state: 'cleaning', deletingDomain };
     this.members.set(id, member);
     session.retireTab(this.schedule);
-    void this.clean(member);
+    return this.clean(member);
+  }
+
+  domainTerminationBlock(id: string) {
+    const member = [...this.members.values()].find(member => member.deletingDomain === id);
+    if (member) return member.state === 'cleanup-failed'
+      ? 'sidebar.domainDeleteFailed' as const : 'sidebar.domainDeletePending' as const;
   }
 
   private matchesInstallation(session: RunnerSession) {
@@ -299,7 +306,7 @@ export class RunnerPool {
     member.finish = undefined;
     this.schedule();
     const settled = await session.closeTab();
-    if (!this.owns(member, 'cleaning')) { finish?.('removed'); return; }
+    if (!this.owns(member, 'cleaning')) { finish?.('removed'); return false; }
     if (!settled) {
       member.state = 'cleanup-failed';
       member.cleanupDetail = session.terminationIssue || msg('restart.cleanupFailed');
@@ -311,6 +318,7 @@ export class RunnerPool {
     }
     finish?.(preparationFailure ?? 'removed');
     this.schedule();
+    return settled;
   }
 
   private remove(member: Member) {

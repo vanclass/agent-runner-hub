@@ -152,6 +152,15 @@ export class RunnerNavigation {
     this.value.customDomains = domains.filter(domain => domain !== source);
     this.changed();
   }
+  deletableDomainTabs(id: string): readonly string[] | undefined {
+    const domains = this.value.customDomains;
+    if (domains && domains.length > 1) return domains.find(domain => domain.id === id)?.tabs;
+  }
+  deleteEmptyDomain(id: string) {
+    if (this.deletableDomainTabs(id)?.length !== 0) return;
+    this.value.customDomains = this.value.customDomains!.filter(domain => domain.id !== id);
+    this.changed();
+  }
   project(runners: readonly RunnerView[], display: DomainDisplay): RunnerDomain[] {
     if (display === 'custom') {
       const byId = new Map(runners.map(runner => [runner.id, runner]));

@@ -416,6 +416,8 @@ These use background presentation; adding feature cases introduces no executor b
 
 The Windows [domain-work-continuity case](../../tests/native/webdriver/domain-work-continuity.mjs) reuses the isolated IssueRun producer with its scripted App Server peer and a fresh Hub process. It correlates the selected tab, authenticated PTY generation and live Interpretation across a tab move, a domain reorder and a domain merge before releasing the turn into Discussion. It uses a scripted tab drag and the ordinary domain menus. The renderer cases own detailed pointer feedback and flyout checks. Select it with `npm run test:native:probe -- --case domain-work-continuity --producer-source <local-Workspace-repository>`.
 
+The Windows [custom-domain-deletion case](../../tests/native/webdriver/runner-read-only.mjs) uses an isolated background Hub and the installed Runner. It confirms through the domain menu, observes that the target's exact PTY has exited after the domain disappears and checks that selection moves to the surviving Runner on its original connection. Select it with `npm run test:native:probe -- --case custom-domain-deletion --runner-root <installed-root>`.
+
 [`HubActions`](../../tests/native/webdriver/hub-actions.mjs) composes the probe
 interfaces for tab management, mounted Runner and native Work observations,
 xterm output and scrolling, application preferences through the header menus, and log history.

@@ -1,4 +1,4 @@
-import { useHubTranslation, t } from './i18n';
+import { useHubTranslation, t, type MessageKey } from './i18n';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from 'react';
 import { flushSync } from 'react-dom';
 import { SidebarGroupContainer, type SidebarGroupRegistration } from './SidebarGroup';
@@ -21,6 +21,8 @@ type SidebarProps = {
   managementGroups: readonly (SidebarGroupRegistration | null)[];
   domains: readonly RunnerDomain[];
   domainManagement: DomainManagement;
+  domainDeletionReason: (id: string) => MessageKey | undefined;
+  onDeleteDomain: (id: string, tabs: readonly string[]) => void;
   runners: readonly RunnerView[];
   canDropRunner: (id: string, source: RunnerDomain['id'], destination: RunnerDomain['id']) => boolean;
   onDropRunner: (drop: RunnerDrop) => void;
@@ -169,7 +171,8 @@ function settleNavigationDrop(container: HTMLElement, peers: string, commit: () 
 const navigationDragThreshold = 6;
 
 export function Sidebar({ managementGroups, domains, domainManagement, runners, tabControls, canDropRunner, onDropRunner,
-  selectedId, onSelect, onRename, onRemove, onExport, confirmRemoval, failures, onAdd, addDisabled }: SidebarProps) {
+  selectedId, onSelect, onRename, onRemove, onExport, confirmRemoval, failures, onAdd, addDisabled,
+  domainDeletionReason, onDeleteDomain }: SidebarProps) {
   useHubTranslation();
   const singleEntry = useRef<HTMLButtonElement>(null);
   const dragging = useRef<TabPress | DomainPress>();
@@ -404,6 +407,7 @@ export function Sidebar({ managementGroups, domains, domainManagement, runners, 
             style={offset ? { transform: `translateY(${offset}px)` } : undefined}
             data-empty-custom-domain={domain.kind === 'custom' && !domain.runners.length || undefined}>
             <RunnerDomainHeading domain={domain} domains={domains} management={domainManagement}
+              deleteBlocked={domain.kind === 'custom' ? domainDeletionReason(domain.id) : undefined} onDelete={onDeleteDomain}
               mergeTarget={mergeTarget} editing={editingDomain === domain.id} edit={editDomain} />
             <ul className="runner-list" style={slot?.extraSpace ? { paddingBottom: `calc(var(--runner-list-padding) + ${slot.extraSpace}px)` } : undefined}>
               {domain.runners.map((runner, index) => <RunnerRow key={runner.id} runner={runner} tabControls={tabControls}

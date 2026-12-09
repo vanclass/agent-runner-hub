@@ -7,6 +7,7 @@ type ContextMenuAction = {
   label: string;
   icon?: ReactNode;
   disabled?: boolean;
+  disabledReason?: string;
   select: () => void;
 };
 export type ContextMenuItem = ContextMenuAction | (Omit<ContextMenuAction, 'select'> & {
@@ -124,6 +125,7 @@ export function HubContextMenu({ anchor, label, groups, onDismiss }: {
           const submenu = 'children' in item;
           const expanded = submenu && item.id === branch?.id;
           return <button type="button" role="menuitem" key={item.id} data-context-item={item.id}
+            title={item.disabledReason} aria-description={item.disabledReason}
             disabled={item.disabled} tabIndex={-1} aria-haspopup={submenu ? 'menu' : undefined}
             aria-expanded={submenu ? expanded : undefined} aria-controls={expanded ? flyoutId : undefined}
             onPointerEnter={event => {
@@ -145,6 +147,7 @@ export function HubContextMenu({ anchor, label, groups, onDismiss }: {
     {branch && <div ref={flyout} id={flyoutId} className="hub-context-menu hub-context-flyout"
       role="menu" aria-label={branch.label}>
       {branch.children.map(item => <button type="button" role="menuitem" tabIndex={-1}
+        title={item.disabledReason} aria-description={item.disabledReason}
         key={item.id} data-context-item={item.id} disabled={item.disabled}
         onClick={() => { restoreFocus(); onDismiss(); item.select(); }}>{item.label}</button>)}
     </div>}
