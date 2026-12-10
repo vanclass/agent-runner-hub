@@ -69,6 +69,10 @@ export class SingleEntry {
   defaults: SingleEntryDefaults;
   get catalog() { return this.readCatalog(); }
   detail: HubText = '';
+  private reportedReceipt?: SubmissionReceipt;
+  get rejectionReceipt() {
+    return typeof this.detail === 'object' && this.detail.key === 'work.rejected' ? this.reportedReceipt : undefined;
+  }
   runnerId?: string;
   private readonly submissions = new SubmissionQueue();
   readonly failedDrafts = new FailedSubmissionDrafts();
@@ -214,6 +218,7 @@ export class SingleEntry {
     let verifiedMode: string | undefined;
     let configuring = false;
     this.reported = token;
+    this.reportedReceipt = undefined;
     this.detail = msg('runtime.entry.checking'); this.changed();
     try {
       const assigned = await this.allocate(submission, location);
@@ -239,6 +244,7 @@ export class SingleEntry {
         configuring = false;
       }
       const receipt = await this.dispatch(submission, session, assigned.reused, connection);
+      this.reportedReceipt = receipt;
       this.receipts.set(receipt, { submission, session });
       this.detail = submissionOutcome(session.control, receipt, session.view.name).detail;
       this.observe();
@@ -322,7 +328,7 @@ export class SingleEntry {
         throw new HubError(msg('runtime.entry.inputUnsettled'));
       if (completionUrl) session.setWorkCompletionUrl(completionUrl);
       session.quick.finishRestoration();
-      return control.submitCommand(text);
+      return session.trackSubmissionOutput(text, true, () => control.submitCommand(text));
     }
     const attachments = selection!;
     attachments.bind(control);
@@ -336,9 +342,10 @@ export class SingleEntry {
       this.assertSettings(submission, session);
     };
     control.assignmentLocked = false;
-    return submitInstruction(control, text, brief, attachments, true, verify, {
+    const deliver = () => submitInstruction(control, text, brief, attachments, true, verify, {
       beforeDelivery: () => { if (completionUrl) session.setWorkCompletionUrl(completionUrl); },
     });
+    return brief ? deliver() : session.trackSubmissionOutput(text, false, deliver);
   }
 
   private settle(submission: EntrySubmission, session: RunnerSession | undefined, delivered: boolean, restore = true,

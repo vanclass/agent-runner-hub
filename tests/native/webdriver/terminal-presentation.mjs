@@ -523,6 +523,7 @@ async function composerWorkRejection(hub, browser, connection, surface, instruct
   assert.ok(output.includes('parse_target_block'), 'Missing Runner Target parser operation in xterm');
   assert.ok(action, 'Missing localized Runner Target corrective action in xterm');
   assert.equal(output.split(code).length - 1, 1);
+  await expectComposerFeedback(hub, code, false);
   return { surface, instruction, requestId: attempt.requestId, code,
     terminal: { operation: 'parse_target_block', action } };
 }
@@ -547,5 +548,21 @@ async function composerCommandRejection(hub, browser, runnerRoot, surface, origi
     const output = (await hub.terminal.buffer()).full;
     return output.split(result.code).length > before.split(result.code).length;
   }, 'Runner rejection code did not appear in xterm: ' + result.code);
-  return { surface, command, requestId: result.id, code: result.code, terminal: result.code };
+  const { full } = await hub.terminal.buffer();
+  const diagnostic = full.slice(full.lastIndexOf(result.code));
+  const inputSummarized = /^\s*├ (?:Input|입력): \[input summary:/m.test(diagnostic);
+  await expectComposerFeedback(hub, result.code, inputSummarized);
+  return { surface, command, requestId: result.id, code: result.code, terminal: result.code,
+    hubFeedback: inputSummarized ? 'retained for summarized input' : 'duplicate suppressed' };
+}
+
+async function expectComposerFeedback(hub, code, visible) {
+  await hub.wait(async () => visible === await hub.browser.execute(code =>
+    Array.from(document.querySelectorAll('.runner-output-diagnostic, .hub-activity'))
+      .some(node => node.textContent.includes(code)), code), 'Unexpected Hub feedback for Runner diagnostic: ' + code)
+    .catch(async error => {
+      const { full } = await hub.terminal.buffer();
+      const diagnostic = full.lastIndexOf(code);
+      throw new Error(error.message + '\n' + full.slice(Math.max(0, diagnostic - 250), diagnostic + 350));
+    });
 }

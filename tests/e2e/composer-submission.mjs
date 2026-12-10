@@ -59,6 +59,11 @@ export function registerComposerSubmission({ test, expect, transport, configure,
     const command = '/hub-warning-probe-unknown';
     const trace = await isolatedRunnerTrace(expect, info, ['en', 731, command, code, 80]);
     expect(trace.acknowledgement).toEqual({ status: 'rejected', error_code: code });
+    const emit = () => page.evaluate(({ session, terminal }) => window.__nativeFixture.emit(session, terminal),
+      { session, terminal: trace.terminal });
+    const output = async () => (await mountedRunner(browser, 'buffer')).full;
+    await emit();
+    await expect.poll(output).toContain(code);
     await page.evaluate(({ trace }) => {
       const fixture = window.__nativeFixture, bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
       bridge.invoke = async (operation, args) => {
@@ -75,13 +80,36 @@ export function registerComposerSubmission({ test, expect, transport, configure,
     const input = page.locator('.runner-composer textarea');
     await input.fill(command); await input.press('Enter');
     const header = page.locator('.runner-output-diagnostic');
-    await page.evaluate(({ session, terminal }) => window.__nativeFixture.emit(session, terminal),
-      { session, terminal: trace.terminal });
+    await expect(header).toContainText(code);
+    await emit();
+    await expect.poll(async () => (await output()).split(code).length - 1).toBe(2);
     const compact = value => value.replace(/\s/g, '');
     for (const fact of trace.guidance)
       await expect.poll(async () => compact((await mountedRunner(browser, 'buffer')).full)).toContain(compact(fact));
     await expect(header).toHaveCount(0);
     expect(await page.evaluate(() => window.__nativeFixture.commands)).toEqual([{ id: session, command }]);
+  });
+
+  for (const single of [false, true]) test('Command rejection receipts stay visible ' + (single ? '(Single Entry)' : '(Runner)'), async ({ page }) => {
+    await transport(page, undefined, { work: true, auto: true });
+    await configure(page);
+    if (!single) await create(page);
+    for (const [command, code] of [
+      ['/files invalid-argument', 'RUNNER_COMMAND_USAGE_INVALID'],
+      ['/resume', 'COMMAND_NOT_ALLOWED_IN_STATE'],
+    ]) {
+      if (single) await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
+      const input = page.locator('textarea[data-instruction]');
+      await input.fill(command); await input.press('Enter');
+      await page.waitForFunction(command => window.__nativeFixture.commands.at(-1)?.command === command, command);
+      await page.evaluate(({ command, code }) => {
+        const fixture = window.__nativeFixture, { id } = fixture.commands.at(-1);
+        const result = fixture.sessions.get(id).control.results.find(item => item.command === command);
+        Object.assign(result, { state: 'rejected', phase: 'completed', code });
+        return fixture.publish(id);
+      }, { command, code });
+      await expect(page.locator(single ? '.hub-activity' : '.runner-output-diagnostic').filter({ hasText: code })).toBeVisible();
+    }
   });
 
   for (const [code, language, columns = 180, boundTarget = false] of [
@@ -352,9 +380,44 @@ export function registerComposerSubmission({ test, expect, transport, configure,
       return state?.work;
     }).toEqual([expect.objectContaining({ matchesInstruction: true, requestId: expect.any(Number),
       receiptState: 'rejected', receiptCode: 'INVALID_WORK_REQUEST', notSent: false, uncertain: false })]);
+    const feedback = page.locator(single ? '.hub-activity' : '.runner-output-diagnostic');
+    await expect(feedback).toContainText('INVALID_WORK_REQUEST');
     await page.evaluate(id => window.__nativeFixture.emit(id, '\r\nRunner diagnostic: INVALID_WORK_REQUEST\r\n'), session);
     await expect.poll(async () => (await mountedRunner(browser, 'buffer')).full).toContain('INVALID_WORK_REQUEST');
-    await expect(page.locator('.runner-output-diagnostic')).toHaveCount(0);
+    await expect(feedback).toContainText('INVALID_WORK_REQUEST');
+  });
+
+  for (const single of [false, true]) test('Malformed Target keeps receipt feedback until matching output ' + (single ? '(Single Entry)' : '(Runner)'), async ({ page }) => {
+    await transport(page, undefined, { work: true, auto: true, workMode: 'dispatch' });
+    await configure(page);
+    if (!single) await create(page);
+    await chooseQuick(page, 'Run Mode', 'Task Run');
+    const instruction = 'Target\nOwner: Workspace\n\nKeep the original instruction';
+    const input = page.locator('textarea[data-instruction]');
+    await input.fill(instruction); await input.press('Enter');
+    const browser = testBrowser(page, expect);
+    await expect.poll(async () => (await mountedRunner(browser, 'identity'))?.session).toBeTruthy();
+    const { session } = await mountedRunner(browser, 'identity');
+    const code = 'TARGET_MALFORMED';
+    await publishSubmissionOutcome(page, session, undefined, code);
+    const feedback = page.locator(single ? '.hub-activity' : '.runner-output-diagnostic');
+    await expect(feedback).toContainText(code);
+    const tree = '\r\n• Input rejected\r\n  ├ Code: TARGET_MALFORMED\r\n  ├ Operation: parse_target_block\r\n';
+    const emit = text => page.evaluate(({ session, text }) => window.__nativeFixture.emit(session, text), { session, text });
+    const buffer = async () => (await mountedRunner(browser, 'buffer')).full;
+    await emit(submittedCard('A different instruction') + tree + '  └ Action: Add the missing Target fields.\r\n');
+    await expect.poll(buffer).toContain('Add the missing Target fields.');
+    await expect(feedback).toContainText(code);
+    await emit(submittedCard(instruction) + tree);
+    await expect.poll(async () => (await buffer()).match(/parse_target_block/g)?.length).toBe(2);
+    await expect(feedback).toContainText(code);
+    await emit('  └ Action: Add the missing Target fields and rerun the runner.\r\n');
+    await expect(feedback.filter({ hasText: code })).toHaveCount(0);
+    await expect.poll(buffer).toContain('and rerun the runner.');
+    if (single) {
+      await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
+      await expect(page.locator('.hub-activity')).toContainText(code);
+    }
   });
 
   test('Runner startup queues commands and instructions with their original attachments', async ({ page }) => {
@@ -668,7 +731,7 @@ export function registerComposerSubmission({ test, expect, transport, configure,
       started: /Runner verified start/,
       rejected: /FIXTURE_REJECTED/,
       unknown: /Runner work: unknown/,
-      'not-sent': single ? /Instruction unsent or admission rejected/ : /Instruction not sent.*fixture unsent/,
+      'not-sent': single ? /fixture unsent\. Instruction unsent\./ : /Instruction not sent.*fixture unsent/,
     };
     if (single || outcome === 'rejected' || outcome === 'not-sent') {
       await expect(page.getByText(feedback[outcome]).first()).toBeVisible();

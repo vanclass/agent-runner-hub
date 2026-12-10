@@ -27,26 +27,6 @@ export async function submitInstruction(control: RunnerControl, text: string, br
   return receipt;
 }
 
-// These correlated refusals have a terminal presenter in Runner Local Control.
-export function runnerInputDiagnostic(receipt: SubmissionReceipt) {
-  if ('notSent' in receipt) return receipt.submission?.state === 'rejected'
-    && receipt.submission.code === 'INVALID_WORK_REQUEST';
-  if (!('state' in receipt) || receipt.state !== 'completed') return false;
-  return commandDiagnostic(receipt.result?.code);
-}
-
-function commandDiagnostic(code?: string) {
-  return code === 'UNKNOWN_SLASH_BLOCKED_BY_STATE' || code === 'RUNNER_COMMAND_USAGE_INVALID'
-    || code === 'COMMAND_NOT_ALLOWED_IN_STATE';
-}
-
-export function singleEntryDiagnosticInTerminal(detail: HubText) {
-  if (typeof detail !== 'object' || detail.key !== 'work.rejected') return false;
-  const code = detail.values?.code;
-  return code === 'INVALID_WORK_REQUEST' || code === 'TARGET_MALFORMED'
-    || typeof code === 'string' && commandDiagnostic(code);
-}
-
 const taskRejections = new Map<string, { operation: string; action: string | RegExp }>([
   ['TARGET_MALFORMED', { operation: 'parse_target_block', action: /.+[.。]$/ }],
   ['TARGET_BINDING_MISMATCH', {
@@ -176,6 +156,25 @@ function rejectionTree(rows: TerminalRow[], start: number) {
     branches.push(text);
   }
   return { branches, action: '' };
+}
+
+export function hasCommandRejectionDiagnostic(lines: TerminalRow[], result: { code?: string; command: string }) {
+  const { code, command } = result;
+  if (code !== 'UNKNOWN_SLASH_BLOCKED_BY_STATE' && code !== 'RUNNER_COMMAND_USAGE_INVALID'
+    && code !== 'COMMAND_NOT_ALLOWED_IN_STATE') return false;
+  // The last row is still at the cursor. Wait for the action line to finish.
+  const rows = lines.slice(0, -1).map(row => ({ ...row, text: row.submitted ? '' : row.text.trim() }));
+  const matches: boolean[] = [];
+  for (let index = 0; index < rows.length; index++) {
+    if (!/^\u2022\s*(?:Input rejected|입력 거부됨)$/.test(rows[index].text)) continue;
+    const { branches, action } = rejectionTree(rows, index + 1);
+    if (!branches.some(row => /^\u251c\s*(?:Code|코드):\s*([A-Z_]+)$/.exec(row)?.[1] === code)) continue;
+    if (branches.some(row => /^\u251c\s*(?:Input|입력):/.test(row)
+      && row.slice(row.indexOf(':') + 1).trim() === command.trim())) {
+      matches.push(/^\u2514\s*(?:Action|조치):\s*\S/.test(action));
+    }
+  }
+  return matches.length === 1 && matches[0];
 }
 
 export function hasSubmissionRejectionDiagnostic(lines: TerminalRow[], instruction: string,
