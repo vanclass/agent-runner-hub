@@ -19,7 +19,7 @@ import { verifyWindowsClipboard } from './desktop-work-toasts.mjs';
 const exec = promisify(execFile);
 const label = 'project-management';
 const fixture = fileURLToPath(new URL('./project-management-fixture.py', import.meta.url));
-const company = 'project.metadata.company_name';
+const organizationSettingId = 'project.metadata.organization_name';
 const entry = id => '[data-entry-id=' + JSON.stringify(id) + ']';
 const options = { timeout: startupMs, windowsHide: true };
 
@@ -179,13 +179,13 @@ async function recoverSettingsApply(browser, installation) {
   };
   await choose(project);
   await choose(control('domain:Project Information'));
-  const input = root + ' ' + entry(company) + ' input';
+  const input = root + ' ' + entry(organizationSettingId) + ' input';
   await hub.wait(async () => {
     const field = await hub.dom.state(input);
     return field && !field.disabled;
-  }, 'Project Settings Company Name became editable');
+  }, 'Project Settings Organization Name became editable');
   await hub.dom.changeValue(input, 'Recovered Company');
-  await choose(control(company));
+  await choose(control(organizationSettingId));
   await hub.wait(() => browser.execute(selector => document.activeElement.matches(selector) &&
     document.activeElement.value === 'Recovered Company', input), 'Accepted Settings value');
   if (await browser.execute(selector => [...document.querySelectorAll(selector + ' .management-buttons button')]
@@ -230,7 +230,7 @@ async function finishRecoveredSettings(browser, hub, installation, project, root
     row.dataset.operationId === id && row.dataset.operationOutcome === 'success'), requestId),
   'Settings did not retain the authoritative success');
   const config = await fs.readFile(path.join(installation.root, 'Game/.project-config/project.json'), 'utf8');
-  assert.equal(JSON.parse(config).company_name, 'Recovered Company');
+  assert.equal(JSON.parse(config).organization_name, 'Recovered Company');
   assert.equal((await inventory()).length, 1, 'Continuing Settings created a second Apply');
   return { requestId, outcome: completed.outcome, presentationCode: completed.result.presentation_diagnostic.failure_code };
 }
@@ -656,7 +656,7 @@ async function exerciseMixedFifo(hub, installation, context, clickApply, project
     return operation?.terminal;
   }, 'Project Settings Apply did not settle');
   assert.equal(operation.outcome, 'success');
-  assert.equal(JSON.parse(await fs.readFile(projectConfig, 'utf8')).company_name, 'Hub Protocol Co');
+  assert.equal(JSON.parse(await fs.readFile(projectConfig, 'utf8')).organization_name, 'Hub Protocol Co');
   await browser.switchToWindow('workload-management');
   let jobs;
   await hub.wait(async () => {
@@ -999,7 +999,7 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       const clickEntry = id => click(settingsEntry(id) + ' button');
       if (mixedFifo) {
         await click(projectRow(game) + ' button');
-        await editCompany('Hub Protocol Co');
+        await editOrganization('Hub Protocol Co');
         await settingsAction('review', 'Review');
         await hub.wait(() => hub.dom.state(settingsEntry('apply') + ' button'), 'Runner Review did not expose Apply');
         await browser.switchToWindow('main');
@@ -1023,7 +1023,7 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       assert.deepEqual(await rendered(), (await request(browser, 'projects.list')).result.projects.map(key));
       if (diagnostic) {
         await click(projectRow(game) + ' button');
-        await editCompany('Diagnostic fixture');
+        await editOrganization('Diagnostic fixture');
         await settingsAction('review', 'Review');
         const draftId = await browser.execute(() => document.querySelector('[data-draft-id]').dataset.draftId);
         const operations = (await request(browser, 'operations.list')).result.operations;
@@ -1055,7 +1055,7 @@ export function projectManagementCase(installed, isolated = true, partial = fals
         await open('new');
         const product = await browser.$(registration + ' ' + entry('project.metadata.product_name') + ' input');
         const name = await browser.$(registration + ' ' + entry('__project_id__') + ' input');
-        const organization = await browser.$(registration + ' ' + entry(company) + ' input');
+        const organization = await browser.$(registration + ' ' + entry(organizationSettingId) + ' input');
         assert.equal(await browser.execute(selector =>
           document.querySelector(selector + ' form').autocomplete, registration), 'off');
         assert.equal(await organization.getValue(), '');
@@ -1282,7 +1282,7 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       async function browseExisting(checkBack = false) {
         await typeField('__link_project_id__', 'linked');
         await typeField('project.metadata.product_name', 'Fixture Display');
-        await typeField(company, 'Fixture Co');
+        await typeField(organizationSettingId, 'Fixture Co');
         const folder = await selectRegistration('continue');
         assert.equal(folder.phase, 'link_existing_project_folder');
         if (checkBack) {
@@ -1435,7 +1435,7 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       }
       async function prepareInterruptedNew(name, folder) {
         await typeField('__project_id__', name);
-        await typeField(company, 'Fixture Co');
+        await typeField(organizationSettingId, 'Fixture Co');
         await typeField('__project_folder__', folder);
         await selectRegistration('continue');
         await selectType('type:General');
@@ -1456,7 +1456,7 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       }
       async function exerciseInterruptedRegistrations() {
         await typeField('__project_id__', 'Game');
-        await typeField(company, 'Fixture Co');
+        await typeField(organizationSettingId, 'Fixture Co');
         await typeField('__project_folder__', 'collision-check');
         assert.equal((await registrationStep(continueInline, false, 'rejected')).diagnostic.failure_code,
           'PROJECT_IDENTITY_COLLISION');
@@ -1514,7 +1514,7 @@ export function projectManagementCase(installed, isolated = true, partial = fals
         await openRegistration('link');
         if ((await registrationView()).screen === 'registration_recovery') await selectRegistration('fresh');
         await typeField('__link_project_id__', 'reset-link');
-        await typeField(company, 'Fixture Co');
+        await typeField(organizationSettingId, 'Fixture Co');
         await selectRegistration('continue');
         await typeField('__project_folder__', 'sources/Reset');
         const scm = await registrationStep(continueInline);
@@ -1560,12 +1560,12 @@ export function projectManagementCase(installed, isolated = true, partial = fals
 
       await openRegistration('new');
       const input = await registrationView();
-      assert.equal((await hub.dom.state(field(company))).value, '');
+      assert.equal((await hub.dom.state(field(organizationSettingId))).value, '');
       assert.equal(await browser.execute(selector => [...document.querySelectorAll(selector + ' button')]
         .some(button => /^(Create Folder|Previous Menu)$/.test(button.textContent)), registration), false);
       await typeField('__project_id__', 'fresh-project');
       await typeField('project.metadata.product_name', 'New Project Display');
-      await typeField(company, 'Fixture Co');
+      await typeField(organizationSettingId, 'Fixture Co');
       await typeField('__project_folder__', 'test-repository');
       await browser.closeWindow();
       await browser.waitUntil(async () => !await visible(browser), { timeout: commandMs });
@@ -1598,7 +1598,7 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       const resumed = await registrationStep(phaseButton('new_project_scm'));
       assert.equal(resumed.phase, 'new_project_scm');
       await registrationStep(phaseButton('new_project_information'));
-      await typeField(company, 'Revised Fixture Co');
+      await typeField(organizationSettingId, 'Revised Fixture Co');
       const edited = await registrationStep(phaseButton('new_project_scm'));
       assert.equal(edited.phase, 'new_project_scm');
       await registrationStep(phaseButton('new_project_information'));
@@ -1606,7 +1606,7 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       const invalidated = await registrationStep(phaseButton('new_project_scm'));
       assert.equal(invalidated.phase, 'new_project_information');
       assert.equal(invalidated.navigation.phases.find(stage => stage.id === 'new_project_scm').available, false);
-      assert.equal((await hub.dom.state(field(company))).value, 'Revised Fixture Co');
+      assert.equal((await hub.dom.state(field(organizationSettingId))).value, 'Revised Fixture Co');
       await typeField('__project_folder__', 'test-repository');
       await selectRegistration('continue');
       await selectRegistration('continue');
@@ -1655,7 +1655,9 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       assert.ok(await browser.execute(selector => document.querySelectorAll(selector + ' .registration-review section h3').length > 1,
         registration), 'New Review did not render its projected sections');
       assert.ok(JSON.stringify(review.review).includes('New Project Display'), 'New Review lost Product Display Name');
-      assert.ok(JSON.stringify(review.review).includes('Revised Fixture Co'), 'New Review lost the sidebar edit');
+      assert.ok(review.review.sections.some(section => section.rows.some(row =>
+        row.label === 'Organization Name' && row.value === 'Revised Fixture Co')),
+      'New Review lost the accepted Organization Name');
       if (partial) {
         const remote = path.join(installation.root, 'temp/external-fixture/remote.git');
         const hook = path.join(remote, 'hooks/pre-receive');
@@ -1713,6 +1715,11 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       const createdReceipt = await checkCompletion(created, 'fresh-project', 'new');
       const resultLayout = await checkRegistrationLayout();
       assert.equal(created.result?.project_id, 'fresh-project');
+      const createdConfig = path.join(installation.root, created.result.project_folder ?? created.result.project_root,
+        '.project-config/project.json');
+      const createdMetadata = JSON.parse(await fs.readFile(createdConfig, 'utf8'));
+      assert.equal(createdMetadata.organization_name, 'Revised Fixture Co');
+      assert.equal(createdMetadata.product_name, 'New Project Display');
       assert.ok((await checkRegistrationList()).some(item => item.owner === 'Project' && item.project === 'fresh-project'));
       const attempts = await fs.readFile(path.join(installation.root, 'temp/external-fixture/temp/native-transport/create-attempts'), 'utf8');
       assert.deepEqual(attempts.split(/\r?\n/), ['owner/test-repository', '']);
@@ -1760,25 +1767,27 @@ export function projectManagementCase(installed, isolated = true, partial = fals
           return true;
         }, [settingsEntry(id) + ' button', label]), { timeout: commandMs, timeoutMsg: 'Missing Settings action ' + id });
       }
-      async function editCompany(value) {
+      async function editOrganization(value) {
         await clickEntry('domain:Project Information');
-        const input = settingsEntry(company) + ' input';
+        const input = settingsEntry(organizationSettingId) + ' input';
         await hub.wait(() => hub.dom.state(input), 'Runner did not provide an inline field');
         await hub.dom.changeValue(input, value);
-        await clickEntry(company);
+        await clickEntry(organizationSettingId);
         await waitForSettings(browser, () => browser.execute(([selector, value]) => {
           const field = document.querySelector(selector);
           return field?.value === value && document.activeElement === field;
-        }, [input, value]), 'Company input did not retain its value and focus');
+        }, [input, value]), 'Organization input did not retain its value and focus');
         if (await browser.execute(() => [...document.querySelectorAll('.management-buttons button')]
           .some(item => item.textContent === 'Back'))) await settingsAction('return', 'Back');
       }
+      const projectConfig = path.join(installation.root, 'Game/.project-config/project.json');
+      const originalMetadata = JSON.parse(await fs.readFile(projectConfig, 'utf8'));
+      assert.equal(originalMetadata.organization_name, 'Example Co');
       await hub.dom.click(projectRow(game) + ' button');
-      await editCompany('Discarded Company');
+      await editOrganization('Discarded Company');
       await settingsAction('discard', 'Discard draft');
       await waitForSettings(browser, () => browser.execute(() => !document.querySelector('[data-draft-id]')), 'Discard did not close its draft');
-      const projectConfig = path.join(installation.root, 'Game/.project-config/project.json');
-      assert.equal(JSON.parse(await fs.readFile(projectConfig, 'utf8')).company_name, 'Example Co');
+      assert.deepEqual(JSON.parse(await fs.readFile(projectConfig, 'utf8')), originalMetadata);
 
       await hub.dom.click(projectRow(other) + ' button');
       await clickEntry('domain:Add-ons');
@@ -1786,7 +1795,7 @@ export function projectManagementCase(installed, isolated = true, partial = fals
         'Project Settings · Other · Add-ons'), 'Other Project did not reach its English Add-ons page');
       const retainedId = await browser.execute(() => document.querySelector('[data-draft-id]').dataset.draftId);
       await hub.dom.click(projectRow(game) + ' button');
-      await editCompany('Hub Protocol Co');
+      await editOrganization('Hub Protocol Co');
       await settingsAction('review', 'Review');
       await hub.wait(() => hub.dom.state(settingsEntry('apply') + ' button'), 'Runner Review did not expose Apply');
 
@@ -1872,7 +1881,9 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       assert.equal(renderedTime.datetime, settled.completed_at);
       assert.equal(renderedTime.text, renderedTime.local);
       assert.equal(renderedTime.logExpanded, false);
-      assert.equal(JSON.parse(await fs.readFile(projectConfig, 'utf8')).company_name, 'Hub Protocol Co');
+      assert.deepEqual(JSON.parse(await fs.readFile(projectConfig, 'utf8')), {
+        ...originalMetadata, organization_name: 'Hub Protocol Co',
+      });
       assert.equal((await request(browser, 'settings.view', { draft_id: retainedId })).result.draft_id, retainedId);
       await hub.dom.click(projectRow(other) + ' button');
       await hub.wait(() => browser.execute(id => {

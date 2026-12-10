@@ -144,14 +144,15 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
         selection: selection('directory', 'deployment:path') }),
       row('deployment:path', 'Deployment path', { kind: 'data_sheet', selection: selection('directory', 'deployment:path') }),
     ];
-    const inlineIds = ['__project_id__', 'project.metadata.product_name', 'project.metadata.company_name',
+    const organizationSettingId = 'project.metadata.organization_name';
+    const inlineIds = ['__project_id__', 'project.metadata.product_name', organizationSettingId,
       '__project_folder__'];
     const inlineValues = { __project_folder__: 'existing-folder' };
     const inlineRows = () => [
       ...inlineIds.map(id => row(id, id, { kind: 'scalar', field: {
         id, type: 'string', editable: true, value: inlineValues[id] ?? '',
       }, ...(id === '__project_folder__' ? { selection: selection('directory', id) } : {}) })),
-      row('continue', 'Continue', { kind: 'continue', enabled: !!inlineValues['project.metadata.company_name'] }),
+      row('continue', 'Continue', { kind: 'continue', enabled: !!inlineValues[organizationSettingId] }),
     ];
     const info = 'new_project_information';
     const creation = interactive === 'create-folder';
@@ -835,6 +836,10 @@ test('inline information retains staged edits and resumes after the rejected fie
   const organization = page.getByRole('textbox', { name: 'Organization Name' });
   const next = page.getByRole('button', { name: 'Continue', exact: true });
   await expect(organization).toHaveValue('');
+  await page.evaluate(() => window.managementFixture.language('ko'));
+  await expect(page.getByRole('textbox', { name: '조직명', exact: true })).toHaveValue('');
+  await page.evaluate(() => window.managementFixture.language('en'));
+  await expect(organization).toBeVisible();
   await name.pressSequentially('/invalid');
   await expect(product).toHaveValue('/invalid');
   await name.fill('Temporary name');
@@ -873,6 +878,8 @@ test('inline information retains staged edits and resumes after the rejected fie
   await expect(page.getByRole('heading', { name: 'Project Type' })).toBeVisible();
   expect((await mutations()).filter(([method]) => method === 'registration.submit').map(([, p]) => p.value))
     .toEqual(['/invalid', 'Fixed', '', 'invalid organization', 'Retained organization']);
+  expect((await mutations()).filter(([method]) => method === 'registration.invoke').map(([, p]) => p.action_id))
+    .toEqual(['__project_id__', 'project.metadata.product_name', 'project.metadata.organization_name', 'continue']);
 });
 
 test('inline information stops when the updated view does not match the terminal receipt', async ({ page }) => {

@@ -19,7 +19,7 @@ const labels: Record<string, MessageKey> = {
   __project_id__: 'project.nameField',
   __link_project_id__: 'project.nameField',
   [productId]: 'project.productField',
-  'project.metadata.company_name': 'project.organizationField',
+  'project.metadata.organization_name': 'project.organizationField',
   [folderId]: 'project.folderStep',
 };
 
