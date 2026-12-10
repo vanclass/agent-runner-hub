@@ -1299,6 +1299,8 @@ for (const timing of ['early', 'late', 'reply-first']) {
       await page.evaluate(() => window.managementFixture.terminal());
     }
     await expect(row).toHaveAttribute('data-operation-outcome', 'success');
+    await expect(page.locator('.project-registration-activity')).toBeEmpty();
+    await expect(page.locator('div.management-review').getByText('Fresh', { exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Management log' })).toHaveAttribute('aria-expanded', 'false');
     await show(page, 'management');
     await expect(page.getByRole('button', { name: 'Fresh', exact: true })).toBeVisible();
@@ -1316,6 +1318,8 @@ test('keeps successful registration visible when the subsequent Project list ref
   await page.getByRole('button', { name: 'Start creation' }).click();
   const activity = page.locator('.project-registration-activity');
   await expect(activity).toHaveAttribute('data-operation-outcome', 'success');
+  await expect(activity.getByRole('status')).toHaveText('Succeeded');
+  await expect(page.locator('div.management-review').getByText('Fresh', { exact: true })).toBeVisible();
   await activity.getByRole('button', { name: 'Check result' }).click();
   const details = page.locator('.project-operation-screen');
   await expect(details.getByLabel('Diagnostic code', { exact: true })).toHaveText('PROJECT_MANAGEMENT_PRESENTATION_FAILED');

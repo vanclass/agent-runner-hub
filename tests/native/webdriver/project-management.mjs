@@ -1596,7 +1596,9 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       const attempts = await fs.readFile(path.join(installation.root, 'temp/external-fixture/temp/native-transport/create-attempts'), 'utf8');
       assert.deepEqual(attempts.split(/\r?\n/), ['owner/test-repository', '']);
       if (flowsOnly) {
-        assert.equal((await hub.dom.state('.project-registration-activity')).text, 'Succeeded');
+        assert.equal(await browser.execute(() =>
+          document.querySelector('.project-registration-activity')?.hasChildNodes()), false);
+        assert.ok((await hub.dom.state(registration + ' div.management-review')).text.includes('fresh-project'));
         return { ...connections, created: created.operation_id,
           directNavigation: true, invalidatedDestination: 'new_project_scm', productDisplayName: 'New Project Display' };
       }

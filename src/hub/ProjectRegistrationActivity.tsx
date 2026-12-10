@@ -13,11 +13,10 @@ export function ProjectRegistrationActivity({ operation, request, processing, un
   const outcome = request?.outcome ?? (uncertain ? 'unverified' : operation?.outcome ?? operation?.state);
   const failed = !!outcome && (outcome === 'unsent' || projectFailure(outcome));
   const cancelled = outcome === 'cancelled';
-  const completed = operation?.terminal && outcome === 'success' &&
-    (operation.result != null || !!operation.presentation_diagnostic);
+  const successWithDiagnostic = operation?.terminal && outcome === 'success' && !!operation.presentation_diagnostic;
   return <div className="project-registration-activity" data-request-id={request?.id} data-operation-id={operation?.request_id}
     data-operation-terminal={operation?.terminal} data-operation-outcome={outcome}>
-    {(failed || cancelled || processing || completed) && <p role="status">
+    {(failed || cancelled || processing || successWithDiagnostic) && <p role="status">
       {outcome && (failed || cancelled || operation?.terminal) ? outcomeLabel(outcome, t) : t('project.working')}
     </p>}
     {(failed || operation?.presentation_diagnostic) && checkResult &&
