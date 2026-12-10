@@ -1,20 +1,25 @@
 import { errorText, msg } from './i18n';
-import { autoResumeOff, controlTiming, detachOutcome, type DetachInspection } from './runnerControl';
+import { autoResumeOff, controlTiming, detachOutcome, type DetachConnection, type DetachInspection } from './runnerControl';
 import { record, same } from './runnerConfigContract';
 import { publishedAutoResumeResult } from './RunnerQuickConfig';
 import type { RunnerSession } from './RunnerSessions';
 import { submissionOutcome } from './runnerSubmission';
+import { RunnerWorkloadAction, type WorkloadActionResult } from './RunnerWorkloadAction';
+import { actionDelivery, workloadResult, type Candidates, type ExportSelection } from './workloadManagement';
+import type { DetachedRecovery } from './RunnerRecovery';
 
 const commands = {
   run: '/run',
   interrupt: '/interrupt',
   resume: '/resume',
+  finalize: '/finalize',
+  settle: '/settle',
   configure: '/auto-resume',
   cancel: '/auto-resume off',
 } as const;
 export type TabWorkAction = keyof typeof commands;
 
-export async function detachTabWork(session: RunnerSession, inspection: DetachInspection) {
+export async function detachTabWork(session: RunnerSession, inspection: DetachInspection, recent?: ExportSelection) {
   const { control, quick } = session;
   const { selection, connection } = inspection;
   const reference = control.recovery.connectedReference ?? control.recovery.saved?.reference;
@@ -24,7 +29,7 @@ export async function detachTabWork(session: RunnerSession, inspection: DetachIn
       && reference.issue_run_id === selection.workload_id;
   const serial = control.snapshot.observationSerial;
   quick.showCommandDetail(msg('tabMenu.detaching'));
-  const delivery = await control.detach(inspection);
+  const delivery = await control.detach(inspection, recent);
   const sameConnection = () => control.sessionId === connection.id
     && control.snapshot.features?.generation === connection.generation
     && control.snapshot.runnerSessionId === connection.runnerSessionId
@@ -70,6 +75,11 @@ export function tabWorkActions(session?: RunnerSession) {
       && control.canRunTyped && control.canRunTabCommand(commands.run),
     interrupt: control.canRunTabCommand(commands.interrupt),
     resume: control.canRunTabCommand(commands.resume),
+    finalize: !!control.authenticatedConnection && !control.taskTabActionPending && !session.view.submitting
+      && observation?.run_mode === 'task-run' && control.snapshot.activity === 'suspended'
+      && control.canRunTabCommand(commands.finalize),
+    settle: !control.taskTabActionPending && !session.view.submitting && control.recoveryIdle
+      ? control.recovery.lastDetachedTask : undefined,
     configure: control.canRunTabCommand(commands.configure) && observation?.account_exhaustion === true && autoResumeOff(observation)
       && session.quick.autoResumeInteractionAvailable,
     cancel: control.canRunTabCommand(commands.cancel) && observation?.auto_resume?.enabled === true,
@@ -87,6 +97,65 @@ export function interruptContext(session: RunnerSession) {
     identity ?? interpreter ?? snapshot.observationSerial]);
 }
 
+async function settlementCandidate(session: RunnerSession, { project, reference }: DetachedRecovery) {
+  if (!project || reference.family !== 'task-run'
+    || !session.control.snapshot.features?.workloadActions?.operations.includes('workload.settle')) return;
+  const { rows } = await workloadResult<Candidates>('actions.discover',
+    { scope: { kind: 'task-run', project }, action: 'settle' }, session.installationRoot);
+  const matches = rows.filter(row => {
+    const fields = actionDelivery('settle', row)?.fields;
+    const selection = fields?.selection;
+    // Runner's candidate ID is the workspace path followed by @ and the workload ID.
+    return row.workload?.kind === 'task-run' && row.workload.identity === reference.task_number
+      && same(row.origin, project) && same(fields?.project, project) && record(selection)
+      && typeof selection.candidate_id === 'string' && selection.candidate_id.endsWith('@' + reference.task_workload_id)
+      && typeof selection.evidence === 'string' && /^[0-9a-f]{64}$/.test(selection.evidence);
+  });
+  if (matches.length === 1) return matches[0];
+}
+
+function presentSettlement(session: RunnerSession, detached: DetachedRecovery, result: WorkloadActionResult) {
+  const { control, quick } = session;
+  if (result.outcome === 'settled') {
+    control.recovery.retireSettled(detached);
+    return quick.showCommandDetail('');
+  }
+  if (result.outcome === 'cancelled' || result.outcome === 'retained') return quick.showCommandDetail('');
+  const code = result.diagnostic?.failure_code ?? result.diagnostic?.actual_result;
+  quick.showCommandDetail(typeof code === 'string' ? msg('config.requestFailed', { code }) : msg('config.receiptUnknown'));
+}
+
+export async function runTabTaskAction(session: RunnerSession, action: 'finalize' | 'settle',
+  connection: DetachConnection, ownsTab: () => boolean, detached?: DetachedRecovery) {
+  const { control, quick } = session;
+  const current = () => ownsTab() && same(connection, control.authenticatedConnection);
+  const work = tabWorkActions(session);
+  if (!current() || (action === 'finalize' ? !work?.finalize : !detached || work?.settle !== detached)) return;
+  const finish = control.beginTaskTabAction();
+  if (!finish) return;
+  try {
+    if (!detached) return await runTabWork(session, action);
+    quick.showCommandDetail(msg('tabMenu.findingSettlement'));
+    const candidate = await settlementCandidate(session, detached).catch(() => undefined);
+    if (!current() || control.recovery.lastDetachedTask !== detached || !control.recoveryIdle || session.view.submitting) {
+      if (ownsTab()) quick.showCommandDetail(msg('runtime.session.ownershipChanged'));
+      return;
+    }
+    if (!candidate) {
+      quick.showCommandDetail('');
+      return await runTabWork(session, action);
+    }
+    const delivery = new RunnerWorkloadAction({ id: crypto.randomUUID(), action: 'settle', candidate },
+      () => quick.showCommandDetail(''));
+    const result = await delivery.execute(control, current, () => {}, 'terminal');
+    if (ownsTab()) presentSettlement(session, detached, result);
+    const late = await delivery.finalReceipt;
+    if (late && current() && control.recovery.lastDetached === detached) presentSettlement(session, detached, late);
+  } catch (reason) {
+    if (ownsTab()) quick.showCommandDetail(errorText(reason));
+  } finally { finish(); }
+}
+
 export async function runTabWork(session: RunnerSession, action: TabWorkAction) {
   if (action === 'configure') return session.quick.configureAutoResume();
   const { control, quick } = session;
@@ -102,7 +171,8 @@ export async function runTabWork(session: RunnerSession, action: TabWorkAction) 
     }
     const attempt = await control.command(commands[action]);
     if (attempt.state === 'pending') {
-      await control.when(() => attempt.state !== 'pending' || undefined, controlTiming.completionMs);
+      const timeout = action === 'finalize' || action === 'settle' ? undefined : controlTiming.completionMs;
+      await control.when(() => attempt.state !== 'pending' || undefined, timeout);
     }
     if (attempt.state === 'pending') return quick.showCommandDetail(msg('config.receiptUnknown'));
     const outcome = submissionOutcome(control, attempt, session.view.name);

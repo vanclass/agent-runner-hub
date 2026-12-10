@@ -4,7 +4,7 @@ import { HubContextMenu, type ContextMenuAnchor, type ContextMenuItem } from './
 import { msg, t, type MessageKey } from './i18n';
 import type { RunnerSession, RunnerSessions } from './RunnerSessions';
 import { RunnerRecoveryConfirmation } from './RunnerRecoveryAction';
-import { detachTabWork, interruptContext, runTabWork, tabWorkActions } from './runnerTabWork';
+import { detachTabWork, interruptContext, runTabTaskAction, runTabWork, tabWorkActions } from './runnerTabWork';
 import type { DetachInspection } from './runnerControl';
 import { same } from './runnerConfigContract';
 import type { DetachedRecovery } from './RunnerRecovery';
@@ -15,6 +15,8 @@ const icons = {
   run: 'M8 5l12 7-12 7z',
   interrupt: 'M6 6h12v12H6z',
   resume: 'M8 5l12 7-12 7z',
+  finalize: 'M5 12l4 4L19 6M5 21h14',
+  settle: 'M4 12h4l2 3h4l2-3h4M4 12l3-6h10l3 6v7H4z',
   detach: 'M8 5H4v14h4m8-14h4v14h-4M8 12h8m-3-3 3 3-3 3',
   export: 'M12 3v12m-4-4 4 4 4-4M5 16v5h14v-5',
   configure: 'M12 7v5l3 2M21 12a9 9 0 1 1-9-9',
@@ -84,7 +86,10 @@ export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename,
     if (confirmation.kind === 'detach') return <ConfirmationDialog title={t('tabMenu.detach')} describedBy={descriptionId} invoker={invoker}
       description={<p id={descriptionId}>{t('tabMenu.detachDetail', { name })}</p>}
       cancelLabel={t('tabMenu.no')} confirmLabel={t('tabMenu.detach')} onCancel={closeConfirmation}
-      onConfirm={() => { closeConfirmation(); if (current()) void detachTabWork(session, confirmation.inspection); }} />;
+      onConfirm={() => {
+        closeConfirmation();
+        if (current()) void detachTabWork(session, confirmation.inspection, controls.recentWork.eligible(id)?.selection);
+      }} />;
     return <ConfirmationDialog title={t('tabMenu.interruptTitle')} describedBy={descriptionId} invoker={invoker}
       description={<div id={descriptionId}><dl className="tab-close-target">
         <dt>{t('tabs.target')}</dt><dd>{confirmation.name}</dd>
@@ -107,6 +112,16 @@ export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename,
     if (work.interrupt) workItems.push(item('interrupt', 'tabMenu.interrupt', () =>
       setConfirmation({ kind: 'interrupt', name, session, context: interruptContext(session), invoker: anchor.invoker })));
     if (work.resume) workItems.push(item('resume', 'tabMenu.resume', () => void runTabWork(session, 'resume')));
+    if (authenticated) {
+      const ownsTab = () => controls.get(id) === session;
+      const selectTaskAction = (action: 'finalize' | 'settle', detached?: DetachedRecovery) => {
+        if (!ownsTab() || !same(authenticated, session.control.authenticatedConnection)) return;
+        onSelect();
+        void runTabTaskAction(session, action, authenticated, ownsTab, detached);
+      };
+      if (work.finalize) workItems.push(item('finalize', 'tabMenu.finalize', () => selectTaskAction('finalize')));
+      if (work.settle) workItems.push(item('settle', 'tabMenu.settle', () => selectTaskAction('settle', work.settle)));
+    }
     if (work.configure) workItems.push(item('configure', 'tabMenu.autoResume', () => {
       onSelect();
       void runTabWork(session, 'configure');

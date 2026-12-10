@@ -73,7 +73,8 @@ function resultOf(receipt: FeatureResult, action: WorkloadActionStart['action'])
     return { outcome: 'retained', diagnostic, result };
   if (receipt.state === 'outcome-unknown') return { ...unknown, diagnostic: { ...diagnostic, failure_code: code ?? unknown.diagnostic.failure_code }, result };
   const outcome = receipt.state === 'not-sent' ? 'not_sent' : reply.outcome === 'cancelled' ? 'cancelled'
-    : action === 'settle' && receipt.state === 'accepted' && reply.outcome === 'success' && reply.worktree_absent === true
+    : action === 'settle' && receipt.state === 'accepted' && receipt.phase === 'completed'
+      && reply.outcome === 'success' && reply.worktree_absent === true && reply.outcome_unknown === false
       ? 'settled' : receipt.state === 'rejected' ? 'rejected' : 'failure';
   return { outcome, diagnostic, result };
 }
@@ -108,7 +109,8 @@ export class RunnerWorkloadAction {
       && typeof reference.family === 'string' && features.recovery.families?.includes(reference.family) === true;
   }
 
-  async execute(control: RunnerControl, ownsTab: () => boolean, place: (mode: RunMode) => void) {
+  async execute(control: RunnerControl, ownsTab: () => boolean, place: (mode: RunMode) => void,
+    foreground: 'structured' | 'terminal' = 'structured') {
     const { action, candidate } = this.start;
     const delivery = actionDelivery(action, candidate);
     if (!delivery) return { outcome: 'not_sent', diagnostic: { failure_code: 'WORKLOAD_CANDIDATE_UNAVAILABLE' } };
@@ -162,6 +164,10 @@ export class RunnerWorkloadAction {
     };
 
     try {
+      if (foreground === 'terminal') {
+        const final = await control.when(settled);
+        return final ? finish(final) : unknown;
+      }
       const pending = await control.when(() => settled() ?? (receipt()?.state === 'pending-interaction' ? true : undefined));
       if (!pending) return unknown;
       if (pending !== true) return finish(pending);

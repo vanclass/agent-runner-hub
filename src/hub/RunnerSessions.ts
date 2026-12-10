@@ -467,7 +467,16 @@ export class RunnerSession {
       || this.control.config.progress?.state === 'pending-interaction'
       || this.control.work.progress?.state === 'pending-interaction'
       || this.control.snapshot.results.some(r => r.state === 'pending-interaction')
+      || this.control.taskTabActionPending && this.control.snapshot.features?.results.some(r =>
+        r.operation === 'workload.settle' && r.state === 'pending-interaction')
       || this.references.results.some(r => r.state === 'pending-interaction');
+  }
+  respondToTabTask(text: string) {
+    if (!this.canCompose || !this.control.taskTabActionPending || !this.foregroundInteraction) return;
+    try {
+      this.input.submitForeground(text);
+      this.logViewport.jumpToLatest();
+    } catch (reason) { this.submissionBlocked(reason); }
   }
   get assignmentAvailable() {
     return !this.disposed && !this.view.closing && !this.reservation && !this.quick.restorationActive && !this.control.assignmentLocked

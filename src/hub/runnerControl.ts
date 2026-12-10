@@ -14,6 +14,7 @@ import { sameInstallation, same, record, type DetachRequest, type DetachSelectio
 import { refreshUsage, type AccountIdentity, type UsageOperation, type UsageReply, type UsageRequest } from './accountUsageContract';
 import { controlUpdate, type RunnerNotification } from './RunnerEvents';
 import { SubmissionQueue } from './runnerSubmission';
+import type { ExportSelection } from './workloadManagement';
 
 // Hub observation and delivery policy; native FIFO deadlines remain native-owned.
 // Python str.isspace(), including its extra information separators and excluding BOM.
@@ -182,6 +183,18 @@ export class RunnerControl {
   private detachInspection?: { connection: DetachConnection; serial?: number; pending: boolean;
     read: Promise<DetachInspection | undefined> };
   private detachPending = false;
+  private taskTabAction?: object;
+  get taskTabActionPending() { return !!this.taskTabAction; }
+  beginTaskTabAction() {
+    if (this.taskTabAction) return;
+    const action = this.taskTabAction = {};
+    this.changed();
+    return () => {
+      if (this.taskTabAction !== action) return;
+      this.taskTabAction = undefined;
+      this.changed();
+    };
+  }
   private uncertainDetach?: DetachInspection;
   private referenceAdmissions = 0;
   private attachmentLease?: symbol;
@@ -348,7 +361,7 @@ export class RunnerControl {
       this.uncertainDetach = undefined;
     if (this.canDetachInspected(inspected)) return inspected;
   }
-  async detach(inspection: DetachInspection): Promise<DetachDelivery> {
+  async detach(inspection: DetachInspection, recent?: ExportSelection): Promise<DetachDelivery> {
     if (!this.canDetachInspected(inspection)) return { state: 'not-sent', detail: msg('tabMenu.detachStale') };
     this.detachPending = true;
     this.detachInspection = undefined;
@@ -362,7 +375,7 @@ export class RunnerControl {
         const outcome = detachOutcome(delivery, selection);
         if (outcome === 'unknown') this.uncertainDetach = inspection;
         return outcome;
-      });
+      }, recent);
       if (!started && this.recovery.code === 'RECOVERY_SAVE_FAILED')
         return { state: 'not-sent', detail: recoveryDetail(this.recovery.failure) };
       return delivery;

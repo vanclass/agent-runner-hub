@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { BlockedPrerequisite, defineNativeCase } from '../../../tools/native-probe/case.mjs';
-import { startupMs, subagentCompletionMs } from '../../../tools/native-probe/limits.mjs';
+import { settlementMs, startupMs, subagentCompletionMs } from '../../../tools/native-probe/limits.mjs';
 import { HubActions } from './hub-actions.mjs';
 import { mountedRunner } from './mounted-runner.mjs';
 import { readyInstalledHub, stopWatching, visibleConnection } from './runner-flow.mjs';
@@ -147,14 +147,16 @@ async function chooseTaskExport(hub, tab, expected, base, action) {
   return { label, receipt };
 }
 
-export function recoveredTaskCrossProjectExport(runnerRoot, detach = false) {
+export function recoveredTaskCrossProjectExport(runnerRoot, id = 'recovered-cross-project-task-zip-export') {
+  const detach = id === 'task-tab-detach';
+  const taskActions = id === 'task-tab-finalize-settle';
   const fixtures = [workloadFixture(runnerRoot), workloadFixture(runnerRoot)];
   const archives = [];
   const ready = browser => readyInstalledHub(browser, runnerRoot);
   return defineNativeCase({
-    id: detach ? 'task-tab-detach' : 'recovered-cross-project-task-zip-export',
+    id,
     presentation: 'background', configuredRunnerProfile: true,
-    ready: detach ? detachedHubReadiness(ready) : ready,
+    ready: detach || taskActions ? detachedHubReadiness(ready) : ready,
     ...(detach && { afterRestart: (browser, before) => recoverLastAfterRestart(browser, runnerRoot, before) }),
     async afterOwnedExit() {
       for (const archive of archives) await fs.rm(archive, { force: true });
@@ -171,6 +173,7 @@ export function recoveredTaskCrossProjectExport(runnerRoot, detach = false) {
       for (const fixture of fixtures) records.push(await fixture('paused-task', account.profile_name));
       assert.equal(records[0].task, records[1].task, 'Both Projects should have the same Task number');
       const tabs = [];
+      if (taskActions) return verifyTabTaskActions(hub, runnerRoot, records);
       if (detach) return verifyTaskDetachAndRecover(hub, runnerRoot, records, archives);
       for (const record of records) tabs.push(await recoverTask(hub, runnerRoot, record));
       assert.notEqual(tabs[0], tabs[1]);
@@ -195,6 +198,73 @@ export function recoveredTaskCrossProjectExport(runnerRoot, detach = false) {
       return { tabs, exports, source: 'recovered fixture Tasks with no Provider execution' };
     },
   });
+}
+
+async function verifyTabTaskActions(hub, root, [record, other]) {
+  const { browser, dom, tabs, observations, terminal } = hub;
+  const tab = await recoverTask(hub, root, record);
+  const connection = await visibleConnection(browser, root);
+  const order = (await tabs.inventory()).domains.flatMap(domain => domain.tabs.map(tab => tab.id));
+  const index = order.indexOf(tab);
+  const previous = index > 0 ? order[index - 1] : tab;
+  const next = order[order.indexOf(previous) + 1];
+  assert.ok(next, 'Expected adjacent Runner tabs in the native WebView');
+  for (const [from, key, to] of [[previous, 'ArrowDown', next], [next, 'ArrowUp', previous]]) {
+    await tabs.select(from);
+    await tabs.navigate(from, key);
+    assert.equal(await tabs.active(), to);
+    assert.equal((await dom.state(await tabs.rowSelector(to) + ' .nav-row')).focused, true);
+  }
+
+  await tabs.select(tab);
+  await hub.draft('runner', 'Unsent native Task draft');
+  await tabs.selectSingleEntry();
+  await tabs.openMenu(tab);
+  await dom.click(menu + ' [data-context-item="finalize"]');
+  assert.equal(await tabs.active(), tab);
+  const reply = 'textarea[aria-label="Send response"]';
+  await hub.wait(() => dom.state(reply), 'Runner Finalize confirmation was absent');
+  const prompt = (await terminal.buffer()).full;
+  assert.ok(/finaliz|최종/u.test(prompt.toLowerCase()), 'Runner did not render Finalize output');
+  await dom.key(reply, 'Escape');
+  await hub.wait(async () => (await observations.snapshot(connection)).results.some(r =>
+    r.command === '/finalize' && r.phase === 'completed' && r.ownerStatus === 'CANCELLED'), 'Finalize did not cancel');
+  assert.equal((await dom.state('textarea[data-instruction]')).value, 'Unsent native Task draft');
+  return settleDetachedInTab(hub, root, record, other, connection);
+}
+
+async function settleDetachedInTab(hub, root, record, other, connection) {
+  const { browser, dom, tabs, observations, terminal } = hub;
+  await verifyTabDetach(hub, root, record.workload);
+  const detached = await browser.execute(id => JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1'))
+    .tabs.find(tab => tab.id === id)?.detachedRecovery, connection.tab);
+  assert.equal(detached?.reference.task_workload_id, record.workload);
+  assert.deepEqual(detached?.project, record.target);
+  await hub.draft('runner', 'Unsent settlement draft');
+  await tabs.selectSingleEntry();
+  await tabs.openMenu(connection.tab);
+  await dom.click(menu + ' [data-context-item="settle"]');
+  assert.equal(await tabs.active(), connection.tab);
+  let receipt;
+  await hub.wait(async () => {
+    const snapshot = await observations.snapshot(connection);
+    assert.ok(!snapshot.results.some(r => r.command === '/settle'), 'Runner opened ordinary selection instead of exact delivery');
+    receipt = snapshot.features.results.find(r => r.operation === 'workload.settle'
+      && (r.phase === 'completed' || ['failure', 'rejected', 'not-sent', 'outcome-unknown'].includes(r.state)));
+    return !!receipt;
+  }, 'Originating Runner did not complete the direct Settlement request', settlementMs);
+  assert.equal(receipt.reply?.outcome, 'success', JSON.stringify(receipt));
+  assert.ok(receipt.reply.selection.candidate_id.endsWith('@' + record.workload));
+  await assert.rejects(fs.stat(record.worktree), { code: 'ENOENT' });
+  assert.ok((await fs.stat(other.worktree)).isDirectory());
+  assert.equal((await dom.state('textarea[data-instruction]')).value, 'Unsent settlement draft');
+  await tabs.openMenu(connection.tab);
+  assert.equal(await dom.state(menu + ' [data-context-item="settle"]'), null);
+  await dom.key(menu, 'Escape');
+  const output = (await terminal.buffer()).full;
+  assert.ok(/settlement completed|작업 트리 \d+ 정리를 완료했습니다\./iu.test(output),
+    'Runner did not render settlement completion');
+  return { tab: connection.tab, finalizeCancelled: true, keyboardFocus: true, exactSettlement: receipt.reply.selection };
 }
 
 async function verifyTaskDetachAndRecover(hub, root, records, archives) {

@@ -9,10 +9,11 @@ use tauri::{ipc::Channel, Manager, Runtime, Window};
 
 const OBSERVATION_INTERVAL: Duration = Duration::from_millis(500);
 
-fn allowed(owner: &str, method: &str) -> bool {
+fn allowed(owner: &str, method: &str, params: &Value) -> bool {
     let export = matches!(method, "workload.inventory" | "workload.export.prepare" | "workload.export.start");
     match owner {
-        "main" => export,
+        "main" => export || (method == "workload.actions.discover"
+            && params["action"] == "settle" && params["scope"]["kind"] == "task-run"),
         super::LABEL => export || matches!(method, "workload.scopes" | "workload.projects" | "workload.actions.discover"
             | "workload.actions.resolve" | "workload.tag.read" | "workload.tag.write" | "workload.cleanup.start"
             | "workload.cleanup.bulk"),
@@ -23,7 +24,7 @@ fn allowed(owner: &str, method: &str) -> bool {
 #[tauri::command]
 pub(crate) async fn workload_management_submit<R: Runtime>(window: Window<R>, job_id: String, root: Option<String>,
     method: String, params: Value, presentation: Option<Presentation>, updates: Channel<Update>) -> Result<Completion, Failure> {
-    if !allowed(window.label(), &method) || job_id.is_empty() {
+    if !allowed(window.label(), &method, &params) || job_id.is_empty() {
         return Err(Failure::new(FailureKind::Request, "Unavailable workload management request").unsent());
     }
     let manager = window.state::<Arc<ExternalWorkManager>>();

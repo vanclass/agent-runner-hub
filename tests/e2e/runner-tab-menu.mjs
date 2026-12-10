@@ -129,8 +129,8 @@ export function registerRunnerTabMenu({ test, expect, transport, configure, crea
     }, values);
   }
 
-  async function installDetach(page, mode, available = true) {
-    return page.evaluate(async ({ mode, available }) => {
+  async function installDetach(page, mode, available = true, connected = true) {
+    return page.evaluate(async ({ mode, available, connected }) => {
       const id = window.__tabMenuTarget, f = window.__nativeFixture, c = f.sessions.get(id).control;
       f.sessions.get(id).feature.config.current.run_mode = mode;
       c.observation.run_mode = mode;
@@ -146,7 +146,7 @@ export function registerRunnerTabMenu({ test, expect, transport, configure, crea
       c.features.recovery = { version: 1, operations: ['recovery.current', 'recovery.observe', 'recovery.recover'],
         connected_version: 1, eligibility_version: 1, lifecycle_version: 1,
         connected_run_modes: ['task-run', 'issue-run'], families: ['task-run', 'issue-run'] };
-      const fixture = window.__detach = { calls: [], recovery: [], available, selection, reference, connected: true };
+      const fixture = window.__detach = { calls: [], recovery: [], available, selection, reference, connected };
       const lifecycle = { reference, run_mode: mode, lifecycle_version: 1, authoritative: true,
         ownership: 'available', disposition: 'suspended', terminal: false, eligibility: 'eligible' };
       fixture.connectedResult = () => ({ connected_version: 1, run_mode: mode,
@@ -187,8 +187,180 @@ export function registerRunnerTabMenu({ test, expect, transport, configure, crea
       };
       await f.publish(id);
       return selection;
-    }, { mode, available });
+    }, { mode, available, connected });
   }
+
+  async function advertiseTaskActions(page, suspended) {
+    await page.evaluate(async suspended => {
+      const id = window.__tabMenuTarget, f = window.__nativeFixture, c = f.sessions.get(id).control;
+      c.activity = suspended ? 'suspended' : 'idle';
+      c.observation.commands.push(...['finalize', 'settle'].map((id, i) =>
+        ({ id, text: '/' + id, visible: true, enabled: suspended !== Boolean(i), children: [], aliases: [] })));
+      await f.publish(id);
+    }, suspended);
+  }
+
+  test('Runner tab menu Finalize selects its suspended Runner and preserves the draft through foreground input', async ({ page }) => {
+    const id = await setup(page, 2), target = row(page);
+    await installDetach(page, 'task-run');
+    await advertiseTaskActions(page, true);
+    await draft(page).fill('Unsent Task instruction');
+    await drop(page, ['/fixture/keep.txt']);
+    await row(page, 1).locator('.nav-row').click();
+    await tabAction(target, 'finalize');
+    await expect(target.locator('.nav-row')).toHaveAttribute('aria-current', 'page');
+    await expect.poll(() => commandLog(page)).toEqual([{ id, command: '/finalize' }]);
+    await state(page, { foreground: true });
+    const reply = page.getByRole('textbox', { name: 'Send response', exact: true });
+    await expect(reply).toBeFocused();
+    await expect(reply).toHaveValue('');
+    await reply.press('Escape');
+    await expect.poll(() => page.evaluate(() => window.__nativeFixture.writes.length)).toBe(1);
+    await state(page, { foreground: false, receipt: 'CANCELLED', result: { state: 'rejected', code: 'CANCELLED' } });
+    await expect(draft(page)).toHaveValue('Unsent Task instruction');
+    await expect(page.locator('.pending-attachments')).toContainText('keep.txt');
+  });
+
+  async function completeTaskDetach(page) {
+    await page.evaluate(async () => {
+      const id = window.__tabMenuTarget, f = window.__nativeFixture, c = f.sessions.get(id).control;
+      const fixture = window.__detach;
+      fixture.connected = false;
+      c.activity = 'idle';
+      Object.assign(c.features.results.find(r => r.operation === 'workload.detach'), {
+        state: 'accepted', phase: 'completed', reply: { selection: fixture.selection, detach_status: 'detached',
+          owner_status: 'SUCCESS', outcome_unknown: false },
+      });
+      c.observation.commands.find(command => command.text === '/settle').enabled = true;
+      f.notify(id, 'recovery.changed', fixture.connectedResult());
+      await f.publish(id);
+    });
+  }
+
+  async function installSettlement(page) {
+    await page.evaluate(async () => {
+      const f = window.__nativeFixture, id = window.__tabMenuTarget, c = f.sessions.get(id).control;
+      const project = JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).tabs[0].detachedRecovery.project;
+      const scope = { kind: 'task-run', project };
+      const fields = { api_version: 1, selection: { candidate_id: '/fixture/origin@workload-1', evidence: 'a'.repeat(64) }, project };
+      const row = { eligible: true, workload: { kind: 'task-run', identity: '7' }, origin: project,
+        delivery: { operation: 'workload.settle', fields } };
+      const decoy = structuredClone(row);
+      decoy.delivery.fields.selection.candidate_id = '/fixture/decoy@other-workload-1';
+      c.features.workloadActions = { version: 1, operations: ['workload.settle'] };
+      window.__settle = { reads: [], requests: [], scope, fields };
+      const invoke = window.__TAURI_INTERNALS__.invoke;
+      window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+        if (command === 'workload_management_submit') {
+          window.__settle.reads.push({ method: args.method, params: args.params, root: args.root });
+          return { response: { outcome: 'success', result: { rows: [decoy, row], complete: true } } };
+        }
+        if (command !== 'runner_feature' || args.request.feature !== 'workload_actions') return invoke(command, args);
+        const requestId = 6000 + window.__settle.requests.push(args);
+        c.features.results.push({ id: requestId, feature: 'workload_actions', operation: 'workload.settle',
+          state: 'queued', phase: 'queued', admission: 'queued' });
+        await f.publish(id);
+        return { state: 'submitted', id: requestId, generation: c.features.generation };
+      };
+      await f.publish(id);
+    });
+  }
+
+  test('Runner tab menu Settle retries the exact restored detached Task and retires it on success', async ({ page }) => {
+    await setup(page, 2);
+    await installDetach(page, 'task-run');
+    await page.evaluate(async () => {
+      const id = window.__tabMenuTarget, f = window.__nativeFixture;
+      const config = f.sessions.get(id).feature.config;
+      config.current.target = config.targets.find(target => target.owner === 'Project').id;
+      await f.publish(id);
+      f.notify(id, 'recovery.changed', window.__detach.connectedResult());
+    });
+    await advertiseTaskActions(page, true);
+    await tabAction(row(page), 'detach');
+    await page.getByRole('dialog').getByRole('button', { name: 'Detach Workload' }).click();
+    await expect.poll(() => page.evaluate(() => window.__detach.calls.length)).toBe(2);
+    await completeTaskDetach(page);
+    await expect(page.locator('.quick-feedback')).toHaveText('Workload detached.');
+    await page.reload();
+    await row(page).locator('.nav-row').click();
+    const id = await activeFixtureSession(page);
+    await page.evaluate(id => { window.__tabMenuTarget = id; }, id);
+    await installDetach(page, 'task-run', false, false);
+    await advertiseTaskActions(page, false);
+    await installSettlement(page);
+    await draft(page).fill('Keep the restored tab draft');
+    await drop(page, ['/fixture/keep.txt']);
+    const expected = await page.evaluate(id => {
+      const { fields, scope } = window.__settle;
+      return { request: { id, request: { feature: 'workload_actions', request: { ...fields, operation: 'workload.settle' } } },
+        discovery: { method: 'workload.actions.discover', params: { scope, action: 'settle' }, root: '/fixture/install' } };
+    }, id);
+    const trace = () => page.evaluate(() => ({ requests: window.__settle.requests, reads: window.__settle.reads }));
+    await expect((await openTabMenu(row(page))).locator('[data-context-item="settle"]')).toBeVisible();
+    expect(await trace()).toEqual({ requests: [], reads: [] });
+    await page.getByRole('menu').press('Escape');
+    for (const success of [false, true]) {
+      await row(page, 1).locator('.nav-row').click();
+      await tabAction(row(page), 'settle');
+      await expect(row(page).locator('.nav-row')).toHaveAttribute('aria-current', 'page');
+      const count = success ? 2 : 1;
+      await expect.poll(trace).toEqual({ requests: Array(count).fill(expected.request), reads: Array(count).fill(expected.discovery) });
+      if (success) {
+        await page.evaluate(async () => {
+          const id = window.__tabMenuTarget, f = window.__nativeFixture, c = f.sessions.get(id).control;
+          Object.assign(c.features.results.at(-1), { state: 'outcome-unknown', code: 'CONTROL_COMPLETION_TIMEOUT' });
+          await f.publish(id);
+        });
+        await expect((await openTabMenu(row(page))).locator('[data-context-item="settle"]')).toHaveCount(0);
+        await page.getByRole('menu').press('Escape');
+      }
+      await page.evaluate(async success => {
+        const id = window.__tabMenuTarget, f = window.__nativeFixture, c = f.sessions.get(id).control;
+        const result = c.features.results.filter(r => r.operation === 'workload.settle').at(-1);
+        Object.assign(result, { phase: 'completed', state: success ? 'accepted' : 'rejected', code: success ? null : 'TASK_REJECTED',
+          reply: { selection: window.__settle.fields.selection, outcome: success ? 'success' : 'failure',
+            outcome_unknown: false, worktree_absent: success } });
+        await f.publish(id);
+      }, success);
+      if (!success) await expect(page.locator('.quick-feedback')).toContainText('TASK_REJECTED');
+      await expect(draft(page)).toHaveValue('Keep the restored tab draft');
+      await expect(page.locator('.pending-attachments')).toContainText('keep.txt');
+    }
+    await expect.poll(() => page.evaluate(() =>
+      JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).tabs[0].detachedRecovery)).toBeUndefined();
+    await expect((await openTabMenu(row(page))).locator('[data-context-item="settle"]')).toHaveCount(0);
+    expect(await commandLog(page)).toEqual([]);
+  });
+
+  test('Runner tab menu Settle uses Runner selection without exact delivery and a later Work replaces the detached Task', async ({ page }) => {
+    const id = await setup(page);
+    await installDetach(page, 'task-run');
+    await advertiseTaskActions(page, true);
+    await tabAction(row(page), 'detach');
+    await page.getByRole('dialog').getByRole('button', { name: 'Detach Workload' }).click();
+    await expect.poll(() => page.evaluate(() => window.__detach.calls.length)).toBe(2);
+    await completeTaskDetach(page);
+    await draft(page).fill('Work after cancelling settlement');
+    await tabAction(row(page), 'settle');
+    await expect.poll(() => commandLog(page)).toEqual([{ id, command: '/settle' }]);
+    await state(page, { foreground: true });
+    const reply = page.getByRole('textbox', { name: 'Send response', exact: true });
+    await reply.press('ArrowDown');
+    await reply.press('Escape');
+    await state(page, { foreground: false, receipt: 'SUCCESS' });
+    await expect(draft(page)).toHaveValue('Work after cancelling settlement');
+    await expect((await openTabMenu(row(page))).locator('[data-context-item="settle"]')).toBeVisible();
+    await page.getByRole('menu').press('Escape');
+    await page.evaluate(async id => {
+      const f = window.__nativeFixture;
+      f.sessions.get(id).feature.config.current.target = 'workspace';
+      await f.publish(id);
+    }, id);
+    await draft(page).press('Enter');
+    await expect.poll(() => page.evaluate(() =>
+      JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).tabs[0].detachedRecovery)).toBeUndefined();
+  });
 
   for (const [mode, outcome] of [['task-run', 'detached'], ['issue-run', 'detached'], ['issue-run', 'not_detached'], ['issue-run', 'unknown']])
     test(`Runner tab menu detach presents ${outcome} for ${mode} only after completion`, async ({ page }) => {

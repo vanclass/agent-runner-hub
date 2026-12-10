@@ -125,7 +125,8 @@ export async function runProbe(args, { smoke = false } = {}) {
     taskInterruptCase(runnerRoot, values.get('--task-target'), 'notification'),
     taskInterruptCase(runnerRoot, values.get('--task-target'), 'settings-reservation'),
     taskCrossProjectExport(runnerRoot), recoveredTaskCrossProjectExport(runnerRoot),
-    recoveredTaskCrossProjectExport(runnerRoot, true));
+    recoveredTaskCrossProjectExport(runnerRoot, 'task-tab-detach'),
+    recoveredTaskCrossProjectExport(runnerRoot, 'task-tab-finalize-settle'));
   cases.push(terminalGeometryCase(runnerRoot, values.get('--task-target')));
   cases.push(terminalGeometryCase(runnerRoot, values.get('--task-target'), true));
   cases.push(runnerIssueSubmission(runnerRoot, false, false, values.get('--issue-target')),
