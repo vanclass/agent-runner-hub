@@ -86,6 +86,8 @@ if (root / "temp" / "registration-recovery-probe").is_file():
         management.handlers["registration.refresh"] = fixture_refresh
 
         from runner.commands.project.project_settings import ProjectSettingsSession
+        from runner.commands.project.new_project import NewProjectSession
+        from runner.commands.project.link_existing import LinkExistingProjectSession
         from runner.project_management.coordination import ProjectManagementOperation
 
         original_checkpoint = ProjectManagementOperation.checkpoint
@@ -104,6 +106,33 @@ if (root / "temp" / "registration-recovery-probe").is_file():
 
         ProjectManagementOperation.checkpoint = fixture_checkpoint
         ProjectSettingsSession._refresh_after_apply = fixture_settings_refresh
+
+        def interrupt_registration(session_type, checkpoints):
+            original = session_type._observe_work
+
+            def observe(self, event, work, **presentation):
+                original(self, event, work, **presentation)
+                marker = checkpoints.get((event, work))
+                if marker and consume_marker(marker):
+                    os._exit(21)
+
+            session_type._observe_work = observe
+
+        interrupt_registration(NewProjectSession, {("completed", "settings"): "exit-new-registration"})
+        interrupt_registration(LinkExistingProjectSession, {
+            ("completed", "link_scaffold"): "exit-link-registration",
+            ("started", "link_scaffold"): "exit-link-before-scaffold",
+        })
+        original_prepare = LinkExistingProjectSession._prepare_unpublished_link
+
+        def prepare_unpublished(self, pending):
+            if consume_marker("fail-link-recovery-preparation"):
+                from runner.errors import RunnerError
+                raise RunnerError("FIXTURE_LINK_RECOVERY_BLOCKED", "link_recovery", "prepare_unpublished_link",
+                                  actual_result="Controlled Link recovery preparation failure.")
+            return original_prepare(self, pending)
+
+        LinkExistingProjectSession._prepare_unpublished_link = prepare_unpublished
 
     sys.setprofile(install_refresh_failure)
 

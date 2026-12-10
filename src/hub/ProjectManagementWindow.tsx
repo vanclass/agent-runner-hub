@@ -191,7 +191,11 @@ export function ProjectManagement() {
         isCurrent={candidate => model.registrationCurrent(kind, candidate)}
         refresh={model.canRefreshRegistration(kind) ? () => model.refreshRegistration(kind) : undefined}
         startAnother={() => void model.openRegistration(kind)}
-        returnToManagement={kind === 'unlink' ? () => setDestination({ page: 'management' }) : undefined} />;
+        returnToManagement={closedSelector => {
+          if (!closedSelector || model.leaveClosedRegistrationSelector(kind, closedSelector)) {
+            setDestination({ page: 'management' });
+          }
+        }} />;
     })}
     {page !== 'management' && !model.registrations[page] && !operationId && !showingRequest && <section className="management-content">
       {!model.pending && (canRegister

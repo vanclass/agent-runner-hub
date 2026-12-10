@@ -453,7 +453,7 @@ export function useProjectManagement() {
       const completion = follow(reply, view.draft_id, reply.result?.interaction_id, key, async result => {
         if (result.workerId !== workerId || result.operation?.request_id !== operationId) return;
         const updated = registration.settle(kind, sent.active, result.draft as RegistrationView | undefined,
-          result.operation, action);
+          result.operation, method === 'registration.invoke' ? action : undefined);
         settlement = { view: updated, operation: result.operation, outcome: result.operation.outcome,
           diagnostic: updated?.diagnostic ?? result.operation.diagnostic };
         if ((updated?.closed && updated.result != null) ||
@@ -701,6 +701,7 @@ export function useProjectManagement() {
     registrationFieldEdit: registrationCapabilities?.field_edit?.method === 'registration.set' &&
       methods.includes('registration.set') ? registrationCapabilities.field_edit.kinds : undefined,
     registrationRefreshing: registration.refreshing, canRefreshRegistration,
+    leaveClosedRegistrationSelector: registration.leaveClosedSelector,
     refreshRegistration: (kind: RegistrationEntryPoint) => act(() => refreshRegistration(kind)),
     registrationCurrent: (kind: RegistrationEntryPoint, view: RegistrationView) =>
       live.connected && !live.draining && !live.pending && !view.closed && !view.busy && !view.unavailable &&

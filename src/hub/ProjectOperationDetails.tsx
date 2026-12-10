@@ -70,7 +70,9 @@ export function ProjectOperationDetails({ operation, events, disabled, inspect, 
   const presentation = operationPresentationDiagnostic(operation);
   const name = [operation.project, operationLabel(operation.operation, t)].filter(Boolean).join(' · ');
   const updateRecovery = operation.operation === 'project_update' && operation.project &&
-    (operation.owner_presence === 'dead' || ['failed', 'cancelled'].includes(operation.state));
+    operation.state !== 'completed' && outcome !== 'completed' && outcome !== 'success' &&
+    ([operation.state, outcome].some(value => ['failed', 'cancelled', 'blocked', 'unverified'].includes(value)) ||
+      (!operation.terminal && operation.owner_presence === 'dead'));
   const quote = (value: string) => "'" + value.replaceAll("'", "''") + "'";
   return <li tabIndex={-1} data-operation-id={operation.request_id} data-operation-terminal={operation.terminal}
     data-operation-outcome={outcome} data-operation-state={operation.state}>

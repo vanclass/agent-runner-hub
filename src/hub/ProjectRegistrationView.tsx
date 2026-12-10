@@ -109,12 +109,13 @@ function InlineField({ field, information, active, browse, pickerPending, onChan
 }
 
 export function ProjectRegistrationView({ view: page, entryPoint, title, active, disabled, information, edit, fieldEdit,
-  bindPathDestination, isCurrent }: {
+  bindPathDestination, isCurrent, returnToManagement }: {
   view: RegistrationView; entryPoint: RegistrationEntryPoint; disabled: boolean; title?: string; fieldEdit: boolean;
   active: boolean; information: ReturnType<typeof useRegistrationInformation>;
   edit: RegistrationEdit;
   bindPathDestination: () => () => boolean;
   isCurrent: (view: RegistrationView) => boolean;
+  returnToManagement: (closedSelector: RegistrationView) => void;
 }) {
   const { t, tr } = useHubTranslation();
   const picker = useNativePathPicker(page.interaction_id);
@@ -148,7 +149,12 @@ export function ProjectRegistrationView({ view: page, entryPoint, title, active,
     const admission = await edit(method, params, view);
     const result = await admission?.settled;
     const next = result?.view;
-    if (!next || next.closed || !result.operation?.terminal || !destination()) return;
+    if (!next || !result.operation?.terminal || !destination()) return;
+    if (next.closed) {
+      if (view.screen === 'registration_recovery' && method === 'registration.back' &&
+          result.outcome === 'success') returnToManagement(next);
+      return;
+    }
     const returning = result.outcome === 'success' && (method === 'registration.back' || method === 'registration.submit');
     const origin = action?.kind === 'input' ? scalarOrigin.current : undefined;
     if (returning && origin && next.entries.some(entry => entry.id === origin && entry.enabled)) {
@@ -215,6 +221,7 @@ export function ProjectRegistrationView({ view: page, entryPoint, title, active,
     (!!view.directory && !information.fields.length)) &&
     !view.entries.some(entry => entry.kind === 'back' && entry.enabled);
   const visibleEntries = pathPage?.entries ?? information.visibleEntries;
+  const recovery = view.screen === 'registration_recovery' ? view.recovery_inventory : undefined;
 
   return <section ref={section} className="management-registration" aria-busy={page.busy || information.working || !!pathPage}
     onFocusCapture={event => {
@@ -232,8 +239,13 @@ export function ProjectRegistrationView({ view: page, entryPoint, title, active,
     {!fieldFeedback && !view.diagnostic && view.guidance && <p role="status">{view.guidance}</p>}
     {view.diagnostic && <DiagnosticDetails diagnostic={view.diagnostic} />}
     {view.presentation_diagnostic && <DiagnosticDetails diagnostic={view.presentation_diagnostic} />}
-    {view.screen === 'registration_recovery' && view.recovery_inventory?.diagnostics.map(({ diagnostic }, index) =>
+    {recovery?.diagnostics.map(({ diagnostic }, index) =>
       diagnostic && <DiagnosticDetails key={index} diagnostic={diagnostic} />)}
+    {recovery && [...(recovery.drafts ?? []), ...(recovery.attempts ?? [])].map(({ name, identity, diagnostic }, index) =>
+      diagnostic && <div className="registration-recovery-diagnostic" key={index}>
+        {(name || identity) && <strong>{name || identity}</strong>}
+        <DiagnosticDetails diagnostic={diagnostic} />
+      </div>)}
     {action?.kind === 'input' && !information.pendingInline && <div>
       <InputAction key={view.inputIdentity ?? view.interaction_id} inputId={inputId}
         action={action} disabled={locked} edit={(method, params) => void editAndRestore(method, params)} />

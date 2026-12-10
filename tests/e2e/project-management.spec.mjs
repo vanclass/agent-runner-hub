@@ -276,7 +276,13 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
               view = { ...view, draft_id: 'draft-' + params.kind, interaction_id: 'selector', operation_id: undefined,
                 closed: false, busy: false, user_action: undefined, back_available: true,
                 ...(params.kind === 'new' ? { screen: 'registration_recovery', title: 'Recover New Project',
-                  entries: recoveryRows, refresh_available: true, recovery_inventory: { diagnostics: [{
+                  entries: recoveryRows, refresh_available: true, recovery_inventory: { attempts: [{
+                    identity: 'Blocked', status: 'blocked', diagnostic: {
+                      failure_code: 'RECOVERY_BLOCKED', actual_result: 'Ownership could not be verified',
+                      recommended_next_action: 'Restore the original ownership record.',
+                      details: { path: '/fixture/attempt.json', access_token: 'protected fixture value' },
+                    },
+                  }], diagnostics: [{
                     diagnostic: { failure_code: 'REGISTRATION_RECOVERY_EVIDENCE_UNAVAILABLE',
                       guidance: 'Restore access to the saved registration.' },
                   }] } } : { screen: 'link_existing_project_information', entries: [], refresh_available: false }) };
@@ -308,6 +314,13 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
             if (recoverySelector) {
               if (params.interaction_id !== view.interaction_id || params.draft_id !== view.draft_id) throw Error('Stale recovery selection');
               const id = 'recovered-' + ++stepSequence;
+              if (method === 'registration.back') {
+                view = { ...view, closed: true, screen: 'new_project_information',
+                  interaction_id: id, operation_id: id, entries: [] };
+                Object.assign(operation, { draft_id: view.draft_id, request_id: id, operation_id: id,
+                  operation: view.operation, action: 'back' });
+                return response({ draft_id: view.draft_id, interaction_id: id, operation_id: id }, 'accepted');
+              }
               const selected = recoveryRows.find(item => item.id === params.action_id && item.enabled);
               if (!selected) throw Error('Unadvertised recovery action');
               const attempt = !!selected.recovery_attempt_id;
@@ -315,7 +328,7 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
                 title: undefined, interaction_id: id, operation_id: id, refresh_available: false,
                 entries: attempt ? [row('recover', 'Recover attempt')] : [] };
               Object.assign(operation, { draft_id: view.draft_id, request_id: id, operation_id: id,
-                operation: view.operation, action: 'invoke' });
+                operation: view.operation, action: selected.id });
               return response({ draft_id: view.draft_id, interaction_id: id, operation_id: id }, 'accepted');
             }
             if (unlink) return response(undefined, 'rejected',
@@ -904,13 +917,37 @@ test('observes the exact interrupted Update and shows its continuation without r
   await expect(detail.locator('[data-operation-id="update-1"]')).toHaveAttribute('data-operation-outcome', 'unverified');
   await detail.getByText('Recovery', { exact: true }).click();
   await expect(detail.locator('code')).toContainText("--target-project 'Game' --resume-request 'update-1'");
-  await expect(detail).toContainText('owning Task Thread');
+  await expect(detail).toContainText('owning Task thread');
+  await expect(detail).toContainText('Task retry requires Runner authorization for a failed or cancelled request.');
   const reads = await page.evaluate(() => window.managementFixture.requests.map(([method, params]) =>
     [method, params.operation_id ?? null]));
   expect(reads).toEqual([
     ['projects.list', null], ['operations.list', null], ['registration.capabilities', null], ['operations.get', 'update-1'],
   ]);
 });
+
+for (const state of ['failed', 'cancelled', 'blocked', 'unverified', 'completed']) {
+  test(`shows conditional Update continuation for the applicable ${state} request`, async ({ page }) => {
+    const terminal = state !== 'unverified';
+    await openManagement(page, false, false, undefined, [{
+      request_id: 'update-state', sequence: 1, project: 'Game', operation: 'project_update',
+      state, terminal, outcome: state === 'blocked' ? 'rejected' : state,
+      detail: { owner_presence: state === 'completed' ? 'dead' : 'unknown' },
+      ...(state === 'completed' && { presentation_diagnostic: { failure_code: 'READBACK_FAILED' } }),
+    }]);
+    await page.locator('.project-activity-list [data-operation-id="update-state"]')
+      .getByRole('button', { name: 'Diagnostic details' }).click();
+    const detail = page.locator('.project-operation-screen');
+    if (state === 'completed') await expect(detail.locator('code')).toHaveCount(0);
+    else {
+      await detail.getByText('Recovery', { exact: true }).click();
+      await expect(detail).toContainText('If this request was started from the CLI');
+      await expect(detail.locator('code')).toContainText("--target-project 'Game' --resume-request 'update-state'");
+    }
+    expect(await page.evaluate(() => window.managementFixture.requests.map(([method]) => method)))
+      .toEqual(['projects.list', 'operations.list', 'registration.capabilities', 'operations.get']);
+  });
+}
 
 const renamedActivity = newerPresent => async ({ page }) => {
   const record = (request_id, project, sequence, detail, summary = {}) => ({
@@ -1201,6 +1238,7 @@ for (const [label, action, screen] of [
       'data-registration-interaction', 'refreshed');
     await page.getByRole('button', { name: label, exact: true }).click();
     await expect(page.locator(`[data-registration-screen="${screen}"]`)).toBeVisible();
+    await expect(page.getByText(`Recovery · ${label}`, { exact: true })).toBeVisible();
     const requests = await page.evaluate(() => window.managementFixture.requests.filter(([method]) =>
       ['registration.invoke', 'registration.refresh', 'registration.recovery'].includes(method)));
     expect(requests).toEqual([
@@ -1209,6 +1247,25 @@ for (const [label, action, screen] of [
     ]);
   });
 }
+
+test('copies blocked-entry diagnostics and leaves the selector through Runner Back', async ({ page }) => {
+  await openManagement(page, 'recovery-selector');
+  await show(page, 'new');
+  const diagnostic = page.locator('.registration-recovery-diagnostic');
+  await expect(diagnostic).toContainText('RECOVERY_BLOCKED');
+  await expect(diagnostic).toContainText('Restore the original ownership record.');
+  await diagnostic.getByRole('button', { name: 'Copy', exact: true }).click();
+  const copied = await page.evaluate(() => JSON.parse(window.managementFixture.clipboard));
+  expect(copied.details).toEqual({ path: '/fixture/attempt.json' });
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
+  await expect(page.locator('[data-project-screen="management"]')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Start Another', exact: true })).toBeHidden();
+  expect(await page.evaluate(() => window.managementFixture.requests.filter(([method]) =>
+    method === 'registration.back' || method === 'registration.invoke')))
+    .toEqual([['registration.back', { draft_id: 'draft-new', interaction_id: 'selector' }]]);
+  await show(page, 'new');
+  await expect(page.getByRole('button', { name: 'Studio/Interrupted', exact: true })).toBeVisible();
+});
 
 test('keeps an interrupted attempt unverified and opens Link recovery without mutation replay', async ({ page }) => {
   await openManagement(page);

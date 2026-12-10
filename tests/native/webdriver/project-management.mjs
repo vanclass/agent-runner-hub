@@ -14,6 +14,7 @@ import { HubActions } from './hub-actions.mjs';
 import { readyHub } from './probe.mjs';
 import { watchObservations } from './runner-flow.mjs';
 import { additional, managementChildren, openManager, press, setExternalCount, workloadFixture, writeExportPayload } from './workload-management.mjs';
+import { verifyWindowsClipboard } from './desktop-work-toasts.mjs';
 
 const exec = promisify(execFile);
 const label = 'project-management';
@@ -1113,9 +1114,7 @@ export function projectManagementCase(installed, isolated = true, partial = fals
         await open(kind);
         await hub.wait(() => hub.dom.state(registration), 'Registration view did not open');
       }
-      if (recoveryOnly) {
-        await openRegistration('link');
-        assert.equal((await registrationView()).screen, 'link_existing_project_information');
+      async function exerciseSelectorRecovery() {
         await exec(installation.python, ['-B', '-I', fixture, 'registration-recovery', installation.root], options);
         await openRegistration('new');
         const selection = await registrationView();
@@ -1135,11 +1134,19 @@ export function projectManagementCase(installed, isolated = true, partial = fals
         assert.deepEqual(new Set(rediscovered.recovery_inventory.drafts.map(row => row.name)), new Set(['Studio/First', 'Second']));
         assert.notEqual(await browser.execute(id => window.projectProbe.drafts[id].worker, rediscovered.draft_id),
           await browser.execute(id => window.projectProbe.drafts[id].worker, selection.draft_id));
-        const backed = await registrationStep(registration + ' > button:last-child');
-        assert.equal(backed.closed, true);
-        const reopened = '[data-registration-screen="registration_recovery"]';
-        await click('.project-wizard:not([hidden]) .project-registration-content > button:last-child');
-        await hub.wait(() => hub.dom.state(reopened), 'Recovery selection reopened after Back');
+        for (const kind of ['new', 'link']) {
+          if (kind === 'link') await openRegistration(kind);
+          const beforeBack = await registrationView();
+          assert.equal(beforeBack.screen, 'registration_recovery');
+          const retained = (await request(browser, 'registration.recovery', { kind })).result;
+          await click(registration + ' > button:last-child');
+          await hub.wait(() => hub.dom.state('[data-project-screen="management"]'), kind + ' Back returned to management');
+          assert.equal(await browser.execute(id => window.projectProbe.drafts[id]?.view.closed, beforeBack.draft_id), true);
+          const afterBack = (await request(browser, 'registration.recovery', { kind })).result;
+          assert.deepEqual(afterBack, retained, kind + ' Back changed the retained recovery inventory');
+        }
+        await openRegistration('new');
+        assert.equal((await registrationView()).screen, 'registration_recovery');
         const fresh = await selectRegistration('fresh');
         assert.equal(fresh.screen, 'new_project_information');
         assert.equal(fresh.project_id ?? '', '');
@@ -1155,7 +1162,11 @@ export function projectManagementCase(installed, isolated = true, partial = fals
         assert.equal((await registrationView()).interaction_id, rejected.interaction_id);
         await browser.switchToWindow('main');
         await hub.settings.edit('language', 'en');
-        return { selection: selection.screen, retainedDrafts: selection.recovery_inventory.drafts.length,
+        await browser.switchToWindow(label);
+        await hub.wait(async () => (await registrationView()).language === 'en', 'Restored fixture language');
+        if ((await registrationView()).user_action?.kind === 'input')
+          await registrationStep(registration + ' > button:last-child');
+        return { selection: selection.screen, back: ['new', 'link'], retainedDrafts: selection.recovery_inventory.drafts.length,
           incompleteDiscovery: true, freshPage: fresh.screen, nameDiagnostic: rejected.diagnostic.failure_code };
       }
       const field = id => registration + ' ' + entry(id) + ' input';
@@ -1258,6 +1269,48 @@ export function projectManagementCase(installed, isolated = true, partial = fals
         } finally { await peer.close(); }
       }
       const versionEnabled = 'project.versioning.enabled';
+      async function interruptRegistration(kind, action, marker = 'exit-' + kind + '-registration') {
+        await fs.writeFile(path.join(installation.root, 'temp', marker), '', { flag: 'wx' });
+        await click(registration + ' ' + entry(action) + ' button');
+        await hub.wait(() => hub.dom.state('.management-feedback [role="alert"]'), kind + ' worker interrupted', startupMs);
+        await click('.management-feedback button');
+        await openRegistration(kind);
+        const selector = await registrationView();
+        assert.equal(selector.screen, 'registration_recovery');
+        return selector.recovery_inventory.attempts.find(row => row.status === 'recoverable_attempt');
+      }
+      async function enterInterruptedAttempt(kind, attempt) {
+        assert.ok(attempt?.attempt_id);
+        assert.equal(attempt.kind, kind);
+        const selected = await selectRegistration('retained:attempt:' + attempt.attempt_id);
+        assert.match(selected.screen, /_pending$/);
+        assert.ok((await hub.dom.state('.project-wizard:not([hidden]) .project-registration-content > p[role="status"]'))
+          .text.includes(attempt.identity));
+        const inventory = (await request(browser, 'registration.recovery', { kind })).result;
+        assert.deepEqual(inventory.attempts.find(row => row.attempt_id === attempt.attempt_id), attempt);
+      }
+      async function inspectBlockedNew(attempt) {
+        const guard = action => exec(installation.python,
+          ['-B', '-I', fixture, action, installation.root, attempt.identity, attempt.attempt_id], options);
+        const refreshSelector = async () => {
+          const before = await registrationView();
+          await click('.project-wizard:not([hidden]) [data-registration-refresh]');
+          await hub.wait(async () => (await registrationView()).interaction_id !== before.interaction_id, 'Refreshed attempt evidence');
+          return registrationView();
+        };
+        await guard('block-new');
+        try {
+          const blocked = (await refreshSelector()).recovery_inventory.attempts.find(row => row.identity === attempt.identity);
+          assert.equal(blocked.status, 'blocked');
+          const diagnostic = blocked.diagnostic;
+          assert.equal(diagnostic.failure_code, 'REGISTRATION_RECOVERY_EVIDENCE_UNAVAILABLE');
+          const node = registration + ' .registration-recovery-diagnostic';
+          assert.ok((await hub.dom.state(node)).text.includes(diagnostic.recommended_next_action));
+          const copied = Object.fromEntries(Object.entries(diagnostic).filter(([key, value]) => key !== 'command' && value != null));
+          await verifyWindowsClipboard(JSON.stringify(copied, null, 2), () => click(node + ' button'));
+        } finally { await guard('unblock-new'); }
+        await refreshSelector();
+      }
       async function exerciseConnectionFlows() {
         await openRegistration('link');
         let link = await browseExisting(true);
@@ -1293,6 +1346,112 @@ export function projectManagementCase(installed, isolated = true, partial = fals
         assert.ok((await checkRegistrationList()).some(item => item.owner === 'Project' && item.project === 'linked'));
         return { linked: linkedResult.operation_id, reconnected: reconnectedResult.operation_id };
       }
+      async function prepareInterruptedNew(name, folder) {
+        await typeField('__project_id__', name);
+        await typeField(company, 'Fixture Co');
+        await typeField('__project_folder__', folder);
+        await selectRegistration('continue');
+        if (!(await hub.dom.state(field('type:General'))).checked) await selectRegistration('type:General');
+        await selectRegistration('continue');
+        const mode = 'project.scm.git.management_mode';
+        const choice = (await registrationView()).entries.find(row => row.id === mode);
+        if (choice.field.value !== 'local') {
+          const before = await registrationView();
+          await hub.dom.changeValue(registration + ' ' + entry(mode) + ' select',
+            String(choice.field.choices.indexOf('local')));
+          await waitForSettings(browser, async () => {
+            const next = await registrationView();
+            return next.interaction_id !== before.interaction_id && next.entries.find(row => row.id === mode)?.field.value === 'local';
+          }, 'New Project local Git mode');
+        }
+        await selectRegistration('continue');
+        const review = await selectRegistration('continue');
+        assert.equal(review.review_id, review.interaction_id);
+      }
+      async function exerciseInterruptedRegistrations() {
+        await typeField('__project_id__', 'Game');
+        await typeField(company, 'Fixture Co');
+        await typeField('__project_folder__', 'collision-check');
+        assert.equal((await registrationStep(continueInline, false, 'rejected')).diagnostic.failure_code,
+          'PROJECT_IDENTITY_COLLISION');
+        await typeField('__project_id__', 'collision-check');
+        await typeField('__project_folder__', 'Game');
+        assert.equal((await registrationStep(continueInline, false, 'rejected')).diagnostic.failure_code,
+          'PROJECT_ROOT_COLLISION');
+        await prepareInterruptedNew('recovered-new', 'recovered-new-source');
+        const newAttempt = await interruptRegistration('new', 'start');
+        assert.ok(newAttempt);
+        const pendingSettings = await request(browser, 'settings.open', { owner: 'Project', project: newAttempt.identity });
+        assert.equal(pendingSettings.diagnostic.failure_code, 'PROJECT_NEW_PENDING');
+        await inspectBlockedNew(newAttempt);
+        await click(registration + ' > button:last-child');
+        await hub.wait(() => hub.dom.state('[data-project-screen="management"]'), 'Back from interrupted New selector');
+        await openRegistration('new');
+        assert.deepEqual((await registrationView()).recovery_inventory.attempts
+          .find(row => row.attempt_id === newAttempt.attempt_id), newAttempt);
+        await enterInterruptedAttempt('new', newAttempt);
+        const recovered = await selectRegistration('recover', false, 'partial');
+        assert.equal(recovered.project_id, newAttempt.identity);
+        const completedNew = await selectRegistration('retry');
+        assert.equal(completedNew.result.project_id, newAttempt.identity);
+        await openRegistration('link');
+        if ((await registrationView()).screen === 'registration_recovery') await selectRegistration('fresh');
+        const scm = await browseExisting();
+        await selectRegistration(scm.entries.find(row => row.choice === 'git').id);
+        await selectRegistration('continue');
+        const linkAttempt = await interruptRegistration('link', 'link');
+        await enterInterruptedAttempt('link', linkAttempt);
+        assert.equal((await selectRegistration('retry')).review.recovered_pending, true);
+        const completedLink = await selectRegistration('link');
+        assert.equal(completedLink.result.project_id, linkAttempt.identity);
+        const projects = await checkRegistrationList();
+        for (const attempt of [newAttempt, linkAttempt])
+          assert.equal(projects.find(row => row.project === attempt.identity)?.registration_id, attempt.attempt_id);
+        return { ...await exerciseRecoveryCleanup(), newAttempt: newAttempt.attempt_id, linkAttempt: linkAttempt.attempt_id,
+          newOperation: completedNew.operation_id, linkOperation: completedLink.operation_id };
+      }
+      async function exerciseRecoveryCleanup() {
+        await openRegistration('new');
+        if ((await registrationView()).closed) await click('.project-wizard:not([hidden]) .project-registration-content > button:last-child');
+        await hub.wait(async () => (await registrationView()).screen === 'registration_recovery', 'New cleanup selector');
+        await selectRegistration('fresh');
+        await prepareInterruptedNew('discard-new', 'discard-new-source');
+        const discarded = await interruptRegistration('new', 'start');
+        await enterInterruptedAttempt('new', discarded);
+        await selectRegistration('discard');
+        const confirm = await selectRegistration('confirm');
+        assert.equal(confirm.user_action.kind, 'confirmation');
+        await selectRegistration('yes');
+        assert.ok(!(await request(browser, 'registration.recovery', { kind: 'new' })).result.attempts
+          .some(row => row.attempt_id === discarded.attempt_id));
+
+        await exec(installation.python, ['-B', '-I', fixture, 'reset-link-source', installation.root], options);
+        await openRegistration('link');
+        if ((await registrationView()).closed) {
+          const previous = await registrationView();
+          await click('.project-wizard:not([hidden]) .project-registration-content > button:last-child');
+          await hub.wait(async () => (await registrationView()).draft_id !== previous.draft_id, 'New Link draft for Reset');
+        }
+        if ((await registrationView()).screen === 'registration_recovery') await selectRegistration('fresh');
+        await typeField('__link_project_id__', 'reset-link');
+        await typeField(company, 'Fixture Co');
+        await selectRegistration('continue');
+        await typeField('__project_folder__', 'sources/Reset');
+        const scm = await registrationStep(continueInline);
+        await selectRegistration(scm.entries.find(row => row.choice === 'git').id);
+        await selectRegistration('continue');
+        const reset = await interruptRegistration('link', 'link', 'exit-link-before-scaffold');
+        await enterInterruptedAttempt('link', reset);
+        await fs.writeFile(path.join(installation.root, 'temp', 'fail-link-recovery-preparation'), '', { flag: 'wx' });
+        const failed = await selectRegistration('retry', false, 'failed');
+        assert.equal(failed.diagnostic.failure_code, 'FIXTURE_LINK_RECOVERY_BLOCKED');
+        assert.equal((await selectRegistration('reset')).user_action.kind, 'confirmation');
+        await selectRegistration('yes');
+        assert.ok(!(await request(browser, 'registration.recovery', { kind: 'link' })).result.attempts
+          .some(row => row.attempt_id === reset.attempt_id));
+        return { discardedAttempt: discarded.attempt_id, resetAttempt: reset.attempt_id };
+      }
+      if (recoveryOnly) return { ...await exerciseSelectorRecovery(), ...await exerciseInterruptedRegistrations() };
       const connections = partial ? undefined : await exerciseConnectionFlows();
 
       await openRegistration('new');

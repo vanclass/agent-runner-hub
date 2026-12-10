@@ -11,7 +11,7 @@ export function ProjectRegistrationScreen({ kind, view, active, disabled, naviga
   kind: RegistrationEntryPoint; view: RegistrationView;
   active: boolean; disabled: boolean; navigate: boolean; fieldEdit: boolean;
   edit: RegistrationEdit; isCurrent: (view: RegistrationView) => boolean;
-  refresh?: () => void; returnToManagement?: () => void; startAnother: () => void;
+  refresh?: () => void; returnToManagement: (closedSelector?: RegistrationView) => void; startAnother: () => void;
   windowGeneration: MutableRefObject<number>;
 }) {
   const { t } = useHubTranslation();
@@ -48,7 +48,7 @@ export function ProjectRegistrationScreen({ kind, view, active, disabled, naviga
       ))}</ol>
     </nav>}
     <div className="management-content project-registration-content">
-      {returnToManagement && <button className="project-return" onClick={returnToManagement}>
+      {kind === 'unlink' && <button className="project-return" onClick={() => returnToManagement()}>
         ← {t('project.title')}
       </button>}
       {view.unavailable && <p role="alert">{t('project.registrationUnavailable')}</p>}
@@ -62,7 +62,7 @@ export function ProjectRegistrationScreen({ kind, view, active, disabled, naviga
       <ProjectRegistrationView view={page} entryPoint={kind}
         title={page.title ?? currentPhase?.label} active={active} information={information}
         bindPathDestination={bindPathDestination} isCurrent={isCurrent}
-        disabled={locked} edit={edit} fieldEdit={fieldEdit} />
+        disabled={locked} edit={edit} fieldEdit={fieldEdit} returnToManagement={returnToManagement} />
       {page.closed && <button onClick={startAnother} disabled={disabled}>{t('project.startAnother')}</button>}
       {view.unavailable && !page.closed && <button type="button" disabled={disabled}
         onClick={startAnother}>{t('project.reconnect')}</button>}

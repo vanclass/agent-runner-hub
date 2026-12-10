@@ -119,13 +119,19 @@ export type RegistrationCapabilities = {
   navigation?: { method: string; kinds: RegistrationKind[] };
   field_edit?: { method: string; kinds: RegistrationKind[] };
 };
+type RegistrationRecoveryRecord = {
+  name?: string | null; identity?: string; diagnostic?: Diagnostic;
+};
 export type RegistrationView = {
   workerId: number;
   kind: RegistrationKind; intent: RegistrationKind; operation: RegistrationKind;
   draft_id: string; interaction_id: string; operation_id?: string;
   inputIdentity?: string; unavailable?: boolean;
   screen: string; title?: string; phase?: string; project_id?: string; project_folder?: string | null; directory?: string | null;
-  recovery_inventory?: { diagnostics: { diagnostic?: Diagnostic }[] };
+  recovery_inventory?: {
+    drafts?: RegistrationRecoveryRecord[]; attempts?: RegistrationRecoveryRecord[];
+    diagnostics: { diagnostic?: Diagnostic }[];
+  };
   recovery_projection_unavailable?: boolean; presentation_diagnostic?: Diagnostic;
   restoredEntry?: Pick<SettingsEntry, 'label' | 'description'>;
   busy: boolean; closed: boolean; entries: SettingsEntry[]; guidance?: string;

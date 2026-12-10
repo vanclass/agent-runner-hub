@@ -47,6 +47,12 @@ export function useProjectRegistration(language: HubLanguage) {
       .find(kind => current.current[kind]?.draft_id === id && current.current[kind]?.workerId === worker) : undefined;
   }
 
+  function leaveClosedSelector(kind: RegistrationEntryPoint, view: RegistrationView) {
+    if (!view.closed || !sameRegistrationInteraction(current.current[kind], view)) return false;
+    keep(kind);
+    return true;
+  }
+
   function disconnect(workerId: number) {
     lost.add(workerId);
     for (const kind of Object.keys(current.current) as RegistrationEntryPoint[]) {
@@ -131,8 +137,8 @@ export function useProjectRegistration(language: HubLanguage) {
   function settle(kind: RegistrationEntryPoint, previous: RegistrationView, next: RegistrationView | undefined,
     operation: Operation, action?: unknown) {
     if (!operation.terminal || operation.draft_id !== previous.draft_id) return;
-    if (next && previous.screen === 'registration_recovery' && next.screen !== previous.screen &&
-        operation.action === 'invoke' && operation.outcome === 'success') {
+    if (action && next && previous.screen === 'registration_recovery' && next.screen !== previous.screen &&
+        operation.outcome === 'success') {
       const restored = previous.entries.find(row => row.id === action && row.enabled &&
         (row.recovery_draft_id || row.recovery_attempt_id));
       if (restored) next = { ...next, restoredEntry: { label: restored.label, description: restored.description } };
@@ -204,6 +210,6 @@ export function useProjectRegistration(language: HubLanguage) {
   }
 
   return { views, requests, requestActivity, requestFailed, disconnect, open, send, settle, refreshRejected, refresh, refreshing, entryForDraft, localize,
-    unlinkRefreshDeferred: () => unlinkRefreshDeferred.current,
+    leaveClosedSelector, unlinkRefreshDeferred: () => unlinkRefreshDeferred.current,
     currentView: (kind: RegistrationEntryPoint) => current.current[kind] };
 }

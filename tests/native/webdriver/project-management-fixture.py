@@ -69,5 +69,25 @@ elif sys.argv[1] == "registration-recovery":
         assert operation["outcome"] == "success", operation
     broken = ConfigurationDraftStore(root).root / ("f" * 32 + ".json")
     broken.write_text("{", encoding="utf-8")
+elif sys.argv[1] in {"block-new", "unblock-new"}:
+    from runner.project_management.new_initialization import NewProjectInitialization
+
+    guard = NewProjectInitialization(root, sys.argv[3], sys.argv[4]).lock_path(".attempt.lock")
+    backup = root / "temp" / "new-guard-preimage"
+    if sys.argv[1] == "block-new":
+        guard.rename(backup)
+        guard.touch(exist_ok=False)
+    else:
+        assert guard.stat().st_size == 0
+        backup.replace(guard)
+elif sys.argv[1] == "reset-link-source":
+    import subprocess
+    from tests.support import project_fixtures
+
+    source = root / "sources" / "Reset"
+    source.mkdir()
+    project_fixtures._init_git_project(None, source)
+    subprocess.run(["git", "-C", str(source), "remote", "add", "origin",
+                    "https://github.com/example/reset.git"], check=True)
 else:
     raise ValueError("Unknown disposable Project Management fixture action")
