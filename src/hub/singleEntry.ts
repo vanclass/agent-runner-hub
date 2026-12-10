@@ -1,6 +1,6 @@
 import { msg, errorText, HubError, type HubText } from './i18n';
 import { projectSingleEntryDefaults } from './preferences';
-import type { RunnerSession } from './RunnerSessions';
+import type { RunnerSession } from './RunnerSession';
 import { commandNamed, isRunnerCommand, isWorkDeliveryCommand, type RunnerObservation } from './runnerControl';
 import { FailedSubmissionDrafts, SubmissionQueue, submitInstruction, submissionOutcome, type SubmissionReceipt } from './runnerSubmission';
 import { copy, isDirectRunMode, isSessionProvider, same, sameInstallation, type ConfigAccount, type ConfigDesired, type SessionProvider } from './runnerConfigContract';

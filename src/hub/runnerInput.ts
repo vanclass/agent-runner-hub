@@ -1,5 +1,7 @@
 import type { Terminal } from '@xterm/xterm';
 import { HubError, msg } from './i18n';
+import type { RunnerControl } from './runnerControl';
+import type { RunnerReferenceSelection } from './referenceSelection';
 
 const pasteStart = '\x1b[200~';
 const pasteEnd = '\x1b[201~';
@@ -23,11 +25,23 @@ function win32Text(text: string) {
   return records;
 }
 
+export function foregroundInteraction(control: Pick<RunnerControl,
+  'observationFresh' | 'snapshot' | 'config' | 'work' | 'taskTabActionPending'>,
+  references: Pick<RunnerReferenceSelection, 'results'>) {
+  return control.observationFresh && !!control.snapshot.observation?.attention.foreground_interaction_active
+    || control.config.progress?.state === 'pending-interaction'
+    || control.work.progress?.state === 'pending-interaction'
+    || control.snapshot.results.some(r => r.state === 'pending-interaction')
+    || control.taskTabActionPending && control.snapshot.features?.results.some(r =>
+      r.operation === 'workload.settle' && r.state === 'pending-interaction')
+    || references.results.some(r => r.state === 'pending-interaction');
+}
+
 export class RunnerInput {
   win32 = false;
   private readonly disposables;
 
-  constructor(private readonly terminal: Terminal, private readonly send: (text: string) => void, changed: () => void,
+  constructor(private readonly terminal: Terminal, private readonly write: (bytes: Uint8Array) => void, changed: () => void,
     private readonly failed: (reason: unknown) => void) {
     // xterm 6 disables both user bytes and replies with disableStdin.
     // Route only terminal-generated replies before that gate.
@@ -92,6 +106,8 @@ export class RunnerInput {
     this.sendTerminal(this.encodeKeys(data));
     return true;
   }
+
+  private send(data: string) { this.write(new TextEncoder().encode(data)); }
 
   private sendTerminal(data: string) {
     try { this.send(data); }

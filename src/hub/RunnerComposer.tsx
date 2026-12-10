@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useHubTranslation, t } from './i18n';
 import { ComposerPresentation } from './ComposerPresentation';
-import type { RunnerSession } from './RunnerSessions';
+import type { RunnerSession } from './RunnerSession';
 import { ComposerAttachments } from './ComposerAttachments';
 import { InstructionTextarea } from './InstructionTextarea';
 import { InstructionHistory } from './instructionHistory';

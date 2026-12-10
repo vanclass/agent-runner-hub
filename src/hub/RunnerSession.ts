@@ -1,0 +1,585 @@
+import { msg, errorText, HubError, type HubText } from './i18n';
+import { RunnerTerminalPresentation } from './RunnerTerminalPresentation';
+import type { PtyExit } from '../../.project-config/managed/web-app-desktop/terminal/bridge';
+import { RunnerProcess, processExitDetail } from './RunnerProcess';
+import { RunnerProcessOutput, startupProgress } from './runnerStartupOutput';
+import { RunnerTabRestoration } from './RunnerTabRestoration';
+import { RunnerInput } from './runnerInput';
+import { RunnerGeometry } from './runnerGeometry';
+import { RunnerControl, commandNamed, type ControlSnapshot } from './runnerControl';
+import { RunnerReferenceSelection } from './referenceSelection';
+import type { RunnerRemovalRisk, RunnerView } from './model';
+import { idleReason } from './singleEntry';
+import type { WorkCompletionUrl } from './workCompletionUrl';
+import type { SubmissionReceipt } from './runnerSubmission';
+import { RunnerTabSubmission } from './RunnerTabSubmission';
+import type { RunnerTabRecord } from './RunnerWorkspace';
+import type { StatusIncident } from './RunnerStatusNotifications';
+import { recoveryDetail } from './RunnerRecovery';
+import type { RestartProblem } from './RunnerRestarts';
+import type { RunnerInstallation } from './runnerInstallation';
+import { same } from './runnerConfigContract';
+import { RunnerTabIdentity } from './RunnerTabIdentity';
+import type { RunnerOptionCatalogs } from './RunnerOptionCatalogs';
+import { issueUserAction, type WorkObservationListener } from './runnerWork';
+import type { HubSelections } from './HubSelections';
+import { RunnerQuickConfig } from './RunnerQuickConfig';
+import type { TerminalTheme } from './terminalTheme';
+
+export class RunnerSession {
+  readonly presentation: RunnerTerminalPresentation;
+  get terminal() { return this.presentation.terminal; }
+  get logViewport() { return this.presentation.logViewport; }
+  hubSelections?: HubSelections;
+  get requestedRunMode() {
+    if (this.control.observationFresh) return this.control.snapshot.observation?.run_mode;
+    if (this.showRecover) return this.control.recovery.saved?.runMode
+      ?? this.tabRecord?.lastVerified?.runMode ?? this.tabRecord?.recoveryHint?.runMode;
+  }
+  private readonly submission: RunnerTabSubmission;
+  get instructionHistory() { return this.submission.instructionHistory; }
+  get failedDrafts() { return this.submission.failedDrafts; }
+  get composerCompact() { return this.submission.composerCompact; }
+
+  readonly input: RunnerInput;
+  private readonly parsed: { dispose(): void };
+  readonly control: RunnerControl;
+  readonly quick: RunnerQuickConfig;
+  readonly references: RunnerReferenceSelection;
+  private readonly process: RunnerProcess;
+  private readonly output: RunnerProcessOutput;
+  get startupCacheWait() { return this.output.startupCacheWait; }
+  private readonly restoration: RunnerTabRestoration;
+  private readonly tabIdentity = new RunnerTabIdentity();
+  private get pty() { return this.process.pty; }
+  private cleanup?: Promise<void>;
+  private presentationTransferred = false;
+  private readonly geometry: RunnerGeometry;
+  private disposed = false;
+  private crashRecoveryActive = false;
+  get recoveringCrash() { return this.crashRecoveryActive; }
+  set recoveringCrash(active: boolean) {
+    this.crashRecoveryActive = active;
+    this.refreshProgress();
+  }
+  private reservation?: symbol;
+  get terminationIssue() { return this.process.terminationIssue; }
+  get restartCleanupProblem() { return this.process.restartCleanupProblem; }
+  get replacementProblem(): RestartProblem | undefined {
+    const problem = this.process.replacementProblem;
+    if (problem) return problem;
+    if (this.control.connectionFailed)
+      return { state: 'unconfirmed', detail: this.connectionDiagnostic?.text ?? msg('restart.launchFailed') };
+  }
+  get replacementReady() {
+    const { observation, deliveryIncomplete } = this.control.snapshot;
+    return this.process.running && !this.view.closing && this.control.observationFresh
+      && !deliveryIncomplete && !!observation && observation.execution.lifecycle_state !== 'INTERACTIVE_STARTING';
+  }
+  private connected = false;
+  readonly installationRoot: string;
+  get terminationSettled() { return this.process.settled; }
+  get canConfirmRestoration() {
+    return this.process.running && this.view.status === 'running' && !this.view.closing && !this.control.connectionFailed;
+  }
+  get canRetryTermination() { return !!this.pty && !this.terminationSettled; }
+  get canRecover() {
+    return this.showRecover && (this.terminationSettled || !!this.pty)
+      && !this.recoveringCrash && !this.restoration.capturingFailure && (!this.view.closing || !!this.terminationIssue);
+  }
+  get showRecover() {
+    return !!this.tabRecord && (this.view.status === 'failed' ||
+      this.view.status === 'running' && this.control.connectionFailed);
+  }
+  get canCompose() { return this.submission.canCompose; }
+  private retainConnectionFailure() {
+    if (!this.tabRecord || !this.control.connectionFailed || this.view.status !== 'running') return;
+    const notifications = this.presentation.notifications;
+    const diagnostic = this.connectionDiagnostic;
+    if (!diagnostic) return;
+    this.restoration.retainConnectionFailure(notifications, this.terminal, diagnostic, this.output.startLine);
+  }
+  beginCrashRecovery() {
+    const prior = this.tabRecord;
+    if (!prior) return false;
+    this.retainConnectionFailure();
+    const notifications = this.presentation.notifications;
+    for (const entry of notifications.entries) {
+      if (entry.kind === 'termination') notifications.collapse(entry.id);
+    }
+    this.tabRecord = this.restoration.request(this.tab);
+    this.recoveringCrash = true;
+    if (this.changed() !== false) {
+      this.control.recovery.close();
+      return true;
+    }
+    this.tabRecord = prior;
+    this.recoveringCrash = false;
+    this.changed();
+    return false;
+  }
+  confirmCrashRecovery() {
+    if (!this.tabRecord) return;
+    this.tabRecord = this.restoration.confirmed(this.tabRecord);
+  }
+  get recoveryFailureDetail() {
+    return recoveryDetail(this.control.recovery.failure);
+  }
+  private readonly communicationNotice = {};
+  private get connectionDiagnostic() {
+    return this.control.connectionNotice(this.view.status === 'running' && !this.view.closing, this.installationRoot);
+  }
+  private refreshNotifications() {
+    if (!this.view.id || this.presentationTransferred) return;
+    const notifications = this.presentation.notifications;
+    const connection = this.connectionDiagnostic;
+    if (connection) notifications.publish(connection.source, { text: connection.text });
+    const communication = this.view.status === 'running' && !this.view.closing && !connection
+      && this.control.observationDiagnostic;
+    if (communication) notifications.publish(this.communicationNotice, { text: communication }, true);
+    else notifications.remove(this.communicationNotice);
+    this.control.typedRun.presentInitiations(notifications);
+    notifications.reconcilePresentation();
+    this.control.recovery.presentNotices(notifications, this.connected && !this.view.closing);
+    this.process.presentTerminationIssue(notifications);
+    this.geometry.presentSuspension(notifications, this.view.status === 'running');
+    this.refreshProgress();
+  }
+
+  private refreshProgress() {
+    if (!this.view.id || this.presentationTransferred) return;
+    const { recovery, snapshot } = this.control;
+    this.presentation.notifications.setProgress(this.recoveringCrash || recovery.busy && snapshot.state === 'ready'
+      ? msg('lifecycle.recovering') : startupProgress(this.startupCacheWait, this.view.status, snapshot.state === 'connecting'));
+  }
+
+  private changed() {
+    this.refreshNotifications();
+    return this.onChanged();
+  }
+  private dismissIncident(incident: StatusIncident) {
+    if (this.disposed || this.presentationTransferred || !this.tabRecord) return false;
+    const prior = this.tabRecord;
+    const recovery = this.control.recovery;
+    const save = () => {
+      if (incident.recoveryTarget === 'legacy' || incident.recoveryTarget && !recovery.saved) {
+        const { recoveryHint, ...tab } = prior;
+        this.tabRecord = tab;
+      }
+      if (this.onChanged() !== false) return true;
+      this.tabRecord = prior;
+      return false;
+    };
+    if (incident.kind !== 'recovery') return save();
+    if (!recovery.retire(incident, save)) return false;
+    this.changed();
+    return true;
+  }
+  get submissionUncertain() { return this.submission.uncertain; }
+  view: RunnerView;
+  private tabRecord?: RunnerTabRecord;
+  get workCompletionUrl() { return this.tabRecord?.workCompletionUrl; }
+  setWorkCompletionUrl(workCompletionUrl: WorkCompletionUrl) {
+    if (!this.tabRecord || this.disposed || this.view.closing) return;
+    this.tabRecord = { ...this.tabRecord, workCompletionUrl };
+    this.changed();
+  }
+  get tab() {
+    if (!this.tabRecord) throw new Error('Hidden Runner has no workspace tab');
+    const { recovery: _prior, detachedRecovery: _detached, failure, incidents, retiredRecoveryTargets, ...tab } = this.tabRecord;
+    const { saved, lastDetached, retiredTargets } = this.control.recovery;
+    return { ...tab,
+      incidents: this.presentation.notifications.retained,
+      retiredRecoveryTargets: [...retiredTargets],
+      ...(saved ? { recovery: saved } : {}), ...(lastDetached ? { detachedRecovery: lastDetached } : {}) };
+  }
+  get reusableIdle() { return !this.view.closing && this.idleForClose; }
+  private get restartInventoryUnresolved() {
+    const inventory = this.control.work.progress;
+    return inventory?.operation === 'work.list' && inventory.state === 'outcome-unknown';
+  }
+  get restartReady() {
+    const activity = this.control.work.activity;
+    return !this.view.closing && activity !== 'unknown'
+      && (activity !== 'attention' || this.retainedWorkloadSettled)
+      && !this.restartInventoryUnresolved && this.safeIdle(true);
+  }
+  get restartObservation() {
+    const { control } = this, { snapshot, work, recovery, config } = control;
+    const { observation } = snapshot;
+    // Compare eligibility facts rather than observation serials or verification receipt IDs.
+    return JSON.stringify([this.view.status, this.view.closing, snapshot.state, snapshot.subscription,
+      snapshot.runnerSessionId, control.observationFresh, observation?.execution, observation?.attention,
+      observation?.run_mode, observation?.target, this.retainedWorkloadSettled,
+      this.input.canSubmit, this.submissionUncertain, control.pending, idleReason(this),
+      work.activity, work.blocked, this.restartInventoryUnresolved,
+      config.uncertain, this.restartConfigurationUnsettled,
+      recovery.connectedReference, recovery.code === 'RECOVERY_SAVE_FAILED',
+      this.references.capable, this.references.prepared]);
+  }
+  private get restartConfigurationUnsettled() {
+    const { config } = this.control;
+    return !!config.plan || Object.entries(config.draft).some(([key, value]) =>
+      !same(value, config.settings?.[key as keyof typeof config.draft]));
+  }
+  retireTab(changed: () => void) {
+    this.onChanged = changed;
+    this.control.tabClosing = true;
+    this.control.recovery.discard();
+    this.control.work.suspendDiscovery();
+    this.hubSelections = undefined;
+    this.tabRecord = undefined;
+    this.tabIdentity.observe(undefined, this.installationRoot, this.control.snapshot);
+    this.update({ closing: true });
+  }
+  verifyReusable(blocked?: () => void) { return this.verifyIdle(false, blocked); }
+  verifyRestart(blocked?: () => void) { return this.verifyIdle(true, blocked); }
+  private async verifyIdle(preserveDraft: boolean, blocked?: () => void) {
+    const checkIdle = () => {
+      const idle = this.safeIdle(preserveDraft);
+      if (!idle) blocked?.();
+      return idle;
+    };
+    await this.control.fresh(true);
+    if (!checkIdle()) return false;
+    if (preserveDraft) await this.control.work.refreshInventory();
+    if (!checkIdle()) return false;
+    const retainedWithoutFileAccess = preserveDraft && this.retainedWorkloadSettled
+      && commandNamed(this.control.snapshot, '/files')?.enabled === false;
+    if (!retainedWithoutFileAccess) await this.references.verifyAssignment();
+    return checkIdle();
+  }
+  constructor(tab: RunnerTabRecord | Pick<RunnerTabRecord, 'installationRoot'>,
+    private onChanged: () => boolean | void, restored = false, catalogs?: RunnerOptionCatalogs,
+    observeAccountUsage?: (payload: unknown) => void, readonly verifiedInstallation?: Readonly<RunnerInstallation>,
+    observationApplied?: WorkObservationListener,
+    retainedPresentation?: RunnerTerminalPresentation, startupWaitChanged?: () => void) {
+    this.presentation = retainedPresentation ?? new RunnerTerminalPresentation();
+    this.output = new RunnerProcessOutput(this.presentation, !!retainedPresentation,
+      () => this.disposed, () => this.geometry?.parsedBatch(), () => {
+        this.refreshProgress();
+        startupWaitChanged?.();
+      });
+    const record = 'id' in tab ? tab : undefined;
+    if (record) {
+      const { recovery, detachedRecovery, failure, incidents, retiredRecoveryTargets, ...metadata } = record;
+      this.tabRecord = metadata;
+    }
+    this.restoration = new RunnerTabRestoration(restored);
+    const notifications = this.presentation.notifications;
+    if (!retainedPresentation) {
+      notifications.restore(record?.incidents ?? []);
+      if (record?.failure) this.restoration.migrate(notifications, record.failure);
+    }
+    notifications.bindDismissal(incident => this.dismissIncident(incident));
+    this.installationRoot = tab.installationRoot;
+    // Empty display fields remain private until the workspace assigns a tab at promotion.
+    this.view = { id: this.tabRecord?.id ?? '', createdOrder: this.tabRecord?.createdOrder ?? 0,
+      name: this.tabRecord?.name ?? '', status: this.tabRecord?.launchOnOpen === false
+        ? (this.tabRecord.manualRecoveryRequired ? 'failed' : 'exited') : 'starting',
+      canSubmit: false, draft: '', submitting: false, exitCode: record?.failure?.exitCode };
+    this.control = new RunnerControl(() => {
+      if (!this.disposed) {
+        this.tabIdentity.observe(this.tabRecord?.id, this.installationRoot, this.control.snapshot);
+        if (this.control.snapshot.state !== 'connecting') this.output.retireWait();
+        this.connected ||= this.control.observationFresh;
+        if (this.connected && this.control.snapshot.state !== 'ready') this.quick.finishRestoration();
+        this.quick.observeSettlements();
+        this.quick.observeConfigInteraction();
+        this.restoration.observe(this.control, this.tabRecord, this.canConfirmRestoration, this.recoveringCrash,
+          tab => { this.tabRecord = tab; }, this.quick);
+        this.captureVerified();
+        this.submission.observe();
+        this.geometry.observe();
+        return this.changed();
+      }
+    }, catalogs, observeAccountUsage, observationApplied);
+    this.process = new RunnerProcess(this.control, event => {
+      if (this.disposed) return;
+      if (event.kind === 'exit') this.processExited(event.exit);
+      else if (event.kind === 'started') {
+        this.restoration.markPrevious(notifications);
+        this.update({ status: 'running', exitCode: undefined });
+      }
+      else this.processLaunchFailed(event.detail);
+    }, (bytes, consumed, provenance) => this.output.receive(bytes, consumed, provenance), reason => this.error(reason));
+    this.quick = new RunnerQuickConfig(this.control, () => this.hubSelections,
+      () => !this.disposed && !this.reservation && !this.view.closing && this.view.status === 'running'
+        && !this.recoveringCrash,
+      () => {
+        if (!this.disposed) { this.captureVerified(); this.changed(); }
+      }, () => this.canRestoreSelections(), token => this.ownsAssignment(token), notifications);
+    this.restoration.initialize(this.control.recovery, record);
+    this.references = new RunnerReferenceSelection(this.control, () => { if (!this.disposed) this.changed(); });
+    this.geometry = new RunnerGeometry(this.presentation, this.control,
+      () => ({ disposed: this.disposed, closing: this.view.closing, running: this.view.status === 'running', pty: this.pty }),
+      () => this.changed(), reason => this.error(reason));
+    this.input = new RunnerInput(this.terminal, bytes => this.process.write(bytes),
+      () => this.protocolChanged(), reason => this.error(reason));
+    this.parsed = this.terminal.onWriteParsed(() => this.protocolChanged());
+    this.submission = new RunnerTabSubmission(this.control, this.references, this.input, this.presentation,
+      this.process, this.quick, {
+        read: () => ({
+          view: this.view, disposed: this.disposed, connected: this.connected,
+          presentationTransferred: this.presentationTransferred,
+        }),
+        patch: change => { this.view = { ...this.view, ...change }; },
+        changed: () => this.changed(),
+      });
+    this.refreshNotifications();
+  }
+  private update(change: Partial<RunnerView>) { this.view = { ...this.view, ...change }; this.changed(); }
+  private captureVerified() { this.tabRecord = this.restoration.captureVerified(this.tabRecord, this.control); }
+  private protocolChanged() {
+    const canSubmit = !this.process.exited && this.view.status !== 'failed' && !!this.input?.canSubmit;
+    if (this.view.canSubmit !== canSubmit) this.update({ canSubmit });
+  }
+  private error(reason: unknown) {
+    if (!this.disposed && !this.process.exited && !this.view.closing) this.update({ detail: errorText(reason) });
+  }
+  get foregroundInteraction() { return this.submission.foregroundInteraction; }
+  respondToTabTask(text: string) { this.submission.respondToTabTask(text); }
+  get assignmentAvailable() {
+    return !this.disposed && !this.view.closing && !this.reservation && !this.quick.restorationActive && !this.control.assignmentLocked
+      && !this.control.config.busy && !this.control.config.uncertain
+      && !this.quick.interactionBusy
+      && !this.control.recovery.busy
+      && !this.control.work.blocked && !this.control.work.busy
+      && !this.view.submitting && !this.references.prepared
+      && !this.view.draft && this.view.status === 'running';
+  }
+  get assignmentReserved() { return !!this.reservation; }
+  private canRestoreSelections() {
+    const { control } = this;
+    // Retained work and its exact recovery reference belong to Runner recovery.
+    return !this.disposed && !this.reservation && !this.view.closing && this.view.status === 'running'
+      && !this.view.submitting && !this.submissionUncertain && !control.tabClosing && !control.attachmentLocked
+      && !control.snapshot.deliveryIncomplete && !control.work.busy && !control.work.blocked
+      && !control.recovery.busy && !control.recovery.saved?.reference && !idleReason(this);
+  }
+  private get idleForClose() { return this.safeIdle(); }
+  private get retainedWorkloadSettled() {
+    if (!this.control.observationFresh) return false;
+    const observation = this.control.snapshot.observation;
+    const reference = this.control.recovery.connectedReference;
+    if (!observation || !reference || observation.run_mode !== reference.family) return false;
+    if (reference.family === 'task-run') return observation.execution.lifecycle_state === 'TASK_SUSPENDED';
+    return reference.family === 'issue-run' && observation.issue_run_execution?.status === 'idle'
+      && observation.issue_run_execution.issue_run_id === reference.issue_run_id;
+  }
+  private safeIdle(preserveDraft = false) {
+    const control = this.control, snapshot = control.snapshot, observation = snapshot.observation;
+    const retained = preserveDraft && this.retainedWorkloadSettled;
+    if (this.disposed || this.recoveringCrash || !this.process.running || !this.pty || !this.input.canSubmit
+      || this.view.status !== 'running' || !control.observationFresh || !observation
+      || this.reservation || this.submissionUncertain || this.view.submitting
+      || !preserveDraft && (this.view.draft || this.failedDrafts.pending)
+      || control.pending || control.config.busy || control.config.uncertain || control.work.busy
+      || control.work.blocked && !(retained && control.work.activity === 'attention')
+      || !this.references.capable || this.references.prepared) return false;
+    if (this.restartConfigurationUnsettled) return false;
+    const { execution, attention } = observation;
+    if (!retained) {
+      if (preserveDraft && (execution.lifecycle_state !== 'INTERACTIVE_READY' || execution.owned_execution_alive
+        || execution.workflow_kind || attention.suspension_status !== 'inactive'
+        || attention.foreground_interaction_active || attention.restart_confirmation_required
+        || attention.termination_confirmation_active)) return false;
+      return !idleReason(this);
+    }
+    return !execution.owned_execution_alive && !attention.foreground_interaction_active
+      && !attention.restart_confirmation_required && !attention.termination_confirmation_active && !attention.account_setup_required;
+  }
+  get removalRisk(): RunnerRemovalRisk {
+    const { control } = this;
+    const { activity, observation, deliveryIncomplete } = control.snapshot;
+    if (this.disposed || this.terminationIssue || !this.process.running || !this.pty
+      || this.view.status !== 'running' || !control.observationFresh || !observation || deliveryIncomplete
+      || activity === 'unknown' || !activity) return 'unknown';
+    if (activity !== 'idle') return 'active';
+    const connected = control.recovery.connectedLifecycle;
+    if (connected && !connected.terminal)
+      return control.recovery.saved?.runMode === observation.run_mode ? 'active' : 'unknown';
+    const { execution, attention, issue_run_execution: issue, issue_run_user_action: userAction } = observation;
+    if (execution.lifecycle_state !== 'INTERACTIVE_READY' || execution.owned_execution_alive !== false
+      || execution.workflow_kind !== '' || attention.foreground_interaction_active || attention.account_setup_required
+      || attention.restart_confirmation_required || attention.termination_confirmation_active
+      || attention.awaiting_user_command_reason || attention.suspension_status !== 'inactive'
+      || observation.run_mode === 'issue-run' && (issue && issue.status !== 'idle' || userAction && userAction.status !== 'not_required'))
+      return 'unknown';
+    const work = control.work.observedActivity;
+    if (work === 'attention') return 'active';
+    if (work === 'running' || work === 'unknown' || control.work.hasUnresolvedAttempts || control.work.writing
+      || this.submission.hasPendingWork || control.workCommandUnresolved
+      || control.brief.busy || control.brief.blocked || control.typedRun.pending || control.typedRun.uncertain
+      || this.recoveringCrash || control.recovery.busy || control.recovery.adoptionUnresolved) return 'unknown';
+    return 'settled';
+  }
+  get hasActiveWork() {
+    const { activity } = this.control.snapshot;
+    return this.removalRisk === 'active' || this.process.running && (
+      activity !== undefined && activity !== 'idle' && activity !== 'unknown'
+      || this.control.work.activity === 'running');
+  }
+  get tabView(): RunnerView {
+    let activity: NonNullable<RunnerView['activity']>;
+    const { state, observation, deliveryIncomplete, activity: observedActivity } = this.control.snapshot;
+    if (this.terminationIssue || this.view.status === 'failed' || this.view.status === 'exited'
+      && (!!this.view.detail || typeof this.view.exitCode === 'number' && this.view.exitCode !== 0)) activity = 'failed';
+    else if (this.view.status === 'exited') activity = 'unknown';
+    else if (state === 'disconnected' || (this.control.connectionFailed && !deliveryIncomplete
+      && !this.control.covers('runner.observation.changed') && (!observedActivity || observedActivity === 'unknown')))
+      activity = 'failed';
+    else if (this.view.status === 'starting' || state === 'connecting' || this.control.recovery.busy) activity = 'starting';
+    else activity = observedActivity ?? 'unknown';
+    const groups = activity === 'mixed' ? observation?.issue_run_activity_groups : undefined;
+    const issueRunActivityGroups = groups && Number.isSafeInteger(groups.active) && groups.active > 0
+      && Number.isSafeInteger(groups.suspended) && groups.suspended > 0 ? groups : undefined;
+    const issueUserActionRequired = activity === 'attention' && !!observation
+      && issueUserAction(undefined, observation) === 'required';
+    const synchronizing = activity === 'unknown' && this.view.status === 'running' && deliveryIncomplete === true;
+    return { ...this.view, ...this.tabIdentity.display, activity, synchronizing,
+      issueRunActivityGroups, issueUserActionRequired, removalRisk: this.removalRisk,
+      unreadCompletion: this.control.work.unread };
+  }
+  reserve(token: symbol) {
+    if (this.disposed || this.view.closing || this.reservation || this.quick.restorationActive || this.control.assignmentLocked
+      || this.control.config.busy || this.control.config.uncertain || this.quick.interactionBusy
+      || this.control.recovery.busy
+      || this.control.work.blocked || this.control.work.busy
+      || this.view.submitting || this.view.draft || this.references.prepared) return false;
+    this.reservation = token;
+    this.control.assignmentLocked = true;
+    this.changed();
+    return true;
+  }
+  release(token: symbol) {
+    if (this.reservation !== token) return;
+    this.reservation = undefined;
+    this.control.assignmentLocked = false;
+    this.changed();
+  }
+  ownsAssignment(token: symbol, attachmentLease?: symbol) {
+    return this.reservation === token && !this.disposed && !this.view.closing
+      && (this.control.ownsAttachments(attachmentLease) || !this.control.attachmentLocked) && this.view.status === 'running';
+  }
+  open(location: string) {
+    if (this.disposed || this.view.closing) return Promise.resolve();
+    return this.geometry.duringOpen(() =>
+      this.process.open({ runnerLocation: location, cols: this.terminal.cols, rows: this.terminal.rows }));
+  }
+  private processLaunchFailed(detail: HubText) {
+    this.output.retireWait(true);
+    this.quick.finishRestoration();
+    if (this.tabRecord && !this.view.closing) {
+      this.tabRecord = this.restoration.failed(this.tabRecord, this.control.recovery.busy, this.connected);
+      this.restoration.launchFailed(this.presentation.notifications, detail);
+    } else if (this.view.id) this.presentation.notifications.publish({}, { text: detail });
+    this.control.stop(msg('runtime.control.launchFailed'));
+    this.update({ status: 'failed', detail });
+  }
+  private processExited(event: PtyExit & { control?: ControlSnapshot }) {
+    this.output.retireWait(true);
+    const closing = this.view.closing || this.control.tabClosing;
+    const unexpected = !closing && (event.code !== 0 || !event.settled || !!event.error);
+    const detail = processExitDetail(event);
+    if (this.tabRecord && unexpected) {
+      const recovery = this.control.recovery;
+      const tab = this.restoration.failed(this.tabRecord,
+        recovery.busy || recovery.code === 'RECOVERY_CONNECTION_ENDED', this.connected);
+      const diagnostic = { source: typeof detail === 'object' ? detail : this.process,
+        text: detail ?? msg('lifecycle.normalExit') };
+      this.tabRecord = tab;
+      this.restoration.captureExit(this.presentation, event, diagnostic, () => this.output.startLine,
+        () => !this.disposed && !!this.tabRecord, () => this.changed());
+    } else if (this.tabRecord && !closing) this.tabRecord = { ...this.tabRecord, launchOnOpen: false };
+    if (this.view.id && !unexpected && !detail && event.code === 0 && !closing)
+      this.presentation.notifications.publish({}, { text: msg('lifecycle.normalExit'), tone: 'result' });
+    else if (this.view.id && detail && !closing && !this.tabRecord)
+      this.presentation.notifications.publish({}, { text: detail });
+    const status = unexpected ? 'failed' : 'exited';
+    this.view = { ...this.view, status, canSubmit: false, exitCode: event.code, detail };
+    this.control.stop(msg('runtime.control.processExited'), event.control);
+    this.quick.finishRestoration();
+    this.references.dispose();
+    this.changed();
+  }
+  promote(tab: RunnerTabRecord, changed: () => void) {
+    if (this.disposed || this.tabRecord) throw new HubError(msg('spare.unavailable', { reason: msg('spare.changed') }));
+    this.tabRecord = tab;
+    const snapshot = this.control.snapshot;
+    this.tabIdentity.observe(tab.id, this.installationRoot,
+      this.control.observationFresh ? snapshot : { ...snapshot, observation: undefined });
+    this.onChanged = changed;
+    this.control.recovery.restore(undefined, false);
+    this.captureVerified();
+    this.update({ id: tab.id, name: tab.name, createdOrder: tab.createdOrder, detail: undefined });
+  }
+  rename(name: string) { this.tabRecord = { ...this.tab, name }; this.update({ name }); }
+  setDraft(draft: string) { this.submission.setDraft(draft); }
+  restoreFailedDraft() { this.submission.restoreFailedDraft(); }
+  presentSubmission(receipt: SubmissionReceipt) { this.submission.presentSubmission(receipt); }
+  submit(briefRun = false) { return this.submission.submit(briefRun); }
+
+  showDiagnostic(text: HubText) {
+    if (text && !this.disposed && !this.presentationTransferred) {
+      this.presentation.notifications.publish({}, { text });
+      this.changed();
+    }
+  }
+
+  async closeTab() {
+    if (!this.disposed) {
+      this.output.retireWait(true);
+      this.control.tabClosing = true;
+      this.update({ closing: true });
+    }
+    const settled = await this.process.close();
+    if (!this.disposed) this.changed();
+    return settled;
+  }
+  closeFailure(reason: unknown) {
+    const detail = errorText(reason);
+    if (['failed', 'exited'].includes(this.view.status) && detail)
+      this.presentation.notifications.publish({}, { text: detail });
+    this.update({ detail });
+  }
+  showCrashRecoveryFailure(detail: ReturnType<typeof errorText>) {
+    const connection = this.connectionDiagnostic;
+    this.restoration.launchFailed(this.presentation.notifications, connection?.text ?? detail);
+    this.changed();
+  }
+  attach(container: HTMLElement) { return this.geometry.attach(container); }
+  setTheme(theme: TerminalTheme) { this.presentation.setTheme(theme); }
+  transferPresentation() {
+    if (!this.terminationSettled || this.disposed || this.presentationTransferred)
+      throw new HubError(msg('restart.cleanupFailed'));
+    this.releaseTerminalBindings();
+    this.presentationTransferred = true;
+    return this.presentation;
+  }
+  private releaseTerminalBindings() {
+    this.geometry.cancelScheduledFit();
+    this.input.dispose();
+    this.geometry.dispose();
+    this.parsed.dispose();
+    this.output.dispose();
+  }
+  dispose() {
+    if (this.disposed) return this.cleanup ?? Promise.resolve();
+    const closing = this.closeTab();
+    this.disposed = true;
+    this.control.recovery.discard();
+    this.control.stop(msg('runtime.control.workspaceClosed'));
+    this.submission.dispose();
+    this.references.dispose();
+    if (!this.presentationTransferred) {
+      this.releaseTerminalBindings();
+      this.presentation.dispose();
+    }
+    this.cleanup = closing.then(settled => {
+      if (settled === false && !this.terminationSettled)
+        throw new HubError(this.terminationIssue || msg('lifecycle.terminationUnknown'));
+    });
+    return this.cleanup;
+  }
+}

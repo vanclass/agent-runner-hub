@@ -1,5 +1,8 @@
 import { i18n, msg } from './i18n';
 import type { RunnerView } from './model';
+import type { IMarker } from '@xterm/xterm';
+import type { PtyProvenance } from '../../.project-config/managed/web-app-desktop/terminal/bridge';
+import type { RunnerTerminalPresentation } from './RunnerTerminalPresentation';
 
 const newline = 0x0a;
 const objectStart = 0x7b;
@@ -131,4 +134,56 @@ export class RunnerStartupOutput {
     }
     return { output: joined, wait };
   }
+}
+
+export class RunnerProcessOutput {
+  private readonly startupOutput = new RunnerStartupOutput();
+  private startupWaitRetired = false;
+  private cacheWait?: CacheWait;
+  private pendingPtyProvenance?: PtyProvenance;
+  private processOutputStart?: IMarker;
+
+  constructor(private readonly presentation: Pick<RunnerTerminalPresentation, 'terminal' | 'beginReplacementOutput' | 'write'>,
+    private replacementOutputPending: boolean,
+    private readonly isDisposed: () => boolean,
+    private readonly parsedBatch: () => void,
+    private readonly waitChanged: () => void) {}
+
+  get startupCacheWait() { return this.cacheWait; }
+  get startLine() { return this.processOutputStart?.line; }
+
+  receive(bytes: Uint8Array, consumed: () => void, provenance?: PtyProvenance) {
+    if (this.isDisposed()) { consumed(); return; }
+    // Native binds the stream on the first chunk, even if the parser consumes it.
+    if (provenance) this.pendingPtyProvenance = provenance;
+    const { output, wait } = this.startupOutput.push(bytes);
+    if (output.length) this.writeProcessOutput(output, consumed);
+    // The native reader waits for this acknowledgment before sending the next chunk.
+    else consumed();
+    if (wait && !this.startupWaitRetired && (!this.cacheWait || this.cacheWait.elapsedMs !== wait.elapsedMs)) {
+      this.cacheWait = wait;
+      this.waitChanged();
+    }
+  }
+
+  private writeProcessOutput(bytes: Uint8Array, consumed?: () => void) {
+    if (this.replacementOutputPending) {
+      this.replacementOutputPending = false;
+      this.presentation.beginReplacementOutput(() => {
+        if (!this.isDisposed()) this.processOutputStart = this.presentation.terminal.registerMarker(0);
+      });
+    }
+    const provenance = this.pendingPtyProvenance;
+    this.pendingPtyProvenance = undefined;
+    this.presentation.write(bytes, () => { this.parsedBatch(); consumed?.(); }, provenance);
+  }
+  retireWait(flush = false) {
+    this.startupWaitRetired = true;
+    this.cacheWait = undefined;
+    if (flush) {
+      const pending = this.startupOutput.flush();
+      if (pending.length) this.writeProcessOutput(pending);
+    }
+  }
+  dispose() { this.processOutputStart?.dispose(); }
 }

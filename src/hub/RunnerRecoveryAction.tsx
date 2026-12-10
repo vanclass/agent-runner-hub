@@ -1,6 +1,6 @@
 import { useId, useState } from 'react';
 import { useHubTranslation } from './i18n';
-import type { RunnerSession } from './RunnerSessions';
+import type { RunnerSession } from './RunnerSession';
 import { ConfirmationDialog } from './ConfirmationDialog';
 
 export function RunnerRecoveryAction({ session, recover }: { session: RunnerSession; recover?: () => void }) {

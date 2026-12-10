@@ -1,6 +1,6 @@
 import { useHubTranslation } from './i18n';
 import type { ReactNode } from 'react';
-import type { RunnerSession } from './RunnerSessions';
+import type { RunnerSession } from './RunnerSession';
 import { RunnerLogViewport } from './RunnerLogViewport';
 import { RunnerRecoveryAction } from './RunnerRecoveryAction';
 import { RunnerStatusStack } from './RunnerStatusStack';

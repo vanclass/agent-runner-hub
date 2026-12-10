@@ -1,5 +1,8 @@
 import { invoke } from '@tauri-apps/api/core';
 import type { Terminal } from '@xterm/xterm';
+import type { Pty } from '../../.project-config/managed/web-app-desktop/terminal/bridge';
+import type { RunnerControl } from './runnerControl';
+import type { RunnerTerminalPresentation } from './RunnerTerminalPresentation';
 import { msg } from './i18n';
 import type { RunnerStatusNotifications } from './RunnerStatusNotifications';
 
@@ -52,8 +55,8 @@ function beforeDeadline<T>(deadline: number, subscribe: (resolve: (value: T) => 
   });
 }
 
-// One transition on the retained terminal. RunnerSession serializes and coalesces fits.
-export class RunnerGeometry {
+// One coordinated ConPTY transition on the retained terminal.
+class RunnerGeometryTransition {
   private retirement?: Retirement;
   private readonly marker;
   private suspended?: { stage: GeometrySuspension; transition?: Transition };
@@ -233,5 +236,153 @@ export class RunnerGeometry {
         } catch { resolve(false); }
       });
     }).catch(() => false);
+  }
+}
+
+type FitSession = { disposed: boolean; closing?: boolean; running: boolean; pty?: Pty };
+
+export class RunnerGeometry {
+  private openingGeometry = false;
+  private fitting = false;
+  private fitTimer?: ReturnType<typeof setTimeout>;
+  private fitPending = false;
+  private readonly transition?: RunnerGeometryTransition;
+  private deferredGeometry = false;
+  private geometryObservation?: number;
+  private geometryReadiness?: string;
+
+  constructor(private readonly presentation: Pick<RunnerTerminalPresentation,
+    'terminal' | 'usesConPty' | 'measuredGeometry' | 'resize' | 'attach'>,
+    private readonly control: Pick<RunnerControl, 'snapshot'>,
+    private readonly session: () => FitSession,
+    private readonly changed: () => void,
+    private readonly error: (reason: unknown) => void) {
+    if (presentation.usesConPty) this.transition = new RunnerGeometryTransition(presentation.terminal,
+      (cols, rows) => presentation.resize(cols, rows));
+  }
+
+  private get terminal() { return this.presentation.terminal; }
+  get suspension() { return this.transition?.suspension; }
+
+  async duringOpen(open: () => Promise<void>) {
+    this.openingGeometry = true;
+    try { await open(); }
+    finally {
+      this.openingGeometry = false;
+      this.scheduleFit();
+    }
+  }
+
+  presentSuspension(notifications: RunnerStatusNotifications, running: boolean) {
+    this.transition?.presentSuspension(notifications, running);
+  }
+
+  parsedBatch() { this.transition?.parsedBatch(); }
+
+  cancelScheduledFit() { clearTimeout(this.fitTimer); }
+
+  dispose() { this.transition?.dispose(); }
+
+  observe() {
+    const { state, terminalGeometrySupported, terminalGeometryRecoverySupported, presentationGeneration,
+      observationSerial } = this.control.snapshot;
+    const readiness = `${state}:${terminalGeometrySupported}:${terminalGeometryRecoverySupported}:${presentationGeneration}`;
+    const observationChanged = this.geometryObservation !== observationSerial;
+    if (this.fitTimer === undefined
+      && (readiness !== this.geometryReadiness || this.deferredGeometry && observationChanged)) this.scheduleFit();
+    this.geometryReadiness = readiness;
+    this.geometryObservation = observationSerial;
+  }
+
+  private scheduleFit() {
+    const { disposed, closing } = this.session();
+    if (disposed || closing || this.openingGeometry) return;
+    clearTimeout(this.fitTimer);
+    this.fitTimer = setTimeout(() => {
+      this.fitTimer = undefined;
+      if (this.fitting) this.fitPending = true;
+      else this.fitAttached();
+    }, 60);
+  }
+  private fitAttached() {
+    const session = this.session();
+    if (session.disposed || session.closing || this.openingGeometry || this.fitting) return;
+    const size = this.presentation.measuredGeometry();
+    if (!size) return;
+    const sameSize = size.cols === this.terminal.cols && size.rows === this.terminal.rows;
+    const pty = session.running ? session.pty : undefined;
+    if (!pty) {
+      if (!sameSize) this.presentation.resize(size.cols, size.rows);
+      return;
+    }
+    if (sameSize && !this.suspension) { this.deferredGeometry = false; return; }
+    if (this.transition) {
+      const { state, terminalGeometrySupported, presentationGeneration } = this.control.snapshot;
+      if (state !== 'ready' || !terminalGeometrySupported || !presentationGeneration) {
+        this.deferredGeometry = true;
+        return;
+      }
+      this.deferredGeometry = false;
+      this.fitting = true;
+      void this.resizeCoordinated(this.transition, pty, presentationGeneration, size);
+      return;
+    }
+    this.fitting = true;
+    // Finish writes already queued in xterm before changing its geometry.
+    this.terminal.write('', () => { void this.resizeAttached(pty); });
+  }
+  private async resizeCoordinated(transition: RunnerGeometryTransition, pty: Pty, generation: number, size: { cols: number; rows: number }) {
+    const observation = this.geometryObservation;
+    const live = () => {
+      const current = this.session();
+      return !current.disposed && !current.closing && current.pty === pty && current.running
+        && this.control.snapshot.state === 'ready' && this.control.snapshot.presentationGeneration === generation;
+    };
+    try {
+      const result = await transition.fit(pty.id, generation, size, live,
+        !!this.control.snapshot.terminalGeometryRecoverySupported, () => { if (!this.session().disposed) this.changed(); });
+      this.deferredGeometry = result === 'deferred';
+      this.fitPending ||= result === 'fitted' && (size.cols !== this.terminal.cols || size.rows !== this.terminal.rows)
+        || this.deferredGeometry && observation !== this.geometryObservation;
+    } finally {
+      this.fitFinished();
+    }
+  }
+  private fitFinished() {
+    this.fitting = false;
+    if (this.fitPending && this.fitTimer === undefined) this.scheduleFit();
+    this.fitPending = false;
+  }
+  private async resizeAttached(pty: Pty) {
+    let size: ReturnType<RunnerTerminalPresentation['measuredGeometry']>;
+    try {
+      const session = this.session();
+      if (session.disposed || session.closing || !session.running || session.pty !== pty) return;
+      size = this.presentation.measuredGeometry();
+      if (!size || size.cols === this.terminal.cols && size.rows === this.terminal.rows) return;
+      await pty.resize(size.cols, size.rows);
+      const current = this.session();
+      if (current.disposed || current.closing || current.pty !== pty) return;
+      const { cols, rows } = size;
+      // Keep legacy platform fits ordered against local parser writes.
+      await new Promise<void>((resolve, reject) => this.terminal.write('', () => {
+        try {
+          const current = this.session();
+          if (!current.disposed && !current.closing && current.pty === pty)
+            this.presentation.resize(cols, rows);
+          resolve();
+        } catch (reason) { reject(reason); }
+      }));
+    } catch (reason) {
+      this.error(reason);
+    } finally {
+      this.fitFinished();
+    }
+  }
+  attach(container: HTMLElement) {
+    const detach = this.presentation.attach(container, () => this.scheduleFit());
+    if (this.session().pty) this.scheduleFit();
+    else this.fitAttached();
+    return detach;
   }
 }

@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useSyncExternalStore, type ReactNode } from 'react';
-import type { RunnerSession } from './RunnerSessions';
+import type { RunnerSession } from './RunnerSession';
 import { t } from './i18n';
 import { bindLogTextDrag } from './logTextDrag';
 import { logKeyAction, logKeyContext } from './runnerLogKeys';

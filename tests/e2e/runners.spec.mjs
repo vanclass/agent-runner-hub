@@ -193,7 +193,7 @@ test('spare promotion assigns workspace order and replenishes once while other s
   await transport(page); await spareOwner(page);
   await page.evaluate(async () => {
     window.__visible = window.__spares.create('/fixture/install').session;
-    const { RunnerSession } = await import('/src/hub/RunnerSessions.ts');
+    const { RunnerSession } = await import('/src/hub/RunnerSession.ts');
     window.__unrelated = new RunnerSession({ installationRoot: '/fixture/install' }, () => {});
     await window.__unrelated.open('/fixture/install');
   });

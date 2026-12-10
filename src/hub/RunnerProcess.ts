@@ -3,6 +3,14 @@ import { errorText, HubError, msg, type HubText } from './i18n';
 import { launchFailure } from './runnerInstallation';
 import type { RunnerStatusNotifications } from './RunnerStatusNotifications';
 
+import type { RestartProblem } from './RunnerRestarts';
+
+export function processExitDetail(event: PtyExit) {
+  return event.code === 0 && !event.error && event.settled ? undefined
+    : msg(event.code !== null ? 'lifecycle.exit' : event.settled ? 'lifecycle.exitUnknown' : 'lifecycle.streamEnded',
+      { code: event.code ?? undefined, diagnostic: event.error ?? '' });
+}
+
 type ProcessEvent = { kind: 'started' } | { kind: 'exit'; exit: PtyExit }
   | { kind: 'launch-failed'; detail: HubText };
 
@@ -28,6 +36,17 @@ export class RunnerProcess {
     }
   }
   terminationFailed = false;
+
+  get restartCleanupProblem(): RestartProblem {
+    return { state: this.terminationFailed ? 'failed' : 'unconfirmed', detail: msg('restart.cleanupFailed') };
+  }
+
+  get replacementProblem(): RestartProblem | undefined {
+    const { launchIssue, exit } = this;
+    if (exit) return { state: exit.settled || this.terminationFailed ? 'failed' : 'unconfirmed',
+      detail: processExitDetail(exit) ?? msg('restart.launchFailed') };
+    if (launchIssue) return { state: launchIssue.definitive ? 'failed' : 'unconfirmed', detail: launchIssue.detail };
+  }
 
   constructor(private control: { start(id: string): void; receive(update: unknown): void },
     private event: (event: ProcessEvent) => void,

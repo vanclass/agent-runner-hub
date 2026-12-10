@@ -1,7 +1,7 @@
 import { errorText, msg } from './i18n';
 import { autoResumeOff, controlTiming, detachOutcome, type DetachConnection, type DetachInspection } from './runnerControl';
 import { record, same } from './runnerConfigContract';
-import type { RunnerSession } from './RunnerSessions';
+import type { RunnerSession } from './RunnerSession';
 import { runnerOwnsPresentation, submissionOutcome } from './runnerSubmission';
 import type { WorkloadActionResult } from './RunnerWorkloadAction';
 import type { ExportSelection } from './workloadManagement';

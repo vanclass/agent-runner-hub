@@ -4,6 +4,13 @@ import type { RunnerTabRecord } from './RunnerWorkspace';
 import type { RunnerRecovery } from './RunnerRecovery';
 import type { RunnerStatusNotifications } from './RunnerStatusNotifications';
 import { publishTermination } from './RunnerTerminationNotice';
+import type { RunnerControl } from './runnerControl';
+import type { RunnerQuickConfig } from './RunnerQuickConfig';
+import type { WorkAttempt } from './runnerWork';
+import type { RunnerTerminalPresentation } from './RunnerTerminalPresentation';
+import type { PtyExit } from '../../.project-config/managed/web-app-desktop/terminal/bridge';
+
+type FailureDiagnostic = { source: object; text: HubText };
 
 export type RunnerFailure = { exitCode: number | null; diagnostic: string; output: string; truncated: boolean;
   replacementDiagnostic?: string };
@@ -22,6 +29,11 @@ export function failureRecord(value: unknown): RunnerFailure | undefined {
 }
 
 export class RunnerTabRestoration {
+  private readonly observedAdmissions = new WeakSet<WorkAttempt>();
+  private subsequentWorkAdmitted = false;
+  private failureCapture?: Promise<void>;
+  get capturingFailure() { return !!this.failureCapture; }
+
   constructor(private readonly restored: boolean) {}
 
   request(tab: RunnerTabRecord): RunnerTabRecord {
@@ -35,14 +47,80 @@ export class RunnerTabRestoration {
       && !recovery.retiredTargets.has('legacy')) recovery.legacy();
   }
 
+  confirmed(tab: RunnerTabRecord) {
+    const { manualRecoveryRequired: _manual, ...metadata } = tab;
+    return { ...metadata, launchOnOpen: true };
+  }
+
+  observe(control: Pick<RunnerControl, 'work' | 'recovery' | 'observationFresh'>, tab: RunnerTabRecord | undefined,
+    canConfirm: boolean, recoveringCrash: boolean, save: (tab: RunnerTabRecord) => void,
+    quick: Pick<RunnerQuickConfig, 'finishRestoration'>) {
+    const { recovery, work } = control;
+    let admitted = false;
+    for (const attempt of work.attempts) {
+      if (attempt.work?.admission !== 'admitted' || this.observedAdmissions.has(attempt)) continue;
+      this.observedAdmissions.add(attempt);
+      admitted ||= work.hasLiveObservation(attempt) || !!attempt.instruction;
+    }
+    if (recovery.busy || !canConfirm) return;
+    if (recovery.outcome === 'recovered' && tab?.manualRecoveryRequired) {
+      tab = this.confirmed(tab);
+      save(tab);
+    }
+    if (recoveringCrash) return;
+    if (admitted && !this.subsequentWorkAdmitted) {
+      this.subsequentWorkAdmitted = true;
+      quick.finishRestoration();
+    }
+    if (tab?.manualRecoveryRequired && this.subsequentWorkAdmitted
+      && control.observationFresh && recovery.contextReconciled
+      && recovery.restoredTargetReplaced) save(this.confirmed(tab));
+  }
+
+  captureVerified(tab: RunnerTabRecord | undefined, control: Pick<RunnerControl, 'snapshot' | 'recovery' | 'observationFresh'>) {
+    const { observation } = control.snapshot;
+    const recovery = control.recovery;
+    if (!tab || !observation || !control.observationFresh || recovery.busy
+      || recovery.saved?.reference && !recovery.saved.runMode) return tab;
+    // Fresh settings do not confirm historical work recovery or retire its retained hint.
+    return { ...tab, lastVerified: {
+      target: { ...observation.target }, runMode: observation.run_mode,
+      workflowKind: observation.execution.workflow_kind,
+    } };
+  }
+
   failed(tab: RunnerTabRecord, recoveryPending: boolean, connected: boolean) {
     // An interrupted restoration remains eligible on the next Hub start.
     const retryOnOpen = tab.launchOnOpen && (recoveryPending || this.restored && !connected);
     return { ...tab, launchOnOpen: retryOnOpen, manualRecoveryRequired: true as const };
   }
 
-  capture(notifications: RunnerStatusNotifications, terminal: Terminal, exitCode: number | null,
-    diagnostic: { source: object; text: HubText }, start = 0, truncation = {}) {
+  captureExit(presentation: Pick<RunnerTerminalPresentation, 'notifications' | 'terminal' | 'drained'>,
+    event: PtyExit, diagnostic: FailureDiagnostic, startLine: () => number | undefined,
+    stillOwned: () => boolean, changed: () => void) {
+    const { notifications, terminal } = presentation;
+    const { text } = diagnostic;
+    const retained = !event.error && event.terminationError && typeof text === 'object'
+      ? { ...diagnostic, text: { ...text, values: { ...text.values, diagnostic: event.terminationError } } }
+      : diagnostic;
+    const truncation = {};
+    const capture = () => this.capture(notifications, terminal, event.code, retained, startLine(), truncation);
+    capture();
+    this.failureCapture = presentation.drained().then(() => {
+      this.failureCapture = undefined;
+      if (!stillOwned()) return;
+      capture();
+      changed();
+    });
+  }
+
+  retainConnectionFailure(notifications: RunnerStatusNotifications, terminal: Terminal,
+    diagnostic: FailureDiagnostic, startLine?: number) {
+    notifications.collapse(this.capture(notifications, terminal, null, diagnostic, startLine));
+  }
+
+  private capture(notifications: RunnerStatusNotifications, terminal: Terminal, exitCode: number | null,
+    diagnostic: FailureDiagnostic, start = 0, truncation = {}) {
     const buffer = terminal.buffer.active;
     const lines: string[] = [];
     let remaining = maxOutputCharacters;

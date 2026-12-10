@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { t, tr, useHubTranslation } from './i18n';
 import { isDirectRunMode } from './runnerConfigContract';
-import type { RunnerSession } from './RunnerSessions';
+import type { RunnerSession } from './RunnerSession';
 import type { RunnerQuickConfig } from './RunnerQuickConfig';
 import { QuickSettings } from './QuickSettings';
 

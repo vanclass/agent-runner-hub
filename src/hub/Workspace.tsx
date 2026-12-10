@@ -1,6 +1,6 @@
 import { useHubTranslation, t } from './i18n';
 import type { RunnerView } from './model';
-import type { RunnerSession } from './RunnerSessions';
+import type { RunnerSession } from './RunnerSession';
 import { RunnerTerminal, type FailureActions } from './RunnerTerminal';
 import { HubLogView } from './HubLogView';
 import type { HubLog } from './HubLog';

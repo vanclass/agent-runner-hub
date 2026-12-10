@@ -154,7 +154,7 @@ async function exerciseCoordinatedFits(page, expect) {
   await expect(rows).toContainText('Durable while suspended');
   await expect.poll(async () => (await trace()).filter(item => item.op === 'status').length).toBeGreaterThan(2);
   expect((await trace()).filter(item => item.op === 'recover')).toHaveLength(0);
-  await expect.poll(() => page.evaluate(() => window.__geometry.session.fitting)).toBe(false);
+  await expect.poll(() => page.evaluate(() => window.__geometry.session.geometry.fitting)).toBe(false);
   await page.evaluate(() => {
     const fixture = window.__geometry;
     fixture.allowRecovery = true;
@@ -252,7 +252,7 @@ export function registerPtyViewport({ test, expect, transport, configure, create
     await transport(page, undefined, { work: true, auto: true });
     await page.goto('/');
     const startup = await page.evaluate(async () => {
-      const { RunnerSession } = await import('/src/hub/RunnerSessions.ts');
+      const { RunnerSession } = await import('/src/hub/RunnerSession.ts');
       const session = new RunnerSession({ installationRoot: '/fixture/install' }, () => {});
       const host = document.createElement('div');
       host.style.cssText = 'position:fixed; width:800px; height:400px;';
@@ -379,7 +379,7 @@ export function registerPtyViewport({ test, expect, transport, configure, create
     await transport(page, undefined, { work: true, auto: true });
     await page.goto('/');
     await page.evaluate(async () => {
-      const { RunnerSession } = await import('/src/hub/RunnerSessions.ts');
+      const { RunnerSession } = await import('/src/hub/RunnerSession.ts');
       const session = new RunnerSession({ id: 'geometry-tab', name: 'Geometry', createdOrder: 1,
         installationRoot: '/fixture/install', launchOnOpen: true }, () => {});
       const host = document.createElement('div');

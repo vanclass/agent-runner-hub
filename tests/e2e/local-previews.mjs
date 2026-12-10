@@ -155,7 +155,7 @@ export function registerLocalPreviews({ test, expect, ready, paste, requests, dr
     const result = await page.evaluate(async () => {
       const { RunnerSessions } = await import('/src/hub/RunnerSessions.ts');
       const sessions = new RunnerSessions(), entry = sessions.entry.attachments;
-      const { RunnerSession } = await import('/src/hub/RunnerSessions.ts');
+      const { RunnerSession } = await import('/src/hub/RunnerSession.ts');
       const runner = new RunnerSession({ installationRoot: '/fixture/install' }, () => {});
       const wait = async predicate => { for (let i=0;i<200 && !predicate();i++) await new Promise(r=>setTimeout(r,5)); if(!predicate()) throw Error('preview did not settle'); };
       entry.select(['/fixture/entry.png']); runner.references.select(['/fixture/runner.png']);

@@ -1,5 +1,6 @@
 import type { RunnerObservation } from './runnerControl';
-import type { RunnerSession, RunnerSessions } from './RunnerSessions';
+import type { RunnerSession } from './RunnerSession';
+import type { RunnerSessions } from './RunnerSessions';
 import { issueUserAction, workKey, type WorkAttempt, type WorkSuccess } from './runnerWork';
 import type { DesktopNotification } from './desktopNotifications';
 import type { DispatchNotification } from './notificationDispatch';

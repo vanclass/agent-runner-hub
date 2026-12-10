@@ -4,7 +4,7 @@ export function registerRunnerTabRaces({ test, expect, transport, configure, cre
     for (const dispose of [false, true]) test(`Unsupported presentation allows ${dispose ? 'dispose' : 'close'} without semantic requests`, async ({ page }) => {
       await transport(page, undefined, { auto: true, work: true }); await page.goto('/');
       const result = await page.evaluate(async dispose => {
-        const { RunnerSession } = await import('/src/hub/RunnerSessions.ts');
+        const { RunnerSession } = await import('/src/hub/RunnerSession.ts');
         const native = window.__TAURI_INTERNALS__, original = native.invoke, calls = [];
         native.invoke = async (command, args) => {
           if (command === 'runner_presentation') {
