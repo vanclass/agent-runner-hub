@@ -220,7 +220,7 @@ export function useProjectManagement() {
           live.draining = true;
           void projectRequestsSettled().then(() => Promise.allSettled(live.completions))
             .then(() => { if (!disposed) observer.drain(); });
-        } else receive(notice.workerId, notice.record);
+        } else if (notice.kind === 'event') receive(notice.workerId, notice.record);
       }),
       listen<{ jobId: string }>(projectCancelEvent, ({ payload }) => { if (!disposed) void cancelJob(payload.jobId); }),
     ];

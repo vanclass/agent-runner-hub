@@ -375,6 +375,8 @@
     "registrationUnavailable": "Registration controls are unavailable on this Runner connection.",
     "shutdownUnverified": "Shutdown settlement unverified",
     "noOperations": "No Runner operations",
+    "inspectingSettlement": "Retrieving the Project Update result…",
+    "updateSettlementUnavailable": "The Project Update result from this notification is unavailable.",
     "log": "Management log",
     "resizeLog": "Resize management log",
     "copy": "Copy",

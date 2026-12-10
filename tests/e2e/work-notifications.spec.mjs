@@ -562,6 +562,7 @@ test('Project attention uses the desktop popup and exact operation destination',
       if (command === 'desktop_notifications_open') return window.projectEvent('desktop-notifications-ready');
       if (command === 'plugin:event|emit_to' && args.event === 'desktop-notifications-state') {
         window.projectCards = args.payload.cards;
+        window.projectCardGeneration = args.payload.generation;
         return;
       }
       return invoke(command, args);
@@ -693,6 +694,36 @@ test('Project attention uses the desktop popup and exact operation destination',
     'project-failed.wav', 'project-failed.wav', 'project-failed.wav', 'project-completed.wav',
     'project-request.wav', 'project-failed.wav', 'project-completed.wav',
   ]);
+  const settle = (completed_at, outcome) => page.evaluate(({ completed_at, outcome }) =>
+    window.projectEvent('project-management-event', { kind: 'event', workerId: 1, record: {
+      protocol: 'runner.management.v1', domain: 'project', type: 'event', event: 'project_update_settled',
+      operation_id: 'external-update', operation: 'project_update', project: 'Game',
+      state: outcome === 'failed' ? 'failed' : 'completed', outcome, completed_at,
+    } }), { completed_at, outcome });
+  const completedAt = '2026-12-11T00:00:03+00:00';
+  await settle('2026-12-11T00:00:01+00:00', 'failed');
+  await settle('2026-12-11T00:00:02+00:00', 'success');
+  await settle(completedAt, 'success');
+  await settle(completedAt, 'success');
+  await settle('2026-12-11T00:00:04+00:00', 'unchanged');
+  await settle('2026-12-11T00:00:05+00:00', 'cancelled');
+  await expect.poll(async () => (await cards()).map(card => card.marker).sort()).toEqual(['failed', 'idle', 'idle']);
+  expect(await page.evaluate(() => window.projectSounds.slice(7))).toEqual([
+    'project-failed.wav', 'project-completed.wav', 'project-completed.wav',
+  ]);
+  await page.evaluate(completedAt => window.projectEvent('desktop-notification-clicked', {
+    id: JSON.stringify(['project', JSON.stringify(['external-update', completedAt, 'success'])]),
+    generation: window.projectCardGeneration, intent: 'execute',
+  }), completedAt);
+  await expect.poll(() => page.evaluate(() => window.openedProject))
+    .toEqual({ page: 'operations', operationId: 'external-update', completedAt });
+  await page.evaluate(() => window.projectEvent('project-management-event', {
+    kind: 'update_watch_failure', workerId: 1, detail: 'Runner closed (exit 5)',
+  }));
+  await expect.poll(() => page.evaluate(() => window.__nativeFixture.logRecords
+    .find(record => record.operation === 'watch-project-updates'))).toMatchObject({
+    actual: 'Runner closed  exit 5', code: 'PROJECT_MANAGEMENT_UPDATE_WATCH_FAILED',
+  });
 });
 
 test('Task Run requests require independent attention during merge and repair', async ({ page }) => {

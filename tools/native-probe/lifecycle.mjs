@@ -146,7 +146,9 @@ export async function executeCase(spec, environment, resources) {
     }
     evidence.stage = 'assertions';
     evidence.observations = await testCase.run(browser, focusRequired
-      ? Object.freeze({ pid: owner.pid, hwnd: evidence.stages.initial.hwnd })
+      ? Object.freeze({ pid: owner.pid, hwnd: evidence.stages.initial.hwnd,
+        snapshot: () => owner.request('snapshot'),
+        closeMain: () => owner.request('close-main', { hwnd: evidence.stages.initial.hwnd }) })
       : testCase.concurrent ? Object.freeze({ openPeer, snapshot: () => owner.request('snapshot') }) : undefined);
     if (testCase.afterRestart) {
       if (testCase.presentation === 'background') {

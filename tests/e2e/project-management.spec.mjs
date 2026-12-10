@@ -1129,6 +1129,30 @@ test('shows only the latest durable record and reuses its outcome details', asyn
     .map(([, params]) => params.operation_id))).toEqual(['failed-apply', 'published']);
 });
 
+test('opens the exact Update settlement and never shows a later retry for an older popup', async ({ page }) => {
+  const completedAt = '2026-12-11T00:00:02+00:00';
+  await openManagement(page);
+  const open = timestamp => page.evaluate(({ timestamp, completedAt }) => {
+    if (!window.managementFixture.activity.length) {
+      window.managementFixture.activity.push({
+        request_id: 'live-update', project: 'Game', operation: 'project_update', state: 'completed',
+        terminal: true, completed_at: completedAt, detail: { outcome: 'success' },
+      });
+    }
+    window.managementFixture.navigateTo({ page: 'operations', operationId: 'live-update', completedAt: timestamp });
+  }, { timestamp, completedAt });
+  const detail = page.locator('.project-operation-screen');
+  await open('2026-12-11T00:00:01+00:00');
+  await expect(detail).toContainText('The Project Update result from this notification is unavailable.');
+  await expect(page.locator('[data-log-operation="live-update"]')).toHaveCount(0);
+  await open(completedAt);
+  await expect(detail.locator('[data-operation-id="live-update"]')).toHaveAttribute('data-operation-outcome', 'success');
+  await expect(page.locator('[data-log-operation="live-update"]')).toBeVisible();
+  expect(await projectedResults(page)).toEqual([]);
+  expect(await page.evaluate(() => window.managementFixture.requests.filter(([method]) => method === 'operations.get')
+    .map(([, params]) => params.operation_id))).toEqual(['live-update']);
+});
+
 test('observes the exact interrupted Update and shows its continuation without replay', async ({ page }) => {
   await openManagement(page, false, false, undefined, [{
     request_id: 'update-1', sequence: 1, project: 'Game', operation: 'project_update',

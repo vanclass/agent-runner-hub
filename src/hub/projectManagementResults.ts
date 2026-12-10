@@ -1,11 +1,12 @@
 import { t, type HubText, type MessageKey } from './i18n';
 import type { HubEvent } from './HubLog';
-import type { Json, Operation } from './projectManagement';
+import type { Json, Operation, ProjectUpdateSettlement } from './projectManagement';
 import type { ProjectOperationAttempt, ProjectRequestIssue } from './ProjectOperationObservation';
 
-export type ProjectEffect = 'create' | 'link' | 'unlink' | 'settings' | 'publication_retry';
+export type ProjectEffect = 'create' | 'link' | 'unlink' | 'settings' | 'publication_retry' | 'project_update';
 export type ProjectResult = {
   operationId: string; effect: ProjectEffect; project: string; outcome: string;
+  completedAt?: string;
   code?: string; guidance?: string; cause?: string; presentationCode?: string;
 };
 type ProjectRequestResult = Omit<ProjectResult, 'operationId'> & { requestNoticeId: string };
@@ -23,6 +24,19 @@ const safeProject = (value: unknown): value is string =>
   typeof value === 'string' && /^[\p{L}\p{N}_. /-]{1,256}$/u.test(value);
 const safeCode = (code?: string) => code && /^[A-Z][A-Z0-9_]{0,127}$/.test(code) ? code : undefined;
 const causeText = (cause: Json | undefined) => typeof cause === 'string' ? cause : undefined;
+
+export function liveProjectUpdateResult(event: ProjectUpdateSettlement): ProjectResult | undefined {
+  if (event.event !== 'project_update_settled' || event.operation !== 'project_update' ||
+      !event.operation_id || !event.completed_at || !event.state ||
+      !['success', 'unchanged', 'failed', 'cancelled', 'partial', 'unverified', 'rejected'].includes(event.outcome)) return;
+  const diagnostic = event.diagnostic;
+  return {
+    operationId: event.operation_id, completedAt: event.completed_at, effect: event.operation, outcome: event.outcome,
+    project: safeProject(event.project) ? event.project : '', code: safeCode(diagnostic?.failure_code),
+    guidance: causeText(diagnostic?.recommended_next_action),
+    cause: diagnostic?.failure_reason ?? causeText(diagnostic?.actual_result),
+  };
+}
 
 export function projectUpdate(attempts: Iterable<ProjectOperationAttempt>, drained: boolean,
   issues: Iterable<ProjectRequestIssue>, jobs: ProjectJobRow[]): ProjectUpdate {
@@ -106,7 +120,8 @@ export function registrationExecutionResult(attempt?: ProjectOperationAttempt) {
 
 export const projectFailure = (outcome: string) => ['failed', 'rejected', 'blocked', 'partial', 'unverified'].includes(outcome);
 export const projectResultKey = (result: ProjectResult | ProjectRequestResult) => 'requestNoticeId' in result
-  ? result.requestNoticeId : JSON.stringify([result.operationId, result.outcome]);
+  ? result.requestNoticeId : JSON.stringify(result.completedAt
+    ? [result.operationId, result.completedAt, result.outcome] : [result.operationId, result.outcome]);
 export function projectLogEvent(result: ProjectResult | ProjectRequestResult): HubEvent {
   return { component: 'project', operation: result.effect, runner: '', target: result.project,
     expected: 'requestNoticeId' in result ? 'request-admission' : 'confirmed-outcome',
@@ -116,7 +131,7 @@ export function projectLogEvent(result: ProjectResult | ProjectRequestResult): H
 export const effects: Record<ProjectEffect, MessageKey> = {
   create: 'project.effectCreate', link: 'project.effectLink',
   unlink: 'project.effectUnlink', settings: 'project.effectSettings',
-  publication_retry: 'project.effectRetry',
+  publication_retry: 'project.effectRetry', project_update: 'project.effectUpdate',
 };
 const outcomes: Record<string, MessageKey> = {
   unchanged: 'project.unchanged', failed: 'project.failed', blocked: 'project.blocked',

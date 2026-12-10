@@ -3,9 +3,10 @@ import { emitTo, listen } from '@tauri-apps/api/event';
 import { captureProjectResults } from './HubLogCapture';
 import type { HubLog } from './HubLog';
 import type { DispatchNotification } from './notificationDispatch';
-import { managementWindow, projectManagementAvailable, projectOperationId, type ManagementDestination } from './projectManagement';
-import { effects, projectCancelEvent, projectFailure, projectResultKey, projectResultText, projectUpdateEvent,
-  type ProjectAttention, type ProjectUpdate } from './projectManagementResults';
+import { managementWindow, projectManagementAvailable, projectOperationId, subscribeProjectManagement,
+  type ManagementDestination, type ProjectUpdateSettlement } from './projectManagement';
+import { effects, liveProjectUpdateResult, projectCancelEvent, projectFailure, projectResultKey, projectResultText,
+  projectUpdateEvent, type ProjectAttention, type ProjectResult, type ProjectUpdate } from './projectManagementResults';
 import type { DesktopNotificationQueue } from './desktopNotifications';
 import { errorText, msg, t, tr } from './i18n';
 import type { ReviseHubOperation } from './HubOperations';
@@ -30,7 +31,7 @@ export function useHubProjectManagement(log: HubLog, dispatch: DispatchNotificat
   const openNotice = useCallback(async (item: ProjectAttention) => {
     await navigation.current('requestNoticeId' in item
       ? { page: 'diagnostic', requestNoticeId: item.requestNoticeId }
-      : { page: 'operations', operationId: item.operationId });
+      : { page: 'operations', operationId: item.operationId, completedAt: item.completedAt });
     dismissNotice(item.identity);
     if (attention.current.delete(item.identity)) {
       setStatus(current => ({ ...current, attention: [...attention.current.values()] }));
@@ -45,6 +46,33 @@ export function useHubProjectManagement(log: HubLog, dispatch: DispatchNotificat
     if (!projectManagementAvailable()) return;
     let disposed = false;
     const target = { target: { kind: 'WebviewWindow', label: 'main' } } as const;
+    function notify(item: ProjectAttention) {
+      if (delivered.current.has(item.identity)) return;
+      delivered.current.add(item.identity);
+      const success = item.outcome === 'success';
+      if (!success) attention.current.set(item.identity, item);
+      dispatch({ sound: success ? 'projectCompleted' : item.outcome === 'required' ? 'projectRequest' : 'projectFailed',
+        popup: { id: notificationId(item.identity), source: 'project-management', completedAt: Date.now(), content: () => ({
+        heading: t('project.title'), title: projectResultText(item.effect, item.project, item.outcome),
+        context: item.guidance || item.cause || item.code || item.presentationCode,
+        marker: success ? 'idle' : item.outcome === 'unverified' ? 'unknown'
+          : ['required', 'partial'].includes(item.outcome) ? 'attention' : 'failed',
+      }), async onClick({ report }) {
+        try {
+          await openNotice(item);
+          return { outcome: 'completed' };
+        } catch (error) {
+          report({ operation: 'project-navigation', code: 'WORK_POPUP_PROJECT_NAVIGATION_FAILED', cause: tr(errorText(error)) });
+          return { outcome: 'failed', reason: 'projectFailed' };
+        }
+      } } });
+    }
+    function acceptResult(result: ProjectResult) {
+      capture(result);
+      if (result.outcome === 'success' || projectFailure(result.outcome)) {
+        notify({ ...result, identity: projectResultKey(result) });
+      }
+    }
     const subscription = listen<ProjectUpdate>(projectUpdateEvent, ({ payload }) => {
         if (disposed) return;
         drain.current.opened = true;
@@ -71,27 +99,6 @@ export function useHubProjectManagement(log: HubLog, dispatch: DispatchNotificat
         }
         for (const id of rows.current.keys()) if (!latest.has(id)) revise(id, () => undefined);
         rows.current = latest;
-        function notify(item: ProjectAttention) {
-          if (delivered.current.has(item.identity)) return;
-          delivered.current.add(item.identity);
-          const success = item.outcome === 'success';
-          if (!success) attention.current.set(item.identity, item);
-          dispatch({ sound: success ? 'projectCompleted' : item.outcome === 'required' ? 'projectRequest' : 'projectFailed',
-            popup: { id: notificationId(item.identity), source: 'project-management', completedAt: Date.now(), content: () => ({
-            heading: t('project.title'), title: projectResultText(item.effect, item.project, item.outcome),
-            context: item.guidance || item.cause || item.code || item.presentationCode,
-            marker: success ? 'idle' : item.outcome === 'unverified' ? 'unknown'
-              : ['required', 'partial'].includes(item.outcome) ? 'attention' : 'failed',
-          }), async onClick({ report }) {
-            try {
-              await openNotice(item);
-              return { outcome: 'completed' };
-            } catch (error) {
-              report({ operation: 'project-navigation', code: 'WORK_POPUP_PROJECT_NAVIGATION_FAILED', cause: tr(errorText(error)) });
-              return { outcome: 'failed', reason: 'projectFailed' };
-            }
-          } } });
-        }
         const waiting = new Set(payload.requests.map(item => item.identity));
         const requestFailures = new Set(payload.requestFailures.map(item => item.requestNoticeId));
         for (const item of attention.current.values()) {
@@ -101,12 +108,7 @@ export function useHubProjectManagement(log: HubLog, dispatch: DispatchNotificat
             dismissNotice(item.identity);
           }
         }
-        for (const result of payload.results) {
-          capture(result);
-          if (result.outcome === 'success' || projectFailure(result.outcome)) {
-            notify({ ...result, identity: projectResultKey(result) });
-          }
-        }
+        payload.results.forEach(acceptResult);
         for (const failure of payload.requestFailures) {
           capture(failure);
           notify({ ...failure, identity: failure.requestNoticeId });
@@ -118,12 +120,28 @@ export function useHubProjectManagement(log: HubLog, dispatch: DispatchNotificat
           drain.current.resolve?.();
         }
       }, target);
-    void subscription.catch(() => {});
+    const live = subscribeProjectManagement<ProjectUpdateSettlement>(notice => {
+      if (disposed) return;
+      if (notice.kind === 'update_watch_failure') {
+        void log.record({ component: 'project', operation: 'watch-project-updates', runner: '', target: '',
+          expected: 'watching', actual: notice.detail.replace(/[^a-zA-Z0-9._:/ -]/g, ' ').trim().slice(0, 256),
+          code: 'PROJECT_MANAGEMENT_UPDATE_WATCH_FAILED',
+          nextAction: 'inspect-project-management-log' });
+      } else if (notice.kind === 'event') {
+        const result = liveProjectUpdateResult(notice.record);
+        if (!result) return;
+        acceptResult(result);
+        if (projectFailure(result.outcome)) {
+          setStatus(current => ({ ...current, attention: [...attention.current.values()] }));
+        }
+      }
+    });
+    for (const pending of [subscription, live]) void pending.catch(() => {});
     return () => {
       disposed = true;
-      void subscription.then(stop => stop()).catch(() => {});
+      for (const pending of [subscription, live]) void pending.then(stop => stop()).catch(() => {});
     };
-  }, [capture, dismissNotice, openNotice, dispatch, revise]);
+  }, [capture, dismissNotice, openNotice, dispatch, revise, log]);
   const settle = useCallback(async (stopped: boolean | null | undefined) => {
     if (!projectManagementAvailable()) return;
     if (!drain.current.opened) return;

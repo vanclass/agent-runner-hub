@@ -3,7 +3,7 @@
 // observe executes after verified nonactivating display. A background case must
 // stay hidden; displayed cases may be ordered behind the active app at startup.
 // Callbacks never authorize desktop input. Windows focus-required cases opt into a
-// separate staged build; run receives only the owned PID/HWND, and settle must
+// separate staged build; run receives the owned window and its bounded lifecycle actions, and settle must
 // verify input and any submitted authority before native teardown. Use Computer Use.
 export class BlockedPrerequisite extends Error {}
 export class UnverifiedObservation extends Error {}

@@ -28,6 +28,8 @@ export function ProjectManagement() {
   const [destination, setDestination] = useState<ManagementDestination>();
   const [diagnosticId, setDiagnosticId] = useState<string>();
   const [operationId, setOperationId] = useState<string>();
+  const [settlement, setSettlement] = useState<{ id: string; completedAt: string }>();
+  const [inspectedSettlement, setInspectedSettlement] = useState<typeof settlement>();
   const [logShown, setLogShown] = useState(false);
   const published = useRef('');
   const diagnostics = useRef<HTMLElement>(null);
@@ -36,7 +38,8 @@ export function ProjectManagement() {
   const canRegister = page !== 'management' && model.canRegister(page);
   const title = t(page === 'management' ? 'project.title' : registrationLabels[page]);
   const requestIssue = diagnosticId ? model.observer.requestIssues.get(diagnosticId) : undefined;
-  const detail = operationId ? model.observer.attempts.get(operationId) : undefined;
+  const detail = operationId ? settlement ? model.observer.settlement(operationId, settlement.completedAt)
+    : model.observer.attempts.get(operationId) : undefined;
   const operations = [...model.observer.attempts.values()];
   const registration = page === 'management' ? undefined : model.registrations[page];
   const registrationRefreshing = page !== 'management' && model.registrationRefreshing[page];
@@ -65,12 +68,22 @@ export function ProjectManagement() {
     ? (settingsOperation ? model.observer.attempts.get(settingsOperation) : undefined)
     : (registration ? model.observer.registrationLog(registration) : interrupted);
 
-  function openDetails(id: string, showLog = false) {
+  function openDetails(id: string, showLog = false, completedAt?: string) {
     setOperationId(id);
+    setSettlement(completedAt ? { id, completedAt } : undefined);
     setLogShown(showLog);
     const attempt = model.observer.attempts.get(id);
-    if (connected && model.canInspect(id) && attempt && !attempt.detailed) void model.observer.fillLatest(id);
+    if (!completedAt && connected && model.canInspect(id) && attempt && !attempt.detailed) void model.observer.fillLatest(id);
   }
+
+  useEffect(() => {
+    if (!operationId || !settlement) return;
+    let current = true;
+    void model.observer.inspect(settlement.id, settlement.completedAt).then(() => {
+      if (current) setInspectedSettlement(settlement);
+    });
+    return () => { current = false; };
+  }, [model.observer, operationId, settlement]);
 
   useEffect(() => {
     if (!projectManagementAvailable()) return;
@@ -119,7 +132,7 @@ export function ProjectManagement() {
       const attempt = id ? model.observer.attempts.get(id) : undefined;
       if (attempt?.binding?.entryPoint) setPage(attempt.binding.entryPoint);
       else showDraft(attempt?.binding?.draftId ?? attempt?.operation.draft_id, attempt?.workerId);
-      if (id) openDetails(id, true);
+      if (id) openDetails(id, true, destination.completedAt);
     } else if (destination.page === 'management' || registrationEntries.includes(destination.page)) {
       setPage(destination.page);
       if (destination.page !== 'management') {
@@ -204,7 +217,9 @@ export function ProjectManagement() {
         openLog={() => setLogShown(true)}
         disabled={!connected || !model.canInspect(operationId)}
         inspect={() => void model.inspect(operationId)} cancel={() => void model.cancel(operationId)} /></ul>
-        : <p role="status">{t('project.noOperations')}</p>}
+        : <p role="status">{t(!settlement ? 'project.noOperations'
+          : inspectedSettlement === settlement
+            ? 'project.updateSettlementUnavailable' : 'project.inspectingSettlement')}</p>}
     </section>}
     {showingRequest && <section className="management-content project-operation-screen"
       data-request-diagnostic={registrationRequest.id}>

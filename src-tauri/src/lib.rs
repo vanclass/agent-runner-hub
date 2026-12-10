@@ -76,6 +76,8 @@ pub fn run() {
         }
         let builder = desktop_terminal::configure(builder).setup(move |app| {
             use tauri::Manager;
+            #[cfg(windows)]
+            project_management::bind_notices(app.handle());
             let root = app.path().app_local_data_dir()?;
             let instance = hub_instance::Instance::new(&root)?;
             let persistent_root = (!instance.is_transient()).then_some(root.as_path());

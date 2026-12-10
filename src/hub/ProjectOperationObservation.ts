@@ -21,7 +21,6 @@ export type ProjectOperationAttempt = {
   events: ManagementEvent[];
   binding?: Binding;
   responseBound?: boolean;
-  querying?: Promise<void>;
   settled?: string;
   requirement?: ManagementEvent;
   detailed?: boolean;
@@ -32,6 +31,7 @@ export class ProjectOperationObservation {
   readonly attempts = new Map<string, ProjectOperationAttempt>();
   readonly requestIssues = new Map<string, ProjectRequestIssue>();
   private readonly uncertainRequests = new Map<string, ExecutionRequest>();
+  private readonly inspections = new Map<string, Promise<void>>();
   private requestSequence = 0;
   private drained = false;
   get streamDrained() { return this.drained; }
@@ -139,6 +139,14 @@ export class ProjectOperationObservation {
     for (const item of items) {
       const { key, worker } = identity(item);
       const attempt = this.ensure(key, item.request_id, item.operation, item.project, worker);
+      if (item.operation === 'project_update') {
+        if (!attempt.detailed || attempt.operation.completed_at !== item.completed_at) {
+          attempt.operation = item;
+          attempt.detailed = false;
+          attempt.detailRequested = false;
+        }
+        continue;
+      }
       if (worker === undefined && attempt.operation.terminal && !item.terminal) {
         void this.inspect(key);
         continue;
@@ -155,7 +163,7 @@ export class ProjectOperationObservation {
       } else {
         attempt.operation = { ...item, ...previous };
       }
-      if (!attempt.detailed && !attempt.querying) attempt.detailRequested = false;
+      if (!attempt.detailed && !this.inspections.has(key)) attempt.detailRequested = false;
       const matches = this.matchingRequests(key, item.draft_id, item.action, worker);
       if (matches.length === 1 && candidates.get(matches[0])?.length === 1) {
         this.admitRequest(matches[0], key);
@@ -271,12 +279,13 @@ export class ProjectOperationObservation {
   private keep(attempt: ProjectOperationAttempt, item: Operation, exactObservation = false) {
     const reopened = attempt.operation.terminal && !item.terminal;
     if (reopened && !exactObservation) return;
-    if (reopened) {
+    const newSettlement = item.operation === 'project_update' && item.completed_at !== attempt.operation.completed_at;
+    if (reopened || newSettlement) {
       attempt.detailRequested = false;
       attempt.events = [];
     }
     attempt.detailed = true;
-    attempt.operation = { ...(reopened ? {} : attempt.operation), ...item,
+    attempt.operation = { ...(reopened || newSettlement ? {} : attempt.operation), ...item,
       project: item.project ?? attempt.operation.project ?? attempt.binding?.project };
     this.finish(attempt);
   }
@@ -300,35 +309,46 @@ export class ProjectOperationObservation {
     return this.fillLatest(id);
   }
 
-  inspect(id: string) {
+  settlement(id: string, completedAt: string) {
     const attempt = this.attempts.get(id);
-    if (!attempt) return Promise.resolve();
+    if (attempt?.detailed && attempt.operation.operation === 'project_update' &&
+        attempt.operation.terminal && attempt.operation.completed_at === completedAt) return attempt;
+  }
+
+  inspect(id: string, completedAt?: string) {
+    const attempt = this.attempts.get(id);
+    if (completedAt ? this.settlement(id, completedAt) : !attempt) return Promise.resolve();
     // Active reads are supplied by the native assignment. Registration receipts are process-local.
-    if (id !== attempt.operation.request_id || attempt.binding?.jobId &&
-        !attempt.operation.terminal && attempt.operation.outcome !== 'unverified') return Promise.resolve();
-    if (attempt.querying) return attempt.querying;
-    const eventRevision = attempt.eventRevision;
-    attempt.querying = (async () => {
+    if (attempt && (id !== attempt.operation.request_id || attempt.binding?.jobId &&
+        !attempt.operation.terminal && attempt.operation.outcome !== 'unverified')) return Promise.resolve();
+    const pending = this.inspections.get(id);
+    if (pending) return pending;
+    const eventRevision = attempt?.eventRevision;
+    const inspection = (async () => {
       try {
-        const operationId = projectOperationId(attempt.binding?.jobId ?? 'history:' + id);
+        const operationId = projectOperationId(attempt?.binding?.jobId ?? 'history:' + id);
         const reply = await managementRequest<{ operation: Operation }>('operations.get', { operation_id: id },
           undefined, undefined, undefined, { operationId });
-        if (attempt.eventRevision !== eventRevision) return;
+        const current = this.attempts.get(id);
+        if (current?.eventRevision !== eventRevision) return;
         const item = reply.result?.operation;
-        if (item && this.matches(id, item, attempt.binding?.draftId)) {
-          if (item.terminal) attempt.detailRequested = true;
-          this.keep(attempt, item, true);
+        if (item && this.matches(id, item, current?.binding?.draftId) &&
+            (!completedAt || item.operation === 'project_update')) {
+          const observed = current ?? this.ensure(id, id, item.operation, item.project);
+          this.keep(observed, item, true);
+          if (item.terminal) observed.detailRequested = true;
         } else if (reply.diagnostic?.failure_code === 'PROJECT_MANAGEMENT_OPERATION_UNKNOWN') {
-          this.uncertain(attempt, reply.diagnostic);
+          if (current) this.uncertain(current, reply.diagnostic);
         } else this.failed(reply.diagnostic?.failure_code ?? reply.outcome);
         this.changed();
       } catch (error) {
         this.failed(error);
       } finally {
-        attempt.querying = undefined;
+        this.inspections.delete(id);
       }
     })();
-    return attempt.querying;
+    this.inspections.set(id, inspection);
+    return inspection;
   }
 
   private uncertain(attempt: ProjectOperationAttempt, diagnostic?: Diagnostic) {

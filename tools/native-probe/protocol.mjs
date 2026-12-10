@@ -30,8 +30,8 @@ export async function startProtocol(executable, args, options, budgetMs) {
       pending.push({ resolve: v => { clearTimeout(timer); resolve(v); }, reject: e => { clearTimeout(timer); reject(e); } });
     });
   }
-  async function request(action) {
-    child.stdin.write(JSON.stringify({ action }) + '\n');
+  async function request(action, params = {}) {
+    child.stdin.write(JSON.stringify({ ...params, action }) + '\n');
     const response = await next();
     if (response.error) throw response.kind === 'blocked'
       ? new BlockedPrerequisite(response.error) : new Error(response.error);

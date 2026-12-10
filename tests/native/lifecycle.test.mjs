@@ -16,9 +16,10 @@ function fixture(overrides = {}) {
     async execute() { calls.push('request-exit'); },
   };
   const owner = { pid: 123,
-    async request(action) {
+    async request(action, params) {
       calls.push(action);
       if (action === 'show') { visible = true; return shown; }
+      if (action === 'close-main') { assert.deepEqual(params, { hwnd: 42 }); visible = false; }
       if (action === 'listener') return { ...hidden, listeners: [{ address: '127.0.0.1', port: 1234 }] };
       return visible ? shown : hidden;
     },
@@ -209,12 +210,16 @@ test('focus-required mode stays nonactivating until ready and settles before dri
   const f = fixture();
   let active = false;
   const request = f.owner.request;
-  f.owner.request = async action => ({ ...await request(action), activationObserved: active });
+  f.owner.request = async (action, params) => ({ ...await request(action, params), activationObserved: active });
   const result = await executeCase({ ...spec('focus', f.calls, 'focus-required'),
     async run(browser, target) {
       assert.equal(browser, f.browser);
-      assert.deepEqual(target, { pid: 123, hwnd: 42 });
+      assert.equal(target.pid, 123);
+      assert.equal(target.hwnd, 42);
       assert.ok(f.calls.indexOf('focus:ready') < f.calls.indexOf('show'));
+      assert.equal((await target.snapshot()).visible, true);
+      await target.closeMain();
+      assert.equal((await target.snapshot()).visible, false);
       active = true;
       return { input: 'fixture only' };
     },

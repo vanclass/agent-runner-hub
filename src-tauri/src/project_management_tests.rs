@@ -40,7 +40,7 @@ emit(type='event', event='completion', domain='project', operation_id='operation
     let records: Vec<_> = observed.try_iter().filter_map(|event| match event {
         Notice::Event { record } => Some(record),
         Notice::Failure { failure } => panic!("unexpected failure: {failure:?}"),
-        Notice::Drained => None,
+        Notice::Drained | Notice::UpdateWatchFailure { .. } => None,
     }).collect();
     assert_eq!(records.len(), 3);
     assert_eq!(records[0]["sequence"], 0);

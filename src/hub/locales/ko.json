@@ -375,6 +375,8 @@
     "registrationUnavailable": "현재 Runner 연결에서는 등록 기능을 사용할 수 없습니다.",
     "shutdownUnverified": "종료 상태를 확인할 수 없음",
     "noOperations": "Runner 작업 없음",
+    "inspectingSettlement": "프로젝트 업데이트 결과를 확인하는 중…",
+    "updateSettlementUnavailable": "이 알림에 해당하는 프로젝트 업데이트 결과를 확인할 수 없습니다.",
     "log": "관리 로그",
     "resizeLog": "관리 로그 크기 조정",
     "copy": "복사",

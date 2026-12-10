@@ -16,6 +16,7 @@ public static class ProbeWindows {
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint p);
   [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr l);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll", SetLastError=true)] public static extern bool PostMessage(IntPtr h, uint message, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out Rect rect);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder text, int count);
@@ -96,6 +97,13 @@ try {
           throw "Nonactivating placement failed: $([Runtime.InteropServices.Marshal]::GetLastWin32Error())"
         }
         $state = Snapshot
+      } elseif ($request.action -eq 'close-main') {
+        if (-not $state.hwnd -or -not $state.visible -or $state.hwnd -ne $request.hwnd) {
+          throw 'Expected the same visible owned main window for native Close'
+        }
+        if (-not [ProbeWindows]::PostMessage([IntPtr]$state.hwnd, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)) {
+          throw "Native Close dispatch failed: $([Runtime.InteropServices.Marshal]::GetLastWin32Error())"
+        }
       } elseif ($request.action -eq 'listener') {
         $listeners = @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object { $_.OwningProcess -eq $owned.Id })
         $state.listeners = @($listeners | ForEach-Object { @{ address=$_.LocalAddress; port=$_.LocalPort } })

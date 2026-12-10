@@ -1803,8 +1803,12 @@ export function projectManagementCase(installed, isolated = true, partial = fals
         await browser.closeWindow();
         await waitForSettings(browser, async () => !await visible(browser), 'Project Management did not hide');
         await browser.switchToWindow('main');
-        await browser.closeWindow();
-        await hub.wait(async () => !await visible(browser), 'Hub did not hide to tray');
+        await context.closeMain();
+        await hub.wait(async () => {
+          const state = await context.snapshot();
+          assert.equal(state.hwnd, context.hwnd);
+          return !state.visible;
+        }, 'Native Close did not hide the Hub to tray');
         await hub.settings.edit('language', 'ko');
         await browser.switchToWindow(label);
         await clickEntry('apply');

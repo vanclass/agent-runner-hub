@@ -51,6 +51,11 @@ export function formatHubRecord(record: HubEvent) {
       message: [t('project.title'), t('project.shutdownUnverified')].join(' · ') };
   }
   if (record.component === 'project') {
+    if (record.operation === 'watch-project-updates') {
+      return { category: t('hubLog.categories.project'), tone: 'failure',
+        message: [t('project.effectUpdate'), t('hubLog.events.connection'), t('project.failed'), record.actual]
+          .filter(Boolean).join(' · ') };
+    }
     const project = /^[\p{L}\p{N}_. /-]{1,256}$/u.test(record.target) ? record.target : '';
     return { category: t('hubLog.categories.project'), message: projectResultText(record.operation, project, record.actual),
       tone: record.actual === 'success' ? 'success' : ['unverified', 'partial'].includes(record.actual) ? 'warning'

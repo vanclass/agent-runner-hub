@@ -98,8 +98,9 @@ stay unfocusable. No Cargo feature, dependency graph or production IPC is added.
 [`lifecycle.mjs`](../../tools/native-probe/lifecycle.mjs)
 orders process/listener readiness, driver connection, case readiness/actions,
 presentation/observation and driver/process/profile settlement. Focus-required
-cases finish readiness and nonactivating placement before `run(browser, {pid, hwnd})`;
-only existing Computer Use authority may acquire focus or send native input.
+cases finish readiness and nonactivating placement before providing the owned PID and HWND.
+The Windows owner can post a native Close request to that exact main HWND and independently
+observe visibility afterward. Computer Use owns focus acquisition and trusted keyboard or pointer input.
 The case's mandatory `settle(browser)` must verify input release and any submitted
 Discussion authority before driver deletion. Failure preserves driver/process/profile
 resources and records a non-pass result. Ordinary no-activation assertions remain

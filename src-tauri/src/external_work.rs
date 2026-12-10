@@ -15,6 +15,8 @@ pub(crate) use observation::Presentation;
 pub(crate) use worker::{Active, Completion, Job, JobKey, LeaseChange, Observed, Request, Update};
 
 type WorkerId = u32;
+const WATCH_UPDATES: &str = "project.operations.watch_updates";
+pub(super) const UPDATE_SETTLED: &str = "project_update_settled";
 
 #[derive(Default)]
 pub(crate) struct ExternalWorkManager {
@@ -39,6 +41,7 @@ struct Schedule {
     closed: bool,
     shutdown_problem: Option<String>,
     observer: Option<Channel<serde_json::Value>>,
+    update_watcher: Option<WorkerId>,
 }
 
 struct Slot {
@@ -47,6 +50,7 @@ struct Slot {
     lost: bool,
     leases: HashSet<String>,
     surplus: bool,
+    supports_update_watch: bool,
 }
 
 impl Slot {
@@ -100,7 +104,7 @@ impl Schedule {
             self.sequence += 1;
             let id = self.sequence;
             self.workers.insert(id, Slot { phase: Phase::Starting, connection: None, lost: false,
-                leases: HashSet::new(), surplus: false });
+                leases: HashSet::new(), surplus: false, supports_update_watch: false });
             (id, installation.clone())
         }).collect()
     }
@@ -166,6 +170,33 @@ impl ExternalWorkManager {
     fn emit_project(&self, worker: Option<WorkerId>, notice: Notice) {
         let sink = self.project_notices.lock().unwrap().clone();
         if let Some(sink) = sink { sink(worker, notice); }
+    }
+
+    fn watch_project_updates(self: &Arc<Self>) {
+        let (id, connection) = {
+            let mut state = self.schedule.lock().unwrap();
+            if state.closed || state.update_watcher.is_some() { return; }
+            let Some((&id, slot)) = state.workers.iter().find(|(_, slot)|
+                slot.supports_update_watch && slot.accepts_affinity()) else { return };
+            let connection = slot.connection.as_ref().unwrap().clone();
+            state.update_watcher = Some(id);
+            (id, connection)
+        };
+        let owner = self.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let detail = match connection.request(WATCH_UPDATES.into(), serde_json::json!({})) {
+                Ok(reply) if reply["outcome"] == "success" && reply["result"]["watching"] == true => return,
+                Ok(reply) => reply["diagnostic"]["failure_code"].as_str().filter(|code|
+                    code.len() <= 128 && code.bytes().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'_'))
+                    .unwrap_or("Runner did not confirm the Project Update subscription").to_owned(),
+                Err(failure) => failure.detail().to_owned(),
+            };
+            let state = owner.schedule.lock().unwrap();
+            if !state.closed && state.update_watcher == Some(id) && state.workers[&id].accepts_affinity() {
+                drop(state);
+                owner.emit_project(Some(id), Notice::UpdateWatchFailure { detail });
+            }
+        });
     }
 
     pub(crate) fn remember_installation(&self, value: Installation) {
@@ -308,13 +339,25 @@ impl ExternalWorkManager {
                 if let Phase::Assigned(job) = &slot.phase { job.connection_ended(); }
                 let affected_project = !slot.leases.is_empty() ||
                     matches!(&slot.phase, Phase::Assigned(job) if job.request.method.starts_with("project."));
+                let watching = !state.closed && state.update_watcher == Some(id) &&
+                    !matches!(state.workers[&id].phase, Phase::Retiring);
                 let affinities = state.remove_unavailable_affinities();
                 state.finish_removed(affinities, affinity_failure());
                 drop(state);
                 self.changed.notify_all();
                 if affected_project { self.emit_project(Some(id), Notice::Failure { failure: failure.clone() }); }
+                if watching {
+                    self.emit_project(Some(id), Notice::UpdateWatchFailure { detail: failure.detail().to_owned() });
+                }
             }
             Notice::Event { record } => {
+                if record["domain"] == "project" && record["event"] == UPDATE_SETTLED {
+                    let watching = !slot.lost && !matches!(slot.phase, Phase::Retiring) &&
+                        !state.closed && state.update_watcher == Some(id);
+                    drop(state);
+                    if watching { self.emit_project(Some(id), Notice::Event { record }); }
+                    return;
+                }
                 let job = match &slot.phase { Phase::Assigned(job) => Some(job.clone()), _ => None };
                 drop(state);
                 if let Some(job) = job { job.event(record.clone()); }
@@ -323,6 +366,7 @@ impl ExternalWorkManager {
             Notice::Drained => {
                 if let Phase::Assigned(job) = &slot.phase { job.connection_ended(); }
             }
+            Notice::UpdateWatchFailure { .. } => {}
         }
     }
 
@@ -364,12 +408,17 @@ impl ExternalWorkManager {
         state.closed || matches!(state.workers[&id].phase, Phase::Retiring)
     }
 
-    fn serve(&self, id: WorkerId, connection: &Connection, methods: &[String]) {
+    fn serve(self: &Arc<Self>, id: WorkerId, connection: &Connection, methods: &[String]) {
         let mut state = self.schedule.lock().unwrap();
         if matches!(state.workers[&id].phase, Phase::Starting) {
-            state.workers.get_mut(&id).unwrap().phase = Phase::Idle;
+            let slot = state.workers.get_mut(&id).unwrap();
+            slot.phase = Phase::Idle;
+            slot.supports_update_watch = methods.iter().any(|method| method == WATCH_UPDATES);
             state.publish_observation(&[]);
         }
+        drop(state);
+        self.watch_project_updates();
+        let mut state = self.schedule.lock().unwrap();
         loop {
             if state.closed || state.workers[&id].lost || matches!(state.workers[&id].phase, Phase::Retiring) { return; }
             let Some(job) = state.acquire(id) else {
@@ -412,6 +461,7 @@ impl ExternalWorkManager {
     fn finished(self: &Arc<Self>, id: WorkerId, failure: Option<Failure>, cleanup: Option<String>) {
         let starts = {
             let mut state = self.schedule.lock().unwrap();
+            if state.update_watcher == Some(id) { state.update_watcher = None; }
             let retired = matches!(state.workers.remove(&id).unwrap().phase, Phase::Retiring);
             if let Some(problem) = cleanup {
                 state.shutdown_problem = Some(problem);
@@ -431,6 +481,7 @@ impl ExternalWorkManager {
             starts
         };
         self.changed.notify_all();
+        self.watch_project_updates();
         self.start(starts);
     }
 

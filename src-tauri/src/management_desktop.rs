@@ -66,7 +66,6 @@ impl Failure {
         self
     }
 
-    #[cfg(test)]
     pub(super) fn detail(&self) -> &str { &self.detail }
     pub(super) fn was_unsent(&self) -> bool { self.unsent }
     pub(super) fn is_cancelled(&self) -> bool { matches!(self.kind, FailureKind::Cancelled) }
@@ -77,6 +76,7 @@ impl Failure {
 pub(super) enum Notice {
     Event { record: Value },
     Failure { failure: Failure },
+    UpdateWatchFailure { detail: String },
     Drained,
 }
 

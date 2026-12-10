@@ -42,7 +42,7 @@ export async function createEnvironment(root, target, signal, { focusRequired = 
           spec.presentation, spec.windowWidth, { preserveUserHome: configuredProfile, visibleAtCreation });
         activeOwners.add(owner);
         return { pid: owner.pid, initialPresentation: owner.initialPresentation,
-          request: action => owner.request(action), connect: () => connectDriver(port), async stop() {
+          request: (action, params) => owner.request(action, params), connect: () => connectDriver(port), async stop() {
             const result = await owner.stop();
             if (result.stopped === true) activeOwners.delete(owner);
             return result;

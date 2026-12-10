@@ -9,7 +9,7 @@ export const managementAppearanceEvent = 'project-management-appearance';
 export const managementDestinationEvent = 'project-management-destination';
 export type ProjectScreen = 'management' | RegistrationKind;
 export type ManagementDestination = { page: ProjectScreen } |
-  { page: 'operations'; operationId?: string } | { page: 'diagnostic'; requestNoticeId: string };
+  { page: 'operations'; operationId?: string; completedAt?: string } | { page: 'diagnostic'; requestNoticeId: string };
 export const projectManagementAvailable = () => isTauri() && navigator.userAgent.includes('Windows') &&
   typeof (window as Window & { __TAURI_INTERNALS__?: { transformCallback?: unknown } })
     .__TAURI_INTERNALS__?.transformCallback === 'function';
@@ -21,7 +21,7 @@ export const projectKey = (item: ProjectIdentity) => item.owner === 'Workspace'
   ? 'Workspace' : JSON.stringify([item.owner, item.project, item.registration_id ?? null]);
 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
-export type Diagnostic = { failure_code?: string; guidance?: string; operation?: string;
+export type Diagnostic = { failure_code?: string; failure_reason?: string; guidance?: string; operation?: string;
   actual_result?: Json; recommended_next_action?: Json; details?: Json };
 export type ManagementResponse<T> = { type: 'response'; id: string; outcome: string; result?: T; diagnostic?: Diagnostic };
 export type ProjectAdmission<T> = ManagementResponse<T> & {
@@ -38,11 +38,16 @@ export type ManagementEvent = {
   action?: string; project?: string | null;
   boundary?: string; evidence?: Json;
 };
-export type ManagementNotice =
-  { kind: 'event'; workerId: number; record: ManagementEvent } |
-  { kind: 'failure'; workerId: number; failure: ManagementFailure } | { kind: 'drained' };
-export function subscribeProjectManagement(receive: (notice: ManagementNotice) => void) {
-  return listen<ManagementNotice>('project-management-event', event => receive(event.payload));
+export type ProjectUpdateSettlement = Pick<ManagementEvent, 'protocol' | 'domain' | 'type' | 'diagnostic'> & {
+  event: 'project_update_settled'; operation_id: string; project: string; operation: 'project_update';
+  state: string; outcome: string; completed_at: string;
+};
+export type ManagementNotice<T> =
+  { kind: 'event'; workerId: number; record: T } |
+  { kind: 'failure'; workerId: number; failure: ManagementFailure } | { kind: 'drained' } |
+  { kind: 'update_watch_failure'; workerId: number; detail: string };
+export function subscribeProjectManagement<T = ManagementEvent>(receive: (notice: ManagementNotice<T>) => void) {
+  return listen<ManagementNotice<T>>('project-management-event', event => receive(event.payload));
 }
 export function showProjectManagement(installation: RunnerInstallation, appearance: Appearance,
   destination?: ManagementDestination, activate = false) {

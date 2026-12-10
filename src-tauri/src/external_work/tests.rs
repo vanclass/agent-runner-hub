@@ -11,7 +11,8 @@ fn job(id: impl ToString, affinity: Option<WorkerId>) -> (Arc<Job>, Receiver<Res
 }
 
 fn idle() -> Slot {
-    Slot { phase: Phase::Idle, connection: None, lost: false, leases: HashSet::new(), surplus: false }
+    Slot { phase: Phase::Idle, connection: None, lost: false, leases: HashSet::new(), surplus: false,
+        supports_update_watch: false }
 }
 
 fn ready_schedule() -> Schedule {
@@ -242,15 +243,19 @@ fn installed_workers_acquire_workload_and_project_queries_from_one_fifo() {
     owner.configure(&root, 2).unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
-        if owner.schedule.lock().unwrap().workers.values().filter(|slot| matches!(slot.phase, Phase::Idle)).count() == 2 {
+        let state = owner.schedule.lock().unwrap();
+        if state.workers.values().filter(|slot| matches!(slot.phase, Phase::Idle)).count() == 2 &&
+            (state.update_watcher.is_some() || !state.workers.values().any(|slot| slot.supports_update_watch)) {
             break;
         }
+        drop(state);
         if std::time::Instant::now() >= deadline {
             owner.settle();
             panic!("Two installed Runner management processes did not become ready");
         }
         thread::sleep(std::time::Duration::from_millis(20));
     }
+    let watcher = owner.schedule.lock().unwrap().update_watcher;
     let assignments = Arc::new(Mutex::new(Vec::new()));
     let mut replies = Vec::new();
     let methods = ["workload.scopes", "workload.scopes", "workload.scopes", "project.projects.list",
@@ -271,6 +276,34 @@ fn installed_workers_acquire_workload_and_project_queries_from_one_fifo() {
         replies.push(receive);
     }
     let results: Vec<_> = replies.into_iter().map(|mut reply| reply.blocking_recv().unwrap()).collect();
+    let replacement = watcher.map(|id| {
+        let mut state = owner.schedule.lock().unwrap();
+        assert_eq!(state.update_watcher, Some(id));
+        let (&survivor, slot) = state.workers.iter_mut().find(|(worker, _)| **worker != id).unwrap();
+        // Keep the peer available through the same retention rule as a live Project draft.
+        slot.leases.insert("fixture-retained-draft".into());
+        survivor
+    });
+    if let Some(survivor) = replacement {
+        owner.configure(&root, 1).unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let state = owner.schedule.lock().unwrap();
+            if state.update_watcher == Some(survivor) {
+                assert_eq!(state.workers.len(), 1);
+                assert!(matches!(state.workers[&survivor].phase, Phase::Idle));
+                assert!(state.queue.is_empty());
+                break;
+            }
+            if std::time::Instant::now() >= until {
+                drop(state);
+                owner.settle();
+                panic!("The remaining Worker did not take over Project Update observation");
+            }
+            drop(state);
+            thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
     assert_eq!(owner.settle(), Some(true));
     let assigned = assignments.lock().unwrap();
     assert_eq!(assigned.iter().map(|(i, _)| *i).collect::<Vec<_>>(), [0, 1, 2, 3, 4, 5]);

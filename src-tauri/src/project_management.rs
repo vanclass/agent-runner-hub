@@ -1,7 +1,7 @@
 pub(crate) mod requests;
 
 use crate::{
-    external_work::ExternalWorkManager,
+    external_work::{ExternalWorkManager, UPDATE_SETTLED},
     management_desktop::{hide_on_close, Appearance, Feature, ManagementWindow, Notice},
 };
 use serde::{Deserialize, Serialize};
@@ -22,6 +22,8 @@ pub(super) const FEATURE: Feature = Feature {
 pub struct Destination {
     page: String,
     operation_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    completed_at: Option<String>,
     request_notice_id: Option<String>,
 }
 
@@ -35,17 +37,25 @@ struct WorkerNotice {
     notice: Notice,
 }
 
+pub(crate) fn bind_notices<R: Runtime>(app: &tauri::AppHandle<R>) {
+    let handle = app.clone();
+    app.state::<Arc<ExternalWorkManager>>().project_notices(move |worker_id, notice| {
+        let label = match &notice {
+            Notice::Event { record } if record["event"] == UPDATE_SETTLED => "main",
+            Notice::UpdateWatchFailure { .. } => "main",
+            _ => FEATURE.label,
+        };
+        let _ = handle.emit_to(EventTarget::webview_window(label), "project-management-event",
+            WorkerNotice { worker_id, notice });
+    });
+}
+
 #[tauri::command]
 pub async fn project_management_open<R: Runtime>(window: Window<R>, root: String, appearance: Appearance,
     destination: Option<Destination>, activate: Option<bool>) -> Result<(), String> {
     if window.label() != "main" { return Err("Project Management opens from the Hub menu".into()); }
     let manager = window.state::<Arc<ExternalWorkManager>>();
     manager.claim_root(&root)?;
-    let app = window.app_handle().clone();
-    manager.project_notices(move |worker_id, notice| {
-        let _ = app.emit_to(EventTarget::webview_window(FEATURE.label), "project-management-event",
-            WorkerNotice { worker_id, notice });
-    });
     window.state::<ProjectWindow>().open(&window, FEATURE, appearance, destination, activate.unwrap_or(false),
         || manager.closing()).await
 }
