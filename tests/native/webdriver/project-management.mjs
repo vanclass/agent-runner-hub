@@ -863,6 +863,8 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       await readyHub(browser);
       installation = isolated ? await disposableInstallation(installed, profile) : { root: installed };
       if (!installation.root) throw new BlockedPrerequisite('Pass --runner-root for the installed read-only case.');
+      if (flowsOnly) await exec(installation.python, ['-B', '-I', fixture, 'seed-new-reuse', installation.root],
+        { ...options, cwd: installation.root });
       if (buildWeave) await fs.writeFile(path.join(installation.root, 'temp', 'buildweave-probe'), '', { flag: 'wx' });
       if (recoveryOnly || settingsRecovery)
         await fs.writeFile(path.join(installation.root, 'temp', 'registration-recovery-probe'), '', { flag: 'wx' });
@@ -891,7 +893,7 @@ export function projectManagementCase(installed, isolated = true, partial = fals
         await hub.dom.click('[data-menu-item="notification-popups"]');
         await hub.dom.click('.application-menu-shield');
       }
-      const pages = ['management', 'new', 'link', 'reconnect', 'unlink'];
+      const pages = ['management', 'new', 'link', 'unlink'];
       const open = async (page = 'management', compact = false) => {
         await browser.switchToWindow('main');
         if (compact) {
@@ -952,7 +954,7 @@ export function projectManagementCase(installed, isolated = true, partial = fals
           assert.equal(measured.theme, theme);
           if (theme === 'black') assert.ok(measured.viewport[0] <= 560 && measured.viewport[1] <= 445,
             JSON.stringify(measured));
-          assert.equal(measured.steps, ['new', 'link', 'reconnect'].includes(page) ? 6 : 0);
+          assert.equal(measured.steps, ['new', 'link'].includes(page) ? 6 : 0);
           assert.ok(measured.fits && measured.text !== measured.surface, JSON.stringify(measured));
           if (process.env.HUB_PROJECT_SCREENSHOTS) await fs.writeFile(
             path.join(process.env.HUB_PROJECT_SCREENSHOTS, page + '-' + theme + '.png'),
@@ -1301,20 +1303,6 @@ export function projectManagementCase(installed, isolated = true, partial = fals
         return list;
       }
       if (refresh) {
-        let rejectedReconnect;
-        if (capabilities.kinds.includes('reconnect')) {
-          await openRegistration('reconnect');
-          assert.equal((await registrationView()).intent, 'reconnect');
-          await typeField('__link_project_id__', 'unregistered');
-          await typeField(company, 'Fixture Co');
-          await selectRegistration('continue');
-          await typeField('__project_folder__', 'sources/Existing');
-          const rejected = await registrationStep(continueInline, false, 'failed');
-          rejectedReconnect = rejected.diagnostic.failure_code;
-          assert.equal(rejectedReconnect, 'PROJECT_CONNECTION_IDENTITY_MISMATCH');
-          assert.equal(rejected.review, undefined);
-          assert.ok(!(await request(browser, 'projects.list')).result.projects.some(item => item.project === 'unregistered'));
-        }
         await openRegistration('unlink');
         const prior = await registrationView();
         assert.ok(prior.entries.some(row => row.id === 'Other'));
@@ -1337,7 +1325,7 @@ export function projectManagementCase(installed, isolated = true, partial = fals
             return row?.querySelector('strong')?.textContent === to &&
               [...document.querySelectorAll('.management-projects button')].some(button => button.textContent.trim() === to);
           }, rename), 'Explicit Refresh did not associate the external rename');
-          return { rejectedReconnect, staleUnlink: 'Other', rename };
+          return { staleUnlink: 'Other', rename };
         } finally { await peer.close(); }
       }
       const versionEnabled = 'project.versioning.enabled';
@@ -1402,24 +1390,31 @@ export function projectManagementCase(installed, isolated = true, partial = fals
         const linkedResult = await selectRegistration('link', true);
         const linkedReceipt = await checkCompletion(linkedResult, 'linked', 'link');
         const linked = (await checkRegistrationList()).find(item => item.owner === 'Project' && item.project === 'linked');
-        assert.ok(linked);
+        assert.ok(linked?.registration_id);
+        const source = path.join(installation.root, 'sources/Existing');
+        const preserved = ['.project-config/project.json', '.git/HEAD', 'seed.txt'];
+        const snapshot = () => Promise.all(preserved.map(file => fs.readFile(path.join(source, file))));
+        const beforeUnlink = await snapshot();
         await browser.switchToWindow('main');
         await open();
         await hub.dom.click(projectRow(linked) + ' button');
         await openRegistration('unlink');
         assert.equal((await registrationView()).selection_executes, true, 'Unlink did not expose its executing selection');
-        await selectRegistration('linked');
+        const removed = await selectRegistration('linked');
+        assert.deepEqual(removed.result, { project_id: 'linked', registration_removed: true });
         assert.ok(!(await checkRegistrationList()).some(item => item.project === 'linked'));
-        if (!capabilities.kinds.includes('reconnect')) return { linked: linkedReceipt, reconnected: 'unavailable' };
-        await openRegistration('reconnect');
-        const reconnect = await browseExisting();
-        assert.equal(reconnect.review.operation, 'reconnect');
-        assert.equal(reconnect.review_id, reconnect.interaction_id);
-        assert.equal(reconnect.review.product_name, 'Fixture Display');
-        const reconnectedResult = await selectRegistration('link');
-        const reconnectedReceipt = await checkCompletion(reconnectedResult, 'linked', 'reconnect');
-        assert.ok((await checkRegistrationList()).some(item => item.owner === 'Project' && item.project === 'linked'));
-        return { linked: linkedReceipt, reconnected: reconnectedReceipt };
+        assert.deepEqual(await snapshot(), beforeUnlink);
+        await openRegistration('unlink');
+        assert.ok(!(await registrationView()).entries.some(row => row.id === 'linked'));
+        await openRegistration('link');
+        const scm = await browseExisting();
+        await selectRegistration(scm.entries.find(row => row.choice === 'git').id);
+        const review = await selectRegistration('continue');
+        assert.equal(review.review.operation, 'link');
+        const relinkedReceipt = await checkCompletion(await selectRegistration('link'), 'linked', 'link');
+        const relinked = (await checkRegistrationList()).find(item => item.owner === 'Project' && item.project === 'linked');
+        assert.ok(relinked?.registration_id && relinked.registration_id !== linked.registration_id);
+        return { linked: linkedReceipt, relinked: relinkedReceipt, preserved };
       }
       async function prepareInterruptedNew(name, folder) {
         await typeField('__project_id__', name);
@@ -1521,6 +1516,30 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       }
       if (recoveryOnly) return { ...await exerciseSelectorRecovery(), ...await exerciseInterruptedRegistrations() };
       const connections = partial ? undefined : await exerciseConnectionFlows();
+      let retiredNew;
+      if (flowsOnly) {
+        await browser.switchToWindow('main');
+        const bounds = await browser.getWindowRect();
+        await browser.setWindowRect(bounds.x, bounds.y, 440, bounds.height);
+        try {
+          await hub.wait(() => browser.execute(() => innerWidth <= 460), 'Compact Project menu did not become available');
+          await open('management', true);
+        } finally {
+          await browser.switchToWindow('main');
+          await browser.setWindowRect(bounds.x, bounds.y, bounds.width, bounds.height);
+        }
+        await open();
+        retiredNew = (await checkRegistrationList()).find(item => item.project === 'fresh-project');
+        assert.ok(retiredNew?.registration_id);
+        await click(projectRow(retiredNew) + ' button');
+        await hub.wait(async () => (await browser.$(projectRow(retiredNew) + ' button')).getAttribute('aria-current')
+          .then(value => value === 'true'), 'Original registration selected');
+        await openRegistration('unlink');
+        const result = await selectRegistration('fresh-project');
+        assert.deepEqual(result.result, { project_id: 'fresh-project', registration_removed: true });
+        assert.ok(!(await checkRegistrationList()).some(item => item.project === 'fresh-project'));
+        await assert.rejects(fs.stat(path.join(installation.root, 'local/config/projects/fresh-project')), { code: 'ENOENT' });
+      }
 
       await openRegistration('new');
       const input = await registrationView();
@@ -1677,6 +1696,10 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       const attempts = await fs.readFile(path.join(installation.root, 'temp/external-fixture/temp/native-transport/create-attempts'), 'utf8');
       assert.deepEqual(attempts.split(/\r?\n/), ['owner/test-repository', '']);
       if (flowsOnly) {
+        const recreated = (await checkRegistrationList()).find(item => item.project === 'fresh-project');
+        assert.ok(recreated?.registration_id && recreated.registration_id !== retiredNew.registration_id);
+        assert.equal(path.resolve(installation.root, created.result.project_folder ?? created.result.project_root),
+          path.join(installation.root, 'test-repository'));
         assert.equal(await browser.execute(() =>
           document.querySelector('.project-registration-activity')?.hasChildNodes()), false);
         const log = '.management-log';
@@ -1694,6 +1717,10 @@ export function projectManagementCase(installed, isolated = true, partial = fals
         assert.equal(displayedLog.canResize, true);
         assert.equal(displayedLog.controls.length, 2);
         await click(log + ' [aria-expanded="true"]');
+        await open();
+        assert.equal(await (await browser.$(projectRow(recreated) + ' button')).getAttribute('aria-current'), null);
+        await click(projectRow(recreated) + ' button');
+        await hub.wait(() => hub.dom.state('.management-settings'), 'Fresh registration Settings');
         await openRegistration('new');
         const fresh = await registrationView();
         assert.notEqual(fresh.draft_id, created.draft_id);
@@ -1813,7 +1840,7 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       const log = await projectLog(browser, 5);
       return { operation: operation.request_id, managementProcess: managementProcess.identity, retainedDraft: retainedId,
         projects: list.length, log, externalService: 'scripted GitHub and local bare Git peer',
-        registration: { acceptedFolderAfterVisit: ['link', 'reconnect'], focus: ['sidebar navigation',
+        registration: { acceptedFolderAfterVisit: ['link'], focus: ['sidebar navigation',
           'rejected folder', 'scalar entry', 'scalar completion'], newProductDisplayName: 'New Project Display' } };
     },
   });

@@ -277,7 +277,6 @@ export function ApplicationMenu({ workspace, projectStatus, videoDrop, onRestart
         ['project-management', 'project.title', 'management'],
         ['project-new', 'project.newProject', 'new'],
         ['project-link', 'project.linkProject', 'link'],
-        ['project-reconnect', 'project.reconnectProject', 'reconnect'],
         ['project-unlink', 'project.unlinkProject', 'unlink'],
       ] as const).map(([id, label, page]) => <MenuItem key={id} id={id} label={t(label)}
         disabled={!props.installation || !projectManagementAvailable()}

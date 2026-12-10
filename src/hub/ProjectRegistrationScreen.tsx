@@ -6,15 +6,14 @@ import type { RegistrationEdit, RegistrationEntryPoint } from './useProjectRegis
 import { registrationDestination, useRegistrationInformation } from './useRegistrationInformation';
 import { asRecord, registrationCompletion, registrationEffect } from './projectManagementResults';
 import type { ProjectOperationAttempt } from './ProjectOperationObservation';
-import { actionableValidation } from './ProjectEntryPresentation';
 
 export function ProjectRegistrationScreen({ kind, view, attempt, active, disabled, navigate, fieldEdit, edit, isCurrent,
-  refresh, returnToManagement, reconnect, windowGeneration }: {
+  refresh, returnToManagement, retry, windowGeneration }: {
   kind: RegistrationEntryPoint; view: RegistrationView;
   attempt?: ProjectOperationAttempt;
   active: boolean; disabled: boolean; navigate: boolean; fieldEdit: boolean;
   edit: RegistrationEdit; isCurrent: (view: RegistrationView) => boolean;
-  refresh?: () => void; returnToManagement: (closedSelector?: RegistrationView) => void; reconnect: () => void;
+  refresh?: () => void; returnToManagement: (closedSelector?: RegistrationView) => void; retry: () => void;
   windowGeneration: MutableRefObject<number>;
 }) {
   const { t } = useHubTranslation();
@@ -61,9 +60,6 @@ export function ProjectRegistrationScreen({ kind, view, attempt, active, disable
         ← {t('project.title')}
       </button>}
       {view.unavailable && <p role="alert">{t('project.registrationUnavailable')}</p>}
-      {page.intent === 'reconnect' && page.operation === 'reconnect' && !page.closed && !page.review &&
-        (page.diagnostic || page.guidance && actionableValidation(page.validation)) &&
-        <p role="status">{t('project.reconnectTargetGuidance')}</p>}
       {asRecord(page.review).recovered_pending === true && <p role="status">{t('project.pendingLinkReview')}</p>}
       {page.restoredEntry && <p role="status">{t('project.recovery')} · {page.restoredEntry.label}</p>}
       {refresh && (page.refresh_available || page.recovery_projection_unavailable) && !view.unavailable &&
@@ -74,7 +70,7 @@ export function ProjectRegistrationScreen({ kind, view, attempt, active, disable
         bindPathDestination={bindPathDestination} isCurrent={isCurrent}
         disabled={locked} edit={edit} fieldEdit={fieldEdit} returnToManagement={returnToManagement} />
       {view.unavailable && !page.closed && <button type="button" disabled={disabled}
-        onClick={reconnect}>{t('project.reconnect')}</button>}
+        onClick={retry}>{t('project.reconnect')}</button>}
     </div>
   </div>;
 }

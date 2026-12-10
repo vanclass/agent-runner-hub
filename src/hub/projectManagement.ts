@@ -7,7 +7,7 @@ import type { HubLanguage } from './preferences';
 export const managementWindow = 'project-management';
 export const managementAppearanceEvent = 'project-management-appearance';
 export const managementDestinationEvent = 'project-management-destination';
-export type ProjectScreen = 'management' | 'new' | 'link' | 'reconnect' | 'unlink';
+export type ProjectScreen = 'management' | RegistrationKind;
 export type ManagementDestination = { page: ProjectScreen } |
   { page: 'operations'; operationId?: string } | { page: 'diagnostic'; requestNoticeId: string };
 export const projectManagementAvailable = () => isTauri() && navigator.userAgent.includes('Windows') &&
@@ -122,7 +122,7 @@ export type Operation = {
   remaining?: Json; completed_effect_ids?: string[]; remaining_effect_ids?: string[];
 };
 
-export type RegistrationKind = 'new' | 'link' | 'reconnect' | 'unlink';
+export type RegistrationKind = 'new' | 'link' | 'unlink';
 export type RegistrationPhase = {
   id: string; label: string; current: boolean; visited: boolean; complete: boolean; available: boolean;
 };

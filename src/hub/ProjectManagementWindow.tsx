@@ -19,7 +19,7 @@ import './hub.css';
 import './projectManagement.css';
 import './projectScreens.css';
 
-const registrationEntries: RegistrationEntryPoint[] = ['new', 'link', 'reconnect', 'unlink'];
+const registrationEntries: RegistrationEntryPoint[] = ['new', 'link', 'unlink'];
 
 export function ProjectManagement() {
   const { t, tr } = useHubTranslation();
@@ -34,8 +34,7 @@ export function ProjectManagement() {
   const windowGeneration = useRef(0);
   const connected = model.methods.includes('projects.list');
   const canRegister = page !== 'management' && model.canRegister(page);
-  const title = t(page === 'management' ? 'project.title' :
-    model.registrations[page]?.operation === 'reconnect' ? 'project.reconnectProject' : registrationLabels[page]);
+  const title = t(page === 'management' ? 'project.title' : registrationLabels[page]);
   const requestIssue = diagnosticId ? model.observer.requestIssues.get(diagnosticId) : undefined;
   const detail = operationId ? model.observer.attempts.get(operationId) : undefined;
   const operations = [...model.observer.attempts.values()];
@@ -121,7 +120,7 @@ export function ProjectManagement() {
       if (attempt?.binding?.entryPoint) setPage(attempt.binding.entryPoint);
       else showDraft(attempt?.binding?.draftId ?? attempt?.operation.draft_id, attempt?.workerId);
       if (id) openDetails(id, true);
-    } else {
+    } else if (destination.page === 'management' || registrationEntries.includes(destination.page)) {
       setPage(destination.page);
       if (destination.page !== 'management') {
         if (model.canRegister(destination.page)) void model.openRegistration(destination.page, true);
@@ -182,7 +181,7 @@ export function ProjectManagement() {
         edit={(method, params, expected = view) => model.editRegistration(kind, method, params, expected)}
         isCurrent={candidate => model.registrationCurrent(kind, candidate)}
         refresh={model.canRefreshRegistration(kind) ? () => model.refreshRegistration(kind) : undefined}
-        reconnect={() => void model.openRegistration(kind)}
+        retry={() => void model.openRegistration(kind)}
         returnToManagement={closedSelector => {
           if (!closedSelector || model.leaveClosedRegistrationSelector(kind, closedSelector)) {
             setDestination({ page: 'management' });

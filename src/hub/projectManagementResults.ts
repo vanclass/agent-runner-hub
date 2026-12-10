@@ -3,7 +3,7 @@ import type { HubEvent } from './HubLog';
 import type { Json, Operation } from './projectManagement';
 import type { ProjectOperationAttempt, ProjectRequestIssue } from './ProjectOperationObservation';
 
-export type ProjectEffect = 'create' | 'link' | 'reconnect' | 'unlink' | 'settings';
+export type ProjectEffect = 'create' | 'link' | 'unlink' | 'settings';
 export type ProjectResult = {
   operationId: string; effect: ProjectEffect; project: string; outcome: string;
   code?: string; guidance?: string; presentationCode?: string;
@@ -76,7 +76,7 @@ export function registrationCompletion(item?: Operation) {
   const receipt = item?.completion;
   if (item?.terminal && item.outcome === 'success' && receipt?.operation_id === item.request_id &&
       receipt.operation_id === item.operation_id && receipt.operation === item.operation &&
-      receipt.project_id && receipt.phase_id && ['new', 'link', 'reconnect'].includes(receipt.operation)) {
+      receipt.project_id && receipt.phase_id && (receipt.operation === 'new' || receipt.operation === 'link')) {
     return receipt;
   }
 }
@@ -84,9 +84,13 @@ export function registrationCompletion(item?: Operation) {
 export function registrationEffect(item?: Operation): ProjectEffect | undefined {
   const receipt = registrationCompletion(item);
   if (receipt) return receipt.operation === 'new' ? 'create' : receipt.operation;
+  if (removedProject(item)) return 'unlink';
+}
+
+export function removedProject(item?: Operation) {
   if (item?.terminal && item.outcome === 'success' && item.operation === 'unlink') {
-    const result = asRecord(item.result);
-    if (result.project_id && (result.registration_removed === true || result.registration_state === 'detached')) return 'unlink';
+    const { project_id, registration_removed } = asRecord(item.result);
+    if (registration_removed === true && typeof project_id === 'string' && project_id) return project_id;
   }
 }
 
@@ -106,7 +110,7 @@ export function projectLogEvent(result: ProjectResult | ProjectRequestResult): H
 }
 
 export const effects: Record<ProjectEffect, MessageKey> = {
-  create: 'project.effectCreate', link: 'project.effectLink', reconnect: 'project.effectReconnect',
+  create: 'project.effectCreate', link: 'project.effectLink',
   unlink: 'project.effectUnlink', settings: 'project.effectSettings',
 };
 const outcomes: Record<string, MessageKey> = {

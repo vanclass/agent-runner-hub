@@ -62,7 +62,8 @@ export function ProjectResultSummary({ operation, reviewed, duration = operation
   const outcome = operation.outcome ?? operation.state;
   const effect = registrationEffect(operation);
   const heading = effect === 'create' ? t('project.created') : effect === 'link' ? t('project.linked')
-    : effect === 'reconnect' ? t('project.reconnected') : effect === 'unlink' ? t('project.unlinked')
+    : effect === 'unlink' ? t('project.unlinked')
+      : operation.operation === 'reconnect' && outcome === 'success' ? t('project.reconnected')
       : outcomeLabel(outcome, t);
   const strings = (...values: unknown[]) => [...new Set(values.filter(
     (value): value is string => typeof value === 'string' && !!value.trim()))];

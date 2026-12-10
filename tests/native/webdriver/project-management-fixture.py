@@ -23,6 +23,19 @@ if sys.argv[1] == "register":
     packages = root / "local/runtime/python-env/Lib/site-packages"
     external = Path(__file__).with_name("project-management-external.py")
     (packages / "sitecustomize.py").write_bytes(external.read_bytes())
+elif sys.argv[1] == "seed-new-reuse":
+    from runner.storage.json_persistence import dump_json, load_json
+
+    registry = root / 'local/config/projects.json'
+    document = load_json(registry)
+    document['projects']['fresh-project'] = {
+        'project_root': 'test-repository', 'registration_state': 'completed', 'registration_id': 'a' * 32,
+    }
+    configuration = root / 'local/config/projects/fresh-project'
+    configuration.mkdir()
+    (configuration / 'marker').write_bytes(b'old configuration')
+    assert not (root / 'test-repository').exists()
+    dump_json(registry, document)
 elif sys.argv[1] == "hold":
     from runner.project_management.coordination import ProjectManagementQueue
 

@@ -15,7 +15,7 @@ import { actionableValidation, disclosure, entryLabel, ProjectDisclosure, Projec
   useProjectPresentation } from './ProjectEntryPresentation';
 
 export const registrationLabels: Record<RegistrationEntryPoint, MessageKey> = {
-  new: 'project.newProject', link: 'project.linkProject', reconnect: 'project.reconnectProject', unlink: 'project.unlinkProject',
+  new: 'project.newProject', link: 'project.linkProject', unlink: 'project.unlinkProject',
 };
 
 const scalarControl = '.management-input :is(input, textarea, select, button[type="submit"]):enabled';

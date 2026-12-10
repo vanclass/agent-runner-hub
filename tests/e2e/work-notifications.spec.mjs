@@ -1,5 +1,5 @@
 import { activeFixtureSession, openTabMenu, tabAction } from './runner-tab-actions.mjs';
-import { openAppEntry, appItem, chooseAppPreference } from './application-menu.mjs';
+import { openAppEntry, openAppMenu, appItem, chooseAppPreference } from './application-menu.mjs';
 import { fixtureWav } from '../fixtures/notification-audio.mjs';
 import { test, expect, useRunnerTestSettings, transport, configure, create } from './runner-test-setup.mjs';
 import { exportTransport } from './work-notification-fixture.mjs';
@@ -513,6 +513,22 @@ for (const choice of ['numbered', 'overwrite', 'backdrop', 'Escape']) {
   });
 }
 
+test('the normal and compact Project menus have the same four destinations in order', async ({ page }) => {
+  await transport(page, undefined, { work: true, auto: true });
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'userAgent', { value: 'Windows desktop fixture' });
+  });
+  await configure(page);
+  const entries = page.locator('[data-menu-item^="project-"]:visible');
+  const labels = ['Project Management', 'New Project', 'Link Existing Project', 'Unlink Project'];
+  await openAppMenu(page, 'project');
+  await expect(entries).toHaveText(labels);
+  await page.keyboard.press('Escape');
+  await page.setViewportSize({ width: 440, height: 650 });
+  await openAppMenu(page, 'project');
+  await expect(entries).toHaveText(labels);
+});
+
 test('Project attention uses the desktop popup and exact operation destination', async ({ page }) => {
   await transport(page, undefined, { work: true, auto: true, captureHubLog: true });
   await page.addInitScript(() => {
@@ -533,6 +549,11 @@ test('Project attention uses the desktop popup and exact operation destination',
         return;
       }
       if (command === 'project_management_open') { window.openedProject = args.destination; return; }
+      if (command === 'external_work_observe') {
+        window.projectQueue = jobs => args.updates.onmessage({ jobs, terminal: [], capacity: 1, assigned: 0,
+          waiting: jobs.length, starting: 0, idle: 0, idleWithLeases: 0, retiring: 0, unavailable: 0 });
+        return;
+      }
       if (command === 'plugin:event|emit_to' && args.event === 'project-management-operation-cancel') {
         window.projectCancelled = { target: args.target, ...args.payload };
         return;
@@ -566,6 +587,9 @@ test('Project attention uses the desktop popup and exact operation destination',
     window.projectEvent('project-management-update',
       { active: 2, results, requests, requestFailures, drained: false, jobs }), { results, requestFailures, requests, jobs });
   const job = { jobId: 'queued-game', effect: 'settings', project: 'Game', status: 'pending', cancellable: true };
+  await page.evaluate(id => window.projectQueue([
+    { key: { owner: 'project-management', id }, method: 'project.settings.apply', state: 'queued' },
+  ]), job.jobId);
   await update([], [], [], [job]);
   await page.locator('.hub-operation-panel .operation-toggle').click();
   const row = page.locator('[data-operation-id="project-management:queued-game"]');
@@ -575,6 +599,7 @@ test('Project attention uses the desktop popup and exact operation destination',
   await expect.poll(() => page.evaluate(() => window.projectCancelled)).toEqual({
     target: { kind: 'WebviewWindow', label: 'project-management' }, jobId: job.jobId,
   });
+  await page.evaluate(() => window.projectQueue([]));
   await update([], [], [], [{ ...job, status: 'running', cancellable: false }]);
   await expect(row).toHaveAttribute('data-status', 'running');
   await update([]);

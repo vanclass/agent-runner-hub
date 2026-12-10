@@ -13,7 +13,7 @@ import {
   type PathSelection, type RegistrationCapabilities, type RegistrationView, type SettingsView,
 } from './projectManagement';
 import { ProjectOperationObservation } from './ProjectOperationObservation';
-import { asRecord, projectCancelEvent, registrationEffect, type ProjectEffect, type ProjectJobRow } from './projectManagementResults';
+import { asRecord, projectCancelEvent, registrationEffect, removedProject, type ProjectEffect, type ProjectJobRow } from './projectManagementResults';
 import { diagnosticText } from './ProjectDiagnostic';
 
 type ProjectList = { projects: ProjectIdentity[] };
@@ -41,7 +41,7 @@ export function useProjectManagement() {
   const language = useRef(appearance.language);
   const [methods, setMethods] = useState<string[]>([]);
   const [registrationCapabilities, setRegistrationCapabilities] = useState<RegistrationCapabilities>();
-  const projectListIdentity = useRef('');
+  const currentProjects = useRef<ProjectIdentity[]>([]);
   const [projects, setProjects] = useState<ProjectIdentity[]>([]);
   const [selected, setSelected] = useState<ProjectIdentity>();
   const [drafts, setDrafts] = useState<Record<string, PresentedSettings>>({});
@@ -73,8 +73,8 @@ export function useProjectManagement() {
 
   function keepProjects(items: ProjectIdentity[], rename?: SettingsRename) {
     const identity = JSON.stringify(items.map(projectKey));
-    const changed = identity !== projectListIdentity.current;
-    projectListIdentity.current = identity;
+    const changed = identity !== JSON.stringify(currentProjects.current.map(projectKey));
+    currentProjects.current = items;
     const renamed = rename && items.find(item => item.owner === 'Project' && item.project === rename.to);
     setProjects(items);
     setSelected(current => {
@@ -87,13 +87,13 @@ export function useProjectManagement() {
       }
       return items.find(item => item.owner === 'Project' && item.registration_id === current.registration_id);
     });
-    if (rename && renamed?.owner === 'Project') setDrafts(current => {
-      const oldKey = projectKey({ ...renamed, project: rename.from });
-      if (current[oldKey]?.draft_id !== rename.draftId || current[oldKey].workerId !== rename.workerId) return current;
-      const nextKey = projectKey(renamed);
-      if (oldKey === nextKey || current[nextKey]) return current;
-      const next = { ...current, [nextKey]: current[oldKey] };
-      delete next[oldKey];
+    if (changed || rename) setDrafts(current => {
+      const next = Object.fromEntries(items.map(projectKey).filter(key => current[key]).map(key => [key, current[key]]));
+      if (rename && renamed?.owner === 'Project') {
+        const old = current[projectKey({ ...renamed, project: rename.from })];
+        const key = projectKey(renamed);
+        if (old?.draft_id === rename.draftId && old.workerId === rename.workerId && !next[key]) next[key] = old;
+      }
       return next;
     });
     return changed;
@@ -114,7 +114,7 @@ export function useProjectManagement() {
     setDrafts(current => {
       const target = key ?? Object.keys(current).find(item => current[item].draft_id === result.draft_id &&
         current[item].workerId === result.workerId);
-      if (!target) return current;
+      if (!target || !currentProjects.current.some(item => projectKey(item) === target)) return current;
       const next = { ...current };
       if (result.closed && !result.diagnostic && !result.operation_id && !workspaceApplied) delete next[target];
       else next[target] = { ...result, workspaceApplied };
@@ -466,7 +466,13 @@ export function useProjectManagement() {
           result.operation, method === 'registration.invoke' ? action : undefined);
         settlement = { view: updated, operation: result.operation, outcome: result.operation.outcome,
           diagnostic: updated?.diagnostic ?? result.operation.diagnostic };
-        if (registrationEffect(result.operation)) await refreshProjects();
+        const removed = removedProject(result.operation);
+        if (removed) {
+          const identity = view.entries.find(row => row.id === action)?.registration_id;
+          keepProjects(currentProjects.current.filter(item => item.owner !== 'Project' || item.project !== removed ||
+            (!!identity && item.registration_id !== identity)));
+          await refreshProjects(undefined, true);
+        } else if (registrationEffect(result.operation)) await refreshProjects();
         else if (updated && kind === 'unlink' && result.operation.outcome !== 'unverified' &&
           (['failed', 'rejected'].includes(result.operation.outcome ?? '') || registration.unlinkRefreshDeferred())) {
           await refreshUnlink();
@@ -480,6 +486,7 @@ export function useProjectManagement() {
 
   function openSettings(project: ProjectIdentity) {
     const key = projectKey(project);
+    if (!currentProjects.current.some(item => projectKey(item) === key)) return;
     setSelected(project);
     const existing = drafts[key];
     if (existing && !existing.closed) return;
@@ -514,7 +521,8 @@ export function useProjectManagement() {
   function edit(method: string, params: Record<string, unknown> = {}, pathInput?: {
     selection: PathSelection; path: string; isCurrent: () => boolean;
   }) {
-    if (!view || view.closed || !selectedKey) return;
+    if (!view || view.closed || !selectedKey ||
+        !currentProjects.current.some(item => projectKey(item) === selectedKey)) return;
     const origin = activeSettings(view);
     if (origin && view.user_action && ['settings.submit', 'settings.invoke'].includes(method)) {
       return sendContinuation(origin, method, { ...params, draft_id: view.draft_id, interaction_id: view.interaction_id });

@@ -123,7 +123,8 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
     const wizard = typeof interactive === 'string' && interactive.endsWith('-wizard');
     const inline = interactive === 'inline-information';
     const picker = interactive === 'data-sheet-picker';
-    const unlink = interactive === 'unlink-refresh';
+    const unlinkRemoval = interactive === 'unlink-removal';
+    const unlink = interactive === 'unlink-refresh' || unlinkRemoval;
     const recoverySelector = interactive === 'recovery-selector';
     if (recoverySelector) qualified.push('project.registration.recovery');
     const recoveryRows = [
@@ -164,7 +165,12 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
     if (picker) view = { ...view, screen: 'new_project_data_sheet', phase: 'new_project_components',
       entries: pathRows(), user_action: undefined };
     let eligible = 'Game', staleRefresh = false;
-    const unlinkRows = () => [row(eligible, eligible)];
+    let removed = false, replaced = false;
+    const replacement = { ...original, registration_id: 'c'.repeat(32) };
+    const unlinkRows = () => unlinkRemoval
+      ? [(!removed || replaced) && row('Game', 'Game', { registration_id: replaced ? replacement.registration_id : original.registration_id }),
+        row('Other', 'Other')].filter(Boolean)
+      : [row(eligible, eligible)];
     if (unlink) view = { ...view, screen: 'unlink_projects', refresh_available: true,
       selection_executes: true, entries: unlinkRows(), user_action: undefined, review: undefined };
     const wizardPhases = interactive === 'link-wizard'
@@ -228,6 +234,7 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
       finishSettings() { settingsDone = true; },
       selectPath(path) { resolveDialog(path); },
       eligibility(name) { eligible = name; },
+      replaceRegistration() { replaced = true; },
       supersedeUnlink() { staleRefresh = true; view = { ...view, interaction_id: 'superseding-view' }; },
       renameExternally() { conflict = true; },
       updates: [], settle() { settled = true; },
@@ -302,6 +309,8 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
         }
         switch (method) {
           case 'projects.list':
+            if (unlinkRemoval) return response({ projects: [workspace,
+              ...(!removed ? [original] : replaced ? [replacement] : []), other] });
             if (requestFailure === 'post-refresh' && view.result) return response(undefined, 'failed',
               { failure_code: 'FIXTURE_REFRESH_FAILED', actual_result: 'Project list read failed' });
             return response({ projects: view.result ?
@@ -331,12 +340,17 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
               event: 'completion', outcome: 'cancelled' } });
             return response(nestedView(false), 'accepted');
           case 'operations.list': return response({ operations: activity.map(({ detail, ...summary }) => summary) });
-          case 'registration.capabilities': return response({ kinds: ['new', 'link', 'reconnect', 'unlink'],
-            refreshable_kinds: ['unlink'], navigation: { method: 'registration.navigate', kinds: ['new', 'link', 'reconnect'] },
+          case 'registration.capabilities': return response({ kinds: ['new', 'link', 'unlink'],
+            refreshable_kinds: ['unlink'], navigation: { method: 'registration.navigate', kinds: ['new', 'link'] },
             ...(recoverySelector && { recovery: { method: 'registration.recovery', screen: 'registration_recovery',
               kinds: ['new', 'link'], refresh_method: 'registration.refresh' } }),
             field_edit: { method: 'registration.set', kinds: ['new', 'link'] } });
           case 'registration.open':
+            if (unlinkRemoval && params.kind === 'unlink') {
+              view = { ...view, draft_id: 'unlink-' + ++stepSequence, operation_id: undefined, closed: false,
+                kind: 'unlink', intent: 'unlink', operation: 'unlink', interaction_id: 'eligible-' + stepSequence, entries: unlinkRows() };
+              return response(view);
+            }
             view = { ...view, kind: params.kind, intent: params.kind, operation: params.kind };
             if (view.closed && eventOnly) return response({ ...view, draft_id: 'fresh-draft', closed: false,
               interaction_id: 'fresh', operation_id: undefined, screen: 'registration_recovery',
@@ -346,7 +360,7 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
               const prefix = isNew ? 'new_project' : 'link_existing';
               view.navigation = { method: 'registration.navigate', phases: [
                 { id: prefix + '_review', label: 'Review', complete: true, visited: true, current: true },
-                { id: prefix + '_execution', label: isNew ? 'Create' : params.kind === 'link' ? 'Link' : 'Reconnect' },
+                { id: prefix + '_execution', label: isNew ? 'Create' : 'Link' },
               ] };
               if (!isNew) view.entries = [row('link', 'Run registration')];
               Object.assign(operation, { operation: params.kind, action: isNew ? 'start' : 'link' });
@@ -367,8 +381,6 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
                   }] } } : { screen: 'link_existing_project_information', entries: [], refresh_available: false }) };
               return response(view);
             }
-            if (params.kind === 'reconnect' && connected !== 1) return response(undefined, 'rejected',
-              { recommended_next_action: 'Choose a detached registration.' });
             return response(connected === 1 ? view : { ...view, draft_id: 'fresh', interaction_id: 'recovery',
               review_id: undefined, review: undefined, busy: false, screen: 'recovery', entries: [row('resume', 'Use pending review')],
               guidance: 'Pending Project found' });
@@ -408,6 +420,17 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
                 entries: attempt ? [row('recover', 'Recover attempt')] : [] };
               Object.assign(operation, { draft_id: view.draft_id, request_id: id, operation_id: id,
                 operation: view.operation, action: selected.id });
+              return response({ draft_id: view.draft_id, interaction_id: id, operation_id: id }, 'accepted');
+            }
+            if (unlinkRemoval) {
+              if (params.action_id !== 'Game' || params.interaction_id !== view.interaction_id) throw Error('Stale Unlink');
+              removed = true;
+              const id = 'removed-' + ++stepSequence;
+              const result = { project_id: 'Game', registration_removed: true };
+              view = { ...view, interaction_id: id, operation_id: id, closed: true, entries: [], result };
+              emit({ kind: 'event', record: { event: 'completion', draft_id: view.draft_id, operation_id: id,
+                interaction_id: id, operation: { request_id: id, operation_id: id, draft_id: view.draft_id,
+                  project: 'Game', operation: 'unlink', state: 'completed', terminal: true, outcome: 'success', result } } });
               return response({ draft_id: view.draft_id, interaction_id: id, operation_id: id }, 'accepted');
             }
             if (unlink) return response(undefined, 'rejected',
@@ -1176,6 +1199,29 @@ test('refreshes Unlink on re-entry, explicit request, and stale selection withou
     .toEqual([['registration.view', { draft_id: 'draft', language: 'en' }]]);
 });
 
+test('clears Settings selection and eligibility after removal and opens fresh Settings for the same name', async ({ page }) => {
+  await openManagement(page, 'unlink-removal');
+  const project = page.locator('.management-projects').getByRole('button', { name: 'Game', exact: true });
+  await project.click();
+  await expect(project).toHaveAttribute('aria-current', 'true');
+  await show(page, 'unlink');
+  await page.locator('.project-connection-screen:visible').getByRole('button', { name: 'Game', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Project unlinked' })).toBeVisible();
+  await show(page, 'management');
+  await expect(project).toHaveCount(0);
+  await expect(page.locator('.management-projects [aria-current="true"]')).toHaveCount(0);
+  await show(page, 'unlink');
+  await expect(page.locator('.project-connection-screen:visible').getByRole('button', { name: 'Other' })).toBeVisible();
+  await expect(page.locator('.project-connection-screen:visible').getByRole('button', { name: 'Game' })).toHaveCount(0);
+  await show(page, 'management');
+  await page.evaluate(() => window.managementFixture.replaceRegistration());
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await expect(project).not.toHaveAttribute('aria-current', 'true');
+  await project.click();
+  await expect.poll(() => page.evaluate(() => window.managementFixture.requests.filter(([method]) =>
+    method === 'settings.open').length)).toBe(2);
+});
+
 test('opens the original Settings receipt and preserves success without a refreshed baseline', async ({ page }) => {
   const presentation = { failure_code: 'PROJECT_MANAGEMENT_PRESENTATION_FAILED',
     guidance: 'Reopen to refresh Settings.', operation: 'settings.refresh',
@@ -1533,15 +1579,23 @@ test('keeps an interrupted attempt unverified and opens Link recovery without mu
   await page.evaluate(() => window.managementFixture.emit({ kind: 'failure', failure: { kind: 'process_exit', detail: 'Exited' } }));
   await expect(page.locator('[data-operation-id="attempt"]')).toHaveAttribute('data-operation-outcome', 'unverified');
   await page.getByRole('button', { name: 'Connect to Runner' }).click();
-  await show(page, 'reconnect');
-  await page.locator('.project-registration-activity').getByRole('button', { name: 'Check result' }).click();
-  await expect(page.getByText('Recommended next action · Choose a detached registration.', { exact: true })).toBeVisible();
   await show(page, 'link');
   await expect(page.getByText('Pending Project found')).toBeVisible();
   const requests = await page.evaluate(() => window.managementFixture.requests);
   expect(requests.filter(([method]) => method === 'registration.invoke')).toHaveLength(1);
   expect(requests.filter(([method]) => method === 'registration.open').map(([, params]) => params.kind))
-    .toEqual(['new', 'reconnect', 'link']);
+    .toEqual(['new', 'link']);
+});
+
+test('opens a historical Reconnect result as operation details only', async ({ page }) => {
+  await openManagement(page, false, false, undefined, [{
+    request_id: 'historical', project: 'Game', operation: 'reconnect', terminal: true,
+    outcome: 'success', state: 'completed', detail: { result: { project_id: 'Game' } },
+  }]);
+  await page.evaluate(() => window.managementFixture.navigateTo({ page: 'operations', operationId: 'historical' }));
+  await expect(page.locator('.project-operation-screen').getByRole('heading', { name: 'Project reconnected' })).toBeVisible();
+  expect(await page.evaluate(() => window.managementFixture.requests.filter(([method]) =>
+    method === 'registration.open' || method === 'registration.invoke'))).toEqual([]);
 });
 
 for (const timing of ['early', 'late', 'reply-first']) {
@@ -1585,7 +1639,7 @@ test('keeps successful registration visible when the subsequent Project list ref
   await expect(details.locator('[data-operation-id="attempt"]')).toHaveAttribute('data-operation-outcome', 'success');
 });
 
-for (const [kind, verb] of [['new', 'created'], ['link', 'linked'], ['reconnect', 'reconnected']]) {
+for (const [kind, verb] of [['new', 'created'], ['link', 'linked']]) {
   test(`shows ${kind} completion from the exact receipt and opens a fresh flow only on menu re-entry`, async ({ page }) => {
     await page.setViewportSize({ width: 520, height: 380 });
     await openManagement(page, false, 'early', kind === 'new' ? 'post-view' : undefined);
@@ -1604,7 +1658,7 @@ for (const [kind, verb] of [['new', 'created'], ['link', 'linked'], ['reconnect'
     await expect(result).toHaveCSS('overflow-y', 'visible');
     await page.evaluate(() => window.managementFixture.language('ko'));
     await expect(result.getByRole('heading')).toHaveText({
-      new: '프로젝트를 생성했습니다', link: '프로젝트를 연결했습니다', reconnect: '프로젝트를 다시 연결했습니다',
+      new: '프로젝트를 생성했습니다', link: '프로젝트를 연결했습니다',
     }[kind]);
     await page.evaluate(() => window.managementFixture.language('en'));
     if (kind === 'new') await expect(wizard.getByLabel('Diagnostic code')).toHaveText('PROJECT_MANAGEMENT_PRESENTATION_FAILED');

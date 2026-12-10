@@ -79,7 +79,9 @@ export function useProjectRegistration(language: HubLanguage) {
     requestActivity(kind, { id: jobId, outcome: 'running' });
     const reply = await managementRequest<RegistrationView>('registration.open', { kind, language: locale.current }, undefined, jobId);
     if (!lost.has(reply.workerId) && reply.result) {
-      if (reply.result.intent !== kind) throw new HubError(msg('project.registrationUnavailable'));
+      if (reply.result.intent !== kind || reply.result.operation !== kind) {
+        throw new HubError(msg('project.registrationUnavailable'));
+      }
       if (kind === 'unlink') unlinkRefreshDeferred.current = false;
       keep(kind, { ...reply.result, workerId: reply.workerId, inputIdentity: reply.result.interaction_id });
     }
@@ -95,7 +97,7 @@ export function useProjectRegistration(language: HubLanguage) {
     const active = current.current[kind];
     if (lost.has(workerId) || active?.draft_id !== draftId || active.workerId !== workerId ||
         (operationId ? active.operation_id !== operationId : active.interaction_id !== previous.interaction_id)) return;
-    if (next?.draft_id === draftId && next.intent === kind && !next.busy &&
+    if (next?.draft_id === draftId && next.intent === kind && next.operation === kind && !next.busy &&
         (!operationId || (next.operation_id === operationId && next.interaction_id === operationId))) {
       const before = previous.user_action;
       const after = next.user_action;
@@ -211,7 +213,7 @@ export function useProjectRegistration(language: HubLanguage) {
     const { result } = await managementRequest<RegistrationView>('registration.view',
       { draft_id: previous.draft_id, language }, previous.workerId);
     if (current.current[kind] !== previous || lost.has(previous.workerId) ||
-        !result || result.busy || result.intent !== kind || result.draft_id !== previous.draft_id ||
+        !result || result.busy || result.intent !== kind || result.operation !== kind || result.draft_id !== previous.draft_id ||
         result.interaction_id !== previous.interaction_id || result.review_id !== previous.review_id ||
         result.language !== locale.current) return;
     keep(kind, { ...result, workerId: previous.workerId, inputIdentity: previous.inputIdentity,
