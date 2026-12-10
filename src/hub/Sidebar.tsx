@@ -10,7 +10,7 @@ import { ProviderIcon } from './ProviderIcon';
 import { RunnerTabContent, RunnerTabMarker, StatusMarker } from './RunnerTabAppearance';
 import { RunnerTabRemoval } from './RunnerTabRemoval';
 import { RunnerTabMenu, type RunnerTabControls } from './RunnerTabMenu';
-import type { ExportRequest } from './workloadManagement';
+import type { ExportRequest, SettlementSource } from './workloadManagement';
 import type { ContextMenuAnchor } from './HubContextMenu';
 import { domainInsertion, hitDomain, measureDomains, releasedDomainIntent, type DomainDrag } from './runnerDomainDrag';
 
@@ -18,6 +18,7 @@ import { domainInsertion, hitDomain, measureDomains, releasedDomainIntent, type 
 type SidebarProps = {
   tabControls: RunnerTabControls;
   onExport: (root: string, request: ExportRequest) => void;
+  onSettle: (source: SettlementSource) => void;
   managementGroups: readonly (SidebarGroupRegistration | null)[];
   domains: readonly RunnerDomain[];
   domainManagement: DomainManagement;
@@ -36,10 +37,11 @@ type SidebarProps = {
   addDisabled: boolean;
 };
 
-function RunnerRow({ runner, active, tabControls, onSelect, onRename, onRemove, onExport, origin, offset }: {
+function RunnerRow({ runner, active, tabControls, onSelect, onRename, onRemove, onExport, onSettle, origin, offset }: {
   runner: RunnerView; active: boolean; onSelect: () => void; onRename: (name: string) => void;
   onRemove: (invoker: HTMLElement) => void; tabControls: RunnerTabControls;
   onExport: SidebarProps['onExport'];
+  onSettle: SidebarProps['onSettle'];
   origin: boolean; offset: number;
 }) {
   const [editing, setEditing] = useState(false);
@@ -92,7 +94,7 @@ function RunnerRow({ runner, active, tabControls, onSelect, onRename, onRemove, 
       <InlineNavigationName name={runner.name} label={t('sidebar.runnerName')} finish={finish} />
     </div>}
     <RunnerTabMenu id={runner.id} name={runner.name} anchor={menu} controls={tabControls}
-      onDismiss={() => setMenu(undefined)} onRename={startRename} onSelect={onSelect} onRemove={onRemove} onExport={onExport} />
+      onDismiss={() => setMenu(undefined)} onRename={startRename} onSelect={onSelect} onRemove={onRemove} onExport={onExport} onSettle={onSettle} />
   </li>;
 }
 
@@ -171,7 +173,7 @@ function settleNavigationDrop(container: HTMLElement, peers: string, commit: () 
 const navigationDragThreshold = 6;
 
 export function Sidebar({ managementGroups, domains, domainManagement, runners, tabControls, canDropRunner, onDropRunner,
-  selectedId, onSelect, onRename, onRemove, onExport, confirmRemoval, failures, onAdd, addDisabled,
+  selectedId, onSelect, onRename, onRemove, onExport, onSettle, confirmRemoval, failures, onAdd, addDisabled,
   domainDeletionReason, onDeleteDomain }: SidebarProps) {
   useHubTranslation();
   const singleEntry = useRef<HTMLButtonElement>(null);
@@ -424,7 +426,7 @@ export function Sidebar({ managementGroups, domains, domainManagement, runners, 
               {domain.runners.map((runner, index) => <RunnerRow key={runner.id} runner={runner} tabControls={tabControls}
                 origin={drag?.id === runner.id} offset={slot?.offset(index) ?? 0}
                 active={selectedId === runner.id} onSelect={() => onSelect(runner.id)} onRename={name => onRename(runner.id, name)}
-                onRemove={invoker => remove(runner, invoker)} onExport={onExport} />)}
+                onRemove={invoker => remove(runner, invoker)} onExport={onExport} onSettle={onSettle} />)}
               {slot && <li className="runner-drop-space" aria-hidden="true" data-before={placement?.before ?? ''}
                 data-same-list={sameList || undefined} style={{ top: slot.top, height: slot.height }} />}
             </ul>

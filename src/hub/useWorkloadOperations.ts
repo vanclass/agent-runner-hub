@@ -205,13 +205,15 @@ export function useWorkloadOperations(onChange?: (change: WorkloadChange) => voi
   }
 
   function startAction(action: Action, candidate: Candidate, target: Selector,
-    requestId: string = crypto.randomUUID(), displayTarget?: string, background = false) {
+    requestId: string = crypto.randomUUID(), displayTarget?: string, background = false,
+    settlementSource?: WorkloadActionStart['settlementSource']) {
     const delivery = actionDelivery(action, candidate);
     if (!actionReady || !delivery || !candidate.workload) return;
     const id = requestId;
     const item = { id: ++sequence.current, time: Date.now(), method: delivery.operation, identity: candidate.workload.identity,
       target, params: {}, outcome: 'pending', requestId, displayTarget };
-    const start: WorkloadActionStart = { id, action, candidate, ...(background ? { background } : {}) };
+    const start: WorkloadActionStart = { id, action, candidate, ...(background && { background }),
+      ...(settlementSource && { settlementSource }) };
     publishAction({ item, action, candidate, update: { id, stage: 'allocating' } });
     record(item);
     void emitTo(mainWindow, workloadActionStart, start).catch(error => {

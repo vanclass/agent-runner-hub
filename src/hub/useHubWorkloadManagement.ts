@@ -82,8 +82,13 @@ export function useHubWorkloadManagement(log: HubLog, dispatch: DispatchNotifica
     }, { target: mainWindow });
     const start = listen<WorkloadActionStart>(workloadActionStart, ({ payload }) => {
       if (!live) return;
-      const publish = (update: Omit<WorkloadActionUpdate, 'id'>) =>
+      const publish = (update: Omit<WorkloadActionUpdate, 'id'>) => {
+        if (live && payload.settlementSource && update.stage === 'allocating') {
+          select(payload.settlementSource.tab);
+          void getCurrentWindow().setFocus().catch(() => {});
+        }
         void emitTo(workloadActionWindow, workloadActionUpdate, { ...update, id: payload.id }).catch(() => {});
+      };
       const flow = new RunnerWorkloadAction(payload, publish);
       active.set(payload.id, flow);
       void sessions.deliverWorkloadAction(payload, flow, publish).catch(actionError).then(result => {
@@ -92,7 +97,7 @@ export function useHubWorkloadManagement(log: HubLog, dispatch: DispatchNotifica
         if (live) publish({ stage: 'finished', ...result, ...(finalReceipt && { awaitingReceipt: true }) });
         // A lost connection or closed tab ends observation and leaves the outcome unknown.
         void finalReceipt?.then(late => { if (live) publish({ stage: 'finished', ...(late ?? result) }); });
-        if (live && !payload.background && 'tab' in result && result.tab && result.outcome === 'recovered') {
+        if (live && !payload.background && 'tab' in result && typeof result.tab === 'string' && result.outcome === 'recovered') {
           select(result.tab);
           void getCurrentWindow().setFocus().catch(() => {});
         }

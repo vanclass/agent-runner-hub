@@ -1000,6 +1000,35 @@ test('keeps one history batch across candidate resolution, independent decisions
   expect(await starts()).toHaveLength(2);
 });
 
+test('tab-initiated settlement uses the Workload Management candidate picker', async ({ page }) => {
+  await boot(page);
+  const source = { tab: 'originating-tab', connection: { id: 'pty-1', generation: 3, runnerSessionId: 'runner', connectionGeneration: 2 },
+    detached: { state: 'detached', reference: { version: 1, family: 'task-run', repository_namespace: 'project-other',
+      task_number: '7', task_workload_id: 'detached-task' } } };
+  await page.evaluate(settlementSource => {
+    const fixture = window.fixture;
+    fixture.reply = (method, { scope }) => {
+      if (method !== 'actions.discover') return;
+      const rows = ['different-task', 'detached-task'].map(id => ({
+        workload: { kind: 'task-run', identity: '7' }, title: id, eligible: true, origin: scope.project,
+        delivery: { operation: 'workload.settle', fields: { api_version: 1, project: scope.project,
+          selection: { candidate_id: '/fixture/task-7@' + id, evidence: 'a'.repeat(64) } } },
+      }));
+      return { outcome: 'success', result: { rows: scope.project.project === 'Other' ? rows : rows.slice(0, 1),
+        complete: true, diagnostics: [] } };
+    };
+    fixture.destination = { page: 'settle', settlementSource };
+    fixture.updates('workload-management-destination', null);
+  }, source);
+  await expect(discovery(page)).toHaveValue('settle');
+  await page.getByRole('combobox', { name: 'Project', exact: true }).selectOption({ label: 'Other' });
+  await expect(page.getByRole('button', { name: /detached-task/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: /different-task/ })).toHaveCount(0);
+  await additional(page, 'Force Publish');
+  const starts = () => page.evaluate(() => window.fixture.actions.filter(event => event.event === 'workload-action-start'));
+  await expect.poll(starts).toMatchObject([{ payload: { settlementSource: source, candidate: { title: 'detached-task' } } }]);
+});
+
 test('applies a late Runner receipt only to its original Force Publish request and batch member', async ({ page }) => {
   await boot(page);
   const panel = await mountPanel(page);

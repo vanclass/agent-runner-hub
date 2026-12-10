@@ -3,7 +3,9 @@ import { listen, emitTo } from '@tauri-apps/api/event';
 import type { Appearance, Diagnostic, Json, ManagementResponse } from './projectManagement';
 import type { RunnerInstallation } from './runnerInstallation';
 import { errorText, type MessageKey } from './i18n';
-import { record, type InteractionAction, type StructuredInteraction } from './runnerConfigContract';
+import { record, same, type InteractionAction, type StructuredInteraction } from './runnerConfigContract';
+import type { DetachConnection } from './runnerControl';
+import type { DetachedRecovery } from './RunnerRecovery';
 
 export const workloadWindow = 'workload-management';
 export const workloadResultEvent = 'workload-management-result';
@@ -13,7 +15,9 @@ export type Action = 'recover' | 'reissue' | 'settle';
 export const actionOperations = { recover: 'recovery.adopt', reissue: 'workload.reissue', settle: 'workload.settle' } as const;
 export type WorkloadOperation = typeof actionOperations[Action];
 export type WorkloadDelivery = { operation: WorkloadOperation; fields: Record<string, Json> };
-export type WorkloadActionStart = { id: string; candidate: Candidate; action: Action; background?: boolean };
+export type SettlementSource = { tab: string; connection: DetachConnection; detached: DetachedRecovery };
+export type WorkloadActionStart = { id: string; candidate: Candidate; action: Action; background?: boolean;
+  settlementSource?: SettlementSource };
 export type WorkloadActionInput = { id: string; interactionId: string; input: InteractionAction };
 export type WorkloadActionUpdate = { id: string; stage: 'allocating' | 'running' | 'confirmation' | 'finished';
   runner?: string; requestId?: number; interaction?: StructuredInteraction; outcome?: string;
@@ -33,7 +37,7 @@ export function exportSelectionLabel(selection: ExportSelection) {
   return scope.kind === 'subagent-run' ? `${scope.role_id} / ${workload.identity}` : workload.identity;
 }
 export type ExportRequest = { id: string; selection: ExportSelection; sourceTabName: string };
-export type Destination = { page: Page };
+export type Destination = { page?: Page; settlementSource?: SettlementSource };
 export type Target = { owner: 'Workspace' | 'Project'; project: string | null };
 export type Scope = { kind: Kind; project?: Target; role_id?: string };
 export type Identity = { kind: Kind; identity: string; [field: string]: Json };
@@ -124,6 +128,16 @@ export function actionDelivery(action: Action, candidate: Candidate): WorkloadDe
   if (candidate.eligible === true && delivery?.operation === actionOperations[action]
     && record(delivery.fields) && delivery.fields.api_version === 1 && !Object.hasOwn(delivery.fields, 'operation')) return delivery;
 }
+export function matchesDetachedSettlement(candidate: Candidate, { reference, project }: DetachedRecovery) {
+  const fields = actionDelivery('settle', candidate)?.fields;
+  const selection = fields?.selection;
+  // Runner binds the selection to the workspace path followed by @ and the workload ID.
+  return reference.family === 'task-run' && candidate.workload?.kind === 'task-run'
+    && candidate.workload.identity === reference.task_number
+    && (!project || same(candidate.origin, project) && same(fields?.project, project))
+    && record(selection) && typeof selection.candidate_id === 'string'
+    && selection.candidate_id.endsWith('@' + reference.task_workload_id);
+}
 export function candidateStatus(candidate: Candidate) {
   if (candidate.eligible && candidate.delivery) return 'eligible';
   const { status, code } = candidate.unavailable ?? {};
@@ -138,7 +152,7 @@ export function supportsScope(page: Page, kind: Kind) {
 }
 export const showWorkloadManagement = (installation: Pick<RunnerInstallation, 'root'>, appearance: Appearance,
   destination?: Destination) => invoke<void>('workload_management_open', {
-  root: installation.root, appearance, ...(destination && { destination, activate: true }),
+  root: installation.root, appearance, destination: destination ?? {}, ...(destination && { activate: true }),
 });
 export const syncWorkloadAppearance = (appearance: Appearance) => invoke('workload_management_appearance', { appearance });
 export const readWorkloadAppearance = () => invoke<Appearance>('workload_management_appearance');
@@ -177,6 +191,8 @@ function resultOf<T>(response: WorkloadResponse<T>) {
 export async function workloadResult<T>(method: string, params: object = {}, root?: string, presentation?: ExternalWorkBinding) {
   return resultOf((await workloadRequest<T>(method, params, root, undefined, undefined, presentation)).response);
 }
+export const discoverWorkloadActions = (scope: Scope, action: Action, root?: string) =>
+  workloadResult<Candidates>('actions.discover', { scope, action }, root);
 
 let opening: Promise<WorkloadCatalog> | undefined;
 export function connectWorkloads() {

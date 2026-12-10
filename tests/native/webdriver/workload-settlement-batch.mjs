@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { BlockedPrerequisite, defineNativeCase } from '../../../tools/native-probe/case.mjs';
-import { startupMs } from '../../../tools/native-probe/limits.mjs';
+import { settlementMs } from '../../../tools/native-probe/limits.mjs';
 import { HubActions } from './hub-actions.mjs';
 import { disposableInstallation } from './project-management.mjs';
 import { readyHub } from './probe.mjs';
@@ -10,15 +10,17 @@ import { visibleConnection, watchObservations } from './runner-flow.mjs';
 import { mountedRunner } from './mounted-runner.mjs';
 import { capture, openManager, press, runCandidateBatch, workloadFixture } from './workload-management.mjs';
 
-export function workloadSettlementBatchCase(installed) {
+export function workloadSettlementBatchCase(installed, { single = false } = {}) {
   let installation, fixture, record;
   return defineNativeCase({
-    id: 'workload-settlement-batch', presentation: 'background', configuredRunnerProfile: true,
+    id: single ? 'workload-settlement-single' : 'workload-settlement-batch',
+    presentation: 'background', configuredRunnerProfile: true,
     async ready(browser, { profile }) {
       await readyHub(browser);
       // Keep the fixture until after the Hub process and its profile have settled.
       installation = await disposableInstallation(installed, path.dirname(profile), { configureProject: false });
-      fixture = workloadFixture(installation.root, { timeout: 2 * startupMs });
+      // Seeding performs two complete Task starts against the cold disposable installation.
+      fixture = workloadFixture(installation.root, { timeout: settlementMs });
       record = await fixture('seed-settlement-batch');
       await watchObservations(browser);
       const hub = new HubActions(browser);
@@ -29,6 +31,7 @@ export function workloadSettlementBatchCase(installed) {
     async run(browser) {
       const hub = new HubActions(browser);
       const identities = record.tasks.map(task => task.task);
+      const selected = single ? record.tasks.slice(0, 1) : record.tasks;
       assert.equal(new Set(identities).size, 2);
       const measureCandidates = async () => {
         await openManager(hub);
@@ -67,16 +70,19 @@ export function workloadSettlementBatchCase(installed) {
       if (startup.snapshot.observation.run_mode !== 'task-run') {
         throw new BlockedPrerequisite('Disposable Runner did not start in Task Run.');
       }
-      const batch = await runCandidateBatch(hub, installation.root, () => openManager(hub), 'settle', identities);
-      for (const task of record.tasks) {
-        const { receipt } = batch.receipts.find(item => item.identity === task.task);
+      const batch = await runCandidateBatch(hub, installation.root, () => openManager(hub), 'settle', selected.map(task => task.task));
+      for (const task of selected) {
+        const { receipt, terminal } = batch.receipts.find(item => item.identity === task.task);
         assert.deepEqual(receipt.selection, task.selection);
-        assert.equal(receipt.outcome, 'success', JSON.stringify(receipt));
+        assert.equal(receipt.outcome, 'success', JSON.stringify({ receipt, terminal }));
         assert.equal(receipt.owner_status, 'SUCCESS');
         assert.equal(receipt.outcome_unknown, false);
         assert.equal(receipt.worktree_absent, true);
         await assert.rejects(fs.stat(task.worktree), { code: 'ENOENT' });
+        if (single) assert.ok(terminal?.some(line => /settlement completed|작업 트리 \d+ 정리를 완료했습니다\./iu.test(line)),
+          'Runner terminal completion was missing: ' + JSON.stringify(terminal));
       }
+      if (single) assert.ok((await fs.stat(record.tasks[1].worktree)).isDirectory());
       await browser.switchToWindow('workload-management');
       await browser.closeWindow();
       await browser.switchToWindow('main');
@@ -84,12 +90,12 @@ export function workloadSettlementBatchCase(installed) {
         'Successful batch did not retire from the main Hub');
       await openManager(hub);
       if (!await hub.dom.state('.workload-log-list')) await hub.dom.click('.workload-log-bar button');
-      for (const identity of identities) {
+      for (const { task: identity } of selected) {
         assert.ok(await hub.dom.state('.workload-log-list > button[title=' + JSON.stringify(identity)
           + '] [data-status="settled"]'));
         assert.equal(await hub.dom.state('[data-workload-id=' + JSON.stringify(identity) + ']'), null);
       }
-      return { project: record.project, batch, compact, remainingCandidates: 0 };
+      return { project: record.project, batch, compact, remainingCandidates: identities.length - selected.length };
     },
     async afterOwnedExit() {
       if (!fixture) return;

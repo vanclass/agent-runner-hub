@@ -70,7 +70,7 @@ export async function runProbe(args, { smoke = false } = {}) {
       desktopWorkToastZOrderCase, workloadExportToastCase, workloadManagementCase(runnerRoot), externalWorkPoolCase(runnerRoot),
       workloadManagementCase(runnerRoot, 'workload-management-settlement'), workloadWarningsCase(runnerRoot),
       workloadActionsCase(runnerRoot), workloadActionsCase(runnerRoot, 'workload-reissue'), workloadRunnerBatchesCase(runnerRoot),
-      workloadSettlementBatchCase(runnerRoot),
+      workloadSettlementBatchCase(runnerRoot), workloadSettlementBatchCase(runnerRoot, { single: true }),
       workloadActionsCase(runnerRoot, 'workload-recovery'), workloadActionsCase(runnerRoot, 'workload-issue-recovery'),
       workloadActionsCase(runnerRoot, 'issue-tab-detach'),
       workloadActionsCase(runnerRoot, 'recovered-direct-run-tab-zip', verifyRecoveredDirectZip),

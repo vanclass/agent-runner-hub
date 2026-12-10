@@ -4,12 +4,12 @@ import { HubContextMenu, type ContextMenuAnchor, type ContextMenuItem } from './
 import { msg, t, type MessageKey } from './i18n';
 import type { RunnerSession, RunnerSessions } from './RunnerSessions';
 import { RunnerRecoveryConfirmation } from './RunnerRecoveryAction';
-import { detachTabWork, interruptContext, runTabTaskAction, runTabWork, tabWorkActions } from './runnerTabWork';
+import { detachTabWork, interruptContext, runTabFinalize, runTabWork, tabWorkActions } from './runnerTabWork';
 import type { DetachInspection } from './runnerControl';
 import { same } from './runnerConfigContract';
 import type { DetachedRecovery } from './RunnerRecovery';
 import { projectManagementAvailable } from './projectManagement';
-import { exportSelectionLabel, type ExportRequest } from './workloadManagement';
+import { exportSelectionLabel, type ExportRequest, type SettlementSource } from './workloadManagement';
 
 const icons = {
   run: 'M8 5l12 7-12 7z',
@@ -43,11 +43,12 @@ function item(id: keyof typeof icons, key: MessageKey, select: () => void, disab
   </svg> };
 }
 
-export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename, onRemove, onSelect, onExport }: {
+export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename, onRemove, onSelect, onExport, onSettle }: {
   id: string; name: string; anchor?: ContextMenuAnchor;
   controls: RunnerTabControls; onDismiss: () => void; onRename: () => void;
   onRemove: (invoker: HTMLElement) => void; onSelect: () => void;
   onExport: (root: string, request: ExportRequest) => void;
+  onSettle: (source: SettlementSource) => void;
 }) {
   const [confirmation, setConfirmation] = useState<Confirmation>();
   const [detach, setDetach] = useState<{ anchor: ContextMenuAnchor; inspection: DetachInspection }>();
@@ -114,13 +115,16 @@ export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename,
     if (work.resume) workItems.push(item('resume', 'tabMenu.resume', () => void runTabWork(session, 'resume')));
     if (authenticated) {
       const ownsTab = () => controls.get(id) === session;
-      const selectTaskAction = (action: 'finalize' | 'settle', detached?: DetachedRecovery) => {
+      const selectTaskAction = (action: () => void) => {
         if (!ownsTab() || !same(authenticated, session.control.authenticatedConnection)) return;
         onSelect();
-        void runTabTaskAction(session, action, authenticated, ownsTab, detached);
+        action();
       };
-      if (work.finalize) workItems.push(item('finalize', 'tabMenu.finalize', () => selectTaskAction('finalize')));
-      if (work.settle) workItems.push(item('settle', 'tabMenu.settle', () => selectTaskAction('settle', work.settle)));
+      if (work.finalize) workItems.push(item('finalize', 'tabMenu.finalize', () => selectTaskAction(() =>
+        void runTabFinalize(session, authenticated, ownsTab))));
+      const detached = work.settle;
+      if (detached) workItems.push(item('settle', 'tabMenu.settle', () => selectTaskAction(() =>
+        onSettle({ tab: id, connection: authenticated, detached }))));
     }
     if (work.configure) workItems.push(item('configure', 'tabMenu.autoResume', () => {
       onSelect();

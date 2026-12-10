@@ -53,6 +53,7 @@ export function useWorkloadDiscovery(connection: WorkloadCatalog | undefined) {
   const setStatus = (status: string) => setSelection(previous => ({ ...previous, status }));
   const choose = (next: Pick<typeof selection, 'kind' | 'filter'>) => setSelection({ ...next, status: '' });
   function navigate({ page }: Destination) {
+    if (!page) return;
     const next = page === 'manage' || page === 'export' ? 'history' : page;
     setSelection(previous => {
       if (previous.filter === next) return previous;

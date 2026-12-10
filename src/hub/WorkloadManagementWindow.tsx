@@ -18,8 +18,8 @@ import { workloadTarget } from './WorkloadOperationPresentation';
 import { WorkloadDiagnostics, WorkloadUnavailable } from './WorkloadDiagnostics';
 import {
   actionDelivery, actionLabels, actionOperations, candidateKey, candidateStatus, connectWorkloads, identityKey, kindLabels, listenWorkload, openWorkloadFolder,
-  readWorkloadAppearance, readWorkloadDestination, workloadDiagnostic,
-  type Action, type Candidate, type Candidates, type WorkloadCatalog, type Selector, type Target,
+  matchesDetachedSettlement, readWorkloadAppearance, readWorkloadDestination, workloadDiagnostic,
+  type Action, type Candidate, type Candidates, type SettlementSource, type WorkloadCatalog, type Selector, type Target,
 } from './workloadManagement';
 import './projectManagement.css';
 import './workloadManagement.css';
@@ -36,6 +36,7 @@ export function WorkloadManagement() {
   const [connection, setConnection] = useState<WorkloadCatalog>();
   const [connectionIssue, setConnectionIssue] = useState<Diagnostic>();
   const [connecting, setConnecting] = useState(true);
+  const [settlementSource, setSettlementSource] = useState<SettlementSource>();
   const discovery = useWorkloadDiscovery(connection);
   const { kind, filter, roleIndex, projectIndex } = discovery;
   const [details, setDetails] = useState<Extract<RowCommand, { kind: 'details' }>['row']>();
@@ -92,6 +93,7 @@ export function WorkloadManagement() {
       if (!live) return;
       const destination = await readWorkloadDestination();
       if (!live || !destination) return;
+      setSettlementSource(destination.settlementSource);
       discovery.navigate(destination);
     }
     const appearance = listenWorkload<Appearance>('appearance', appearanceChanged);
@@ -118,7 +120,9 @@ export function WorkloadManagement() {
   }
 
   const rows = (observation?.rows ?? []).map(row => presentWorkload(row, records, reservations));
-  const { statuses, activeStatus, visible } = filterWorkloadRows(rows, discovery, appearance.language);
+  const origin = action === 'settle' ? settlementSource : undefined;
+  const selectable = origin ? rows.filter(row => row.candidate && matchesDetachedSettlement(row.candidate, origin.detached)) : rows;
+  const { statuses, activeStatus, visible } = filterWorkloadRows(selectable, discovery, appearance.language);
   const targetName = (target: Target) => target.owner === 'Workspace' ? t('project.workspace') : target.project ?? '';
   const scopeName = scope?.project ? targetName(scope.project) : scope?.role_id
     ? connection?.catalog.roles[roleIndex]?.name ?? scope.role_id : t(kindLabels[kind]);
@@ -161,7 +165,9 @@ export function WorkloadManagement() {
       if (requestId) presentation.resolveUnavailable(requestId);
       return;
     }
-    startAction(action, candidate, { scope, workload: candidate.workload }, requestId, label, background);
+    const source = action === 'settle' ? origin : undefined;
+    startAction(action, candidate, { scope, workload: candidate.workload }, requestId, label, background, source);
+    if (source) setSettlementSource(undefined);
   }
 
   function dispatch(command: RowCommand) {

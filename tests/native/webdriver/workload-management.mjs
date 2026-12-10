@@ -809,7 +809,8 @@ export async function runCandidateBatch(hub, root, open, action, identities) {
   });
   let rendering;
   if (settlement) {
-    await hub.dom.click('.workload-history-group:not([open]) summary');
+    const collapsed = '.workload-history-group:not([open]) summary';
+    if (await hub.dom.state(collapsed)) await hub.dom.click(collapsed);
     rendering = [];
     for (const identity of identities) {
       await hub.dom.click('.workload-log-list button[title=' + JSON.stringify(identity) + ']');

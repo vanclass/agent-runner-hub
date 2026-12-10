@@ -22,7 +22,8 @@ pub(super) const FEATURE: Feature = Feature {
 #[derive(Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Destination {
-    page: String,
+    page: Option<String>,
+    settlement_source: Option<serde_json::Value>,
 }
 pub(super) type WorkloadWindow = ManagementWindow<Destination>;
 

@@ -2,7 +2,7 @@ import { copy, record, same, type DetachSelection, type FeatureAdmission, type F
 import { msg, type HubText } from './i18n';
 import type { RunnerStatusNotifications, StatusIncident } from './RunnerStatusNotifications';
 import type { WorkObservation } from './runnerWork';
-import type { ExportSelection, Target } from './workloadManagement';
+import { matchesDetachedSettlement, type Candidate, type ExportSelection, type Target } from './workloadManagement';
 
 const connectedModes = ['pure-direct-run', 'direct-run', 'task-run', 'issue-run'] as const;
 export type ConnectedRunMode = typeof connectedModes[number];
@@ -430,8 +430,12 @@ export class RunnerRecovery {
     if (!this.closed && !this.busy && candidate?.state === 'detached' && candidate.reference.family === 'task-run')
       return candidate;
   }
-  retireSettled(candidate: DetachedRecovery) {
-    if (!this.closed && this.detached === candidate) this.commit(this.saved, null, true);
+  retireSettled(candidate: Candidate) {
+    const { detached, saved } = this;
+    if (this.closed || !detached || !matchesDetachedSettlement(candidate, detached)) return;
+    const retained = same(saved?.reference, detached.reference)
+      ? saved?.runMode && { runMode: saved.runMode, state: 'eligible' as const } : saved;
+    this.commit(retained, null, true);
   }
   inspectLast(candidate: DetachedRecovery): Promise<boolean> {
     if (this.recoverableLast !== candidate) return Promise.resolve(false);
@@ -458,6 +462,7 @@ export class RunnerRecovery {
       if (!this.commit(this.saved, { reference, state: 'detaching', ...(project ? { project } : {}) })) return false;
       const result = current() ? await detach() : 'rejected';
       if (!this.valid(epoch, snapshot.generation) || !current() && result !== 'rejected') return true;
+      if (!same(this.detached?.reference, reference)) return true;
       if (result === 'detached') {
         this.confirmRelease(reference);
       } else if (result === 'rejected') {
@@ -483,10 +488,12 @@ export class RunnerRecovery {
     if (!sameWork) this.commit(this.saved, null, true);
   }
   private confirmRelease(reference: WorkloadReference, context?: RecoveryRecord) {
+    const candidate = this.detached;
+    if (!candidate || !same(candidate.reference, reference)) return;
     const deferred = this.connectedResult(this.deferred).context;
     if (!context && deferred && !deferred.reference) context = deferred;
     if (!deferred?.reference || same(deferred.reference, reference)) this.deferred = undefined;
-    const project = same(this.detached?.reference, reference) ? this.detached?.project : undefined;
+    const { project } = candidate;
     this.commit(context, { reference, state: 'detached', ...(project ? { project } : {}) }, true);
     if (this.code !== 'RECOVERY_SAVE_FAILED') this.outcome = this.failure = undefined;
     this.verifiedContext = context;
@@ -531,7 +538,8 @@ export class RunnerRecovery {
     }
     if (reply?.outcome_unknown === false && reply.recovery_status !== 'partial'
       || result?.state === 'not-sent' || result?.admission === 'rejected' && result.state === 'rejected') {
-      this.commit(this.saved, { ...this.detached, reference, state: 'detached' }, true);
+      if (same(this.detached?.reference, reference))
+        this.commit(this.saved, { ...this.detached, reference, state: 'detached' }, true);
       return msg('tabMenu.recoverLastFailed', { code: this.failureCode(reply, result?.code || 'RECOVERY_UNAVAILABLE') });
     }
     const connected = await this.reconcileCurrent(snapshot, epoch);

@@ -255,6 +255,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
         canDropRunner={(id, source, destination) => sessions.navigation.canDrop(domainDisplay, source, destination, !!sessions.get(id))}
         onDropRunner={drop => sessions.navigation.drop([...fixtures, ...sessions.getSnapshot()], domainDisplay, drop, !!sessions.get(drop.id))}
         onAdd={createRunner} addDisabled={!installation} onExport={exportRecent}
+        onSettle={source => void sessions.settleDetachedTask(source, { language, theme })}
         onRemove={closeRunner} confirmRemoval={confirmRemoval} failures={sessions.failures} />
       <Workspace key={selectedId ?? 'single-entry'} runner={selected}
         completionUrl={preferences.workCompletionUrlEnabled ? {

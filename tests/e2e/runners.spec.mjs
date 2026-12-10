@@ -690,8 +690,8 @@ test('opens Work History from Work by click and keyboard in both menu layouts', 
   await history.press('Space');
   await expect(compact).toBeFocused();
   await expect(page.locator('.application-menu [role="alert"]')).toHaveText('Management window unavailable');
-  expect(await page.evaluate(() => window.workloadOpens.map(args => Object.keys(args).sort())))
-    .toEqual(Array.from({ length: 3 }, () => ['appearance', 'root']));
+  expect(await page.evaluate(() => window.workloadOpens.map(args => ({ keys: Object.keys(args).sort(), destination: args.destination }))))
+    .toEqual(Array.from({ length: 3 }, () => ({ keys: ['appearance', 'destination', 'root'], destination: {} })));
 });
 
 function generatedFixture() {

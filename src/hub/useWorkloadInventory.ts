@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Diagnostic } from './projectManagement';
 import {
-  candidateKey, identityKey, workloadDiagnostic, workloadResult,
+  candidateKey, discoverWorkloadActions, identityKey, workloadDiagnostic, workloadResult,
   type Action, type Candidates, type DiscoveryFilter, type Inventory, type Kind, type Scope, type Target, type WorkloadCatalog, type WorkloadChange,
 } from './workloadManagement';
 
@@ -67,8 +67,8 @@ export function useWorkloadInventory(catalog: WorkloadCatalog | undefined, filte
     if (pending.current.has(requestKey)) return;
     const request: Pending = { changes: [] };
     pending.current.set(requestKey, request);
-    void workloadResult<Observation>(action ? 'actions.discover' : 'inventory',
-      action ? { scope: selection, action } : { scope: selection, view }).then(result => {
+    const result = action ? discoverWorkloadActions(selection, action) : workloadResult<Inventory>('inventory', { scope: selection, view });
+    void result.then(result => {
       if (pending.current.get(requestKey) !== request) return;
       const value = request.changes.reduce((value, change) => projectChange(value, source, change), result);
       setEntries(previous => new Map(previous).set(requestKey, { value }));
