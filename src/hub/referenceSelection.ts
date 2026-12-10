@@ -1,6 +1,7 @@
 import { msg, errorText, HubError, type HubText } from './i18n';
 import { selectFiles, selectFolder } from '../../.project-config/managed/web-app-desktop/io/nativeIO';
-import { controlTiming, clipboardMaxBytes, type RunnerControl } from './runnerControl';
+import { controlTiming } from './runnerControlTransport';
+import { clipboardMaxBytes, type RunnerAttachments } from './RunnerAttachments';
 import { LocalPreviews } from './localPreviews';
 import { isVideoAttachment, previewFormat } from './previewCatalog';
 
@@ -43,7 +44,7 @@ export class RunnerReferenceSelection {
   private disposed = false;
   private submission?: { lease: symbol; candidates: Candidate[]; verified: boolean };
   readonly previews: LocalPreviews;
-  constructor(private owner: RunnerControl | undefined, private readonly changed: () => void) {
+  constructor(private owner: RunnerAttachments | undefined, private readonly changed: () => void) {
     this.previews = new LocalPreviews(changed);
   }
   thumbnail(candidate: Candidate) {
@@ -51,7 +52,7 @@ export class RunnerReferenceSelection {
     return candidate.thumbnail ?? (preview?.kind === 'image' ? preview.url : undefined);
   }
   get control() { if (!this.owner) throw new HubError(msg('runtime.control.ownerUnavailable')); return this.owner; }
-  bind(control: RunnerControl) {
+  bind(control: RunnerAttachments) {
     if (this.owner && this.owner !== control) throw new HubError(msg('runtime.references.originChanged'));
     this.owner = control;
     this.candidates.forEach(item => { item.sessionId ??= control.sessionId; });
@@ -108,11 +109,11 @@ export class RunnerReferenceSelection {
   get ownsPendingReferences() {
     return !!this.submission && (this.submission.candidates.length > 0 || this.otherPending.length > 0);
   }
-  get capable() { return !!this.owner?.snapshot.references?.capability; }
-  get removable() { return !!this.control.snapshot.references?.removalCapability; }
+  get capable() { return !!this.owner?.references?.capability; }
+  get removable() { return !!this.control.references?.removalCapability; }
   get locked() { return !!this.submission; }
   get deliveryLease() { return this.submission?.verified ? this.submission.lease : undefined; }
-  get results() { return this.owner?.snapshot.references?.results ?? []; }
+  get results() { return this.owner?.references?.results ?? []; }
   get inventoryResult() { return [...this.results].reverse().find(result => !!result.inventory); }
   get inventory() { return this.inventoryResult?.inventory; }
   get available() {
@@ -197,7 +198,7 @@ export class RunnerReferenceSelection {
   }
   private async settled(id: number) {
     const readResult = (allowInteraction: boolean) => () => {
-      if (this.disposed || this.control.snapshot.state === 'disconnected') return false as const;
+      if (this.disposed || this.control.disconnected) return false as const;
       const result = this.results.find(item => item.id === id);
       if (result && (!pending(result.state) || (allowInteraction
         && result.operation === 'references.register' && result.state === 'pending-interaction'))) return result;
@@ -273,7 +274,7 @@ export class RunnerReferenceSelection {
     return result.inventory;
   }
   private async stableInventory(lease?: symbol) {
-    const pageSize = this.control.snapshot.references?.capability?.inventory_page_size ?? 0;
+    const pageSize = this.control.references?.capability?.inventory_page_size ?? 0;
     const scan = async () => {
       const references: Reference[] = [];
       let total: number | undefined;
@@ -342,7 +343,7 @@ export class RunnerReferenceSelection {
       throw new HubError(msg('runtime.references.unresolved'));
     if (this.candidates.some(item => !item.cancelRequested && item.removalId !== undefined && this.state(item) === 'removed'))
       throw new HubError(msg('runtime.references.cancelFailed'));
-    const lease = this.control.reserveAttachments();
+    const lease = this.control.reserve();
     const selected = this.candidates.filter(item => !item.submitted && !item.cancelRequested && !inactive(this.state(item)));
     this.submission = { lease, candidates: selected, verified: false }; this.changed();
     if (selected.some(item => !['staged', 'registered'].includes(this.state(item))))
@@ -386,7 +387,7 @@ export class RunnerReferenceSelection {
   }
   assertReadyForDelivery() {
     if (!this.capable) return;
-    if (!this.submission?.verified || !this.control.ownsAttachments(this.submission.lease) || this.unresolvedResults())
+    if (!this.submission?.verified || !this.control.owns(this.submission.lease) || this.unresolvedResults())
       throw new HubError(msg('runtime.references.verificationIncomplete'));
   }
   async reconcile(key: number) {
@@ -412,7 +413,7 @@ export class RunnerReferenceSelection {
       if (discardDelivered) this.candidates = this.candidates.filter(item => !submission.candidates.includes(item));
       this.reviewedOthers = ''; this.otherPending = [];
     }
-    this.submission = undefined; this.control.releaseAttachments(submission.lease); this.changed();
+    this.submission = undefined; this.control.release(submission.lease); this.changed();
   }
   get prepared() {
     if (this.picking || this.staging || this.registering || this.listing || this.locked || this.unresolvedResults()

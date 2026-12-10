@@ -2,7 +2,7 @@
 import { errorText, msg, type HubText } from './i18n';
 import type { RestartProblem } from './RunnerRestarts';
 import type { RunnerSession } from './RunnerSession';
-import { controlTiming } from './runnerControl';
+import { controlTiming } from './runnerControlTransport';
 import { idleReason } from './singleEntry';
 import type { RunnerInstallation } from './runnerInstallation';
 import type { RestartTarget } from './RunnerRestarts';

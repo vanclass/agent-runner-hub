@@ -56,6 +56,6 @@ export function Workspace({ runner, session, installation, entry, onSelectRunner
         <div className="composer"><textarea aria-label={t('composer.runnerInstructions')} disabled rows={3} />
         </div><p className="composer-note">{t('workspace.attachmentsUnavailable')}</p></section>}
     <HubActivity config={session?.control.config} entryStatus={singleEntry ? entry.detail : undefined}
-      changeActive={!!(session?.quick.changeActive || session?.quick.interactionBusy || session?.quick.restorationActive)} />
+      changeActive={!!(session?.quick.changeActive || session?.quick.confirmation.interactionBusy || session?.quick.restoration.active)} />
   </main>;
 }

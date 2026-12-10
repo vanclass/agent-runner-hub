@@ -1,7 +1,8 @@
 import { msg, type HubText } from './i18n';
 import type { RunnerStatusNotifications } from './RunnerStatusNotifications';
 import { isInputDelivery, type WorkAttempt } from './runnerWork';
-import type { RunnerControl, RunnerObservation, CommandAttempt } from './runnerControl';
+import type { RunnerControl, RunnerObservation } from './runnerControl';
+import type { CommandAttempt } from './RunnerCommands';
 import type { BriefResult } from './RunnerBrief';
 import type { RunnerTypedRun } from './RunnerTypedRun';
 import type { RunnerReferenceSelection } from './referenceSelection';

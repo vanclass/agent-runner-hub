@@ -1,6 +1,6 @@
 import { type HubAccountUsage, type TrackedAccount, usageKey } from './HubAccountUsage';
 import { AccountQuotaResets, type UsageQuota } from './AccountQuotaResets';
-import type { RunnerControl } from './runnerControl';
+import type { RunnerAccountUsage } from './RunnerAccountUsage';
 import { record } from './runnerConfigContract';
 import {
   consumeResetCredit, listResetCredits, refreshUsage,
@@ -19,12 +19,12 @@ function identity({ agent_id, profile_name }: TrackedAccount): AccountIdentity {
   return { agent_id, profile_name };
 }
 
-type Connections = (root: string, account: AccountIdentity, ...operations: UsageOperation[]) => RunnerControl[];
+type Connections = (root: string, account: AccountIdentity, ...operations: UsageOperation[]) => RunnerAccountUsage[];
 type Subscribe = (listener: () => void) => () => void;
 type RefreshState = {
   quotas: AccountQuotaResets;
   attemptedCreditExpiries: Set<number>;
-  connection?: RunnerControl;
+  connection?: RunnerAccountUsage;
   pending?: Promise<boolean>;
   failedAt?: TrackedAccount;
 };
@@ -135,7 +135,7 @@ export class AccountUsageOperations {
     return state;
   }
 
-  refresh(account: TrackedAccount, eligible?: RunnerControl): Promise<boolean> {
+  refresh(account: TrackedAccount, eligible?: RunnerAccountUsage): Promise<boolean> {
     const key = usageKey(account);
     const existing = this.refreshes.get(key)?.pending;
     if (existing) return existing;

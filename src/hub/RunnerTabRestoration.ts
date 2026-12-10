@@ -5,7 +5,7 @@ import type { RunnerRecovery } from './RunnerRecovery';
 import type { RunnerStatusNotifications } from './RunnerStatusNotifications';
 import { publishTermination } from './RunnerTerminationNotice';
 import type { RunnerControl } from './runnerControl';
-import type { RunnerQuickConfig } from './RunnerQuickConfig';
+import type { RunnerConfigRestoration } from './RunnerConfigRestoration';
 import type { WorkAttempt } from './runnerWork';
 import type { RunnerTerminalPresentation } from './RunnerTerminalPresentation';
 import type { PtyExit } from '../../.project-config/managed/web-app-desktop/terminal/bridge';
@@ -54,7 +54,7 @@ export class RunnerTabRestoration {
 
   observe(control: Pick<RunnerControl, 'work' | 'recovery' | 'observationFresh'>, tab: RunnerTabRecord | undefined,
     canConfirm: boolean, recoveringCrash: boolean, save: (tab: RunnerTabRecord) => void,
-    quick: Pick<RunnerQuickConfig, 'finishRestoration'>) {
+    startupSelections: Pick<RunnerConfigRestoration, 'finish'>) {
     const { recovery, work } = control;
     let admitted = false;
     for (const attempt of work.attempts) {
@@ -70,7 +70,7 @@ export class RunnerTabRestoration {
     if (recoveringCrash) return;
     if (admitted && !this.subsequentWorkAdmitted) {
       this.subsequentWorkAdmitted = true;
-      quick.finishRestoration();
+      startupSelections.finish();
     }
     if (tab?.manualRecoveryRequired && this.subsequentWorkAdmitted
       && control.observationFresh && recovery.contextReconciled

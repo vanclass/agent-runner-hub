@@ -4,7 +4,7 @@ import type { Appearance, Diagnostic, Json, ManagementResponse } from './project
 import type { RunnerInstallation } from './runnerInstallation';
 import { errorText, type MessageKey } from './i18n';
 import { record, same, type InteractionAction, type StructuredInteraction } from './runnerConfigContract';
-import type { DetachConnection } from './runnerControl';
+import type { AuthenticatedRunnerConnection } from './runnerControlTransport';
 import type { DetachedRecovery } from './RunnerRecovery';
 
 export const workloadWindow = 'workload-management';
@@ -15,7 +15,7 @@ export type Action = 'recover' | 'reissue' | 'settle';
 export const actionOperations = { recover: 'recovery.adopt', reissue: 'workload.reissue', settle: 'workload.settle' } as const;
 export type WorkloadOperation = typeof actionOperations[Action];
 export type WorkloadDelivery = { operation: WorkloadOperation; fields: Record<string, Json> };
-export type SettlementSource = { tab: string; connection: DetachConnection; detached: DetachedRecovery };
+export type SettlementSource = { tab: string; connection: AuthenticatedRunnerConnection; detached: DetachedRecovery };
 export type WorkloadActionStart = { id: string; candidate: Candidate; action: Action; background?: boolean;
   settlementSource?: SettlementSource };
 export type WorkloadActionInput = { id: string; interactionId: string; input: InteractionAction };

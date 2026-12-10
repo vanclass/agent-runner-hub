@@ -12,7 +12,7 @@ import { RunnerDomainDeletion } from './RunnerDomainDeletion';
 import { RunnerSelectionBindings } from './RunnerSelectionBindings';
 import type { RunnerInstallation } from './runnerInstallation';
 import { sameInstallation } from './runnerConfigContract';
-import { RunnerControl } from './runnerControl';
+import type { RunnerAccountUsage } from './RunnerAccountUsage';
 import type { AccountIdentity, UsageOperation } from './accountUsageContract';
 import { RunnerOptionCatalogs } from './RunnerOptionCatalogs';
 import type { WorkAttempt, WorkSuccess } from './runnerWork';
@@ -172,10 +172,10 @@ export class RunnerSessions {
   }
   get(id?: string) { return id ? this.sessions.get(id) : undefined; }
   readonly accountUsageConnections = (root: string, account: AccountIdentity, ...operations: UsageOperation[]) => {
-    const candidates: RunnerControl[] = [];
+    const candidates: RunnerAccountUsage[] = [];
     const consider = (session: RunnerSession) => {
-      if (sameInstallation(session.installationRoot, root) && session.control.supportsAccountUsage(root, account, ...operations))
-        candidates.push(session.control);
+      if (sameInstallation(session.installationRoot, root) && session.control.accountUsage.supportsAccountUsage(root, account, ...operations))
+        candidates.push(session.control.accountUsage);
     };
     for (const session of this.sessions.values()) consider(session);
     this.pool.forEachSession(consider);

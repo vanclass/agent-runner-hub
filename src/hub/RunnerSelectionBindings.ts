@@ -52,7 +52,7 @@ export class RunnerSelectionBindings {
     const scheduled = this.restorationQueue.size > 0;
     const candidates = session ? [session] : this.sessions.values();
     for (const candidate of candidates) {
-      if (candidate.quick.restorationPending) this.restorationQueue.add(candidate);
+      if (candidate.quick.restoration.pending) this.restorationQueue.add(candidate);
     }
     if (scheduled || !this.restorationQueue.size) return;
     queueMicrotask(() => {
@@ -60,8 +60,8 @@ export class RunnerSelectionBindings {
       this.restorationQueue.clear();
       if (this.disposed()) return;
       for (const candidate of queued) {
-        if (this.sessions.get(candidate.view.id) === candidate && candidate.quick.restorationPending)
-          void candidate.quick.restoreSaved();
+        if (this.sessions.get(candidate.view.id) === candidate && candidate.quick.restoration.pending)
+          void candidate.quick.restoration.restore();
       }
     });
   }

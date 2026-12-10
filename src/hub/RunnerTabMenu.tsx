@@ -6,7 +6,7 @@ import type { RunnerSession } from './RunnerSession';
 import type { RunnerSessions } from './RunnerSessions';
 import { RunnerRecoveryConfirmation } from './RunnerRecoveryAction';
 import { detachTabWork, interruptContext, runTabFinalize, runTabWork, tabWorkActions } from './runnerTabWork';
-import type { DetachInspection } from './runnerControl';
+import type { DetachInspection } from './RunnerDetach';
 import { same } from './runnerConfigContract';
 import type { DetachedRecovery } from './RunnerRecovery';
 import { projectManagementAvailable } from './projectManagement';
@@ -62,11 +62,11 @@ export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename,
     ? session.control.recovery.recoverableLast : undefined;
   const authenticated = session?.control.authenticatedConnection;
   const recoveryConnection = authenticated && JSON.stringify(authenticated);
-  const connection = session?.control.detachConnection?.connectionGeneration;
+  const connection = session?.control.detachments.detachConnection?.connectionGeneration;
   useEffect(() => {
     if (!anchor || !session || connection === undefined) return;
     let open = true;
-    void session.control.inspectDetach().then(inspection => {
+    void session.control.detachments.inspectDetach().then(inspection => {
       if (open && inspection) setDetach({ anchor, inspection });
     });
     return () => { open = false; };
@@ -142,7 +142,7 @@ export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename,
     }),
     label: `${t('tabMenu.exportRecentWorkload')} · ${exportSelectionLabel(recent.selection)}`,
   });
-  if (session && detach?.anchor === anchor && session.control.canDetachInspected(detach.inspection))
+  if (session && detach?.anchor === anchor && session.control.detachments.canDetachInspected(detach.inspection))
     workItems.push(item('detach', 'tabMenu.detach', () =>
       setConfirmation({ kind: 'detach', session, inspection: detach.inspection, invoker: anchor.invoker })));
   if (session && authenticated && candidate && manualRecovery?.anchor === anchor && manualRecovery.candidate === candidate
@@ -153,7 +153,7 @@ export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename,
       if (!current() || !session.control.recoveryIdle || session.view.submitting) return;
       void session.control.recovery.recoverLast(candidate, connection.connectionGeneration, current, () =>
         session.control.recoveryIdle && !session.view.submitting).then(detail => {
-        if (current()) session.quick.showCommandDetail(detail);
+        if (current()) session.quick.feedback.showCommandDetail(detail);
       });
     }));
   }

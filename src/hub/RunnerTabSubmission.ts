@@ -1,11 +1,12 @@
 import { errorText, HubError, msg } from './i18n';
-import { isRunnerCommand, isWorkDeliveryCommand, type RunnerControl, type RunnerObservation } from './runnerControl';
+import type { RunnerControl, RunnerObservation } from './runnerControl';
+import { isRunnerCommand, isWorkDeliveryCommand } from './RunnerCommands';
 import { RunnerReferenceSelection } from './referenceSelection';
 import { copy, same } from './runnerConfigContract';
 import { foregroundInteraction, type RunnerInput } from './runnerInput';
 import { InstructionHistory } from './instructionHistory';
 import type { RunnerProcess } from './RunnerProcess';
-import type { RunnerQuickConfig } from './RunnerQuickConfig';
+import type { RunnerConfigRestoration } from './RunnerConfigRestoration';
 import type { RunnerTerminalPresentation } from './RunnerTerminalPresentation';
 import type { RunnerView } from './model';
 import { FailedSubmissionDrafts, presentSubmission, retainsRejectedDraft, SubmissionQueue, submitInstruction, submissionOutcome,
@@ -39,7 +40,7 @@ export class RunnerTabSubmission {
     private readonly input: Pick<RunnerInput, 'submitForeground'>,
     private readonly presentation: Pick<RunnerTerminalPresentation, 'logViewport' | 'notifications'>,
     private readonly process: Pick<RunnerProcess, 'exited'>,
-    private readonly quick: Pick<RunnerQuickConfig, 'finishRestoration'>,
+    private readonly startupSelections: Pick<RunnerConfigRestoration, 'finish'>,
     private readonly host: SubmissionHost) {}
 
   get hasPendingWork() { return this.workSubmissionsPending > 0; }
@@ -48,8 +49,8 @@ export class RunnerTabSubmission {
     return !disposed && !closing && (status === 'starting' || status === 'running');
   }
   get uncertain() {
-    return this.control.commandUnresolved || this.control.brief.blocked || this.control.typedRun.uncertain
-      || this.control.attachmentLocked;
+    return this.control.commands.unresolved || this.control.brief.blocked || this.control.typedRun.uncertain
+      || this.control.attachments.locked;
   }
   get foregroundInteraction() {
     return foregroundInteraction(this.control, this.references);
@@ -159,11 +160,11 @@ export class RunnerTabSubmission {
       ? copy(submissionDestination(observation)) : undefined;
     const generation = features?.generation || undefined;
     const duringStartup = !this.host.read().connected;
-    this.quick.finishRestoration();
+    this.startupSelections.finish();
     let selection: RunnerReferenceSelection | undefined;
     try {
       if (!command) selection = !briefRun && this.deliversFollowup(observation)
-        ? new RunnerReferenceSelection(this.control, () => {}) : this.references.takeDraft();
+        ? new RunnerReferenceSelection(this.control.attachments, () => {}) : this.references.takeDraft();
     } catch (reason) {
       this.submissionBlocked(reason);
       return;
@@ -215,7 +216,7 @@ export class RunnerTabSubmission {
     const { control } = this;
     let receipt: SubmissionReceipt;
     if (!selection) {
-      receipt = await control.submitCommand(text);
+      receipt = await control.commands.submitCommand(text);
     } else {
       const { observation, presentationGeneration } = control.snapshot;
       const context = destination ?? (observation && submissionDestination(observation));

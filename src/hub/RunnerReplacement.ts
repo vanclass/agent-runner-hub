@@ -95,7 +95,7 @@ export class RunnerReplacement {
     if (manual) {
       replacement.recoveringCrash = false;
       if (typeof outcome === 'object') {
-        replacement.quick.finishRestoration();
+        replacement.quick.restoration.finish();
         if (replacement.view.status === 'running' && !replacement.recoveryFailureDetail)
           replacement.showCrashRecoveryFailure(outcome.detail);
       } else replacement.confirmCrashRecovery();

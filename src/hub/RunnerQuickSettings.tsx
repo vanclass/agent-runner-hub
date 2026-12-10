@@ -2,17 +2,17 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import { t, tr, useHubTranslation } from './i18n';
 import { isDirectRunMode } from './runnerConfigContract';
 import type { RunnerSession } from './RunnerSession';
-import type { RunnerQuickConfig } from './RunnerQuickConfig';
+import type { RunnerConfigConfirmation } from './RunnerConfigConfirmation';
 import { QuickSettings } from './QuickSettings';
 
 
 export function RunnerQuickSettings({ session }: { session: RunnerSession }) {
   useHubTranslation();
-  const { control, quick } = session, { config } = control;
+  const { control, quick } = session, { config } = control, { confirmation } = quick;
   const observation = control.snapshot.state === 'ready' ? control.snapshot.observation : undefined;
   const settings = config.settings;
   const location = observation?.context_location;
-  const pending = config.busy || quick.changeActive || quick.interactionBusy;
+  const pending = config.busy || quick.changeActive || confirmation.interactionBusy;
   const reserved = { ...config.pendingSettings, account: config.reservedAccount, provider: config.reservedProvider };
   const locationLabel = isDirectRunMode(settings?.run_mode) && location?.kind === 'direct_root' ? location.path
     : location?.kind === 'target' && settings?.target !== '' ? location.label : undefined;
@@ -25,27 +25,27 @@ export function RunnerQuickSettings({ session }: { session: RunnerSession }) {
         if (change.provider !== undefined) void quick.selectProvider(change.provider);
       } else void quick.change(change.desired, change.modelProvider);
     }}
-    releaseTarget={{ selected: quick.targetUnset, reason: tr(quick.releaseTargetBlocked),
-      run: () => { if (!quick.targetUnset) void quick.releaseTarget(); } }}
-    feedback={<RunnerFeedback quick={quick} />} />;
+    releaseTarget={{ selected: confirmation.targetUnset, reason: tr(confirmation.releaseTargetBlocked),
+      run: () => { if (!confirmation.targetUnset) void confirmation.releaseTarget(); } }}
+    feedback={<RunnerFeedback confirmation={confirmation} />} />;
 }
 
-function RunnerFeedback({ quick }: { quick: RunnerQuickConfig }) {
-  return <>{!!quick.confirmations.length && <div className="quick-feedback" role="status">
+function RunnerFeedback({ confirmation }: { confirmation: RunnerConfigConfirmation }) {
+  return <>{!!confirmation.confirmations.length && <div className="quick-feedback" role="status">
       <span>{t('config.confirmation')}</span>
-      {quick.continuationEnabled && <button type="button" onClick={() => void quick.openContinuation()}>
-        {quick.continuationCommand === '/clear' ? t('quick.releaseContext')
-          : quick.continuationCommand === '/queue' ? t('quick.openReservation')
-          : t('quick.openCommand', { command: quick.continuationCommand })}
+      {confirmation.continuationEnabled && <button type="button" onClick={() => void confirmation.openContinuation()}>
+        {confirmation.continuationCommand === '/clear' ? t('quick.releaseContext')
+          : confirmation.continuationCommand === '/queue' ? t('quick.openReservation')
+          : t('quick.openCommand', { command: confirmation.continuationCommand })}
       </button>}
     </div>}
-    {quick.interaction && <InteractionPanel key={quick.interaction.interaction_id} quick={quick} />}
-    {quick.canRefreshInteraction && <button type="button" disabled={quick.interactionBusy} onClick={() => void quick.refreshInteraction()}>{t('quick.refreshInteraction')}</button>}
+    {confirmation.interaction && <InteractionPanel key={confirmation.interaction.interaction_id} confirmation={confirmation} />}
+    {confirmation.canRefreshInteraction && <button type="button" disabled={confirmation.interactionBusy} onClick={() => void confirmation.refreshInteraction()}>{t('quick.refreshInteraction')}</button>}
   </>;
 }
 
-function InteractionPanel({ quick }: { quick: RunnerQuickConfig }) {
-  const interaction = quick.interaction!;
+function InteractionPanel({ confirmation }: { confirmation: RunnerConfigConfirmation }) {
+  const interaction = confirmation.interaction!;
   const [text, setText] = useState('');
   const panel = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -62,15 +62,15 @@ function InteractionPanel({ quick }: { quick: RunnerQuickConfig }) {
     {interaction.consequences?.map((item, index) => <div key={index} data-role={item.role}>
       <p>{item.text}</p>{item.details.map((detail, index) => <p key={index}>{detail}</p>)}
     </div>)}
-    {interaction.choices.map(choice => <button key={choice.choice_id} type="button" disabled={!choice.enabled || quick.interactionBusy}
-      title={choice.disabled_reason || choice.description} onClick={() => void quick.respond({ action, choice_id: choice.choice_id })}>
+    {interaction.choices.map(choice => <button key={choice.choice_id} type="button" disabled={!choice.enabled || confirmation.interactionBusy}
+      title={choice.disabled_reason || choice.description} onClick={() => void confirmation.respond({ action, choice_id: choice.choice_id })}>
       {choice.label}{(choice.disabled_reason || choice.description) && <small>{choice.disabled_reason || choice.description}</small>}
     </button>)}
-    {interaction.actions.includes('text') && <form onSubmit={event => { event.preventDefault(); if (text.length) void quick.respond({ action: 'text', text }); }}>
+    {interaction.actions.includes('text') && <form onSubmit={event => { event.preventDefault(); if (text.length) void confirmation.respond({ action: 'text', text }); }}>
       <input aria-label={interaction.prompt} value={text} onChange={event => setText(event.target.value)} required />
       <button type="submit" disabled={!text.length}>{t('quick.respond')}</button>
     </form>}
     {interaction.actions.filter(action => action === 'back' || action === 'cancel').map(action =>
-      <button type="button" key={action} onClick={() => void quick.respond({ action })}>{t(action === 'back' ? 'quick.back' : 'quick.cancelledAction')}</button>)}
+      <button type="button" key={action} onClick={() => void confirmation.respond({ action })}>{t(action === 'back' ? 'quick.back' : 'quick.cancelledAction')}</button>)}
   </div>;
 }

@@ -1,7 +1,8 @@
 import { invoke } from '@tauri-apps/api/core';
 import { errorText, HubError, msg, tr } from './i18n';
 import type { Json } from './projectManagement';
-import { controlTiming, type RunnerControl } from './runnerControl';
+import type { RunnerControl } from './runnerControl';
+import { controlTiming } from './runnerControlTransport';
 import {
   record, same, type FeatureAdmission, type FeatureResult, type StructuredInteraction,
 } from './runnerConfigContract';
@@ -174,7 +175,7 @@ export class RunnerWorkloadAction {
       const finalResult = control.when(settled);
       if (!control.snapshot.features?.interaction)
         return { ...unknown, diagnostic: { failure_code: 'WORKLOAD_INTERACTION_UNAVAILABLE' } };
-      const response = await control.interaction({ operation: 'interaction.observe' });
+      const response = await control.interactions.request({ operation: 'interaction.observe' });
       if (unsupportedInteraction(response.reply) && settled() === undefined)
         return { ...unknown, diagnostic: { failure_code: 'WORKLOAD_INTERACTION_UNAVAILABLE' } };
       let interaction = projection(response.reply);
@@ -194,13 +195,13 @@ export class RunnerWorkloadAction {
         if (!('input' in next)) return finish(next);
         if (settled() !== undefined) break;
         this.publish({ stage: 'running', requestId });
-        const reply = await control.interaction({
+        const reply = await control.interactions.request({
           operation: 'interaction.respond', interaction_id: view.interaction_id, ...next.input,
         });
         interaction = projection(reply.reply);
         if ((interaction || reply.state !== 'accepted') && settled() === undefined) {
           // Native input admission requires an observe receipt for each current prompt.
-          const observed = await control.interaction({ operation: 'interaction.observe' });
+          const observed = await control.interactions.request({ operation: 'interaction.observe' });
           if ((observed.state !== 'accepted' || unsupportedInteraction(observed.reply)) && settled() === undefined)
             return { ...unknown, diagnostic: { failure_code: observed.code ?? 'WORKLOAD_INTERACTION_UNAVAILABLE' } };
           interaction = projection(observed.reply);

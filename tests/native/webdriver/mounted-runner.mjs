@@ -196,10 +196,10 @@ export function mountedRunner(browser, operation, argument) {
           return { available: quick.available, uncertain: config.uncertain, viewStatus: view.status,
             closing: view.closing, submitting: view.submitting, submissionUncertain: session.submissionUncertain,
             reservation: !!session.reservation, recoveringCrash: !!session.recoveringCrash,
-            assignmentLocked: control.assignmentLocked, restoring: quick.restoring, changing: quick.changing,
-            interactionBusy: quick.interactionBusy, continuation: !!quick.continuation, configActivity: config.activity,
+            assignmentLocked: control.assignmentLocked, restoring: quick.restoration.active, changing: quick.changeActive,
+            interactionBusy: quick.confirmation.interactionBusy, continuation: quick.confirmation.hasContinuation, configActivity: config.activity,
             requestAvailable: config.requestAvailable, stopped: control.stopped, tabClosing: control.tabClosing,
-            briefBusy: control.brief.busy, briefBlocked: control.brief.blocked, attachmentLocked: control.attachmentLocked,
+            briefBusy: control.brief.busy, briefBlocked: control.brief.blocked, attachmentLocked: control.attachments.locked,
             recoveryBusy: control.recovery.busy, workBusy: control.work.busy, workWriting: control.work.writing };
         }
         case 'hub-selections': return identity.session === argument && session.hubSelections
@@ -210,7 +210,7 @@ export function mountedRunner(browser, operation, argument) {
         case 'submission-state': return identity.session === (argument?.session ?? argument) ? {
           generation: session.control.snapshot.features?.generation,
           detail: session.view.detail, draft: session.view.draft, submitting: session.view.submitting,
-          attachmentLocked: session.control.attachmentLocked,
+          attachmentLocked: session.control.attachments.locked,
           requestedMode: session.requestedRunMode, requestedAccount: !!session.hubSelections?.defaults.accountIdentity,
           requestedTarget: session.hubSelections?.defaults.target,
           work: session.control.work.attempts.filter(attempt => !!attempt.instruction)

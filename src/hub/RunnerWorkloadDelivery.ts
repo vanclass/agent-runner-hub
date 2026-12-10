@@ -47,7 +47,7 @@ export class RunnerWorkloadDelivery {
       const start: WorkloadActionStart = { id: crypto.randomUUID(), action: 'settle', candidate: matches[0], settlementSource: source };
       await this.deliverWorkloadAction(start, new RunnerWorkloadAction(start, () => {}), () => {});
     } catch (error) {
-      if (this.get(source.tab) === session) quick.showCommandDetail(errorText(error));
+      if (this.get(source.tab) === session) quick.feedback.showCommandDetail(errorText(error));
     } finally { finish(); }
   }
   async deliverWorkloadAction(start: WorkloadActionStart, flow: RunnerWorkloadAction,

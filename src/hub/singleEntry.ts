@@ -1,7 +1,8 @@
 import { msg, errorText, HubError, type HubText } from './i18n';
 import { projectSingleEntryDefaults } from './preferences';
 import type { RunnerSession } from './RunnerSession';
-import { commandNamed, isRunnerCommand, isWorkDeliveryCommand, type RunnerObservation } from './runnerControl';
+import type { RunnerObservation } from './runnerControl';
+import { commandNamed, isRunnerCommand, isWorkDeliveryCommand } from './RunnerCommands';
 import { FailedSubmissionDrafts, SubmissionQueue, submitInstruction, submissionOutcome, type SubmissionReceipt } from './runnerSubmission';
 import { copy, isDirectRunMode, isSessionProvider, same, sameInstallation, type ConfigAccount, type ConfigDesired, type SessionProvider } from './runnerConfigContract';
 import type { EntryCatalog } from './RunnerOptionCatalogs';
@@ -48,7 +49,7 @@ export function idleReason(session: RunnerSession, forAssignment = false) {
   if (session.references.prepared) return msg('runtime.entry.referencesPrepared');
   if (observation.attention.account_setup_required || observation.attention.awaiting_user_command_reason)
     return msg('runtime.entry.attentionUnsettled');
-  if (control.sending || control.commandUnresolved || snapshot.results.some(result =>
+  if (control.commands.sending || control.commands.unresolved || snapshot.results.some(result =>
     ['sending', 'queued', 'pending-interaction', 'outcome-unknown'].includes(result.state)))
     return msg('runtime.entry.controlUnsettled');
   const released = forAssignment
@@ -324,11 +325,11 @@ export class SingleEntry {
         || connection !== control.snapshot.presentationGeneration)
         throw new HubError(msg('runtime.entry.inputUnsettled'));
       if (completionUrl) session.setWorkCompletionUrl(completionUrl);
-      session.quick.finishRestoration();
-      return control.submitCommand(text);
+      session.quick.restoration.finish();
+      return control.commands.submitCommand(text);
     }
     const attachments = selection!;
-    attachments.bind(control);
+    attachments.bind(control.attachments);
     const providerRevision = control.config.providerRevision;
     const mode = control.snapshot.observation?.run_mode;
     const verify = () => {

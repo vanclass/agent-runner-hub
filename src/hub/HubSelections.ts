@@ -26,6 +26,10 @@ export class HubSelections {
     const selected = runModes.find(candidate => candidate === mode);
     if (selected) this.commitTabMode?.(selected);
   }
+  synchronizeProvider(service: RunnerConfigService) {
+    this.synchronizeConfirmed(service, {}, service.settings, true);
+  }
+
   synchronizeConfirmed(service: RunnerConfigService, committed: ConfigDesired, current?: ConfigDesired, providerChanged = false) {
     const defaults = copy(this.defaults);
     const provider = service.observedAgentId;

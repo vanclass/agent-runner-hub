@@ -125,7 +125,7 @@ export function registerRunnerDiscovery({ test, expect, transport, configure, cr
         const session = window.__gapSession();
         if (!session?.control.work.current?.work) return;
         window.__gapControl = session.control;
-        return { locked: session.control.attachmentLocked, start: session.control.work.current.work.started_event_id };
+        return { locked: session.control.attachments.locked, start: session.control.work.current.work.started_event_id };
       })).toEqual({ locked: true, start: 0 });
 
       await page.evaluate(async singleEntry => {
@@ -146,7 +146,7 @@ export function registerRunnerDiscovery({ test, expect, transport, configure, cr
           const hold = new Promise(resolve => { window.__finishGapRead = resolve; });
           native.feature.submit = async request => {
             if (request.operation === 'work.observe') {
-              window.__gapRead = { request, locked: window.__gapControl.attachmentLocked };
+              window.__gapRead = { request, locked: window.__gapControl.attachments.locked };
               await hold;
             }
             return send(request);
@@ -172,7 +172,7 @@ export function registerRunnerDiscovery({ test, expect, transport, configure, cr
         await expect(draft).toBeDisabled();
         await page.evaluate(async () => {
           const control = window.__gapControl, fixture = window.__nativeFixture;
-          if (!control.attachmentLocked || control.work.hasConfirmedStart(control.work.current))
+          if (!control.attachments.locked || control.work.hasConfirmedStart(control.work.current))
             throw Error('Unresolved receipt settled the original submission');
           await window.__gapEntry.submit('/fixture/install');
           const native = fixture.sessions.get(control.sessionId);
@@ -192,7 +192,7 @@ export function registerRunnerDiscovery({ test, expect, transport, configure, cr
       }
       await expect(draft).toHaveValue('');
       await expect(page.locator('.attachment-chip')).toHaveCount(0);
-      await expect.poll(() => page.evaluate(() => window.__gapControl.attachmentLocked)).toBe(false);
+      await expect.poll(() => page.evaluate(() => window.__gapControl.attachments.locked)).toBe(false);
       expect(await reads()).toEqual(singleEntry ? [expectedRead, expectedRead] : [expectedRead]);
       expect(await page.evaluate(() => {
         const { feature } = window.__nativeFixture.sessions.get(window.__gapControl.sessionId);

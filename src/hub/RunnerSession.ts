@@ -6,7 +6,8 @@ import { RunnerProcessOutput, startupProgress } from './runnerStartupOutput';
 import { RunnerTabRestoration } from './RunnerTabRestoration';
 import { RunnerInput } from './runnerInput';
 import { RunnerGeometry } from './runnerGeometry';
-import { RunnerControl, commandNamed, type ControlSnapshot } from './runnerControl';
+import { RunnerControl, type ControlSnapshot } from './runnerControl';
+import { commandNamed } from './RunnerCommands';
 import { RunnerReferenceSelection } from './referenceSelection';
 import type { RunnerRemovalRisk, RunnerView } from './model';
 import { idleReason } from './singleEntry';
@@ -283,11 +284,11 @@ export class RunnerSession {
         this.tabIdentity.observe(this.tabRecord?.id, this.installationRoot, this.control.snapshot);
         if (this.control.snapshot.state !== 'connecting') this.output.retireWait();
         this.connected ||= this.control.observationFresh;
-        if (this.connected && this.control.snapshot.state !== 'ready') this.quick.finishRestoration();
-        this.quick.observeSettlements();
-        this.quick.observeConfigInteraction();
+        if (this.connected && this.control.snapshot.state !== 'ready') this.quick.restoration.finish();
+        this.quick.reservations.observe();
+        this.quick.confirmation.observeConfigInteraction();
         this.restoration.observe(this.control, this.tabRecord, this.canConfirmRestoration, this.recoveringCrash,
-          tab => { this.tabRecord = tab; }, this.quick);
+          tab => { this.tabRecord = tab; }, this.quick.restoration);
         this.captureVerified();
         this.submission.observe();
         this.geometry.observe();
@@ -303,14 +304,27 @@ export class RunnerSession {
       }
       else this.processLaunchFailed(event.detail);
     }, (bytes, consumed, provenance) => this.output.receive(bytes, consumed, provenance), reason => this.error(reason));
-    this.quick = new RunnerQuickConfig(this.control, () => this.hubSelections,
+    const control = this.control;
+    this.quick = new RunnerQuickConfig({
+      get snapshot() { return control.snapshot; },
+      get assignmentLocked() { return control.assignmentLocked; },
+      set assignmentLocked(value) { control.assignmentLocked = value; },
+      get busyExceptAssignment() { return control.busyExceptAssignment; },
+      get observationFresh() { return control.observationFresh; },
+      get workWriting() { return control.work.writing; },
+      config: control.config,
+      commands: control.commands,
+      interactions: control.interactions,
+      fresh: reuseCurrent => control.fresh(reuseCurrent),
+      when: (read, timeout) => control.when(read, timeout),
+    }, () => this.hubSelections,
       () => !this.disposed && !this.reservation && !this.view.closing && this.view.status === 'running'
         && !this.recoveringCrash,
       () => {
         if (!this.disposed) { this.captureVerified(); this.changed(); }
       }, () => this.canRestoreSelections(), token => this.ownsAssignment(token), notifications);
     this.restoration.initialize(this.control.recovery, record);
-    this.references = new RunnerReferenceSelection(this.control, () => { if (!this.disposed) this.changed(); });
+    this.references = new RunnerReferenceSelection(this.control.attachments, () => { if (!this.disposed) this.changed(); });
     this.geometry = new RunnerGeometry(this.presentation, this.control,
       () => ({ disposed: this.disposed, closing: this.view.closing, running: this.view.status === 'running', pty: this.pty }),
       () => this.changed(), reason => this.error(reason));
@@ -318,7 +332,7 @@ export class RunnerSession {
       () => this.protocolChanged(), reason => this.error(reason));
     this.parsed = this.terminal.onWriteParsed(() => this.protocolChanged());
     this.submission = new RunnerTabSubmission(this.control, this.references, this.input, this.presentation,
-      this.process, this.quick, {
+      this.process, this.quick.restoration, {
         read: () => ({
           view: this.view, disposed: this.disposed, connected: this.connected,
           presentationTransferred: this.presentationTransferred,
@@ -340,9 +354,9 @@ export class RunnerSession {
   get foregroundInteraction() { return this.submission.foregroundInteraction; }
   respondToTabTask(text: string) { this.submission.respondToTabTask(text); }
   get assignmentAvailable() {
-    return !this.disposed && !this.view.closing && !this.reservation && !this.quick.restorationActive && !this.control.assignmentLocked
+    return !this.disposed && !this.view.closing && !this.reservation && !this.quick.restoration.active && !this.control.assignmentLocked
       && !this.control.config.busy && !this.control.config.uncertain
-      && !this.quick.interactionBusy
+      && !this.quick.confirmation.interactionBusy
       && !this.control.recovery.busy
       && !this.control.work.blocked && !this.control.work.busy
       && !this.view.submitting && !this.references.prepared
@@ -353,7 +367,7 @@ export class RunnerSession {
     const { control } = this;
     // Retained work and its exact recovery reference belong to Runner recovery.
     return !this.disposed && !this.reservation && !this.view.closing && this.view.status === 'running'
-      && !this.view.submitting && !this.submissionUncertain && !control.tabClosing && !control.attachmentLocked
+      && !this.view.submitting && !this.submissionUncertain && !control.tabClosing && !control.attachments.locked
       && !control.snapshot.deliveryIncomplete && !control.work.busy && !control.work.blocked
       && !control.recovery.busy && !control.recovery.saved?.reference && !idleReason(this);
   }
@@ -409,7 +423,7 @@ export class RunnerSession {
     const work = control.work.observedActivity;
     if (work === 'attention') return 'active';
     if (work === 'running' || work === 'unknown' || control.work.hasUnresolvedAttempts || control.work.writing
-      || this.submission.hasPendingWork || control.workCommandUnresolved
+      || this.submission.hasPendingWork || control.commands.workUnresolved
       || control.brief.busy || control.brief.blocked || control.typedRun.pending || control.typedRun.uncertain
       || this.recoveringCrash || control.recovery.busy || control.recovery.adoptionUnresolved) return 'unknown';
     return 'settled';
@@ -442,8 +456,8 @@ export class RunnerSession {
       unreadCompletion: this.control.work.unread };
   }
   reserve(token: symbol) {
-    if (this.disposed || this.view.closing || this.reservation || this.quick.restorationActive || this.control.assignmentLocked
-      || this.control.config.busy || this.control.config.uncertain || this.quick.interactionBusy
+    if (this.disposed || this.view.closing || this.reservation || this.quick.restoration.active || this.control.assignmentLocked
+      || this.control.config.busy || this.control.config.uncertain || this.quick.confirmation.interactionBusy
       || this.control.recovery.busy
       || this.control.work.blocked || this.control.work.busy
       || this.view.submitting || this.view.draft || this.references.prepared) return false;
@@ -460,7 +474,7 @@ export class RunnerSession {
   }
   ownsAssignment(token: symbol, attachmentLease?: symbol) {
     return this.reservation === token && !this.disposed && !this.view.closing
-      && (this.control.ownsAttachments(attachmentLease) || !this.control.attachmentLocked) && this.view.status === 'running';
+      && (this.control.attachments.owns(attachmentLease) || !this.control.attachments.locked) && this.view.status === 'running';
   }
   open(location: string) {
     if (this.disposed || this.view.closing) return Promise.resolve();
@@ -469,7 +483,7 @@ export class RunnerSession {
   }
   private processLaunchFailed(detail: HubText) {
     this.output.retireWait(true);
-    this.quick.finishRestoration();
+    this.quick.restoration.finish();
     if (this.tabRecord && !this.view.closing) {
       this.tabRecord = this.restoration.failed(this.tabRecord, this.control.recovery.busy, this.connected);
       this.restoration.launchFailed(this.presentation.notifications, detail);
@@ -499,7 +513,7 @@ export class RunnerSession {
     const status = unexpected ? 'failed' : 'exited';
     this.view = { ...this.view, status, canSubmit: false, exitCode: event.code, detail };
     this.control.stop(msg('runtime.control.processExited'), event.control);
-    this.quick.finishRestoration();
+    this.quick.restoration.finish();
     this.references.dispose();
     this.changed();
   }
