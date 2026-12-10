@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile, stat } from 'node:fs/promises';
 import { defineNativeCase, BlockedPrerequisite, UnverifiedObservation } from '../../../tools/native-probe/case.mjs';
 import { startupMs, subagentCompletionMs } from '../../../tools/native-probe/limits.mjs';
-import { inspection, planRequest, readyInstalledHub, stopWatching, visibleConnection, visibleConfiguration, watchObservations } from './runner-flow.mjs';
+import { planRequest, readyInstalledHub, stopWatching, visibleConnection, visibleConfiguration, watchObservations } from './runner-flow.mjs';
 import { executionReleased, observeSession, workSubmissions, workObservations } from './runner-observations.mjs';
 import { HubActions } from './hub-actions.mjs';
 import { mountedRunner } from './mounted-runner.mjs';
@@ -137,33 +137,23 @@ async function semanticWork(browser, hub, connection, workRoot, route, presentat
       canonicalConfig = await mountedRunner(browser, 'quick-state', connection.session);
       return canonicalConfig?.current?.account && canonicalConfig.model_catalog_status === 'available';
     }, 'The assigned-work probe needs the startup Account and Model catalog from Hub');
-  } else if (!preconfigured) {
-    if (followShape) canonicalConfig = await visibleConfiguration(browser, connection);
-    else ({ result: { reply: canonicalConfig } } = await inspection(browser, connection));
   }
   const quickSettings = quick ? await quickDirect(browser, hub, connection, workRoot) : undefined;
-  if (!quick && !preconfigured) {
-    await hub.selectProviderAccount(canonicalConfig.effective.agent_id, canonicalConfig.current.account);
-    let mode;
-    await hub.wait(async () => {
-      mode = await hub.field('mode');
-      return mode && !mode.disabled && mode.options.some(option => option.value && !option.disabled);
-    }, 'Requested mode catalog did not settle after account selection');
-    const supported = mode.options.some(option => option.value === 'pure-direct-run' && !option.disabled);
-    if (!supported) throw new BlockedPrerequisite('Installed Runner does not offer Pure Direct for isolated semantic work acceptance');
-    if (!followShape || mode.value !== 'pure-direct-run') await hub.edit('mode', 'pure-direct-run');
-    if (!followShape) await hub.edit('directRoot', workRoot);
-    await hub.wait(async () => {
-      if (followShape) {
-        const config = await mountedRunner(browser, 'configuration', connection.session);
-        return config?.current?.run_mode === 'pure-direct-run'
-          && config.current.root?.replaceAll('\\', '/').toLowerCase() === workRoot.replaceAll('\\', '/').toLowerCase();
-      }
-      const { observation } = await hub.observations.snapshot(connection);
-      const location = observation?.context_location;
-      return observation?.run_mode === 'pure-direct-run' && location?.kind === 'direct_root'
-        && location.path.replaceAll('\\', '/').toLowerCase() === workRoot.replaceAll('\\', '/').toLowerCase();
-    }, 'The Runner did not confirm the requested Pure Direct mode and root');
+  if (!single && !quick && !preconfigured) {
+    const { observation, activity } = connection.snapshot;
+    const mode = observation?.run_mode;
+    const location = observation?.context_location;
+    const supportedMode = mode === 'pure-direct-run' || (followShape && mode === 'direct-run');
+    if (!supportedMode || location?.kind !== 'direct_root'
+      || !location.path || !await stat(location.path).then(info => info.isDirectory(), () => false)) {
+      const requiredMode = followShape ? 'Direct or Pure Direct' : 'Pure Direct';
+      throw new BlockedPrerequisite('Work requires a startup ' + requiredMode + ' session with a usable working directory. '
+        + JSON.stringify({ mode, location }));
+    }
+    if (activity !== 'idle' || !executionReleased(connection.snapshot)
+      || !observation.selection?.account || !observation.selection?.model) {
+      throw new BlockedPrerequisite('The startup Direct session has no verified idle account and model for Work.');
+    }
   }
   let entryEffort;
   if (single) {
@@ -440,7 +430,7 @@ async function semanticWork(browser, hub, connection, workRoot, route, presentat
     identity: { tab: connection.tab, session: connection.session, generation: connection.generation },
     geometry: { compact, editing, entered, confirmed }, instructionPublication, follow,
     scrollback,
-    accountAndModel: single ? 'explicit Single Entry choices verified before admission' : 'inherited from verified canonical startup configuration' };
+    accountAndModel: single ? 'explicit Single Entry choices verified before admission' : 'inherited from the owned Runner session' };
 }
 
 export function runnerToastCase(runnerRoot, workRoot, mode, provider, directRoot, expectedOutcome = 'succeeded') {
@@ -510,8 +500,7 @@ export function semanticWorkCase(runnerRoot, workRoot, route = 'runner', present
       try {
         await hub.addRunner();
         const connection = await visibleConnection(browser, runnerRoot);
-        const root = followShape ? (await directPreference(runnerRoot)).root : workRoot;
-        return await semanticWork(browser, hub, connection, root, route, presentation, undefined, { followShape });
+        return await semanticWork(browser, hub, connection, workRoot, route, presentation, undefined, { followShape });
       } finally { await stopWatching(browser); }
     },
     async observe(browser) {
