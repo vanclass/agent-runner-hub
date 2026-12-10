@@ -1,0 +1,1379 @@
+import { activeFixtureSession, openTabMenu, tabAction } from './runner-tab-actions.mjs';
+import { openAppEntry, appItem, chooseAppPreference } from './application-menu.mjs';
+import { fixtureWav } from '../fixtures/notification-audio.mjs';
+import { test, expect, useRunnerTestSettings, transport, configure, create } from './runner-test-setup.mjs';
+import { exportTransport } from './work-notification-fixture.mjs';
+
+useRunnerTestSettings();
+
+async function publishExportWork(page, id, event, state, fields = {}) {
+  await page.evaluate(async ({ id, event, state, fields }) => {
+    const { terminalWork } = await import('/tests/fixtures/work.ts');
+    const work = terminalWork(1, event, { started_event_id: 1, state, terminal: state === 'failed',
+      outcome: state === 'failed' ? 'failed' : 'pending',
+      work_id: { kind: 'direct_turn', id: 'exact-work', original_session_id: 'original-session' }, ...fields });
+    window.__nativeFixture.notify(id, 'work.changed', { change: 'updated', work });
+  }, { id, event, state, fields });
+}
+
+async function checkExportNotification(page, row, notice, expect) {
+  const send = payload => page.evaluate(payload => window.exportEvent('workload-management-result', payload), payload);
+  const cards = () => page.evaluate(() => window.exportFixture.cards);
+  await send(notice);
+  expect(await cards()).toEqual([]);
+  await openAppEntry(page, 'work', 'desktop-notification-settings');
+  await appItem(page, 'notification-popups').click();
+  await appItem(page, 'work-display-2').click();
+  await appItem(page, 'work-copy-revision').click();
+  await page.locator('.application-menu-shield').click({ position: { x: 1200, y: 620 } });
+  for (const outcome of ['failure', 'cancelled', 'rejected', 'outcome_unknown']) await send({ ...notice, outcome });
+  const later = { ...notice, operationId: notice.operationId + '-later' };
+  await send({ ...later, archive: ' ' });
+  await send(later);
+  await expect.poll(cards).toMatchObject([{ heading: 'Workload Export Complete', title: 'exact (2).zip',
+    context: 'Runner 1 · Click to show in File Explorer' }]);
+  await expect.poll(() => page.evaluate(() => window.exportFixture.settings)).toMatchObject({ enabled: true, display: 2 });
+  await tabAction(row, 'close');
+  const dialog = page.locator('.tab-close-dialog');
+  if (await dialog.isVisible()) await dialog.locator('.tab-close-actions button').last().click();
+  await expect(row).toHaveCount(0);
+  const [card] = await cards();
+  await page.evaluate(id => window.exportEvent('desktop-notification-clicked', {
+    id, generation: window.exportFixture.settings.generation, intent: 'execute',
+  }), card.id);
+  await expect.poll(() => page.evaluate(() => window.exportFixture.actions))
+    .toEqual([['workload_management_select_archive', { path: notice.archive }]]);
+  await expect.poll(cards).toEqual([]);
+}
+
+test('desktop popup actions exclude other sources and release ownership after failure', async ({ page }) => {
+  await exportTransport(page, transport);
+  await configure(page);
+  await openAppEntry(page, 'work', 'desktop-notification-settings');
+  await appItem(page, 'notification-popups').click();
+  await page.locator('.application-menu-shield').click({ position: { x: 1200, y: 620 } });
+  await create(page);
+  const session = await activeFixtureSession(page);
+  const emit = (event, payload) => page.evaluate(({ event, payload }) => window.exportEvent(event, payload), { event, payload });
+  const snapshot = () => page.evaluate(() => {
+    const { action, cards, actions } = window.exportFixture;
+    return { action, ids: cards.map(card => card.id), commands: actions.map(([command]) => command) };
+  });
+  const hold = command => page.evaluate(command => { window.exportFixture.holdAction = command; }, command);
+  const finish = failure => page.evaluate(failure => window.exportFixture.finishAction(failure), failure);
+  const project = JSON.stringify(['project', JSON.stringify(['popup-project', 'partial'])]);
+  const archive = JSON.stringify(['workload-export', 'popup-export', 'popup-request']);
+  await emit('project-management-update', { active: 0, requests: [], requestFailures: [], jobs: [],
+    results: [{ operationId: 'popup-project', effect: 'settings', project: 'Game', outcome: 'partial',
+      code: 'PROJECT_SETTINGS_RECOVERY_CONFLICT', guidance: 'Inspect the changed Settings before continuing.' }] });
+  await expect.poll(async () => (await snapshot()).ids).toEqual([project]);
+  await expect.poll(() => page.evaluate(() => window.exportFixture.cards[0]?.context))
+    .toBe('Inspect the changed Settings before continuing.');
+  const clicks = (...ids) => page.evaluate(ids => {
+    const generation = window.exportFixture.settings.generation;
+    return Promise.all(ids.map(id => window.exportEvent('desktop-notification-clicked', { id, generation, intent: 'execute' })));
+  }, ids);
+  const dismiss = id => page.evaluate(id => window.exportEvent('desktop-notification-clicked', {
+    id, generation: window.exportFixture.settings.generation, intent: 'dismiss',
+  }), id);
+  await hold('project_management_open');
+  await clicks(project, project, project);
+  await expect.poll(snapshot).toEqual({ action: { cardId: project }, ids: [project], commands: ['project_management_open'] });
+  await emit('workload-management-result', { method: 'export.start', outcome: 'success',
+    operationId: 'popup-export', requestId: 'popup-request', archive: 'C:\\exports\\exact.zip' });
+  await page.evaluate(async session => {
+    const { terminalWork } = await import('/tests/fixtures/work.ts');
+    const work = terminalWork(20, 20, { run_mode: 'task-run', work_id: { kind: 'task', id: '20' } });
+    window.__nativeFixture.notify(session, 'work.changed', { change: 'created', work });
+    window.__nativeFixture.notify(session, 'work.changed', { change: 'updated', work: {
+      ...work, event_id: 21, state: 'succeeded', terminal: true, outcome: 'succeeded',
+      result: { published_revision: 'popup-revision' }, owner: 'task_completion',
+    } });
+  }, session);
+  await expect.poll(async () => (await snapshot()).ids).toHaveLength(3);
+  const { ids } = await snapshot();
+  const runner = ids.find(id => id !== project && id !== archive);
+  await clicks(archive, runner, project, runner);
+  await dismiss(project);
+  await dismiss(archive);
+  expect(await snapshot()).toEqual({ action: { cardId: project }, ids, commands: ['project_management_open'] });
+  await finish('navigation rejected');
+  await expect.poll(snapshot).toEqual({ action: null, ids,
+    commands: ['project_management_open'] });
+  await expect.poll(() => page.evaluate(() => window.__nativeFixture.logRecords.some(
+    record => record.code === 'WORK_POPUP_PROJECT_NAVIGATION_FAILED'))).toBe(true);
+  await expect.poll(() => page.evaluate(() => window.exportFixture.cards[0].result)).toEqual({
+    outcome: 'failed', reason: 'projectFailed',
+  });
+  await clicks(project);
+  await expect.poll(async () => (await snapshot()).action).toEqual({ cardId: project });
+  await finish(null);
+  await expect.poll(async () => (await snapshot()).ids).toEqual([archive, runner]);
+  const request = { identity: 'pending-popup', operationId: 'pending-operation', effect: 'settings',
+    project: 'Game', outcome: 'required' };
+  const requestCard = JSON.stringify(['project', request.identity]);
+  await emit('project-management-update', { active: 0, requests: [request], requestFailures: [], results: [], jobs: [] });
+  await expect.poll(async () => (await snapshot()).ids).toEqual([archive, runner, requestCard]);
+  await clicks(requestCard);
+  await expect.poll(async () => (await snapshot()).action).toEqual({ cardId: requestCard });
+  await emit('project-management-update', { active: 0, requests: [], requestFailures: [], results: [], jobs: [] });
+  expect((await snapshot()).ids).toEqual([archive, runner, requestCard]);
+  await finish('navigation rejected after resolution');
+  await expect.poll(async () => (await snapshot()).ids).toEqual([archive, runner]);
+  const projectCalls = Array(3).fill('project_management_open');
+
+  await hold('workload_management_select_archive');
+  await clicks(archive, archive, runner);
+  await expect.poll(snapshot).toEqual({ action: { cardId: archive }, ids: ids.filter(id => id !== project),
+    commands: [...projectCalls, 'workload_management_select_archive'] });
+  await finish('Explorer failed');
+  await expect.poll(() => page.evaluate(() => window.exportFixture.cards[0].result)).toEqual({
+    outcome: 'failed', reason: 'archiveFailed',
+  });
+  await clicks(archive);
+  await expect.poll(async () => (await snapshot()).action).toEqual({ cardId: archive });
+  await finish(null);
+  await expect.poll(async () => (await snapshot()).ids).toEqual([runner]);
+  expect(await page.evaluate(() => window.exportFixture.actions.slice(3).map(([, args]) => args.path)))
+    .toEqual(['C:\\exports\\exact.zip', 'C:\\exports\\exact.zip']);
+  await hold('activate_hub');
+  await clicks(runner);
+  await expect.poll(async () => (await snapshot()).action).toEqual({ cardId: runner });
+  const row = page.locator('.runner-row').first();
+  await tabAction(row, 'close');
+  const dialog = page.locator('.tab-close-dialog');
+  if (await dialog.isVisible()) await dialog.locator('.tab-close-actions button').last().click();
+  await expect(row).toHaveCount(0);
+  expect((await snapshot()).ids).toEqual([runner]);
+  await finish('activation rejected after tab removal');
+  await expect.poll(async () => (await snapshot()).ids).toEqual([]);
+  const activeArchive = JSON.stringify(['workload-export', 'active', 'popup-request']);
+  await emit('workload-management-result', { method: 'export.start', outcome: 'success',
+    operationId: 'active', requestId: 'popup-request', archive: 'C:\\exports\\active.zip' });
+  await expect.poll(async () => (await snapshot()).ids).toEqual([activeArchive]);
+  await hold('workload_management_select_archive');
+  await clicks(activeArchive);
+  await expect.poll(async () => (await snapshot()).action).toEqual({ cardId: activeArchive });
+  await openAppEntry(page, 'work', 'desktop-notification-settings');
+  await appItem(page, 'notification-popups').click();
+  await expect.poll(async () => (await snapshot()).ids).toEqual([]);
+  await appItem(page, 'notification-popups').click();
+  const laterArchive = JSON.stringify(['workload-export', 'later', 'popup-request']);
+  await emit('workload-management-result', { method: 'export.start', outcome: 'success',
+    operationId: 'later', requestId: 'popup-request', archive: 'C:\\exports\\later.zip' });
+  const commands = [...projectCalls, 'workload_management_select_archive', 'workload_management_select_archive',
+    'activate_hub', 'workload_management_select_archive'];
+  await expect.poll(snapshot).toEqual({ action: { cardId: null }, ids: [laterArchive], commands });
+  await clicks(laterArchive);
+  expect(await snapshot()).toEqual({ action: { cardId: null }, ids: [laterArchive], commands });
+  await finish('Explorer rejected after disabling');
+  await expect.poll(snapshot).toEqual({ action: null, ids: [laterArchive], commands });
+  await dismiss(laterArchive);
+  await expect.poll(snapshot).toEqual({ action: null, ids: [], commands });
+});
+
+test('active Issue Run can export without management and the ZIP notification survives tab removal', async ({ page }) => {
+  await exportTransport(page, transport);
+  await page.addInitScript(() => {
+    localStorage.setItem('agent-runner-hub.preferences.v1', JSON.stringify({
+      version: 1, language: 'en', theme: 'light', singleEntry: {}, notificationSounds: {
+        workCompleted: 'runner.wav', workloadCompleted: 'export.wav', workloadFailed: 'export-failed.wav',
+      },
+    }));
+  });
+  await configure(page);
+  await openAppEntry(page, 'work', 'desktop-notification-settings');
+  await appItem(page, 'work-completion-url').click();
+  await page.locator('.application-menu-shield').click({ position: { x: 1200, y: 620 } });
+  await page.evaluate(async () => {
+    const { NotificationSoundPlayer } = await import('/src/hub/notificationSoundPlayback.ts');
+    window.exportFixture.sounds = [];
+    NotificationSoundPlayer.prototype.notify = async function (sound) {
+      window.exportFixture.sounds.push(sound);
+      return true;
+    };
+  });
+  await create(page);
+  const id = await activeFixtureSession(page);
+  const row = page.locator('.runner-row').first();
+  const menu = await openTabMenu(row);
+  const exportItem = menu.getByRole('menuitem', { name: /Export Recent Workload/ });
+  await expect(exportItem).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await publishExportWork(page, id, 1, 'active', {
+    run_mode: 'issue-run', work_id: { kind: 'issue', id: 'ir-17' },
+  });
+  await openTabMenu(row);
+  await expect(exportItem).toBeVisible();
+  const geometry = () => page.evaluate(() => ['.workspace', '.terminal-host', '.xterm-screen'].map(selector =>
+    document.querySelector(selector).getBoundingClientRect().toJSON()));
+  const baseline = await geometry();
+  await page.evaluate(() => Object.assign(window.exportFixture, { holdQueue: true, holdStart: true, state: 'queued' }));
+  await exportItem.click();
+  const panel = page.locator('.hub-operation-panel');
+  const operation = panel.locator('[data-operation-id]');
+  await expect(panel).toHaveAttribute('data-expanded', 'false');
+  const operationId = await operation.getAttribute('data-operation-id');
+  expect(operationId).toMatch(/^workload-export:runner-tab:/);
+  await panel.locator('.operation-toggle').click();
+  await operation.locator('.operation-row').click();
+  await page.locator('.terminal-host textarea').press('Control+f');
+  const bookmark = page.locator('.runner-log-viewport > .work-url-bookmark');
+  const search = page.locator('.runner-log-search');
+  await expect(search).toBeVisible();
+  const [mark, ops, controls] = await Promise.all([bookmark.boundingBox(), panel.boundingBox(), search.boundingBox()]);
+  expect(mark.x + mark.width).toBeLessThan(ops.x);
+  expect(controls.x + controls.width).toBeLessThan(mark.x);
+  await bookmark.click({ trial: true });
+  await search.getByRole('textbox').press('Escape');
+  await expect(operation.locator('.operation-state')).toHaveText('Waiting');
+  await expect(operation.locator('.operation-name')).toHaveText('Export ZIP');
+  await expect(operation.locator('.operation-target')).toHaveText('Runner 1');
+  await expect(page.locator('.workload-export-status')).toHaveCount(0);
+  await expect.poll(geometry).toEqual(baseline);
+  await page.evaluate(() => window.exportFixture.releaseQueue());
+  await expect.poll(() => page.evaluate(() => !!window.exportFixture.releaseStart)).toBe(true);
+  await page.evaluate(() => window.exportFixture.releaseStart());
+  await expect(operation.locator('.operation-state')).toHaveText('Waiting');
+  await expect(operation.getByRole('progressbar')).toHaveCount(0);
+  await page.evaluate(() => Object.assign(window.exportFixture, { state: 'running', progress: { completed: 2, total: 5 } }));
+  await expect(operation.getByRole('progressbar')).toHaveAttribute('value', '2');
+  await expect(operation).toHaveAttribute('data-operation-id', operationId);
+  await expect(operation.locator('.operation-detail')).toContainText('ir-17');
+  await expect.poll(geometry).toEqual(baseline);
+  await page.locator('.nav-row.single-entry').click();
+  const entryBookmark = page.locator('.hub-log-viewport > .work-url-bookmark');
+  await entryBookmark.click({ trial: true });
+  const [entryMark, entryPanel] = await Promise.all([entryBookmark.boundingBox(), panel.boundingBox()]);
+  expect(entryMark.x + entryMark.width).toBeLessThan(entryPanel.x);
+  const archive = 'C:\\exports\\exact (2).zip';
+  await page.evaluate(path => {
+    window.exportFixture.archive = path;
+  }, archive);
+  const result = () => page.evaluate(() => window.exportFixture.result);
+  await expect.poll(result).toMatchObject({ archive, outcome: 'success', operationId: 'exact-operation',
+    requestId: expect.any(String), sourceTabName: 'Runner 1' });
+  await expect(panel).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => window.exportFixture.sounds)).toEqual(['export.wav']);
+  await expect.poll(() => page.evaluate(() => window.__nativeFixture.logRecords.filter(record =>
+    record.component === 'workload' && record.operation === 'export.start').map(record => record.actual))).toEqual(['success']);
+  expect(await page.evaluate(() => window.exportFixture.requests.filter(item => item.method.startsWith('export.'))))
+    .toMatchObject([{ method: 'export.start', params: {
+      scope: { kind: 'issue_runs' }, workload: { kind: 'issue_runs', identity: 'ir-17' },
+    } }]);
+  expect(await page.evaluate(() => window.exportFixture.windowCalls)).toEqual([]);
+  await checkExportNotification(page, row, await result(), expect);
+});
+
+test('Runner tab export selects the new Task as soon as its exact number arrives', async ({ page }) => {
+  await exportTransport(page, transport);
+  await configure(page);
+  await create(page);
+  const id = await activeFixtureSession(page);
+  const scope = { kind: 'task-run', project: { owner: 'Project', project: 'AgentRunnerHub' } };
+  const prior = { owner: 'Project', project: 'CoreLinkAction' };
+  const workload = { kind: 'task-run', identity: '572', target_folder: 'AgentRunnerHub', role_id: '', run_id: '' };
+  await page.evaluate(async ({ id, prior, scope, workload }) => {
+    const fixture = window.__nativeFixture, runner = fixture.sessions.get(id);
+    window.exportFixture.inventory = [
+      { workload: { ...workload, target_folder: prior.project }, origin: prior },
+      { workload, origin: scope.project },
+    ];
+    for (const project of [prior, scope.project]) {
+      runner.feature.config.targets.push({ id: 'project:' + project.project, ...project });
+    }
+    runner.feature.config.current.run_mode = 'task-run';
+    runner.feature.config.current.target = 'project:CoreLinkAction';
+    runner.connectedRecovery = { runMode: 'task-run', disposition: 'completed', ineligible: true,
+      reference: { version: 1, family: 'task-run', repository_namespace: 'project-f60cea7023778d66b16f0f10',
+        task_number: '72', task_workload_id: 'task-a' } };
+    await fixture.publish(id);
+    const reply = fixture.connectedRecovery(runner);
+    fixture.notify(id, 'recovery.changed', { ...reply,
+      lifecycle: { ...reply.lifecycle, terminal: true } });
+  }, { id, prior, scope, workload });
+  const taskA = { run_mode: 'task-run', terminal: true, outcome: 'succeeded', work_id: { kind: 'task', id: 'task-a' } };
+  const taskB = { run_mode: 'task-run', observation_id: 'terminal:2', work_id: { kind: 'task', id: 'task-b' } };
+  await publishExportWork(page, id, 2, 'succeeded', taskA);
+  const row = page.locator('.runner-row').first();
+  const menu = await openTabMenu(row);
+  const exportItem = menu.getByRole('menuitem', { name: /Export Recent Workload/ });
+  await expect(exportItem).toContainText('CoreLinkAction #72');
+  await publishExportWork(page, id, 3, 'instruction_admitted', { ...taskB, work_id: null, started_event_id: 0 });
+  await expect(exportItem).toContainText('CoreLinkAction #72');
+  await publishExportWork(page, id, 4, 'instruction_admitted', { ...taskB, started_event_id: 0 });
+  await page.evaluate(async id => {
+    const fixture = window.__nativeFixture, runner = fixture.sessions.get(id);
+    runner.feature.config.current.target = 'project:AgentRunnerHub';
+    await fixture.publish(id);
+  }, id);
+  await expect(exportItem).toHaveCount(0);
+  await publishExportWork(page, id, 1, 'active', { ...taskA, terminal: false, outcome: 'pending' });
+  await expect(exportItem).toHaveCount(0);
+  await publishExportWork(page, id, 5, 'suspended', { ...taskB, started_event_id: 0, outcome: 'interrupted' });
+  await page.evaluate(id => {
+    const fixture = window.__nativeFixture, runner = fixture.sessions.get(id);
+    runner.connectedRecovery = { ...runner.connectedRecovery, disposition: 'in_use', ineligible: false,
+      reference: { ...runner.connectedRecovery.reference, repository_namespace: 'project-d095b183621fc82fa74029d3',
+        task_number: '572', task_workload_id: 'task-b' } };
+    const reply = fixture.connectedRecovery(runner);
+    fixture.notify(id, 'recovery.changed', { ...reply,
+      lifecycle: { ...reply.lifecycle, ownership: 'in_use', terminal: false } });
+  }, id);
+  await expect(exportItem).toContainText('AgentRunnerHub #572');
+  await exportItem.click();
+  const panel = page.locator('.hub-operation-panel');
+  const active = panel.locator('[data-status="running"]');
+  await panel.locator('.operation-toggle').click();
+  await expect(active).toBeVisible();
+  const operationId = await active.getAttribute('data-operation-id');
+  await publishExportWork(page, id, 6, 'succeeded', { ...taskB, started_event_id: 0, terminal: true, outcome: 'succeeded' });
+  await publishExportWork(page, id, 2, 'succeeded', taskA);
+  await page.evaluate(() => { window.exportFixture.rejectStart = true; });
+  await tabAction(row, 'export');
+  const problem = panel.locator('[data-status="problem"]');
+  await problem.locator('.operation-row').click();
+  await expect(problem).toContainText('WORKLOAD_EXPORT_BUSY');
+  await expect(panel.locator('.operation-target')).toHaveText(['Runner 1', 'Runner 1']);
+  await expect(panel.locator('[data-operation-id]').first()).toHaveAttribute('data-operation-id', operationId);
+  await expect(active).toBeVisible();
+  await problem.getByRole('button', { name: 'Remove from list' }).click();
+  await expect(active).toHaveAttribute('data-operation-id', operationId);
+  const requests = () => page.evaluate(() => window.exportFixture.requests.filter(({ method }) => method !== 'operations.get'));
+  await expect.poll(requests).toMatchObject([{ method: 'inventory', params: { scope, view: 'export' } },
+    ...Array.from({ length: 2 }, () => ({ method: 'export.start', params: { scope, workload } }))]);
+  const baseArchive = 'C:\\exports\\task-run-AgentRunnerHub-572.zip';
+  await page.evaluate(baseArchive => Object.assign(window.exportFixture, {
+    archive: baseArchive, baseArchive, rejectStart: false, collision: true, uniqueOperations: 1,
+  }), baseArchive);
+  await expect(active).toHaveCount(0);
+  await page.evaluate(() => { window.exportFixture.workerId = 2; });
+  await tabAction(row, 'export');
+  const dialog = page.getByRole('dialog', { name: 'Export ZIP' });
+  await expect(dialog).toContainText('AgentRunnerHub #572');
+  await expect(dialog).toContainText(baseArchive);
+  const captured = await panel.locator('[data-operation-id]').getAttribute('data-operation-id');
+  await publishExportWork(page, id, 7, 'instruction_admitted', { ...taskB, observation_id: 'terminal:3',
+    started_event_id: 0, work_id: { kind: 'task', id: 'task-c' } });
+  await page.evaluate(async id => {
+    const fixture = window.__nativeFixture, runner = fixture.sessions.get(id);
+    runner.feature.config.current.target = 'project:CoreLinkAction';
+    runner.connectedRecovery.reference = { ...runner.connectedRecovery.reference,
+      repository_namespace: 'project-f60cea7023778d66b16f0f10', task_workload_id: 'task-c' };
+    window.exportFixture.archive = undefined;
+    await fixture.publish(id);
+    const reply = fixture.connectedRecovery(runner);
+    fixture.notify(id, 'recovery.changed', { ...reply,
+      lifecycle: { ...reply.lifecycle, ownership: 'in_use', terminal: false } });
+  }, id);
+  await dialog.getByRole('button', { name: 'Create Numbered Copy' }).click();
+  await expect(panel.locator('[data-operation-id]')).toHaveAttribute('data-operation-id', captured);
+  const archive = 'C:\\exports\\task-run-AgentRunnerHub-572-2.zip';
+  await page.evaluate(archive => { window.exportFixture.archive = archive; }, archive);
+  await expect.poll(() => page.evaluate(() => window.exportFixture.result)).toMatchObject({
+    archive, requestId: captured.split(':').at(-1), sourceTabName: 'Runner 1', outcome: 'success',
+  });
+  const submitted = await requests();
+  expect(submitted.filter(({ method }) => method === 'inventory').map(({ workerId }) => workerId)).toEqual([1]);
+  expect(submitted.at(-1)).toMatchObject({ workerId: 2, method: 'export.start', params: { scope, workload, strategy: 'numbered' } });
+  await openTabMenu(row);
+  await expect(exportItem).toContainText('CoreLinkAction #572');
+});
+
+test('Runner tab export keeps the active row through cancellation failure and acknowledgement', async ({ page }) => {
+  await exportTransport(page, transport);
+  await configure(page);
+  await create(page);
+  await publishExportWork(page, await activeFixtureSession(page), 1, 'active');
+  await tabAction(page.locator('.runner-row').first(), 'export');
+  const panel = page.locator('.hub-operation-panel');
+  const operation = panel.locator('[data-operation-id]');
+  await panel.locator('.operation-toggle').click();
+  await operation.locator('.operation-row').click();
+  const id = await operation.getAttribute('data-operation-id');
+  const cancel = operation.getByRole('button', { name: 'Cancel Export', exact: true });
+  await expect(operation).toHaveAttribute('data-status', 'running');
+  await expect(cancel).toHaveCount(0);
+  await page.evaluate(() => Object.assign(window.exportFixture, { canCancel: true, cancelError: 'Exact rejection' }));
+  await cancel.click();
+  await expect(operation).toContainText('CANCEL_REJECTED');
+  await expect(operation).toContainText('Exact rejection');
+  await expect(operation).toHaveAttribute('data-status', 'running');
+  await page.evaluate(() => { window.exportFixture.cancelError = undefined; });
+  await cancel.click();
+  await expect.poll(() => page.evaluate(() => window.exportFixture.result)).toMatchObject({ method: 'export.cancel', outcome: 'success' });
+  await expect(operation).toHaveAttribute('data-operation-id', id);
+  expect(await page.evaluate(() => window.exportFixture.requests.filter(({ method }) => method === 'export.cancel')))
+    .toEqual(Array.from({ length: 2 }, () => ({ workerId: 1, method: 'export.cancel', params: { operation_id: 'exact-operation' } })));
+  await page.evaluate(() => { window.exportFixture.settlement = { status: 'cancelled' }; });
+  await expect(panel).toHaveCount(0);
+});
+
+test('independent exports and a restart group retain registration order through partial and unknown outcomes', async ({ page }) => {
+  await exportTransport(page, transport);
+  await configure(page);
+  await page.evaluate(async () => {
+    window.exportFixture.uniqueOperations = 1;
+    const { RunnerRestarts } = await import('/src/hub/RunnerRestarts.ts');
+    const request = RunnerRestarts.prototype.request;
+    RunnerRestarts.prototype.request = function (_targets, global) {
+      return request.call(this, [{ id: 'held', name: 'Runner 1', ready: () => true,
+        restart: () => new Promise(resolve => { window.finishExportTestRestart = resolve; }) }], global);
+    };
+  });
+  await create(page);
+  await publishExportWork(page, await activeFixtureSession(page), 1, 'active');
+  const row = page.locator('.runner-row').first();
+  await tabAction(row, 'export');
+  await openAppEntry(page, 'runner', 'restart-all');
+  await tabAction(row, 'export');
+  const panel = page.locator('.hub-operation-panel');
+  const operations = panel.locator('.operation-list > li');
+  await panel.locator('.operation-toggle').click();
+  await expect(operations.locator(':scope > button :is(.operation-name, .operation-group-name)'))
+    .toHaveText(['Export ZIP', 'Restart all Runners', 'Export ZIP']);
+  const ids = () => operations.evaluateAll(rows => rows.map(row => row.dataset.operationId));
+  const original = await ids();
+  expect(new Set(original).size).toBe(3);
+  await expect(operations.locator(':scope > button .operation-target')).toHaveText(['Runner 1', '0 / 1', 'Runner 1']);
+  await expect(operations.nth(1).locator('.operation-children .operation-target')).toHaveText('Runner 1');
+  await expect(operations.last()).toHaveAttribute('data-status', 'running');
+  await page.evaluate(() => {
+    window.exportFixture.operationResults = { 'operation-2': { status: 'partial', failure_code: 'EXPORT_PARTIAL',
+      recommended_action: 'Inspect the original archive', diagnostic: { reason: 'Source disappeared' } } };
+    window.exportFixture.observationLost = 'operation-3';
+  });
+  await expect(panel.locator('.operation-problems')).toHaveText('!2');
+  expect(await ids()).toEqual(original);
+  await operations.first().locator('.operation-row').click();
+  await expect(operations.first()).toContainText('EXPORT_PARTIAL');
+  await expect(operations.first()).toContainText('Source disappeared');
+  await operations.last().locator('.operation-row').click();
+  await expect(operations.last()).toContainText('Outcome unknown');
+  await expect(operations.last()).toContainText('Original export connection lost');
+  await operations.last().getByRole('button', { name: 'Remove from list' }).click();
+  expect(await ids()).toEqual(original.slice(0, 2));
+  await page.evaluate(() => window.finishExportTestRestart('restarted'));
+  await expect(operations).toHaveCount(1);
+  expect(await ids()).toEqual(original.slice(0, 1));
+});
+
+for (const choice of ['numbered', 'overwrite', 'backdrop', 'Escape']) {
+  test(`Hub export keeps its captured selector through the ${choice} decision`, async ({ page }) => {
+    await exportTransport(page, transport);
+    await configure(page);
+    await create(page);
+    const id = await activeFixtureSession(page);
+    const row = page.locator('.runner-row').first();
+    await openAppEntry(page, 'work', 'workloads');
+    await page.evaluate(() => { window.exportFixture.collision = true; });
+    await publishExportWork(page, id, 1, 'active');
+    await tabAction(row, 'export');
+    const dialog = page.getByRole('dialog', { name: 'Export ZIP' });
+    await expect(dialog).toBeVisible();
+    const panel = page.locator('.hub-operation-panel');
+    const operation = panel.locator('[data-operation-id]');
+    const operationId = await operation.getAttribute('data-operation-id');
+    await publishExportWork(page, id, 2, 'active', { observation_id: 'terminal:2', started_event_id: 2,
+      work_id: { kind: 'direct_turn', id: 'new-work', original_session_id: 'new-session' } });
+    const label = { numbered: 'Create Numbered Copy', overwrite: 'Replace Existing ZIP' };
+    await expect(dialog.getByRole('button')).toHaveText([label.overwrite, label.numbered]);
+    await expect(dialog.getByRole('heading')).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(dialog).toBeVisible();
+    if (label[choice]) await dialog.getByRole('button', { name: label[choice], exact: true }).click();
+    else if (choice === 'Escape') await page.keyboard.press('Escape');
+    else {
+      const { x, y } = await dialog.boundingBox();
+      await page.mouse.move(x + 3, y + 3);
+      await page.mouse.down();
+      await page.mouse.move(x / 2, y);
+      await page.mouse.up();
+      await expect(dialog).toBeVisible();
+      await page.mouse.click(x / 2, y);
+    }
+    const starts = () => page.evaluate(() => window.exportFixture.requests.filter(item => item.method === 'export.start')
+      .map(({ params }) => ({ identity: params.workload.identity, strategy: params.strategy ?? null })));
+    const expected = [{ identity: 'original-session', strategy: null }];
+    if (label[choice]) expected.push({ identity: 'original-session', strategy: choice });
+    await expect.poll(starts).toEqual(expected);
+    if (!label[choice]) {
+      await expect(dialog).toHaveCount(0);
+      await expect(panel).toHaveCount(0);
+      await tabAction(row, 'export');
+      await expect(dialog).toBeVisible();
+      await expect.poll(starts).toEqual([...expected, { identity: 'new-session', strategy: null }]);
+      await page.keyboard.press('Escape');
+      await expect(panel).toHaveCount(0);
+    } else {
+      await expect(operation).toHaveAttribute('data-operation-id', operationId);
+      await expect(operation).toHaveAttribute('data-status', 'running');
+    }
+    expect(await page.evaluate(() => window.exportFixture.windowCalls)).toMatchObject([{ root: expect.any(String) }]);
+  });
+}
+
+test('Project attention uses the desktop popup and exact operation destination', async ({ page }) => {
+  await transport(page, undefined, { work: true, auto: true, captureHubLog: true });
+  await page.addInitScript(() => {
+    localStorage.setItem('agent-runner-hub.preferences.v1', JSON.stringify({
+      version: 1, language: 'en', theme: 'light', singleEntry: {},
+      notificationSounds: { userRequest: 'runner-request.wav', workInterrupted: 'runner-interrupted.wav',
+        projectRequest: 'project-request.wav', projectFailed: 'project-failed.wav' },
+    }));
+    Object.defineProperty(navigator, 'userAgent', { value: 'Windows desktop fixture' });
+    const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
+    window.projectWorkActions = [];
+    window.projectEvent = (event, payload) => invoke('plugin:event|emit_to', {
+      target: { kind: 'WebviewWindow', label: 'main' }, event, payload,
+    });
+    native.invoke = async (command, args) => {
+      if (command === 'activate_hub' || command === 'plugin:clipboard-manager|write_text') {
+        window.projectWorkActions.push(command);
+        return;
+      }
+      if (command === 'project_management_open') { window.openedProject = args.destination; return; }
+      if (command === 'plugin:event|emit_to' && args.event === 'project-management-operation-cancel') {
+        window.projectCancelled = { target: args.target, ...args.payload };
+        return;
+      }
+      if (command === 'desktop_notifications_settings') return;
+      if (command === 'desktop_notifications_open') return window.projectEvent('desktop-notifications-ready');
+      if (command === 'plugin:event|emit_to' && args.event === 'desktop-notifications-state') {
+        window.projectCards = args.payload.cards;
+        return;
+      }
+      return invoke(command, args);
+    };
+  });
+  await configure(page);
+  await page.evaluate(async () => {
+    const { NotificationSoundPlayer } = await import('/src/hub/notificationSoundPlayback.ts');
+    window.projectSounds = [];
+    NotificationSoundPlayer.prototype.notify = async function (sound) {
+      window.projectSounds.push(sound);
+      return true;
+    };
+  });
+  await openAppEntry(page, 'work', 'desktop-notification-settings');
+  await appItem(page, 'notification-popups').click();
+  await page.keyboard.press('Tab');
+  const draft = page.locator('.composer textarea');
+  await draft.fill('Keep typing');
+  await draft.focus();
+  const result = { operationId: 'exact-project-attempt', effect: 'settings', project: 'Game', outcome: 'partial' };
+  const update = (results, requestFailures = [], requests = [], jobs = []) => page.evaluate(({ results, requestFailures, requests, jobs }) =>
+    window.projectEvent('project-management-update',
+      { active: 2, results, requests, requestFailures, drained: false, jobs }), { results, requestFailures, requests, jobs });
+  const job = { jobId: 'queued-game', effect: 'settings', project: 'Game', status: 'pending', cancellable: true };
+  await update([], [], [], [job]);
+  await page.locator('.hub-operation-panel .operation-toggle').click();
+  const row = page.locator('[data-operation-id="project-management:queued-game"]');
+  await expect(row).toHaveAttribute('data-status', 'pending');
+  await row.locator('.operation-row').click();
+  await row.getByRole('button', { name: 'Cancel operation' }).click();
+  await expect.poll(() => page.evaluate(() => window.projectCancelled)).toEqual({
+    target: { kind: 'WebviewWindow', label: 'project-management' }, jobId: job.jobId,
+  });
+  await update([], [], [], [{ ...job, status: 'running', cancellable: false }]);
+  await expect(row).toHaveAttribute('data-status', 'running');
+  await update([]);
+  await expect(row).toHaveCount(0);
+  await draft.focus();
+  await update([result, result]);
+  await expect(draft).toBeFocused();
+  const badge = page.locator('[data-menu-trigger="project"] .project-status-badge');
+  await expect(badge.locator('.project-status-error')).toHaveText('1');
+  await expect(badge.locator('.project-status-active')).toHaveText('2');
+  await expect(badge).toHaveAttribute('data-project-active', '2');
+  const cards = () => page.evaluate(() => window.projectCards);
+  await expect.poll(cards).toMatchObject([{ heading: 'Project Management', marker: 'attention',
+    id: JSON.stringify(['project', JSON.stringify([result.operationId, result.outcome])]) }]);
+  expect((await cards())[0].title).toContain('Game');
+  const rejected = { requestNoticeId: 'request:1', effect: 'create', project: 'Fresh', outcome: 'rejected' };
+  const uncertain = { ...rejected, requestNoticeId: 'request:2', effect: 'settings', outcome: 'unverified' };
+  await update([result], [rejected, uncertain]);
+  await expect(badge).toHaveAttribute('data-project-errors', '3');
+  for (const failure of [rejected, uncertain]) {
+    await expect.poll(cards).toEqual(expect.arrayContaining([expect.objectContaining({
+      id: JSON.stringify(['project', failure.requestNoticeId]),
+      marker: failure.outcome === 'unverified' ? 'unknown' : 'failed',
+    })]));
+    await page.evaluate(id => window.projectEvent('desktop-notification-clicked',
+      { id: JSON.stringify(['project', id]), generation: 0, intent: 'execute' }),
+      failure.requestNoticeId);
+    await expect.poll(() => page.evaluate(() => window.openedProject))
+      .toEqual({ page: 'diagnostic', requestNoticeId: failure.requestNoticeId });
+  }
+  await expect(badge).toHaveAttribute('data-project-errors', '1');
+  await update([{ ...result, outcome: 'success' }, result]);
+  const entries = () => page.evaluate(() => window.__nativeFixture.logRecords.filter(record =>
+    record.component === 'project' && record.expected === 'confirmed-outcome'));
+  await expect.poll(() => page.evaluate(() => window.__nativeFixture.logRecords.filter(record =>
+    record.component === 'project' && record.expected === 'request-admission').map(record => record.actual)))
+    .toEqual(['rejected', 'unverified']);
+  await expect.poll(async () => (await entries()).map(entry => entry.actual)).toEqual(['partial', 'success']);
+  await page.evaluate(() => window.projectEvent('desktop-notification-clicked',
+    { id: window.projectCards[0].id, generation: 0, intent: 'execute' }));
+  await expect.poll(() => page.evaluate(() => window.openedProject))
+    .toEqual({ page: 'operations', operationId: result.operationId });
+  await expect(badge.locator('.project-status-error')).toHaveCount(0);
+  await expect(draft).toHaveValue('Keep typing');
+  await update([result, { ...result, operationId: 'cancelled-operation', outcome: 'cancelled' },
+    { ...result, operationId: 'unchanged-operation', outcome: 'unchanged' }]);
+  await expect.poll(async () => (await entries()).map(entry => entry.actual))
+    .toEqual(['partial', 'success', 'cancelled', 'unchanged']);
+  await expect(badge).toHaveAttribute('data-project-errors', '0');
+  await expect.poll(cards).toEqual([]);
+  expect(await page.evaluate(() => window.projectWorkActions)).toEqual([]);
+  await update([], [], [{ ...result, identity: 'required-action', outcome: 'required' }]);
+  await expect.poll(cards).toMatchObject([{ id: JSON.stringify(['project', 'required-action']), marker: 'attention' }]);
+  await update([]);
+  await expect.poll(cards).toEqual([]);
+  await chooseAppPreference(page, 'settings', 'language', 'ko');
+  await openAppEntry(page, 'work', 'desktop-notification-settings');
+  await expect(appItem(page, 'notification-popups')).toHaveAccessibleName('알림 팝업');
+  await appItem(page, 'notification-popups').click();
+  await update([{ ...result, operationId: 'disabled-project', outcome: 'failed' }]);
+  await expect(badge).toHaveAttribute('data-project-errors', '1');
+  await expect.poll(cards).toEqual([]);
+  await appItem(page, 'notification-popups').click();
+  await update([{ ...result, operationId: 'disabled-project', outcome: 'failed' }]);
+  await expect.poll(cards).toEqual([]);
+  expect(await page.evaluate(() => window.projectSounds)).toEqual([
+    'project-failed.wav', 'project-failed.wav', 'project-failed.wav', 'project-request.wav', 'project-failed.wav',
+  ]);
+});
+
+test('Task Run requests require independent attention during merge and repair', async ({ page }) => {
+  await exportTransport(page, transport);
+  await page.addInitScript(audio => {
+    localStorage.setItem('agent-runner-hub.preferences.v1', JSON.stringify({
+      version: 1, language: 'en', theme: 'light', singleEntry: {}, desktopWorkPopups: true,
+      notificationSounds: { userRequest: 'request.wav' },
+    }));
+    const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
+    window.requestSounds = [];
+    native.invoke = (command, args) => {
+      if (command === 'list_notification_sounds') return Promise.resolve(['request.wav']);
+      if (command !== 'read_notification_sound') return invoke(command, args);
+      window.requestSounds.push(args.name);
+      return Promise.resolve(Uint8Array.from(audio).buffer);
+    };
+  }, [...fixtureWav()]);
+  await configure(page);
+  await create(page);
+  const id = await activeFixtureSession(page);
+  const observe = (lifecycle_state, attention, mode = 'task-run', request) => page.evaluate(async ({
+    id, lifecycle_state, attention, mode, request,
+  }) => {
+    const f = window.__nativeFixture, session = f.sessions.get(id);
+    const observation = session.control.observation;
+    session.feature.config.current.run_mode = mode;
+    observation.execution = { ...observation.execution, lifecycle_state, workflow_kind: 'task' };
+    observation.attention = { ...observation.attention, ...attention };
+    observation.issue_run_user_action = request;
+    await f.publish(id);
+  }, { id, lifecycle_state, attention, mode, request });
+  const cards = () => page.evaluate(() => window.exportFixture.cards.map(card => card.heading));
+  const sounds = () => page.evaluate(() => window.requestSounds);
+  const expectRequests = count => expect.poll(async () => [await cards(), await sounds()])
+    .toEqual([Array(count).fill('User Request'), Array(count).fill('request.wav')]);
+  await observe('PUBLICATION_CONVERGING');
+  await observe('MERGE_REQUIRED', { foreground_interaction_active: true });
+  await observe('MERGE_REQUIRED', { foreground_interaction_active: false });
+  await observe('MERGE_REQUIRED', { restart_confirmation_required: true });
+  await expectRequests(1);
+  await observe('MERGE_REQUIRED');
+  await page.evaluate(async id => {
+    const f = window.__nativeFixture, session = f.sessions.get(id);
+    Object.assign(session, { subscription: null, incomplete: true });
+    await f.publish(id);
+    Object.assign(session, { subscription: 2, incomplete: false });
+    await f.publish(id);
+  }, id);
+  await observe('MERGE_REQUIRED');
+  await expectRequests(1);
+
+  await observe('REVALIDATION_REQUIRED', { restart_confirmation_required: false });
+  await observe('VALIDATING');
+  await observe('REPAIRING_WITH_CHILD');
+  await observe('REVALIDATING_AFTER_REPAIR');
+  await observe('REPAIR_EXHAUSTED');
+  await observe('TASK_SUSPENDED', { suspension_status: 'active', awaiting_user_command_reason: 'task_suspended' });
+  await observe('AWAITING_USER_COMMAND', { suspension_status: 'inactive', awaiting_user_command_reason: '' });
+  await observe('AWAITING_USER_COMMAND', { awaiting_user_command_reason: 'authentication_recovery' });
+  await expectRequests(2);
+  await observe('INTERACTIVE_READY', { awaiting_user_command_reason: '', account_setup_required: true });
+  await expectRequests(3);
+  const issueRequest = { schema_version: 'issue-run-user-action-v1', issue_run_id: 'issue-attention',
+    state_revision: 1, status: 'required', requirements: [{ kind: 'approval', request_key: '', request_version: '' }] };
+  await observe('INTERACTIVE_READY', { account_setup_required: false }, 'issue-run', issueRequest);
+  await expectRequests(4);
+  await observe('INTERACTIVE_READY', { account_setup_required: true }, 'issue-run', issueRequest);
+  await expectRequests(5);
+  await observe('INTERACTIVE_READY', { account_setup_required: false }, 'issue-run', issueRequest);
+  await expectRequests(5);
+  await observe('AWAITING_RESTART_CONFIRMATION', {}, 'issue-run', issueRequest);
+  await expectRequests(6);
+  await observe('AWAITING_RESTART_CONFIRMATION', { restart_confirmation_required: true }, 'issue-run', issueRequest);
+  await expectRequests(6);
+  await observe('INTERACTIVE_READY', { restart_confirmation_required: false });
+  await observe('INTERACTIVE_READY', { termination_confirmation_active: true });
+  await expectRequests(7);
+  await observe('INTERACTIVE_READY', { termination_confirmation_active: false });
+  let count = 7;
+  for (const mode of ['direct-run', 'pure-direct-run', 'subagent-run']) {
+    await observe('AWAITING_USER_COMMAND', { awaiting_user_command_reason: 'authentication_recovery' }, mode);
+    await expectRequests(++count);
+    await observe('INTERACTIVE_READY', { awaiting_user_command_reason: '' }, mode);
+  }
+});
+
+test('TaskRun interruption notification follows each suspension and keeps its own click action', async ({ page }) => {
+  await exportTransport(page, transport);
+  await configure(page);
+  await openAppEntry(page, 'work', 'desktop-notification-settings');
+  await appItem(page, 'notification-popups').click();
+  await appItem(page, 'work-copy-revision').click();
+  await appItem(page, 'work-completion-url').click();
+  await page.keyboard.press('Tab');
+  await create(page);
+  const id = await activeFixtureSession(page);
+  await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
+  const work = (event, state, outcome, owner) => publishExportWork(page, id, event, state, {
+    run_mode: 'task-run', work_id: { kind: 'task', id: 'interruption-case' },
+    outcome, owner, result: { revision: 'candidate' },
+  });
+  const cards = () => page.evaluate(() => window.exportFixture.cards);
+  await work(1, 'active', 'pending', 'execution_turn');
+  await work(2, 'suspended', 'pending', 'task_suspension');
+  await work(3, 'suspended', 'interrupted', 'task_suspension');
+  await work(4, 'suspended', 'interrupted', 'task_suspension');
+  await expect.poll(async () => (await cards()).map(card => card.heading)).toEqual(['Work Interrupted']);
+  const [first] = await cards();
+  await page.evaluate(id => window.exportEvent('desktop-notification-clicked', {
+    id, generation: window.exportFixture.settings.generation, intent: 'execute',
+  }), first.id);
+  await expect.poll(() => page.evaluate(() => window.exportFixture.actions.map(([command]) => command))).toEqual(['activate_hub']);
+  await expect(page.locator('.runner-row.active')).toContainText('Runner 1');
+  await work(5, 'active', 'pending', 'execution_turn');
+  await work(6, 'suspended', 'interrupted', 'task_suspension');
+  await expect.poll(async () => (await cards()).map(card => card.heading)).toEqual(['Work Interrupted']);
+  expect((await cards())[0].id).not.toBe(first.id);
+});
+
+test('IssueRun notification uses committed typed Run receipts and deduplicates matching Work', async ({ page }) => {
+  await exportTransport(page, transport);
+  await configure(page);
+  await openAppEntry(page, 'work', 'desktop-notification-settings');
+  await appItem(page, 'notification-popups').click();
+  await page.keyboard.press('Tab');
+  await create(page);
+  const id = await activeFixtureSession(page);
+  await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
+  const run = (revision, fields) => page.evaluate(({ id, revision, fields }) => {
+    window.__nativeFixture.notify(id, 'run.changed', { run: {
+      revision, state_revision: revision, invocation_request_id: 1, request_status: 'accepted',
+      initiation_status: 'started', dispatch_status: 'dispatching', issue_run_id: 'typed-issue',
+      authority_digest: 'a'.repeat(64), lifecycle_status: 'running', lifecycle_terminal: false,
+      terminal_reason: '', outcome: '', owner_status: '', outcome_unknown: false, ...fields,
+    } });
+  }, { id, revision, fields });
+  const cards = () => page.evaluate(() => window.exportFixture.cards);
+  await run(1, { outcome: 'completed', owner_status: 'SUCCESS' });
+  await run(2, { invocation_request_id: 2, issue_run_id: 'partial-issue', lifecycle_status: 'finalized',
+    lifecycle_terminal: true, terminal_reason: 'issue_run_partial' });
+  expect(await cards()).toEqual([]);
+  const terminal = { lifecycle_status: 'finalized', lifecycle_terminal: true, terminal_reason: 'issue_run_finalized' };
+  await run(3, terminal);
+  await expect.poll(cards).toMatchObject([{ heading: 'Work Completed', context: 'Issue Run' }]);
+  await expect(page.locator('.runner-row .unread-completion')).toBeVisible();
+  await run(4, { ...terminal, dispatch_status: 'returned' });
+  await publishExportWork(page, id, 1, 'succeeded', { run_mode: 'issue-run', work_id: { kind: 'issue', id: 'typed-issue' },
+    terminal: true, outcome: 'succeeded' });
+  await expect.poll(cards).toHaveLength(1);
+  await run(5, { invocation_request_id: 3, issue_run_id: 'reconciled-issue' });
+  await page.evaluate(async ({ id, terminal }) => {
+    const { RunFixture } = await import('/tests/fixtures/run.ts');
+    const fixture = window.__nativeFixture, session = fixture.sessions.get(id);
+    const owner = new RunFixture(session.feature.features, 'preserve-receipt');
+    session.run = owner;
+    owner.run = { ...terminal,
+      invocation_request_id: 3, state_revision: 6, request_status: 'accepted', initiation_status: 'started',
+      dispatch_status: 'returned', issue_run_id: 'reconciled-issue', authority_digest: 'a'.repeat(64),
+      outcome: '', owner_status: '', outcome_unknown: false };
+    // The status reply carries the next producer revision after the gap.
+    const status = owner.submit.bind(owner);
+    owner.submit = async request => {
+      const result = await status(request);
+      session.feature.features.results.at(-1).reply.run.revision = 6;
+      await fixture.publish(id);
+      return result;
+    };
+    Object.assign(session, { subscription: null, incomplete: true });
+    await fixture.publish(id);
+    Object.assign(session, { subscription: 2, incomplete: false });
+    await fixture.publish(id);
+    await fixture.publish(id);
+  }, { id, terminal });
+  await expect.poll(cards).toHaveLength(2);
+  expect(await page.evaluate(id => window.__nativeFixture.sessions.get(id).run.requests, id)).toEqual([
+    { operation: 'run.status', api_version: 1, invocation_request_id: 3 },
+  ]);
+  await run(7, { invocation_request_id: 4, issue_run_id: 'aborted-issue', lifecycle_status: 'aborted',
+    lifecycle_terminal: true, terminal_reason: 'issue_run_aborted' });
+  await expect.poll(async () => (await cards()).map(card => card.heading))
+    .toEqual(['Work Completed', 'Work Completed', 'Work Interrupted']);
+  const abortedWork = { observation_id: 'terminal:2', run_mode: 'issue-run',
+    work_id: { kind: 'issue', id: 'aborted-issue' }, started_event_id: 2 };
+  await publishExportWork(page, id, 2, 'active', abortedWork);
+  await publishExportWork(page, id, 3, 'interrupted', { ...abortedWork, terminal: true, outcome: 'interrupted' });
+  await expect.poll(cards).toHaveLength(3);
+});
+
+test('SubagentRun notifications follow settled invocations and scoped attention', async ({ page }) => {
+  await exportTransport(page, transport);
+  await page.addInitScript(() => {
+    localStorage.setItem('agent-runner-hub.preferences.v1', JSON.stringify({
+      version: 1, language: 'en', theme: 'light', singleEntry: {}, desktopWorkPopups: true,
+      notificationSounds: { workInterrupted: 'interrupt.wav', userRequest: 'request.wav' },
+    }));
+  });
+  await configure(page);
+  await page.evaluate(async () => {
+    const { NotificationSoundPlayer } = await import('/src/hub/notificationSoundPlayback.ts');
+    window.exportFixture.sounds = [];
+    NotificationSoundPlayer.prototype.notify = async function (sound) {
+      window.exportFixture.sounds.push(sound);
+      return true;
+    };
+  });
+  await create(page);
+  const id = await activeFixtureSession(page);
+  const bound = { kind: 'subagent_turn', id: 'role-run', role_id: 'worker', original_session_id: 'original' };
+  const update = (number, started, event, fields = {}) => publishExportWork(page, id, event, 'active', {
+    run_mode: 'subagent-run', work_id: bound, observation_id: 'terminal:' + number, execution_id: 'invocation-' + number,
+    started_event_id: started, owner: 'subagent_native_turn', ...fields,
+  });
+  const settle = { state: 'interrupted', outcome: 'interrupted', terminal: true, owner: 'subagent_settlement' };
+  const cards = () => page.evaluate(() => window.exportFixture.cards.map(card => card.heading));
+  const sounds = () => page.evaluate(() => window.exportFixture.sounds);
+  await expect.poll(() => page.evaluate(id => window.__nativeFixture.sessions.get(id).feature.requests
+    .some(request => request.operation === 'work.list'), id)).toBe(true);
+  const attention = (phase, invocation_id, sessionId = id) => page.evaluate(async ({ id, phase, invocation_id }) => {
+    const f = window.__nativeFixture, session = f.sessions.get(id);
+    session.feature.config.current.run_mode = 'subagent-run';
+    session.control.observation.subagent_run = { session_state: phase, invocation_id, subagent_run_id: 'role-run' };
+    await f.publish(id);
+  }, { id: sessionId, phase, invocation_id });
+  await attention('interrupted_ready', 'invocation-1');
+  await update(1, 1, 1);
+  await attention('interrupted_ready', 'invocation-1');
+  await update(1, 1, 2, { ...settle, state: 'incomplete', outcome: 'incomplete' });
+  await update(2, 3, 3);
+  await update(2, 3, 4, { ...settle, state: 'unknown', outcome: 'unknown', terminal: false });
+  await attention('interrupted_ready', 'invocation-2');
+  expect(await cards()).toEqual([]);
+  expect(await sounds()).toEqual([]);
+
+  await update(3, 5, 5);
+  await attention('output_correction_required', 'invocation-2');
+  await attention('output_correction_required', 'invocation-3');
+  await attention('output_correction_required', 'invocation-3');
+  await expect.poll(cards).toEqual(['User Request']);
+  await expect.poll(sounds).toEqual(['request.wav']);
+  await attention('interrupted_ready', 'invocation-3');
+  await update(3, 5, 6, settle);
+  await update(3, 5, 6, settle);
+  await expect.poll(cards).toEqual(['User Request', 'Work Interrupted']);
+  await expect.poll(sounds).toEqual(['request.wav', 'interrupt.wav']);
+
+  await update(4, 7, 7);
+  await attention('interrupted_ready', 'invocation-4');
+  await page.evaluate(async ({ id, bound, settle }) => {
+    const { terminalWork } = await import('/tests/fixtures/work.ts');
+    const f = window.__nativeFixture, session = f.sessions.get(id);
+    Object.assign(session, { subscription: null, incomplete: true });
+    await f.publish(id);
+    for (const [number, started, event] of [[3, 5, 6], [4, 7, 8]]) {
+      const work = terminalWork(number, event, {
+        ...settle, run_mode: 'subagent-run', work_id: bound, execution_id: 'invocation-' + number, started_event_id: started,
+      });
+      session.feature.observations.set(work.observation_id, work);
+    }
+    Object.assign(session, { subscription: 2, incomplete: false });
+    await f.publish(id);
+  }, { id, bound, settle });
+  await expect.poll(cards).toEqual(['User Request', 'Work Interrupted', 'Work Interrupted']);
+  await expect.poll(sounds).toEqual(['request.wav', 'interrupt.wav', 'interrupt.wav']);
+  await update(4, 7, 8, settle);
+
+  await update(5, 9, 10, { ...settle, state: 'failed', outcome: 'failed' });
+  await expect.poll(sounds).toEqual(['request.wav', 'interrupt.wav', 'interrupt.wav', 'interrupt.wav']);
+  expect((await cards()).slice(1)).toEqual(Array(3).fill('Work Interrupted'));
+
+  await update(6, 11, 11);
+  await attention('interrupted_ready', 'invocation-6');
+  expect((await cards()).slice(1)).toEqual(Array(3).fill('Work Interrupted'));
+  const exit = () => page.evaluate(id => window.__nativeFixture.exit(id, 7), id);
+  await exit();
+  const expectedSounds = ['request.wav', ...Array(4).fill('interrupt.wav')];
+  await expect.poll(sounds).toEqual(expectedSounds);
+  await expect.poll(cards).toEqual(['User Request', ...Array(4).fill('Work Interrupted')]);
+  await exit();
+  expect(await sounds()).toEqual(expectedSounds);
+  expect((await cards()).slice(1)).toEqual(Array(4).fill('Work Interrupted'));
+
+  for (const end of ['normal', 'settled', 'close']) {
+    await create(page);
+    const other = await activeFixtureSession(page);
+    await expect.poll(() => page.evaluate(id => window.__nativeFixture.sessions.get(id).feature.requests
+      .some(request => request.operation === 'work.list'), other)).toBe(true);
+    const fields = { run_mode: 'subagent-run', work_id: bound, execution_id: 'suppression-' + end,
+      owner: 'subagent_native_turn' };
+    await attention('interrupted_ready', fields.execution_id, other);
+    await publishExportWork(page, other, 1, 'active', fields);
+    if (end === 'settled') {
+      await publishExportWork(page, other, 2, 'incomplete', {
+        ...fields, terminal: true, outcome: 'incomplete', owner: 'subagent_settlement',
+      });
+    }
+    if (end === 'close') {
+      await tabAction(page.locator('.runner-row.active'), 'close');
+      await page.locator('.tab-close-dialog .tab-close-actions button').last().click();
+    } else {
+      await page.evaluate(({ id, code }) => window.__nativeFixture.exit(id, code),
+        { id: other, code: end === 'normal' ? 0 : 7 });
+    }
+    expect(await sounds()).toEqual(expectedSounds);
+    expect((await cards()).slice(1)).toEqual(Array(4).fill('Work Interrupted'));
+  }
+});
+
+test('work notifications follow live authoritative events across inactive tabs and reconnects', async ({ page }) => {
+  const historical = { observation_id: 'terminal:1', origin: 'terminal', submission_request_id: null,
+    run_mode: 'task-run', state: 'succeeded', admission: 'admitted', work_id: { kind: 'task', id: 'old' },
+    execution_id: 'old', event_id: 2, started_event_id: 1, terminal: true, outcome: 'succeeded', code: '',
+    owner: 'task_completion', owner_revision: 0, result: { published_revision: 'historical' } };
+  await transport(page, undefined, { work: true, auto: true, workHistory: [historical], captureHubLog: true });
+  await page.addInitScript(audio => {
+    const native = window.__TAURI_INTERNALS__;
+    const invoke = native.invoke;
+    window.soundReads = [];
+    window.soundStarts = 0;
+    window.toastOpens = 0;
+    window.clickActions = [];
+    window.toastCards = [];
+    window.displayOptions = [{ number: 1, primary: false, name: 'DISPLAY6' }, { number: 2, primary: true, name: 'DISPLAY1' }];
+    Object.defineProperty(navigator, 'userAgent', { value: 'Windows desktop fixture' });
+    window.toastEvent = (event, payload) => invoke('plugin:event|emit_to', {
+      target: { kind: 'WebviewWindow', label: 'main' }, event, payload,
+    });
+    native.invoke = async (command, args) => {
+      if (command === 'activate_hub') { window.clickActions.push('activate'); return; }
+      if (command === 'plugin:clipboard-manager|write_text') {
+        window.clickActions.push(args.text);
+        if (window.holdCopy) await new Promise(resolve => { window.finishCopy = resolve; });
+        return;
+      }
+      if (command === 'desktop_notification_displays') return window.displayOptions;
+      if (command === 'desktop_notifications_settings') { window.toastSettings = args.settings; return; }
+      if (command === 'desktop_notifications_open') {
+        window.toastOpens++;
+        await window.toastEvent('desktop-notifications-ready');
+        return new Promise(resolve => { window.finishToastOpen = resolve; });
+      }
+      if (command === 'plugin:event|emit_to' && args.event === 'desktop-notifications-state') {
+        if (window.failToastSend) {
+          window.failedToastSends = (window.failedToastSends ?? 0) + 1;
+          throw new Error('private fixture payload');
+        }
+        window.toastState = args.payload;
+        window.toastCards = args.payload.cards;
+        window.deliveredToastStates = (window.deliveredToastStates ?? 0) + 1;
+        return;
+      }
+      if (command === 'list_notification_sounds') return ['request-test.wav', 'success-test.wav', 'interrupt-test.wav',
+        ...(window.removedSound ? [] : ['removed-test.wav'])];
+      if (command !== 'read_notification_sound') return invoke(command, args);
+      window.soundReads.push(args.name);
+      if (args.name === 'removed-test.wav' && window.removedSound) throw new Error('Sound unavailable');
+      if (window.holdEventSound && args.name === 'interrupt-test.wav') {
+        await new Promise(resolve => { window.releaseEventSound = resolve; });
+      }
+      return Uint8Array.from(audio).buffer;
+    };
+    const start = AudioBufferSourceNode.prototype.start;
+    AudioBufferSourceNode.prototype.start = function (...args) {
+      const mute = this.context.createGain();
+      mute.gain.value = 0;
+      this.disconnect();
+      this.connect(mute).connect(this.context.destination);
+      start.apply(this, args);
+      window.soundStarts++;
+    };
+  }, [...fixtureWav()]);
+
+  await configure(page);
+  await openAppEntry(page, 'work', 'desktop-notification-settings');
+  await expect(appItem(page, 'back')).toHaveCount(0);
+  await expect(appItem(page, 'notification-popups')).toHaveAccessibleName('Notification Popups');
+  await expect(appItem(page, 'notification-popups')).toContainText('Do not show');
+  await appItem(page, 'notification-popups').click();
+  await page.keyboard.press('Tab');
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ width: 400, height: 550 });
+  await openAppEntry(page, 'work', 'desktop-notification-settings');
+  await expect(appItem(page, 'back')).toHaveCount(0);
+  await expect(appItem(page, 'notification-popups')).toBeFocused();
+  await expect(appItem(page, 'notification-popups')).toHaveAttribute('aria-checked', 'true');
+  await page.keyboard.press('ArrowLeft');
+  await expect(appItem(page, 'desktop-notification-settings')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(appItem(page, 'work')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await page.setViewportSize(viewport);
+  const activePty = async () => {
+    const rows = page.locator('.terminal-host .xterm-rows');
+    await expect(rows).toContainText(/pty-\d+:/);
+    return (await rows.textContent()).match(/pty-\d+/)[0];
+  };
+  await create(page);
+  const first = await activePty();
+  await create(page);
+  const second = await activePty();
+  expect(second).not.toBe(first);
+  const reads = () => page.evaluate(() => window.soundReads);
+  const started = () => page.evaluate(() => window.soundStarts);
+  const toastCards = () => page.evaluate(() => window.toastCards.filter(card => card.marker === 'idle'));
+  const firstRow = page.locator('.runner-row').nth(0);
+  const secondRow = page.locator('.runner-row').nth(1);
+  const firstUnread = firstRow.locator('.unread-completion');
+  const secondUnread = secondRow.locator('.unread-completion');
+  const home = page.getByRole('button', { name: 'Single Entry', exact: true });
+  const clickActions = () => page.evaluate(() => window.clickActions);
+  const click = (card, generation) => page.evaluate(({ id, generation }) =>
+    window.toastEvent('desktop-notification-clicked', { id, generation: generation ?? window.toastState.generation, intent: 'execute' }),
+  { id: card.id, generation });
+  const workId = card => JSON.parse(card.id)[2];
+  const tabId = card => JSON.parse(card.id)[1];
+  const taskIds = async () => (await toastCards()).map(card => JSON.parse(workId(card))[1]);
+
+  await expect.poll(() => page.evaluate(id => window.__nativeFixture.sessions.get(id).feature.requests
+    .some(request => request.operation === 'work.list'), first)).toBe(true);
+  expect(await reads()).toEqual([]);
+  expect(await page.evaluate(() => window.toastOpens)).toBe(0);
+  await expect(firstUnread).toHaveCount(0);
+  const work = (id, number, event, changes) => page.evaluate(async ({ id, number, event, changes }) => {
+    const { terminalWork } = await import('/tests/fixtures/work.ts');
+    const f = window.__nativeFixture;
+    const inventory = f.sessions.get(id).feature.observations;
+    const previous = inventory.get('terminal:' + number);
+    const next = { ...(previous ?? terminalWork(number, event, { run_mode: 'task-run',
+      work_id: { kind: 'task', id: 'task-' + number } })), event_id: event, ...changes };
+    inventory.set(next.observation_id, next);
+    f.notify(id, 'work.changed', { change: previous ? 'updated' : 'created', work: next });
+  }, { id, number, event, changes });
+  const observation = (id, mode, changes) => page.evaluate(async ({ id, mode, changes }) => {
+    const f = window.__nativeFixture, session = f.sessions.get(id);
+    session.feature.config.current.run_mode = mode;
+    Object.assign(session.control.observation, changes);
+    await f.publish(id);
+  }, { id, mode, changes });
+  const signal = (status, state_revision, key = 'A') => ({ issue_run_user_action: {
+    schema_version: 'issue-run-user-action-v1', issue_run_id: 'issue-1', status, state_revision,
+    requirements: status === 'required' ? [{ kind: 'human_request', request_key: key, request_version: '1' }] : [],
+  } });
+
+  const save = async (category, sound) => {
+    const beforePreview = await started();
+    if (!await appItem(page, category).isVisible()) await openAppEntry(page, 'work', 'notification-sounds');
+    await appItem(page, category).click();
+    const dialog = page.locator('.notification-sound-selector[open]');
+    await dialog.getByRole('option', { name: sound, exact: true }).click();
+    if (sound !== 'Silent') await expect.poll(started).toBe(beforePreview + 1);
+    await dialog.getByRole('button', { name: 'Select', exact: true }).click();
+  };
+  await observation(first, 'issue-run', signal('required', 0, 'silent'));
+  await observation(first, 'issue-run', signal('not_required', 0));
+  const revision = ' ABC123 ';
+  const publication = { revision: 'unpublished-candidate', published_revision: revision };
+  await work(first, 20, 3, { started_event_id: 0, result: publication });
+  await expect.poll(() => page.evaluate(() => typeof window.finishToastOpen)).toBe('function');
+  expect(await toastCards()).toEqual([]);
+  await expect(firstUnread).toBeVisible();
+  await expect(firstRow.locator('.status-dot.completed')).toHaveCount(0);
+  await page.evaluate(() => window.finishToastOpen());
+  await expect.poll(taskIds).toEqual(['task-20']);
+  expect((await toastCards())[0]).toMatchObject({ heading: 'Task Published', context: expect.stringMatching(/^Task Run/) });
+  expect((await toastCards())[0]).not.toHaveProperty('revision');
+  await work(first, 20, 5, { state: 'succeeded', outcome: 'succeeded', terminal: true, result: publication });
+  await firstRow.locator('.nav-row').click();
+  await expect(firstUnread).toHaveCount(0);
+  await secondRow.locator('.nav-row').click();
+  await save('workCompleted', 'success-test.wav');
+  await page.evaluate(() => { window.soundReads = []; window.soundStarts = 0; });
+  await page.keyboard.press('Tab');
+  const outcomes = [
+    ['pure-direct-run', 'direct_turn'], ['direct-run', 'direct_turn'], ['issue-run', 'issue'], ['subagent-run', 'subagent_turn'],
+  ];
+  for (const [index, [run_mode, kind]] of outcomes.entries()) {
+    await work(first, 30 + index, 6 + index, { run_mode, started_event_id: 0,
+      work_id: { kind, id: 'result-' + index }, state: 'succeeded', outcome: 'succeeded', terminal: true,
+      result: { revision } });
+  }
+  await expect.poll(async () => (await toastCards()).slice(1).map(card => card.context.split(' · ')[0]))
+    .toEqual(['Pure Direct Run', 'Direct Run', 'Issue Run', 'Subagent Run']);
+  await expect(firstUnread).toBeVisible();
+  for (const card of (await toastCards()).slice(1)) {
+    expect(card).not.toHaveProperty('revision');
+    expect(card.heading).toBe('Work Completed');
+    await click(card);
+  }
+  await expect.poll(async () => (await toastCards()).length).toBe(1);
+  await expect.poll(started).toBe(4);
+  expect(await reads()).toEqual(Array(4).fill('success-test.wav'));
+  for (const [category, sound] of [['userRequest', 'request-test.wav'], ['workCompleted', 'success-test.wav'],
+    ['workInterrupted', 'interrupt-test.wav']]) {
+    await save(category, sound);
+    await page.evaluate(() => { window.soundReads = []; window.soundStarts = 0; });
+  }
+  await page.keyboard.press('Tab');
+  await expect(page.locator('.application-menu-shield')).toHaveCount(0);
+
+  await observation(first, 'issue-run', signal('required', 1));
+  await expect.poll(reads).toEqual(['request-test.wav']);
+  await observation(first, 'issue-run', signal('unknown', 2));
+  await observation(first, 'issue-run', signal('required', 3));
+  await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
+  await expect.poll(started).toBe(1);
+  expect(await reads()).toEqual(['request-test.wav']);
+  await observation(first, 'issue-run', signal('not_required', 4));
+  await observation(first, 'issue-run', signal('required', 5));
+  await observation(first, 'issue-run', signal('required', 6, 'B'));
+  await expect.poll(started).toBe(3);
+
+  await work(second, 2, 3, {});
+  const attention = await page.evaluate(id => window.__nativeFixture.sessions.get(id).control.observation.attention, second);
+  const waiting = { lifecycle_state: 'AWAITING_USER_COMMAND', owned_execution_alive: false, workflow_kind: 'task' };
+  await observation(second, 'task-run', { execution: waiting,
+    attention: { ...attention, foreground_interaction_active: true, awaiting_user_command_reason: 'unknown' } });
+  expect(await reads()).toEqual(Array(3).fill('request-test.wav'));
+  await observation(second, 'task-run', { execution: waiting,
+    attention: { ...attention, awaiting_user_command_reason: 'authentication_recovery' } });
+  await expect.poll(started).toBe(4);
+  await observation(second, 'task-run', { attention });
+  await work(second, 2, 4, { state: 'succeeded', outcome: 'succeeded' });
+  await work(second, 2, 5, { state: 'suspended', outcome: 'incomplete' });
+  await work(second, 2, 6, { state: 'incomplete', outcome: 'incomplete', terminal: true });
+  await work(second, 3, 7, { state: 'failed', outcome: 'failed', started_event_id: 0, terminal: true });
+  await work(second, 4, 8, { state: 'unknown', outcome: 'unknown', terminal: true });
+  expect(await reads()).toEqual(Array(4).fill('request-test.wav'));
+
+  await work(second, 5, 9, {});
+  await page.evaluate(async id => {
+    const f = window.__nativeFixture, session = f.sessions.get(id);
+    Object.assign(session, { subscription: null, incomplete: true });
+    await f.publish(id);
+    const previous = session.feature.observations.get('terminal:5');
+    session.feature.observations.set(previous.observation_id,
+      { ...previous, event_id: 10, result: { published_revision: 'reconciled-publication' } });
+    Object.assign(session, { subscription: 2, incomplete: false });
+    await f.publish(id);
+  }, second);
+  await expect.poll(taskIds).toEqual(['task-20', 'task-5']);
+  await expect(secondUnread).toBeVisible();
+  await secondRow.locator('.nav-row').click();
+  await expect(secondUnread).toHaveCount(0);
+  await home.click();
+  await expect.poll(started).toBe(5);
+  await work(second, 5, 10, {});
+  await work(second, 5, 11, { state: 'succeeded', outcome: 'succeeded', terminal: true });
+  expect(await reads()).toEqual([...Array(4).fill('request-test.wav'), 'success-test.wav']);
+  expect(await taskIds()).toEqual(['task-20', 'task-5']);
+  await expect(secondUnread).toHaveCount(0);
+  await work(second, 6, 12, { state: 'failed', outcome: 'failed', terminal: true });
+  await expect.poll(started).toBe(6);
+  await expect(secondUnread).toBeVisible();
+  await secondRow.locator('.nav-row').click();
+  await expect(secondUnread).toHaveCount(0);
+  await home.click();
+
+  await save('workCompleted', 'removed-test.wav');
+  await page.evaluate(() => { window.removedSound = true; });
+  const stored = () => page.evaluate(() => localStorage.getItem('agent-runner-hub.preferences.v1'));
+  const saved = await stored();
+  await work(second, 7, 13, { state: 'succeeded', outcome: 'succeeded', terminal: true,
+    result: { revision: 'candidate-only' } });
+  await work(second, 7, 13, {});
+  expect(await reads()).toEqual([...Array(4).fill('request-test.wav'), 'success-test.wav',
+    'interrupt-test.wav', 'removed-test.wav']);
+  expect(await taskIds()).toEqual(['task-20', 'task-5']);
+  expect(await started()).toBe(7);
+  await expect(secondUnread).toHaveCount(0);
+  expect(await stored()).toBe(saved);
+  await save('workCompleted', 'Silent');
+  await work(second, 8, 14, { state: 'succeeded', outcome: 'succeeded', terminal: true,
+    result: { published_revision: 'terminal-publication' } });
+  await expect.poll(taskIds)
+    .toEqual(['task-20', 'task-5', 'task-8']);
+  expect(await page.evaluate(() => window.toastOpens)).toBe(1);
+  const [firstCard, ...secondCards] = await toastCards();
+  expect(secondCards.every(card => tabId(card) === tabId(secondCards[0]) && tabId(card) !== tabId(firstCard))).toBe(true);
+  await expect.poll(clickActions).toEqual(Array(4).fill('activate'));
+  await click(secondCards[0]);
+  await expect.poll(clickActions).toEqual(Array(5).fill('activate'));
+  await expect(page.locator('.runner-row.active')).toContainText(secondCards[0].title);
+  await expect.poll(async () => (await toastCards()).map(card => card.id))
+    .toEqual([firstCard.id, ...secondCards.slice(1).map(card => card.id)]);
+
+  await appItem(page, 'workInterrupted').click();
+  const preview = page.locator('.notification-sound-selector[open]');
+  await preview.getByRole('option', { name: 'success-test.wav', exact: true }).click();
+  await expect.poll(started).toBe(8);
+  await page.evaluate(() => { window.holdEventSound = true; });
+  await work(second, 9, 15, { state: 'interrupted', outcome: 'interrupted', terminal: true });
+  await preview.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await page.evaluate(() => { window.holdEventSound = false; window.releaseEventSound(); });
+  await expect.poll(started).toBe(9);
+
+  await save('workCompleted', 'success-test.wav');
+  await page.keyboard.press('Tab');
+  await openAppEntry(page, 'work', 'desktop-notification-settings');
+  const popup = appItem(page, 'notification-popups');
+  const display = appItem(page, 'work-display-1');
+  const copyRevision = appItem(page, 'work-copy-revision');
+  const activateHub = appItem(page, 'work-activate-hub');
+  await expect(copyRevision).toHaveAccessibleName('Copy Task Run revision');
+  await expect(activateHub).toHaveAccessibleName('Activate Hub and select originating Runner tab');
+  await expect(copyRevision).toHaveAttribute('aria-checked', 'false');
+  await expect(activateHub).toHaveAttribute('aria-checked', 'true');
+  await copyRevision.click();
+  await expect(activateHub).toHaveAttribute('aria-checked', 'true');
+  await activateHub.click();
+  await expect(copyRevision).toHaveAttribute('aria-checked', 'true');
+  await expect(activateHub).toHaveAttribute('aria-checked', 'false');
+  expect(JSON.parse(await stored())).toMatchObject({ desktopWorkCopyRevision: true, desktopWorkActivateHub: false });
+  await page.evaluate(() => { window.holdCopy = true; });
+  await click(firstCard);
+  await expect.poll(clickActions).toEqual([...Array(5).fill('activate'), revision]);
+  expect(await toastCards()).toContainEqual(firstCard);
+  await click(firstCard);
+  expect(await clickActions()).toEqual([...Array(5).fill('activate'), revision]);
+  await page.evaluate(() => { window.holdCopy = false; window.finishCopy(); });
+  await expect(page.locator('.runner-row.active')).toContainText(secondCards[0].title);
+  await expect.poll(async () => (await toastCards()).map(card => card.id))
+    .toEqual(secondCards.slice(1).map(card => card.id));
+  await expect(popup).toContainText('Show');
+  await expect(appItem(page, 'work-display-2')).toContainText('Primary');
+  await expect(appItem(page, 'work-display-primary')).toHaveAttribute('aria-checked', 'true');
+  await display.click();
+  await expect.poll(() => page.evaluate(() => window.toastSettings.display)).toBe(1);
+  expect(JSON.parse(await stored()).desktopWorkDisplayName).toBe('DISPLAY6');
+  await page.evaluate(() => {
+    window.displayOptions = [{ number: 1, primary: true, name: 'DISPLAY1' }, { number: 2, primary: false, name: 'DISPLAY6' }];
+    return window.toastEvent('desktop-notification-displays-changed');
+  });
+  await expect(display).toHaveAttribute('aria-checked', 'false');
+  await expect(appItem(page, 'work-display-2')).toHaveAttribute('aria-checked', 'true');
+  await page.evaluate(() => {
+    window.displayOptions = [{ number: 1, primary: true, name: 'DISPLAY1' }];
+    return window.toastEvent('desktop-notification-displays-changed');
+  });
+  await expect(page.getByRole('status').filter({ hasText: 'DISPLAY6 is unavailable' })).toBeVisible();
+  expect(JSON.parse(await stored()).desktopWorkDisplay).toBe(1);
+  await popup.click();
+  await expect(popup).toContainText('Do not show');
+  await expect(appItem(page, 'work-display-primary')).toBeDisabled();
+  await expect.poll(toastCards).toEqual([]);
+  const soundCount = await started();
+  await page.keyboard.press('Tab');
+  await home.click();
+  await work(second, 12, 16, { result: { published_revision: 'disabled-publication' } });
+  await expect.poll(started).toBe(soundCount + 1);
+  await expect(secondUnread).toBeVisible();
+  expect(await toastCards()).toEqual([]);
+  await secondRow.locator('.nav-row').click();
+  await expect(secondUnread).toHaveCount(0);
+  await firstRow.locator('.nav-row').click();
+  await expect(firstUnread).toHaveCount(0);
+  await home.click();
+  await openAppEntry(page, 'work', 'desktop-notification-settings');
+  await page.evaluate(() => {
+    window.displayOptions = [{ number: 1, primary: false, name: 'DISPLAY6' }, { number: 2, primary: true, name: 'DISPLAY1' }];
+    return window.toastEvent('desktop-notification-displays-changed');
+  });
+  await expect(display).toBeDisabled();
+  await expect(display).toHaveAttribute('aria-checked', 'true');
+  await popup.click();
+  await expect(display).toBeEnabled();
+  // Another observation for the same Work still represents the publication suppressed while disabled.
+  await work(second, 17, 17, { work_id: { kind: 'task', id: 'task-12' },
+    state: 'succeeded', outcome: 'succeeded', terminal: true, result: { published_revision: 'disabled-publication' } });
+  await page.evaluate(() => { window.failToastSend = true; });
+  await work(first, 13, 16, { state: 'succeeded', outcome: 'succeeded', terminal: true,
+    result: { published_revision: 'enabled-publication' } });
+  await expect.poll(() => page.evaluate(() => window.failedToastSends)).toBe(1);
+  await expect(firstUnread).toBeVisible();
+  await expect(secondUnread).toHaveCount(0);
+  expect(await toastCards()).toEqual([]);
+  await display.click();
+  await expect.poll(() => page.evaluate(() => window.failedToastSends)).toBe(2);
+  const popupFailures = () => page.evaluate(() => window.__nativeFixture.logRecords
+    .filter(record => record.operation === 'desktop-work-popup/send-cards'));
+  await expect.poll(popupFailures).toMatchObject([{
+    code: 'WORK_POPUP_SEND_FAILED', actual: 'Toast state event rejected', runner: tabId(firstCard), target: 'Display/1/DISPLAY6',
+  }]);
+  await page.evaluate(() => { window.failToastSend = false; });
+  const sentBeforeRecovery = await page.evaluate(() => window.deliveredToastStates);
+  await display.click();
+  await expect.poll(() => page.evaluate(() => window.deliveredToastStates)).toBeGreaterThan(sentBeforeRecovery);
+  await expect.poll(taskIds).toEqual(['task-13']);
+  expect(await page.evaluate(() => window.toastOpens)).toBe(1);
+  await expect.poll(started).toBe(soundCount + 2);
+  const survivingCard = (await toastCards())[0];
+  await click(survivingCard, 0);
+  expect(await toastCards()).toEqual([survivingCard]);
+  expect(await clickActions()).toEqual([...Array(5).fill('activate'), revision]);
+  await page.evaluate(() => { window.failToastSend = true; });
+  for (const attempt of [3, 4]) {
+    await display.click();
+    await expect.poll(() => page.evaluate(() => window.failedToastSends)).toBe(attempt);
+  }
+  await expect.poll(async () => (await popupFailures()).map(record => record.code))
+    .toEqual(['WORK_POPUP_SEND_FAILED', 'WORK_POPUP_SEND_FAILED']);
+  await page.evaluate(() => { window.failToastSend = false; });
+
+  for (const [index, mode] of ['direct-run', 'pure-direct-run'].entries()) {
+    const event = 18 + index * 2;
+    await work(second, 40 + index, event, {
+      run_mode: mode, work_id: { kind: 'direct_turn', id: mode + '-interruption' },
+    });
+    await work(second, 40 + index, event + 1, { state: 'interrupted', terminal: true, outcome: 'interrupted',
+      owner: 'direct_settlement' });
+  }
+  await expect.poll(() => page.evaluate(() => window.toastCards.filter(card => card.marker === 'attention')
+    .map(card => [card.heading, card.context])))
+    .toEqual([['Work Interrupted', 'Direct Run'], ['Work Interrupted', 'Pure Direct Run']]);
+  await work(first, 10, 17, {});
+  await page.evaluate(id => window.__nativeFixture.exit(id, 0), first);
+  await work(second, 11, 22, {});
+  await page.evaluate(id => window.__nativeFixture.exit(id, 1), second);
+  await expect.poll(started).toBe(soundCount + 5);
+  expect(await reads()).toEqual([...Array(4).fill('request-test.wav'), 'success-test.wav',
+    'interrupt-test.wav', 'removed-test.wav', 'success-test.wav', 'interrupt-test.wav',
+    'success-test.wav', 'success-test.wav', 'success-test.wav', ...Array(3).fill('interrupt-test.wav')]);
+  await page.keyboard.press('Tab');
+  await expect(page.locator('.application-menu-shield')).toHaveCount(0);
+  await secondRow.locator('.nav-row').click();
+  const active = page.locator('.runner-row.active');
+  await active.hover();
+  await tabAction(active, 'close');
+  await page.locator('.tab-close-dialog .tab-close-actions button').last().click();
+  await expect.poll(() => page.evaluate(() => window.toastCards)).toEqual([survivingCard]);
+  await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
+  const log = page.locator('.hub-log-records');
+  await expect(log).toContainText('Work completion popup · send-cards · Toast state event rejected · WORK_POPUP_SEND_FAILED');
+  await expect(log).not.toContainText('private fixture payload');
+});

@@ -1,0 +1,522 @@
+import { exportTransport } from './work-notification-fixture.mjs';
+import { appItem, chooseAppPreference, openAppEntry } from './application-menu.mjs';
+import { activeFixtureSession, tabAction } from './runner-tab-actions.mjs';
+import { test, expect, useRunnerTestSettings, configure, create, transport as runnerTransport } from './runner-test-setup.mjs';
+
+useRunnerTestSettings();
+
+const transport = page => exportTransport(page, runnerTransport);
+
+const ordinary = 'https://example.org/finished';
+
+const conversation = 'https://chatgpt.com/c/12345678-1234-1234-1234-123456789abc';
+
+const projectConversation = conversation.replace('/c/', '/g/g-p-disposable/c/');
+
+const button = page => page.locator('.work-url-bookmark');
+
+const revisionTooltip = `${projectConversation}\nSend Revision`;
+
+const dialog = page => page.locator('.work-url-dialog[open]');
+
+const field = page => dialog(page).locator('input');
+
+const trigger = page => dialog(page).locator('select');
+
+const urlActions = page => dialog(page).locator('.work-url-control button');
+
+const home = page => page.locator('.nav-row.single-entry').click();
+
+const row = (page, index = 0) => page.locator('.runner-row').nth(index);
+
+const runner = (page, index) => row(page, index).locator('.nav-row').click();
+
+const storedTabs = page => page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).tabs);
+
+const dismissMenu = page => page.locator('.application-menu-shield').click({ position: { x: 1200, y: 620 } });
+
+async function settings(page) { await openAppEntry(page, 'work', 'desktop-notification-settings'); }
+
+async function configureUrl(page, url, mode) {
+  await button(page).click();
+  await field(page).fill(url);
+  await trigger(page).selectOption(mode);
+  await dialog(page).getByRole('button', { name: 'Save', exact: true }).click();
+}
+
+async function expectDialogGeometry(page, expect) {
+  for (const control of [dialog(page).locator('.work-url-control'), trigger(page)]) {
+    await expect(control).toHaveCSS('height', '38px');
+    await expect(control).toHaveCSS('border-radius', '10px');
+  }
+  for (const action of await urlActions(page).all()) {
+    await expect(action).toHaveCSS('width', '28px');
+    await expect(action).toHaveCSS('height', '28px');
+  }
+  for (const action of await dialog(page).locator('.work-url-actions button').all()) {
+    await expect(action).toHaveCSS('height', '36px');
+    await expect(action).toHaveCSS('border-radius', '10px');
+  }
+}
+
+test('completion URL settings are independent, localized and restored by stable tab identity', async ({ page }, info) => {
+  await transport(page);
+  await configure(page);
+  await expect(button(page)).toHaveCount(0);
+  const hubViewport = page.locator('.hub-log-records');
+  const hubGeometry = await hubViewport.boundingBox();
+  await settings(page);
+  const toggle = appItem(page, 'work-completion-url');
+  await expect(toggle).toHaveAttribute('aria-checked', 'false');
+  await expect(page.locator('[data-menu-item="work-copy-revision"] + [data-menu-item="work-completion-url"]')).toBeVisible();
+  await toggle.click();
+  await dismissMenu(page);
+  await expect(button(page)).toBeVisible();
+  await expect(page.locator('.hub-log-viewport > .work-url-bookmark')).toBeVisible();
+  expect(await hubViewport.boundingBox()).toEqual(hubGeometry);
+  await expect(button(page)).not.toHaveClass(/configured/);
+  await expect(button(page).locator('path')).toHaveAttribute('fill', 'none');
+  await expect(button(page)).toHaveAttribute('title', 'Work Completion URL Integration');
+  const hubBookmark = await button(page).boundingBox();
+  expect(hubBookmark).toMatchObject({ width: 30, height: 30 });
+  await expect(button(page)).toHaveCSS('border-radius', '9px');
+  const hubContentRight = await hubViewport.evaluate(node => node.getBoundingClientRect().left + node.clientWidth);
+  expect(hubContentRight - hubBookmark.x - hubBookmark.width).toBeCloseTo(12);
+  expect(hubBookmark.y - hubGeometry.y).toBeCloseTo(12);
+  await button(page).hover();
+  await expect(button(page)).toHaveCSS('transform', 'matrix(1, 0, 0, 1, 0, -1)');
+  await button(page).click();
+  await expect(trigger(page)).toHaveValue('none');
+  await expect(dialog(page).getByRole('button').filter({ hasText: /Reset|Save/ })).toHaveText(['Reset', 'Save']);
+  await expect(dialog(page).getByRole('button')).toHaveCount(5);
+  await expect(dialog(page).locator('.settings-close')).toHaveCount(0);
+  await expect(urlActions(page).first()).toBeDisabled();
+  await expect(urlActions(page).last()).toBeDisabled();
+  await expectDialogGeometry(page, expect);
+  await expect(field(page)).toBeFocused();
+  await page.keyboard.type(ordinary);
+  await expect(field(page)).toHaveValue(ordinary);
+  await page.keyboard.press('Escape');
+  await expect(dialog(page)).toHaveCount(0);
+  await expect(button(page)).toBeFocused();
+
+  await create(page);
+  const viewport = () => page.locator('.terminal-host').boundingBox();
+  const original = await viewport();
+  await expect(page.locator('.runner-log-viewport > .work-url-bookmark')).toBeVisible();
+  await configureUrl(page, projectConversation, 'send-revision');
+  await expect(button(page)).toHaveClass(/configured/);
+  await expect(button(page)).toHaveAttribute('title', revisionTooltip);
+  await expect(button(page).locator('path')).toHaveAttribute('fill', 'none');
+  await page.mouse.move(0, 0);
+  const runnerBookmark = await button(page).boundingBox();
+  const track = await page.locator('.terminal-host .scrollbar.vertical').boundingBox();
+  expect(runnerBookmark).toMatchObject({ width: 30, height: 30 });
+  expect(track.x - runnerBookmark.x - runnerBookmark.width).toBeCloseTo(12);
+  expect(runnerBookmark.y - original.y).toBeCloseTo(12);
+
+  await create(page);
+  await button(page).click();
+  await expect(trigger(page)).toHaveValue('send-revision');
+  await expect(field(page)).toHaveValue('');
+  await field(page).fill(ordinary);
+  const form = dialog(page).locator('form');
+  await form.evaluate(element => {
+    let submissions = 0;
+    element.addEventListener('submit', () => { element.dataset.submissions = String(++submissions); });
+  });
+  await field(page).press('Enter');
+  await expect(dialog(page).getByRole('alert')).toBeVisible();
+  await expect(form).toHaveAttribute('data-submissions', '1');
+  await trigger(page).selectOption('none');
+  await dialog(page).getByRole('button', { name: 'Cancel' }).click();
+  await expect(button(page)).not.toHaveClass(/configured/);
+
+  await home(page);
+  await button(page).click();
+  await expect(trigger(page)).toHaveValue('none');
+  await expect(field(page)).toHaveValue('');
+  await page.keyboard.press('Escape');
+  await configureUrl(page, ordinary, 'none');
+  await runner(page, 1);
+  await button(page).click();
+  await expect(trigger(page)).toHaveValue('send-revision');
+  await expect(field(page)).toHaveValue('');
+  await page.keyboard.press('Escape');
+
+  await runner(page, 0);
+  await button(page).click();
+  await expect(field(page)).toBeFocused();
+  await page.keyboard.type('replacement');
+  await expect(field(page)).toHaveValue('replacement');
+  await page.keyboard.press('Shift+Tab');
+  await expect(dialog(page).getByRole('button', { name: 'Save' })).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(field(page)).toBeFocused();
+  await page.mouse.click(5, 5);
+  await expect(dialog(page)).toHaveCount(0);
+  await expect(button(page)).toBeFocused();
+  await expect(button(page)).toHaveAttribute('title', revisionTooltip);
+  await settings(page);
+  await toggle.click();
+  await dismissMenu(page);
+  await expect(button(page)).toHaveCount(0);
+  await expect.poll(viewport).toEqual(original);
+  await page.reload();
+  await expect(button(page)).toHaveCount(0);
+  await settings(page);
+  await toggle.click();
+  await dismissMenu(page);
+  await runner(page, 0);
+  await expect(button(page)).toHaveAttribute('title', revisionTooltip);
+  const originalPty = await activeFixtureSession(page);
+  await tabAction(row(page), 'ready');
+  await expect.poll(() => activeFixtureSession(page)).not.toBe(originalPty);
+  await expect(button(page)).toHaveAttribute('title', revisionTooltip);
+  await home(page);
+  await expect(button(page)).toHaveAttribute('title', `${ordinary}\nNone`);
+
+  await chooseAppPreference(page, 'view', 'theme', 'black');
+  await chooseAppPreference(page, 'settings', 'language', 'ko');
+  await dismissMenu(page);
+  await expect(page.locator('.hub')).toHaveAttribute('data-theme', 'black');
+  await expect(button(page)).toHaveAccessibleName('작업 완료 URL 연동');
+  await expect(button(page)).toHaveAttribute('title', `${ordinary}\n없음`);
+  await expect(button(page)).toHaveCSS('color', 'rgb(166, 202, 255)');
+  await button(page).click();
+  await expect(trigger(page).locator('option')).toHaveText(['없음', '리비전 보내기']);
+  await expect(urlActions(page).first()).toHaveAccessibleName('URL 복사');
+  await expect(urlActions(page).last()).toHaveAccessibleName('페이지 열기');
+  await expectDialogGeometry(page, expect);
+  await expect(field(page)).toBeFocused();
+  await page.keyboard.insertText(conversation);
+  await expect(field(page)).toHaveValue(conversation);
+  await trigger(page).selectOption('send-revision');
+  await trigger(page).focus();
+  await info.attach('single-entry-dark', { body: await dialog(page).screenshot(), contentType: 'image/png' });
+  await dialog(page).getByRole('button', { name: '초기화' }).click();
+  await expect(field(page)).toHaveValue('');
+  await expect(trigger(page)).toHaveValue('send-revision');
+  await expect(field(page)).toBeFocused();
+  await page.keyboard.type(ordinary);
+  await expect(field(page)).toHaveValue(ordinary);
+  await dialog(page).getByRole('button', { name: '초기화' }).click();
+  await dialog(page).getByRole('button', { name: '저장' }).click();
+  await expect(button(page)).toBeFocused();
+  await expect(button(page)).not.toHaveClass(/configured/);
+  await expect(button(page)).toHaveCSS('color', 'rgb(166, 170, 178)');
+
+  const [first, second] = await storedTabs(page);
+  await tabAction(row(page), 'close');
+  if (await page.locator('.tab-close-dialog').isVisible()) {
+    await page.locator('.tab-close-actions button').last().click();
+  }
+  await expect.poll(() => storedTabs(page)).toEqual([expect.objectContaining({ id: second.id })]);
+  expect(first.workCompletionUrl).toEqual({ url: projectConversation, trigger: 'send-revision' });
+});
+
+test('completion URL draft actions preserve the full value and never save or submit it', async ({ page, context }, info) => {
+  await transport(page);
+  await configure(page);
+  await settings(page);
+  await appItem(page, 'work-completion-url').click();
+  await dismissMenu(page);
+  await create(page);
+  await configureUrl(page, projectConversation, 'send-revision');
+  await button(page).click();
+  await expectDialogGeometry(page, expect);
+  const saved = await storedTabs(page);
+  const actions = () => page.evaluate(() => window.exportFixture.actions);
+  const copy = urlActions(page).first();
+  const open = urlActions(page).last();
+  const display = dialog(page).locator('.work-url-display');
+  const longUrl = `https://example.org/${'segment/'.repeat(35)}#recognizable-end`;
+  const actionBounds = await open.boundingBox();
+  await expect(field(page)).toBeFocused();
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.evaluate(url => navigator.clipboard.writeText(url), longUrl);
+  await page.keyboard.press('ControlOrMeta+v');
+  await expect(field(page)).toHaveValue(longUrl);
+  await expect(display).toBeHidden();
+  await expect(copy).toHaveAttribute('title', 'Copy URL');
+  await page.keyboard.press('Tab');
+  await expect(copy).toBeFocused();
+  await expect(display).toBeVisible();
+  await expect(display.locator('span').first()).toHaveCSS('text-overflow', 'ellipsis');
+  expect(await display.locator('span').first().evaluate(node => node.scrollWidth > node.clientWidth)).toBe(true);
+  await expect(display.locator('span').last()).toHaveText('recognizable-end');
+  await expect(field(page)).toHaveAttribute('title', longUrl);
+  expect(await open.boundingBox()).toEqual(actionBounds);
+  await info.attach('runner-light-long-url', { body: await dialog(page).screenshot(), contentType: 'image/png' });
+  await copy.press('Enter');
+  await expect.poll(actions).toEqual([['plugin:clipboard-manager|write_text', { text: longUrl }]]);
+  await expect(copy).toHaveAttribute('title', 'Copied');
+  await expect(dialog(page).getByRole('status')).toHaveText('Copied');
+  await expect(copy.locator('svg path')).toHaveAttribute('d', 'm3.5 8 3 3 6-6');
+  await expect(copy).toHaveAttribute('title', 'Copy URL');
+  await open.click();
+  await expect.poll(actions).toEqual([
+    ['plugin:clipboard-manager|write_text', { text: longUrl }],
+    ['work_completion_url', { url: longUrl }],
+  ]);
+  await expect(trigger(page)).toHaveValue('send-revision');
+  await expect(field(page)).toHaveValue(longUrl);
+  expect(await storedTabs(page)).toEqual(saved);
+
+  await page.evaluate(() => {
+    window.exportFixture.browserOutcome = { outcome: 'interrupted', reason: 'departed' };
+  });
+  await open.click();
+  await expect(dialog(page).getByRole('status').filter({ hasText: 'Opening the page was interrupted.' })).toBeVisible();
+  expect((await actions()).at(-1)).toEqual(['work_completion_url', { url: longUrl }]);
+  expect(await storedTabs(page)).toEqual(saved);
+
+  await page.evaluate(() => {
+    window.exportFixture.clipboardRejected = true;
+    window.exportFixture.browserFailure = { code: 'WORK_POPUP_BROWSER_FAILED', cause: 'Fixture browser rejected' };
+  });
+  await open.click();
+  await expect(dialog(page).getByRole('alert')).toHaveText('Could not open the URL in Chrome.');
+  await field(page).fill('invalid draft');
+  await expect(open).toBeDisabled();
+  await expect(copy).toBeEnabled();
+  await copy.click();
+  await expect(dialog(page).getByRole('alert')).toHaveText('Could not copy text');
+  expect((await actions()).at(-1)).toEqual(['plugin:clipboard-manager|write_text', { text: 'invalid draft' }]);
+  await expect(copy).toHaveAttribute('title', 'Copy URL');
+  await page.keyboard.press('Escape');
+  await expect(button(page)).toBeFocused();
+  await expect(button(page)).toHaveAttribute('title', revisionTooltip);
+  expect(await storedTabs(page)).toEqual(saved);
+  await configureUrl(page, longUrl, 'none');
+  expect((await storedTabs(page))[0].workCompletionUrl).toEqual({ url: longUrl, trigger: 'none' });
+  await button(page).click();
+  await expect(field(page)).toBeFocused();
+  await expect(field(page)).toHaveValue(longUrl);
+  await page.setViewportSize({ width: 380, height: 680 });
+  await expect(dialog(page)).toHaveCSS('width', '348px');
+  await expect(open).toBeInViewport();
+  await expectDialogGeometry(page, expect);
+});
+
+test('completion URL Single Entry transfers configured and empty snapshots to the assigned Runner', async ({ page }) => {
+  await transport(page);
+  await configure(page);
+  await settings(page);
+  await appItem(page, 'work-completion-url').click();
+  await dismissMenu(page);
+  await configureUrl(page, projectConversation, 'send-revision');
+  await page.locator('textarea[data-instruction]').fill('assign configured URL');
+  await page.locator('textarea[data-instruction]').press('Enter');
+  await expect.poll(() => storedTabs(page)).toEqual([expect.objectContaining({
+    workCompletionUrl: { url: projectConversation, trigger: 'send-revision' },
+  })]);
+  const [assigned] = await storedTabs(page);
+  await home(page);
+  await expect(button(page)).not.toHaveClass(/configured/);
+  await button(page).click();
+  await expect(trigger(page)).toHaveValue('send-revision');
+  await page.keyboard.press('Escape');
+
+  await create(page);
+  await configureUrl(page, ordinary, 'none');
+  const [, idle] = await storedTabs(page);
+  await home(page);
+  await chooseAppPreference(page, 'runner', 'allocation', 'reuse-idle');
+  await dismissMenu(page);
+  await page.locator('textarea[data-instruction]').fill('assign empty URL');
+  await page.locator('textarea[data-instruction]').press('Enter');
+  await expect.poll(() => storedTabs(page)).toEqual([
+    expect.objectContaining({ id: assigned.id, workCompletionUrl: { url: projectConversation, trigger: 'send-revision' } }),
+    expect.objectContaining({ id: idle.id, workCompletionUrl: { url: '', trigger: 'send-revision' } }),
+  ]);
+  await expect(button(page)).not.toHaveClass(/configured/);
+  await button(page).click();
+  await expect(trigger(page)).toHaveValue('send-revision');
+});
+
+test('completion URL popup uses click-time originating tab and captured publication with ordered actions', async ({ page }) => {
+  await transport(page);
+  await configure(page);
+  await settings(page);
+  await appItem(page, 'notification-popups').click();
+  await appItem(page, 'work-completion-url').click();
+  await dismissMenu(page);
+  await create(page);
+  const first = await activeFixtureSession(page);
+  await create(page);
+  await configureUrl(page, ordinary, 'none');
+  const cards = () => page.evaluate(() => window.exportFixture.cards);
+  const actions = () => page.evaluate(() => window.exportFixture.actions);
+  async function completion(id, published) {
+    await page.evaluate(async ({ first, id, published }) => {
+      const { terminalWork } = await import('/tests/fixtures/work.ts');
+      const fixture = window.__nativeFixture;
+      const work = terminalWork(id, id, published ? {
+        run_mode: 'task-run', work_id: { kind: 'task', id: String(id) },
+      } : {});
+      fixture.notify(first, 'work.changed', { change: 'created', work });
+      fixture.notify(first, 'work.changed', { change: 'updated', work: {
+        ...work, event_id: id + 1, state: 'succeeded', terminal: true, outcome: 'succeeded',
+        ...(published ? { result: { published_revision: published }, owner: 'task_completion' } : {}),
+      } });
+    }, { first, id, published });
+    await expect.poll(cards).toHaveLength(1);
+    expect(await actions()).toEqual([]);
+  }
+  async function clickAndCheck(expected) {
+    await page.evaluate(() => {
+      const { cards, settings } = window.exportFixture;
+      return window.exportEvent('desktop-notification-clicked', {
+        id: cards[0].id, generation: settings.generation, intent: 'execute',
+      });
+    });
+    await expect.poll(cards).toEqual([]);
+    await expect.poll(actions).toEqual(expected);
+    await page.evaluate(() => { window.exportFixture.actions = []; });
+  }
+  const activate = ['activate_hub', {}];
+  const browser = (url, revision) => ['work_completion_url', { url, revision }];
+  const copy = revision => ['plugin:clipboard-manager|write_text', { label: undefined, text: revision }];
+  await completion(10, 'empty');
+  await clickAndCheck([activate]);
+  await configureUrl(page, ordinary, 'none');
+  await completion(20, 'open-only');
+  await runner(page, 1);
+  await clickAndCheck([activate, browser(ordinary)]);
+  await expect(row(page).locator('.nav-row')).toHaveAttribute('aria-current', 'page');
+
+  await settings(page);
+  await appItem(page, 'work-activate-hub').click();
+  await dismissMenu(page);
+  await completion(25, 'open-without-hub-activation');
+  await clickAndCheck([browser(ordinary)]);
+  await settings(page);
+  await appItem(page, 'work-activate-hub').click();
+  await dismissMenu(page);
+
+  await configureUrl(page, conversation, 'send-revision');
+  await completion(30, null);
+  await clickAndCheck([activate, browser(conversation)]);
+  const revision = '  exact-revision  ';
+  await completion(40, revision);
+  await runner(page, 1);
+  await page.evaluate(() => { window.exportFixture.holdAction = 'work_completion_url'; });
+  const click = (intent = 'execute') => page.evaluate(intent => {
+    const { cards, settings } = window.exportFixture;
+    return window.exportEvent('desktop-notification-clicked', { id: cards[0].id, generation: settings.generation, intent });
+  }, intent);
+  const [running] = await cards();
+  const expected = [copy(revision), activate, browser(conversation, revision)];
+  await click();
+  await expect.poll(actions).toEqual(expected);
+  await expect.poll(() => page.evaluate(() => window.exportFixture.action)).toEqual({ cardId: running.id });
+  await click();
+  await click('dismiss');
+  expect(await cards()).toEqual([running]);
+  expect(await actions()).toEqual(expected);
+  await page.evaluate(() => {
+    window.exportFixture.holdAction = null;
+    window.exportFixture.browserOutcome = { outcome: 'interrupted', reason: 'check_conversation' };
+    window.exportFixture.finishAction();
+  });
+  await expect.poll(cards).toEqual([{ ...running, result: { outcome: 'interrupted', reason: 'checkConversation' } }]);
+  await expect.poll(() => page.evaluate(() => window.exportFixture.action)).toBeNull();
+  expect(await actions()).toEqual(expected);
+  await expect.poll(() => page.evaluate(() => window.__nativeFixture.logRecords.some(
+    record => record.operation === 'desktop-work-popup/completion-url'))).toBe(false);
+  await configureUrl(page, projectConversation, 'send-revision');
+  await page.evaluate(() => {
+    const fixture = window.exportFixture;
+    fixture.actions = [];
+    fixture.browserFailure = { code: 'WORK_POPUP_BROWSER_DRAFT', cause: 'The conversation already contains a draft' };
+  });
+  await click();
+  await expect.poll(cards).toEqual([{ ...running, result: { outcome: 'failed', reason: 'existingDraft' } }]);
+  await expect.poll(actions).toEqual([copy(revision), activate, browser(projectConversation, revision)]);
+  await page.evaluate(() => {
+    const fixture = window.exportFixture;
+    fixture.actions = [];
+    fixture.browserFailure = null;
+    fixture.browserOutcome = null;
+    fixture.activationRejected = { cause: 'SetForegroundWindow returned 0 (a different window still foreground)' };
+  });
+  await clickAndCheck([copy(revision), activate, browser(projectConversation, revision)]);
+  await expect.poll(() => page.evaluate(() => window.__nativeFixture.logRecords.some(
+    record => record.code === 'WORK_POPUP_ACTIVATE_FAILED' && record.actual.includes('SetForegroundWindow returned 0')))).toBe(true);
+  await configureUrl(page, conversation, 'send-revision');
+  await page.evaluate(() => {
+    window.exportFixture.activationRejected = false;
+    window.exportFixture.clipboardRejected = true;
+  });
+  await completion(50, 'clipboard-failure');
+  await click();
+  await expect.poll(cards).toMatchObject([{ result: { outcome: 'failed', reason: 'clipboardFailed' } }]);
+  await expect.poll(actions).toEqual([copy('clipboard-failure'), activate]);
+  await expect.poll(() => page.evaluate(() => window.__nativeFixture.logRecords.some(
+    record => record.code === 'WORK_POPUP_CLIPBOARD_FAILED'))).toBe(true);
+  await click('dismiss');
+  await expect.poll(cards).toEqual([]);
+
+  await page.evaluate(() => {
+    window.exportFixture.actions = [];
+    window.exportFixture.clipboardRejected = false;
+    window.exportFixture.browserFailure = { code: 'WORK_POPUP_BROWSER_ACTIVATE', cause: 'SetForegroundWindow returned 0' };
+  });
+  await completion(60, 'target-unavailable');
+  await click();
+  await expect.poll(cards).toMatchObject([{ result: { outcome: 'failed', reason: 'browserFailed' } }]);
+  const failed = [copy('target-unavailable'), activate, browser(conversation, 'target-unavailable')];
+  await expect.poll(actions).toEqual(failed);
+  const [failedCard] = await cards();
+  await click();
+  await expect.poll(actions).toEqual([...failed, ...failed]);
+  await expect.poll(cards).toEqual([failedCard]);
+  await expect.poll(() => page.evaluate(() => window.__nativeFixture.logRecords.some(
+    record => record.code === 'WORK_POPUP_BROWSER_ACTIVATE' && record.actual === 'SetForegroundWindow returned 0'))).toBe(true);
+  await page.evaluate(() => {
+    window.exportFixture.browserFailure = {
+      code: 'WORK_POPUP_BROWSER_SEND_READY', cause: 'Send did not become ready', submission_uncertain: true,
+    };
+  });
+  await click();
+  await expect.poll(cards).toMatchObject([{ id: failedCard.id, result: { outcome: 'failed', reason: 'checkConversation' } }]);
+  await page.evaluate(() => {
+    window.exportFixture.browserFailure = null;
+    window.exportFixture.browserOutcome = { outcome: 'interrupted', reason: 'departed' };
+  });
+  await click();
+  await expect.poll(cards).toMatchObject([{ id: failedCard.id, result: { outcome: 'interrupted', reason: 'browserDeparted' } }]);
+  await click('dismiss');
+  await expect.poll(cards).toEqual([]);
+  await expect.poll(actions).toEqual([...failed, ...failed, ...failed, ...failed]);
+  await page.evaluate(() => {
+    window.exportFixture.actions = [];
+    window.exportFixture.activationRejected = true;
+    window.exportFixture.browserOutcome = null;
+  });
+  await configureUrl(page, ordinary, 'none');
+  await completion(65, 'open-with-activation-failure');
+  await click();
+  await expect.poll(actions).toEqual([activate, browser(ordinary)]);
+  await expect.poll(cards).toMatchObject([{ result: { outcome: 'failed', reason: 'activationFailed' } }]);
+  await page.evaluate(() => {
+    window.exportFixture.activationRejected = { cause: 'Hub window restoration failed (target window no longer exists)' };
+  });
+  await click();
+  await expect.poll(actions).toEqual([activate, browser(ordinary), activate, browser(ordinary)]);
+  await expect.poll(cards).toMatchObject([{ result: { outcome: 'failed', reason: 'activationFailed' } }]);
+  await click('dismiss');
+  await expect.poll(cards).toEqual([]);
+  await page.evaluate(() => {
+    window.exportFixture.actions = [];
+    window.exportFixture.activationRejected = false;
+  });
+
+  await completion(70, 'disabled');
+  await settings(page);
+  await appItem(page, 'work-completion-url').click();
+  await appItem(page, 'work-copy-revision').click();
+  await dismissMenu(page);
+  await clickAndCheck([copy('disabled'), activate]);
+});

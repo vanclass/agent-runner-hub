@@ -67,7 +67,7 @@ Start with `npm ci` in this checkout. Browser preparation, if actually missing,
 uses `npm run test:e2e:prepare`; it never requires manual DevTools interaction.
 
 ```text
-npm run test:e2e -- runners.spec.mjs --grep "WG3 simulated|installation setup:"
+npm run test:e2e -- wg3.spec.mjs installation-setup.spec.mjs --grep "WG3 simulated|installation setup:"
 npm run test:e2e -- session-config.spec.mjs hub-selection-initialization.spec.mjs
 node --test tests/native/wg3.test.mjs tests/native/lifecycle.test.mjs tests/native/platforms.test.mjs tests/native/native-probe.test.mjs tests/native/hub-native.test.mjs
 ```

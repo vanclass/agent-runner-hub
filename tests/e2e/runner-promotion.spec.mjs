@@ -1,0 +1,54 @@
+import { tabAction } from './runner-tab-actions.mjs';
+import { quickField, chooseQuick } from './quick-settings-actions.mjs';
+import { test, expect, useRunnerTestSettings, transport, configure, createPrepared as create } from './runner-test-setup.mjs';
+import { generatedFixture } from './generated-image-fixture.mjs';
+
+useRunnerTestSettings();
+
+test('tab replacement scopes completed work and images to its native owner', async ({ page }) => {
+  await transport(page, undefined, { auto: true, work: true, ...generatedFixture() });
+  await configure(page);
+  await create(page);
+  await chooseQuick(page, 'Run Mode', 'Issue Run');
+  await expect(page.locator('.generated-images summary')).toHaveCount(0);
+  await expect(page.locator('.generated-image-preview img')).toBeVisible();
+  await expect(quickField(page, 'Run Mode')).toBeEnabled();
+  await page.locator('textarea[data-instruction]').fill('old tab work');
+  await page.locator('textarea[data-instruction]').press('Enter');
+  await expect.poll(() => page.evaluate(() => [...window.__nativeFixture.sessions.values()].map(s => s.feature.work).filter(Boolean)), { timeout: 35000 }).toEqual(expect.arrayContaining([expect.objectContaining({ started_event_id: expect.any(Number), work_id: expect.any(Object) })]));
+  await expect(page.locator('.runner-instruction')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
+  await page.evaluate(() => { window.__nativeFixture.sessions.get('pty-1').feature.mode = 'succeeded'; });
+  await expect(page.locator('.unread-completion')).toBeVisible();
+  const old = await page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).tabs[0]);
+  await tabAction(page.locator('.runner-row'), 'close');
+  await page.getByRole('dialog').locator('.tab-close-confirm').click();
+  await expect.poll(() => page.evaluate(() => window.__nativeFixture.closed)).toEqual(['pty-1']);
+  await create(page);
+  const next = await page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).tabs[0]);
+  expect(next.id).not.toBe(old.id); expect(next.createdOrder).toBeGreaterThan(old.createdOrder);
+  const navigation = await page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).presentation);
+  expect(navigation.executedModes).not.toEqual([]);
+  expect(navigation.affinities).not.toHaveProperty(old.id);
+  await expect(page.locator('.runner-work-status, .config-receipt, .unread-completion, .status-dot.completed')).toHaveCount(0);
+  await expect(page.locator('.runner-instruction')).toHaveCount(0);
+  await expect(page.locator('.generated-images summary')).toHaveCount(0);
+  const nativeId = (await page.locator('.xterm-rows').innerText()).match(/pty-\d+/)[0];
+  expect(nativeId).not.toBe('pty-1');
+  await expect(page.locator('.generated-images')).toHaveAttribute('data-state', 'available');
+  await expect(page.locator('.generated-image-preview img')).toBeVisible();
+  await page.evaluate(id => {
+    const n = window.__nativeFixture.sessions.get(id); n.feature.mode = 'started';
+    n.images.push({ ...n.images[0], imageId: 'f'.repeat(32), sourceSequence: 3 });
+  }, nativeId);
+  await quickField(page, 'Run Mode').focus();
+  await chooseQuick(page, 'Run Mode', 'Task Run');
+  await expect(quickField(page, 'Run Mode')).toBeEnabled();
+  await expect(page.locator('.config-progress[aria-busy="true"]')).toHaveCount(0);
+  await page.getByRole('textbox', { name: 'Runner instructions', exact: true }).fill('new tab work');
+  await page.locator('textarea[data-instruction]').press('Enter');
+  await expect(page.locator('textarea[data-instruction]')).toHaveValue('', { timeout: 35000 });
+  expect(await page.evaluate(id => window.__nativeFixture.sessions.get(id).feature.work.run_mode, nativeId)).toBe('task-run');
+  expect(await page.evaluate(() => [...window.__nativeFixture.sessions.values()].flatMap(s => s.feature.requests).filter(r => r.operation === 'work.submit').length)).toBe(2);
+  await expect(page.locator('.runner-instruction')).toHaveCount(0);
+});

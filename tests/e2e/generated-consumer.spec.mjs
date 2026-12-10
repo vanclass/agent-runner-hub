@@ -1,0 +1,240 @@
+import { generatedSource, animatedFixture, injectGeneratedImage } from '../native/webdriver/attachment-preview.mjs';
+import { watchObservations } from '../native/webdriver/runner-flow.mjs';
+import { imageBackdrop } from './dialog-backdrops.mjs';
+import { testBrowser } from './test-browser.mjs';
+import { test, expect, useRunnerTestSettings, transport, configure, create } from './runner-test-setup.mjs';
+import { generatedFixture } from './generated-image-fixture.mjs';
+import { imageGestures } from './preview-views.mjs';
+
+useRunnerTestSettings();
+
+test('generated consumer resumes a waiting tab when another Runner releases read capacity', async ({ page }) => {
+  await transport(page, undefined, { auto: true, work: true, ...generatedFixture() }); await configure(page);
+  await page.evaluate(() => {
+    const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
+    window.__heldReads = []; window.__imageReads = [];
+    bridge.invoke = async (command, args) => {
+      if (command === 'runner_image_read') {
+        window.__imageReads.push(args.id);
+        if (window.__imageReads.length <= 2) await new Promise(resolve => window.__heldReads.push(resolve));
+      }
+      return invoke(command, args);
+    };
+  });
+  for (const count of [1, 2]) {
+    await page.locator('.add-runner').click();
+    await expect.poll(() => page.evaluate(() => window.__imageReads.length)).toBe(count);
+  }
+  await page.locator('.add-runner').click();
+  await expect(page.locator('.generated-images select')).toBeVisible();
+  expect(await page.evaluate(() => window.__imageReads.length)).toBe(2);
+  await page.evaluate(() => window.__heldReads.shift()());
+  await expect(page.locator('.generated-image-preview img')).toHaveJSProperty('naturalWidth', 2);
+  expect(new Set(await page.evaluate(() => window.__imageReads)).size).toBe(3);
+  await page.evaluate(() => window.__heldReads.shift()());
+});
+
+test('dialog backdrop generated consumer protects gestures and returns focus', async ({ page }) => {
+  await transport(page, undefined, { auto: true, work: true, ...generatedFixture() }); await configure(page);
+  await page.locator('.add-runner').click();
+  const opener = page.locator('.generated-image-preview');
+  await expect(opener.locator('img')).toHaveJSProperty('naturalWidth', 2);
+  await opener.click();
+  await imageBackdrop(page, expect, opener);
+});
+
+for (const failure of ['byte-length', 'identity', 'unsupported-mime']) {
+  test('generated consumer rejects ' + failure, async ({ page }) => {
+    await transport(page, undefined, { auto: true, work: true, ...generatedFixture() }); await configure(page);
+    const fixture = animatedFixture();
+    if (failure === 'unsupported-mime') fixture.image.mimeType = 'image/webp';
+    await injectGeneratedImage(testBrowser(page, expect), fixture);
+    await page.evaluate(failure => {
+      const bridge = window.__TAURI_INTERNALS__, original = bridge.invoke;
+      bridge.invoke = async (command, args, ...rest) => {
+        const result = await original(command, args, ...rest);
+        if (command !== 'runner_image_read') return result;
+        const copy = structuredClone(result);
+        if (failure === 'byte-length') copy.bytes.pop();
+        if (failure === 'identity') copy.image.sourceSequence++;
+        return copy;
+      };
+    }, failure);
+    await page.locator('.add-runner').click();
+    await expect(page.locator('.generated-images')).toHaveAttribute('data-state', 'failed');
+    await expect(page.locator('.generated-image-preview img')).toHaveCount(0);
+  });
+}
+
+for (const mode of ['populated', 'gif', 'empty', 'no-input']) {
+  const populated = mode !== 'empty';
+  test('generated consumer capability ' + mode, async ({ page }, info) => {
+    const fixture = generatedFixture();
+    if (!populated) fixture.generatedImages = [];
+    await transport(page, undefined, { auto: true, work: true, ...fixture }); await configure(page);
+    const browser = testBrowser(page, expect);
+    if (mode === 'gif') await injectGeneratedImage(browser, animatedFixture());
+    await watchObservations(browser);
+    const viewport = page.locator('.focused-image-viewport');
+    const interact = mode === 'no-input' ? undefined : {
+      wheel: async delta => {
+        const box = await viewport.boundingBox();
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        await page.mouse.wheel(0, delta);
+      },
+      pan: async () => {
+        const box = await viewport.boundingBox();
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        await page.mouse.down();
+        await page.mouse.move(box.x + box.width / 2 + 60, box.y + box.height / 2 + 35);
+        await page.mouse.up();
+      },
+      escape: () => page.keyboard.press('Escape')
+    };
+    const result = await generatedSource(browser, { interact, observeAnimation: mode === 'gif' });
+    if (populated) {
+      expect(result.properties).toEqual({ R04: 'supported', R05: { header: 'supported',
+        escape: mode === 'no-input' ? 'unverified' : 'supported' }, R06: mode === 'no-input' ? 'unverified' : 'supported' });
+      if (mode === 'no-input') expect(result.backgroundInteractions).toEqual({ zoom: true, close: true });
+      expect(result.image.sha256).toBe(mode === 'gif' ? animatedFixture().image.sha256 : fixture.generatedImages[0].sha256);
+    } else {
+      expect(result.outcome).toBe('unavailable');
+      expect(result.reason).toBe('Owned-session list is empty');
+      await expect(page.locator('.focused-viewer[open]')).toHaveCount(0);
+    }
+    await info.attach('generated-consumer-fixture-observation', { body: JSON.stringify({
+      classification: 'Synthetic transport and PNG/GIF; consumer coverage only, no genuine provenance', result }), contentType: 'application/json' });
+  });
+}
+
+test('generated image partial collection keeps an automatic preview and independent warning', async ({ page }, info) => {
+  await transport(page, undefined, generatedFixture()); await configure(page); await create(page);
+  const image = page.getByRole('img', { name: 'Verified generated image', exact: true });
+  await expect(image).toBeVisible();
+  await page.getByRole('textbox', { name: 'Runner instructions', exact: true }).focus();
+  const original = await image.getAttribute('src');
+  await page.evaluate(() => { window.__nativeFixture.sessions.get('pty-1').imageWarning = {
+    state: 'incomplete', detail: 'GENERATED_IMAGE_RESOLVER_UNAVAILABLE: Request native inline PNG output.' }; });
+  await page.getByRole('button', { name: 'Refresh images', exact: true }).click();
+  await expect(image).toBeVisible();
+  await expect(image).not.toHaveAttribute('src', original);
+  await expect(page.locator('.generated-images')).toHaveAttribute('data-incomplete', 'true');
+  await expect(page.locator('.generated-image-warning')).toContainText('GENERATED_IMAGE_RESOLVER_UNAVAILABLE');
+  await expect(page.locator('.generated-images')).toContainText('Verified PNG');
+  await page.getByRole('button', { name: 'Enlarge generated image', exact: true }).click();
+  await expect(page.locator('.generated-image-dialog')).toBeVisible();
+  await page.keyboard.press('Escape'); await expect(page.locator('.generated-image-dialog')).not.toBeVisible();
+  await info.attach('partial-image-collection', { body: await page.screenshot(), contentType: 'image/png' });
+});
+
+test('generated image discovery reveals new output without moving input focus or terminal scrollback', async ({ page }) => {
+  await transport(page, undefined, generatedFixture()); await configure(page); await create(page);
+  const image = page.getByRole('img', { name: 'Verified generated image', exact: true });
+  await expect(image).toBeVisible(); const original = await image.getAttribute('src');
+  const input = page.getByRole('textbox', { name: 'Runner instructions', exact: true });
+  await input.fill('keep this draft'); await input.focus();
+  await page.evaluate(() => {
+    const fixture = window.__nativeFixture, session = fixture.sessions.get('pty-1');
+    fixture.emit('pty-1', Array.from({ length: 90 }, (_, n) => `history ${n}\r\n`).join(''));
+    session.images.push({ ...session.images[0], imageId: 'f'.repeat(32), sourceSequence: 90 });
+  });
+  await expect(page.getByRole('combobox', { name: 'Select generated image' })).toHaveValue('f'.repeat(32), { timeout: 20000 });
+  await expect(image).toBeVisible(); await expect(image).not.toHaveAttribute('src', original);
+  await expect(input).toBeFocused(); await expect(input).toHaveValue('keep this draft');
+  expect(await page.evaluate(() => window.__nativeFixture.writes)).toEqual([]);
+  expect(await page.locator('.xterm-screen').innerText()).toContain('history 89');
+});
+
+test('generated image incomplete empty collection and failed verification remain distinct', async ({ page }) => {
+  await transport(page, undefined, generatedFixture()); await configure(page); await create(page);
+  await expect(page.locator('.generated-image-preview img')).toBeVisible();
+  await page.evaluate(() => { const session = window.__nativeFixture.sessions.get('pty-1');
+    session.images = []; session.imageWarning = { state: 'incomplete', detail: 'GENERATED_IMAGE_CONTRACT_INVALID: Regenerate inline PNG.' }; });
+  await page.getByRole('button', { name: 'Refresh images', exact: true }).click();
+  await expect(page.locator('.generated-images')).toHaveAttribute('data-state', 'unavailable');
+  await expect(page.locator('.generated-image-warning')).toContainText('GENERATED_IMAGE_CONTRACT_INVALID');
+  await expect(page.locator('.generated-image-preview')).toHaveCount(0);
+  await page.evaluate(() => { const session = window.__nativeFixture.sessions.get('pty-1');
+    session.imageFailure = { state: 'failed', detail: 'Image length or SHA-256 verification failed' }; });
+  await page.getByRole('button', { name: 'Refresh images', exact: true }).click();
+  await expect(page.locator('.generated-images')).toHaveAttribute('data-state', 'failed');
+  await expect(page.locator('.generated-images')).toContainText('SHA-256 verification failed');
+  await expect(page.locator('.generated-image-preview')).toHaveCount(0);
+});
+
+test('generated image reads retain their original owner across asynchronous tab switches', async ({ page }) => {
+  await transport(page, undefined, { ...generatedFixture(), pauseFirstImage: true }); await configure(page); await create(page);
+  await expect(page.locator('.generated-images')).toHaveAttribute('data-state', 'loading');
+  const firstId = await page.getByRole('combobox', { name: 'Select generated image' }).inputValue();
+  await create(page); const image = page.getByRole('img', { name: 'Verified generated image', exact: true });
+  await expect(image).toBeVisible(); const secondUrl = await image.getAttribute('src');
+  await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').releaseImage());
+  await expect(image).toHaveAttribute('src', secondUrl);
+  expect(await page.getByRole('combobox', { name: 'Select generated image' }).inputValue()).not.toBe(firstId);
+  await page.locator('.runner-row').first().locator('.nav-row').click();
+  await expect(page.locator('.generated-images summary')).toHaveCount(0);
+  await expect(page.getByRole('combobox', { name: 'Select generated image' })).toHaveValue(firstId);
+  await expect(image).toBeVisible(); await expect(image).not.toHaveAttribute('src', secondUrl);
+});
+
+test('generated image resources revoke on selection and owned exit without affecting another live Runner', async ({ page }) => {
+  await page.addInitScript(() => { const original = URL.revokeObjectURL.bind(URL); window.__revokedImages = [];
+    URL.revokeObjectURL = url => { window.__revokedImages.push(url); original(url); }; });
+  await transport(page, undefined, generatedFixture()); await configure(page); await create(page);
+  const image = page.getByRole('img', { name: 'Verified generated image', exact: true }); await expect(image).toBeVisible();
+  const original = await image.getAttribute('src');
+  await page.getByRole('combobox', { name: 'Select generated image' }).selectOption({ index: 1 }); await expect(image).toBeVisible();
+  await expect.poll(() => page.evaluate(url => window.__revokedImages.includes(url), original)).toBe(true);
+  const first = await image.getAttribute('src'); await create(page); await expect(image).toBeVisible();
+  const second = await image.getAttribute('src'); await page.evaluate(() => window.__nativeFixture.exit('pty-1'));
+  await expect.poll(() => page.evaluate(url => window.__revokedImages.includes(url), first)).toBe(true);
+  expect(await page.evaluate(url => window.__revokedImages.includes(url), second)).toBe(false);
+  await expect(image).toHaveAttribute('src', second);
+  await page.evaluate(() => { window.__nativeFixture.sessions.get('pty-2').control.generatedImagesSupported = false; });
+  await expect(page.locator('.generated-images')).toHaveAttribute('data-state', 'unsupported');
+  await expect.poll(() => page.evaluate(url => window.__revokedImages.includes(url), second)).toBe(true);
+});
+
+test('generated image states reject unavailable sources and discard late reads after Runner exit', async ({ page }) => {
+  await transport(page, undefined, generatedFixture()); await configure(page); await create(page);
+  await expect(page.getByRole('img', { name: 'Verified generated image', exact: true })).toBeVisible();
+  await page.evaluate(() => { const a = window.__nativeFixture.sessions.get('pty-1');
+    a.imageFailure = { state: 'unavailable', detail: 'Fixture image expired' }; });
+  await page.getByRole('button', { name: 'Refresh images' }).click();
+  await expect(page.locator('.generated-images')).toHaveAttribute('data-state', 'unavailable');
+  await expect(page.locator('.generated-image-preview')).toHaveCount(0);
+  await page.evaluate(() => { const a = window.__nativeFixture.sessions.get('pty-1'); a.imageFailure = undefined; a.images = []; });
+  await page.getByRole('button', { name: 'Refresh images' }).click();
+  await expect(page.locator('.generated-images')).toHaveAttribute('data-state', 'empty');
+  await create(page); await expect(page.getByRole('img', { name: 'Verified generated image', exact: true })).toBeVisible();
+  await page.evaluate(() => { const a = window.__nativeFixture.sessions.get('pty-2');
+    a.imageReadGate = new Promise(resolve => { a.releaseImage = resolve; }); });
+  await page.getByRole('button', { name: 'Refresh images' }).click();
+  await expect(page.locator('.generated-images')).toHaveAttribute('data-state', 'loading');
+  await page.evaluate(() => { window.__nativeFixture.exit('pty-2'); window.__nativeFixture.sessions.get('pty-2').releaseImage(); });
+  await expect(page.locator('.generated-images')).toHaveAttribute('data-state', 'unavailable');
+  await expect(page.locator('.generated-image-preview')).toHaveCount(0);
+  const stored = await page.evaluate(() => localStorage.getItem('agent-runner-hub.workspace.v1'));
+  expect(stored).not.toMatch(/sha256|imageId|blob:|data:image|generatedImages/);
+});
+
+test('generated image previews render verified delivery, select, enlarge, refresh and isolate tabs', async ({ page }, testInfo) => {
+  await transport(page, undefined, generatedFixture()); await configure(page); await create(page);
+  const image = page.getByRole('img', { name: 'Verified generated image', exact: true });
+  await expect(image).toBeVisible();
+  expect(await image.evaluate(element => element.naturalWidth)).toBe(2);
+  const firstUrl = await image.getAttribute('src');
+  await page.getByRole('button', { name: 'Enlarge generated image' }).click();
+  await expect(page.getByRole('dialog', { name: 'Image preview', exact: true })).toBeVisible();
+  await expect(page.locator('.focused-viewer[open] header, .focused-viewer[open] button')).toHaveCount(0);
+  await imageGestures(page, expect, 2);
+  await page.getByRole('combobox', { name: 'Select generated image' }).selectOption({ index: 1 });
+  await expect(image).toBeVisible(); await expect(image).not.toHaveAttribute('src', firstUrl);
+  await create(page); await expect(image).toBeVisible(); const secondUrl = await image.getAttribute('src');
+  await page.locator('.runner-row').first().locator('.nav-row').click();
+  await expect(page.locator('.generated-images summary')).toHaveCount(0);
+  await expect(image).toBeVisible(); await expect(image).not.toHaveAttribute('src', secondUrl);
+  await page.getByRole('button', { name: 'Refresh images' }).click(); await expect(image).toBeVisible();
+  expect(await page.locator('.terminal-host').evaluate(element => !!element.querySelector('.xterm'))).toBe(true);
+  await testInfo.attach('synthetic-generated-image-preview', { body: await page.screenshot(), contentType: 'image/png' });
+});

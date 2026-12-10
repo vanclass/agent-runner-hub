@@ -1,0 +1,276 @@
+import { test, expect, useRunnerTestSettings } from './runner-test-setup.mjs';
+import { chooseQuick, quickBar, quickField } from './quick-settings-actions.mjs';
+import { tabId, project, saved, preferences, runner, restore, evidence, effects } from './quick-settings-fixture.mjs';
+
+useRunnerTestSettings();
+
+test('startup restores non-Target settings and leaves Runner Target observations in force', async ({ page }) => {
+  const workspace = { binding_state: 'bound', owner: 'Workspace', project: '' };
+  const unbound = { binding_state: 'unset', owner: '', project: '' };
+  const singleEntry = { target: workspace, runMode: 'task-run' };
+  const first = saved('codex', 'first', 'm2', { target: workspace, runMode: 'direct-run', root: '/fixture/root' });
+  const second = saved('codex', 'first', 'm2', { target: project, runMode: 'issue-run' });
+  const verified = target => ({ target, runMode: 'task-run', workflowKind: '' });
+  await restore(page, [first, second, null, { target: project }], { singleEntry,
+    startupConfig: { 'pty-2': { current: { target: '' } } } },
+    [], [verified(project), verified(unbound), verified(project)]);
+  await expect.poll(async () => (await evidence(page)).slice(0, 2).map(e => e.settings.run_mode))
+    .toEqual(['direct-run', 'issue-run']);
+  expect((await evidence(page)).slice(0, 4).map(e => e.settings.target)).toEqual(['workspace', '', 'workspace', 'workspace']);
+  expect((await evidence(page)).flatMap(effects).every(r => !Object.hasOwn(r.desired ?? {}, 'target'))).toBe(true);
+  const [bound, cleared] = await evidence(page);
+  expect(bound.settings).toMatchObject({ account: first.accountIdentity, model: { id: 'm2' },
+    run_mode: 'direct-run', root: '/fixture/root' });
+  expect(cleared.settings).toMatchObject({ account: second.accountIdentity, model: { id: 'm2' }, run_mode: 'issue-run' });
+  expect(effects(cleared).find(r => r.operation === 'session_config.plan')?.desired).not.toHaveProperty('target');
+  expect((await preferences(page)).singleEntry).toEqual(singleEntry);
+  expect((await preferences(page)).runnerSelections[tabId(0)]).toEqual(first);
+});
+
+test('startup restores a model change with incomplete options and ignores saved Target', async ({ page }) => {
+  const matching = { model: { agent_id: 'codex', model: 'm0', reasoning_effort: 'medium', service_tier: 'default' } };
+  const changed = saved('codex', 'first', 'm2', { target: project });
+  await restore(page, [matching, changed], { startupConfig: {
+    'pty-1': { fault: 'missing' }, 'pty-2': { fault: 'missing' },
+  } });
+  for (const [index, model] of ['m0', 'm2'].entries()) {
+    await runner(page, index).click();
+    await expect(quickField(page, 'Model')).toHaveText(model);
+    await expect(quickBar(page).getByRole('status')).toHaveCount(0);
+  }
+  const [first, second] = await evidence(page);
+  expect(effects(first)).toEqual([]);
+  expect(effects(second).map(r => r.operation)).toEqual(['session_config.plan', 'session_config.apply']);
+  expect(second.settings).toMatchObject({ target: 'workspace', model: { id: 'm2', reasoning_effort: 'high' }, service_tier: 'fast' });
+  expect((await preferences(page)).runnerSelections).toEqual({ [tabId(0)]: matching, [tabId(1)]: changed });
+});
+
+for (const combined of [false, true]) test(`startup restoration accepts confirmed ${combined ? 'target and model' : 'model'} absent from options`, async ({ page }) => {
+  const requested = saved('codex', 'first', 'retained-model', combined ? { target: project } : {});
+  await restore(page, [requested], { startupConfig: { 'pty-1': { omitTargets: combined, current: {
+    model: { id: 'retained-model', reasoning_effort: 'high' }, service_tier: 'fast',
+    ...(combined && { target: 'project:Exact' }),
+  } } } });
+  await runner(page, 0).click();
+  await expect(quickField(page, 'Model')).toHaveText('retained-model');
+  await expect(quickBar(page).getByRole('status')).toHaveCount(0);
+  expect(effects((await evidence(page))[0])).toEqual([]);
+  expect((await preferences(page)).runnerSelections[tabId(0)]).toEqual(requested);
+});
+
+test('startup restoration keeps saved settings without warnings as Runner publishes changes', async ({ page }) => {
+  const requested = saved('codex', 'first', 'm2', { target: project });
+  await restore(page, [requested], { startupConfig: { 'pty-1': { planStatus: 'invalid' } } });
+  await runner(page, 0).click();
+  await expect.poll(async () => effects((await evidence(page))[0]).length).toBe(1);
+  await expect(quickBar(page).getByRole('status')).toHaveCount(0);
+  expect((await preferences(page)).runnerSelections[tabId(0)]).toEqual(requested);
+  await page.evaluate(async () => {
+    const fixture = window.__nativeFixture;
+    fixture.sessions.get('pty-1').feature.config.current.model = { id: 'm2', reasoning_effort: 'high' };
+    await fixture.publish('pty-1', true);
+  });
+  await expect(quickBar(page).getByRole('status')).toHaveCount(0);
+  await page.evaluate(async () => {
+    const fixture = window.__nativeFixture;
+    Object.assign(fixture.sessions.get('pty-1').feature.config.current, { target: 'project:Exact', service_tier: 'fast' });
+    await fixture.publish('pty-1', true);
+  });
+  await expect(quickField(page, 'Model')).toHaveText('m2');
+  await expect(quickBar(page).getByRole('status')).toHaveCount(0);
+  await expect(page.locator('.hub-activity')).not.toContainText('rejected');
+  expect(effects((await evidence(page))[0]).map(r => r.operation)).toEqual(['session_config.plan']);
+  expect((await preferences(page)).runnerSelections[tabId(0)]).toEqual(requested);
+});
+
+test('Quick Settings applies the requested model after a silent startup rejection', async ({ page }) => {
+  const requested = saved('codex', 'first', 'm2', {
+    model: { agent_id: 'codex', model: 'm2', reasoning_effort: 'medium', service_tier: 'default' },
+  });
+  await restore(page, [requested], { startupConfig: { 'pty-1': { planStatus: 'invalid' } } });
+  await runner(page, 0).click();
+  await expect.poll(async () => effects((await evidence(page))[0]).length).toBe(1);
+  await expect(quickBar(page).getByRole('status')).toHaveCount(0);
+  await page.evaluate(() => { window.__nativeFixture.sessions.get('pty-1').feature.config.planStatus = 'ready'; });
+  await chooseQuick(page, 'Model', 'm2');
+  await expect(quickField(page, 'Model')).toHaveText('m2');
+  await expect(quickBar(page).getByRole('status')).toHaveCount(0);
+  expect(effects((await evidence(page))[0]).map(r => r.operation))
+    .toEqual(['session_config.plan', 'session_config.plan', 'session_config.apply']);
+  expect((await preferences(page)).runnerSelections[tabId(0)]).toMatchObject(requested);
+});
+
+test('startup restoration applies each saved Provider and configuration on its own Runner', async ({ page }) => {
+  const first = saved('codex', 'first', 'm2', { runMode: 'issue-run', target: project });
+  const legacy = saved('codex', 'second', 's2', { runMode: 'pure-direct-run', root: 'D:/Explicit Root' });
+  delete legacy.provider;
+  const third = saved('claude', 'first', 'm4', { runMode: 'task-run' });
+  const matching = saved('codex', 'first', 'm0', { runMode: 'task-run',
+    model: { agent_id: 'codex', model: 'm0', reasoning_effort: 'medium', service_tier: 'default' } });
+  await restore(page, [first, legacy, third, null, matching], {
+    startupConfig: { 'pty-1': { provider: 'claude' }, 'pty-2': { provider: 'claude' } },
+  }, [], [{ runMode: 'issue-run', target: project, workflowKind: '' }]);
+
+  const verify = async () => {
+    await expect.poll(async () => (await evidence(page)).slice(0, 5).map(({ settings }) => settings)).toEqual([
+      { target: 'workspace', account: first.accountIdentity, model: { id: 'm2', reasoning_effort: 'high' },
+        service_tier: 'fast', run_mode: 'issue-run', root: '' },
+      { target: 'workspace', account: legacy.accountIdentity, model: { id: 's2', reasoning_effort: 'high' },
+        service_tier: 'fast', run_mode: 'pure-direct-run', root: 'D:/Explicit Root' },
+      { target: 'workspace', account: third.accountIdentity, model: { id: 'm4', reasoning_effort: 'high' },
+        service_tier: 'fast', run_mode: 'task-run', root: '' },
+      { target: 'workspace', account: first.accountIdentity, model: { id: 'm0', reasoning_effort: 'medium' },
+        service_tier: 'default', run_mode: 'task-run', root: '' },
+      { target: 'workspace', account: first.accountIdentity, model: { id: 'm0', reasoning_effort: 'medium' },
+        service_tier: 'default', run_mode: 'task-run', root: '' },
+    ]);
+    const entries = await evidence(page);
+    expect(entries.flatMap(e => e.config).filter(r => r.operation === 'session_config.providers')).toHaveLength(1);
+    expect(entries.slice(0, 5).map(e => effects(e).map(r => r.operation))).toEqual([
+      ['session_config.select_provider', 'session_config.plan', 'session_config.apply'],
+      ['session_config.select_provider', 'session_config.plan', 'session_config.apply'],
+      ['session_config.select_provider', 'session_config.plan', 'session_config.apply'],
+      [],
+      [],
+    ]);
+    expect(entries[1].config.find(r => r.operation === 'session_config.plan').desired.account).toEqual(legacy.accountIdentity);
+    expect(entries[2].config.find(r => r.operation === 'session_config.plan').desired.run_mode).toBeUndefined();
+    expect(entries.flatMap(e => e.work).some(r => r.operation === 'work.submit')).toBe(false);
+  };
+  await verify();
+  expect((await preferences(page)).runnerSelections[tabId(1)]).toEqual(legacy);
+  await runner(page, 2).click();
+  await page.evaluate(async () => {
+    for (const id of window.__nativeFixture.sessions.keys()) await window.__nativeFixture.publish(id, true);
+  });
+  await verify();
+  await page.reload();
+  await verify();
+  await page.evaluate(async () => {
+    const fixture = window.__nativeFixture;
+    const config = fixture.sessions.get('pty-1').feature.config.current;
+    config.run_mode = 'task-run';
+    config.target = 'workspace';
+    await fixture.publish('pty-1', true);
+  });
+  expect((await preferences(page)).runnerSelections[tabId(0)]).toEqual(first);
+  expect(effects((await evidence(page))[0])).toHaveLength(3);
+});
+
+test('startup restoration applies each tab’s saved configuration before submission', async ({ page }) => {
+  const first = saved('codex', 'first', 'm2', { runMode: 'issue-run', target: project });
+  const second = saved('codex', 'second', 's2', { runMode: 'pure-direct-run', root: 'D:/Explicit Root' });
+  await restore(page, [first, second], { startupConfig: { 'pty-2': { provider: 'claude' } } }, [],
+    [{ runMode: 'issue-run', target: project, workflowKind: '' }]);
+  await runner(page, 0).click();
+  const mode = quickField(page, 'Run Mode');
+  await expect(mode).toHaveText('Issue Run');
+  const input = page.locator('textarea[data-instruction]');
+  await expect(input).toBeEnabled();
+  await expect.poll(async () => (await evidence(page)).slice(0, 2).map(e => e.settings.run_mode))
+    .toEqual(['issue-run', 'pure-direct-run']);
+  expect((await preferences(page)).runnerSelections).toEqual({ [tabId(0)]: first, [tabId(1)]: second });
+  await page.reload();
+  await runner(page, 0).click();
+  await expect(mode).toHaveText('Issue Run');
+  await expect(input).toBeEnabled();
+  const startupEffects = (await evidence(page)).slice(0, 2).map(effects);
+  await input.fill('Use saved tab settings');
+  await input.press('Enter');
+  await expect(input).toHaveValue('');
+  const [submitted, peer] = await evidence(page);
+  expect(submitted.settings).toMatchObject({ run_mode: 'issue-run', target: 'workspace',
+    model: { id: 'm2', reasoning_effort: 'high' }, service_tier: 'fast' });
+  expect(startupEffects[0].filter(r => r.operation === 'session_config.apply')).toHaveLength(1);
+  expect(effects(submitted)).toEqual(startupEffects[0]);
+  expect(effects(peer)).toEqual(startupEffects[1]);
+  expect(submitted.work.filter(request => request.operation === 'work.submit')).toHaveLength(1);
+  expect(peer.settings).toMatchObject({ run_mode: 'pure-direct-run', root: 'D:/Explicit Root',
+    account: { agent_id: 'codex', profile_name: 'second' } });
+  expect(peer.work.filter(request => request.operation === 'work.submit')).toEqual([]);
+  expect((await preferences(page)).singleEntry).toEqual({ runMode: 'issue-run' });
+});
+
+test('startup settings stay retired after retained recovery releases and failures do not replay', async ({ page }) => {
+  const reference = { version: 1, family: 'task-run', repository_namespace: 'project-exact',
+    task_number: '42', task_workload_id: 'exact-work-42' };
+  const selection = saved('codex', 'first', 'm2', { target: project });
+  await restore(page, [selection, selection, selection, selection, selection], {
+    recoveryContexts: [{ reference, runMode: 'task-run', disposition: 'suspended' }],
+    startupConfig: { 'pty-2': { applyOutcome: 'partial' }, 'pty-3': { applyOutcome: 'rejected' },
+      'pty-4': { applyOutcome: 'unknown' } },
+  }, [{ state: 'eligible', runMode: 'task-run', reference }]);
+  await expect.poll(async () => (await evidence(page))[0]?.recovery.some(r => r.operation === 'recovery.recover')).toBe(true);
+  await expect.poll(async () => (await evidence(page)).slice(0, 5).map(e => effects(e).length)).toEqual([0, 2, 2, 2, 2]);
+  for (const index of [1, 2, 3]) {
+    await runner(page, index).click();
+    await expect(quickBar(page).getByRole('status')).toHaveCount(0);
+  }
+  await page.evaluate(async () => {
+    const f = window.__nativeFixture, session = f.sessions.get('pty-1');
+    session.connectedRecovery = undefined;
+    const { execution, attention, commands } = session.control.observation;
+    execution.lifecycle_state = 'INTERACTIVE_READY';
+    attention.suspension_status = 'inactive';
+    attention.awaiting_user_command_reason = '';
+    for (const command of commands) if (['/target', '/files'].includes(command.text)) command.enabled = true;
+    f.notify('pty-1', 'recovery.changed', f.connectedRecovery(session));
+    for (const id of f.sessions.keys()) await f.publish(id, true);
+  });
+  expect((await evidence(page))[0].settings.model.id).toBe('m0');
+  expect((await evidence(page)).slice(0, 5).map(e => effects(e).length)).toEqual([0, 2, 2, 2, 2]);
+  expect(Object.values((await preferences(page)).runnerSelections)).toEqual(Array(5).fill(selection));
+});
+
+test('saved Provider restoration leaves consent to an explicit operation', async ({ page }) => {
+  const selection = saved('claude', 'first', 'm2', { runMode: 'issue-run' });
+  await restore(page, [selection], { quickConfirm: true, quickAccept: true,
+    startupConfig: { 'pty-1': { providerRejection: 'CONFIG_CONFIRMATION_REQUIRED' } } });
+  await runner(page, 0).click();
+  const bar = page.getByRole('region', { name: 'Runner quick settings' });
+  const open = bar.getByRole('button', { name: /\/provider/ });
+  await expect.poll(async () => effects((await evidence(page))[0]).length).toBe(1);
+  await expect(open).toHaveCount(0);
+  await expect(quickField(page, 'Run Mode')).toHaveText('Task Run');
+  expect(effects((await evidence(page))[0]).map(r => r.operation)).toEqual(['session_config.select_provider']);
+  expect((await preferences(page)).runnerSelections[tabId(0)]).toEqual(selection);
+});
+
+test('startup restoration displays Target adopted by exact Runner recovery', async ({ page }) => {
+  const reference = { version: 1, family: 'task-run', repository_namespace: 'project-exact',
+    task_number: '42', task_workload_id: 'exact-work-42' };
+  const selection = saved('codex', 'first', 'm2', { target: project, runMode: 'issue-run' });
+  const unresolved = { ...selection, provider: 'claude', runMode: 'future-run' };
+  await restore(page, [selection, unresolved], {
+    recoveryContexts: [{ reference, runMode: 'task-run', disposition: 'suspended', target: 'project:Exact' }],
+    startupConfig: { 'pty-1': { current: { target: '' } } },
+  }, [{ state: 'eligible', runMode: 'task-run', reference }]);
+  await expect.poll(async () => (await evidence(page))[0]?.recovery.some(r => r.operation === 'recovery.recover')).toBe(true);
+  await runner(page, 0).click();
+  await expect(quickField(page, 'Project / Target')).toHaveText(/^Exact/);
+  await runner(page, 1).click();
+  await expect(quickField(page, 'Provider')).toHaveText('Claude');
+  await expect(page.locator('textarea[data-instruction]')).toBeEnabled();
+  const [recovering, peer] = await evidence(page);
+  expect(effects(recovering)).toEqual([]);
+  expect(peer.settings).toMatchObject({ run_mode: 'task-run', account: { agent_id: 'claude' } });
+  expect((await preferences(page)).runnerSelections[tabId(0)]).toEqual(selection);
+  expect((await preferences(page)).runnerSelections[tabId(1)]).toMatchObject(unresolved);
+});
+
+test('Runner reconnect observes current state without replaying startup configuration', async ({ page }) => {
+  await restore(page, [saved('codex', 'first', 'm2')]);
+  await runner(page, 0).click();
+  await expect(quickField(page, 'Model')).toHaveText('m2');
+  const before = effects((await evidence(page))[0]);
+  await page.evaluate(async () => {
+    const f = window.__nativeFixture, session = f.sessions.get('pty-1');
+    session.control.state = 'connecting';
+    await f.publish('pty-1', true);
+    session.feature.config.current.model = { id: 'm0', reasoning_effort: 'medium' };
+    session.control.state = 'ready';
+    await f.publish('pty-1', true);
+  });
+  await expect(quickField(page, 'Model')).toHaveText('m0');
+  expect(effects((await evidence(page))[0])).toEqual(before);
+});

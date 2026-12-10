@@ -22,5 +22,5 @@
 
 ## Ownership
 - Novlito owns the AgentRunnerHub product; `PRD.md` defines the product requirements.
-- Frontend behavior and rendered theme/resize states use the existing Playwright fixture in `tests/e2e/starter.spec.mjs`, `tests/e2e/hub.spec.mjs`, and `tests/e2e/runners.spec.mjs`. The [terminal specification](implementation_specs/runner_terminals.md) routes native and installed-Runner checks.
+- Frontend behavior and rendered theme/resize states use the existing Playwright fixture in `tests/e2e/starter.spec.mjs`, `tests/e2e/hub.spec.mjs`, and the feature specs under `tests/e2e/`. The [terminal specification](implementation_specs/runner_terminals.md) routes native and installed-Runner checks.
 - Browser rendering, TypeScript/Vite compilation, native-window observation, and Windows/macOS native build workflows provide separate evidence. None substitutes for an unavailable native-host check.

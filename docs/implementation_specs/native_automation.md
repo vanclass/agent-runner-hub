@@ -273,7 +273,7 @@ require their own observations.
 prepares one Brief through authenticated Local Control, then opens the background
 Runner tab's menu in WebView2. The case checks the typed request-accepted receipt
 on that connection, the retained composer draft and the absence of a second
-Brief staging receipt. The [renderer cases](../../tests/e2e/runner-tab-menu.mjs)
+Brief staging receipt. The [renderer cases](../../tests/e2e/runner-tab-menu.spec.mjs)
 separately check the exact argument-free request, attachments and delivery faults
 using simulated transport.
 
@@ -448,7 +448,7 @@ Separate work cases submit only when explicitly selected. Missing prerequisites/
 uncertain native effects remain unverified without replay or presentation escalation.
 
 [`wg3.test.mjs`](../../tests/native/wg3.test.mjs) covers correlation and failure boundaries;
-[`wg3.mjs`](../../tests/e2e/wg3.mjs) executes feature assertions using synthetic browser
+[`wg3.spec.mjs`](../../tests/e2e/wg3.spec.mjs) executes feature assertions using synthetic browser
 transport. Neither is real Runner acceptance. macOS native/focus/integration acceptance
 remains unverified; its existing Runner containment rejection is preserved.
 

@@ -1,0 +1,248 @@
+import { test, expect, useRunnerTestSettings } from './runner-test-setup.mjs';
+import { chooseQuick, expectQuickChoice, quickField, quickMenu } from './quick-settings-actions.mjs';
+import { preferences, evidence, effects, setup } from './quick-settings-fixture.mjs';
+
+useRunnerTestSettings();
+
+test('Runner quick settings discover Providers and resume Work and options after None', async ({ page }) => {
+  const bar = await setup(page);
+  const counts = () => page.evaluate(() => {
+    const { sessions } = window.__nativeFixture;
+    const { config, requests } = sessions.get(window.__quickSession).feature;
+    return { inspect: config.requests.filter(r => r.operation === 'session_config.inspect').length,
+      inspectStarts: config.requests.filter(r => r.operation === 'session_config.inspect' && r.offset === 0).length,
+      providers: [...sessions.values()].flatMap(s => s.feature.config.requests)
+        .filter(r => r.operation === 'session_config.providers').length,
+      work: requests.filter(r => r.operation === 'work.list').length };
+  });
+  await expect.poll(counts).toMatchObject({ inspectStarts: 1, inspect: 3, providers: 1 });
+  await page.clock.install();
+  await page.evaluate(async () => {
+    const session = window.__nativeFixture.sessions.get(window.__quickSession);
+    const { config } = session.feature;
+    session.subscription = 2;
+    config.current.account = { agent_id: 'none', profile_name: '' };
+    await window.__nativeFixture.publish(window.__quickSession, true);
+  });
+  await expect(bar.getByRole('button', { name: 'Provider · None' })).toBeVisible();
+  const inactive = await counts();
+  await page.clock.runFor(3500);
+  expect(await counts()).toEqual(inactive);
+  await bar.getByRole('button', { name: 'Provider · None' }).click();
+  await bar.getByRole('button', { name: 'Codex', exact: true }).click();
+  await expect(bar.getByRole('button', { name: 'Provider · Codex' })).toBeVisible();
+  await expect.poll(async () => Object.values((await preferences(page)).runnerSelections ?? {})[0]?.provider).toBe('codex');
+  await expectQuickChoice(page, 'Model', 'm1');
+  await expect.poll(async () => (await counts()).work).toBeGreaterThan(inactive.work);
+  expect((await counts()).inspect).toBe(inactive.inspect);
+  expect((await counts()).providers).toBe(1);
+});
+
+test('Runner quick settings reuse startup options across elapsed time, tab changes and menu openings', async ({ page }) => {
+  await page.clock.install();
+  const bar = await setup(page);
+  const trigger = bar.getByRole('button', { name: 'Model · m0' });
+  const popup = bar.getByRole('dialog', { name: 'Model' });
+  const requests = () => page.evaluate(() => window.__nativeFixture.sessions.get(window.__quickSession).feature.config.requests);
+  await expect.poll(async () => (await requests()).filter(r => r.operation === 'session_config.inspect').map(r => r.offset))
+    .toEqual([0, 2, 4]);
+  const initial = await requests();
+  await trigger.click();
+  await expect(popup.getByRole('button', { name: 'm1', exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'New Runner', exact: true }).click();
+  await expect(bar.getByRole('button', { name: 'Provider · Codex' })).toBeVisible();
+  await page.locator('.runner-row').first().click();
+  await page.clock.fastForward(65_000);
+  await trigger.click();
+  await expect(popup.getByRole('button', { name: 'm1', exact: true })).toBeVisible();
+  expect(await requests()).toEqual(initial);
+});
+
+test('Runner quick settings count startup, menu and reasoning requests', async ({ page }, info) => {
+  const bar = await setup(page);
+  const requests = () => page.evaluate(() => window.__nativeFixture.sessions.get(window.__quickSession).feature.config.requests
+    .map(request => request.operation.replace('session_config.', '')));
+  const trigger = bar.getByRole('button', { name: 'Reasoning effort · medium' });
+  await expectQuickChoice(page, 'Model', 'm4');
+  await expect(bar).toHaveAttribute('aria-busy', 'false');
+  const startup = await requests();
+  const sharedStartup = (await evidence(page)).flatMap(s => s.config)
+    .map(request => [request.operation, request.offset ?? null]);
+  for (let i = 0; i < 2; i++) {
+    await trigger.click();
+    await expect(bar.getByRole('dialog').getByRole('button', { name: 'high' })).toBeVisible();
+    await page.keyboard.press('Escape');
+  }
+  const menus = (await requests()).slice(startup.length);
+  await trigger.click();
+  const choice = bar.getByRole('dialog').getByRole('button', { name: 'high' });
+  await expect(choice).toBeVisible();
+  const before = (await requests()).length;
+  await choice.click();
+  await expect(bar.getByRole('button', { name: 'Reasoning effort · high' })).toBeVisible();
+  await expect(bar).toHaveAttribute('aria-busy', 'false');
+  const change = (await requests()).slice(before);
+  const counts = { startup, sharedStartup, menus, change };
+  await info.attach('configuration-requests', { body: JSON.stringify(counts), contentType: 'application/json' });
+  expect(sharedStartup.filter(([op]) => op === 'session_config.inspect').map(([, offset]) => offset).sort())
+    .toEqual([0, 2, 4]);
+  expect(sharedStartup.filter(([op]) => op === 'session_config.providers')).toHaveLength(1);
+  expect(menus).toEqual([]);
+  expect(change).toEqual(['plan', 'apply']);
+});
+
+test('Runner Quick Settings dispatches after submission and with an unrelated command still queued', async ({ page }) => {
+  await setup(page);
+  const input = page.locator('textarea[data-instruction]');
+  await input.fill('Submit work before changing a setting.');
+  await input.press('Enter');
+  await expect(input).toHaveValue('');
+  await expect.poll(async () => (await evidence(page))[0].work.filter(r => r.operation === 'work.submit').length).toBe(1);
+  const applies = async () => effects((await evidence(page))[0]).filter(r => r.operation === 'session_config.apply').length;
+  const before = await applies();
+  await chooseQuick(page, 'Fast Mode', 'Fast on');
+  await expect(quickField(page, 'Fast Mode')).toHaveAttribute('aria-pressed', 'true');
+  expect(await applies()).toBe(before + 1);
+  await input.fill('/status');
+  await input.press('Enter');
+  const queued = () => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').control.results
+    .some(result => result.command === '/status' && result.state === 'queued'));
+  await expect.poll(queued).toBe(true);
+  await chooseQuick(page, 'Reasoning effort', 'high');
+  await expect.poll(applies).toBe(before + 2);
+  expect(await queued()).toBe(true);
+});
+
+test('Runner Quick Settings Account selection does not require a destination model catalog', async ({ page }) => {
+  const bar = await setup(page);
+  await quickField(page, 'Account').click();
+  const second = quickMenu(page).getByRole('button', { name: 'second', exact: true });
+  await expect(second).toBeVisible();
+  await page.evaluate(() => {
+    window.__nativeFixture.sessions.get(window.__quickSession).feature.config.fault = 'missing';
+  });
+  await second.click();
+  await expect(page.locator('.hub-activity')).toBeEmpty();
+  await expect(bar.getByRole('button', { name: 'Account · second' })).toBeVisible();
+});
+
+test('Runner quick settings use the applicable model when changing reasoning', async ({ page }) => {
+  await page.clock.install();
+  const bar = await setup(page);
+  const popup = bar.getByRole('dialog');
+  await expectQuickChoice(page, 'Model', 'm1');
+  await bar.getByRole('button', { name: 'Model · m0' }).click();
+  await popup.getByRole('button', { name: 'm1', exact: true }).click();
+  await expect(bar.getByRole('button', { name: 'Model · m1' })).toBeVisible();
+  await bar.getByRole('button', { name: 'Reasoning effort · medium' }).click();
+  await popup.getByRole('button', { name: 'high', exact: true }).click();
+  await expect(bar.getByRole('button', { name: 'Reasoning effort · high' })).toBeVisible();
+  await expect(bar.getByRole('button', { name: 'Model · m1' })).toBeVisible();
+  await bar.getByRole('button', { name: 'Reasoning effort · high' }).click();
+  const medium = popup.getByRole('button', { name: 'medium', exact: true });
+  await expect(medium).toBeVisible();
+  await page.evaluate(() => {
+    window.__nativeFixture.sessions.get(window.__quickSession).feature.config.holdOperation = 'session_config.apply';
+  });
+  const applies = () => page.evaluate(() => window.__nativeFixture.sessions.get(window.__quickSession).feature.config.requests
+    .filter(r => r.operation === 'session_config.apply').length);
+  const confirmed = await applies();
+  await medium.click();
+  await expect.poll(applies).toBe(confirmed + 1);
+  await page.evaluate(() => {
+    const config = window.__nativeFixture.sessions.get(window.__quickSession).feature.config;
+    config.current.model = { id: 'm2', reasoning_effort: 'medium' };
+    config.revision = 'f'.repeat(64);
+    config.holdOperation = '';
+    config.complete();
+  });
+  await expect(bar.getByText(/CONFIG_REVISION_STALE/)).toBeVisible();
+  expect(await page.evaluate(() => {
+    const config = window.__nativeFixture.sessions.get(window.__quickSession).feature.config;
+    return config.current.model;
+  })).toEqual({ id: 'm2', reasoning_effort: 'medium' });
+  expect(await applies()).toBe(confirmed + 1);
+});
+
+test('Runner quick settings continue an advertised confirmation and preserve cancellation', async ({ page }) => {
+  const bar = await setup(page, true);
+  await page.evaluate(() => {
+    for (const session of window.__nativeFixture.sessions.values())
+      session.feature.config.providerRejection = 'CONFIG_CONFIRMATION_REQUIRED';
+  });
+  await bar.getByRole('button', { name: 'Provider · Codex' }).click();
+  await bar.getByRole('dialog').getByRole('button', { name: 'Claude', exact: true }).click();
+  await bar.getByRole('button', { name: 'Open /provider in Runner' }).click();
+  await expect(bar.getByText('Current context will be released.')).toBeVisible();
+  expect(await page.evaluate(() => [...window.__nativeFixture.sessions.values()]
+    .flatMap(session => session.feature.features.results.filter(result => result.operation === 'interaction.respond')))).toEqual([]);
+  await bar.getByRole('button', { name: 'Keep context' }).click();
+  await expect(bar.getByText(/CANCELLED/)).toBeVisible();
+  await expect(bar.getByRole('button', { name: 'Provider · Codex' })).toBeVisible();
+  expect(await page.evaluate(() => [...window.__nativeFixture.sessions.values()]
+    .flatMap(session => session.feature.config.requests.filter(request => request.operation === 'session_config.select_provider')))).toHaveLength(1);
+  expect(await page.evaluate(() => window.__nativeFixture.writes)).toEqual([]);
+});
+
+test('Runner quick settings use scoped catalogs, confirmed receipts and originating tab defaults', async ({ page }) => {
+  const bar = await setup(page);
+  const choose = async (button, choice) => {
+    await bar.getByRole('button', { name: button }).click();
+    await bar.getByRole('dialog').getByRole('button', { name: choice, exact: true }).click();
+  };
+  await choose('Reasoning effort · medium', 'high');
+  await expect(bar.getByRole('button', { name: 'Reasoning effort · high' })).toBeVisible();
+  await chooseQuick(page, 'Fast Mode', 'Fast on');
+  await expect(quickField(page, 'Fast Mode')).toHaveAttribute('aria-pressed', 'true');
+  await chooseQuick(page, 'Fast Mode', 'Default');
+  const accountReads = () => page.evaluate(() => window.__nativeFixture.sessions.get(window.__quickSession).feature.config.requests
+    .filter(r => r.operation === 'session_config.inspect' && r.account?.profile_name === 'second').map(r => r.offset));
+  expect(await accountReads()).toEqual([]);
+  await choose('Account · first', 'second');
+  await expect.poll(() => page.evaluate(() => {
+    const { current, requests } = window.__nativeFixture.sessions.get(window.__quickSession).feature.config;
+    return { account: current.account.profile_name, last: requests.filter(r => !r.operation.endsWith('.inspect')).slice(-2) };
+  })).toMatchObject({ account: 'second' });
+  await expect(bar.getByRole('button', { name: 'Account · second' })).toBeVisible();
+  await choose('Model · s0', 's1');
+  await expect(bar).toHaveAttribute('aria-busy', 'false');
+  const beforeDisabled = (await evidence(page)).flatMap(effects);
+  await quickField(page, 'Fast Mode').click();
+  await expect(quickMenu(page).getByRole('button', { name: 'Fast on', exact: true })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  expect((await evidence(page)).flatMap(effects)).toEqual(beforeDisabled);
+  expect(await accountReads()).toEqual([]);
+  await choose('Run Mode · Task Run', 'Direct Run');
+  await quickField(page, 'Direct / Pure Direct Root').click();
+  await bar.getByRole('dialog').getByRole('button', { name: /Browse/ }).click();
+  await expect(bar.getByRole('button', { name: 'Direct / Pure Direct Root · /fixture/folder' })).toBeVisible();
+
+  await page.evaluate(() => { window.__nativeFixture.sessions.get(window.__quickSession).feature.config.providerRejection = 'CONFIG_PROVIDER_STALE'; });
+  await choose('Provider · Codex', 'Claude');
+  await expect(bar.getByText(/CONFIG_PROVIDER_STALE/)).toBeVisible();
+  await expect(bar.getByRole('button', { name: 'Provider · Codex' })).toBeVisible();
+  await page.evaluate(() => { window.__nativeFixture.sessions.get(window.__quickSession).feature.config.providerRejection = ''; });
+  await choose('Provider · Codex', 'Claude');
+  await expect(bar.getByRole('button', { name: 'Provider · Claude' })).toBeVisible();
+  await bar.getByRole('button', { name: 'Account · first' }).click();
+  const accounts = bar.getByRole('dialog', { name: 'Account', exact: true });
+  await expect(accounts.locator('.quick-heading')).toHaveText('Account');
+  await expect(accounts.getByRole('button', { name: 'second', exact: true })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+
+  await page.getByRole('button', { name: 'New Runner', exact: true }).click();
+  await expect(bar.getByRole('button', { name: 'Provider · Codex' })).toBeVisible();
+  await page.locator('.runner-row').first().click();
+  await expect(bar.getByRole('button', { name: 'Provider · Claude' })).toBeVisible();
+
+  const composer = page.getByRole('textbox', { name: 'Runner instructions', exact: true });
+  await composer.fill('Quick settings preserve the originating tab.');
+  await composer.press('Enter');
+  await expect.poll(() => page.evaluate(() => {
+    const { config, requests } = window.__nativeFixture.sessions.get(window.__quickSession).feature;
+    return { submitted: requests.some(request => request.operation === 'work.submit'), ...config.current };
+  })).toMatchObject({ submitted: true, run_mode: 'direct-run', root: '/fixture/folder',
+    account: { agent_id: 'claude', profile_name: 'first' } });
+  expect(await page.evaluate(() => window.__nativeFixture.writes)).toEqual([]);
+});
