@@ -102,7 +102,7 @@ test('hidden spare parses output and promotes the original PTY without a workspa
   await expect(page.locator('.runner-row')).toHaveCount(0);
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).tabs)).toEqual([]);
   const promoted = await page.evaluate(() => {
-    const { session } = window.__spares.allocate('/fixture/install');
+    const { session } = window.__spares.allocation.allocate('/fixture/install');
     window.__promoted = session;
     return { id: session.control.sessionId, name: session.tab.name, protocol: session.input.win32,
       output: session.terminal.buffer.active.getLine(0).translateToString(true) };
@@ -161,7 +161,7 @@ test('automatic names skip retained labels across modes and reset with a new Hub
     const owner = window.__spares;
     owner.get(second.id).rename('Runner 3');
     const fresh = owner.create('/fixture/install').session;
-    const promoted = owner.allocate('/fixture/install').session;
+    const promoted = owner.allocation.allocate('/fixture/install').session;
     const tabs = owner.getSnapshot().map(({ id, name, createdOrder }) => ({ id, name, createdOrder }));
     const displayOrder = owner.navigation.project(owner.getSnapshot(), 'unified')[0].runners.map(tab => tab.id);
     owner.close(fresh.tab.id); owner.close(promoted.tab.id);
@@ -200,7 +200,7 @@ test('spare promotion assigns workspace order and replenishes once while other s
   await prepareSpare(page);
   await expect.poll(() => page.evaluate(() => window.__spares.poolSnapshot.state)).toBe('ready');
   const first = await page.evaluate(() => {
-    const { session } = window.__spares.allocate('/fixture/install');
+    const { session } = window.__spares.allocation.allocate('/fixture/install');
     return { id: session.control.sessionId, order: session.tab.createdOrder, name: session.tab.name,
       remaining: window.__spares.poolSnapshot.state,
       identical: window.__spares.get(session.tab.id) === session, total: window.__nativeFixture.count() };
@@ -211,7 +211,7 @@ test('spare promotion assigns workspace order and replenishes once while other s
     .map(e => [e.operation, e.runner]))).toEqual([
     ['spare-prepared', ''], ['spare-promoted', 'Runner 2'], ['spare-prepared', ''],
   ]);
-  await page.evaluate(() => { window.__spares.allocate('/fixture/install'); });
+  await page.evaluate(() => { window.__spares.allocation.allocate('/fixture/install'); });
   await expect.poll(() => page.evaluate(() => window.__spares.poolSnapshot.state)).toBe('ready');
   const state = await page.evaluate(async () => {
     const f = window.__nativeFixture, m = window.__spares;
@@ -255,12 +255,12 @@ test('pool excludes closed idle Runners and permits direct allocation during rep
       if (command === 'pty_open' && id === 'pty-4') await gate;
       return id;
     };
-    return window.__spares.allocate('/fixture/install', Symbol()).session.control.sessionId;
+    return window.__spares.allocation.allocate('/fixture/install', Symbol()).session.control.sessionId;
   });
   expect(last).toBe('pty-1');
   await expect.poll(() => page.evaluate(() => window.__nativeFixture.count())).toBe(4);
   const fallback = await page.evaluate(async () => {
-    const { session, launched } = window.__spares.allocate('/fixture/install', Symbol());
+    const { session, launched } = window.__spares.allocation.allocate('/fixture/install', Symbol());
     await launched;
     return session.control.sessionId;
   });
@@ -282,13 +282,13 @@ test('closing an idle tab leaves automatic standby replenishment independent', a
   await expect.poll(() => page.evaluate(() => window.__closingTab.reusableIdle)).toBe(true);
   const promoted = await page.evaluate(() => {
     window.__spares.close(window.__closingTab.view.id);
-    return window.__spares.allocate('/fixture/install').session.control.sessionId;
+    return window.__spares.allocation.allocate('/fixture/install').session.control.sessionId;
   });
   expect(promoted).toBe('pty-1');
   await expect.poll(() => page.evaluate(() => window.__spares.poolSnapshot.state)).toBe('ready');
   expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual(['pty-2']);
   expect(await page.evaluate(() => window.__nativeFixture.count())).toBe(3);
-  expect(await page.evaluate(() => window.__spares.allocate('/fixture/install').session.control.sessionId)).toBe('pty-3');
+  expect(await page.evaluate(() => window.__spares.allocation.allocate('/fixture/install').session.control.sessionId)).toBe('pty-3');
   await expect.poll(() => page.evaluate(() => window.__spares.poolSnapshot.state)).toBe('ready');
   expect(await page.evaluate(() => window.__nativeFixture.count())).toBe(4);
   await page.evaluate(() => window.__spares.dispose());
@@ -310,7 +310,7 @@ test('failed close retains the exact Runner for retry while standby remains assi
     return session.view.id;
   });
   await expect.poll(() => page.evaluate(id => window.__spares.getFailure(id) === window.__failedClose, closedTab)).toBe(true);
-  expect(await page.evaluate(() => window.__spares.allocate('/fixture/install').session.control.sessionId)).toBe('pty-1');
+  expect(await page.evaluate(() => window.__spares.allocation.allocate('/fixture/install').session.control.sessionId)).toBe('pty-1');
   await page.evaluate(id => {
     window.__allowTermination();
     window.__spares.retryFailure(id);
@@ -325,7 +325,7 @@ test('failed standby promotion terminates the acquired Runner', async ({ page })
   await expect.poll(() => page.evaluate(() => window.__spares.poolSnapshot.state)).toBe('ready');
   const failure = await page.evaluate(() => {
     try {
-      window.__spares.allocate({ location: '/fixture/install', eligible: session => {
+      window.__spares.allocation.allocate({ location: '/fixture/install', eligible: session => {
         session.promote = () => { throw new Error('fixture promotion failed'); };
         return true;
       } });
@@ -335,7 +335,7 @@ test('failed standby promotion terminates the acquired Runner', async ({ page })
   await expect.poll(() => page.evaluate(() => window.__nativeFixture.closed)).toEqual(['pty-1']);
   expect(await page.evaluate(() => window.__spares.getSnapshot())).toEqual([]);
   await expect.poll(() => page.evaluate(() => window.__spares.poolSnapshot.state)).toBe('ready');
-  expect(await page.evaluate(() => window.__spares.allocate('/fixture/install').session.control.sessionId)).toBe('pty-2');
+  expect(await page.evaluate(() => window.__spares.allocation.allocate('/fixture/install').session.control.sessionId)).toBe('pty-2');
   await page.evaluate(() => window.__spares.dispose());
 });
 
@@ -344,15 +344,15 @@ test('pool retains a prepared process when provider matching or reservation refu
   await expect.poll(() => page.evaluate(() => window.__spares.poolSnapshot.state)).toBe('ready');
   const evidence = await page.evaluate(async () => {
     const owner = window.__spares, location = '/fixture/install';
-    const other = owner.allocate({ location, provider: 'claude', token: Symbol() });
+    const other = owner.allocation.allocate({ location, provider: 'claude', token: Symbol() });
     await other.launched;
     const source = owner.pool.optionsSource, reserve = source.reserve;
     source.reserve = () => false;
-    const refused = owner.allocate({ location, provider: 'codex', token: Symbol() });
+    const refused = owner.allocation.allocate({ location, provider: 'codex', token: Symbol() });
     await refused.launched;
     source.reserve = reserve;
     const count = window.__nativeFixture.count();
-    const matched = owner.allocate({ location, provider: 'codex', token: Symbol() });
+    const matched = owner.allocation.allocate({ location, provider: 'codex', token: Symbol() });
     return { count, other: other.session.control.sessionId, refused: refused.session.control.sessionId,
       matched: matched.session.control.sessionId, reserved: matched.session.assignmentReserved };
   });
@@ -448,7 +448,7 @@ test('spare waits for authenticated observation and terminal protocol, drains qu
   });
   await expect.poll(() => page.evaluate(() => window.__spares.poolSnapshot.state)).toBe('unavailable');
   expect(await page.evaluate(async () => {
-    const fallback = window.__spares.allocate('/fixture/install');
+    const fallback = window.__spares.allocation.allocate('/fixture/install');
     await fallback.launched;
     return fallback.session.control.sessionId;
   })).toBe('pty-2');
@@ -461,7 +461,7 @@ test('spare waits for authenticated observation and terminal protocol, drains qu
   expect(await page.evaluate(() => window.__spareEvents.filter(e => e.operation.startsWith('spare-'))
     .map(e => e.operation))).toEqual(['spare-prepared']);
   const protocol = await page.evaluate(() => {
-    const { session } = window.__spares.allocate('/fixture/install');
+    const { session } = window.__spares.allocation.allocate('/fixture/install');
     return { id: session.control.sessionId, available: session.assignmentAvailable, win32: session.input.win32 };
   });
   expect(protocol).toEqual({ id: 'pty-1', available: true, win32: true });

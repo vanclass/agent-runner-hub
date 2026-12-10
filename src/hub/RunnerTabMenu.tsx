@@ -32,7 +32,7 @@ const icons = {
   close: 'M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7',
 };
 
-export type RunnerTabControls = Pick<RunnerSessions, 'get' | 'restartState' | 'restartRunner' | 'cancelRestart' | 'recover' | 'recentWork'>;
+export type RunnerTabControls = Pick<RunnerSessions, 'get' | 'restarts' | 'recentWork'>;
 type Confirmation = { session: RunnerSession; invoker: HTMLElement }
   & ({ kind: 'interrupt'; context: string; name: string } | { kind: 'recover' }
     | { kind: 'detach'; inspection: DetachInspection });
@@ -84,7 +84,7 @@ export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename,
     const { session, invoker } = confirmation;
     const current = () => controls.get(id) === session;
     if (confirmation.kind === 'recover') return <RunnerRecoveryConfirmation invoker={invoker}
-      onCancel={closeConfirmation} onConfirm={() => { closeConfirmation(); if (current()) controls.recover(id); }} />;
+      onCancel={closeConfirmation} onConfirm={() => { closeConfirmation(); if (current()) controls.restarts.recover(id); }} />;
     if (confirmation.kind === 'detach') return <ConfirmationDialog title={t('tabMenu.detach')} describedBy={descriptionId} invoker={invoker}
       description={<p id={descriptionId}>{t('tabMenu.detachDetail', { name })}</p>}
       cancelLabel={t('tabMenu.no')} confirmLabel={t('tabMenu.detach')} onCancel={closeConfirmation}
@@ -103,7 +103,7 @@ export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename,
       }} />;
   }
   if (!anchor) return null;
-  const restart = controls.restartState(id);
+  const restart = controls.restarts.state(id);
   const work = tabWorkActions(session);
   const workItems: ContextMenuItem[] = [], lifecycle: ContextMenuItem[] = [];
   if (session && work) {
@@ -157,13 +157,13 @@ export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename,
       });
     }));
   }
-  if (restart === 'ready') lifecycle.push(item('ready', 'tabMenu.restart', () => controls.restartRunner(id)));
-  if (restart === 'deferred') lifecycle.push(item('deferred', 'tabMenu.scheduleRestart', () => controls.restartRunner(id)));
-  if (restart === 'pending') lifecycle.push(item('pending', 'tabMenu.cancelRestart', () => controls.cancelRestart(id)));
+  if (restart === 'ready') lifecycle.push(item('ready', 'tabMenu.restart', () => controls.restarts.restart(id)));
+  if (restart === 'deferred') lifecycle.push(item('deferred', 'tabMenu.scheduleRestart', () => controls.restarts.restart(id)));
+  if (restart === 'pending') lifecycle.push(item('pending', 'tabMenu.cancelRestart', () => controls.restarts.cancel(id)));
   if (restart === 'running') lifecycle.push(item('running', 'tabMenu.restarting', () => {}, true));
   if (session?.canRecover && restart !== 'running') lifecycle.push(item('recover', 'tabMenu.recover', () => {
     if (session.view.status === 'running') setConfirmation({ kind: 'recover', session, invoker: anchor.invoker });
-    else controls.recover(id);
+    else controls.restarts.recover(id);
   }));
   const tabs = [item('rename', 'sidebar.rename', onRename), item('close', 'tabMenu.close', () => onRemove(anchor.invoker))];
   return <HubContextMenu anchor={anchor} label={t('tabMenu.label', { name })}

@@ -43,7 +43,7 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
         fixture.notify('pty-1', 'recovery.changed', fixture.connectedRecovery(original));
       }, { exact, scenario });
       await expect.poll(() => page.evaluate(() => window.__originals[0].tab.recovery?.runMode)).toBe(exact.runMode);
-      await page.evaluate(() => window.__restartOwner.restartAll());
+      await page.evaluate(() => window.__restartOwner.restarts.restartAll());
       await expect.poll(async () => (await snapshot(page))[counter]).toBe(1);
       const batch = await snapshot(page);
       expect(batch).toMatchObject({ restarted: scenario === 'mode only' ? 1 : 0, pending: 0, running: 0, failed: 0 });
@@ -90,7 +90,7 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
         unsubscribe();
         fixture.exit('pty-2', 31, undefined, { error: 'Replacement failed after recovery receipt' });
       });
-      owner.restartAll();
+      owner.restarts.restartAll();
     }, context);
     await expect.poll(async () => (await snapshot(page)).failed).toBe(1);
     expect((await snapshot(page)).contextRestored).toBe(0);
@@ -120,7 +120,7 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
         unsubscribe();
         next.view = { ...next.view, detail: { key: 'work.retained', values: { state: 'dispatching' } } };
       });
-      owner.restartRunner(original.view.id);
+      owner.restarts.restart(original.view.id);
     });
     await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.has('pty-2'))).toBe(true);
     expect(await snapshot(page)).toMatchObject({ running: 1, failed: 0 });
@@ -373,7 +373,7 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
         }
         return result;
       };
-      window.__restartOwner.restartAll();
+      window.__restartOwner.restarts.restartAll();
     }, mode);
     await expect.poll(() => page.evaluate(() => window.__nativeFixture.count())).toBe(2);
   }
@@ -412,7 +412,7 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
       await expect.poll(() => replacementObserved(page)).toBe(true);
       expect((await snapshot(page)).restarted).toBe(0);
       expect((await snapshot(page)).running).toBe(1);
-      expect(await page.evaluate(() => window.__restartOwner.restartAll())).toBe(true);
+      expect(await page.evaluate(() => window.__restartOwner.restarts.restartAll())).toBe(true);
       expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual(['pty-1']);
       await page.evaluate(releaseReplacement);
       await expect.poll(async () => (await snapshot(page)).restarted).toBe(1);
@@ -427,7 +427,7 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
       const f = window.__nativeFixture;
       f.sessions.get('pty-1').control.unverified = true;
       await f.publish('pty-1');
-      window.__restartOwner.restartAll();
+      window.__restartOwner.restarts.restartAll();
     });
     expect((await snapshot(page)).pending).toBe(1);
     expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual([]);
@@ -468,7 +468,7 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
             && args.request?.operation === fault) throw new Error('inspection unavailable');
           return invoke(command, args);
         };
-        window.__restartOwner.restartAll();
+        window.__restartOwner.restarts.restartAll();
       }, fault);
       await expect.poll(async () => (await snapshot(page)).pending === 1
         && await page.evaluate(() => window.__verificationCount === 1)).toBe(true);
@@ -479,8 +479,8 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
       expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual([]);
       await page.evaluate(() => {
         window.__inspectionFailed = false;
-        window.__restartOwner.restartAll();
-        window.__restartOwner.restartAll();
+        window.__restartOwner.restarts.restartAll();
+        window.__restartOwner.restarts.restartAll();
       });
       await expect.poll(async () => (await snapshot(page)).restarted).toBe(1);
       expect(await page.evaluate(() => window.__verificationCount)).toBe(2);
@@ -519,7 +519,7 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
         await fixture.publish('pty-1');
         return ready;
       };
-      window.__restartOwner.restartAll();
+      window.__restartOwner.restarts.restartAll();
     });
     await expect.poll(async () => (await snapshot(page)).unconfirmed).toBe(1);
     expect(await page.evaluate(() => window.__nativeFixture.count())).toBe(1);
@@ -541,11 +541,11 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
         }
         return invoke(command, args);
       };
-      window.__restartOwner.restartAll();
+      window.__restartOwner.restarts.restartAll();
     });
     await expect.poll(() => page.evaluate(() => window.__inventoryRequests)).toBe(1);
     await page.waitForTimeout(1800);
-    expect(await page.evaluate(() => [window.__inventoryRequests, window.__restartOwner.restartAll()])).toEqual([1, true]);
+    expect(await page.evaluate(() => [window.__inventoryRequests, window.__restartOwner.restarts.restartAll()])).toEqual([1, true]);
     expect((await snapshot(page)).running).toBe(1);
     await page.evaluate(() => window.__releaseInventory());
     await expect.poll(async () => (await snapshot(page)).restarted).toBe(1);
@@ -563,7 +563,7 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
           return verify();
         };
       }
-      window.__restartOwner.restartAll();
+      window.__restartOwner.restarts.restartAll();
     });
     await expect.poll(async () => (await snapshot(page)).items.map(item => item.status)).toEqual(['running', 'running', 'running']);
     await page.evaluate(async () => {
@@ -574,11 +574,11 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
       await session.control.fresh();
       await session.references.verifyAssignment();
     });
-    await expect.poll(() => page.evaluate(() => window.__restartOwner.restartState(window.__additionalRunner))).toBe('ready');
+    await expect.poll(() => page.evaluate(() => window.__restartOwner.restarts.state(window.__additionalRunner))).toBe('ready');
     await page.evaluate(() => {
       const owner = window.__restartOwner;
-      owner.restartAll();
-      owner.restartAll();
+      owner.restarts.restartAll();
+      owner.restarts.restartAll();
     });
     expect(await page.evaluate(() => window.__releases.map(item => item.index))).toEqual([0, 1, 2]);
     await expect.poll(async () => (await snapshot(page)).items.map(item => item.status))
@@ -592,13 +592,13 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
         }
         return invoke(command, args);
       };
-      window.__restartOwner.restartAll();
+      window.__restartOwner.restarts.restartAll();
       window.__releases[0].resolve();
     });
     await expect.poll(async () => (await snapshot(page)).items.map(item => item.status))
       .toEqual(['failed', 'running', 'running', 'restarted']);
     await page.evaluate(() => {
-      window.__restartOwner.restartAll();
+      window.__restartOwner.restarts.restartAll();
       window.__releases.slice(1).forEach(item => item.resolve());
     });
     await expect.poll(async () => (await snapshot(page)).items.map(item => item.status))
@@ -618,17 +618,17 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
         f.sessions.get(id).control.observation.execution.owned_execution_alive = true;
         await f.publish(id);
       }
-      owner.restartRunner(second.view.id);
-      owner.restartRunner(first.view.id);
-      owner.restartAll();
+      owner.restarts.restart(second.view.id);
+      owner.restarts.restart(first.view.id);
+      owner.restarts.restartAll();
     });
     await expect.poll(async () => (await snapshot(page)).items.map(item => item.status))
       .toEqual(['pending', 'restarted', 'pending']);
     expect(await page.evaluate(async () => {
       const [first, second, third] = window.__originals, owner = window.__restartOwner;
       const f = window.__nativeFixture;
-      const cancelled = owner.cancelRestart(third.view.id);
-      const otherStillPending = owner.restartState(second.view.id) === 'pending';
+      const cancelled = owner.restarts.cancel(third.view.id);
+      const otherStillPending = owner.restarts.state(second.view.id) === 'pending';
       for (const id of ['pty-2', 'pty-3']) {
         f.sessions.get(id).control.observation.execution.owned_execution_alive = false;
         await f.publish(id);
@@ -655,11 +655,11 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
         }
         return invoke(command, args);
       };
-      window.__restartOwner.restartAll();
+      window.__restartOwner.restarts.restartAll();
     });
     await expect.poll(async () => (await snapshot(page)).pending === 1
       && await page.evaluate(() => window.__inventoryRequests === 1)).toBe(true);
-    await page.evaluate(() => window.__restartOwner.restartAll());
+    await page.evaluate(() => window.__restartOwner.restarts.restartAll());
     await page.waitForTimeout(6000);
     expect(await page.evaluate(() => window.__inventoryRequests)).toBe(1);
     expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual([]);
@@ -716,7 +716,7 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
         return new Promise((_, reject) => { window.__failClose = () => reject(new Error('native cleanup unavailable')); });
       };
       window.__restoreInvoke = () => { native.invoke = invoke; };
-      window.__restartOwner.restartAll();
+      window.__restartOwner.restarts.restartAll();
     });
     await expect.poll(() => page.evaluate(() => window.__closeAttempts)).toBe(1);
     await page.evaluate(() => {
@@ -750,15 +750,15 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
     await expect.poll(() => page.evaluate(() =>
       window.__nativeFixture.closed.includes(window.__closedRunner))).toBe(true);
     await page.evaluate(() => {
-      window.__beforeDefaults = structuredClone(window.__restartOwner.getSelections(window.__beforeTabs[0].id).defaults);
+      window.__beforeDefaults = structuredClone(window.__restartOwner.get(window.__beforeTabs[0].id).hubSelections.defaults);
     });
-    expect(await page.evaluate(() => [window.__restartOwner.restartAll(), window.__restartOwner.restartAll()])).toEqual([true, true]);
+    expect(await page.evaluate(() => [window.__restartOwner.restarts.restartAll(), window.__restartOwner.restarts.restartAll()])).toEqual([true, true]);
     await expect.poll(async () => (await snapshot(page)).restarted).toBe(3);
     expect((await snapshot(page)).total).toBe(3);
     const result = await page.evaluate(() => {
       const o = window.__restartOwner, f = window.__nativeFixture;
       return { tabs: o.getSnapshot().map(s => ({ id: s.id, name: s.name, createdOrder: s.createdOrder })),
-        before: window.__beforeTabs.slice(0, 2), defaults: o.getSelections(window.__beforeTabs[0].id).defaults,
+        before: window.__beforeTabs.slice(0, 2), defaults: o.get(window.__beforeTabs[0].id).hubSelections.defaults,
         beforeDefaults: window.__beforeDefaults, draft: o.get(window.__beforeTabs[0].id).view.draft,
         count: f.count(), closed: f.closed, spare: o.poolSnapshot.state,
         persisted: JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).tabs.map(t => t.id) };
@@ -771,7 +771,7 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
     expect([...result.closed].sort()).toEqual(['pty-1', 'pty-2', 'pty-3', 'pty-4']);
     await expect.poll(() => page.evaluate(() => window.__restartOwner.poolSnapshot.state)).toBe('ready');
     const reused = await page.evaluate(async () => {
-      const o = window.__restartOwner, allocated = o.allocate('/fixture/install');
+      const o = window.__restartOwner, allocated = o.allocation.allocate('/fixture/install');
       const native = allocated.session.control.sessionId;
       await allocated.launched;
       return { native, count: window.__nativeFixture.count(), tabs: o.getSnapshot().length };
@@ -806,7 +806,7 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
           return result;
         };
         if (failure === 'launch') window.__nativeFixture.failNext();
-        window.__restartOwner.restartAll();
+        window.__restartOwner.restarts.restartAll();
       }, failure);
       await expect.poll(async () => (await snapshot(page))[failure === 'post-open' ? 'unconfirmed' : 'failed']).toBe(1);
       expect((await snapshot(page)).restarted).toBe(0);
@@ -831,7 +831,7 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
         f.feature.config.current.run_mode = mode;
         await s.control.fresh(); await s.control.work.submit('one original work');
         Object.assign(f.control.observation.execution, { owned_execution_alive: true, workflow_kind: mode });
-        await s.control.fresh(); window.__restartOwner.restartAll();
+        await s.control.fresh(); window.__restartOwner.restarts.restartAll();
       }, mode);
       await expect.poll(async () => (await snapshot(page)).restarted).toBe(1);
       expect((await snapshot(page)).pending).toBe(1);
@@ -877,7 +877,7 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
         f.control.observation.execution = { lifecycle_state: 'TASK_RUNNING', owned_execution_alive: true, workflow_kind: 'task-run' };
         await s.control.fresh();
       }
-      window.__restartOwner.restartAll();
+      window.__restartOwner.restarts.restartAll();
     });
     const closed = () => page.evaluate(() => window.__nativeFixture.closed);
     await expect.poll(closed).toEqual(['pty-3']);
@@ -908,7 +908,7 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
       f.feature.config.current.run_mode = 'task-run';
       await session.control.fresh(); await session.control.work.submit('original Task Run');
       f.control.observation.execution = { lifecycle_state: 'TASK_RUNNING', owned_execution_alive: true, workflow_kind: 'task-run' };
-      await session.control.fresh(); window.__restartOwner.restartAll();
+      await session.control.fresh(); window.__restartOwner.restarts.restartAll();
       const verify = session.verifyRestart.bind(session);
       session.verifyRestart = async (...args) => {
         session.verifyRestart = verify;
@@ -960,12 +960,12 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
           if (!s.submissionUncertain) throw new Error('Fixture did not establish uncertain command delivery');
         }
         if (reason === 'reference-unknown') f.control.references.results.push({ id: 100, operation: 'references.register', state: 'outcome-unknown' });
-        await s.control.fresh(); window.__restartOwner.restartAll();
+        await s.control.fresh(); window.__restartOwner.restarts.restartAll();
       }, reason);
       await expect.poll(async () => (await snapshot(page)).restarted).toBe(1);
       expect((await snapshot(page)).pending).toBe(1);
       expect(await page.evaluate(() => window.__nativeFixture.closed)).toEqual(['pty-2']);
-      expect(await page.evaluate(() => window.__restartOwner.restartAll())).toBe(true);
+      expect(await page.evaluate(() => window.__restartOwner.restarts.restartAll())).toBe(true);
       if (reason === 'attachment') expect(await page.evaluate(() =>
         window.__originals[0].references.candidates.map(({ path, phase }) => ({ path, phase }))))
         .toEqual([{ path: '/fixture/unsent.png', phase: 'staged' }]);
@@ -983,7 +983,7 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
         await new Promise(resolve => { window.__finishVerification = resolve; });
         return verified && session.restartReady;
       };
-      window.__restartOwner.restartAll();
+      window.__restartOwner.restarts.restartAll();
     });
     await expect.poll(() => page.evaluate(() => !!window.__finishVerification)).toBe(true);
     expect((await snapshot(page)).running).toBe(1);
@@ -1008,7 +1008,7 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
         }
         return invoke(command, args);
       };
-      window.__restartOwner.restartAll();
+      window.__restartOwner.restarts.restartAll();
     });
     await expect.poll(() => page.evaluate(() => window.__closeCount)).toBe(1);
     expect(await page.evaluate(() => window.__nativeFixture.count())).toBe(1);
@@ -1033,7 +1033,7 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
           throw { code: 'termination-failed', detail: 'fixture owned cleanup failed' };
         return invoke(command, args);
       };
-      window.__restartOwner.restartAll();
+      window.__restartOwner.restarts.restartAll();
     });
     await expect.poll(async () => (await snapshot(page)).failed).toBe(1);
     expect(await page.evaluate(() => window.__nativeFixture.count())).toBe(1);
@@ -1055,7 +1055,7 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
     await page.evaluate(async () => {
       const s = window.__originals[0];
       await new Promise(resolve => s.terminal.write('RETAIN_LAUNCH_FAILURE_LOG\r\n', resolve));
-      window.__nativeFixture.failNext(); window.__restartOwner.restartAll();
+      window.__nativeFixture.failNext(); window.__restartOwner.restarts.restartAll();
     });
     await expect.poll(async () => (await snapshot(page)).failed).toBe(1);
     expect((await snapshot(page)).restarted).toBe(0);
@@ -1078,8 +1078,8 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
         const lines = Array.from({ length: session.terminal.rows + 5 }, (_, i) => 'Committed row ' + i);
         const data = '\x1b[1;38;2;11;22;33m' + lines.join('\r\n') + '\x1b[0m\r\n';
         return new Promise(resolve => session.terminal.write(data, resolve)).then(() => {
-          if (kind === 'global') owner.restartAll();
-          else owner.restartRunner(session.view.id);
+          if (kind === 'global') owner.restarts.restartAll();
+          else owner.restarts.restart(session.view.id);
         });
       }, kind);
       await expect.poll(async () => (await snapshot(page)).restarted).toBe(1);
@@ -1108,7 +1108,7 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
     await page.evaluate(() => {
       const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
       native.invoke = async (command, args) => command === 'pty_close' && args.id === 'pty-1' ? undefined : invoke(command, args);
-      window.__restartOwner.restartAll();
+      window.__restartOwner.restarts.restartAll();
     });
     await expect.poll(() => page.evaluate(() => window.__originals[0].view.closing)).toBe(true);
     await page.clock.runFor(11000);
@@ -1132,7 +1132,7 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
         return { id, target: session.tab.lastVerified.target };
       }));
     });
-    await page.evaluate(() => window.__restartOwner.restartAll());
+    await page.evaluate(() => window.__restartOwner.restarts.restartAll());
     await expect.poll(async () => (await snapshot(page)).restarted).toBe(2);
     await expect.poll(() => page.evaluate(tabs => tabs.map(({ id }) => {
       const session = window.__restartOwner.get(id);
@@ -1190,7 +1190,7 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
     });
     expect(await page.evaluate(() => window.__restoredTab.context)).toMatchObject({ runMode: expect.any(String) });
     await expect.poll(() => page.evaluate(() => window.__restartOwner.get(window.__restoredTab.id).restartReady)).toBe(true);
-    await page.evaluate(() => window.__restartOwner.restartAll());
+    await page.evaluate(() => window.__restartOwner.restarts.restartAll());
     await expect.poll(async () => (await snapshot(page)).restarted).toBe(2);
     expect(await page.evaluate(() => {
       const s = window.__restartOwner.get(window.__restoredTab.id);
@@ -1201,14 +1201,21 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
 
   test('global restart result removal preserves the snapshot, session output, and Hub log', async ({ page }, info) => {
     await transport(page, undefined, { auto: true, work: true, captureHubLog: true });
-    await configure(page); await create(page);
+    await configure(page);
     await page.evaluate(async () => {
       const { RunnerSessions } = await import('/src/hub/RunnerSessions.ts');
-      const restartAll = RunnerSessions.prototype.restartAll;
-      let visibleId;
-      RunnerSessions.prototype.restartAll = function () {
+      const { RunnerSessionRestarts } = await import('/src/hub/RunnerRestarts.ts');
+      const add = RunnerSessions.prototype.add;
+      RunnerSessions.prototype.add = function (...args) {
+        const result = add.apply(this, args);
         window.__restartOwner = this;
-        const session = this.get(this.getSnapshot()[0].id);
+        return result;
+      };
+      const restartAll = RunnerSessionRestarts.prototype.restartAll;
+      let visibleId;
+      RunnerSessionRestarts.prototype.restartAll = function () {
+        const owner = window.__restartOwner;
+        const session = owner.get(owner.getSnapshot()[0].id);
         window.__originals = [session];
         visibleId = session.control.sessionId;
         window.__nativeFixture.emit(visibleId, '\r\nORIGINAL_RESTART_OUTPUT\r\n');
@@ -1222,6 +1229,7 @@ export function registerRunnerRestarts({ test, expect, transport, configure, cre
         return invoke(command, args);
       };
     });
+    await create(page);
     await restartAll(page);
     const panel = operationPanel(page);
     await expect.poll(async () => {

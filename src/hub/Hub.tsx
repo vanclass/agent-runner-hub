@@ -125,7 +125,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
       Promise.reject(new Error(t('project.connectionProblem'))), operations.revise);
   useEffect(() => sessions.retain(), [sessions]);
   const settleWorkloads = useHubWorkloadManagement(hubLog, dispatchNotification,
-    { language, theme }, sessions, setSelectedId, operations.revise, operations.update,
+    { language, theme }, sessions.workloadDelivery, setSelectedId, operations.revise, operations.update,
     installation?.root, preferences.externalRunnerCount);
   const { exportRecent, dialog: workloadExport } = useHubWorkloadExport(operations.revise);
   const settleManagement = useCallback(async () => {
@@ -238,7 +238,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
     <header className="toolbar">
       {!setupRequired &&
         <ApplicationMenu {...appPreferences} workspace={workspace} projectStatus={projectStatus} videoDrop={fileDrop.videoDrop}
-          onRestart={() => sessions.restartAll()} />}
+          onRestart={() => sessions.restarts.restartAll()} />}
     </header>
     {preferences.issue && <p role="alert" className="runner-error preferences-error">{tr(preferences.issue)}</p>}
     {sessions.workspace.issue && <p role="alert" className="runner-error">{tr(sessions.workspace.issue)}</p>}
@@ -250,12 +250,12 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
         managementGroups={[usageGroup]}
         selectedId={selectedId} onSelect={setSelectedId} onRename={rename}
         domainManagement={sessions.navigation}
-        domainDeletionReason={id => sessions.domainDeletionReason(id)}
-        onDeleteDomain={(id, tabs) => selectAfterRemoval(sessions.deleteDomain(id, tabs))}
+        domainDeletionReason={id => sessions.domainDeletion.reason(id)}
+        onDeleteDomain={(id, tabs) => selectAfterRemoval(sessions.domainDeletion.delete(id, tabs))}
         canDropRunner={(id, source, destination) => sessions.navigation.canDrop(domainDisplay, source, destination, !!sessions.get(id))}
         onDropRunner={drop => sessions.navigation.drop([...fixtures, ...sessions.getSnapshot()], domainDisplay, drop, !!sessions.get(drop.id))}
         onAdd={createRunner} addDisabled={!installation} onExport={exportRecent}
-        onSettle={source => void sessions.settleDetachedTask(source, { language, theme })}
+        onSettle={source => void sessions.workloadDelivery.settleDetachedTask(source, { language, theme })}
         onRemove={closeRunner} confirmRemoval={confirmRemoval} failures={sessions.failures} />
       <Workspace key={selectedId ?? 'single-entry'} runner={selected}
         completionUrl={preferences.workCompletionUrlEnabled ? {
@@ -264,7 +264,7 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
         } : undefined}
         fileDropActive={fileDrop.active} fileDropUnavailable={fileDrop.unavailable}
         session={sessions.get(selectedId ?? undefined) ?? sessions.getFailure(selectedId ?? undefined)}
-        recover={selectedId ? () => sessions.recover(selectedId) : undefined}
+        recover={selectedId ? () => sessions.restarts.recover(selectedId) : undefined}
         failureActions={selectedId && sessions.getFailure(selectedId) ? {
           retry: () => sessions.retryFailure(selectedId),
           dismiss: sessions.canDismissFailure(selectedId) ? () => sessions.dismissFailure(selectedId) : undefined,

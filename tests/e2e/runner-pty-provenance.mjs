@@ -60,7 +60,7 @@ export function registerPtyProvenance({ test, expect, transport }) {
       await send(session, '\r\n' + packet(original, { batch: 1, identity: 'one', text: style + '🐣one\x1b[0m\r\n', end: 5 })
         + packet(original, { batch: 2, identity: 'one', text: 'two\r\n', start: 5, end: 9 }), original, true);
       const state = view(session);
-      owner.restartRunner(session.view.id);
+      owner.restarts.restart(session.view.id);
       return state;
     });
     expect(before.lines).toContain('🐣one');

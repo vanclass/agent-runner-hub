@@ -70,7 +70,7 @@ The [Windows Single Entry settings probes](../../tools/native-probe/README.md#ac
 
 ## Restoring saved Runner tabs
 
-Initial Hub startup gives each automatically opened saved tab one opportunity to restore its non-Target requests, provided the tab has no retained workload reference. This opportunity belongs to the first process and connection. Runner launch outside that startup pass, reconnect, replacement, promotion and work submission carry no restoration authority. Explicit work or configuration supersedes pending startup restoration.
+[`RunnerSelectionBindings`](../../src/hub/RunnerSelectionBindings.ts) attaches saved selections to registered tabs and schedules pending restoration. Initial Hub startup gives each automatically opened saved tab one opportunity to restore its non-Target requests, provided the tab has no retained workload reference. This opportunity belongs to the first process and connection. Runner launch outside that startup pass, reconnect, replacement, promotion and work submission carry no restoration authority. Explicit work or configuration supersedes pending startup restoration.
 
 `RunnerQuickConfig` requests the saved Provider, then plans only changed non-Target settings against the authenticated state. `HubSelections` saves confirmed explicit non-Target choices. Legacy saved Target fields are ignored. Fresh Runner observations supply the Target display, including unset after automatic release. They update workspace observations independently of configuration preferences.
 

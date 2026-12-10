@@ -1,0 +1,120 @@
+import { errorText, HubError, msg } from './i18n';
+import type { Appearance } from './projectManagement';
+import { same, sameInstallation } from './runnerConfigContract';
+import { presentTabSettlement, tabWorkActions } from './runnerTabWork';
+import { actionError, RunnerWorkloadAction, waitForActionDestination, type WorkloadActionResult } from './RunnerWorkloadAction';
+import { actionDelivery, discoverWorkloadActions, matchesDetachedSettlement, showWorkloadManagement,
+  type SettlementSource, type WorkloadActionStart, type WorkloadActionUpdate } from './workloadManagement';
+import type { RunnerAllocation } from './RunnerAllocation';
+import type { RunnerNavigation } from './RunnerNavigation';
+import type { RunnerPool } from './RunnerPool';
+import type { RunnerSession } from './RunnerSession';
+
+export class RunnerWorkloadDelivery {
+  constructor(
+    private readonly sessions: Pick<ReadonlyMap<string, RunnerSession>, 'get' | 'values'>,
+    private readonly disposed: () => boolean,
+    private readonly pool: Pick<RunnerPool, 'snapshot'>,
+    private readonly allocation: Pick<RunnerAllocation, 'allocate'>,
+    private readonly navigation: Pick<RunnerNavigation, 'settlePlacement' | 'confirmMode'>,
+  ) {}
+
+  private get(id: string) { return id ? this.sessions.get(id) : undefined; }
+
+  private settlementTab(source: SettlementSource) {
+    const session = this.get(source.tab);
+    if (session && same(source.connection, session.control.authenticatedConnection)
+      && same(source.detached, tabWorkActions(session)?.settle)) return session;
+  }
+  async settleDetachedTask(source: SettlementSource, appearance: Appearance) {
+    const session = this.settlementTab(source);
+    if (!session) return;
+    const { control, quick } = session, { detached } = source;
+    const finish = control.beginTaskTabAction();
+    if (!finish) return;
+    try {
+      if (!control.snapshot.features?.workloadActions?.operations.includes('workload.settle'))
+        throw new HubError(msg('workloads.actionUnavailable'));
+      const { project } = detached;
+      const discovery = project && await discoverWorkloadActions({ kind: 'task-run', project }, 'settle', session.installationRoot)
+        .catch(() => undefined);
+      const matches = discovery?.rows.filter(candidate => matchesDetachedSettlement(candidate, detached));
+      finish();
+      if (this.settlementTab(source) !== session)
+        throw new HubError(msg('runtime.session.ownershipChanged'));
+      if (matches?.length !== 1)
+        return await showWorkloadManagement({ root: session.installationRoot }, appearance, { page: 'settle', settlementSource: source });
+      const start: WorkloadActionStart = { id: crypto.randomUUID(), action: 'settle', candidate: matches[0], settlementSource: source };
+      await this.deliverWorkloadAction(start, new RunnerWorkloadAction(start, () => {}), () => {});
+    } catch (error) {
+      if (this.get(source.tab) === session) quick.showCommandDetail(errorText(error));
+    } finally { finish(); }
+  }
+  async deliverWorkloadAction(start: WorkloadActionStart, flow: RunnerWorkloadAction,
+    publish: (update: Omit<WorkloadActionUpdate, 'id'>) => void): Promise<WorkloadActionResult & { tab?: string }> {
+    const { settlementSource } = start;
+    const session = settlementSource && this.settlementTab(settlementSource);
+    const root = settlementSource ? session?.installationRoot : this.pool.snapshot.installation?.root;
+    const result = settlementSource
+      ? await this.deliverTabSettlement(start, flow, publish, settlementSource, session)
+      : await this.deliverAllocatedWorkloadAction(start, flow, publish);
+    if (start.action === 'settle' && root) {
+      const retire = (receipt?: { outcome?: string }) => {
+        if (receipt?.outcome !== 'settled') return;
+        for (const tab of this.sessions.values())
+          if (sameInstallation(tab.installationRoot, root)) tab.control.recovery.retireSettled(start.candidate);
+      };
+      retire(result);
+      void flow.finalReceipt?.then(retire);
+    }
+    return result;
+  }
+  private async deliverTabSettlement(start: WorkloadActionStart, flow: RunnerWorkloadAction,
+    publish: (update: Omit<WorkloadActionUpdate, 'id'>) => void, source: SettlementSource, session?: RunnerSession) {
+    if (!session || start.action !== 'settle' || !matchesDetachedSettlement(start.candidate, source.detached))
+      return actionError(new HubError(msg('workloads.actionUnavailable')));
+    const { control } = session;
+    const finish = control.beginTaskTabAction();
+    if (!finish) return actionError(new HubError(msg('workloads.actionUnavailable')));
+    const ownsTab = () => this.get(source.tab) === session;
+    const current = () => ownsTab() && same(source.connection, control.authenticatedConnection);
+    try {
+      publish({ stage: 'allocating', runner: session.view.name });
+      const result = await flow.execute(control, current, () => {}, 'terminal').catch(actionError);
+      if (ownsTab()) presentTabSettlement(session, flow, result);
+      void flow.finalReceipt?.then(late => {
+        if (late && current() && same(control.recovery.lastDetached, source.detached)) presentTabSettlement(session, flow, late);
+      }).finally(finish);
+      return result;
+    } finally {
+      if (!flow.finalReceipt) finish();
+    }
+  }
+  private async deliverAllocatedWorkloadAction(start: WorkloadActionStart, flow: RunnerWorkloadAction,
+    publish: (update: Omit<WorkloadActionUpdate, 'id'>) => void) {
+    const installation = this.pool.snapshot.installation;
+    if (!installation || !actionDelivery(start.action, start.candidate))
+      return actionError(new HubError(msg('workloads.actionUnavailable')));
+    const token = Symbol(start.action);
+    const mode = flow.placementMode;
+    const { session, launched } = this.allocation.allocate({
+      location: installation.root, token, eligible: session => flow.supportedBy(session.control),
+      placement: mode ? { kind: 'provisional', mode } : undefined,
+    });
+    const id = session.view.id;
+    const ownsTab = () => !this.disposed() && this.get(id) === session && session.ownsAssignment(token);
+    try {
+      publish({ stage: 'allocating', runner: session.view.name });
+      await launched;
+      await waitForActionDestination(session.control);
+      const result = await flow.execute(session.control, ownsTab, verifiedMode => {
+        if (mode) this.navigation.settlePlacement(id, session.control.work, verifiedMode);
+        else this.navigation.confirmMode(id, session.control.work, verifiedMode);
+      });
+      return { ...result, tab: ownsTab() ? id : undefined };
+    } finally {
+      if (mode) this.navigation.settlePlacement(id, session.control.work);
+      session.release(token);
+    }
+  }
+}

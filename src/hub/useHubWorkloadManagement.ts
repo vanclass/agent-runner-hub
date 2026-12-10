@@ -10,13 +10,13 @@ import { errorText, t, tr } from './i18n';
 import type { DispatchNotification } from './notificationDispatch';
 import { projectManagementAvailable, type Appearance } from './projectManagement';
 import { actionError, RunnerWorkloadAction } from './RunnerWorkloadAction';
-import type { RunnerSessions } from './RunnerSessions';
+import type { RunnerWorkloadDelivery } from './RunnerWorkloadDelivery';
 import { methodLabels, mainWindow, syncWorkloadAppearance, workloadActionInput, workloadActionStart,
   workloadActionUpdate, workloadActionWindow, workloadResultEvent, type WorkloadActionInput,
   type WorkloadActionStart, type WorkloadActionUpdate, type WorkloadResultNotice } from './workloadManagement';
 
 export function useHubWorkloadManagement(log: HubLog, dispatch: DispatchNotification, { language, theme }: Appearance,
-  sessions: Pick<RunnerSessions, 'deliverWorkloadAction'>, select: (tab: string) => void, revise: ReviseHubOperation,
+  delivery: Pick<RunnerWorkloadDelivery, 'deliverWorkloadAction'>, select: (tab: string) => void, revise: ReviseHubOperation,
   update: UpdateHubOperations, root: string | undefined, externalRunnerCount: number) {
   useWorkloadManagementFeed(revise, update);
   const delivered = useRef(new Set<string>());
@@ -91,7 +91,7 @@ export function useHubWorkloadManagement(log: HubLog, dispatch: DispatchNotifica
       };
       const flow = new RunnerWorkloadAction(payload, publish);
       active.set(payload.id, flow);
-      void sessions.deliverWorkloadAction(payload, flow, publish).catch(actionError).then(result => {
+      void delivery.deliverWorkloadAction(payload, flow, publish).catch(actionError).then(result => {
         active.delete(payload.id);
         const { finalReceipt } = flow;
         if (live) publish({ stage: 'finished', ...result, ...(finalReceipt && { awaitingReceipt: true }) });
@@ -104,7 +104,7 @@ export function useHubWorkloadManagement(log: HubLog, dispatch: DispatchNotifica
       });
     }, { target: mainWindow });
     return () => { live = false; for (const sub of [input, start]) void sub.then(stop => stop()).catch(() => {}); };
-  }, [sessions, select]);
+  }, [delivery, select]);
   const settle = useCallback(async () => {
     if (!projectManagementAvailable()) return;
     await configuration.current;

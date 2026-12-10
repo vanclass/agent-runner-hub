@@ -158,7 +158,7 @@ export function registerStartupWaiting({ test, expect, transport, configure, cre
       await n.publish(id);
       await session.control.fresh();
       await session.references.verifyAssignment();
-      owner.restartRunner(session.view.id);
+      owner.restarts.restart(session.view.id);
     }, line(2500));
     await expect.poll(() => page.evaluate(() => {
       const { owner, session } = window.__startupTest;

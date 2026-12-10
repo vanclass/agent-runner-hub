@@ -1,0 +1,47 @@
+import { HubError, msg } from './i18n';
+import type { RunnerNavigation, RunnerPlacement, RunMode } from './RunnerNavigation';
+import type { RunnerPool } from './RunnerPool';
+import type { RunnerSession } from './RunnerSession';
+
+export type AllocationRequest = {
+  location: string;
+  token?: symbol;
+  provider?: string;
+  eligible?: (session: RunnerSession) => boolean;
+  placement?: RunnerPlacement;
+};
+
+type Allocation = { session: RunnerSession; launched: Promise<void> };
+
+export class RunnerAllocation {
+  constructor(
+    private readonly pool: Pick<RunnerPool, 'acquire'>,
+    private readonly disposed: () => boolean,
+    private readonly create: (request: AllocationRequest) => Allocation,
+    private readonly promote: (session: RunnerSession, location: string, placement?: RunnerPlacement) => Allocation,
+    private readonly sessions: Pick<ReadonlyMap<string, RunnerSession>, 'get'>,
+    private readonly navigation: Pick<RunnerNavigation, 'settlePlacement'>,
+  ) {}
+
+  allocate(request: AllocationRequest | string, reservation?: symbol) {
+    const { location, token, provider, placement, eligible } = typeof request === 'string'
+      ? { location: request, token: reservation } as AllocationRequest : request;
+    if (this.disposed()) throw new HubError(msg('spare.closed'));
+    const session = this.pool.acquire(location, token, provider, eligible);
+    if (!session) return this.create({ location, token, placement });
+    return this.promote(session, location, placement);
+  }
+
+  allocateEntry(location: string, token: symbol, provider?: string, mode?: RunMode, executionMode?: string) {
+    const allocated = this.allocate({ location, token, provider, placement: mode ? { kind: 'provisional', mode } : undefined,
+      eligible: executionMode ? session => session.control.snapshot.observation?.run_mode === executionMode : undefined });
+    const { session } = allocated;
+    const id = session.view.id;
+    return { ...allocated, settlePlacement: (verifiedMode?: string) => {
+      const current = this.sessions.get(id);
+      if (mode && current)
+        this.navigation.settlePlacement(id, current.control.work,
+          (current === session ? verifiedMode : undefined) ?? current.requestedRunMode ?? current.tab.lastVerified?.runMode);
+    } };
+  }
+}

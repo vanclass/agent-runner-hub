@@ -1,4 +1,7 @@
-import { errorText, type HubText } from './i18n';
+import { errorText, msg, type HubText } from './i18n';
+import type { RunnerPool } from './RunnerPool';
+import type { RunnerReplacement } from './RunnerReplacement';
+import type { RunnerSession } from './RunnerSession';
 
 type RestorationSuccess = 'context-restored';
 export type RestartProblem = { state: 'failed' | 'unconfirmed' | 'restoration-failed' | 'restoration-uncertain'; detail: HubText };
@@ -125,4 +128,78 @@ export class RunnerRestarts {
     if (!this.disposed) { this.changed(); this.observe(); }
   }
   dispose() { this.disposed = true; this.items.forEach(item => { item.target = undefined; }); }
+}
+
+// Bind the restart queue to visible tabs and the pool's independent spare targets.
+export class RunnerSessionRestarts {
+  private readonly queue: RunnerRestarts;
+
+  constructor(changed: () => void,
+    private readonly sessions: ReadonlyMap<string, RunnerSession>,
+    private readonly disposed: () => boolean,
+    private readonly spares: Pick<RunnerPool, 'restartTargets'>,
+    private readonly replacement: Pick<RunnerReplacement, 'replace' | 'recover'>,
+  ) {
+    this.queue = new RunnerRestarts(changed);
+  }
+
+  get snapshot() { return this.queue.snapshot; }
+  observe() { this.queue.observe(); }
+  dispose() { this.queue.dispose(); }
+
+  recover(id: string) {
+    this.replacement.recover(id, () => this.state(id) === 'running');
+  }
+
+  restartAll() {
+    if (this.disposed()) return false;
+    const wasPending = this.queue.pending;
+    const targets = [...this.sessions].map(([id, session]) => this.restartTarget(id, session));
+    targets.push(...this.spares.restartTargets());
+    const added = this.queue.request(targets, true);
+    return wasPending ? this.queue.retryPending() || added : added;
+  }
+  state(id: string) {
+    const reserved = this.queue.state(id);
+    if (reserved === 'pending' || reserved === 'running') return reserved;
+    const session = this.sessions.get(id);
+    if (!session || session.view.closing || session.recoveringCrash || session.showRecover
+      || !['starting', 'running'].includes(session.view.status)) return undefined;
+    return session.restartReady ? 'ready' : 'deferred';
+  }
+  restart(id: string) {
+    const session = this.sessions.get(id);
+    const state = this.state(id);
+    return !!session && (state === 'ready' || state === 'deferred')
+      && this.queue.request([this.restartTarget(id, session)]);
+  }
+  cancel(id: string) { return this.queue.cancel(id); }
+
+  private restartTarget(id: string, session: RunnerSession): RestartTarget {
+    const owns = () => !this.disposed() && this.sessions.get(id) === session;
+    const unavailable = () => ['failed', 'exited'].includes(session.view.status)
+      || session.control.snapshot.state === 'disconnected';
+    return { id, name: session.view.name || 'Runner',
+      ready: () => !owns() || session.restartReady || unavailable(),
+      revalidation: () => JSON.stringify([owns(), session.restartObservation]),
+      restart: async blocked => {
+        const unconfirmed: RestartProblem = { state: 'unconfirmed', detail: msg('restart.unavailable') };
+        if (!owns()) return 'removed';
+        if (unavailable()) return unconfirmed;
+        let verified = false;
+        try { verified = await session.verifyRestart(blocked); } catch { /* Uncertain release defers an owned restart. */ }
+        if (!owns()) return 'removed';
+        if (unavailable()) return unconfirmed;
+        if (!verified) return 'pending';
+        if (!session.restartReady) { blocked(); return 'pending'; }
+        await session.control.recovery.refreshConnected();
+        if (!owns()) return 'removed';
+        if (unavailable()) return unconfirmed;
+        if (!session.restartReady || session.control.recovery.code === 'RECOVERY_SAVE_FAILED') {
+          blocked();
+          return 'pending';
+        }
+        return this.replacement.replace(id, session);
+      } };
+  }
 }
