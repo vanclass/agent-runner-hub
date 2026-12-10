@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
-import { stat } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { defineNativeCase, BlockedPrerequisite } from '../../../tools/native-probe/case.mjs';
 import { isInspection, sameInstallation } from './config-contract.mjs';
 import { HubActions } from './hub-actions.mjs';
 import { mountedRunner } from './mounted-runner.mjs';
 import { directPreference } from './provider-switch.mjs';
+import { workloadFixture } from './workload-management.mjs';
 import { readyInstalledHub, ownedConnection, inspection,
-  inspectRequest, receiptEvidence, stopWatching, visibleConnection } from './runner-flow.mjs';
+  inspectRequest, planRequest, readConfigRequest, receiptEvidence, stopWatching, visibleConnection } from './runner-flow.mjs';
 
 const progress = 'Hub Processing the settings change\u2026';
 const observedTier = selection => selection?.next_service_tier ?? selection?.service_tier;
@@ -186,10 +187,17 @@ export function configurationActivity(runnerRoot) {
   });
 }
 
-export function accountReservationPresentation(runnerRoot) {
+export function accountReservationPresentation(runnerRoot, root) {
   return defineNativeCase({
     id: 'account-reservation-presentation', presentation: 'nonactivating', configuredRunnerProfile: true,
-    ready: browser => readyInstalledHub(browser, runnerRoot),
+    async ready(browser) {
+      if (!root) throw new BlockedPrerequisite('Pass --direct-root with a test-owned working directory.');
+      const directory = await stat(root).catch(error => {
+        throw new BlockedPrerequisite(`Selected Direct Root unavailable (${error.code}): ${root}`);
+      });
+      if (!directory.isDirectory()) throw new BlockedPrerequisite('Selected Direct Root is not a directory: ' + root);
+      await readyInstalledHub(browser, runnerRoot);
+    },
     run: browser => new HubActions(browser).addRunner(),
     async observe(browser) {
       const hub = new HubActions(browser);
@@ -202,21 +210,43 @@ export function accountReservationPresentation(runnerRoot) {
         const destination = config.options.accounts.find(account =>
           account.agent_id === current.agent_id && account.profile_name !== current.profile_name);
         if (!destination) throw new BlockedPrerequisite('The installed Runner has no second profile for the current Provider.');
-        const { root } = await directPreference(runnerRoot);
-        const directory = await stat(root).catch(error => {
-          throw new BlockedPrerequisite('Saved Direct Root unavailable (' + error.code + '): ' + root);
-        });
-        if (!directory.isDirectory()) throw new BlockedPrerequisite('Saved Direct Root is not a directory: ' + root);
-        if (config.current.run_mode !== 'direct-run') await hub.edit('mode', 'direct-run');
+        await configureReservationRoot(browser, connection, runnerRoot, root);
         await hub.wait(async () => {
           const { observation } = await hub.observations.snapshot(connection);
           return observation.run_mode === 'direct-run' && observation.context_location?.kind === 'direct_root'
             && sameInstallation(observation.context_location.path, root);
-        }, 'Installed Runner did not confirm Direct Run with the existing saved Direct Root');
+        }, 'Owned Runner did not confirm Direct Run with the selected test Root');
         return await observeAccountReservation(hub, connection, current, destination);
       } finally { await stopWatching(browser); }
     },
   });
+}
+
+async function configureReservationRoot(browser, connection, runnerRoot, root) {
+  const preference = await directPreference(runnerRoot);
+  const { result } = await planRequest(browser, connection, { run_mode: 'direct-run', root });
+  const plan = result.reply;
+  const impact = plan?.impact?.direct_root_preference;
+  if (result.state !== 'accepted' || plan?.plan_status !== 'ready' || impact !== 'unchanged') {
+    throw new BlockedPrerequisite('Runner did not admit the alternate Direct Root without changing the shared preference: '
+      + JSON.stringify({ root, id: result.id, state: result.state, code: result.code, status: plan?.plan_status,
+        impact, errors: plan?.errors }));
+  }
+  if ((await workloadFixture(runnerRoot)('check-settlement-notifications')).configured) {
+    throw new BlockedPrerequisite('Installed Runner has external settlement notifications configured.');
+  }
+  assert.deepEqual(await readFile(preference.file), preference.bytes, 'Shared Direct Root preference changed during preflight');
+  if (plan.steps.length === 0) return;
+  try {
+    const { result: applied } = await readConfigRequest(browser, connection, {
+      operation: 'session_config.apply', api_version: 1, desired: plan.desired,
+      revision: plan.revision, plan_id: plan.plan_id,
+    });
+    assert.equal(applied.state, 'accepted', applied.code);
+    assert.equal(applied.reply.apply_status, 'applied');
+  } finally {
+    assert.deepEqual(await readFile(preference.file), preference.bytes, 'Shared Direct Root preference changed');
+  }
 }
 
 async function observeAccountReservation(hub, connection, current, destination) {

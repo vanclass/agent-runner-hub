@@ -61,7 +61,7 @@ export async function runProbe(args, { smoke = false } = {}) {
     hubLogCase(runnerRoot), hubLogCase(runnerRoot, true), subagentRun(runnerRoot), terminalCommands(runnerRoot), terminalCommands(runnerRoot, true),
     configurationPresentation(runnerRoot), domInteractions, notificationSoundsCase, notificationSoundEventsCase(runnerRoot)];
   if (process.platform === 'win32') {
-    cases.push(accountReservationPresentation(runnerRoot), configurationActivity(runnerRoot),
+    cases.push(accountReservationPresentation(runnerRoot, values.get('--direct-root')), configurationActivity(runnerRoot),
       composerNotIdle(runnerRoot), composerRejections(runnerRoot), terminalShortcut(runnerRoot));
     cases.push(composerClipboardCase(runnerRoot));
     cases.push(...['fresh', 'promotion', 'target-mismatch'].map(allocation => singleEntrySettingsCase(runnerRoot, allocation)));
@@ -149,7 +149,7 @@ export async function runProbe(args, { smoke = false } = {}) {
     console.log('  --task-target <registered disposable Project> is required for task-interrupt-resume, task-tab-interrupt-resume, task-restart-recent-export and terminal-geometry-paused');
     console.log('  runner-task-target-release requires two distinct Targets via --task-target and --task-next-target (workspace or a registered Project key eligible for a report-only Task Run).');
     console.log('  terminal-geometry uses the configured Runner profile. --task-target adds two TaskRun publications.');
-    console.log('  --direct-root <absolute directory> optionally selects the candidate Root for provider-reservation and desktop-work-toast-claude.');
+    console.log('  --direct-root <absolute directory> supplies the test Root for account-reservation-presentation and optionally selects the candidate Root for provider-reservation and desktop-work-toast-claude.');
     console.log('See tools/native-probe/README.md for case prerequisites and Provider work effects.');
     return;
   }
