@@ -107,9 +107,16 @@ export function registerLogViewport({ test, expect, transport, configure, create
         const s = getComputedStyle(n);
         return Math.round(parseFloat(s.lineHeight) * 3 + parseFloat(s.paddingTop) + parseFloat(s.paddingBottom));
       });
-      await input.fill('wrapped words '.repeat(3000));
+      await input.fill('wrapped words '.repeat(1100));
       await expect.poll(() => input.evaluate(n => n.clientHeight)).toBeGreaterThan(base);
       expect(await input.evaluate(n => n.scrollHeight)).toBeGreaterThan(await input.evaluate(n => n.clientHeight));
+      const [editor, paste, send] = await Promise.all([input.boundingBox(),
+        page.getByRole('button', { name: 'Paste (Ctrl+V)', exact: true }).boundingBox(),
+        page.getByRole('button', { name: 'Send (Enter)', exact: true }).boundingBox()]);
+      expect([paste.width, paste.height, send.width, send.height]).toEqual([30, 30, 30, 30]);
+      expect(editor.x + editor.width).toBeLessThanOrEqual(paste.x);
+      expect(paste.x + paste.width).toBeLessThanOrEqual(send.x);
+      expect(editor.y + editor.height - (send.y + send.height)).toBe(6);
       const boxes = await page.evaluate(() => ['.output', '.composer-area', '.hub-activity'].map(s => {
         const r = document.querySelector(s).getBoundingClientRect(); return { top: r.top, bottom: r.bottom, height: r.height };
       }));

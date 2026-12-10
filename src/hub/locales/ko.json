@@ -1059,6 +1059,9 @@
     "runUnknown": "브리프 준비됨 · 실행 시작 미확인. 요청 수락은 시작 증거가 아닙니다. 원래 할당을 유지하며 재전송 없이 Runner를 확인하세요."
   },
   "composer": {
+    "paste": "붙여넣기 (Ctrl+V)",
+    "send": "보내기 (Enter)",
+    "pasteFailed": "클립보드 텍스트를 읽을 수 없습니다.",
     "label": "지시문 입력창",
     "restoreFailedDraft": "실패한 초안 복원",
     "runnerInstructions": "Runner 지시문",

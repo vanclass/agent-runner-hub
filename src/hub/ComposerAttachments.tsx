@@ -1,4 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
+import { isTauri } from '@tauri-apps/api/core';
+import { readText } from '@tauri-apps/plugin-clipboard-manager';
 import type { RunnerReferenceSelection, Candidate } from './referenceSelection';
 import { t, tr } from './i18n';
 import { LocalPreviewViewer } from './LocalPreviewViewer';
@@ -63,10 +65,21 @@ function AttachmentIcon({ item }: { item: Candidate }) {
 }
 
 export function ComposerAttachments({ selection, disabled, restoreDraft, draftEmpty, chooseFiles, children }: {
-  selection: RunnerReferenceSelection; disabled: boolean; children: ReactNode;
+  selection: RunnerReferenceSelection; disabled: boolean;
+  children: (readClipboardText: () => Promise<string | undefined>) => ReactNode;
   restoreDraft?: () => void; draftEmpty?: boolean; chooseFiles?: boolean;
 }) {
   const [focusedKey, setFocusedKey] = useState<number>();
+  const [clipboardFailure, setClipboardFailure] = useState<RunnerReferenceSelection>();
+  async function readClipboardText() {
+    try {
+      const text = isTauri() ? await readText() : await navigator.clipboard.readText();
+      setClipboardFailure(failure => failure === selection ? undefined : failure);
+      return text;
+    } catch {
+      setClipboardFailure(selection);
+    }
+  }
   const available = !disabled && selection.available;
   const items = selection.candidates.filter(item => !item.submitted && selection.state(item) !== 'cancelled'
     && (selection.state(item) !== 'removed' || !item.cancelRequested));
@@ -123,8 +136,9 @@ export function ComposerAttachments({ selection, disabled, restoreDraft, draftEm
       <button type="button" disabled={!available} onClick={() => selection.reviewOtherPending()}>{t('references.includeOthers')}</button>
     </div>}
     {selection.error && <p role="alert">{tr(selection.error)}</p>}
+    {clipboardFailure === selection && <p role="alert">{t('composer.pasteFailed')}</p>}
     </div>
-    {children}
+    {children(readClipboardText)}
     {focused && <LocalPreviewViewer key={focused.key} name={attachmentName(focused.path) || undefined}
       content={content} onDismiss={() => setFocusedKey(undefined)} />}
   </div>;

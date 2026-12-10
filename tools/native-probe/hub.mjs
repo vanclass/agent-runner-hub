@@ -37,6 +37,7 @@ import { externalQueryDeletionCase, projectManagementCase } from '../../tests/na
 import { workloadSettlementBatchCase } from '../../tests/native/webdriver/workload-settlement-batch.mjs';
 import { externalWorkPoolCase, workloadActionsCase, workloadManagementCase, workloadRunnerBatchesCase, workloadWarningsCase } from '../../tests/native/webdriver/workload-management.mjs';
 import { instanceStorage } from '../../tests/native/webdriver/instance-storage.mjs';
+import { composerClipboardCase } from '../../tests/native/webdriver/composer-clipboard.mjs';
 
 export async function runProbe(args, { smoke = false } = {}) {
   const root = await fs.realpath(fileURLToPath(new URL('../../', import.meta.url)));
@@ -61,6 +62,7 @@ export async function runProbe(args, { smoke = false } = {}) {
     configurationPresentation(runnerRoot), domInteractions, notificationSoundsCase, notificationSoundEventsCase(runnerRoot)];
   if (process.platform === 'win32') {
     cases.push(composerRejections(runnerRoot));
+    cases.push(composerClipboardCase(runnerRoot));
     cases.push(...['fresh', 'promotion', 'target-mismatch'].map(allocation => singleEntrySettingsCase(runnerRoot, allocation)));
     cases.push(hubModalInteractions(runnerRoot));
     cases.push(accountUsageReadOnly(runnerRoot), runnerTabMenu(runnerRoot), instanceStorage(runnerRoot), desktopWorkToastsCase, desktopWorkToastClickCase,

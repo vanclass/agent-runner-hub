@@ -1059,6 +1059,9 @@
     "runUnknown": "Brief staged · Run initiation unconfirmed. Request acceptance does not prove start. Original assignment retained; inspect Runner without replay."
   },
   "composer": {
+    "paste": "Paste (Ctrl+V)",
+    "send": "Send (Enter)",
+    "pasteFailed": "Could not read clipboard text.",
     "label": "Instruction composer",
     "restoreFailedDraft": "Restore failed draft",
     "runnerInstructions": "Runner instructions",

@@ -355,6 +355,24 @@
 .attachment-pick { margin: 6px 10px 0; padding: 3px 8px; border: 1px solid var(--border); border-radius: 5px; background: transparent; color: var(--text); }
 .composer-reference-content { overflow-y: auto; overscroll-behavior: contain; }
 .composer-area textarea[data-instruction] { min-height: 0; height: auto; line-height: 1.5; padding: 8px 12px; overflow-y: auto; overscroll-behavior: contain; }
+.instruction-editor { display: flex; align-items: flex-end; }
+.instruction-editor textarea { flex: 1; min-width: 0; }
+.instruction-actions { display: flex; flex: none; gap: 4px; margin: 0 6px 6px 4px; }
+.instruction-actions button {
+  display: grid; place-items: center; width: 30px; height: 30px; padding: 0;
+  border: 1px solid var(--border); border-radius: 6px; background: var(--surface);
+}
+.instruction-actions button:hover:not(:disabled) { background: var(--hover); }
+.instruction-actions .instruction-send:not(:disabled) {
+  border-color: var(--accent); background: var(--accent); color: var(--surface);
+}
+.instruction-actions .instruction-send:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 90%, var(--surface));
+}
+.instruction-actions svg {
+  width: 16px; height: 16px; fill: none; stroke: currentColor;
+  stroke-width: 2; stroke-linecap: round; stroke-linejoin: round;
+}
 .workspace.attachment-drop-active::after { content: ''; position: absolute; inset: 0; border: 2px solid var(--accent); pointer-events: none; z-index: 5; }
 /* 아래 간격을 늘리면 안내가 로그 쪽으로 올라가고, 줄이면 입력 영역 아래쪽에 가까워진다. 안쪽 여백을 늘리면 안내가 커지고, 줄이면 작아진다. */
 .attachment-drop-hint { position: absolute; inset: auto var(--composer-inline-inset) 16px; z-index: 5; pointer-events: none; margin: 0; padding: 8px; text-align: center; color: var(--accent); background: var(--inset); font-weight: 600; border: 1px dashed var(--accent); border-radius: 6px; }

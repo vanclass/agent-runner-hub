@@ -470,6 +470,44 @@ export function registerComposerAttachments({ test, expect, transport, configure
     expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);
     await expect(page.locator('.attachment-chip')).toHaveCount(1);
   });
+  for (const surface of ['runner', 'single-entry']) test(`composer Paste and Send in ${surface}`, async ({ page }) => {
+    await ready(page);
+    await page.evaluate(() => {
+      const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
+      let reads = 0;
+      native.invoke = async (command, args) => {
+        if (command !== 'plugin:clipboard-manager|read_text') return invoke(command, args);
+        if (++reads === 1) throw new Error('clipboard unavailable');
+        return reads === 2 ? 'one\r\ntwo' : '!';
+      };
+    });
+    if (surface === 'single-entry') await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
+    await chooseQuick(page, 'Run Mode', 'Task Run');
+    const input = page.locator('textarea[data-instruction]');
+    const pasteButton = page.getByRole('button', { name: 'Paste (Ctrl+V)', exact: true });
+    await input.fill('start replace end');
+    await input.evaluate(node => node.setSelectionRange(6, 13));
+    await pasteButton.click();
+    await expect(page.getByRole('alert').filter({ hasText: 'Could not read clipboard text.' })).toBeVisible();
+    await expect(input).toHaveValue('start replace end');
+    await pasteButton.click();
+    await expect(input).toHaveValue('start one\ntwo end');
+    await expect(page.getByText('Could not read clipboard text.', { exact: true })).toHaveCount(0);
+    await input.press('Control+z');
+    await expect(input).toHaveValue('start replace end');
+    await input.press('Control+y');
+    await expect(input).toHaveValue('start one\ntwo end');
+    await input.evaluate(node => node.setSelectionRange(13, 13));
+    await pasteButton.click();
+    await expect(input).toHaveValue('start one\ntwo! end');
+    await paste(page, surface);
+    await expect(page.locator('.attachment-chip img')).toBeVisible();
+    await page.getByRole('button', { name: 'Send (Enter)', exact: true }).click();
+    await expect.poll(() => page.evaluate(() => window.__nativeFixture.deliveredSets.map(set => set.ids.length))).toEqual([1]);
+    const submissions = await page.evaluate(() => [...window.__nativeFixture.sessions.values()]
+      .flatMap(session => session.feature.requests).filter(request => request.operation === 'work.submit'));
+    expect(submissions.map(request => request.instruction)).toEqual(['start one\ntwo! end']);
+  });
   test('composer attachments keyboard paste preserves text and captures image before clipboard changes', async ({ page, context }) => {
     await ready(page); await context.grantPermissions(['clipboard-read', 'clipboard-write']);
     const input = page.getByRole('textbox', { name: 'Runner instructions', exact: true });

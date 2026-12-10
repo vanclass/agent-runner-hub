@@ -17,7 +17,10 @@ export function ComposerPresentation({ text, compact = false, className = '', ch
       const row = workspace.querySelector<HTMLElement>('.xterm-rows > div');
       const logLine = row?.getBoundingClientRect().height || line;
       const siblings = Array.from(workspace.children).filter(n => n !== area && n !== output);
-      const occupied = siblings.reduce((height, n) => height + n.getBoundingClientRect().height, 0);
+      const occupied = siblings.reduce((height, sibling) => {
+        const { marginTop, marginBottom } = getComputedStyle(sibling);
+        return height + sibling.getBoundingClientRect().height + parseFloat(marginTop) + parseFloat(marginBottom);
+      }, 0);
       const terminal = output.querySelector<HTMLElement>('.terminal-host');
       const chrome = terminal ? output.clientHeight - terminal.clientHeight
         : parseFloat(outputStyle.paddingTop) + parseFloat(outputStyle.paddingBottom);
