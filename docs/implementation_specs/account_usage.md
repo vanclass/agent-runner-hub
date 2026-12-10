@@ -36,7 +36,7 @@ Reply observations and pushed observations reconcile through the same store. A d
 
 Inline status shows a running refresh, an unresolved reset or a terminal request failure. After the retry budget is exhausted, Provider observations and manual refresh can still resolve the cycle. Nearest finite reset-credit expiry retains its separate single-attempt refresh behavior. Credit list and redemption operations have their own outcomes and consume no quota retry budget.
 
-Use opens one account-bound modal and reads the current credit list once. The first Runner-provided entry is selected by default. Cancel or closing before submission leaves credits untouched. The modal Use action submits one exact credit ID. The dialog distinguishes authoritative consume outcomes from a failure or unknown result, and reports post-refresh evidence separately. A returned list updates the dialog, while any resulting account observation is merged through the existing stream. A consume result does not trigger an extra refresh or an automatic consume retry.
+Use opens one account-bound modal and reads the current credit list once. The first Runner-provided entry is selected by default. Cancel receives initial focus, and Cancel, Escape or backdrop dismissal before submission leaves credits untouched. Explicit activation of Use submits one exact credit ID. Dismissal is blocked while Use is pending. The dialog distinguishes authoritative consume outcomes from a failure or unknown result, and reports post-refresh evidence separately. A returned list updates the dialog, while any resulting account observation is merged through the existing stream. A consume result does not trigger an extra refresh or an automatic consume retry.
 
 ## Source and checks
 

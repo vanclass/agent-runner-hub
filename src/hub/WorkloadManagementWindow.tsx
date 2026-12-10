@@ -332,7 +332,7 @@ export function WorkloadManagement() {
           }} /></label>
         <small>{t('workloads.clearTag')}</small>
         <div className="workload-dialog-buttons"><button type="button" onClick={closeDecision}>{t('workloads.cancel')}</button>
-          <button className="workload-primary" type="submit">{t('workloads.saveTag')}</button></div>
+          <button className="workload-primary" type="submit" data-hub-primary>{t('workloads.saveTag')}</button></div>
       </form>}
       {decision.kind === 'resolve' && <>
         {!decision.result.complete && <p className="workload-incomplete">{t('workloads.incomplete')}</p>}

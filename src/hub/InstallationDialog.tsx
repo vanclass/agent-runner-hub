@@ -16,9 +16,11 @@ export function InstallationDialog({ installation, onVerified, onClose, setup }:
     | 'allocationPolicy' | 'onAllocationPolicy'> & { draft: InstallationDraft };
 }) {
   return <HubDialog className={setup ? 'installation-setup' : 'installation-dialog'} required={!!setup}
+    showCloseButton={false} initialFocus={dialog => dialog.querySelector('input')?.focus()}
     title={t(setup ? 'setup.title' : 'location.installation')}
     description={t(setup ? 'setup.description' : 'setup.changeHelp')} onClose={onClose}>
-    <RunnerLocation installation={installation} draft={setup?.draft} onChange={onVerified} />
+    <RunnerLocation installation={installation} draft={setup?.draft} onChange={onVerified}
+      onCancel={setup ? undefined : onClose} />
     {setup && <SetupPreferences {...setup} />}
   </HubDialog>;
 }

@@ -34,6 +34,8 @@ Tab export submits directly to Runner. A collision response opens the [shared ex
 
 ## Selected actions
 
+Edit Tag initially focuses the tag field. Enter and Save Tag submit through the same action. Cancel, Escape and backdrop dismissal discard the draft. Destructive and export collision decisions retain explicit action selection.
+
 Click selects one row, Ctrl-click toggles, and Shift-click selects the range from the anchor. Ctrl-Shift-click adds the range and Ctrl-A selects visible rows. Escape closes a menu before clearing selection. Text controls keep their native keyboard behavior. Filtering and authoritative removal prune selection. Candidate keys distinguish exact deliveries for the same workload.
 
 Right-click retains a selected row's group or selects an unselected row alone. Shift-F10, the context-menu key and the row ellipsis open the same [grouped actions](../../src/hub/WorkloadRowActions.tsx). Menu composition reads cached observations. Details and Edit Tag require one row. ZIP export, folder opening, deletion, waiting cleanup cancellation and the three Runner actions apply to their eligible selected targets. Workload effects deduplicate identical selectors. Candidate deliveries remain distinct, and resolution from history preserves the explicit candidate choice. [Details](../../src/hub/WorkloadDetails.tsx) retains inventory and candidate evidence. The selection count occupies the status bar.

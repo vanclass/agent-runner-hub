@@ -18,5 +18,8 @@ test('ordinary browser startup requires installation setup', async ({ page }, te
   await expect(page.getByRole('textbox', { name: 'AgentRunner location' })).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog')).toBeVisible();
+  await page.mouse.click(2, 2);
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Cancel', exact: true })).toHaveCount(0);
   await testInfo.attach('empty-light-1000x700', { body: await page.screenshot(), contentType: 'image/png' });
 });

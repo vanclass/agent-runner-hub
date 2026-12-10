@@ -70,7 +70,8 @@ export function registerWorkCompletionUrl({ test, expect, transport, configure, 
     await button(page).click();
     await expect(trigger(page)).toHaveValue('none');
     await expect(dialog(page).getByRole('button').filter({ hasText: /Reset|Save/ })).toHaveText(['Reset', 'Save']);
-    await expect(dialog(page).getByRole('button')).toHaveCount(4);
+    await expect(dialog(page).getByRole('button')).toHaveCount(5);
+    await expect(dialog(page).locator('.settings-close')).toHaveCount(0);
     await expect(urlActions(page).first()).toBeDisabled();
     await expect(urlActions(page).last()).toBeDisabled();
     await expectDialogGeometry(page, expect);
@@ -101,10 +102,16 @@ export function registerWorkCompletionUrl({ test, expect, transport, configure, 
     await expect(trigger(page)).toHaveValue('send-revision');
     await expect(field(page)).toHaveValue('');
     await field(page).fill(ordinary);
-    await dialog(page).getByRole('button', { name: 'Save' }).click();
+    const form = dialog(page).locator('form');
+    await form.evaluate(element => {
+      let submissions = 0;
+      element.addEventListener('submit', () => { element.dataset.submissions = String(++submissions); });
+    });
+    await field(page).press('Enter');
     await expect(dialog(page).getByRole('alert')).toBeVisible();
+    await expect(form).toHaveAttribute('data-submissions', '1');
     await trigger(page).selectOption('none');
-    await page.keyboard.press('Escape');
+    await dialog(page).getByRole('button', { name: 'Cancel' }).click();
     await expect(button(page)).not.toHaveClass(/configured/);
 
     await home(page);

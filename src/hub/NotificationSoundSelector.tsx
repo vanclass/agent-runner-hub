@@ -59,9 +59,6 @@ export function NotificationSoundSelector({ title, saved, player, onSelect, onCl
       event.preventDefault();
       const next = Math.max(0, Math.min(sounds.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1)));
       if (index !== next) audition(sounds[next]);
-    } else if (event.key === 'Enter' && event.target === list.current) {
-      event.preventDefault();
-      commit();
     }
   }
 
@@ -79,7 +76,7 @@ export function NotificationSoundSelector({ title, saved, player, onSelect, onCl
       <span role="status">{listing === 'loading' ? t('notificationSounds.loading') : listing === 'failed'
         ? t('notificationSounds.listFailed') : previewFailed ? t('notificationSounds.previewFailed') : ''}</span>
       <button type="button" onClick={close}>{t('menu.cancel')}</button>
-      <button type="button" className="notification-sound-select" onClick={commit}
+      <button type="button" className="notification-sound-select" data-hub-primary onClick={commit}
         disabled={listing === 'loading' || index < 0}>{t('notificationSounds.select')}</button>
     </div>
   </HubModal>;

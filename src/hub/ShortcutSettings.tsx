@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { HubModal } from './HubModal';
+import { HubDialog } from './HubDialog';
 import { captureShortcut, defaultShortcuts, projectShortcuts, shortcutLabel, type ShortcutMap } from './shortcuts';
 import { useHubTranslation, type HubText } from './i18n';
 
@@ -12,8 +12,8 @@ export function ShortcutSettings({ value, onSave, onClose }: {
   const [issue, setIssue] = useState<HubText>('');
   const valid = projectShortcuts(draft);
   const labels = { assign: t('shortcuts.assign'), entry: t('shortcuts.entry'), runner: t('shortcuts.runner') };
-  return <HubModal className="hub-dialog shortcut-settings" aria-labelledby="shortcuts-title"
-    aria-describedby="shortcuts-help" dismissOnBackdrop={!capturing} onDismiss={() => {
+  return <HubDialog className="shortcut-settings" title={t('shortcuts.title')} description={t('shortcuts.help')}
+    showCloseButton={false} dismissOnBackdrop={!capturing} onClose={() => {
       if (capturing) setCapturing(undefined); else onClose();
     }} onKeyDown={event => {
       if (!capturing || event.key === 'Escape' || event.key === 'Tab') return;
@@ -24,9 +24,6 @@ export function ShortcutSettings({ value, onSave, onClose }: {
       setDraft(current => ({ ...current, [capturing]: chord }));
       setCapturing(undefined); setIssue('');
     }}>
-    <button type="button" className="settings-close" aria-label={t('menu.close')} onClick={onClose}>×</button>
-    <h1 id="shortcuts-title">{t('shortcuts.title')}</h1>
-    <p id="shortcuts-help">{t('shortcuts.help')}</p>
     {(['assign', 'entry', 'runner'] as const).map(action => <div className="shortcut-row" key={action}>
       <span>{labels[action]}</span>
       <button type="button" aria-label={labels[action]} aria-pressed={capturing === action}
@@ -39,10 +36,11 @@ export function ShortcutSettings({ value, onSave, onClose }: {
     <div className="composer-actions">
       <button type="button" onClick={() => { setDraft({ ...defaultShortcuts }); setCapturing(undefined); setIssue(''); }}>
         {t('shortcuts.reset')}</button>
-      <button type="button" disabled={!valid || !!capturing} onClick={() => {
+      <button type="button" onClick={onClose}>{t('menu.cancel')}</button>
+      <button type="button" data-hub-primary disabled={!valid || !!capturing} onClick={() => {
         const failure = onSave(valid!);
         if (failure) setIssue(failure); else onClose();
       }}>{t('shortcuts.save')}</button>
     </div>
-  </HubModal>;
+  </HubDialog>;
 }

@@ -58,21 +58,31 @@ export function registerOrdinaryBackdrops({ test, expect, ready }) {
       const opener = appTrigger(page, group);
       for (const close of ['backdrop', 'Escape', 'button']) {
         await openAppEntry(page, group, item); const dialog = page.locator(selector);
+        if (item === 'installation') {
+          await expect(dialog.locator('.settings-close')).toHaveCount(0);
+          await expect(dialog.getByRole('textbox')).toBeFocused();
+          await dialog.getByRole('textbox').fill('/unverified-draft');
+        }
         const r = await dialog.boundingBox();
         await page.mouse.click(r.x + 3, r.y + 3); await expect(dialog).toBeVisible();
         if (close === 'backdrop') await page.mouse.click(r.x / 2, r.y);
         else if (close === 'Escape') await page.keyboard.press('Escape');
-        else await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+        else await dialog.getByRole('button', { name: item === 'installation' ? 'Cancel' : 'Close', exact: true }).click();
         await expect(dialog).toHaveCount(0); await expect(opener).toBeFocused();
       }
     }
     await openAppEntry(page, 'settings', 'shortcuts');
     const shortcuts = page.locator('.shortcut-settings[open]');
+    await expect(shortcuts.locator('.settings-close')).toHaveCount(0);
     await shortcuts.getByRole('button', { name: 'Assign instruction', exact: true }).click();
     await page.mouse.click(5, 5); await expect(shortcuts).toBeVisible();
     await expect(shortcuts.locator('[aria-pressed=true]')).toHaveCount(1);
     await page.keyboard.press('Escape'); await expect(shortcuts).toBeVisible();
     await expect(shortcuts.locator('[aria-pressed=true]')).toHaveCount(0);
     await page.keyboard.press('Escape'); await expect(shortcuts).toHaveCount(0);
+    await openAppEntry(page, 'settings', 'shortcuts');
+    await expect(shortcuts.getByRole('heading')).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(shortcuts).toHaveCount(0);
   });
 }

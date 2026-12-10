@@ -164,7 +164,7 @@ export function registerRunnerAddDirectory({ test, expect, transport, configure,
     await expect(input).toHaveValue('/manual paste');
     await delayed(page, field); await input.fill('/newer draft');
     await page.evaluate(() => window.__directoryPicker.finish('/stale')); await expect(input).toHaveValue('/newer draft');
-    await page.getByRole('button', { name: 'Verify installation', exact: true }).click();
+    await input.press('Enter');
     await expect(add(page)).toBeEnabled();
     await delayed(page, field); await page.keyboard.press('Escape');
     await page.evaluate(() => window.__directoryPicker.finish('/wrong tab'));

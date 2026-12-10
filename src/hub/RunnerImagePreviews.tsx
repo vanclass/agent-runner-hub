@@ -27,7 +27,7 @@ export function RunnerImagePreviews({ images }: { images: RunnerImages }) {
     {preview && <button className="generated-image-preview" type="button" aria-label={t('images.enlarge')}
       onClick={() => setEnlarged(true)}><img src={preview.url} alt={t('images.verified')}
         onError={() => { images.rejectRendering(); }} /><span>{preview.image.width} × {preview.image.height} · {t('images.enlargeAction')}</span></button>}
-    {enlarged && preview && <FocusedViewer key={preview.url} className="generated-image-dialog" dismissOnBackdrop
+    {enlarged && preview && <FocusedViewer key={preview.url} className="generated-image-dialog"
       onDismiss={() => setEnlarged(false)}>
       <ImageViewport url={preview.url} name={t('images.verifiedEnlarged')} />
     </FocusedViewer>}

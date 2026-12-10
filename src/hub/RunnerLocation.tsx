@@ -5,9 +5,10 @@ import { DirectoryInput } from './DirectoryInput';
 
 export type { RunnerInstallation } from './runnerInstallation';
 
-export function RunnerLocation({ installation, onChange, draft }: {
+export function RunnerLocation({ installation, onChange, draft, onCancel }: {
   installation: RunnerInstallation | null; onChange: (installation: RunnerInstallation) => void;
   draft?: InstallationDraft;
+  onCancel?: () => void;
 }) {
   useHubTranslation();
   const [location, setLocation] = useState(installation?.root ?? draft?.location ?? '');
@@ -38,7 +39,9 @@ export function RunnerLocation({ installation, onChange, draft }: {
     {pending && <p role="status">{t('location.verifying')}</p>}
     {installation?.root === location && !pending && <p className="installation-success" role="status">{t('location.verified')}</p>}
     {error && <p role="alert">{tr(error)}</p>}
-    <button className="installation-verify" type="submit" disabled={pending || !location.trim()}>
+    {onCancel && <button className="installation-cancel" type="button" onClick={onCancel}>{t('menu.cancel')}</button>}
+    <button className="installation-verify" type="submit" data-hub-primary={onCancel ? '' : undefined}
+      disabled={pending || !location.trim()}>
       {t(pending ? 'location.verifying' : draft ? 'setup.start' : 'location.verify')}
     </button>
   </form>;

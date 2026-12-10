@@ -140,7 +140,7 @@ function AccountAvatarEditor({ request, overrides, commit, onClose }: {
   const avatar = <AvatarCircle identity={identity} appearance={draft} />;
   const name = providerName(identity.agent_id) ?? identity.agent_id;
 
-  return <HubDialog className="account-avatar-dialog" title={t('avatar.title')}
+  return <HubDialog className="account-avatar-dialog" title={t('avatar.title')} showCloseButton={false}
     headingVisual={<AvatarCircle identity={identity} appearance={draft} large />}
     description={t('avatar.identity', { provider: name, account: identity.profile_name })} onClose={onClose}>
     <div className="avatar-editor-group">
@@ -205,7 +205,7 @@ function AccountAvatarEditor({ request, overrides, commit, onClose }: {
           setIcon(accountAvatarIconIds[0]);
         }}>{t('avatar.reset')}</button>
         <button type="button" onClick={onClose}>{t('avatar.cancel')}</button>
-        <button type="button" className="avatar-save" disabled={!valid} onClick={() => {
+        <button type="button" className="avatar-save" data-hub-primary disabled={!valid} onClick={() => {
           if (!valid) return;
           const failure = commit(key, Object.keys(valid).length ? valid : undefined);
           if (failure) setIssue(failure); else onClose();

@@ -1205,8 +1205,10 @@ test('submits independent cleanups and tags while the first cleanup is still act
   await page.locator('[data-workload-id="second"]').click();
   await additional(page, 'Edit Tag');
   await expect(operations.last()).toHaveAttribute('data-status', 'decision');
-  await page.locator('.workload-tag-input input').fill('Confirmed tag');
-  await page.getByRole('button', { name: 'Save Tag' }).click();
+  const tag = page.locator('.workload-tag-input input');
+  await expect(tag).toBeFocused();
+  await tag.fill('Confirmed tag');
+  await tag.press('Enter');
   await expect(page.locator('[data-workload-id="second"]')).toContainText('Confirmed tag');
   await expect(operations).toHaveCount(3);
   await page.evaluate(() => {

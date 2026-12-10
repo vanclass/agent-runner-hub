@@ -21,25 +21,30 @@ export const hubModalInteractions = runnerRoot => defineNativeCase({
       await dom.click(opener);
       await hub.wait(() => dom.state(modal), 'Modal did not open: ' + modal);
     };
-    const dismiss = async (opener, modal) => {
-      for (const method of ['backdrop', 'escape']) {
+    const dismiss = async (opener, modal, cancel) => {
+      for (const method of ['backdrop', 'escape', 'cancel']) {
         await open(opener, modal);
+        assert.equal(await dom.state(modal + ' .settings-close'), null);
         await dom.dialogGesture(modal, false);
         await dom.dialogGesture(modal, false, true);
         assert.ok(await dom.state(modal));
         if (method === 'backdrop') await dom.dialogGesture(modal, true);
-        else assert.equal(await dom.dispatch(modal, 'cancel'), false);
+        else if (method === 'escape') assert.equal(await dom.dispatch(modal, 'cancel'), false);
+        else await dom.click(modal + ' ' + cancel);
         await hub.wait(async () => !await dom.state(modal), 'Modal did not dismiss: ' + modal);
         assert.equal((await dom.state(opener)).focused, true);
       }
     };
-    await dismiss(bookmark, url);
+    await dismiss(bookmark, url, '.work-url-actions button:nth-last-child(2)');
     await open(bookmark, url);
     assert.equal((await dom.state(url + ' input')).focused, true);
     await dom.key(url + ' input', 'Tab', { shiftKey: true });
     assert.equal((await dom.state(url + ' button[type="submit"]')).focused, true);
     await dom.changeValue(url + ' input', value);
-    await dom.click(url + ' button[type="submit"]');
+    assert.equal(await dom.key(url + ' input', 'Enter', { isComposing: true }), true);
+    assert.equal(await dom.key(url + ' select', 'Enter'), true);
+    assert.ok(await dom.state(url));
+    assert.equal(await dom.key(url + ' input', 'Enter'), false);
     await hub.wait(async () => !await dom.state(url), 'Saved URL modal stayed open');
     assert.equal((await dom.state(bookmark)).focused, true);
     assert.ok(await dom.state(bookmark + '.configured'));
@@ -48,10 +53,21 @@ export const hubModalInteractions = runnerRoot => defineNativeCase({
     await visibleConnection(browser, runnerRoot);
     const avatar = '.runner-row .edit-account-avatar';
     await hub.wait(() => dom.state(avatar), 'Runner account avatar unavailable');
-    await dismiss(avatar, '.account-avatar-dialog[open]');
+    const avatarModal = '.account-avatar-dialog[open]';
+    await dismiss(avatar, avatarModal, '.avatar-editor-actions button:nth-last-child(2)');
+    await open(avatar, avatarModal);
+    assert.equal((await dom.state(avatarModal + ' h1')).focused, true);
+    await dom.key(avatarModal + ' h1', 'Tab');
+    assert.equal((await dom.state(avatarModal + ' .avatar-swatch')).focused, true);
+    await dom.click(avatarModal + ' [role="tab"]:first-child');
+    await dom.changeValue(avatarModal + ' .avatar-text-input input', 'Q');
+    await dom.key(avatarModal + ' .avatar-text-input input', 'Enter');
+    await hub.wait(async () => !await dom.state(avatarModal), 'Saved avatar modal stayed open');
+    assert.equal((await dom.state(avatar)).focused, true);
     return { settings: ['Work Completion URL Integration', 'Account Avatar Settings'],
-      dismissals: ['backdrop pointer sequence', 'native dialog cancel event'],
-      interiorAndMixedGesturesPreserved: true, restoredFocus: true, urlSaved: true, tabWrapped: true };
+      dismissals: ['backdrop pointer sequence', 'dialog cancel event', 'Cancel button'],
+      interiorAndMixedGesturesPreserved: true, restoredFocus: true, tabWrapped: true,
+      syntheticWebViewKeys: { urlSaved: true, avatarSaved: true, compositionPreserved: true, selectEnterPreserved: true } };
   },
   async observe(browser) {
     const hub = new HubActions(browser);

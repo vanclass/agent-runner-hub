@@ -10,6 +10,19 @@ type Props = Omit<ComponentPropsWithoutRef<'dialog'>, 'open' | 'onCancel' | 'onC
   onPresentationError?: (error: unknown) => void;
 };
 
+function submitOnEnter(event: KeyboardEvent<HTMLDialogElement>) {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  const dialog = event.currentTarget;
+  const primary = dialog.querySelector<HTMLButtonElement>('button[data-hub-primary]');
+  if (!primary) return;
+  const target = event.target as HTMLElement;
+  const control = target.closest('button, a[href], select, textarea, summary, [role="combobox"], [data-hub-own-enter]');
+  if (target.isContentEditable || (control && control !== primary)
+    || target.matches('input[type="button"], input[type="submit"], input[type="reset"], input[type="file"], input[type="color"]')) return;
+  event.preventDefault();
+  if (!event.repeat && !primary.matches(':disabled, [aria-disabled="true"]')) primary.click();
+}
+
 function keepTabInModal(event: KeyboardEvent<HTMLDialogElement>) {
   const dialog = event.currentTarget;
   const controls = [...dialog.querySelectorAll<HTMLElement>(
@@ -63,11 +76,13 @@ export function HubModal({
     if (dismissible) onDismiss();
   }} onKeyDown={event => {
     if ((event.target as HTMLElement).closest('dialog') !== event.currentTarget) return;
+    if (event.key === 'Enter' && (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229)) return;
     onKeyDown?.(event);
     if (event.defaultPrevented) return;
     if (!dismissible && event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
     } else if (event.key === 'Tab') keepTabInModal(event);
+    else if (event.key === 'Enter') submitOnEnter(event);
   }} />;
 }

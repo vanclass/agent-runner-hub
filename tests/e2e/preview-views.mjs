@@ -246,7 +246,10 @@ export function registerPreviewViews({ test, expect, ready, drop }) {
     await contents.press('End');
     await expect.poll(() => contents.evaluate(node => node.scrollTop)).toBeGreaterThan(0);
     await expect(contents.getByText('file-34', { exact: true })).toBeInViewport();
-    await viewer.getByRole('button', { name: 'Close' }).click();
+    await expect(viewer.getByRole('button', { name: 'Close' })).toBeVisible();
+    const frame = await viewer.boundingBox();
+    await page.mouse.click(frame.x / 2, frame.y + frame.height / 2);
+    await expect(viewer).toHaveCount(0);
     await expect(opener).toBeFocused();
     await verifyLocalizedArchive(page, expect, info, viewer);
   });

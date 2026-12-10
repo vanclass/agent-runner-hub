@@ -634,6 +634,8 @@ export function registerAccountUsage({ test, expect, transport, configure, creat
     expect(await background(sidebarUse)).not.toBe(accent);
     await sidebarUse.click();
     await expect(dialog.getByText('Loading reset credits…')).toBeVisible();
+    await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
+    await expect(dialog.locator('.settings-close')).toHaveCount(0);
     await expect(dialog.locator('#hub-dialog-description')).toHaveCount(0);
     await expect(dialogUse).toBeDisabled();
     expect(await background(dialogUse)).not.toBe(accent);
@@ -679,12 +681,16 @@ export function registerAccountUsage({ test, expect, transport, configure, creat
     await row.getByRole('button', { name: 'Use' }).click();
     await finish(page, 1, 'accepted', { reset_credits: credits });
     await dialog.getByRole('radio', { name: /Second credit.*Expiry unavailable/ }).check();
+    await dialog.getByRole('radio', { name: /Second credit.*Expiry unavailable/ }).press('Enter');
+    expect(await calls(page)).toHaveLength(2);
     expect(await background(dialogUse)).toBe(darkAccent);
     await dialog.screenshot({ path: info.outputPath('reset-credit-black.png') });
     await dialog.getByRole('button', { name: 'Use' }).click();
     await expect(dialog.getByText('Using reset credit…')).toBeVisible();
     await expect(dialog.getByRole('button', { name: 'Use' })).toBeDisabled();
     await page.keyboard.press('Escape');
+    await expect(dialog).toBeVisible();
+    await page.mouse.click(2, 2);
     await expect(dialog).toBeVisible();
     expect(await calls(page)).toEqual([
       { session: 'pty-1', operation: list, api_version: 1, account },

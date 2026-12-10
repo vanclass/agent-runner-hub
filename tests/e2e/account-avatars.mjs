@@ -81,7 +81,18 @@ export function registerAccountAvatars({ test, expect, transport, configure, cre
     const dialog = editor(page);
     const large = dialog.locator('.avatar-large');
     const tabPreview = dialog.locator('.avatar-tab-preview .account-avatar');
+    const save = dialog.getByRole('button', { name: 'Save', exact: true });
+    await expect(dialog.locator('.settings-close')).toHaveCount(0);
+    await expect(dialog.getByRole('heading', { name: 'Account Avatar Settings' })).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(dialog.locator('.avatar-swatch').first()).toBeFocused();
+    await page.keyboard.press('Shift+Tab');
+    await expect(save).toBeFocused();
     await expect(avatarText(dialog)).toHaveValue('f');
+    await avatarText(dialog).fill('');
+    await expect(save).toBeDisabled();
+    await avatarText(dialog).press('Enter');
+    await expect(dialog).toBeVisible();
     await expect(dialog.getByRole('button', { name: /^Background #/ })).toHaveCount(12);
     await dialog.getByRole('button', { name: 'Background #32363F' }).click();
     await expect(large).toHaveCSS('color', 'rgb(255, 255, 255)');
@@ -89,6 +100,10 @@ export function registerAccountAvatars({ test, expect, transport, configure, cre
     await expect(large).toHaveCSS('color', 'rgb(0, 0, 0)');
     await avatarText(dialog).fill('\u{1F98A}AB');
     await expect(avatarText(dialog)).toHaveValue('\u{1F98A}A');
+    for (const modifiers of [{ isComposing: true }, { keyCode: 229 }, { repeat: true }]) {
+      await avatarText(dialog).dispatchEvent('keydown', { key: 'Enter', ...modifiers });
+      await expect(dialog).toBeVisible();
+    }
     await expect(tabPreview).toHaveText('\u{1F98A}A');
     await dialog.getByRole('tab', { name: 'Text' }).press('ArrowRight');
     await expect(dialog.getByRole('tabpanel').locator('svg[data-avatar-icon]')).toHaveCount(18);
@@ -97,7 +112,7 @@ export function registerAccountAvatars({ test, expect, transport, configure, cre
     await expect(tabPreview.locator('svg')).toHaveAttribute('data-avatar-icon', 'gamepad-2');
     const grid = await dialog.locator('.avatar-icon-grid').evaluate(grid => getComputedStyle(grid).gridTemplateColumns.split(' ').length);
     expect(grid).toBe(6);
-    await dialog.getByRole('tab', { name: 'Text' }).click();
+    await dialog.getByRole('tab', { name: 'Text' }).press('Enter');
     await expect(avatarText(dialog)).toHaveValue('\u{1F98A}A');
     await dialog.getByRole('tab', { name: 'Icon' }).click();
     const lightCapture = info.outputPath('account-avatar-light.png');
@@ -134,17 +149,23 @@ export function registerAccountAvatars({ test, expect, transport, configure, cre
     const blackCapture = info.outputPath('account-avatar-black-narrow.png');
     await dialog.screenshot({ path: blackCapture });
     await info.attach('Account avatar editor · Black, narrow', { path: blackCapture, contentType: 'image/png' });
-    await dialog.getByRole('button', { name: 'Reset to Default' }).click();
-    await expect(tabPreview).toHaveText('f');
-    await page.keyboard.press('Escape');
-    await expect(secondEdit).toBeFocused();
-    await expect(secondEdit.locator('[data-avatar-icon="gamepad-2"]')).toBeVisible();
+    for (const method of ['Escape', 'Cancel', 'backdrop']) {
+      await dialog.getByRole('button', { name: 'Reset to Default' }).click();
+      await expect(tabPreview).toHaveText('f');
+      if (method === 'Escape') await page.keyboard.press('Escape');
+      else if (method === 'Cancel') await dialog.getByRole('button', { name: 'Cancel' }).click();
+      else await page.mouse.click(2, 2);
+      await expect(dialog).toHaveCount(0);
+      await expect(secondEdit).toBeFocused();
+      await expect(secondEdit.locator('[data-avatar-icon="gamepad-2"]')).toBeVisible();
+      if (method !== 'backdrop') await secondEdit.click();
+    }
 
     await page.reload();
     await expect(rows.locator('.runner-avatar-button [data-avatar-icon="gamepad-2"]')).toHaveCount(2);
     await firstEdit.click();
     await dialog.getByRole('button', { name: 'Reset to Default' }).click();
-    await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+    await avatarText(dialog).press('Enter');
     await expect(rows.locator(`.runner-avatar-button ${avatarCircle}`)).toHaveText(['f', 'f']);
     expect((await storedPreferences(page)).accountAvatars).toEqual({});
     await chooseAppPreference(page, 'settings', 'language', 'ko');
@@ -200,7 +221,7 @@ export function registerAccountAvatars({ test, expect, transport, configure, cre
     await expect(avatarButton(row, 'first')).toBeVisible();
     await expect(dialog.getByText('Claude · first')).toBeVisible();
     await avatarText(dialog).fill('A');
-    await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+    await avatarText(dialog).press('Enter');
     await page.evaluate(async id => {
       const fixture = window.__nativeFixture, session = fixture.sessions.get(id);
       session.control.unverified = false;

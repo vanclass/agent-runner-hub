@@ -146,7 +146,8 @@ export function WorkCompletionUrlSettings({ owner, lastTrigger, saveTrigger }: {
           }}>
             {t('completionUrl.reset')}
           </button>
-          <button type="submit">{t('completionUrl.save')}</button>
+          <button type="button" onClick={close}>{t('menu.cancel')}</button>
+          <button type="submit" data-hub-primary>{t('completionUrl.save')}</button>
         </div>
       </form>
     </HubDialog>}
