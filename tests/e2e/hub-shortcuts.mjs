@@ -108,6 +108,27 @@ export function registerHubShortcuts({ test, expect, transport, configure, creat
     await page.keyboard.press('Alt+2'); await expect(rows(page).nth(1)).toHaveAttribute('aria-current', 'page');
     await page.keyboard.press('Alt+Home'); await expect(page.locator('.composer textarea')).toBeVisible();
   });
+  for (const chord of ['Control+ArrowUp', 'Control+ArrowDown', 'PageDown']) {
+    test(`shortcuts restore ${chord} for Single Entry from the focused Runner log`, async ({ page }) => {
+      await ready(page);
+      await create(page);
+      await openAppEntry(page, 'settings', 'shortcuts');
+      const dialog = page.getByRole('dialog');
+      await dialog.getByRole('button', { name: 'Go to Single Entry', exact: true }).click();
+      await page.keyboard.press(chord);
+      await dialog.getByRole('button', { name: 'Apply and save', exact: true }).click();
+      await page.reload();
+
+      const runner = rows(page).first();
+      await runner.click();
+      await expect(runner).toHaveAttribute('aria-current', 'page');
+      const log = page.locator('.xterm-helper-textarea');
+      await log.focus();
+      await expect(log).toBeFocused();
+      await log.press(chord);
+      await expect(page.getByRole('button', { name: 'Single Entry', exact: true })).toHaveAttribute('aria-current', 'page');
+    });
+  }
   test('shortcuts arbitrate xterm keydown keyup clipboard composition repeat and modal capture', async ({ page }) => {
     await ready(page); await create(page); await create(page);
     const terminal = page.locator('.xterm-helper-textarea');

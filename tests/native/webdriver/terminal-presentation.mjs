@@ -343,6 +343,31 @@ async function observeTrackPaging(hub) {
   return { middle, rows, baseY, positions };
 }
 
+async function verifySingleEntryShortcut(hub) {
+  const selected = '.single-entry[aria-current="page"]';
+  assert.ok(await hub.dom.state('.runner-row .nav-row[aria-current="page"]'), 'Start with a Runner tab selected');
+  assert.equal(await hub.dom.state(selected), null);
+  const dimensions = () => hub.browser.execute(() => [window.devicePixelRatio, window.innerWidth]);
+  const before = await dimensions();
+  await hub.browser.keys(['Control', '0']);
+  await hub.wait(() => hub.dom.state(selected), 'Ctrl+0 did not select Single Entry in WebView2');
+  const after = await dimensions();
+  assert.deepEqual(after, before, 'Ctrl+0 changed WebView2 zoom');
+  return { selected: 'single-entry', before, after };
+}
+
+export function terminalShortcut(runnerRoot) {
+  return defineNativeCase({
+    id: 'terminal-shortcut', presentation: 'background', ready: browser => readyInstalledHub(browser, runnerRoot),
+    async run(browser) {
+      const hub = new HubActions(browser);
+      await hub.addRunner();
+      return verifySingleEntryShortcut(hub);
+    },
+    settle: stopWatching,
+  });
+}
+
 export function terminalCommands(runnerRoot, displayed = false) {
   let displayedConnection;
   return defineNativeCase({
@@ -451,18 +476,15 @@ export function terminalCommands(runnerRoot, displayed = false) {
         await hub.draft(surface, '');
       }
       await hub.selectRunner(tab);
+      let shortcut;
       if (!displayed) {
-        const dimensions = () => browser.execute(() => [window.devicePixelRatio, window.innerWidth]);
-        const before = await dimensions();
-        await browser.keys(['Control', '0']);
-        await hub.wait(() => hub.dom.state('.composer textarea'), 'Ctrl+0 did not select Single Entry in WebView2');
-        assert.deepEqual(await dimensions(), before, 'Ctrl+0 changed WebView2 zoom');
+        shortcut = await verifySingleEntryShortcut(hub);
         await hub.selectRunner(tab);
       }
       if (displayed) return { tab, session: connection.session, generation: connection.generation,
         help: helpReceipt.state, rejection: errorReceipt.code, logViewport, trackPaging, scroll, editors };
       return { connection, startup, idleChromeRows: 0, beforeHelp, helpReceipt, partialReceipt, disabledReceipt,
-        publication, canonical, errorReceipt, after, logViewport, trackPaging, scroll, editors, submissions };
+        publication, canonical, errorReceipt, after, logViewport, trackPaging, scroll, editors, submissions, shortcut };
     },
     async observe(browser) {
       const hub = new HubActions(browser);
