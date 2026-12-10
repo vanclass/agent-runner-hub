@@ -50,7 +50,9 @@ export type RunnerObservation = {
     | ({ kind: 'target'; label: string } & RunnerObservation['target']) | { kind: 'unbound' };
   selection: { agent_id?: string; account: string; model: string; reasoning_effort: string; service_tier: string; source: string;
     next_model: string; next_reasoning_effort: string; next_service_tier: string };
-  execution: { lifecycle_state: string; owned_execution_alive: boolean; workflow_kind: string };
+  execution: { lifecycle_state: string; owned_execution_alive: boolean; workflow_kind: string;
+    fresh_work_eligible?: boolean; work_disposition?: string; work_blocker?: string;
+    work_blocking_reason?: string; work_next_command?: string };
   attention: { foreground_interaction_active: boolean; restart_confirmation_required: boolean;
     termination_confirmation_active: boolean; account_setup_required: boolean; awaiting_user_command_reason: string;
     suspension_status: string; suspension_reason: string };
@@ -240,6 +242,12 @@ export class RunnerControl {
   get observationFresh() {
     return this.snapshot.state === 'ready' && this.snapshot.observationCurrent === true
       && this.covers('runner.observation.changed');
+  }
+  get freshWorkBlock() {
+    const execution = this.observationFresh ? this.snapshot.observation?.execution : undefined;
+    if (execution?.fresh_work_eligible !== false) return;
+    return [execution.work_blocking_reason || execution.work_blocker, execution.work_next_command]
+      .filter(Boolean).join('\n');
   }
   get authenticatedConnection(): AuthenticatedRunnerConnection | undefined {
     const { features, runnerSessionId, presentationGeneration: connectionGeneration, state } = this.snapshot;

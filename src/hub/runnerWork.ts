@@ -59,6 +59,11 @@ function successfulWork(work?: WorkObservation) {
   return work?.terminal === true && work.state === 'succeeded' && work.outcome === 'succeeded';
 }
 
+export function failedBeforeExecution(work?: WorkObservation) {
+  return work?.terminal === true && work.state === 'failed' && work.outcome === 'failed'
+    && record(work.result) && work.result.execution_outcome === 'not_started';
+}
+
 function publishedRevision(work?: WorkObservation) {
   const revision = work?.run_mode === 'task-run' && record(work.result) ? work.result.published_revision : undefined;
   return typeof revision === 'string' && revision.trim() ? revision : undefined;

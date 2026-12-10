@@ -20,6 +20,7 @@ export type RunnerView = {
   readonly draft?: string;
   readonly submitting?: boolean;
   readonly activity?: SidebarActivity;
+  readonly freshWorkBlock?: string;
   readonly synchronizing?: boolean;
   readonly issueRunActivityGroups?: IssueRunActivityGroups;
   readonly removalRisk?: RunnerRemovalRisk;

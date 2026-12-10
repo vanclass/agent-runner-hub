@@ -147,6 +147,20 @@ fn observed(id: u64, activity: &str) -> Value {
 }
 
 #[test]
+fn work_disposition_survives_the_native_snapshot_independently_of_activity() {
+    let mut p = ready();
+    p.request(None, "private").unwrap();
+    let mut reply = observed(p.next, "idle");
+    let execution = json!({"lifecycle_state":"INTERACTIVE_READY","owned_execution_alive":false,"workflow_kind":"",
+        "fresh_work_eligible":false,"work_disposition":"continuation","work_blocker":"workload",
+        "work_blocking_reason":"A retained workload needs recovery.","work_next_command":"/resume"});
+    reply["observation"]["execution"] = execution.clone();
+    p.response(reply).unwrap();
+    assert_eq!(p.snapshot.activity, Activity::Idle);
+    assert_eq!(serde_json::to_value(&p.snapshot).unwrap()["observation"]["execution"], execution);
+}
+
+#[test]
 fn accepted_command_unknown_refreshes_once_without_replaying_the_command() {
     let mut p = event_control();
     let subscribe = follow_up(&mut p, Instant::now()).unwrap();

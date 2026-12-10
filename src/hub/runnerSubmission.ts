@@ -1,6 +1,6 @@
 import { msg, type HubText } from './i18n';
 import type { RunnerStatusNotifications } from './RunnerStatusNotifications';
-import { isInputDelivery, type WorkAttempt } from './runnerWork';
+import { failedBeforeExecution, isInputDelivery, type WorkAttempt } from './runnerWork';
 import type { RunnerControl, RunnerObservation } from './runnerControl';
 import type { CommandAttempt } from './RunnerCommands';
 import type { BriefResult } from './RunnerBrief';
@@ -90,6 +90,8 @@ export function submissionOutcome(control: RunnerControl, receipt: SubmissionRec
     if (receipt.notSent) return { state: 'not-sent' as const,
       detail: msg('runtime.entry.unsent', { reason: receipt.submission?.code || msg('work.unavailable') }) };
     const state = control.work.delivery(receipt, control.observationFresh ? control.snapshot.observation : undefined);
+    if (state === 'rejected' && failedBeforeExecution(receipt.work))
+      return { state, detail: msg('work.failedBeforeExecution', { code: receipt.work?.code }) };
     if (isInputDelivery(receipt.work) && (state === 'delivered' || state === 'rejected')) {
       const result = receipt.work?.result;
       const reason = result && typeof result === 'object' && 'reason' in result && typeof result.reason === 'string' ? result.reason : '';

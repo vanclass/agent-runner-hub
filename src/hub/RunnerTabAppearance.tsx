@@ -5,14 +5,14 @@ import type { IssueRunActivityGroups } from './runnerControl';
 import { ProviderIcon } from './ProviderIcon';
 
 export type RunnerTabAppearance = Pick<RunnerView, 'provider' | 'name' | 'activity' | 'issueRunActivityGroups'
-  | 'issueUserActionRequired' | 'unreadCompletion' | 'synchronizing'>;
+  | 'issueUserActionRequired' | 'unreadCompletion' | 'synchronizing' | 'freshWorkBlock'>;
 
 type MarkerState = SidebarActivity | 'synchronizing';
 const statusLabel = (state: Exclude<MarkerState, 'mixed'>) => t(({ idle: 'tabs.states.idle', running: 'tabs.states.running',
   attention: 'tabs.states.attention', failed: 'tabs.states.failed', starting: 'status.starting',
   suspended: 'tabs.states.suspended', unknown: 'tabs.states.unknown', synchronizing: 'tabs.states.synchronizing' } as const)[state]);
-export function StatusMarker({ state: activity, label, groups, tooltip = false }: {
-  state: MarkerState; label?: string; groups?: IssueRunActivityGroups; tooltip?: boolean;
+export function StatusMarker({ state: activity, label, groups, tooltip = false, description }: {
+  state: MarkerState; label?: string; groups?: IssueRunActivityGroups; tooltip?: boolean; description?: string;
 }) {
   const mixedGroups = activity === 'mixed' ? groups : undefined;
   const state = activity === 'mixed' && !mixedGroups ? 'unknown' : activity;
@@ -20,7 +20,8 @@ export function StatusMarker({ state: activity, label, groups, tooltip = false }
     ? mixedGroups ? t('tabs.states.mixed', { active: mixedGroups.active, suspended: mixedGroups.suspended })
       : statusLabel('unknown')
     : label ?? statusLabel(activity);
-  return <span className={`status-dot ${state}`} role="img" aria-label={name} title={tooltip || mixedGroups ? name : undefined}>
+  return <span className={`status-dot ${state}`} role="img" aria-label={name} aria-description={description}
+    title={description ? `${name}\n${description}` : tooltip || mixedGroups ? name : undefined}>
     <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
       <circle cx="12" cy="12" r="9" />
       {state === 'idle' && <circle cx="12" cy="12" r="2" fill="currentColor" stroke="none" />}
@@ -43,6 +44,7 @@ export function StatusMarker({ state: activity, label, groups, tooltip = false }
 export function RunnerTabMarker({ runner }: { runner: RunnerTabAppearance }) {
   return <StatusMarker state={runner.synchronizing ? 'synchronizing' : runner.activity ?? 'unknown'}
     groups={runner.issueRunActivityGroups} tooltip={runner.synchronizing}
+    description={runner.freshWorkBlock || undefined}
     label={runner.issueUserActionRequired ? t('tabs.states.userAction') : undefined} />;
 }
 

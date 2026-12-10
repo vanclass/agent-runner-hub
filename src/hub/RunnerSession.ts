@@ -451,7 +451,7 @@ export class RunnerSession {
     const issueUserActionRequired = activity === 'attention' && !!observation
       && issueUserAction(undefined, observation) === 'required';
     const synchronizing = activity === 'unknown' && this.view.status === 'running' && deliveryIncomplete === true;
-    return { ...this.view, ...this.tabIdentity.display, activity, synchronizing,
+    return { ...this.view, ...this.tabIdentity.display, activity, synchronizing, freshWorkBlock: this.control.freshWorkBlock,
       issueRunActivityGroups, issueUserActionRequired, removalRisk: this.removalRisk,
       unreadCompletion: this.control.work.unread };
   }

@@ -855,6 +855,7 @@
     "liveStarted": "{{name}} · Discussion has started. Full output is in its tab.",
     "inputDelivered": "Follow-up delivered.",
     "inputRejected": "Follow-up rejected by Runner: {{code}}.",
+    "failedBeforeExecution": "Runner could not start work.\n{{code}}",
     "retained": "Runner work: {{state}}. Ownership retained; do not resend. Continue in the owning Runner tab.",
     "rejected": "Instruction unsent or admission rejected: {{code}}. Draft retained.",
     "unavailable": "Work is unavailable, busy or owns unfinished work. Verify that Runner supports submit, status and API/terminal discovery, or review the existing work. Instruction was not resubmitted.",

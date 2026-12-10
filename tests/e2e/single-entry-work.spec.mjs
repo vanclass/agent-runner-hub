@@ -444,6 +444,36 @@ test('work Single Entry simultaneous reuse assignments reserve distinct exact se
   expect(new Set(result.ids).size).toBe(2); expect(result.submits).toEqual([1, 1]);
 });
 
+test('Single Entry uses fresh-work eligibility without changing the idle activity or command route', async ({ page }) => {
+  await ready(page);
+  await page.getByRole('button', { name: 'New Runner', exact: true }).click();
+  const marker = page.locator('.runner-row .status-dot');
+  await expect(marker).toHaveAccessibleName('Verified idle');
+  await page.evaluate(() => {
+    const f = window.__nativeFixture;
+    Object.assign(f.sessions.get('pty-1').control.observation.execution, {
+      fresh_work_eligible: false, work_disposition: 'continuation', work_blocker: 'workload',
+      work_blocking_reason: 'A retained workload needs recovery.', work_next_command: '/resume',
+    });
+    return f.publish('pty-1');
+  });
+  await expect(marker).toHaveAccessibleName('Verified idle');
+  await expect(marker).toHaveAttribute('title', /A retained workload needs recovery\.\s+\/resume/);
+  await home(page);
+  await chooseAppPreference(page, 'runner', 'allocation', 'reuse-idle');
+  await page.keyboard.press('Escape');
+  await page.locator('textarea[data-instruction]').fill('/status');
+  await assign(page);
+  await expect.poll(() => page.evaluate(() => window.__nativeFixture.commands.at(-1)))
+    .toMatchObject({ id: 'pty-1', command: '/status' });
+  await home(page);
+  await page.locator('textarea[data-instruction]').fill('Use an eligible Runner');
+  await assign(page);
+  await expect.poll(() => page.evaluate(() => [...window.__nativeFixture.sessions]
+    .find(([, s]) => s.feature.requests.some(r => r.instruction === 'Use an eligible Runner'))?.[0]))
+    .toMatch(/^pty-[2-9]\d*$/);
+});
+
 test('work Single Entry ignores terminal success text until canonical start arrives', async ({ page }) => {
   await ready(page, { workMode: 'admitted' });
   await page.locator('textarea[data-instruction]').fill('one waiting instruction'); await assign(page);

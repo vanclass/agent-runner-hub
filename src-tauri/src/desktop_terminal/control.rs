@@ -82,6 +82,16 @@ pub struct Selection {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Execution {
     pub lifecycle_state: String, pub owned_execution_alive: bool, pub workflow_kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fresh_work_eligible: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_disposition: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_blocker: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_blocking_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_next_command: Option<String>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Attention {

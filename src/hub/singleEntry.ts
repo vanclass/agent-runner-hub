@@ -41,8 +41,8 @@ export type EntryCompletionUrlSettings = {
 };
 
 
-// Reuse needs idle execution evidence. Restart and pool lifecycle retain their existing release checks.
-export function idleReason(session: RunnerSession, forAssignment = false) {
+// Lifecycle callers require their existing release checks.
+export function idleReason(session: RunnerSession) {
   const control = session.control, snapshot = control.snapshot, observation = snapshot.observation;
   if (control.brief.blocked || control.brief.busy) return msg('runtime.entry.controlUnsettled');
   if (!control.observationFresh || !observation) return msg('runtime.entry.freshUnavailable');
@@ -52,11 +52,7 @@ export function idleReason(session: RunnerSession, forAssignment = false) {
   if (control.commands.sending || control.commands.unresolved || snapshot.results.some(result =>
     ['sending', 'queued', 'pending-interaction', 'outcome-unknown'].includes(result.state)))
     return msg('runtime.entry.controlUnsettled');
-  const released = forAssignment
-    ? observation.execution.lifecycle_state === 'INTERACTIVE_READY' && !observation.execution.owned_execution_alive
-      && !observation.execution.workflow_kind && observation.attention.suspension_status === 'inactive'
-      && !session.foregroundInteraction
-    : commandNamed(snapshot, '/target')?.enabled && commandNamed(snapshot, '/files')?.enabled;
+  const released = commandNamed(snapshot, '/target')?.enabled && commandNamed(snapshot, '/files')?.enabled;
   if (!released)
     return msg('runtime.entry.releaseUnconfirmed');
   return '';
@@ -103,16 +99,25 @@ export class SingleEntry {
     const provider = command ? undefined : providerFor(defaults);
     const mode = command ? undefined : submission.brief ? 'issue-run' : defaults.runMode;
     const policy = defaults.allocationPolicy ?? 'always-new';
+    let blocked: string | undefined;
     if (policy !== 'always-new') for (const candidate of this.list()) {
       if (!candidate.assignmentAvailable || policy === 'reuse-same-mode'
         && (!defaults.runMode || this.affiliation(candidate.view.id) !== defaults.runMode)) continue;
       try { await candidate.control.fresh(true); } catch { continue; }
-      if (provider && candidate.control.config.observedAgentId !== provider
-        || mode && candidate.control.snapshot.observation?.run_mode !== mode || idleReason(candidate, true)
-        || !candidate.reserve(token)) continue;
+      const { control } = candidate;
+      const { observation, activity } = control.snapshot;
+      if (!control.observationFresh || !observation || candidate.foregroundInteraction
+        || control.commands.sending || control.commands.unresolved || control.brief.busy || control.brief.blocked
+        || provider && control.config.observedAgentId !== provider || mode && observation.run_mode !== mode) continue;
+      // Untargeted commands keep the idle allocation policy without requiring fresh-work admission.
+      if (command ? activity !== 'idle' : observation.execution.fresh_work_eligible !== true) {
+        if (!command) blocked ||= control.freshWorkBlock;
+        continue;
+      }
+      if (!candidate.reserve(token)) continue;
       return { session: candidate, reused: true };
     }
-    if (!location) throw new HubError(msg('runtime.entry.noEligible'));
+    if (!location) throw new HubError(blocked || msg('runtime.entry.noEligible'));
     const placement = runModes.find(candidate => candidate === mode);
     return { ...this.create(location, token, provider, placement, mode), reused: false };
   }

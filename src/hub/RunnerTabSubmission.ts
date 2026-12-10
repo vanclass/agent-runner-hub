@@ -107,7 +107,7 @@ export class RunnerTabSubmission {
   observe() {
     for (const [receipt, submission] of this.receipts) {
       const { selection, restore } = submission;
-      const { state, detail } = this.submissionResult(receipt);
+      const { state, detail } = submissionOutcome(this.control, receipt, this.host.read().view.name);
       this.presentSubmission(receipt);
       if (state === 'pending' || state === 'unknown') {
         if (state === 'unknown' && this.host.read().view.detail === submission.detail && !same(detail, submission.detail)) {
@@ -232,22 +232,11 @@ export class RunnerTabSubmission {
       });
       receipt = await deliver();
     }
-    const { detail } = this.submissionResult(receipt);
+    const { detail } = submissionOutcome(this.control, receipt, this.host.read().view.name);
     this.receipts.set(receipt, { selection, restore, detail });
     this.update({ detail });
     this.observe();
     this.host.changed();
-  }
-
-  private submissionResult(receipt: SubmissionReceipt) {
-    const { state, detail } = submissionOutcome(this.control, receipt, this.host.read().view.name);
-    if (state === 'not-sent')
-      return { state, detail: msg('lifecycle.submissionBlocked', { reason: 'notSent' in receipt
-        ? receipt.submission?.code || msg('runtime.session.inputUnavailable') : detail }) };
-    if (typeof detail === 'object' && (state === 'rejected' || state === 'unknown')
-      && !['work.rejected', 'work.inputRejected', 'work.retained', 'runtime.session.deliveryFailure'].includes(detail.key))
-      return { state, detail: msg('lifecycle.submissionResult', { detail }) };
-    return { state, detail };
   }
 
   private deliversFollowup(observation?: RunnerObservation) {

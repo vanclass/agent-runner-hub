@@ -95,6 +95,35 @@ test('Late presentation retires only its own repeated Work rejection', async ({ 
   await expect(page.locator('.attachment-chip')).toContainText('draft.txt');
 });
 
+test('Terminal not_started retires uncertainty and the same composer sends again', async ({ page }) => {
+  await transport(page, undefined, { work: true, auto: true, workMode: 'dispatch' });
+  await configure(page); await create(page);
+  const browser = testBrowser(page, expect);
+  const { session } = await mountedRunner(browser, 'identity');
+  const input = page.locator('.runner-composer textarea');
+  const cards = page.locator('.runner-output-diagnostic');
+  const code = 'TASK_START_WORKTREE_LOCK_ACQUISITION_FAILED';
+  await input.fill('First instruction'); await input.press('Enter');
+  await expect.poll(() => page.evaluate(id => window.__nativeFixture.sessions.get(id)?.feature.work?.state, session))
+    .toBe('dispatching');
+  const publish = changes => page.evaluate(({ session, changes }) => {
+    const f = window.__nativeFixture, feature = f.sessions.get(session).feature;
+    const work = { ...feature.work, ...changes, event_id: feature.work.event_id + 1 };
+    feature.work = work;
+    feature.observations.set(work.observation_id, work);
+    f.notify(session, 'work.changed', { change: 'updated', work });
+  }, { session, changes });
+  await publish({ state: 'unknown', outcome: 'unknown', admission: 'admitted' });
+  await expect(cards.filter({ hasText: 'Instruction delivery is unconfirmed' })).toHaveCount(1);
+  await publish({ state: 'failed', outcome: 'failed', terminal: true, code, result: { execution_outcome: 'not_started' } });
+  await expect(cards.filter({ hasText: 'Instruction delivery is unconfirmed' })).toHaveCount(0);
+  await expect(cards.filter({ hasText: 'Runner could not start work' })).toContainText(code);
+  await input.fill('Second instruction'); await input.press('Enter');
+  await expect.poll(() => page.evaluate(id => window.__nativeFixture.sessions.get(id).feature.requests
+    .filter(r => r.operation === 'work.submit').map(r => r.instruction), session))
+    .toEqual(['First instruction', 'Second instruction']);
+});
+
 for (const disposition of ['runner_published', 'silent', 'client_required', 'unavailable', null]) {
   test(`Work rejection honors ${disposition} receipt evidence`, async ({ page }) => {
     await transport(page, undefined, { work: true, auto: true, workMode: 'dispatch' });
@@ -311,7 +340,10 @@ for (const mode of ['direct-run', 'pure-direct-run', 'task-run']) test(`active $
   const before = await page.evaluate(async ({ mode, id }) => {
     const f = window.__nativeFixture, session = f.sessions.get(id);
     session.feature.config.current.run_mode = mode;
-    session.control.observation.execution.owned_execution_alive = true;
+    Object.assign(session.control.observation.execution, {
+      owned_execution_alive: true, fresh_work_eligible: false,
+      work_disposition: 'executing', work_blocker: 'execution',
+    });
     f.emit(id, '\x1b[?9001l\x1b[?2004l');
     await f.publish(id);
     return session.feature.config.requests.length;
