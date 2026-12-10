@@ -262,7 +262,9 @@
   },
   "project": {
     "reviewProjectInformation": "Project information",
-    "optionsFor": "Options for {{field}}",
+    "projectType": "Project Type",
+    "projectTypeHelp": "About this project type",
+    "loadOptions": "Load options",
     "enterPath": "Enter path",
     "reviewFields": {
       "enabled": "Enabled",

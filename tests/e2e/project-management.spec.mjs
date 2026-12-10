@@ -27,9 +27,26 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
       'registration.submit', 'registration.back', 'registration.navigate', 'registration.set',
       'operations.list', 'operations.get', 'operations.cancel']
       .map(method => 'project.' + method);
-    const row = (id, label, props = {}) => ({ id, label, kind: 'execute', enabled: true, ...props });
+    const row = (id, label, props = {}) => ({
+      id, label, kind: 'execute', enabled: true, parent_id: null,
+      interaction: props.enabled === false ? 'information' : props.kind === 'navigate' ? 'navigate'
+        : props.kind === 'expand' ? 'disclosure' : 'action', ...props,
+    });
     const settingsFixture = interactive === 'settings-controls';
+    const inventory = { sources: false, ssh: false, 'buildweave:settings': false };
+    const type = id => row('type:' + id, id === 'WebApp' ? 'Web App' : id, {
+      kind: 'project_type_choice', parent_id: 'project_type', choice: id,
+      selected: (values.projectType ?? 'General') === id, description: 'Guidance for ' + id,
+    });
+    const scm = (id, name) => row(id, name, {
+      kind: 'scm_choice', parent_id: 'scm', choice: id, selected: (values.scm ?? 'git') === id,
+    });
     const values = { name: 'Existing', count: 2, flag: false, choice: 'one', folder: 'C:/fixture', pr: '' };
+    const gitText = [
+      ['project.scm.git.repository_name', 'Repository Name', 'repo-default'],
+      ['project.scm.git.root_branch', 'Root Branch', 'main'],
+      ['project.scm.git.default_branch', 'Default Branch', 'main'],
+    ];
     let settingsLocale = 'en', child = false, review = false, pathInput;
     const label = (en, ko) => settingsLocale === 'ko' ? ko : en;
     const field = (id, type, visibleLabel, props = {}) => row(id, visibleLabel, {
@@ -47,10 +64,45 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
       ...(review && { review_id: 'frozen', review: { changes: [{ setting_id: 'name', display_name: 'Name', after: values.name }] },
         review_labels: { name: label('Name', '이름') } }),
       entries: nested === 'publication-only' ? [row('retry_publish', 'Retry publication')] :
+        nested === 'workspace-report' ? [row('scm', 'SCM', { kind: 'expand', expanded: false }),
+          row('child', 'Report', { kind: 'navigate', parent_id: 'scm' })] :
         review ? [row('apply', 'Apply')] : pathInput ? [] : [
-        row('group', 'Group', { kind: 'expand', expanded: true }),
+        row('project_type', 'Project Type', { kind: 'expand' }), ...['General', 'Unity', 'Chrome Extension', 'WebApp'].map(type),
+        row('scm', 'SCM', { kind: 'expand', field: { id: 'scm', type: 'string', value: values.scm ?? 'git' } }),
+        scm('git', 'Git'), scm('svn', 'SVN'), scm('perforce', 'Perforce'),
+        row('buildweave:settings', 'BuildWeave', { kind: 'expand',
+          ...(!inventory['buildweave:settings'] && { acquire_action_id: 'buildweave:settings' }) }),
+        row('buildweave-config', 'BuildWeave configuration', { parent_id: 'buildweave:settings' }),
+        ...(inventory['buildweave:settings'] ? [row('br:open', 'Launch BuildWeave', { parent_id: 'buildweave:settings' })] : []),
+        row('group', 'Group', { kind: 'expand', expanded: !values.flag }),
         field('name', 'string', label('Name', '이름')), field('count', 'integer', 'Count'),
+        ...gitText.flatMap(([id, label, initial]) => [
+          row(id, label, { kind: 'git_inline_group', interaction: 'disclosure', expanded: false,
+            field: { id, type: 'string', value: values[id] ?? initial, editable: true, continuation: 'settings.set' } }),
+          row(id + '::direct', 'Direct input', { kind: 'git_inline_child', parent_id: id }),
+          row(id + '::main', 'main', { kind: 'git_inline_child', parent_id: id }),
+        ]),
         field('flag', 'boolean', 'Enabled', { kind: 'toggle' }),
+        row('radio-off', 'Off', { parent_id: 'group', selected: !values.radio }),
+        row('radio-on', 'On', { parent_id: 'group', selected: !!values.radio }),
+        ...(values.flag ? [row('dependent', 'Dependent control', { parent_id: 'group' })] : []),
+        ...[['sources', 'Credential sources'], ['ssh', 'SSH candidates']].flatMap(([id, title]) => [
+          row(id, title, { kind: 'expand', parent_id: 'group', expanded: false,
+            interaction: inventory[id] ? 'disclosure' : 'acquire',
+            validation: { state: inventory[id] ? 'success' : 'unperformed' } }),
+          ...(inventory[id] ? [row(id + '-choice', title + ' option', { parent_id: id })] : []),
+        ]),
+        row('project.git.github_token', 'Git credentials', { kind: 'expand',
+          validation: { state: values.flag ? 'success' : 'unperformed' } }),
+        row('git_creation_permission', values.flag ? 'GitHub might reject creation' : 'Permission has not been validated',
+          { parent_id: 'project.git.github_token', kind: 'status', enabled: false }),
+        row('project.git.github_owner', 'Git account', { kind: 'expand',
+          validation: { state: values.flag ? 'empty' : 'unperformed' } }),
+        row('git_organizations_limited', 'No organization candidates',
+          { parent_id: 'project.git.github_owner', kind: 'status', enabled: false }),
+        row('git_authenticated_account', 'Selected account: fixture', { parent_id: 'project.git.github_owner',
+          kind: 'status', enabled: false }),
+        row('add-credential', 'Add credential', { parent_id: 'project.git.github_token', validation: { state: 'required_action' } }),
         field('choice', 'string', 'Choice', { kind: 'choice', field: { value: values.choice, choices: ['one', 'two'] } }),
         row('child', 'Open child', { kind: 'navigate', parent_id: 'name' }),
         field('folder', 'string', 'Folder', { kind: 'browse', selection: pick('directory', 'folder') }),
@@ -215,6 +267,13 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
             values[params.field_id] = params.value;
           }
           if (method === 'settings.invoke' && params.action_id === 'child') child = true;
+          if (method === 'settings.invoke') {
+            const id = params.action_id;
+            if (Object.hasOwn(inventory, id)) inventory[id] = true;
+            if (id.startsWith('type:')) values.projectType = id.slice(5);
+            if (id === 'git' || id === 'svn') values.scm = id;
+            if (id === 'radio-on' || id === 'radio-off') values.radio = id === 'radio-on';
+          }
           if (method === 'settings.invoke' && params.action_id === 'direct_file') pathInput = {
             kind: 'input', types: ['string'], continuation: 'settings.submit', setting_id: 'credential', prompt: 'Credential path',
           };
@@ -382,6 +441,9 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
                 });
                 view = { ...view, entries: view.entries.map(entry => entry.id === params.action_id
                   ? { ...entry, field: { ...entry.field, value: params.value } } : entry) };
+              } else if (params.action_id?.startsWith('type:')) {
+                view = { ...view, entries: view.entries.map(entry => entry.kind === 'project_type'
+                  ? { ...entry, selected: entry.id === params.action_id } : entry) };
               } else if (params.action_id === '__folder_path__') {
                 view = { ...view, screen: 'link_existing_scalar', entries: [], user_action: { kind: 'input',
                   continuation: 'registration.submit', types: ['string'], setting_id: '__project_folder__' } };
@@ -392,11 +454,20 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
                 const entries = returning ? [row('__folder_path__', 'Folder path', { kind: 'path_action',
                   field: { id: '__project_folder__', type: 'string', editable: true, value: 'accepted-folder' } })]
                   : [row('continue', 'Continue')];
+                if (interactive === 'link-wizard' && phaseIndex === 2) {
+                  entries.splice(0, entries.length, ...['git', 'svn', 'perforce'].map(id =>
+                    row('scm:' + id, id === 'git' ? 'Git' : id.toUpperCase(), {
+                      kind: 'scm', enabled: id !== 'perforce', selected: id === 'git', choice: id,
+                      field: { id: 'scm', type: 'string', value: 'git' },
+                    })));
+                }
                 if (interactive === 'new-wizard' && phaseIndex === 1) {
+                  entries.unshift(...['General', 'Unity', 'Chrome Extension', 'WebApp'].map(id =>
+                    ({ ...type(id), kind: 'project_type', parent_id: null })));
                   entries.unshift(row('option', 'Example option', { kind: 'toggle', field: {
                     id: 'option', type: 'boolean', editable: true, value: false, continuation: 'registration.set',
                   } }));
-                  entries.unshift(row('profile', 'Profile', { kind: 'status' }),
+                  entries.unshift(row('profile', 'Profile', { kind: 'expand', expanded: true }),
                     row('limits', 'Limits', { parent_id: 'profile', kind: 'status' }),
                     row('count', 'Count: 4', {
                       kind: 'scalar', parent_id: 'limits', semantic_label: 'Count',
@@ -679,9 +750,14 @@ test('inline information retains staged edits and resumes after the rejected fie
   const next = page.getByRole('button', { name: 'Continue', exact: true });
   await expect(organization).toHaveValue('');
   await name.pressSequentially('/invalid');
-  await expect(product).toHaveAttribute('placeholder', '/invalid');
+  await expect(product).toHaveValue('/invalid');
+  await name.fill('Temporary name');
+  await expect(product).toHaveValue('Temporary name');
+  await name.fill('/invalid');
+  await expect(product).toHaveValue('/invalid');
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
   await page.evaluate(() => navigator.clipboard.writeText('Temporary display'));
+  await product.press('Control+a');
   await product.press('Control+v');
   await expect(product).toHaveValue('Temporary display');
   await product.press('Control+a');
@@ -727,6 +803,23 @@ test('inline information stops when the updated view does not match the terminal
   expect(values).toEqual(['uncertain']);
 });
 
+test('submits the mirrored Product Display Name as an actual value', async ({ page }) => {
+  await openManagement(page, 'inline-information');
+  await show(page, 'new');
+  const name = page.getByRole('textbox', { name: 'Project Name', exact: true });
+  const product = page.getByRole('textbox', { name: 'Product Display Name' });
+  await name.fill('Initial');
+  await expect(product).toHaveValue('Initial');
+  await name.fill('Renamed');
+  await expect(product).toHaveValue('Renamed');
+  await page.getByRole('textbox', { name: 'Organization Name' }).fill('Fixture');
+  await page.getByRole('button', { name: 'Continue', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Project Type' })).toBeVisible();
+  const values = await page.evaluate(() => window.managementFixture.requests.filter(([method]) =>
+    method === 'registration.submit').map(([, params]) => params.value));
+  expect(values).toEqual(['Renamed', 'Renamed', 'Fixture']);
+});
+
 for (const kind of ['new', 'link']) {
   test(kind + ' wizard navigates directly in both directions between visited phases', async ({ page }) => {
     await openManagement(page, kind + '-wizard');
@@ -760,6 +853,15 @@ for (const kind of ['new', 'link']) {
     ]);
     expect(await page.evaluate(() => window.managementFixture.requests.filter(([method]) =>
       method === 'registration.open').length)).toBe(1);
+    if (kind === 'link') {
+      await expect(page.getByRole('combobox', { name: 'Source control' })).toHaveValue('scm:git');
+      await page.getByRole('button', { name: 'Continue', exact: true }).click();
+      await expect(steps.nth(3)).toHaveAttribute('aria-current', 'step');
+      expect(await page.evaluate(() => window.managementFixture.requests.filter(([method]) =>
+        method === 'registration.invoke').at(-1))).toEqual([
+        'registration.invoke', { draft_id: 'draft', interaction_id: 'step-4', action_id: 'scm:git' },
+      ]);
+    }
   });
 }
 
@@ -777,6 +879,27 @@ test('assigns a projected registration field with its typed continuation', async
   ]);
 });
 
+test('uses the current New Project Type choice and presents help locally', async ({ page }) => {
+  await openManagement(page, 'new-wizard');
+  await show(page, 'new');
+  await page.getByRole('button', { name: 'Continue', exact: true }).click();
+  const type = page.getByRole('combobox', { name: 'Project Type' });
+  await expect(type.getByRole('option')).toHaveCount(4);
+  await type.selectOption('type:WebApp');
+  await expect(type).toHaveValue('type:WebApp');
+  const requests = () => page.evaluate(() => window.managementFixture.requests.filter(([method]) =>
+    method === 'registration.invoke'));
+  const emitted = await requests();
+  expect(emitted.at(-1)).toEqual([
+    'registration.invoke', { draft_id: 'draft', interaction_id: 'step-1', action_id: 'type:WebApp' },
+  ]);
+  const help = page.getByRole('button', { name: 'About this project type' });
+  await help.click();
+  await page.getByRole('button', { name: 'Guidance for WebApp' }).click();
+  await expect(help).toHaveAttribute('aria-expanded', 'false');
+  expect(await requests()).toEqual(emitted);
+});
+
 test('stages a nested numeric setting and submits it before sidebar navigation', async ({ page }) => {
   await openManagement(page, 'new-wizard');
   await show(page, 'new');
@@ -785,6 +908,13 @@ test('stages a nested numeric setting and submits it before sidebar navigation',
   await expect(count).toHaveValue('4');
   await expect(page.locator('[data-entry-id="count"]')).toHaveAttribute('data-depth', '2');
   await count.fill('12');
+  const profile = page.getByRole('button', { name: 'Profile' });
+  const before = await page.evaluate(() => window.managementFixture.requests.length);
+  await profile.click();
+  await expect(count).toHaveCount(0);
+  await profile.click();
+  await expect(count).toHaveValue('12');
+  expect(await page.evaluate(() => window.managementFixture.requests.length)).toBe(before);
   const requests = () => page.evaluate(() => window.managementFixture.requests.filter(([method]) =>
     ['registration.set', 'registration.navigate'].includes(method)));
   expect(await requests()).toHaveLength(0);
@@ -1095,6 +1225,97 @@ test('edits direct Settings fields and preserves the draft and Review across lan
   expect(calls.find(call => call.method === 'settings.apply')).toMatchObject({ workerId: 2, params: { review_id: 'frozen' } });
 });
 
+test('Settings disclosures and help reuse the current view without Runner requests', async ({ page }) => {
+  await openManagement(page, 'settings-controls');
+  await page.getByRole('button', { name: 'Game', exact: true }).click();
+  const group = page.getByRole('button', { name: 'Group', exact: true });
+  const requests = () => page.evaluate(() => window.managementFixture.requests.length);
+  const name = page.getByRole('textbox', { name: 'Name', exact: true });
+  await name.fill('Staged name');
+  const initial = await requests();
+  await page.getByRole('button', { name: 'Git credentials' }).click();
+  await page.getByRole('button', { name: 'Git account' }).click();
+  await expect(page.getByText('Permission has not been validated')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Add credential' })).toBeVisible();
+  for (let i = 0; i < 4; i++) await group.click();
+  await expect(name).toHaveValue('Staged name');
+  const help = page.getByRole('button', { name: 'About this project type' });
+  await help.click();
+  await page.getByRole('button', { name: 'Guidance for General' }).click();
+  await help.click();
+  await page.getByRole('heading', { name: /Settings.*Game/ }).click();
+  await expect(help).toHaveAttribute('aria-expanded', 'false');
+  expect(await requests()).toBe(initial);
+
+  for (const label of ['Credential sources', 'SSH candidates']) {
+    const inventory = page.getByRole('button', { name: label, exact: true });
+    const before = await requests();
+    await inventory.click();
+    await expect(page.getByRole('button', { name: label + ' option' })).toBeVisible();
+    expect(await requests()).toBe(before + 1);
+    await inventory.click();
+    await inventory.click();
+    expect(await requests()).toBe(before + 1);
+  }
+  await page.getByRole('checkbox', { name: 'Enabled' }).check();
+  await expect(page.getByRole('button', { name: 'Dependent control' })).toBeVisible();
+  await expect(page.getByText('GitHub might reject creation')).toHaveCount(0);
+  await expect(page.getByText('No organization candidates')).toHaveCount(0);
+  await expect(page.getByText('Selected account: fixture')).toBeVisible();
+  await page.getByRole('radio', { name: 'On', exact: true }).check();
+  await expect(group).toHaveAttribute('aria-expanded', 'true');
+  await page.getByRole('combobox', { name: 'Project Type' }).selectOption('type:WebApp');
+  await page.getByRole('combobox', { name: 'SCM' }).selectOption('svn');
+  await expect(page.getByRole('combobox', { name: 'SCM' })).toHaveValue('svn');
+  await expect(page.getByRole('option', { name: 'Perforce' })).toHaveCount(0);
+  expect(await requests()).toBe(initial + 6);
+  await page.getByRole('button', { name: 'BuildWeave', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'BuildWeave configuration' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Launch BuildWeave' })).toHaveCount(0);
+  expect(await requests()).toBe(initial + 6);
+  await page.getByRole('button', { name: 'Load options', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Launch BuildWeave' })).toBeVisible();
+  expect(await requests()).toBe(initial + 7);
+});
+
+test('keeps Workspace SCM as a disclosure for its separate Report destination', async ({ page }) => {
+  await openManagement(page, 'settings-controls', false, undefined, [], false, 'workspace-report');
+  await page.getByRole('button', { name: 'Workspace', exact: true }).click();
+  const scm = page.getByRole('button', { name: 'SCM', exact: true });
+  const effects = () => page.evaluate(() => window.managementFixture.requests.filter(([method]) =>
+    method === 'settings.invoke'));
+  await scm.click();
+  await expect(page.getByRole('button', { name: 'Report', exact: true })).toBeVisible();
+  expect(await effects()).toEqual([]);
+  await page.getByRole('button', { name: 'Report', exact: true }).click();
+  await expect.poll(effects).toEqual([['settings.invoke', { draft_id: 'settings', action_id: 'child' }]]);
+});
+
+test('sets repository and branch text once per edit without opening scalar disclosures', async ({ page }) => {
+  await openManagement(page, 'settings-controls');
+  await page.getByRole('button', { name: 'Game', exact: true }).click();
+  const fields = [
+    ['Repository Name', 'repository_name', 'repo-default', 'my-repository'],
+    ['Root Branch', 'root_branch', 'main', 'trunk'],
+    ['Default Branch', 'default_branch', 'main', 'develop'],
+  ];
+  for (const [label, id, initial, value] of fields) {
+    const input = page.getByRole('textbox', { name: label, exact: true });
+    await expect(input).toHaveValue(initial);
+    await input.fill(value);
+    await input.press('Enter');
+    const row = page.locator('[data-entry-id="project.scm.git.' + id + '"]');
+    await expect(row.getByRole('button', { name: 'Submit' })).toBeDisabled();
+    await expect(row.locator('button[aria-expanded]')).toHaveCount(0);
+  }
+  const calls = await page.evaluate(() => window.managementFixture.requests.filter(([method]) =>
+    ['settings.invoke', 'settings.set'].includes(method)));
+  expect(calls).toEqual(fields.map(([, id, , value]) => ['settings.set', {
+    draft_id: 'settings', field_id: 'project.scm.git.' + id, value,
+  }]));
+  await expect(page.getByRole('button', { name: 'Browse for PR document', exact: true })).toBeVisible();
+});
+
 test('uses the Settings pickers on the originating Worker and restores focus at narrow width', async ({ page }) => {
   await page.setViewportSize({ width: 470, height: 680 });
   await openManagement(page, 'settings-controls');
@@ -1137,14 +1358,14 @@ test('keeps Runner field metadata and reloads current order once after a baselin
   const game = page.getByRole('button', { name: 'Game', exact: true });
   await game.click();
   const setting = page.locator('[data-entry-id="child"]');
-  await expect(page.getByRole('button', { name: 'Project Type' })).toBeEnabled();
+  await expect(page.getByRole('combobox', { name: 'Project Type' })).toBeDisabled();
   await expect(setting).not.toContainText('Value type');
   await expect(setting).toContainText('Parent setting: parent');
   await expect(setting).toContainText('Requires: required');
   await expect(setting).toContainText('Conflicts with: conflicting');
   await expect(setting).toContainText('Only one option');
   await expect(setting).toContainText('during creation only');
-  await expect(setting.getByRole('button')).toBeDisabled();
+  await expect(setting.getByRole('checkbox')).toBeDisabled();
   await game.press('Alt+ArrowDown');
   await expect(page.locator('.management-projects li')).toHaveText(['Renamed', 'Workspace', 'Other']);
   await expect(page.locator('.management-projects [aria-current]')).toHaveText('Renamed');

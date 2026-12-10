@@ -8,27 +8,12 @@ import type { RegistrationEdit, RegistrationEntryPoint } from './useProjectRegis
 import type { useRegistrationInformation } from './useRegistrationInformation';
 import { useNativePathPicker } from './useNativePathPicker';
 import { submitRegistrationPath, supportsRegistrationPath } from './registrationPath';
+import { actionableValidation, disclosure, entryLabel, ProjectDisclosure, ProjectSelection,
+  useProjectPresentation } from './ProjectEntryPresentation';
 
 export const registrationLabels: Record<RegistrationEntryPoint, MessageKey> = {
   new: 'project.newProject', link: 'project.linkProject', reconnect: 'project.reconnectProject', unlink: 'project.unlinkProject',
 };
-
-function radioGroup(entry: SettingsEntry) {
-  if (entry.selected != null || entry.field?.id === 'scm') return entry.parent_id ?? entry.field?.id;
-}
-
-function groupEntries(entries: SettingsEntry[]) {
-  const groups = new Map<string, SettingsEntry[]>();
-  return entries.flatMap(entry => {
-    const group = radioGroup(entry);
-    if (!group) return [{ group, rows: [entry] }];
-    const existing = groups.get(group);
-    if (existing) { existing.push(entry); return []; }
-    const rows = [entry];
-    groups.set(group, rows);
-    return [{ group, rows }];
-  });
-}
 
 const scalarControl = '.management-input :is(input, textarea, select, button[type="submit"]):enabled';
 const inlineControl = '.project-field input:enabled';
@@ -41,16 +26,15 @@ function RegistrationEntry({ entry, disabled, invoke, set, directPath }: {
   const { t } = useHubTranslation();
   const path = entry.id === '__folder_path__';
   const value = entry.boolean_value ?? entry.field?.value;
-  const radio = entry.selected != null || entry.field?.id === 'scm';
+  const radio = entry.selected != null;
   const toggle = (entry.kind === 'toggle' || entry.kind === 'disabled') && typeof value === 'boolean';
-  const expanded = entry.expanded ?? undefined;
-  const label = path ? t('project.folderStep') : entry.semantic_label || entry.label;
+  const label = path ? t('project.folderStep') : entryLabel(entry);
   const choices = entry.kind === 'choice' && set ? entry.field?.choices : undefined;
   return <>
     {radio || toggle ? <label className="project-choice">
       <ChoiceInput type={radio ? 'radio' : 'checkbox'} checked={radio ? !!entry.selected : value === true}
-        name={radioGroup(entry)}
-        disabled={disabled} onClick={entry.kind === 'scm' && entry.selected ? invoke : undefined}
+        name={entry.parent_id ?? undefined}
+        disabled={disabled}
         onSelect={checked => toggle && set ? set(checked) : invoke()} />{label}
     </label> : choices?.length ? <label className="project-choice">{label}
       <select disabled={disabled} value={choices.findIndex(choice => JSON.stringify(choice) === JSON.stringify(value))}
@@ -58,18 +42,16 @@ function RegistrationEntry({ entry, disabled, invoke, set, directPath }: {
         <option value={-1} disabled>{entry.state_text || '—'}</option>
         {choices.map((choice, index) => <option key={index} value={index}>{String(choice)}</option>)}
       </select>
-    </label> : entry.kind === 'status' && expanded == null ? <strong>{label}</strong>
-      : <button type="button" disabled={disabled} aria-expanded={expanded} onClick={invoke}>
-        {expanded == null ? label : <><span aria-hidden="true">{expanded ? '▾' : '▸'} </span>{label.replace(/^[▸▾]\s*/, '')}</>}
-      </button>}
+    </label> : entry.interaction === 'information' ? <strong>{label}</strong>
+      : <button type="button" disabled={disabled} onClick={invoke}>{label}</button>}
     {directPath && <button type="button" disabled={disabled} onClick={directPath}>{t('project.enterPath')}</button>}
   </>;
 }
 
-function InlineField({ field, information, active, browse, pickerPending, onChange, onSubmit, disclosure }: {
+function InlineField({ field, information, active, browse, pickerPending, onChange, onSubmit }: {
   field: ReturnType<typeof useRegistrationInformation>['fields'][number];
   information: ReturnType<typeof useRegistrationInformation>; active: boolean; browse?: () => void;
-  pickerPending: boolean; onChange: (value: string) => void; onSubmit: () => void; disclosure?: () => void;
+  pickerPending: boolean; onChange: (value: string) => void; onSubmit: () => void;
 }) {
   const { t } = useHubTranslation();
   const id = useId();
@@ -87,7 +69,6 @@ function InlineField({ field, information, active, browse, pickerPending, onChan
   return <div className="project-field">
       <label htmlFor={id}>{label}</label>
       <div><ScalarInput inputRef={input} id={id} type={field.type} value={field.value} disabled={disabled}
-        placeholder={field.id === information.productId ? information.projectName : undefined}
         aria-invalid={issue && !issue.unverified ? true : undefined} aria-describedby={issue ? id + '-issue' : undefined}
         onValue={onChange}
         onKeyDown={event => {
@@ -95,9 +76,6 @@ function InlineField({ field, information, active, browse, pickerPending, onChan
           event.preventDefault();
           if (canSubmit && field.changed) onSubmit();
         }} />
-        {disclosure && <button type="button" disabled={disabled} aria-expanded={field.entry.expanded ?? undefined}
-          aria-label={t('project.optionsFor', { field: label })} onClick={disclosure}>
-          {field.entry.expanded ? '▾' : '▸'}</button>}
         {browse && <button type="button" disabled={disabled || pickerPending} aria-busy={pickerPending}
           onClick={browse}>{t(field.id === information.folderId ? 'project.browseFolder' : 'directory.browse')}</button>}
         {!field.label && field.changed && <button type="button" disabled={!canSubmit}
@@ -221,6 +199,8 @@ export function ProjectRegistrationView({ view: page, entryPoint, title, active,
     (!!view.directory && !information.fields.length)) &&
     !view.entries.some(entry => entry.kind === 'back' && entry.enabled);
   const visibleEntries = pathPage?.entries ?? information.visibleEntries;
+  const presentation = useProjectPresentation(information.pendingInline ? view.phase ?? view.screen : view.screen, visibleEntries);
+  const acquire = (id: string) => void editAndRestore('registration.invoke', { action_id: id });
   const recovery = view.screen === 'registration_recovery' ? view.recovery_inventory : undefined;
 
   return <section ref={section} className="management-registration" aria-busy={page.busy || information.working || !!pathPage}
@@ -236,7 +216,8 @@ export function ProjectRegistrationView({ view: page, entryPoint, title, active,
     {picker.error && <p role="alert">{t('project.pickPathFailed', { reason: tr(picker.error) })}</p>}
     {entryPoint === 'new' && action?.kind === 'input' && view.directory &&
       <p>{t('project.directory')} · {view.directory}</p>}
-    {!fieldFeedback && !view.diagnostic && view.guidance && <p role="status">{view.guidance}</p>}
+    {!fieldFeedback && !view.diagnostic && view.guidance && actionableValidation(view.validation) &&
+      <p role="status">{view.guidance}</p>}
     {view.diagnostic && <DiagnosticDetails diagnostic={view.diagnostic} />}
     {view.presentation_diagnostic && <DiagnosticDetails diagnostic={view.presentation_diagnostic} />}
     {recovery?.diagnostics.map(({ diagnostic }, index) =>
@@ -270,8 +251,7 @@ export function ProjectRegistrationView({ view: page, entryPoint, title, active,
       event.preventDefault();
       if (information.canContinue) void information.submitInformation();
     }}>
-    {!!visibleEntries.length && <ul className="management-entries">{groupEntries(visibleEntries).map(({ group, rows }) => {
-      const controls = rows.map(entry => {
+    {!!presentation.rows.length && <ul className="management-entries">{presentation.rows.map(({ entry, select }) => {
       const direct = entry.id === 'direct_file' && visibleEntries.some(row => row.id === 'browse_files' &&
         row.enabled && supportsRegistrationPath(row.selection));
       const selection = direct ? undefined : entry.selection;
@@ -279,11 +259,7 @@ export function ProjectRegistrationView({ view: page, entryPoint, title, active,
       const scalar = information.fields.find(row => row.entry.id === entry.id);
       const canSet = fieldEdit && field?.continuation === 'registration.set';
       function applyEntry(method: string, params: Record<string, unknown>) {
-        const hidesChildren = entry.expanded === true && !scalar;
-        const replacesScalar = entry.kind === 'git_inline_child' &&
-          information.fields.some(row => row.entry.id === entry.parent_id);
-        const changesChoices = ['choice', 'toggle', 'scm', 'exclusive_choice', 'project_type'].includes(entry.kind);
-        if (information.hasEdits && !action && (hidesChildren || replacesScalar || changesChoices)) {
+        if (information.hasEdits && !action) {
           void information.submitInformation(undefined, undefined, { method, params });
         } else void editAndRestore(method, params);
       }
@@ -291,7 +267,9 @@ export function ProjectRegistrationView({ view: page, entryPoint, title, active,
         applyEntry('registration.set', { action_id: entry.id, value }) : undefined;
       const invoke = () => {
         if (set && entry.choice != null) { set(entry.choice); return; }
-        applyEntry('registration.invoke', { action_id: entry.id });
+        const params = { action_id: entry.id };
+        if (entry.selected != null) applyEntry('registration.invoke', params);
+        else void editAndRestore('registration.invoke', params);
       };
       const depth = hierarchyDepth(entry, visibleEntries);
       const id = scalar?.id ?? entry.id;
@@ -301,32 +279,36 @@ export function ProjectRegistrationView({ view: page, entryPoint, title, active,
       return <li key={entry.registration_id ? JSON.stringify([id, entry.registration_id]) : id}
         className="management-entry project-registration-entry" data-entry-id={id} data-kind={entry.kind}
         data-depth={depth} style={{ '--settings-depth': depth } as CSSProperties}>
-        {scalar ? <InlineField field={scalar} information={information} active={active} pickerPending={picker.pending}
-          disclosure={entry.kind === 'git_inline_group' && !information.pendingInline ? invoke : undefined}
+        {select ? <>
+          <ProjectSelection select={select} disabled={locked || information.pendingInline}
+            invoke={choice => applyEntry('registration.invoke', { action_id: choice.id })}
+            set={fieldEdit ? (control, value) => applyEntry('registration.set', { action_id: control.id, value }) : undefined} />
+          {select.group === 'scm' && view.screen === 'link_existing_scm' && !view.entries.some(row => row.id === 'continue') &&
+            <button type="button" disabled={locked || !select.selected?.enabled}
+              onClick={() => select.selected && applyEntry('registration.invoke', { action_id: select.selected.id })}>
+              {t('project.continueRegistration')}
+            </button>}
+        </>
+          : scalar ? <InlineField field={scalar} information={information} active={active} pickerPending={picker.pending}
           browse={supportsRegistrationPath(selection) ? () => void browse(selection, id, true) : undefined}
           onSubmit={() => void submitField(id)}
           onChange={value => { picker.invalidate(); information.change(id, value); }} />
+          : disclosure(entry) ? <ProjectDisclosure entry={entry} open={presentation.opened(entry)}
+            disabled={rowDisabled} toggle={() => presentation.toggle(entry, acquire)} acquire={acquire} />
           : <RegistrationEntry entry={entry}
             disabled={rowDisabled || (!!selection && (picker.pending || !supportsRegistrationPath(selection)))}
             set={set} invoke={selection ? () => void browse(selection, id) : invoke}
             directPath={entry.kind === 'data_sheet' && supportsRegistrationPath(selection) &&
               selection.invoke_actions.includes(entry.id) ? invoke : undefined} />}
-        {entry.state_text && (!scalar || !entry.enabled) && <small>{entry.state_text}</small>}
-        {entry.description && <small>{entry.description}</small>}
-        {!entry.enabled && !entry.state_text && !entry.description && entry.semantic_label &&
+        {!select && entry.state_text && (!scalar || !entry.enabled) && <small>{entry.state_text}</small>}
+        {!select && entry.description && <small>{entry.description}</small>}
+        {!select && !entry.enabled && !entry.state_text && !entry.description && entry.semantic_label &&
           entry.semantic_label !== entry.label && <small>{entry.label}</small>}
         {field?.dependencies && <SettingDependencies dependencies={field.dependencies} label={id => {
           const projected = visibleEntries.find(row => row.field?.id === id || row.id === id);
           return projected?.semantic_label || projected?.label || id;
         }} />}
       </li>;
-      });
-      const parent = visibleEntries.find(entry => entry.id === group);
-      return group ? <li className="registration-choice-group" key={'group:' + group}>
-        <fieldset><legend className="registration-choice-legend">
-          {parent?.semantic_label || parent?.label || (group === 'scm' ? t('project.reviewFields.scm') : title ?? t('project.registration'))}
-        </legend><ul className="management-entries">{controls}</ul></fieldset>
-      </li> : controls;
     })}</ul>}
       {information.advanceIssue && <p role="status">{t('project.completeRegistrationInformation')}</p>}
       {information.showContinue && <div data-entry-id="continue"><button type="submit" disabled={!information.canContinue}>

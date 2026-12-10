@@ -5,6 +5,7 @@ import type { RegistrationView } from './projectManagement';
 import type { RegistrationEdit, RegistrationEntryPoint } from './useProjectRegistration';
 import { registrationDestination, useRegistrationInformation } from './useRegistrationInformation';
 import { asRecord } from './projectManagementResults';
+import { actionableValidation } from './ProjectEntryPresentation';
 
 export function ProjectRegistrationScreen({ kind, view, active, disabled, navigate, fieldEdit, edit, isCurrent,
   refresh, returnToManagement, startAnother, windowGeneration }: {
@@ -53,7 +54,8 @@ export function ProjectRegistrationScreen({ kind, view, active, disabled, naviga
       </button>}
       {view.unavailable && <p role="alert">{t('project.registrationUnavailable')}</p>}
       {page.intent === 'reconnect' && page.operation === 'reconnect' && !page.closed && !page.review &&
-        (page.diagnostic || page.guidance) && <p role="status">{t('project.reconnectTargetGuidance')}</p>}
+        (page.diagnostic || page.guidance && actionableValidation(page.validation)) &&
+        <p role="status">{t('project.reconnectTargetGuidance')}</p>}
       {asRecord(page.review).recovered_pending === true && <p role="status">{t('project.pendingLinkReview')}</p>}
       {page.restoredEntry && <p role="status">{t('project.recovery')} · {page.restoredEntry.label}</p>}
       {refresh && (page.refresh_available || page.recovery_projection_unavailable) && !view.unavailable &&

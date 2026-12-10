@@ -84,3 +84,21 @@
   border-left: 1px solid var(--muted); }
 .management-log-body time { margin-inline-end: .8em; color: var(--muted); }
 .management-log-body li[data-event='checkpoint'] { color: var(--accent); }
+.project-selection {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: .4rem;
+  flex-wrap: wrap;
+}
+
+.project-selection .project-type-help-content {
+  position: absolute;
+  z-index: 2;
+  inset-inline-start: 0;
+  top: calc(100% + .25rem);
+  width: min(19rem, 100%);
+  max-width: none;
+  white-space: normal;
+  text-align: start;
+}

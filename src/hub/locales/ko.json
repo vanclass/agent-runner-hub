@@ -262,7 +262,9 @@
   },
   "project": {
     "reviewProjectInformation": "프로젝트 정보",
-    "optionsFor": "{{field}} 옵션",
+    "projectType": "프로젝트 유형",
+    "projectTypeHelp": "프로젝트 유형 도움말",
+    "loadOptions": "옵션 불러오기",
     "enterPath": "경로 입력",
     "reviewFields": {
       "enabled": "사용",

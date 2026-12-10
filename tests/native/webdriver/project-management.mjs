@@ -764,6 +764,7 @@ async function exerciseBuildWeave(browser) {
   await waitForSettings(browser, () => hub.dom.state(entry('domain:Add-ons') + ' button'), 'Add-ons did not load');
   await choose('domain:Add-ons');
   await choose('buildweave:settings');
+  await hub.dom.click(entry('buildweave:settings') + ' button:not([aria-expanded]):enabled');
   await hub.wait(() => hub.dom.state(launch), 'BuildWeave launcher is unavailable');
   await hub.dom.click(launch);
   await hub.wait(() => hub.dom.state(cancel), 'Runner did not advertise BuildWeave cancellation');
@@ -1045,16 +1046,20 @@ export function projectManagementCase(installed, isolated = true, partial = fals
         assert.equal(await browser.execute(selector => [...document.querySelectorAll(selector + ' button')]
           .some(button => /^(Create Folder|Previous Menu)$/.test(button.textContent)), registration), false);
         await name.addValue('fresh-project');
-        assert.equal(await product.getValue(), '');
-        assert.equal(await product.getAttribute('placeholder'), 'fresh-project');
-        await product.addValue('First Title');
+        assert.equal(await product.getValue(), 'fresh-project');
+        await name.addValue('-renamed');
+        assert.equal(await product.getValue(), 'fresh-project-renamed');
+        await product.addValue('\uE009a\uE000First Title');
+        assert.equal(await product.getValue(), 'First Title');
+        await name.addValue('-again');
         assert.equal(await product.getValue(), 'First Title');
         await product.addValue('\uE009a\uE000Replacement');
         assert.equal(await product.getValue(), 'Replacement');
         await product.addValue('\uE009a\uE000\uE017');
         assert.equal(await product.getValue(), '');
-        assert.equal(await product.getAttribute('placeholder'), 'fresh-project');
-        return { product: 'Typed, replaced and cleared in Windows WebView2', fallback: 'fresh-project' };
+        await name.addValue('-final');
+        assert.equal(await product.getValue(), '');
+        return { product: 'Default, synchronization, replacement and explicit clearing in Windows WebView2' };
       }
       const registrationView = async () => {
         const draft = await browser.execute(selector => document.querySelector(selector).dataset.registrationDraft, registration);
@@ -1096,9 +1101,14 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       const selectRegistration = (id, hide, outcome) =>
         registrationStep(registration + ' ' + entry(id) + ' :is(button, input[type="radio"], input[type="checkbox"])', hide, outcome);
       async function showOptions(id) {
-        const row = (await registrationView()).entries.find(entry => entry.id === id);
-        assert.equal(typeof row?.expanded, 'boolean', 'Runner did not project disclosure for ' + id);
-        if (!row.expanded) await selectRegistration(id);
+        const selector = registration + ' ' + entry(id) + ' button[aria-expanded]';
+        const button = await browser.$(selector);
+        if (await button.getAttribute('aria-expanded') === 'false') {
+          const before = await browser.execute(() => window.projectProbe.requests.length);
+          await click(selector);
+          assert.equal(await button.getAttribute('aria-expanded'), 'true');
+          assert.equal(await browser.execute(() => window.projectProbe.requests.length), before);
+        }
       }
       async function registrationInput(id, value) {
         const view = await selectRegistration(id);
@@ -1170,6 +1180,16 @@ export function projectManagementCase(installed, isolated = true, partial = fals
           incompleteDiscovery: true, freshPage: fresh.screen, nameDiagnostic: rejected.diagnostic.failure_code };
       }
       const field = id => registration + ' ' + entry(id) + ' input';
+      const typeSelect = registration + ' [data-entry-id^="type:"] select';
+      async function selectType(id) {
+        const previous = await registrationView();
+        if (await (await browser.$(typeSelect)).getValue() === id) return;
+        await hub.dom.changeValue(typeSelect, id);
+        await waitForSettings(browser, async () => {
+          const next = await registrationView();
+          return next.interaction_id !== previous.interaction_id && next.entries.some(row => row.id === id && row.selected);
+        }, 'Project Type selection ' + id);
+      }
       const phaseButton = id => '.project-wizard:not([hidden]) [data-phase=' + JSON.stringify(id) + ']';
       async function typeField(id, value) {
         const input = await browser.$(field(id));
@@ -1351,14 +1371,13 @@ export function projectManagementCase(installed, isolated = true, partial = fals
         await typeField(company, 'Fixture Co');
         await typeField('__project_folder__', folder);
         await selectRegistration('continue');
-        if (!(await hub.dom.state(field('type:General'))).checked) await selectRegistration('type:General');
+        await selectType('type:General');
         await selectRegistration('continue');
         const mode = 'project.scm.git.management_mode';
         const choice = (await registrationView()).entries.find(row => row.id === mode);
         if (choice.field.value !== 'local') {
           const before = await registrationView();
-          await hub.dom.changeValue(registration + ' ' + entry(mode) + ' select',
-            String(choice.field.choices.indexOf('local')));
+          await hub.dom.changeValue(registration + ' ' + entry(mode) + ' select', mode + '::local');
           await waitForSettings(browser, async () => {
             const next = await registrationView();
             return next.interaction_id !== before.interaction_id && next.entries.find(row => row.id === mode)?.field.value === 'local';
@@ -1471,12 +1490,20 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       assert.equal((await hub.dom.state(field('__project_id__'))).value, 'fresh-project');
       assert.equal((await hub.dom.state(field('__project_folder__'))).value, 'test-repository');
       await selectRegistration('continue');
-      await selectRegistration('type:WebApp');
-      await selectRegistration('expand:component.WebApp.Frameworks');
+      await selectType('type:WebApp');
+      await showOptions('expand:component.WebApp.Frameworks');
       const framework = 'component.WebApp.Frameworks.React.selected';
       assert.equal(await (await browser.$(registration + ' ' + entry(framework))).getAttribute('data-depth'), '2');
       assert.equal(await (await browser.$(field(framework))).getAttribute('type'), 'checkbox');
-      await selectRegistration('type:General');
+      const help = registration + ' .project-type-help > button[aria-expanded]';
+      const passiveCount = await browser.execute(() => window.projectProbe.requests.length);
+      await click(help);
+      await click(registration + ' .project-type-help-content');
+      await click(help);
+      await hub.dom.dispatch(registration + ' h2', 'pointerdown', { button: 0 }, 'PointerEvent');
+      assert.equal(await (await browser.$(help)).getAttribute('aria-expanded'), 'false');
+      assert.equal(await browser.execute(() => window.projectProbe.requests.length), passiveCount);
+      await selectType('type:General');
       await selectRegistration('continue');
       const returned = await registrationStep(phaseButton('new_project_information'));
       assert.equal(returned.phase, 'new_project_information');
@@ -1500,7 +1527,7 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       await selectRegistration('continue');
       assert.equal(await browser.execute(id => Object.values(window.projectProbe.operations).filter(operation =>
         operation.draft_id === id && operation.action === 'back').length, resumed.draft_id), 0);
-      await selectRegistration('project.git.github_token');
+      await showOptions('project.git.github_token');
       await registrationInput('project.git.github_token/direct', 'fixture-token');
       await showOptions('project.scm.git.visibility');
       const privateVisibility = 'project.scm.git.visibility::private';
@@ -1526,7 +1553,7 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       assert.equal(await scroll(), beforeBranch);
       await expectFocus(field(branch));
       await registrationStep(phaseButton('new_project_type'));
-      assert.equal((await hub.dom.state(field('type:General'))).checked, true);
+      assert.equal(await (await browser.$(typeSelect)).getValue(), 'type:General');
       await registrationStep(phaseButton('new_project_scm'));
       assert.equal((await hub.dom.state(field(branch))).value, 'fixture-branch');
       assert.equal((await hub.dom.state(field(repository))).value, 'test-repository');

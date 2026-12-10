@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import type { MessageKey } from './i18n';
 import type { Json, RegistrationView, SettingsEntry } from './projectManagement';
 import type { RegistrationEdit } from './useProjectRegistration';
+import { scalarType } from './ProjectEntryPresentation';
 
 const newInformation = 'new_project_information';
 const linkFolder = 'link_existing_project_folder';
@@ -25,15 +26,8 @@ const labels: Record<string, MessageKey> = {
 const stagedValue = (entry: SettingsEntry) => entry.id === folderAction ? folderId : entry.id;
 
 export function registrationScalarType(entry: SettingsEntry) {
-  const id = stagedValue(entry);
-  const projected = entry.field;
-  if (!projected || projected.protected || projected.id !== id) return;
-  const gitText = ['project.scm.git.repository_name', 'project.scm.git.default_branch',
-    'project.scm.git.root_branch'].includes(id);
-  if (!['scalar', 'disabled'].includes(entry.kind) && entry.id !== folderAction &&
-      !(gitText && entry.kind === 'git_inline_group')) return;
-  if (!labels[id] && (projected.choices?.length || entry.selected != null || entry.boolean_value != null)) return;
-  if (projected.type === 'string' || projected.type === 'number' || projected.type === 'integer') return projected.type;
+  if (entry.field?.id !== stagedValue(entry)) return;
+  return scalarType(entry, 'registration.set', ['scalar', 'disabled', 'path_action']);
 }
 
 function editable(entry: SettingsEntry) {
@@ -57,6 +51,8 @@ export function useRegistrationInformation(view: RegistrationView, edit: Registr
   const [snapshot, setSnapshot] = useState<{ phase: string; entries: SettingsEntry[] }>();
   const [heldPage, setHeldPage] = useState<RegistrationView>();
   const running = useRef(false);
+  const automaticProduct = useRef<string>();
+  const editedProduct = useRef(false);
 
   const working = !!heldPage;
   const presentation = heldPage ?? view;
@@ -74,11 +70,19 @@ export function useRegistrationInformation(view: RegistrationView, edit: Registr
   const acceptedFolder = isLinkedFolder && folder && editable(folder) && !presentation.user_action
     ? presentation.project_folder || undefined : undefined;
   const next = entries.find(entry => entry.id === 'continue');
-  const hasEdits = fields.some(entry => editable(entry) && draft[stagedValue(entry)] !== undefined);
+  const product = fields.find(entry => entry.id === productId);
+  const rawProduct = product?.field?.value;
+  const mirrorsName = phase === newInformation && !view.restoredEntry && !editedProduct.current &&
+    (!rawProduct || rawProduct === automaticProduct.current);
+  const productDefault = draft.__project_id__ ?? presentation.project_id ?? '';
+  const staged = mirrorsName && productDefault !== (rawProduct ?? '')
+    ? { ...draft, [productId]: productDefault } : draft;
+  const hasEdits = fields.some(entry => editable(entry) && staged[stagedValue(entry)] !== undefined);
   const inline = fields.length > 0;
   const formLocked = locked || working || !!issue?.unverified;
 
   function change(id: string, value: string) {
+    if (id === productId) editedProduct.current = true;
     setDraft(current => ({ ...current, [id]: value }));
     setIssue(current => current?.id === id ? undefined : current);
     setAdvanceIssue(false);
@@ -110,18 +114,19 @@ export function useRegistrationInformation(view: RegistrationView, edit: Registr
     let current = view;
     const accepted: string[] = [];
     try {
-      const staged = fields.filter(entry => (!only || only === stagedValue(entry)) && draft[stagedValue(entry)] !== undefined);
-      if (!destination && !only && !after && !staged.length && folder && acceptedFolder) staged.push(folder);
+      const edited = fields.filter(entry => editable(entry) &&
+        (!only || only === stagedValue(entry)) && staged[stagedValue(entry)] !== undefined);
+      if (!destination && !only && !after && !edited.length && folder && acceptedFolder) edited.push(folder);
       // A rejected input still owns the interaction. Correct it before opening another field.
       const order = pendingInline
-        ? [...staged.filter(entry => stagedValue(entry) === pendingId),
-           ...staged.filter(entry => stagedValue(entry) !== pendingId)]
-        : staged;
+        ? [...edited.filter(entry => stagedValue(entry) === pendingId),
+           ...edited.filter(entry => stagedValue(entry) !== pendingId)]
+        : edited;
       for (const entry of order) {
         const id = stagedValue(entry);
         const type = registrationScalarType(entry);
         let input = inputFor(current, id, type);
-        const text = draft[id] ?? acceptedFolder ?? '';
+        const text = staged[id] ?? acceptedFolder ?? '';
         const value: Json = type === 'string' ? text : text === '' ? null : Number(text);
         if (typeof value === 'number' && (!Number.isFinite(value) || (type === 'integer' && !Number.isSafeInteger(value)))) {
           setIssue({ id, invalid: true });
@@ -130,7 +135,8 @@ export function useRegistrationInformation(view: RegistrationView, edit: Registr
         if (!input) {
           const action = current.entries.find(row => row.id === entry.id);
           if (!action || !editable(action)) { setIssue({ id }); return; }
-          if (fieldEdit && action.field?.continuation === 'registration.set') {
+          if (action.field?.continuation === 'registration.set') {
+            if (!fieldEdit) { setIssue({ id }); return; }
             const updated = await run(current, 'registration.set', { action_id: action.id, value }, id);
             if (!updated) return;
             current = updated;
@@ -138,14 +144,7 @@ export function useRegistrationInformation(view: RegistrationView, edit: Registr
             if (current.closed || (current.phase ?? current.screen) !== phase) break;
             continue;
           }
-          if (action.kind === 'git_inline_group' && action.expanded === false) {
-            const disclosed = await run(current, 'registration.invoke', { action_id: action.id }, id);
-            if (!disclosed) return;
-            current = disclosed;
-            setSnapshot({ phase, entries: current.entries });
-          }
-          const actions = action.kind === 'git_inline_group'
-            ? [action.id + '::direct'] : action.selection?.invoke_actions ?? [action.id];
+          const actions = action.selection?.invoke_actions ?? [action.id];
           for (const actionId of actions) {
             if (!current.entries.some(row => row.id === actionId && row.enabled && row.kind !== 'execute')) {
               setIssue({ id });
@@ -161,6 +160,7 @@ export function useRegistrationInformation(view: RegistrationView, edit: Registr
         const updated = await run(current, input.continuation, { value }, id);
         if (!updated) return;
         current = updated;
+        if (id === productId && mirrorsName) automaticProduct.current = text;
         accepted.push(id);
         if (current.closed || (current.phase ?? current.screen) !== phase) break;
         if (current.screen === phase) setSnapshot({ phase, entries: current.entries });
@@ -201,12 +201,11 @@ export function useRegistrationInformation(view: RegistrationView, edit: Registr
     const id = stagedValue(entry);
     const scalar = inputFor(presentation, id, registrationScalarType(entry));
     const accepted = scalar?.accepted_value ?? (isLinkedFolder ? presentation.project_folder : entry.field?.value);
-    return draft[id] ?? (typeof accepted === 'string' || typeof accepted === 'number' ? String(accepted) : '');
+    return staged[id] ?? (typeof accepted === 'string' || typeof accepted === 'number' ? String(accepted) : '');
   }
 
   const visibleEntries = (pendingInline ? entries : presentation.entries).filter(entry => {
     if (inline && next && entry.id === next.id) return false;
-    if (fields.some(row => row.id === entry.parent_id && row.id + '::direct' === entry.id)) return false;
     if (entry.id === folderAction && phase === newInformation) return false;
     if (entry.kind === 'data_sheet') {
       if (!entry.selection && ['browse_files', 'deployment:browse'].includes(entry.id)) return false;
@@ -221,12 +220,12 @@ export function useRegistrationInformation(view: RegistrationView, edit: Registr
   return {
     fields: fields.map(entry => ({
       id: stagedValue(entry), entry, label: labels[stagedValue(entry)], value: inputValue(entry),
-      type: registrationScalarType(entry)!, changed: draft[stagedValue(entry)] !== undefined,
-      editable: editable(entry), issue: issue?.id === stagedValue(entry) ? issue : undefined,
+      type: registrationScalarType(entry)!, changed: staged[stagedValue(entry)] !== undefined,
+      editable: editable(entry) && (entry.field?.continuation !== 'registration.set' || fieldEdit),
+      issue: issue?.id === stagedValue(entry) ? issue : undefined,
     })),
     presentation,
-    projectName: draft.__project_id__ ?? draft.__link_project_id__ ?? presentation.project_id,
-    productId, folderId, formLocked, working, pendingInline, visibleEntries,
+    folderId, formLocked, working, pendingInline, visibleEntries,
     folderIssue: !inline && isLinkedFolder && presentation.screen === linkFolder,
     showContinue: inline && (!!next || isLinkedFolder),
     canContinue: !formLocked && (isLinkedFolder ? hasEdits || !!acceptedFolder

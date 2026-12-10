@@ -57,13 +57,21 @@ export function syncProjectManagementAppearance(appearance: Appearance) {
 export const readManagementAppearance = () => invoke<Appearance>('project_management_appearance');
 
 export type Field = {
-  id: string; type: string; value?: Json; choices?: Json[]; protected?: boolean; editable?: boolean; optional?: boolean;
+  id: string; type: string; value?: Json; effective_value?: Json; choices?: Json[] | null;
+  protected?: boolean; editable?: boolean; optional?: boolean;
   continuation?: string;
   dependencies?: { parent_setting: string; requires: string[]; conflicts: string[];
     exclusive: boolean; creation_only: boolean } | null;
 };
+export type Validation = {
+  state: 'unperformed' | 'success' | 'empty' | 'required_action' | 'failed' | 'unverified' | 'cancelled';
+  reason?: string | null;
+  acquisition_available?: boolean;
+};
 export type SettingsEntry = {
   id: string; parent_id: string | null; kind: string; label: string; description?: string;
+  interaction: 'disclosure' | 'acquire' | 'navigate' | 'action' | 'information';
+  acquire_action_id?: string; validation?: Validation;
   semantic_label?: string; state_text?: string; expanded?: boolean | null; boolean_value?: boolean | null;
   enabled: boolean; selected?: boolean | null; choice?: Json; field?: Field;
   selection?: PathSelection; registration_id?: string | null;
@@ -86,7 +94,8 @@ export type SettingsView = {
   draft_id: string; screen: string; path: string[]; interaction_id?: string | null; review_id?: string;
   operation_id?: string; review?: Json; busy: boolean; closed: boolean; entries: SettingsEntry[];
   language?: HubLanguage; breadcrumb_labels?: string[]; review_labels?: Record<string, string>;
-  guidance?: string; diagnostic?: Diagnostic; presentation_diagnostic?: Diagnostic; user_action?: UserAction;
+  guidance?: string; validation?: Validation; diagnostic?: Diagnostic;
+  presentation_diagnostic?: Diagnostic; user_action?: UserAction;
   recovery?: { draft_revision?: Json; request_id?: string; state?: string; owner_presence?: string;
     cancellation_requested?: boolean };
   cancellation?: { kind: string; continuation: 'settings.cancel_action'; interaction_id: string } | null;
@@ -134,7 +143,7 @@ export type RegistrationView = {
   };
   recovery_projection_unavailable?: boolean; presentation_diagnostic?: Diagnostic;
   restoredEntry?: Pick<SettingsEntry, 'label' | 'description'>;
-  busy: boolean; closed: boolean; entries: SettingsEntry[]; guidance?: string;
+  busy: boolean; closed: boolean; entries: SettingsEntry[]; guidance?: string; validation?: Validation;
   navigation?: { method: string; phases: RegistrationPhase[] };
   back_available?: boolean; selection_executes?: boolean; refresh_available?: boolean; consequences?: Json[];
   review_id?: string; review?: Json; recovery?: Json; result?: Json;
