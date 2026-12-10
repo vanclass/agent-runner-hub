@@ -441,6 +441,38 @@ export function registerSessionConfigUI({ test, expect, transport, configure }) 
     const commands = await page.evaluate(() => window.__nativeFixture.commands.map(item => item.command));
     expect(commands).toEqual(['/queue']);
   });
+  for (const [state, diagnostic] of [
+    ['rejected', 'Runner rejected or failed the request: INTERACTION_STALE'],
+    ['not-sent', 'Confirmed not sent. No setting change was requested.'],
+    ['outcome-unknown', 'Completion is unconfirmed. Do not repeat this apply'],
+  ]) {
+    test('Quick Settings show an upper diagnostic when an interaction response is ' + state, async ({ page }) => {
+      await open(page, { quick: true, quickConfirm: true, quickAccept: true });
+      await page.evaluate(async state => {
+        const f = window.__nativeFixture, c = f.sessions.get('pty-1').feature.config;
+        Object.assign(c, { reservationAvailable: true, planStatus: 'confirmation_required' });
+        c.availability.account = false;
+        const bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
+        bridge.invoke = async (command, args) => {
+          if (command !== 'runner_feature' || args.request.request.operation !== 'interaction.respond')
+            return invoke(command, args);
+          if (state === 'not-sent') return { state, detail: 'INTERACTION_UNAVAILABLE' };
+          const { features } = f.sessions.get(args.id).feature;
+          const id = Math.max(...features.results.map(result => result.id)) + 1;
+          features.results.push({ id, feature: 'interaction', operation: 'interaction.respond', state,
+            phase: 'completed', code: 'INTERACTION_STALE',
+            presentation_disposition: state === 'outcome-unknown' ? 'runner_published' : 'client_required' });
+          await f.publish(args.id);
+          return { state: 'submitted', id, generation: features.generation };
+        };
+        await f.publish('pty-1');
+      }, state);
+      await chooseQuick(page, 'Account', 'second');
+      await page.getByRole('button', { name: 'Open Account reservation' }).click();
+      await page.getByRole('button', { name: 'Release context', exact: true }).click();
+      await expect(page.locator('.runner-output-diagnostic')).toContainText(diagnostic);
+    });
+  }
   for (const fault of ['invalid', 'confirmation_required', 'unknown-config', 'root', 'unsupported']) {
     test('Runner Quick Settings keep the draft and surface ' + fault, async ({ page }) => {
       await open(page);

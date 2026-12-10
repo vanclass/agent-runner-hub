@@ -556,15 +556,37 @@ export function composerRejections(runnerRoot) {
   });
 }
 
-async function composerWorkRejection(hub, browser, connection, surface, instruction) {
-  const code = 'TARGET_MALFORMED';
+export function composerNotIdle(runnerRoot) {
+  return defineNativeCase({
+    id: 'composer-not-idle', presentation: 'background',
+    ready: browser => readyInstalledHub(browser, runnerRoot),
+    async run(browser) {
+      const hub = new HubActions(browser);
+      try {
+        await hub.addRunner();
+        const connection = await visibleConnection(browser, runnerRoot);
+        await hub.edit('mode', 'issue-run');
+        await hub.wait(async () => (await hub.observations.snapshot(connection)).observation?.run_mode === 'issue-run',
+          'Runner Issue Run configuration did not settle');
+        const { observation } = await hub.observations.snapshot(connection);
+        assert.equal(observation.target?.binding_state, 'unset', 'The owned Runner needs an unbound Issue Run');
+        const instruction = 'Native Work admission check for an unbound Issue Run.';
+        await hub.draft('runner', instruction);
+        await hub.submit('runner');
+        return await composerWorkRejection(hub, browser, connection, 'runner', instruction, 'RUNNER_NOT_IDLE');
+      } finally { await stopWatching(browser); }
+    },
+  });
+}
+
+async function composerWorkRejection(hub, browser, connection, surface, instruction, code = 'TARGET_MALFORMED') {
   let attempt, state, terminalCode;
   await hub.wait(async () => {
     state = await mountedRunner(browser, 'submission-state', { session: connection.session, instruction });
     attempt = state?.work.find(item => item.evidence?.code === code);
     terminalCode = await hub.terminal.find(code) >= 0;
     return !!attempt && terminalCode;
-  }, 'Malformed Target did not reach Runner and appear in xterm').catch(async error => {
+  }, code + ' did not reach Runner and appear in xterm').catch(async error => {
     const snapshot = await hub.observations.snapshot(connection);
     const outcomes = snapshot.features.results.filter(r => r.feature === 'work' && r.operation === 'work.submit');
     const references = snapshot.references?.results.map(r => [r.operation, r.state, r.code]);
@@ -575,13 +597,16 @@ async function composerWorkRejection(hub, browser, connection, surface, instruct
   assert.equal(attempt.evidence.started_event_id, 0);
   assert.equal(attempt.evidence.presentation_disposition, 'runner_published');
   const output = (await hub.terminal.buffer()).full;
-  const action = output.match(/(?:Add the missing Target fields|누락된 Target 필드를 추가)[^\n]*/)?.[0];
-  assert.ok(output.includes('parse_target_block'), 'Missing Runner Target parser operation in xterm');
+  const operation = code === 'RUNNER_NOT_IDLE' ? 'admit_instruction' : 'parse_target_block';
+  const action = code === 'RUNNER_NOT_IDLE' ? '/target'
+    : output.match(/(?:Add the missing Target fields|누락된 Target 필드를 추가)[^\n]*/)?.[0];
+  assert.ok(output.includes(operation), 'Missing Runner rejection operation in xterm');
   assert.ok(action, 'Missing localized Runner Target corrective action in xterm');
+  if (code === 'RUNNER_NOT_IDLE') assert.ok(output.slice(output.lastIndexOf(code)).includes(action));
   assert.equal(output.split(code).length - 1, 1);
   await expectComposerFeedback(hub, code, false);
   return { surface, instruction, requestId: attempt.requestId, code,
-    terminal: { operation: 'parse_target_block', action } };
+    terminal: { operation, action } };
 }
 
 async function composerCommandRejection(hub, browser, runnerRoot, surface, original, command) {

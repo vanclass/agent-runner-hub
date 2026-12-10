@@ -363,14 +363,25 @@ export function runnerIssueSubmission(runnerRoot, brief, unbound = false, projec
           if (result?.state === 'outcome-unknown') throw new UnverifiedObservation('Original request outcome unknown');
           if (unbound && (result?.state === 'rejected' || work?.admission === 'rejected')) {
             const code = work?.code || result.code;
+            if (!code || !attempt || origin.submitting) return false;
+            const disposition = work?.presentation_disposition ?? result?.presentation_disposition;
             const diagnostic = await hub.dom.state('.runner-output-diagnostic');
-            if (!code || !diagnostic?.text?.includes(code)) return false;
+            const hubShowsCode = diagnostic?.text?.includes(code) ?? false;
+            if (disposition === 'runner_published') {
+              if (await hub.terminal.find(code) < 0) return false;
+              assert.equal(hubShowsCode, false);
+              evidence.visibleRejection = code;
+            } else if (disposition === 'silent') {
+              assert.equal(hubShowsCode, false);
+            } else {
+              if (!hubShowsCode) return false;
+              evidence.visibleRejection = diagnostic.text;
+            }
             assert.equal(attempt?.matchesInstruction, true);
             assert.equal(attempt?.identity.session, connection.session);
             assert.equal(attempt?.identity.generation, connection.generation);
             assert.equal(attempt?.uncertain, false);
             assert.equal(draftRetired, true);
-            evidence.visibleRejection = diagnostic.text;
             return true;
           }
           if (unbound && result?.state === 'accepted' && work?.started_event_id > 0) {

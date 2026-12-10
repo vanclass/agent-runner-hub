@@ -555,11 +555,11 @@ export class RunnerQuickConfig {
         this.interactionUnknown = true;
         throw new HubError(msg('config.receiptUnknown'));
       }
-      if (receipt.state !== 'accepted') this.report(msg('config.requestFailed', { code: receipt.code ?? 'INTERACTION_REJECTED' }),
-        receipt, () => receipt.state !== 'not-sent' && 'presentation_disposition' in receipt
-          && runnerOwnsPresentation(receipt.presentation_disposition));
+      if (receipt.state === 'not-sent') this.report(msg('config.notSent'), receipt);
+      else if (receipt.state !== 'accepted') this.report(msg('config.requestFailed', { code: receipt.code ?? 'INTERACTION_REJECTED' }),
+        receipt, () => 'presentation_disposition' in receipt && runnerOwnsPresentation(receipt.presentation_disposition));
       await this.readInteraction();
-    } catch (reason) { this.detail = errorText(reason); }
+    } catch (reason) { this.report(errorText(reason)); }
     finally { this.interactionBusy = false; this.changed(); }
   }
 

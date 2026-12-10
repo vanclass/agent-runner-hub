@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
+import { stat } from 'node:fs/promises';
 import { defineNativeCase, BlockedPrerequisite } from '../../../tools/native-probe/case.mjs';
-import { isInspection } from './config-contract.mjs';
+import { isInspection, sameInstallation } from './config-contract.mjs';
 import { HubActions } from './hub-actions.mjs';
 import { mountedRunner } from './mounted-runner.mjs';
+import { directPreference } from './provider-switch.mjs';
 import { readyInstalledHub, ownedConnection, inspection,
   inspectRequest, receiptEvidence, stopWatching, visibleConnection } from './runner-flow.mjs';
 
@@ -162,6 +164,126 @@ export function configurationPresentation(runnerRoot) {
       }
     }
   });
+}
+
+export function configurationActivity(runnerRoot) {
+  return defineNativeCase({
+    id: 'configuration-activity', presentation: 'nonactivating',
+    ready: browser => readyInstalledHub(browser, runnerRoot),
+    run: browser => new HubActions(browser).addRunner(),
+    async observe(browser) {
+      try {
+        const hub = new HubActions(browser);
+        return await fastActivity(browser, hub, await visibleConnection(browser, runnerRoot));
+      } finally {
+        await browser.execute(() => {
+          window.__configurationActivity?.disconnect();
+          delete window.__configurationActivity;
+        });
+        await stopWatching(browser);
+      }
+    }
+  });
+}
+
+export function accountReservationPresentation(runnerRoot) {
+  return defineNativeCase({
+    id: 'account-reservation-presentation', presentation: 'nonactivating', configuredRunnerProfile: true,
+    ready: browser => readyInstalledHub(browser, runnerRoot),
+    run: browser => new HubActions(browser).addRunner(),
+    async observe(browser) {
+      const hub = new HubActions(browser);
+      try {
+        const connection = await visibleConnection(browser, runnerRoot);
+        let config;
+        await hub.wait(async () => (config = await mountedRunner(browser, 'quick-state', connection.session))?.current?.account,
+          'Authenticated account catalog unavailable');
+        const current = config.current.account;
+        const destination = config.options.accounts.find(account =>
+          account.agent_id === current.agent_id && account.profile_name !== current.profile_name);
+        if (!destination) throw new BlockedPrerequisite('The installed Runner has no second profile for the current Provider.');
+        const { root } = await directPreference(runnerRoot);
+        const directory = await stat(root).catch(error => {
+          throw new BlockedPrerequisite('Saved Direct Root unavailable (' + error.code + '): ' + root);
+        });
+        if (!directory.isDirectory()) throw new BlockedPrerequisite('Saved Direct Root is not a directory: ' + root);
+        if (config.current.run_mode !== 'direct-run') await hub.edit('mode', 'direct-run');
+        await hub.wait(async () => {
+          const { observation } = await hub.observations.snapshot(connection);
+          return observation.run_mode === 'direct-run' && observation.context_location?.kind === 'direct_root'
+            && sameInstallation(observation.context_location.path, root);
+        }, 'Installed Runner did not confirm Direct Run with the existing saved Direct Root');
+        return await observeAccountReservation(hub, connection, current, destination);
+      } finally { await stopWatching(browser); }
+    },
+  });
+}
+
+async function observeAccountReservation(hub, connection, current, destination) {
+  const snapshot = () => hub.observations.snapshot(connection);
+  await hub.draft('runner', 'For this read-only acceptance Turn, run Start-Sleep -Seconds 75 once, then reply VERIFIED_RESERVATION. Do not inspect or modify files.');
+  await hub.submit('runner');
+  await hub.wait(async () => {
+    const { observation } = await snapshot();
+    return observation.execution.owned_execution_alive && observation.session_config?.account_reservation_available;
+  }, 'Installed Runner did not open the account reservation window');
+  await hub.browser.execute(watchActivity);
+  try {
+    const registered = await observeAccountChange(hub, snapshot, current, destination,
+      () => hub.edit('account', destination), /Account change scheduled:|계정 변경 예약:/u);
+    const cancelled = await observeAccountChange(hub, snapshot, current, null, async () => {
+      await hub.dom.click('.quick-grid > button:nth-child(2)');
+      await hub.chooseQuickLabel('Cancel reservation');
+    }, /Account change reservation cleared\.|계정 변경 예약을 취소했습니다\./u);
+    const activity = await hub.browser.execute(() => window.__configurationActivity.read());
+    assert.ok(activity.visible);
+    assert.ok(activity.messages.every(message => [progress, 'Hub Loading execution options…', ''].includes(message)));
+    return { registered, cancelled, activity };
+  } finally {
+    await hub.browser.execute(() => {
+      window.__configurationActivity.disconnect();
+      delete window.__configurationActivity;
+    });
+  }
+}
+
+async function observeAccountChange(hub, snapshot, current, destination, select, terminalMessage) {
+  const before = new Set((await snapshot()).features.results.map(result => result.id));
+  let receipt, answerSent = false;
+  await select();
+  await hub.wait(async () => {
+    const { features } = await snapshot();
+    receipt = features.results.findLast(result => !before.has(result.id)
+      && ['session_config.apply', 'session_config.confirm_reservation'].includes(result.operation));
+    if (!answerSent && receipt?.state === 'pending-interaction') {
+      answerSent = await hub.browser.execute(() => {
+        const yes = [...document.querySelectorAll('.quick-interaction button')].find(button =>
+          !button.disabled && ['Yes', '예'].includes(button.firstChild?.textContent.trim()));
+        yes?.click();
+        return !!yes;
+      });
+    }
+    return receipt?.phase === 'completed';
+  }, 'No completed account reservation receipt');
+  assert.equal(receipt.state, 'accepted', receipt.code);
+  assert.equal(receipt.reply.apply_status, 'applied');
+  const step = receipt.reply.results.find(item => item.setting === 'account');
+  assert.equal(step?.reservation_changed, true);
+  assert.deepEqual(step.reserved_account, destination);
+  assert.equal(step.presentation_disposition, 'runner_published');
+  assert.deepEqual(receipt.reply.current.account, current);
+  await hub.wait(async () => {
+    const { observation } = await snapshot();
+    const reserved = observation.session_config?.reserved_account ?? null;
+    const marker = await hub.dom.state('.quick-grid > button:nth-child(2) .quick-reserved');
+    return reserved?.profile_name === destination?.profile_name && !!marker === !!destination
+      && terminalMessage.test((await hub.terminal.buffer()).full)
+      && !(await hub.dom.state('.hub-activity')).text.trim();
+  }, 'Account reservation state, Runner output or Activity clearance missing');
+  const quickFeedback = await hub.browser.execute(() => document.querySelector('.runner-quick-settings .quick-feedback')?.textContent ?? '');
+  assert.equal(quickFeedback, '');
+  assert.equal(await hub.dom.state('.runner-output-diagnostic'), null);
+  return { id: receipt.id, presentation: step.presentation_disposition, activityCleared: true };
 }
 
 export function configurationSelection(runnerRoot) {

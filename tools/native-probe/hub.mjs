@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { nativeSuite } from './suite.mjs';
 import { installationEntry } from '../../tests/native/webdriver/installation.mjs';
-import { configurationSelection, configurationPresentation } from '../../tests/native/webdriver/configuration.mjs';
+import { accountReservationPresentation, configurationSelection, configurationPresentation, configurationActivity } from '../../tests/native/webdriver/configuration.mjs';
 import { accountUsageReadOnly, customDomainDeletion, domainLocalAdd, runnerReadOnly } from '../../tests/native/webdriver/runner-read-only.mjs';
 import { rendererProbe } from '../../tests/native/webdriver/probe.mjs';
 import { languageCase } from '../../tests/native/webdriver/language.mjs';
@@ -11,7 +11,7 @@ import { notificationSoundsCase, notificationSoundEventsCase } from '../../tests
 import { desktopWorkToastsCase, desktopWorkToastClickCase, desktopWorkToastZOrderCase, workloadExportToastCase } from '../../tests/native/webdriver/desktop-work-toasts.mjs';
 import { hubLogCase } from '../../tests/native/webdriver/hub-log.mjs';
 import { subagentRun } from '../../tests/native/webdriver/subagent.mjs';
-import { composerRejections, terminalCommands, terminalShortcut } from '../../tests/native/webdriver/terminal-presentation.mjs';
+import { composerNotIdle, composerRejections, terminalCommands, terminalShortcut } from '../../tests/native/webdriver/terminal-presentation.mjs';
 import { terminalGeometryCase } from '../../tests/native/webdriver/terminal-geometry.mjs';
 import { parallelRecoveryCase, runnerToastCase, semanticWorkCase } from '../../tests/native/webdriver/semantic-work.mjs';
 import { replayProvenanceCase } from '../../tests/native/webdriver/runner-replay-provenance.mjs';
@@ -61,7 +61,8 @@ export async function runProbe(args, { smoke = false } = {}) {
     hubLogCase(runnerRoot), hubLogCase(runnerRoot, true), subagentRun(runnerRoot), terminalCommands(runnerRoot), terminalCommands(runnerRoot, true),
     configurationPresentation(runnerRoot), domInteractions, notificationSoundsCase, notificationSoundEventsCase(runnerRoot)];
   if (process.platform === 'win32') {
-    cases.push(composerRejections(runnerRoot), terminalShortcut(runnerRoot));
+    cases.push(accountReservationPresentation(runnerRoot), configurationActivity(runnerRoot),
+      composerNotIdle(runnerRoot), composerRejections(runnerRoot), terminalShortcut(runnerRoot));
     cases.push(composerClipboardCase(runnerRoot));
     cases.push(...['fresh', 'promotion', 'target-mismatch'].map(allocation => singleEntrySettingsCase(runnerRoot, allocation)));
     cases.push(hubModalInteractions(runnerRoot));
