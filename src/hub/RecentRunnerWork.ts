@@ -80,25 +80,34 @@ function exportSelection(work: WorkObservation, reference?: RecoveryReference,
 export class RecentRunnerWork {
   private readonly tabs = new Map<string, Recent>();
   private readonly allocationOrder = new WeakMap<WorkAttempt, number>();
-  private readonly namespaces = new Map<string, string | undefined>();
+  private readonly namespaces = new Map<string, string | Set<string> | undefined>();
 
-  constructor(private readonly changed: () => void = () => {}) {}
+  constructor(private readonly changed: (tabs: ReadonlySet<string>) => void = () => {}) {}
 
-  private taskTargetMatches(target: Target, namespace: string) {
+  private taskTargetMatches(tab: string, target: Target, namespace: string) {
     // Historical connected references can carry an older storage namespace.
     if (target.owner === 'Workspace') return namespace === 'workspace-agent-workspace';
     if (!/^project-[0-9a-f]{24}$/.test(namespace)) return true;
     const project = target.project!;
+    let known = this.namespaces.get(project);
     if (!this.namespaces.has(project)) {
-      this.namespaces.set(project, undefined);
       const digest = crypto.subtle?.digest('SHA-256', new TextEncoder().encode(project));
-      void digest?.then(bytes => {
+      if (!digest) {
+        this.namespaces.set(project, undefined);
+        return false;
+      }
+      const waiting = new Set<string>();
+      this.namespaces.set(project, known = waiting);
+      void digest.then(bytes => {
+        if (this.namespaces.get(project) !== waiting) return;
         const hash = Array.from(new Uint8Array(bytes, 0, 12), byte => byte.toString(16).padStart(2, '0')).join('');
         this.namespaces.set(project, `project-${hash}`);
-        this.changed();
-      }).catch(() => {});
+        this.changed(waiting);
+      }).catch(() => { if (this.namespaces.get(project) === waiting) this.namespaces.set(project, undefined); });
     }
-    return this.namespaces.get(project) === namespace;
+    if (typeof known === 'string') return known === namespace;
+    known?.add(tab);
+    return false;
   }
 
   private order(attempt: WorkAttempt, control: WorkEvidence, work: WorkObservation) {
@@ -134,11 +143,11 @@ export class RecentRunnerWork {
     const selection = retained?.selection;
     const task = work.work_id?.kind === 'task' && reference?.family === 'task-run'
       && reference.task_workload_id === work.work_id.id ? reference : undefined;
-    if (task && !selection && liveTarget && this.taskTargetMatches(liveTarget, task.repository_namespace)
-      && (!target || !this.taskTargetMatches(target, task.repository_namespace))) target = liveTarget;
+    if (task && !selection && liveTarget && this.taskTargetMatches(tab, liveTarget, task.repository_namespace)
+      && (!target || !this.taskTargetMatches(tab, target, task.repository_namespace))) target = liveTarget;
     // An exact retained Direct selector already supplies the session identity.
     const resolved = mode === 'task-run'
-      ? task && target && this.taskTargetMatches(target, task.repository_namespace) ? taskSelection(target, task) : undefined
+      ? task && target && this.taskTargetMatches(tab, target, task.repository_namespace) ? taskSelection(target, task) : undefined
       : exportSelection(work, reference, selection ? undefined : control.snapshot.runnerSessionId);
     const conflicted = retained?.conflicted === true || mode !== work.run_mode || resolved === 'conflict'
       || !!(selection && resolved && !same(selection, resolved));
@@ -205,7 +214,7 @@ export class RecentRunnerWork {
       || (!lifecycle && outcome !== 'recovered')) return;
     if (connectedRunMode !== mode) return;
     const target = mode === 'task-run' ? boundTarget(observation) : undefined;
-    const selection = reference.family === 'task-run' && target && this.taskTargetMatches(target, reference.repository_namespace)
+    const selection = reference.family === 'task-run' && target && this.taskTargetMatches(tab, target, reference.repository_namespace)
       ? taskSelection(target, reference)
       : reference.family === 'issue-run' && mode === 'issue-run' ? issueSelection(reference.issue_run_id)
       : reference.family === 'direct-run' && (mode === 'direct-run' || mode === 'pure-direct-run')
@@ -260,5 +269,8 @@ export class RecentRunnerWork {
   }
 
   forget(tab: string) { this.tabs.delete(tab); }
-  clear() { this.tabs.clear(); }
+  clear() {
+    this.tabs.clear();
+    this.namespaces.clear();
+  }
 }

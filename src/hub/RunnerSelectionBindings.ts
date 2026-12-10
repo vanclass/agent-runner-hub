@@ -6,7 +6,7 @@ import type { RunnerSession } from './RunnerSession';
 
 export class RunnerSelectionBindings {
   private readonly savedSelections: Record<string, EntryDefaults>;
-  private restorationScheduled = false;
+  private readonly restorationQueue = new Set<RunnerSession>();
 
   constructor(savedSelections: Record<string, EntryDefaults>,
     private readonly saveSelections: (id: string, value: EntryDefaults) => void,
@@ -48,14 +48,20 @@ export class RunnerSelectionBindings {
     }
   }
 
-  scheduleRestoration() {
-    if (this.restorationScheduled || ![...this.sessions.values()].some(session => session.quick.restorationPending)) return;
-    this.restorationScheduled = true;
+  scheduleRestoration(session?: RunnerSession) {
+    const scheduled = this.restorationQueue.size > 0;
+    const candidates = session ? [session] : this.sessions.values();
+    for (const candidate of candidates) {
+      if (candidate.quick.restorationPending) this.restorationQueue.add(candidate);
+    }
+    if (scheduled || !this.restorationQueue.size) return;
     queueMicrotask(() => {
-      this.restorationScheduled = false;
+      const queued = [...this.restorationQueue].sort((a, b) => a.view.createdOrder - b.view.createdOrder);
+      this.restorationQueue.clear();
       if (this.disposed()) return;
-      for (const session of this.sessions.values()) {
-        if (session.quick.restorationPending) void session.quick.restoreSaved();
+      for (const candidate of queued) {
+        if (this.sessions.get(candidate.view.id) === candidate && candidate.quick.restorationPending)
+          void candidate.quick.restoreSaved();
       }
     });
   }

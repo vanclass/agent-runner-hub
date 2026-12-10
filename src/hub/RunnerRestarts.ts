@@ -69,8 +69,7 @@ export class RunnerRestarts {
     this.requested = true;
     if (!active) { this.batch += 1; this.items = []; }
     this.items.push(...additions);
-    this.changed();
-    this.observe();
+    this.publishChange();
     return true;
   }
   cancel(id: string) {
@@ -78,7 +77,7 @@ export class RunnerRestarts {
     if (this.disposed || item?.state !== 'pending') return false;
     item.target = undefined;
     item.state = 'cancelled';
-    this.changed();
+    this.publishChange();
     return true;
   }
   retryPending() {
@@ -93,6 +92,10 @@ export class RunnerRestarts {
     if (this.disposed || this.scheduled || !this.pending) return;
     this.scheduled = true;
     queueMicrotask(() => { this.scheduled = false; this.pump(); });
+  }
+  private publishChange() {
+    this.observe();
+    this.changed();
   }
   private pump() {
     if (this.disposed) return;
@@ -109,7 +112,7 @@ export class RunnerRestarts {
   }
   private async run(item: RestartItem, target: RestartTarget, attempted: RestartObservation) {
     let blockedAt: RestartObservation | undefined;
-    this.changed();
+    this.publishChange();
     try {
       const outcome = await target.restart(() => {
         blockedAt ??= { ready: target.ready(), key: target.revalidation?.() };
@@ -125,7 +128,7 @@ export class RunnerRestarts {
       item.waiting = { key: observed.key };
       item.wasReady = observed.ready;
     } else item.target = undefined;
-    if (!this.disposed) { this.changed(); this.observe(); }
+    if (!this.disposed) this.publishChange();
   }
   dispose() { this.disposed = true; this.items.forEach(item => { item.target = undefined; }); }
 }
@@ -144,7 +147,9 @@ export class RunnerSessionRestarts {
   }
 
   get snapshot() { return this.queue.snapshot; }
-  observe() { this.queue.observe(); }
+  observe(id?: string) {
+    if (id === undefined || this.queue.state(id) === 'pending') this.queue.observe();
+  }
   dispose() { this.queue.dispose(); }
 
   recover(id: string) {

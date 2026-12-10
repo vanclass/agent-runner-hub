@@ -20,7 +20,7 @@ export class RunnerReplacement {
     private readonly disposed: () => boolean,
     private readonly swap: (session: RunnerSession, tab: RunnerTabRecord, defaults: EntryDefaults, manual: boolean) => RunnerSession,
     private readonly subscribe: (listener: () => void) => () => void,
-    private readonly changed: () => void,
+    private readonly changed: (session: RunnerSession, retired?: RunnerSession) => void,
     private readonly lifecycle: (event: RunnerReplacementEvent) => void,
   ) {}
 
@@ -81,7 +81,7 @@ export class RunnerReplacement {
     const tab = { ...session.tab, launchOnOpen: true };
     const replacement = this.swap(session, tab, defaults, manual);
     await session.dispose();
-    this.changed();
+    this.changed(replacement, session);
     const replacementOwned = () => !this.disposed() && this.get(id) === replacement;
     if (!replacementOwned()) return 'removed';
     let outcome: RestartOutcome;
@@ -99,10 +99,10 @@ export class RunnerReplacement {
         if (replacement.view.status === 'running' && !replacement.recoveryFailureDetail)
           replacement.showCrashRecoveryFailure(outcome.detail);
       } else replacement.confirmCrashRecovery();
-      this.changed();
+      this.changed(replacement);
     } else if (typeof outcome !== 'object' && replacement.tab.manualRecoveryRequired) {
       replacement.confirmCrashRecovery();
-      this.changed();
+      this.changed(replacement);
     }
     this.reportReplacement(replacement, outcome, manual);
     return outcome;

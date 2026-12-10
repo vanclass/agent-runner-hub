@@ -86,7 +86,7 @@ export class SingleEntry {
     private readonly create: (location: string, token: symbol, provider?: string, mode?: RunMode, executionMode?: string) => {
       session: RunnerSession; launched: Promise<void>; settlePlacement?: (verifiedMode?: string) => void;
     },
-    private readonly changed: () => void, defaults: SingleEntryDefaults = {},
+    private readonly changed: (durable?: boolean) => void, defaults: SingleEntryDefaults = {},
     private readonly saveDefaults: (value: SingleEntryDefaults) => void = () => {},
     private readonly readCatalog: () => EntryCatalog = () => emptyCatalog,
     private readonly affiliation: (id: string) => string | undefined = () => undefined,
@@ -242,7 +242,7 @@ export class SingleEntry {
       const receipt = await this.dispatch(submission, session, assigned.reused, connection);
       this.receipts.set(receipt, { submission, session });
       this.detail = submissionOutcome(session.control, receipt, session.view.name).detail;
-      this.observe();
+      this.observe(candidate => candidate === session);
       if (this.receipts.has(receipt) && !selection?.ownsPendingReferences) session.release(token);
     } catch (reason) {
       this.settle(submission, session, false, !configuring, true);
@@ -251,7 +251,7 @@ export class SingleEntry {
       session?.showDiagnostic(msg('lifecycle.submissionBlocked', { reason: detail }));
     } finally {
       settlePlacement?.(verifiedMode);
-      this.changed();
+      this.changed(true);
     }
   }
 
@@ -358,9 +358,10 @@ export class SingleEntry {
     session?.release(token);
   }
 
-  observe() {
+  observe(includesSession: (session: RunnerSession) => boolean = () => true) {
     for (const [receipt, item] of this.receipts) {
       const { submission, session } = item;
+      if (!includesSession(session)) continue;
       const { state, detail } = submissionOutcome(session.control, receipt, session.view.name);
       if (this.reported === submission.token) this.detail = detail;
       session.presentSubmission(receipt);

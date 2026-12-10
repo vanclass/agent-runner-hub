@@ -952,6 +952,36 @@ function records(writes, id) {
     .map(match => ({ vk: +match[1], char: +match[3], down: match[4] === '1', modifiers: +match[5] }));
 }
 
+test('tab updates reconcile only the originating Runner and Single Entry drafts only publish', async ({ page }) => {
+  await transport(page);
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { RunnerSessions } = await import('/src/hub/RunnerSessions.ts');
+    const owner = new RunnerSessions();
+    const first = owner.create('/fixture/install'), second = owner.create('/fixture/install');
+    await Promise.all([first.launched, second.launched]);
+    const recent = [], navigation = [];
+    const reconcile = owner.recentWork.reconcile.bind(owner.recentWork);
+    owner.recentWork.reconcile = (id, ...args) => { recent.push(id); return reconcile(id, ...args); };
+    const observe = owner.navigation.observe.bind(owner.navigation);
+    owner.navigation.observe = (id, ...args) => { navigation.push(id); return observe(id, ...args); };
+    let saves = 0, updates = 0;
+    const save = owner.workspace.save.bind(owner.workspace);
+    owner.workspace.save = (...args) => { saves++; return save(...args); };
+    const unsubscribe = owner.subscribe(() => updates++);
+    owner.entry.setDraft('unsent Single Entry instruction');
+    const entry = { recent: recent.length, navigation: navigation.length, saves, updates };
+    first.session.rename('Renamed');
+    const tabs = JSON.parse(localStorage.getItem('agent-runner-hub.workspace.v1')).tabs;
+    const tab = { recent: [...recent], navigation: [...navigation], saves, updates, names: tabs.map(value => value.name) };
+    unsubscribe();
+    await owner.dispose();
+    return { entry, tab, id: first.session.view.id };
+  });
+  expect(result.entry).toEqual({ recent: 0, navigation: 0, saves: 0, updates: 1 });
+  expect(result.tab).toEqual({ recent: [result.id], navigation: [result.id], saves: 1, updates: 2, names: ['Renamed', 'Runner 2'] });
+});
+
 test('workspace restores five stable tabs without replaying input or commands', async ({ page }) => {
   await transport(page); await configure(page);
   for (let index = 0; index < 5; index++) await create(page);

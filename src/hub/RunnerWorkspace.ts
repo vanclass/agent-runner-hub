@@ -121,6 +121,7 @@ export class RunnerWorkspace {
   presentation = emptyPresentation();
   issue: HubText = '';
   private saveFailed = false;
+  get hasFailedSave() { return this.saveFailed; }
   private writable = true;
   private committed?: string;
   load(): RunnerTabRecord[] {

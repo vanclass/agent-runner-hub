@@ -111,6 +111,37 @@ test('a late update from older Work cannot withhold the new running Task recover
     runningB: '17', completedB: '17', afterOlderUpdate: '17' });
 });
 
+test('Task namespace resolution wakes only the tabs waiting for the shared digest', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { RecentRunnerWork } = await import('/src/hub/RecentRunnerWork.ts');
+    const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('Shared'));
+    const hash = Array.from(new Uint8Array(bytes, 0, 12), byte => byte.toString(16).padStart(2, '0')).join('');
+    const controls = new Map();
+    const owner = new RecentRunnerWork(tabs => {
+      for (const id of tabs) owner.reconcile(id, controls.get(id), '/runner');
+      resolved([...tabs]);
+    });
+    let resolved;
+    const pending = new Promise(resolve => { resolved = resolve; });
+    for (const [id, target, namespace] of [
+      ['first', { owner: 'Project', project: 'Shared' }, 'project-' + hash],
+      ['second', { owner: 'Project', project: 'Shared' }, 'project-' + hash],
+      ['other', { owner: 'Workspace', project: 'agent-workspace' }, 'workspace-agent-workspace'],
+    ]) {
+      const control = { sessionId: id, observationFresh: true, work: { presentedAttempts: [] },
+        snapshot: { features: { generation: 1 }, observation: { run_mode: 'task-run', target: { ...target, binding_state: 'bound' } } },
+        recovery: { connectedRunMode: 'task-run', connectedLifecycle: { terminal: false },
+          connectedReference: { family: 'task-run', repository_namespace: namespace, task_number: '17', task_workload_id: id } } };
+      controls.set(id, control);
+      owner.reconcile(id, control, '/runner');
+    }
+    const selected = () => [...controls.keys()].map(id => owner.eligible(id)?.selection.workloadId ?? null);
+    return { before: selected(), notified: await pending, after: selected() };
+  });
+  expect(result).toEqual({ before: [null, null, 'other'], notified: ['first', 'second'], after: ['first', 'second', 'other'] });
+});
+
 test('replacement lifecycle reconciles the exact Task and its frozen Target', async ({ page }) => {
   await page.goto('/');
   const result = await page.evaluate(async () => {

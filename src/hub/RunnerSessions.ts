@@ -35,7 +35,7 @@ export class RunnerSessions {
   };
   private lifecycle(event: RunnerLifecycleEvent) { this.lifecycleListeners.forEach(listener => listener(event)); }
   readonly navigation = new RunnerNavigation(() => this.saveAndPublish());
-  readonly recentWork = new RecentRunnerWork(() => this.changed());
+  readonly recentWork = new RecentRunnerWork(tabs => this.workloadIdentityResolved(tabs));
   private readonly sessions = new Map<string, RunnerSession>();
   private readonly listeners = new Set<() => void>();
   private readonly workListeners = new Set<(session: RunnerSession, attempt: WorkAttempt, success?: WorkSuccess) => void>();
@@ -52,12 +52,16 @@ export class RunnerSessions {
   readonly workspace = new RunnerWorkspace();
   private consumers = 0;
   private terminalTheme: TerminalTheme = 'light';
-  private readonly optionCatalogs = new RunnerOptionCatalogs(() => this.changed());
+  private readonly optionCatalogs = new RunnerOptionCatalogs(() => {
+    if (this.disposed) return;
+    this.selectionBindings.scheduleRestoration();
+    this.publishPresentation();
+  });
   private newSession(tab: RunnerTabRecord | Pick<RunnerTabRecord, 'installationRoot'>,
-    restored = false, changed: () => boolean | void = this.changed,
+    restored = false, changed?: () => void,
     installation: Readonly<RunnerInstallation> | undefined = this.pool.installationFor(tab.installationRoot),
     retainedPresentation?: RunnerTerminalPresentation): RunnerSession {
-    const session = new RunnerSession(tab, changed, restored, this.optionCatalogs,
+    const session = new RunnerSession(tab, changed ?? (() => this.sessionChanged(session)), restored, this.optionCatalogs,
       payload => this.observeAccountUsage?.(payload, tab.installationRoot), installation,
       (attempt, success) => {
         if (!this.disposed && this.sessions.get(session.view.id) === session)
@@ -70,7 +74,7 @@ export class RunnerSessions {
   }
   private readonly pool = new RunnerPool(
     (installationRoot, changed, installation) => this.newSession({ installationRoot }, false, changed, installation),
-    () => this.changed(), event => this.lifecycle(event));
+    () => this.poolChanged(), event => this.lifecycle(event));
   readonly allocation = new RunnerAllocation(this.pool, () => this.disposed,
     request => this.createSession(request), (session, location, placement) => this.promoteSession(session, location, placement),
     this.sessions, this.navigation);
@@ -88,7 +92,8 @@ export class RunnerSessions {
     if (this.disposed) return;
     this.pool.setInstallation(installation);
     if (installation) this.restore();
-    this.changed();
+    this.restarts.observe();
+    this.saveAndPublish();
   }
   readonly entry: SingleEntry;
   private readonly selectionBindings: RunnerSelectionBindings;
@@ -102,7 +107,8 @@ export class RunnerSessions {
     this.selectionBindings = new RunnerSelectionBindings(savedSelections, saveSelections, forgetSelection,
       this.sessions, () => this.disposed, this.optionCatalogs, this.navigation);
     this.entry = new SingleEntry(() => [...this.sessions.values()],
-      this.allocation.allocateEntry.bind(this.allocation), () => this.changed(), defaults, saveDefaults,
+      this.allocation.allocateEntry.bind(this.allocation),
+      durable => durable ? this.saveAndPublish() : this.publishPresentation(), defaults, saveDefaults,
       () => this.optionCatalogs.quickSettings(this.pool.installation?.root),
       id => this.navigation.snapshot.affinities[id], completionUrlSettings);
   }
@@ -116,26 +122,49 @@ export class RunnerSessions {
     return targets;
   };
   readonly subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
-  readonly restarts = new RunnerSessionRestarts(() => this.changed(), this.sessions, () => this.disposed, this.pool,
+  readonly restarts = new RunnerSessionRestarts(() => this.publishPresentation(), this.sessions, () => this.disposed, this.pool,
     new RunnerReplacement(id => this.sessions.get(id), () => this.disposed,
       (session, tab, defaults, manual) => this.swapSession(session, tab, defaults, manual),
-      this.subscribe, () => this.changed(), event => this.lifecycle(event)));
-  private readonly changed = () => {
+      this.subscribe, (session, retired) => this.sessionChanged(session, retired), event => this.lifecycle(event)));
+  private sessionChanged(session: RunnerSession, retired?: RunnerSession) {
     if (this.disposed) return;
-    this.entry?.observe();
-    this.restarts.observe();
-    for (const [id, session] of this.sessions) {
+    this.entry.observe(candidate => candidate === session || candidate === retired);
+    const id = session.view.id;
+    this.restarts.observe(id);
+    if (this.sessions.get(id) === session) {
       this.recentWork.reconcile(id, session.control, session.installationRoot);
       this.navigation.observe(id, session.control.work, session.tab.lastVerified?.runMode);
+      this.selectionBindings.scheduleRestoration(session);
     }
-    this.pool.forEachSession(session => this.navigation.observe(undefined, session.control.work));
-    this.selectionBindings.scheduleRestoration();
     return this.saveAndPublish();
-  };
+  }
+  private poolChanged() {
+    if (this.disposed) return;
+    // A closing tab can still own a Single Entry receipt after it has left the workspace.
+    this.entry.observe(session => this.sessions.get(session.view.id) !== session);
+    this.restarts.observe();
+    this.pool.forEachSession(session => this.navigation.observe(undefined, session.control.work));
+    this.saveAndPublish();
+  }
+  private workloadIdentityResolved(tabs: ReadonlySet<string>) {
+    if (this.disposed) return;
+    // Multiple tabs can be waiting on the same asynchronous namespace digest.
+    for (const id of tabs) {
+      const session = this.sessions.get(id);
+      if (session) this.recentWork.reconcile(id, session.control, session.installationRoot);
+    }
+    this.publishPresentation();
+  }
   private saveAndPublish() {
+    if (this.disposed) return;
     const saved = !this.restored || this.workspace.save([...this.sessions.values()].map(session => session.tab), this.navigation.snapshot);
     this.publish();
     return saved;
+  }
+  private publishPresentation() {
+    if (this.disposed) return;
+    if (this.workspace.hasFailedSave) this.saveAndPublish();
+    else this.publish();
   }
   private publish() {
     this.snapshot = [...this.sessions.values()].map(session => session.tabView);
@@ -161,7 +190,7 @@ export class RunnerSessions {
     for (const session of this.sessions.values()) session.control.work.setViewed(session.view.id === id);
   }
   private swapSession(session: RunnerSession, tab: RunnerTabRecord, defaults: EntryDefaults, manual: boolean) {
-    const replacement = this.newSession(tab, true, this.changed, undefined, session.transferPresentation());
+    const replacement = this.newSession(tab, true, undefined, undefined, session.transferPresentation());
     replacement.setDraft(session.view.draft ?? '');
     session.failedDrafts.transferTo(replacement.failedDrafts);
     if (manual) replacement.recoveringCrash = true;
@@ -183,7 +212,10 @@ export class RunnerSessions {
     this.selectionBindings.forget(id);
     this.navigation.forget(id, session.control.work);
     const settlement = this.pool.terminateSession(id, session, deletingDomain);
-    this.changed();
+    this.entry.observe(candidate => candidate === session);
+    this.restarts.observe(id);
+    this.navigation.observe(undefined, session.control.work);
+    this.saveAndPublish();
     return settlement;
   }
   retain() {
@@ -205,9 +237,11 @@ export class RunnerSessions {
       const session = this.newSession(tab, true);
       this.sessions.set(tab.id, session);
       this.selectionBindings.bind(session, undefined, tab.launchOnOpen);
+      this.navigation.observe(tab.id, session.control.work, tab.lastVerified?.runMode);
       this.order = Math.max(this.order, tab.createdOrder);
     }
-    this.changed();
+    this.selectionBindings.scheduleRestoration();
+    this.saveAndPublish();
     for (const tab of tabs) {
       if (tab.launchOnOpen) void this.sessions.get(tab.id)?.open(tab.installationRoot);
     }
@@ -239,20 +273,20 @@ export class RunnerSessions {
     const session = this.newSession(this.createTabRecord(location));
     if (token && !session.reserve(token)) throw new HubError(msg('runtime.session.reservationFailed'));
     this.addSession(session, placement);
-    this.changed();
+    this.sessionChanged(session);
     return { session, launched: session.open(location) };
   }
   private promoteSession(session: RunnerSession, location: string, placement?: RunnerPlacement) {
     const tab = this.createTabRecord(location);
     try {
-      session.promote(tab, this.changed);
+      session.promote(tab, () => this.sessionChanged(session));
     } catch (reason) {
       this.pool.terminateSession(tab.id, session);
       throw reason;
     }
     this.addSession(session, placement);
     this.lifecycle({ operation: 'spare-promoted', runner: tab.name });
-    this.changed();
+    this.sessionChanged(session);
     return { session, launched: Promise.resolve() };
   }
   intentionalShutdown() {
