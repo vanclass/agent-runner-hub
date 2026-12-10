@@ -272,23 +272,23 @@ export function registerLogViewport({ test, expect, transport, configure, create
       await terminal.press(prefix + 'End'); await expect(latest).toHaveCount(0);
     }
   });
-  for (const action of ['empty composer Enter', 'instruction', 'command']) {
+  for (const action of ['empty composer Enter', 'short instruction', 'multiline instruction', 'wrapped instruction', 'command']) {
     test(`Runner log resumes following on ${action}`, async ({ page }) => {
+      // This transport fixture exercises the legacy ordered fit path.
+      await page.addInitScript(() => Object.defineProperty(navigator, 'userAgent', { value: 'Macintosh' }));
       await transport(page, undefined, { work: true, auto: true }); await configure(page); await create(page);
       await chooseQuick(page, 'Run Mode', 'Task Run');
       const owner = await activePty(page);
-      const rows = page.locator('.xterm-rows'), terminal = page.locator('.xterm-helper-textarea');
+      const rows = page.locator('.xterm-rows');
       const draft = page.locator('textarea[data-instruction]');
       const latest = page.getByRole('button', { name: 'Jump to latest log' });
       const emit = text => page.evaluate(({ owner, text }) => window.__nativeFixture.emit(owner, text), { owner, text });
       await emit('\r\n' + Array.from({ length: 180 }, (_, i) => `submission-history-${i}\r\n`).join(''));
       await expect(rows).toContainText('submission-history-179');
-      await terminal.press('Control+Home');
+      await page.locator('.xterm-screen').hover({ position: { x: 30, y: 24 } });
+      await page.mouse.wheel(0, -600);
       await expect(latest).toBeVisible();
-      await expect(rows).toContainText('submission-history-0');
-      await terminal.press('Enter');
-      await expect(latest).toBeVisible();
-      await expect(rows).toContainText('submission-history-0');
+      await expect(page.locator('.xterm-helper-textarea')).not.toBeFocused();
       if (action === 'empty composer Enter') {
         await draft.press('x');
         await draft.press('Shift+Enter');
@@ -296,20 +296,48 @@ export function registerLogViewport({ test, expect, transport, configure, create
         await expect(latest).toBeVisible();
         await draft.fill('');
       }
-      if (action === 'instruction') {
-        await terminal.press('Control+f');
-        await page.getByRole('textbox', { name: 'Search log' }).fill('submission-history-0');
-        await expect(page.locator('.runner-log-search output')).toHaveText('1 of 1');
-        await draft.fill('first\nsecond\nthird\nfourth\nfifth');
+      const long = action === 'multiline instruction' || action === 'wrapped instruction';
+      const instruction = action === 'multiline instruction'
+        ? Array.from({ length: 130 }, (_, row) => `instruction line ${row}`).join('\n') + '\nINSTRUCTION-END'
+        : 'wrapped instruction words '.repeat(400) + 'INSTRUCTION-END';
+      const rowCount = () => rows.locator(':scope > div').count();
+      const compactRows = await rowCount();
+      if (long) {
+        await draft.fill(instruction);
+        await expect.poll(rowCount).toBeLessThan(compactRows);
       }
+      if (action === 'short instruction') await draft.fill('short instruction');
       if (action === 'command') await draft.fill('/help');
       await expect(latest).toBeVisible();
-      await draft.press('Enter');
+      const editingRows = await rowCount();
+      if (action === 'wrapped instruction') await page.getByRole('button', { name: 'Send (Enter)', exact: true }).click();
+      else await draft.press('Enter');
+      if (long) {
+        await emit('\r\n' + instruction.replaceAll('\n', '\r\n') + '\r\n');
+        await expect.poll(rowCount).toBeGreaterThan(editingRows);
+        await expect(rows).toContainText('INSTRUCTION-END');
+      } else await expect(rows).toContainText('submission-history-179');
       await expect(latest).toHaveCount(0);
-      await expect(rows).toContainText('submission-history-179');
       await emit('following after submit\r\n');
       await expect(rows).toContainText('following after submit');
       await expect(latest).toHaveCount(0);
+      if (long) {
+        const settledRows = await rowCount();
+        await page.setViewportSize({ width: 1280, height: 900 });
+        await expect.poll(rowCount).toBeGreaterThan(settledRows);
+        await expect(rows).toContainText('following after submit');
+        await expect(latest).toHaveCount(0);
+        const expandedRows = await rowCount();
+        await page.setViewportSize({ width: 1280, height: 840 });
+        await page.locator('.xterm-helper-textarea').press('Home');
+        await emit('delayed output\r\n');
+        await expect.poll(rowCount).toBeLessThan(expandedRows);
+        await expect(latest).toBeVisible();
+        await expect(rows.getByText('submission-history-10', { exact: true })).toBeVisible();
+        await expect(rows).not.toContainText('delayed output');
+        await page.locator('.xterm-helper-textarea').press('End');
+        await expect(rows).toContainText('delayed output');
+      }
     });
   }
   test('Runner log search and copy use retained scrollback with per-tab shortcut context', async ({ page, context }, info) => {
@@ -344,6 +372,17 @@ export function registerLogViewport({ test, expect, transport, configure, create
     await terminal.press('Control+Home');
     await expect(rows).toContainText('row-0');
     const historicalTop = await rows.textContent();
+    const writesBeforeEnter = await page.evaluate(() => window.__nativeFixture.writes);
+    await host.locator('.xterm-screen').click({ position: { x: 30, y: 24 } });
+    await expect(terminal).toBeFocused();
+    await page.keyboard.press('Shift+Enter');
+    await page.keyboard.press('Control+Enter');
+    await expect(rows).toHaveText(historicalTop);
+    await page.keyboard.press('Enter');
+    await expect(rows).toContainText('row-179');
+    await expect(page.getByRole('button', { name: 'Jump to latest log' })).toHaveCount(0);
+    expect(await page.evaluate(() => window.__nativeFixture.writes)).toEqual(writesBeforeEnter);
+    await terminal.press('Control+Home');
     await terminal.press('Control+a'); await terminal.press('Control+c');
     const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
     await expect.poll(clipboard).toContain('row-179');

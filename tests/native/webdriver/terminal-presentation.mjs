@@ -429,9 +429,12 @@ export function terminalCommands(runnerRoot, displayed = false) {
       assert.ok(normalize(publication.full).includes(normalize(canonical.text)), 'Canonical durable output is physically present in full xterm buffer');
       const submissions = displayed ? undefined : {};
       if (submissions) {
-        await terminal.scroll('top');
-        await hub.dom.key('.terminal-host textarea', 'Enter', { code: 'Enter', keyCode: 13 });
-        assert.equal((await terminal.buffer()).viewportY, 0, 'Log Enter must leave the historical viewport in place');
+        submissions.logEnter = await observeSubmissionViewport(hub, 'Terminal Enter', async () => {
+          const editor = await browser.$('.terminal-host textarea');
+          await browser.execute(node => node.focus(), editor);
+          assert.equal(await browser.execute(node => document.activeElement === node, editor), true);
+          await browser.keys('Enter');
+        });
         submissions.emptyComposer = await observeSubmissionViewport(hub, 'Empty composer Enter', () => hub.submit('runner'));
       }
       let errorReceipt;

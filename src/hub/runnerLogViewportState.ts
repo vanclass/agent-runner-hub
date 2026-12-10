@@ -4,6 +4,11 @@ import type { Terminal } from '@xterm/xterm';
 import { logKeyAction } from './runnerLogKeys';
 import { RunnerLogSearch } from './runnerLogSearch';
 
+type XtermViewport = {
+  _sync(): void;
+  scrollToLine(line: number, disableSmoothScroll: boolean): void;
+};
+
 export class RunnerLogViewportState {
   readonly search: RunnerLogSearch;
   private copyFailed = false;
@@ -32,7 +37,18 @@ export class RunnerLogViewportState {
     return () => { scroll.dispose(); resize.dispose(); };
   };
 
-  jumpToLatest = () => this.terminal.scrollToBottom();
+  jumpToLatest = () => {
+    const terminal = this.terminal;
+    const viewport = (terminal as unknown as { _core?: { _viewport?: XtermViewport } })._core?._viewport;
+    if (typeof viewport?._sync !== 'function' || typeof viewport.scrollToLine !== 'function') {
+      terminal.scrollToBottom();
+      return;
+    }
+    // xterm 6's public jump applies a buffer-relative delta to the scrollbar.
+    // A fit can move those positions apart until the viewport syncs.
+    viewport._sync();
+    viewport.scrollToLine(terminal.buffer.active.baseY, true);
+  };
 
   scrollPage(direction: -1 | 1) {
     this.terminal.scrollLines(direction * this.terminal.rows);

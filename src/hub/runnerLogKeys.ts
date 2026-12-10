@@ -19,7 +19,7 @@ export function logKeyAction(event: KeyboardEvent, context: LogKeyContext) {
     return 'editQuery';
   if (context !== 'terminal' || shiftKey) return;
   if (key === 'Home') return 'top';
-  if (key === 'End') return 'latest';
+  if (key === 'End' || (!ctrlKey && key === 'Enter')) return 'latest';
   if (key === 'ArrowUp') return 'lineUp';
   if (key === 'ArrowDown') return 'lineDown';
   if (key === 'PageUp') return 'pageUp';

@@ -124,7 +124,8 @@ async function geometry(browser) {
 
 // One explicit harmless Provider instruction; inherit the verified startup account/model.
 async function semanticWork(browser, hub, connection, workRoot, route, presentation, popupMode,
-  { primaryDisplayOnly = false, expectedOutcome = 'succeeded', preconfigured = false, snapshot: nativeSnapshot } = {}) {
+  { primaryDisplayOnly = false, expectedOutcome = 'succeeded', preconfigured = false, snapshot: nativeSnapshot,
+    followShape } = {}) {
   const { terminal } = hub;
   const single = route === 'single-entry';
   const backgroundToast = popupMode === 'background';
@@ -136,7 +137,10 @@ async function semanticWork(browser, hub, connection, workRoot, route, presentat
       canonicalConfig = await mountedRunner(browser, 'quick-state', connection.session);
       return canonicalConfig?.current?.account && canonicalConfig.model_catalog_status === 'available';
     }, 'The assigned-work probe needs the startup Account and Model catalog from Hub');
-  } else if (!preconfigured) ({ result: { reply: canonicalConfig } } = await inspection(browser, connection));
+  } else if (!preconfigured) {
+    if (followShape) canonicalConfig = await visibleConfiguration(browser, connection);
+    else ({ result: { reply: canonicalConfig } } = await inspection(browser, connection));
+  }
   const quickSettings = quick ? await quickDirect(browser, hub, connection, workRoot) : undefined;
   if (!quick && !preconfigured) {
     await hub.selectProviderAccount(canonicalConfig.effective.agent_id, canonicalConfig.current.account);
@@ -147,9 +151,14 @@ async function semanticWork(browser, hub, connection, workRoot, route, presentat
     }, 'Requested mode catalog did not settle after account selection');
     const supported = mode.options.some(option => option.value === 'pure-direct-run' && !option.disabled);
     if (!supported) throw new BlockedPrerequisite('Installed Runner does not offer Pure Direct for isolated semantic work acceptance');
-    await hub.edit('mode', 'pure-direct-run');
-    await hub.edit('directRoot', workRoot);
+    if (!followShape || mode.value !== 'pure-direct-run') await hub.edit('mode', 'pure-direct-run');
+    if (!followShape) await hub.edit('directRoot', workRoot);
     await hub.wait(async () => {
+      if (followShape) {
+        const config = await mountedRunner(browser, 'configuration', connection.session);
+        return config?.current?.run_mode === 'pure-direct-run'
+          && config.current.root?.replaceAll('\\', '/').toLowerCase() === workRoot.replaceAll('\\', '/').toLowerCase();
+      }
       const { observation } = await hub.observations.snapshot(connection);
       const location = observation?.context_location;
       return observation?.run_mode === 'pure-direct-run' && location?.kind === 'direct_root'
@@ -172,17 +181,34 @@ async function semanticWork(browser, hub, connection, workRoot, route, presentat
     const { observation } = await hub.observations.snapshot(connection);
     assert.equal(observation.selection.next_reasoning_effort ?? observation.selection.reasoning_effort, model.reasoning_effort);
   }
-  const instruction = primaryDisplayOnly
+  const followReply = 'HUB_VIEWPORT_REPLY';
+  const followTail = 'HUB_INSTRUCTION_TAIL';
+  if (followShape) {
+    await hub.draft(surface, '/help');
+    await hub.submit(surface);
+    await hub.wait(async () => await terminal.find('/troubleshoot') >= 0, 'Help output missing from native history');
+    const { viewportY, baseY } = await terminal.scroll('top');
+    assert.ok(viewportY < baseY, 'Submission must start with historical output in view');
+  }
+  const readOnly = `Reply with exactly ${followReply}. Do not use tools or change files or settings.`;
+  const instruction = followShape === 'wrapped'
+    ? [readOnly, 'Additional read-only context. '.repeat(330), followTail].join(' ')
+    : followShape === 'multiline'
+    ? [readOnly, ...Array.from({ length: 85 }, (_, i) => `Read-only context line ${i + 1}.`), followTail].join('\n')
+    : primaryDisplayOnly
     ? 'Reply with exactly HUB_CLAUDE_WORK_OK. Do not use tools or change files or settings.'
     : single
     ? 'Reply HUB_SINGLE_ENTRY_ACCEPTANCE. No tools or file/settings changes.'
     : ['Reply with exactly HUB_LONG_COMPOSER_ACCEPTANCE. Do not use tools, modify files, run commands or change settings.',
       ...Array.from({ length: 24 }, (_, i) => `읽기 전용 확인 ${i + 1}: Korean/English multiline presentation check only.`)].join('\n');
   const compact = presentation ? await geometry(browser) : undefined;
+  const compactRows = followShape ? (await terminal.buffer()).rows : undefined;
   const retainedLine = presentation && !single
     ? (await terminal.buffer()).full.split('\n').find(line => line.trim()) : undefined;
   await hub.draft(surface, instruction);
   assert.equal((await hub.instructionState(surface)).value, instruction);
+  if (followShape) await hub.wait(async () => (await terminal.buffer()).rows < compactRows,
+    'Expanded composer did not reduce the native terminal row count');
   const editing = presentation ? await geometry(browser) : undefined;
   const observedSessions = await browser.execute(() => {
     return Object.keys(window.__wg3Observation.snapshots);
@@ -208,7 +234,9 @@ async function semanticWork(browser, hub, connection, workRoot, route, presentat
     .find(row => row.dataset.runnerId === id)?.querySelector('.runner-name').textContent, connection.tab) : undefined;
   const originatingTab = connection.tab;
   const foregroundBefore = await nativeSnapshot?.();
-  await hub.submit(surface);
+  if (followShape) assert.ok(await mountedRunner(browser, 'start-log-follow-trace'));
+  if (followShape === 'wrapped') await hub.dom.click('.runner-composer .instruction-send');
+  else await hub.submit(surface);
   const entered = presentation ? await geometry(browser) : undefined;
   connection = await visibleConnection(browser);
   const identity = { tab: connection.tab, session: connection.session, generation: connection.generation };
@@ -350,7 +378,7 @@ async function semanticWork(browser, hub, connection, workRoot, route, presentat
     }
     return { ...result, executionReleased: true };
   }
-  const reply = single ? 'HUB_SINGLE_ENTRY_ACCEPTANCE' : 'HUB_LONG_COMPOSER_ACCEPTANCE';
+  const reply = followShape ? followReply : single ? 'HUB_SINGLE_ENTRY_ACCEPTANCE' : 'HUB_LONG_COMPOSER_ACCEPTANCE';
   await hub.wait(async () => await terminal.find(reply) >= 0, 'Provider reply missing from terminal buffer');
   const confirmed = await geometry(browser);
   assert.equal(confirmed.draftLength, 0, 'Canonical start clears the unchanged draft');
@@ -384,6 +412,17 @@ async function semanticWork(browser, hub, connection, workRoot, route, presentat
   assert.equal(released.marker.color, 'rgb(34, 197, 94)');
   assert.equal(released.marker.label, 'Verified idle');
   const buffer = await terminal.buffer(), output = buffer.full;
+  const follow = followShape ? await mountedRunner(browser, 'finish-log-follow-trace') : undefined;
+  if (followShape) {
+    assert.ok(follow?.length, 'Missing native viewport trace');
+    const details = JSON.stringify({ followShape, rows: buffer.rows, viewportY: buffer.viewportY,
+      baseY: buffer.baseY, follow: follow.filter(sample => sample.event !== 'scroll').slice(-24) });
+    assert.equal(buffer.viewportY, buffer.baseY, details);
+    assert.ok(buffer.visible.split('\n').some(line => line.trim().replace(/^•\s*/, '') === reply),
+      'Provider reply must remain visible. ' + details);
+    assert.ok(follow.some(sample => sample.event === 'render' && sample.tail && sample.viewportY === sample.baseY),
+      'The rendered instruction tail was never visible at the bottom. ' + details);
+  }
   const canonical = await terminal.canonicalRecords(connection);
   const scrollback = { rows: buffer.length, startupRetained: output.includes(retainedLine) };
   if (!single) assert.ok(scrollback?.startupRetained, 'Original startup scrollback retained');
@@ -399,7 +438,7 @@ async function semanticWork(browser, hub, connection, workRoot, route, presentat
     ...(single ? { live: live ?? null, entryApplyRequestId } : {}),
     originalInstructionBufferCount,
     identity: { tab: connection.tab, session: connection.session, generation: connection.generation },
-    geometry: { compact, editing, entered, confirmed }, instructionPublication,
+    geometry: { compact, editing, entered, confirmed }, instructionPublication, follow,
     scrollback,
     accountAndModel: single ? 'explicit Single Entry choices verified before admission' : 'inherited from verified canonical startup configuration' };
 }
@@ -459,10 +498,10 @@ export function runnerToastCase(runnerRoot, workRoot, mode, provider, directRoot
   });
 }
 
-export function semanticWorkCase(runnerRoot, workRoot, route = 'runner', presentation = false) {
+export function semanticWorkCase(runnerRoot, workRoot, route = 'runner', presentation = false, followShape) {
   const id = route === 'single-entry' ? 'single-entry-work' : route === 'runner-quick' ? 'quick-settings-work' : 'semantic-work';
   return defineNativeCase({
-    id: presentation ? id + '-presentation' : id,
+    id: followShape ? 'runner-log-follow-' + followShape : presentation ? id + '-presentation' : id,
     presentation: presentation ? 'nonactivating' : 'background',
     configuredRunnerProfile: route === 'single-entry',
     ready: browser => readyInstalledHub(browser, runnerRoot),
@@ -471,7 +510,8 @@ export function semanticWorkCase(runnerRoot, workRoot, route = 'runner', present
       try {
         await hub.addRunner();
         const connection = await visibleConnection(browser, runnerRoot);
-        return await semanticWork(browser, hub, connection, workRoot, route, presentation);
+        const root = followShape ? (await directPreference(runnerRoot)).root : workRoot;
+        return await semanticWork(browser, hub, connection, root, route, presentation, undefined, { followShape });
       } finally { await stopWatching(browser); }
     },
     async observe(browser) {

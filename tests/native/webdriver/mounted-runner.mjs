@@ -17,6 +17,33 @@ export function mountedRunner(browser, operation, argument) {
       const identity = { tab, session: session.control.sessionId };
       switch (operation) {
         case 'identity': return identity;
+        case 'start-log-follow-trace': {
+          const trace = [], mark = event => {
+            const { viewportY, baseY } = terminal.buffer.active;
+            const draftLength = session.view.draft?.length ?? 0;
+            const prior = trace.at(-1);
+            if (event === 'scroll' && prior?.event === 'scroll' && prior.draftLength === draftLength
+              && prior.baseY - prior.viewportY === baseY - viewportY) return;
+            const rendered = host.querySelector('.xterm-rows');
+            const state = { event, viewportY, baseY, rows: terminal.rows,
+              draftLength, tail: rendered?.textContent.includes('HUB_INSTRUCTION_TAIL') ?? false };
+            if (!prior || Object.keys(state).some(key => state[key] !== prior[key])) trace.push(state);
+          };
+          const listeners = [terminal.onScroll(() => mark('scroll')), terminal.onResize(() => mark('resize')),
+            terminal.onWriteParsed(() => mark('parsed')), terminal.onRender(() => mark('render'))];
+          mark('before-submit');
+          window.__logFollowTrace = () => {
+            listeners.forEach(listener => listener.dispose());
+            mark('finished');
+            return trace;
+          };
+          return true;
+        }
+        case 'finish-log-follow-trace': {
+          const trace = window.__logFollowTrace?.();
+          delete window.__logFollowTrace;
+          return trace;
+        }
         case 'stage-reference-fixtures':
           if (identity.tab !== argument.tab || identity.session !== argument.session
             || session.control.snapshot.features?.generation !== argument.generation
