@@ -125,7 +125,13 @@ export function useProjectManagement() {
   settle.current = async (item, binding) => {
     if (binding.jobId) jobFeedback(binding.jobId, item.outcome, diagnosticText(item.diagnostic));
     if (item.operation === 'settings_apply' && binding.draftId) {
-      await refreshProjects(settingsRename(item, binding.draftId, binding.workerId));
+      try { await refreshProjects(settingsRename(item, binding.draftId, binding.workerId)); }
+      catch (error) {
+        observer.presentationFailed(item.request_id, binding.workerId, {
+          failure_code: 'PROJECT_MANAGEMENT_PRESENTATION_FAILED', operation: 'projects.list',
+        });
+        setIssue(errorText(error));
+      }
     }
   };
 
@@ -276,20 +282,28 @@ export function useProjectManagement() {
     return !!registrationCapabilities?.kinds.includes(kind) &&
       ['open', 'view', 'invoke', 'submit', 'back'].every(method => methods.includes('registration.' + method));
   }
-  const canRefreshUnlink = methods.includes('registration.refresh') &&
-    !!registrationCapabilities?.refreshable_kinds.includes('unlink');
+  const recovery = registrationCapabilities?.recovery;
+  const recoveryKinds = recovery?.method === 'registration.recovery' && recovery.screen === 'registration_recovery' &&
+    methods.includes(recovery.method) ? recovery.kinds : undefined;
 
-  async function refreshUnlink() {
-    if (!canRefreshUnlink) return;
-    try { await registration.refreshUnlink(); }
+  function canRefreshRegistration(kind: RegistrationEntryPoint) {
+    return methods.includes('registration.refresh') &&
+      (!!registrationCapabilities?.refreshable_kinds.includes(kind) ||
+        (recovery?.refresh_method === 'registration.refresh' && !!recoveryKinds?.includes(kind)));
+  }
+
+  async function refreshRegistration(kind: RegistrationEntryPoint) {
+    if (!canRefreshRegistration(kind)) return;
+    try { await registration.refresh(kind); }
     catch (error) { setIssue(errorText(error)); }
   }
+  const refreshUnlink = () => refreshRegistration('unlink');
 
   function openRegistration(kind: RegistrationEntryPoint, reenter = false) {
     if (!canRegister(kind)) return;
     const existing = registration.currentView(kind);
-    if (existing && (reenter || !existing.closed)) {
-      if (kind === 'unlink' && reenter) return act(refreshUnlink);
+    if (existing && !existing.unavailable && (reenter || !existing.closed)) {
+      if (reenter && existing.refresh_available) return act(() => refreshRegistration(kind));
       return;
     }
     return act(async () => {
@@ -357,6 +371,12 @@ export function useProjectManagement() {
       await completed(result);
     }).catch(error => {
       if (operationKey && !live.draining) {
+        if (observer.presentationFailed(operationKey, workerId, {
+          failure_code: 'PROJECT_MANAGEMENT_PRESENTATION_FAILED', operation: 'project.view',
+        })) {
+          setIssue(errorText(error));
+          return;
+        }
         observer.unverifiable(operationKey, { failure_code: 'PROJECT_MANAGEMENT_CONNECTION_LOST' });
       }
       if (!live.draining) setIssue(errorText(error));
@@ -432,10 +452,12 @@ export function useProjectManagement() {
       let settlement: RegistrationSettlement | undefined;
       const completion = follow(reply, view.draft_id, reply.result?.interaction_id, key, async result => {
         if (result.workerId !== workerId || result.operation?.request_id !== operationId) return;
-        const updated = registration.settle(kind, sent.active, result.draft as RegistrationView | undefined, result.operation);
+        const updated = registration.settle(kind, sent.active, result.draft as RegistrationView | undefined,
+          result.operation, action);
         settlement = { view: updated, operation: result.operation, outcome: result.operation.outcome,
           diagnostic: updated?.diagnostic ?? result.operation.diagnostic };
-        if (updated?.closed && updated.result != null) await refreshProjects();
+        if ((updated?.closed && updated.result != null) ||
+            (effect && result.operation.outcome === 'success' && result.operation.result != null)) await refreshProjects();
         else if (updated && kind === 'unlink' && result.operation.outcome !== 'unverified' &&
           (['failed', 'rejected'].includes(result.operation.outcome ?? '') || registration.unlinkRefreshDeferred())) {
           await refreshUnlink();
@@ -458,7 +480,13 @@ export function useProjectManagement() {
       const reply = await managementRequest<SettingsView>('settings.open', owner === 'Project'
         ? { owner, project: project.project, language: language.current } : { owner, language: language.current });
       feedback(reply);
-      if (reply.result) keepView({ ...reply.result, workerId: reply.workerId }, key);
+      if (reply.result) {
+        keepView({ ...reply.result, workerId: reply.workerId }, key);
+        const requestId = reply.result.recovery?.request_id;
+        if (requestId && project.owner === 'Project' && methods.includes('operations.get')) {
+          void observer.retainedSettings(requestId, project.project);
+        }
+      }
     });
   }
 
@@ -518,7 +546,8 @@ export function useProjectManagement() {
         jobId, jobUpdates(jobId, apply && selected?.owner === 'Project' ? 'settings' : undefined, project, true))
         .catch(error => { failedJob(jobId, error); throw error; });
       const next = reply.result;
-      const id = apply && reply.outcome === 'accepted' && next?.draft_id === draftId ? next.operation_id : undefined;
+      const id = apply && reply.outcome === 'accepted' && reply.workerId === workerId && next?.draft_id === draftId
+        ? next.operation_id : undefined;
       const intent = live.intent;
       if (intent) {
         observer.requestResponse(intent, { ...reply, diagnostic: reply.diagnostic ?? next?.diagnostic }, id);
@@ -531,7 +560,9 @@ export function useProjectManagement() {
       const workspaceApplied = selected?.owner === 'Workspace' && method === 'settings.apply' &&
         reply.outcome === 'success' && reply.workerId === workerId && next?.draft_id === draftId &&
         next.closed && !next.operation_id && !reply.settled;
-      if (next) keepView({ ...next, workerId }, selectedKey, workspaceApplied ? true : undefined);
+      if (next && reply.workerId === workerId && next.draft_id === draftId) {
+        keepView({ ...next, workerId }, selectedKey, workspaceApplied ? true : undefined);
+      }
       else if (!live.lost.has(workerId)) {
         const current = await managementRequest<SettingsView>('settings.view',
           { draft_id: draftId, language: language.current }, workerId,
@@ -540,7 +571,12 @@ export function useProjectManagement() {
       }
       if (!reply.settled) jobFeedback(jobId, reply.outcome);
       follow(reply, draftId, next?.interaction_id, id, result => {
+        if (result.workerId !== workerId) return;
         if (result.draft) keepView({ ...result.draft as SettingsView, workerId });
+        else if (result.operation && next && !live.lost.has(workerId)) {
+          keepView({ ...next, workerId, closed: true, busy: false, entries: [],
+            presentation_diagnostic: result.operation.presentation_diagnostic }, selectedKey);
+        }
       }, next);
     });
   }
@@ -553,7 +589,8 @@ export function useProjectManagement() {
         result.review_id !== previous.review_id || result.busy || result.language !== language.current ||
         live.lost.has(previous.workerId)) return;
     setDrafts(current => current[selectedKey] === previous
-      ? { ...current, [selectedKey]: { ...previous, ...result, workerId: previous.workerId } } : current);
+      ? { ...current, [selectedKey]: { ...result, workerId: previous.workerId,
+        workspaceApplied: current[selectedKey].workspaceApplied } } : current);
   }
 
   function reorder(source: string, destination: string) {
@@ -663,7 +700,8 @@ export function useProjectManagement() {
       methods.includes('registration.navigate') ? registrationCapabilities.navigation.kinds : undefined,
     registrationFieldEdit: registrationCapabilities?.field_edit?.method === 'registration.set' &&
       methods.includes('registration.set') ? registrationCapabilities.field_edit.kinds : undefined,
-    unlinkRefreshing: registration.refreshing, canRefreshUnlink, refreshUnlink: () => act(refreshUnlink),
+    registrationRefreshing: registration.refreshing, canRefreshRegistration,
+    refreshRegistration: (kind: RegistrationEntryPoint) => act(() => refreshRegistration(kind)),
     registrationCurrent: (kind: RegistrationEntryPoint, view: RegistrationView) =>
       live.connected && !live.draining && !live.pending && !view.closed && !view.busy && !view.unavailable &&
       sameRegistrationInteraction(registration.currentView(kind), view),

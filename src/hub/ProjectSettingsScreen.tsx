@@ -3,7 +3,7 @@ import { useHubTranslation } from './i18n';
 import { draftKey, projectKey, type ProjectIdentity } from './projectManagement';
 import { ProjectActivityOverview } from './ProjectActivityOverview';
 import { DiagnosticDetails } from './ProjectDiagnostic';
-import { outcomeLabel, ProjectOperationDetails } from './ProjectOperationDetails';
+import { operationPresentationDiagnostic, outcomeLabel, ProjectOperationDetails } from './ProjectOperationDetails';
 import { ProjectSettingsView, type SettingsInputMemory } from './ProjectSettingsView';
 import type { useProjectManagement } from './useProjectManagement';
 
@@ -23,7 +23,7 @@ export function ProjectSettingsScreen({ model, active, openDetails, windowGenera
   const activity = model.activity;
   const activityDiagnostic = model.releaseDiagnostic ?? (model.view?.diagnostic ? undefined : activity?.diagnostic);
   const status = (value: string) => outcomeLabel(value, t);
-  const operationId = model.view?.operation_id;
+  const operationId = model.view?.operation_id ?? model.view?.recovery?.request_id;
   const attempt = operationId ? model.observer.attempts.get(operationId) : undefined;
   const openLog = (id: string) => openDetails(id, true);
   return <div className="management-main" hidden={!active}>
@@ -80,9 +80,15 @@ export function ProjectSettingsScreen({ model, active, openDetails, windowGenera
             disabled={model.pending || !connected} edit={model.edit}
             inputMemory={settingsInputs.current} openLog={operationId ? () => openLog(operationId) : undefined} />
             : <p role="status">{model.pending ? t('project.working') : t('project.settingsUnavailable')}</p>}
-          {attempt && operationId && (!attempt.operation.terminal || attempt.operation.diagnostic) &&
+          {model.view?.closed && model.view.operation_id && !model.view.workspaceApplied &&
+            <button disabled={model.pending || !connected} onClick={() => void model.openSettings(model.selected!)}>
+              {t('project.reopenSettings')}
+            </button>}
+          {attempt && operationId && (model.view?.recovery?.request_id === operationId ||
+            !attempt.operation.terminal || attempt.operation.diagnostic || operationPresentationDiagnostic(attempt.operation)) &&
             <details className="management-operations">
               <summary>{t('project.progress')} · {status(attempt.operation.outcome ?? attempt.operation.state)}</summary>
+              <button type="button" onClick={() => openDetails(operationId)}>{t('project.diagnostics')}</button>
               <ul><ProjectOperationDetails operation={attempt.operation} events={attempt.events}
                 disabled={!connected || !model.canInspect(operationId)}
                 inspect={() => void model.inspect(operationId)} cancel={() => void model.cancel(operationId)}

@@ -161,7 +161,6 @@ export function useRegistrationInformation(view: RegistrationView, edit: Registr
         const updated = await run(current, input.continuation, { value }, id);
         if (!updated) return;
         current = updated;
-        if (isLinkedFolder && !current.project_folder) { setIssue({ id, unverified: true }); return; }
         accepted.push(id);
         if (current.closed || (current.phase ?? current.screen) !== phase) break;
         if (current.screen === phase) setSnapshot({ phase, entries: current.entries });

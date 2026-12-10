@@ -341,6 +341,7 @@
     "noHistory": "작업 기록 없음",
     "timeUnavailable": "시간 정보 없음",
     "effectUpdate": "프로젝트 업데이트",
+    "updateRecoveryOwners": "CLI에서 시작한 업데이트는 원래 루트 경로로 이 명령을 실행하세요. Task 업데이트는 이 요청 ID를 사용하여 해당 Task 스레드에서 계속하세요.",
     "effectRetry": "게시 재시도",
     "settingsUnavailable": "설정을 열 수 없습니다. 프로젝트를 다시 선택해 주세요.",
     "workspaceSettingsSaved": "워크스페이스 설정을 저장했습니다.",

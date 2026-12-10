@@ -137,8 +137,11 @@ export function registerWorkNotifications({ test, expect, transport, configure, 
     const project = JSON.stringify(['project', JSON.stringify(['popup-project', 'partial'])]);
     const archive = JSON.stringify(['workload-export', 'popup-export', 'popup-request']);
     await emit('project-management-update', { active: 0, requests: [], requestFailures: [], jobs: [],
-      results: [{ operationId: 'popup-project', effect: 'settings', project: 'Game', outcome: 'partial' }] });
+      results: [{ operationId: 'popup-project', effect: 'settings', project: 'Game', outcome: 'partial',
+        code: 'PROJECT_SETTINGS_RECOVERY_CONFLICT', guidance: 'Inspect the changed Settings before continuing.' }] });
     await expect.poll(async () => (await snapshot()).ids).toEqual([project]);
+    await expect.poll(() => page.evaluate(() => window.exportFixture.cards[0]?.context))
+      .toBe('Inspect the changed Settings before continuing.');
     const clicks = (...ids) => page.evaluate(ids => {
       const generation = window.exportFixture.settings.generation;
       return Promise.all(ids.map(id => window.exportEvent('desktop-notification-clicked', { id, generation, intent: 'execute' })));

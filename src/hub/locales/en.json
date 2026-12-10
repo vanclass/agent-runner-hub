@@ -341,6 +341,7 @@
     "noHistory": "No operation history",
     "timeUnavailable": "Time unavailable",
     "effectUpdate": "Project update",
+    "updateRecoveryOwners": "For an Update started from the CLI, use this command with the original roots. For a Task Update, continue from its owning Task Thread using this request ID.",
     "effectRetry": "Publication retry",
     "settingsUnavailable": "Settings are unavailable. Select the Project again to retry.",
     "workspaceSettingsSaved": "Workspace settings saved.",

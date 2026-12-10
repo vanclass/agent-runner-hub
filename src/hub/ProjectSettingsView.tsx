@@ -2,7 +2,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MutableRefObject } from 'react';
 import { useHubTranslation } from './i18n';
 import { draftKey, type Json, type PathSelection, type SettingsEntry, type SettingsView, type UserAction } from './projectManagement';
-import { DiagnosticDetails, Review } from './ProjectDiagnostic';
+import { DiagnosticDetails, ResultEvidence, Review } from './ProjectDiagnostic';
 import { useNativePathPicker } from './useNativePathPicker';
 
 type Edit = (method: string, params?: Record<string, unknown>) => void;
@@ -306,6 +306,11 @@ export function ProjectSettingsView({ view, projectName, active, windowGeneratio
     {picker.error && <p role="alert">{t('project.pickPathFailed', { reason: tr(picker.error) })}</p>}
     {view.guidance && <p role="status">{view.guidance}</p>}
     {view.diagnostic && <DiagnosticDetails diagnostic={view.diagnostic} openLog={openLog} />}
+    {view.presentation_diagnostic && <DiagnosticDetails diagnostic={view.presentation_diagnostic} />}
+    {view.recovery && <details className="management-review">
+      <summary>{t('project.recovery')}</summary>
+      <ResultEvidence value={view.recovery} />
+    </details>}
     {view.busy && <p role="status">{t('project.working')}</p>}
     {view.review != null && <div className="management-review"><Review value={view.review}
       settingLabels={view.review_labels} localizeFields /></div>}

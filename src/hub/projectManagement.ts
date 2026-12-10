@@ -21,7 +21,8 @@ export const projectKey = (item: ProjectIdentity) => item.owner === 'Workspace'
   ? 'Workspace' : JSON.stringify([item.owner, item.project, item.registration_id ?? null]);
 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
-export type Diagnostic = { failure_code?: string; actual_result?: Json; recommended_next_action?: Json; details?: Json };
+export type Diagnostic = { failure_code?: string; guidance?: string; operation?: string;
+  actual_result?: Json; recommended_next_action?: Json; details?: Json };
 export type ManagementResponse<T> = { type: 'response'; id: string; outcome: string; result?: T; diagnostic?: Diagnostic };
 export type ProjectAdmission<T> = ManagementResponse<T> & {
   workerId: number; jobId: string; methods?: string[]; settled?: Promise<ProjectCompletion<T>>;
@@ -66,6 +67,7 @@ export type SettingsEntry = {
   semantic_label?: string; state_text?: string; expanded?: boolean | null; boolean_value?: boolean | null;
   enabled: boolean; selected?: boolean | null; choice?: Json; field?: Field;
   selection?: PathSelection; registration_id?: string | null;
+  recovery_draft_id?: string | null; recovery_attempt_id?: string | null;
 };
 export type PathSelection = {
   kind: 'directory' | 'file'; continuation: string; invoke_actions: string[];
@@ -84,7 +86,9 @@ export type SettingsView = {
   draft_id: string; screen: string; path: string[]; interaction_id?: string | null; review_id?: string;
   operation_id?: string; review?: Json; busy: boolean; closed: boolean; entries: SettingsEntry[];
   language?: HubLanguage; breadcrumb_labels?: string[]; review_labels?: Record<string, string>;
-  guidance?: string; diagnostic?: Diagnostic; user_action?: UserAction;
+  guidance?: string; diagnostic?: Diagnostic; presentation_diagnostic?: Diagnostic; user_action?: UserAction;
+  recovery?: { draft_revision?: Json; request_id?: string; state?: string; owner_presence?: string;
+    cancellation_requested?: boolean };
   cancellation?: { kind: string; continuation: 'settings.cancel_action'; interaction_id: string } | null;
 };
 
@@ -96,7 +100,9 @@ export function settingsCancellation(view: SettingsView, interactionId: string |
 export type Operation = {
   request_id: string; project?: string; registration_id?: string | null; operation: string; state: string; outcome?: string;
   sequence?: number; accepted_at?: string | null; started_at?: string | null; completed_at?: string | null;
+  owner_presence?: string; cancellation_requested?: boolean;
   terminal: boolean; cancellable?: boolean; diagnostic?: Diagnostic;
+  presentation_diagnostic?: Diagnostic;
   operation_id?: string; draft_id?: string; action?: string; elapsed_seconds?: number;
   stage?: string; last_progress?: ManagementEvent; last_checkpoint?: ManagementEvent;
   result?: Json; recovery?: Json; evidence?: { boundary: string; payload: Json }[];
@@ -109,6 +115,7 @@ export type RegistrationPhase = {
 };
 export type RegistrationCapabilities = {
   kinds: RegistrationKind[]; refreshable_kinds: RegistrationKind[];
+  recovery?: { method: string; kinds: RegistrationKind[]; screen: string; refresh_method: string };
   navigation?: { method: string; kinds: RegistrationKind[] };
   field_edit?: { method: string; kinds: RegistrationKind[] };
 };
@@ -117,7 +124,10 @@ export type RegistrationView = {
   kind: RegistrationKind; intent: RegistrationKind; operation: RegistrationKind;
   draft_id: string; interaction_id: string; operation_id?: string;
   inputIdentity?: string; unavailable?: boolean;
-  screen: string; phase?: string; project_id?: string; project_folder?: string | null; directory?: string | null;
+  screen: string; title?: string; phase?: string; project_id?: string; project_folder?: string | null; directory?: string | null;
+  recovery_inventory?: { diagnostics: { diagnostic?: Diagnostic }[] };
+  recovery_projection_unavailable?: boolean; presentation_diagnostic?: Diagnostic;
+  restoredEntry?: Pick<SettingsEntry, 'label' | 'description'>;
   busy: boolean; closed: boolean; entries: SettingsEntry[]; guidance?: string;
   navigation?: { method: string; phases: RegistrationPhase[] };
   back_available?: boolean; selection_executes?: boolean; refresh_available?: boolean; consequences?: Json[];

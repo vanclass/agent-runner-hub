@@ -20,7 +20,7 @@ fn unavailable(detail: &str) -> Failure {
 fn lease_field(method: &str) -> Result<Option<&'static str>, Failure> {
     match method {
         "projects.list" | "projects.order.capture" | "settings.open" | "registration.open"
-        | "registration.capabilities" | "operations.list" | "operations.get" => Ok(None),
+        | "registration.capabilities" | "registration.recovery" | "operations.list" | "operations.get" => Ok(None),
         "projects.order.apply" => Ok(Some("order_id")),
         "settings.view" | "settings.set" | "settings.invoke" | "settings.submit" | "settings.back"
         | "settings.review" | "settings.apply" | "settings.discard" | "settings.retry_publication"
@@ -241,11 +241,25 @@ fn observe(job: &Job, worker_id: u32, connection: &Connection, reply: &Value) ->
 
         let response = match connection.request(view_method.into(), json!({ "draft_id": identity.draft })) {
             Err(_) if connection.closing() => continue,
+            Err(_) if operation.is_some() => {
+                return Ok(Observed { operation: presentation_failure(operation, "Could not read the settled draft view"),
+                    interaction, ..Observed::default() });
+            }
             result => result?,
         };
         let view = &response["result"];
         if view["draft_id"] != identity.draft
             || identity.registration && view["operation_id"].as_str() != identity.operation {
+            if operation.is_some() {
+                let diagnostic = response.get("diagnostic").filter(|value| value.is_object());
+                let mut operation = presentation_failure(operation, "Runner did not return the matching draft view");
+                if let (Some(receipt), Some(diagnostic)) = (&mut operation, diagnostic) {
+                    if receipt["presentation_diagnostic"]["details"].is_null() {
+                        receipt["presentation_diagnostic"]["details"] = diagnostic.clone();
+                    }
+                }
+                return Ok(Observed { operation, interaction, ..Observed::default() });
+            }
             return Err(Failure::new(FailureKind::Transport, "Runner did not return the Project operation's draft view"));
         }
         let cleanup_pending = draft_only && settings_cancellation(view, identity.interaction);
@@ -257,4 +271,16 @@ fn observe(job: &Job, worker_id: u32, connection: &Connection, reply: &Value) ->
             job.publish(Update::Progress { worker_id, response, related: None });
         }
     }
+}
+
+fn presentation_failure(mut operation: Option<Value>, reason: &str) -> Option<Value> {
+    if let Some(receipt) = operation.as_mut().and_then(Value::as_object_mut) {
+        receipt.entry("presentation_diagnostic").or_insert_with(|| json!({
+            "failure_code": "PROJECT_MANAGEMENT_PRESENTATION_FAILED",
+            "operation": "project.view",
+            "actual_result": reason,
+            "recommended_next_action": "Reopen the view to read the retained result."
+        }));
+    }
+    operation
 }

@@ -60,7 +60,7 @@ export function ProjectManagementLog({ rows, shown, onShow, selected, onSelect }
             ...lines.flatMap(({ event, time, label }, index) => [
               [time, index === lines.length - 1 ? '└─' : '├─', label].filter(Boolean).join(' '),
               event.evidence != null ? evidenceText(event.evidence) : '',
-            ]), ...[operation.diagnostic, operation.result, operation.recovery]
+            ]), ...[operation.diagnostic, operation.presentation_diagnostic, operation.result, operation.recovery]
               .map(value => value == null ? '' : evidenceText(value))].filter(Boolean).join('\n');
           void copyManagementText(text).then(() => setCopy('ok'), () => setCopy('failed'));
         }}>{t('project.copy')}</button>

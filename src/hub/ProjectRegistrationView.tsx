@@ -211,7 +211,7 @@ export function ProjectRegistrationView({ view: page, entryPoint, title, active,
   const parent = view.review != null || (view.navigation
     ? view.navigation.phases.some(phase => phase.id === view.screen)
     : view.screen === view.phase && view.recovery == null);
-  const contextualBack = (!!action || (!parent && !view.closed) ||
+  const contextualBack = (view.screen === 'registration_recovery' || !!action || (!parent && !view.closed) ||
     (!!view.directory && !information.fields.length)) &&
     !view.entries.some(entry => entry.kind === 'back' && entry.enabled);
   const visibleEntries = pathPage?.entries ?? information.visibleEntries;
@@ -230,7 +230,10 @@ export function ProjectRegistrationView({ view: page, entryPoint, title, active,
     {entryPoint === 'new' && action?.kind === 'input' && view.directory &&
       <p>{t('project.directory')} · {view.directory}</p>}
     {!fieldFeedback && !view.diagnostic && view.guidance && <p role="status">{view.guidance}</p>}
-    {view.diagnostic && !view.operation_id && <DiagnosticDetails diagnostic={view.diagnostic} />}
+    {view.diagnostic && <DiagnosticDetails diagnostic={view.diagnostic} />}
+    {view.presentation_diagnostic && <DiagnosticDetails diagnostic={view.presentation_diagnostic} />}
+    {view.screen === 'registration_recovery' && view.recovery_inventory?.diagnostics.map(({ diagnostic }, index) =>
+      diagnostic && <DiagnosticDetails key={index} diagnostic={diagnostic} />)}
     {action?.kind === 'input' && !information.pendingInline && <div>
       <InputAction key={view.inputIdentity ?? view.interaction_id} inputId={inputId}
         action={action} disabled={locked} edit={(method, params) => void editAndRestore(method, params)} />

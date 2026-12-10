@@ -61,6 +61,52 @@ class LocalGitPeer(subprocess.Popen):
 
 subprocess.Popen = LocalGitPeer
 
+if (root / "temp" / "registration-recovery-probe").is_file():
+    def consume_marker(name):
+        try:
+            (root / "temp" / name).unlink()
+        except FileNotFoundError:
+            return False
+        return True
+
+    def install_refresh_failure(frame, event, _value):
+        if (event != "return" or frame.f_code.co_name != "__init__" or
+                frame.f_globals.get("__name__") != "runner.project_management.management"):
+            return
+        sys.setprofile(None)
+        management = frame.f_locals["self"]
+        original_refresh = management.handlers["registration.refresh"]
+
+        def fixture_refresh(draft_id, interaction_id):
+            if (management.registration.draft(draft_id).view()["screen"] == "registration_recovery"
+                    and consume_marker("exit-registration-refresh")):
+                os._exit(19)
+            return original_refresh(draft_id, interaction_id)
+
+        management.handlers["registration.refresh"] = fixture_refresh
+
+        from runner.commands.project.project_settings import ProjectSettingsSession
+        from runner.project_management.coordination import ProjectManagementOperation
+
+        original_checkpoint = ProjectManagementOperation.checkpoint
+        original_settings_refresh = ProjectSettingsSession._refresh_after_apply
+
+        def fixture_checkpoint(self, boundary, payload):
+            original_checkpoint(self, boundary, payload)
+            if (self.request.accepted_intent["operation"] == "settings_apply" and boundary == "configuration_started"
+                    and consume_marker("exit-settings-apply")):
+                os._exit(20)
+
+        def fixture_settings_refresh(self, keep_package):
+            if consume_marker("fail-settings-refresh"):
+                raise OSError("Controlled Settings view refresh failure")
+            return original_settings_refresh(self, keep_package)
+
+        ProjectManagementOperation.checkpoint = fixture_checkpoint
+        ProjectSettingsSession._refresh_after_apply = fixture_settings_refresh
+
+    sys.setprofile(install_refresh_failure)
+
 
 if (root / "temp" / "buildweave-probe").is_file():
     def install_release_peer(frame, event, _value):

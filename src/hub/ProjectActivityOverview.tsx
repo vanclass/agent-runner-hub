@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 import { useHubTranslation } from './i18n';
 import { DiagnosticDetails } from './ProjectDiagnostic';
-import { operationDiagnostic, operationLabel, outcomeLabel, progressLabel } from './ProjectOperationDetails';
+import { operationDiagnostic, operationLabel, operationPresentationDiagnostic, outcomeLabel, progressLabel } from './ProjectOperationDetails';
 import type { Operation, ProjectIdentity } from './projectManagement';
 import { asRecord, projectFailure } from './projectManagementResults';
 import type { ProjectOperationAttempt } from './ProjectOperationObservation';
@@ -92,6 +92,7 @@ export function ProjectActivityOverview({ model, openDetails }: {
       const outcome = operation.outcome ?? operation.state;
       const time = displayedTime(operation);
       const diagnostic = operationDiagnostic(operation, events);
+      const presentation = operationPresentationDiagnostic(operation);
       const progress = operation.last_progress ?? [...events].reverse().find(event => event.event === 'progress');
       return [<li key={project.project} data-operation-id={operation.request_id}
         data-operation-outcome={outcome} data-operation-terminal={operation.terminal}>
@@ -103,9 +104,10 @@ export function ProjectActivityOverview({ model, openDetails }: {
           </div>
         </div>
         {!operation.terminal && progress && <p role="status">{progressLabel(progress, t)}</p>}
-        {projectFailure(outcome) || outcome === 'cancelled' || !operation.terminal
+        {projectFailure(outcome) || outcome === 'cancelled' || !operation.terminal || presentation
           ? <div className="project-activity-detail">
               {diagnostic && <DiagnosticDetails diagnostic={diagnostic} />}
+              {presentation && <DiagnosticDetails diagnostic={presentation} />}
               {attempt.requirement?.requirement && <p role="status">{String(attempt.requirement.requirement.message ??
                 t('project.actionRequired'))}</p>}
               <button onClick={() => openDetails(attempt.key)}>{t('project.diagnostics')}</button>

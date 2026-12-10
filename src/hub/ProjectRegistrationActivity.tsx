@@ -13,12 +13,15 @@ export function ProjectRegistrationActivity({ operation, request, processing, un
   const outcome = request?.outcome ?? (uncertain ? 'unverified' : operation?.outcome ?? operation?.state);
   const failed = !!outcome && (outcome === 'unsent' || projectFailure(outcome));
   const cancelled = outcome === 'cancelled';
+  const completed = operation?.terminal && outcome === 'success' &&
+    (operation.result != null || !!operation.presentation_diagnostic);
   return <div className="project-registration-activity" data-request-id={request?.id} data-operation-id={operation?.request_id}
     data-operation-terminal={operation?.terminal} data-operation-outcome={outcome}>
-    {(failed || cancelled || processing) && <p role="status">
-      {failed || cancelled ? outcomeLabel(outcome!, t) : t('project.working')}
+    {(failed || cancelled || processing || completed) && <p role="status">
+      {outcome && (failed || cancelled || operation?.terminal) ? outcomeLabel(outcome, t) : t('project.working')}
     </p>}
-    {failed && checkResult && <button type="button" onClick={checkResult}>{t('project.checkResult')}</button>}
+    {(failed || operation?.presentation_diagnostic) && checkResult &&
+      <button type="button" onClick={checkResult}>{t('project.checkResult')}</button>}
     {failed && openLog && <button type="button" onClick={openLog}>{t('project.openLog')}</button>}
     {!failed && processing && cancel && operation?.cancellable && !operation.terminal &&
       <button type="button" onClick={cancel}>{t('project.cancelOperation')}</button>}

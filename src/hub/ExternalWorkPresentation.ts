@@ -30,6 +30,7 @@ const projectLabels: Record<string, MessageKey> = {
   'projects.order.capture': 'operations.projectOrder',
   'projects.order.apply': 'operations.projectOrder',
   'registration.capabilities': 'operations.projectCatalog',
+  'registration.recovery': 'operations.projectCatalog',
   'settings.open': 'operations.projectSettings',
   'settings.view': 'operations.projectSettings',
   'operations.list': 'project.operations',

@@ -75,6 +75,7 @@ export function useHubProjectManagement(log: HubLog, dispatch: DispatchNotificat
           dispatch({ sound: item.outcome === 'required' ? 'projectRequest' : 'projectFailed',
             popup: { id: notificationId(item.identity), source: 'project-management', completedAt: Date.now(), content: () => ({
             heading: t('project.title'), title: projectResultText(item.effect, item.project, item.outcome),
+            context: item.guidance || item.code || item.presentationCode,
             marker: item.outcome === 'unverified' ? 'unknown'
               : ['required', 'partial'].includes(item.outcome) ? 'attention' : 'failed',
           }), async onClick({ report }) {

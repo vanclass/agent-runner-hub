@@ -21,7 +21,8 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
     const assignments = [], retained = new Map(), lost = new Set();
     const qualified = ['projects.list', 'projects.order.capture', 'projects.order.apply', 'settings.open',
       'settings.invoke', 'settings.view', 'settings.set', 'settings.submit', 'settings.review', 'settings.apply',
-      'settings.back', 'settings.discard', 'settings.cancel_action', 'registration.open', 'registration.capabilities', 'registration.refresh',
+      'settings.back', 'settings.discard', 'settings.cancel_action', 'settings.retry_publication',
+      'registration.open', 'registration.capabilities', 'registration.refresh',
       'registration.view', 'registration.invoke',
       'registration.submit', 'registration.back', 'registration.navigate', 'registration.set',
       'operations.list', 'operations.get', 'operations.cancel']
@@ -40,10 +41,13 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
     });
     const projected = () => ({ draft_id: 'settings', interaction_id: 'exact', language: settingsLocale, busy: false,
       closed: false, path: child ? ['child'] : [], screen: 'project_settings_root', user_action: pathInput,
+      ...(nested === 'retained' && { recovery: { draft_revision: 'accepted-revision', request_id: 'original-apply',
+        state: 'running', owner_presence: 'dead', cancellation_requested: false } }),
       breadcrumb_labels: [label('Settings', '설정'), 'Game', ...(child ? [label('Child', '하위')] : [])],
       ...(review && { review_id: 'frozen', review: { changes: [{ setting_id: 'name', display_name: 'Name', after: values.name }] },
         review_labels: { name: label('Name', '이름') } }),
-      entries: review ? [row('apply', 'Apply')] : pathInput ? [] : [
+      entries: nested === 'publication-only' ? [row('retry_publish', 'Retry publication')] :
+        review ? [row('apply', 'Apply')] : pathInput ? [] : [
         row('group', 'Group', { kind: 'expand', expanded: true }),
         field('name', 'string', label('Name', '이름')), field('count', 'integer', 'Count'),
         field('flag', 'boolean', 'Enabled', { kind: 'toggle' }),
@@ -68,6 +72,15 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
     const inline = interactive === 'inline-information';
     const picker = interactive === 'data-sheet-picker';
     const unlink = interactive === 'unlink-refresh';
+    const recoverySelector = interactive === 'recovery-selector';
+    if (recoverySelector) qualified.push('project.registration.recovery');
+    const recoveryRows = [
+      row('fresh', 'Start fresh', { kind: 'action' }),
+      row('retained:draft:saved-new', 'Studio/Saved', { kind: 'action', recovery_draft_id: 'saved-new' }),
+      row('retained:attempt:pending-new', 'Studio/Interrupted', { kind: 'action', recovery_attempt_id: 'pending-new' }),
+      row('retained:active', 'Active', { kind: 'status', enabled: false, description: 'Owned by a running process' }),
+      row('retained:blocked', 'Blocked', { kind: 'status', enabled: false, description: 'Fix retained ownership evidence' }),
+    ];
     const selection = (kind, action, properties = {}) => ({ kind, continuation: 'registration.submit',
       invoke_actions: [action], initial_directory: 'C:/fixture', ...properties });
     const pathRows = () => [
@@ -211,6 +224,7 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
           if (method === 'settings.submit') pathInput = undefined;
           if (method === 'settings.back') child = false;
           if (method === 'settings.review') review = true;
+          if (method === 'settings.retry_publication') return response({ ...projected(), closed: true });
           if (method === 'settings.apply' && requestFailure === 'workspace-apply') return response(projected(), 'failed',
             { failure_code: 'REPORT_PREFERENCE_CONFLICT' });
           if (method === 'settings.apply' || method === 'settings.discard') {
@@ -221,7 +235,10 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
           return response(projected());
         }
         switch (method) {
-          case 'projects.list': return response({ projects: view.result ?
+          case 'projects.list':
+            if (requestFailure === 'post-refresh' && view.result) return response(undefined, 'failed',
+              { failure_code: 'FIXTURE_REFRESH_FAILED', actual_result: 'Project list read failed' });
+            return response({ projects: view.result ?
             [workspace, original, other, { owner: 'Project', project: 'Fresh' }] :
             conflict || renamed ? current : [workspace, original, other] });
           case 'projects.order.capture': return response({ order_id: 'order', projects: [workspace, original, other] });
@@ -250,15 +267,32 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
           case 'operations.list': return response({ operations: activity.map(({ detail, ...summary }) => summary) });
           case 'registration.capabilities': return response({ kinds: ['new', 'link', 'reconnect', 'unlink'],
             refreshable_kinds: ['unlink'], navigation: { method: 'registration.navigate', kinds: ['new', 'link', 'reconnect'] },
+            ...(recoverySelector && { recovery: { method: 'registration.recovery', screen: 'registration_recovery',
+              kinds: ['new', 'link'], refresh_method: 'registration.refresh' } }),
             field_edit: { method: 'registration.set', kinds: ['new', 'link'] } });
           case 'registration.open':
             view = { ...view, kind: params.kind, intent: params.kind, operation: params.kind };
+            if (recoverySelector) {
+              view = { ...view, draft_id: 'draft-' + params.kind, interaction_id: 'selector', operation_id: undefined,
+                closed: false, busy: false, user_action: undefined, back_available: true,
+                ...(params.kind === 'new' ? { screen: 'registration_recovery', title: 'Recover New Project',
+                  entries: recoveryRows, refresh_available: true, recovery_inventory: { diagnostics: [{
+                    diagnostic: { failure_code: 'REGISTRATION_RECOVERY_EVIDENCE_UNAVAILABLE',
+                      guidance: 'Restore access to the saved registration.' },
+                  }] } } : { screen: 'link_existing_project_information', entries: [], refresh_available: false }) };
+              return response(view);
+            }
             if (params.kind === 'reconnect' && connected !== 1) return response(undefined, 'rejected',
               { recommended_next_action: 'Choose a detached registration.' });
             return response(connected === 1 ? view : { ...view, draft_id: 'fresh', interaction_id: 'recovery',
               review_id: undefined, review: undefined, busy: false, screen: 'recovery', entries: [row('resume', 'Use pending review')],
               guidance: 'Pending Project found' });
           case 'registration.refresh':
+            if (recoverySelector) {
+              if (params.interaction_id !== view.interaction_id || params.draft_id !== view.draft_id) throw Error('Stale recovery refresh');
+              view = { ...view, interaction_id: 'refreshed' };
+              return response(view);
+            }
             if (params.interaction_id !== view.interaction_id && staleRefresh) {
               staleRefresh = false;
               return response(undefined, 'rejected', { failure_code: 'PROJECT_MANAGEMENT_INTERACTION_CHANGED' });
@@ -271,6 +305,19 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
           case 'registration.navigate':
           case 'registration.set':
           case 'registration.back':
+            if (recoverySelector) {
+              if (params.interaction_id !== view.interaction_id || params.draft_id !== view.draft_id) throw Error('Stale recovery selection');
+              const id = 'recovered-' + ++stepSequence;
+              const selected = recoveryRows.find(item => item.id === params.action_id && item.enabled);
+              if (!selected) throw Error('Unadvertised recovery action');
+              const attempt = !!selected.recovery_attempt_id;
+              view = { ...view, screen: attempt ? 'new_project_pending' : 'new_project_information',
+                title: undefined, interaction_id: id, operation_id: id, refresh_available: false,
+                entries: attempt ? [row('recover', 'Recover attempt')] : [] };
+              Object.assign(operation, { draft_id: view.draft_id, request_id: id, operation_id: id,
+                operation: view.operation, action: 'invoke' });
+              return response({ draft_id: view.draft_id, interaction_id: id, operation_id: id }, 'accepted');
+            }
             if (unlink) return response(undefined, 'rejected',
               { failure_code: 'PROJECT_CONNECTION_SELECTION_CHANGED', recommended_next_action: 'Select again.' });
             if (picker) {
@@ -846,6 +893,25 @@ test('shows only the latest durable record and reuses its outcome details', asyn
     .map(([, params]) => params.operation_id))).toEqual(['failed-apply', 'published']);
 });
 
+test('observes the exact interrupted Update and shows its continuation without replay', async ({ page }) => {
+  await openManagement(page, false, false, undefined, [{
+    request_id: 'update-1', sequence: 1, project: 'Game', operation: 'project_update',
+    state: 'running', terminal: false, detail: { outcome: 'unverified', owner_presence: 'dead' },
+  }]);
+  const row = page.locator('.project-activity-list [data-operation-id="update-1"]');
+  await row.getByRole('button', { name: 'Diagnostic details' }).click();
+  const detail = page.locator('.project-operation-screen');
+  await expect(detail.locator('[data-operation-id="update-1"]')).toHaveAttribute('data-operation-outcome', 'unverified');
+  await detail.getByText('Recovery', { exact: true }).click();
+  await expect(detail.locator('code')).toContainText("--target-project 'Game' --resume-request 'update-1'");
+  await expect(detail).toContainText('owning Task Thread');
+  const reads = await page.evaluate(() => window.managementFixture.requests.map(([method, params]) =>
+    [method, params.operation_id ?? null]));
+  expect(reads).toEqual([
+    ['projects.list', null], ['operations.list', null], ['registration.capabilities', null], ['operations.get', 'update-1'],
+  ]);
+});
+
 const renamedActivity = newerPresent => async ({ page }) => {
   const record = (request_id, project, sequence, detail, summary = {}) => ({
     request_id, project, sequence, detail, operation: 'settings_apply', terminal: true, state: 'completed',
@@ -916,6 +982,45 @@ test('refreshes Unlink on re-entry, explicit request, and stale selection withou
     .toEqual(['typed', 'eligible-1', 'eligible-2', 'superseding-view']);
   expect((await requests()).filter(([method]) => method === 'registration.view'))
     .toEqual([['registration.view', { draft_id: 'draft', language: 'en' }]]);
+});
+
+test('opens the original Settings receipt and preserves success without a refreshed baseline', async ({ page }) => {
+  const presentation = { failure_code: 'PROJECT_MANAGEMENT_PRESENTATION_FAILED',
+    guidance: 'Reopen to refresh Settings.', operation: 'settings.refresh',
+    payload: { child_failure_code: 'READBACK_FAILED', access_token: 'secret fixture value' } };
+  await openManagement(page, 'settings-controls', false, undefined, [{
+    request_id: 'original-apply', sequence: 1, project: 'Game', operation: 'settings_apply',
+    state: 'completed', terminal: true, outcome: 'success', detail: {
+      result: { publication: { outcome: 'published' }, presentation_diagnostic: presentation },
+    },
+  }], false, 'retained');
+  await page.getByRole('button', { name: 'Game', exact: true }).click();
+  await page.locator('.management-settings').getByText('Recovery', { exact: true }).click();
+  await expect(page.getByText('accepted-revision')).toBeVisible();
+  await page.locator('.management-content details.management-operations > summary').click();
+  await page.getByRole('button', { name: 'Diagnostic details', exact: true }).click();
+  const detail = page.locator('.project-operation-screen');
+  await expect(detail.locator('[data-operation-id="original-apply"]')).toHaveAttribute('data-operation-outcome', 'success');
+  await expect(detail.locator('.management-diagnostic > p')).toHaveText('Reopen to refresh Settings.');
+  await detail.locator('.management-diagnostic summary').click();
+  await expect(detail.locator('.management-diagnostic').getByText('READBACK_FAILED')).toBeVisible();
+  await detail.locator('.management-diagnostic').getByRole('button', { name: 'Copy', exact: true }).click();
+  expect(await page.evaluate(() => window.managementFixture.clipboard)).toContain('READBACK_FAILED');
+  expect(await page.evaluate(() => window.managementFixture.clipboard)).not.toContain('secret fixture value');
+  await expect(detail.getByText('secret fixture value')).toHaveCount(0);
+  const reads = await page.evaluate(() => window.managementFixture.requests
+    .filter(([method]) => method === 'operations.get' || method === 'settings.apply'));
+  expect(reads).toEqual([['operations.get', { operation_id: 'original-apply' }]]);
+});
+
+test('uses only the Runner publication retry action on the originating Settings Worker', async ({ page }) => {
+  await openManagement(page, 'settings-controls', false, undefined, [], false, 'publication-only');
+  await page.getByRole('button', { name: 'Game', exact: true }).click();
+  await page.getByRole('button', { name: 'Retry publication', exact: true }).click();
+  const actions = await page.evaluate(() => window.managementFixture.assignments
+    .filter(({ method }) => method === 'settings.apply' || method === 'settings.retry_publication')
+    .map(({ method, params, workerId }) => ({ method, params, workerId })));
+  expect(actions).toEqual([{ method: 'settings.retry_publication', params: { draft_id: 'settings' }, workerId: 2 }]);
 });
 
 test('edits direct Settings fields and preserves the draft and Review across language changes', async ({ page }) => {
@@ -1077,6 +1182,34 @@ test('correlates the current Review and displays ordered progress, cancellation,
   expect(requests.find(([method]) => method === 'operations.cancel')?.[1]).toEqual({ operation_id: 'attempt' });
 });
 
+for (const [label, action, screen] of [
+  ['Studio/Saved', 'retained:draft:saved-new', 'new_project_information'],
+  ['Studio/Interrupted', 'retained:attempt:pending-new', 'new_project_pending'],
+]) {
+  test(`uses the projected recovery choice for ${label} without executing it`, async ({ page }) => {
+    await openManagement(page, 'recovery-selector');
+    await show(page, 'link');
+    await expect(page.locator('[data-registration-screen="link_existing_project_information"]')).toBeVisible();
+    await show(page, 'new');
+    await expect(page.getByRole('heading', { name: 'Recover New Project' })).toBeVisible();
+    await expect(page.getByText('Owned by a running process')).toBeVisible();
+    await expect(page.getByText('Fix retained ownership evidence')).toBeVisible();
+    await expect(page.getByText('Restore access to the saved registration.', { exact: true }).first()).toBeVisible();
+    await expect(page.getByRole('button', { name: /^(Active|Blocked)$/ })).toHaveCount(0);
+    await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+    await expect(page.locator('[data-registration-screen="registration_recovery"]')).toHaveAttribute(
+      'data-registration-interaction', 'refreshed');
+    await page.getByRole('button', { name: label, exact: true }).click();
+    await expect(page.locator(`[data-registration-screen="${screen}"]`)).toBeVisible();
+    const requests = await page.evaluate(() => window.managementFixture.requests.filter(([method]) =>
+      ['registration.invoke', 'registration.refresh', 'registration.recovery'].includes(method)));
+    expect(requests).toEqual([
+      ['registration.refresh', { draft_id: 'draft-new', interaction_id: 'selector' }],
+      ['registration.invoke', { draft_id: 'draft-new', interaction_id: 'refreshed', action_id: action }],
+    ]);
+  });
+}
+
 test('keeps an interrupted attempt unverified and opens Link recovery without mutation replay', async ({ page }) => {
   await openManagement(page);
   await show(page, 'new');
@@ -1119,6 +1252,18 @@ for (const timing of ['early', 'late', 'reply-first']) {
     expect(methods.filter(method => method === 'projects.list')).toHaveLength(2);
   });
 }
+
+test('keeps successful registration visible when the subsequent Project list refresh fails', async ({ page }) => {
+  await openManagement(page, false, 'early', 'post-refresh');
+  await show(page, 'new');
+  await page.getByRole('button', { name: 'Start creation' }).click();
+  const activity = page.locator('.project-registration-activity');
+  await expect(activity).toHaveAttribute('data-operation-outcome', 'success');
+  await activity.getByRole('button', { name: 'Check result' }).click();
+  const details = page.locator('.project-operation-screen');
+  await expect(details.getByLabel('Diagnostic code', { exact: true })).toHaveText('PROJECT_MANAGEMENT_PRESENTATION_FAILED');
+  await expect(details.locator('[data-operation-id="attempt"]')).toHaveAttribute('data-operation-outcome', 'success');
+});
 
 test('Worker loss preserves another Worker’s live Settings interaction and routes its cancellation directly', async ({ page }) => {
   await openManagement(page, false, false, undefined, [], false, true);

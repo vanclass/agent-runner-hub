@@ -6,7 +6,7 @@ import type { ProjectOperationAttempt, ProjectRequestIssue } from './ProjectOper
 export type ProjectEffect = 'create' | 'link' | 'reconnect' | 'unlink' | 'settings';
 export type ProjectResult = {
   operationId: string; effect: ProjectEffect; project: string; outcome: string;
-  code?: string;
+  code?: string; guidance?: string; presentationCode?: string;
 };
 type ProjectRequestResult = Omit<ProjectResult, 'operationId'> & { requestNoticeId: string };
 export type ProjectAttention = (ProjectResult | ProjectRequestResult) & { identity: string };
@@ -26,7 +26,8 @@ const safeCode = (code?: string) => code && /^[A-Z][A-Z0-9_]{0,127}$/.test(code)
 export function projectUpdate(attempts: Iterable<ProjectOperationAttempt>, drained: boolean,
   issues: Iterable<ProjectRequestIssue>, jobs: ProjectJobRow[]): ProjectUpdate {
   const requestFailures = [...issues].map(item => ({ requestNoticeId: item.identity, effect: item.effect,
-    project: safeProject(item.project) ? item.project : '', outcome: item.outcome, code: safeCode(item.diagnostic.failure_code) }));
+    project: safeProject(item.project) ? item.project : '', outcome: item.outcome,
+    code: safeCode(item.diagnostic.failure_code), guidance: item.diagnostic.guidance }));
   const update: ProjectUpdate = { active: jobs.filter(row => row.status !== 'problem').length,
     results: [], requests: [], requestFailures, drained, jobs };
   for (const attempt of attempts) {
@@ -40,7 +41,10 @@ export function projectUpdate(attempts: Iterable<ProjectOperationAttempt>, drain
     const result = asRecord(item.result);
     const project = [result.project_identity, result.project_id, item.project, attempt.binding?.project]
       .find(safeProject) ?? '';
-    const context = { operationId: attempt.key, effect, project, code: safeCode(item.diagnostic?.failure_code) };
+    const presentation = item.presentation_diagnostic ?? asRecord(result.presentation_diagnostic);
+    const context = { operationId: attempt.key, effect, project, code: safeCode(item.diagnostic?.failure_code),
+      guidance: item.diagnostic?.guidance, presentationCode: safeCode(
+        typeof presentation.failure_code === 'string' ? presentation.failure_code : undefined) };
     if ((item.terminal || item.outcome === 'unverified') && item.outcome && completed) {
       update.results.push({ ...context, outcome: item.outcome });
     } else if (item.outcome !== 'unverified' && attempt.requirement?.requirement) {
@@ -83,7 +87,7 @@ export const projectResultKey = (result: ProjectResult | ProjectRequestResult) =
 export function projectLogEvent(result: ProjectResult | ProjectRequestResult): HubEvent {
   return { component: 'project', operation: result.effect, runner: '', target: result.project,
     expected: 'requestNoticeId' in result ? 'request-admission' : 'confirmed-outcome',
-    actual: result.outcome, code: result.code ?? '', nextAction: '' };
+    actual: result.outcome, code: result.code ?? '', nextAction: result.guidance ?? result.presentationCode ?? '' };
 }
 
 export const effects: Record<ProjectEffect, MessageKey> = {

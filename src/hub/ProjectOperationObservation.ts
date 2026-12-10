@@ -1,6 +1,6 @@
 import { managementRequest, projectOperationId, registrationKey, type Diagnostic, type ManagementEvent, type ManagementResponse,
   type Operation } from './projectManagement';
-import type { ProjectEffect } from './projectManagementResults';
+import { asRecord, type ProjectEffect } from './projectManagementResults';
 
 type Binding = {
   draftId?: string; effect?: ProjectEffect; project?: string; live: boolean;
@@ -124,6 +124,10 @@ export class ProjectOperationObservation {
     for (const item of items) {
       const { key, worker } = identity(item);
       const attempt = this.ensure(key, item.request_id, item.operation, item.project, worker);
+      if (worker === undefined && attempt.operation.terminal && !item.terminal) {
+        void this.inspect(key);
+        continue;
+      }
       const previous = attempt.operation;
       if (previous.outcome === 'unverified' && !item.terminal && attempt.binding?.live) {
         if (key === item.request_id) void this.inspect(key);
@@ -158,7 +162,24 @@ export class ProjectOperationObservation {
 
   bind(id: string, operation: string, binding: Binding, key = id) {
     const attempt = this.ensure(key, id, operation, binding.project, binding.workerId);
-    if (attempt.workerId !== binding.workerId) return;
+    const acceptedSettings = key === id && !!binding.jobId && binding.effect === 'settings' &&
+      attempt.operation.operation === operation;
+    const differentWorker = attempt.workerId !== binding.workerId;
+    if (differentWorker && !acceptedSettings) return;
+    const previousJob = attempt.binding?.jobId;
+    const retainedTerminal = attempt.operation.terminal && attempt.binding?.draftId !== binding.draftId;
+    if (acceptedSettings && (differentWorker || (previousJob && previousJob !== binding.jobId) || retainedTerminal)) {
+      attempt.workerId = binding.workerId;
+      attempt.operation = { request_id: id, operation, project: binding.project ?? attempt.operation.project,
+        sequence: attempt.operation.sequence, accepted_at: attempt.operation.accepted_at,
+        state: 'accepted', terminal: false };
+      attempt.events = [];
+      attempt.requirement = undefined;
+      attempt.settled = undefined;
+      attempt.detailed = false;
+      attempt.detailRequested = false;
+      attempt.eventRevision = (attempt.eventRevision ?? 0) + 1;
+    }
     if (binding.draftId) {
       for (const other of this.attempts.values()) {
         if (other !== attempt && other.binding?.draftId === binding.draftId &&
@@ -215,16 +236,31 @@ export class ProjectOperationObservation {
     if (attempt) { this.uncertain(attempt, diagnostic); this.changed(); }
   }
 
+  presentationFailed(key: string, workerId: number, diagnostic: Diagnostic) {
+    const attempt = this.attempts.get(key);
+    if (attempt?.workerId !== workerId || !attempt.operation.terminal) return false;
+    if (!attempt.operation.presentation_diagnostic && !asRecord(attempt.operation.result).presentation_diagnostic) {
+      attempt.operation = { ...attempt.operation, presentation_diagnostic: diagnostic };
+      this.changed();
+    }
+    return true;
+  }
+
   private matches(id: string, item: Operation, draftId?: string, registration = false) {
     return item.request_id === id && (!item.operation_id || item.operation_id === id) &&
       (!registration || (item.draft_id === draftId && item.operation_id === id)) &&
       (!item.draft_id || !draftId || item.draft_id === draftId);
   }
 
-  private keep(attempt: ProjectOperationAttempt, item: Operation) {
-    if (attempt.operation.terminal && !item.terminal) return;
+  private keep(attempt: ProjectOperationAttempt, item: Operation, exactObservation = false) {
+    const reopened = attempt.operation.terminal && !item.terminal;
+    if (reopened && !exactObservation) return;
+    if (reopened) {
+      attempt.detailRequested = false;
+      attempt.events = [];
+    }
     attempt.detailed = true;
-    attempt.operation = { ...attempt.operation, ...item,
+    attempt.operation = { ...(reopened ? {} : attempt.operation), ...item,
       project: item.project ?? attempt.operation.project ?? attempt.binding?.project };
     this.finish(attempt);
   }
@@ -243,6 +279,11 @@ export class ProjectOperationObservation {
     return this.inspect(id);
   }
 
+  retainedSettings(id: string, project: string) {
+    this.ensure(id, id, 'settings_apply', project);
+    return this.fillLatest(id);
+  }
+
   inspect(id: string) {
     const attempt = this.attempts.get(id);
     if (!attempt) return Promise.resolve();
@@ -256,11 +297,11 @@ export class ProjectOperationObservation {
         const operationId = projectOperationId(attempt.binding?.jobId ?? 'history:' + id);
         const reply = await managementRequest<{ operation: Operation }>('operations.get', { operation_id: id },
           undefined, undefined, undefined, { operationId });
-        if (attempt.eventRevision !== eventRevision && attempt.operation.terminal) return;
+        if (attempt.eventRevision !== eventRevision) return;
         const item = reply.result?.operation;
         if (item && this.matches(id, item, attempt.binding?.draftId)) {
           if (item.terminal) attempt.detailRequested = true;
-          this.keep(attempt, item);
+          this.keep(attempt, item, true);
         } else if (reply.diagnostic?.failure_code === 'PROJECT_MANAGEMENT_OPERATION_UNKNOWN') {
           this.uncertain(attempt, reply.diagnostic);
         } else this.failed(reply.diagnostic?.failure_code ?? reply.outcome);

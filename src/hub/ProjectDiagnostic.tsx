@@ -14,7 +14,7 @@ const evidenceFields = new Set([
   'entry_point_publication', 'final_git_publication', 'initial_build', 'publication', 'output_path',
   'commit_created', 'published', 'failure_code', 'actual_result', 'recommended_next_action', 'diagnostic',
   'report_path', 'artifact_path', 'child_failure_code', 'child_actual_result', 'child_recommended_next_action',
-  'details', 'cause', 'error', 'errors', 'diagnostics', 'setup', 'new_source_completion',
+  'details', 'payload', 'cause', 'error', 'errors', 'diagnostics', 'setup', 'new_source_completion',
   'failed_step', 'step', 'failed_path', 'repository_path', 'settings_path', 'destination',
   'reason', 'failure_reason', 'next_action', 'consumer_precondition',
   'code', 'message', 'failure_detail', 'expected_result', 'retryable', 'underlying_code',
@@ -27,7 +27,8 @@ const evidenceFields = new Set([
   'input_chars', 'input_bytes', 'encoding', 'capture_limitation', 'attempts', 'max_attempts',
   'retry_count', 'retry_classification', 'failed_predicates', 'relevant_path',
   'unity_setup', 'unity_template_failure', 'deployment_verification', 'development_tool_provisioning',
-  'release_diagnostic', 'failed_operation',
+  'release_diagnostic', 'failed_operation', 'guidance', 'presentation_diagnostic',
+  'request_id', 'draft_revision', 'owner_presence', 'cancellation_requested',
 ]);
 
 function record(value: Json | undefined) {
@@ -154,7 +155,7 @@ export function Review({ value, settingLabels, localizeFields }: {
 
 export function diagnosticText(diagnostic: Diagnostic | undefined) {
   if (!diagnostic) return '';
-  return [diagnostic.failure_code, diagnostic.actual_result, diagnostic.recommended_next_action]
+  return [diagnostic.guidance, diagnostic.failure_code, diagnostic.actual_result, diagnostic.recommended_next_action]
     .filter(value => typeof value === 'string' && value).join('\n');
 }
 
@@ -167,6 +168,7 @@ export function DiagnosticDetails({ diagnostic, openLog }: { diagnostic: Diagnos
   const [copy, setCopy] = useState<'ok' | 'failed'>();
   const evidence = displayEvidence(diagnostic as Json);
   return <section className="management-diagnostic" role="alert">
+    {diagnostic.guidance && <p>{diagnostic.guidance}</p>}
     {diagnostic.failure_code && <strong aria-label={t('project.diagnosticCode')}>{diagnostic.failure_code}</strong>}
     {typeof diagnostic.actual_result === 'string' && <p aria-label={t('project.actualResult')}>{diagnostic.actual_result}</p>}
     {typeof diagnostic.recommended_next_action === 'string' &&

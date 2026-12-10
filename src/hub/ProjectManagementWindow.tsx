@@ -41,17 +41,18 @@ export function ProjectManagement() {
   const detail = operationId ? model.observer.attempts.get(operationId) : undefined;
   const operations = [...model.observer.attempts.values()];
   const registration = page === 'management' ? undefined : model.registrations[page];
+  const registrationRefreshing = page !== 'management' && model.registrationRefreshing[page];
   const currentDraft = page === 'management' ? model.view : registration;
   const language = model.appearance.language;
   useEffect(() => {
-    if (!connected || operationId || model.pending || model.unlinkRefreshing || !currentDraft ||
+    if (!connected || operationId || model.pending || registrationRefreshing || !currentDraft ||
         currentDraft.busy || currentDraft.closed || (currentDraft.language ?? 'en') === language) return;
     const request = page === 'management' && model.view
       ? model.localizeSettings(model.view, language)
       : page !== 'management' && model.registrations[page]
         ? model.localizeRegistration(page, model.registrations[page]!, language) : undefined;
     void request?.catch(() => {});
-  }, [connected, operationId, model.pending, model.unlinkRefreshing, page, currentDraft, language]);
+  }, [connected, operationId, model.pending, registrationRefreshing, page, currentDraft, language]);
   const interrupted = !currentDraft && page !== 'management' ? [...operations].reverse().find(attempt =>
     attempt.binding?.entryPoint === page && attempt.operation.outcome === 'unverified') : undefined;
   const registrationOperation = registration?.operation_id && registrationKey(registration.workerId, registration.operation_id);
@@ -183,12 +184,12 @@ export function ProjectManagement() {
       const view = model.registrations[kind];
       return view && <ProjectRegistrationScreen key={draftKey(view.workerId, view.draft_id)} kind={kind} view={view}
         active={page === kind && !operationId && !showingRequest} windowGeneration={windowGeneration}
-        disabled={model.pending || !model.canRegister(kind) || (kind === 'unlink' && model.unlinkRefreshing)}
+        disabled={model.pending || !model.canRegister(kind) || !!model.registrationRefreshing[kind]}
         navigate={!!model.registrationNavigation?.includes(kind)}
         fieldEdit={!!model.registrationFieldEdit?.includes(kind)}
         edit={(method, params, expected = view) => model.editRegistration(kind, method, params, expected)}
         isCurrent={candidate => model.registrationCurrent(kind, candidate)}
-        refresh={kind === 'unlink' && model.canRefreshUnlink ? model.refreshUnlink : undefined}
+        refresh={model.canRefreshRegistration(kind) ? () => model.refreshRegistration(kind) : undefined}
         startAnother={() => void model.openRegistration(kind)}
         returnToManagement={kind === 'unlink' ? () => setDestination({ page: 'management' }) : undefined} />;
     })}
@@ -221,8 +222,8 @@ export function ProjectManagement() {
     {page !== 'management' && !operationId && !showingRequest && !requestIssue && <ProjectRegistrationActivity
       operation={registrationActivity?.operation}
       request={registrationRequest}
-      processing={!!registration?.busy || model.pending || (page === 'unlink' && model.unlinkRefreshing)}
-      uncertain={!!registration?.unavailable}
+      processing={!!registration?.busy || model.pending || !!registrationRefreshing}
+      uncertain={!!registration?.unavailable && !registrationActivity?.operation.terminal}
       checkResult={registrationRequest && (registrationRequest.diagnostic || registrationRequest.issue)
         ? () => setRequestDetails(registrationRequest.id)
         : registrationActivity ? () => openDetails(registrationActivity.key) : undefined}

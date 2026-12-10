@@ -35,7 +35,7 @@ export function ProjectRegistrationScreen({ kind, view, active, disabled, naviga
 
   const wizard = kind !== 'unlink';
   return <div className={wizard ? 'project-wizard' : 'project-connection-screen'} hidden={!active}>
-    {wizard && <nav className="project-steps" aria-label={t('project.wizardSteps')}>
+    {wizard && page.screen !== 'registration_recovery' && <nav className="project-steps" aria-label={t('project.wizardSteps')}>
       <ol>{phases.map((phase, index) => (
         <li key={phase.id}><button type="button" data-step={index + 1} data-phase={phase.id}
           data-completed={phase.complete} data-visited={phase.visited} data-available={!!page.navigation && phase.available}
@@ -55,13 +55,17 @@ export function ProjectRegistrationScreen({ kind, view, active, disabled, naviga
       {page.intent === 'reconnect' && page.operation === 'reconnect' && !page.closed && !page.review &&
         (page.diagnostic || page.guidance) && <p role="status">{t('project.reconnectTargetGuidance')}</p>}
       {asRecord(page.review).recovered_pending === true && <p role="status">{t('project.pendingLinkReview')}</p>}
-      {refresh && page.refresh_available && <button type="button" disabled={locked}
+      {page.restoredEntry && <p role="status">{t('project.recovery')} · {page.restoredEntry.label}</p>}
+      {refresh && (page.refresh_available || page.recovery_projection_unavailable) && !view.unavailable &&
+        <button type="button" data-registration-refresh disabled={locked}
         onClick={refresh}>{t('project.refreshActivity')}</button>}
       <ProjectRegistrationView view={page} entryPoint={kind}
-        title={currentPhase?.label} active={active} information={information}
+        title={page.title ?? currentPhase?.label} active={active} information={information}
         bindPathDestination={bindPathDestination} isCurrent={isCurrent}
         disabled={locked} edit={edit} fieldEdit={fieldEdit} />
       {page.closed && <button onClick={startAnother} disabled={disabled}>{t('project.startAnother')}</button>}
+      {view.unavailable && !page.closed && <button type="button" disabled={disabled}
+        onClick={startAnother}>{t('project.reconnect')}</button>}
     </div>
   </div>;
 }

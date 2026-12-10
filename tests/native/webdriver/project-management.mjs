@@ -162,6 +162,78 @@ async function openRenameManagement(browser) {
   return hub;
 }
 
+async function recoverSettingsApply(browser, installation) {
+  await browser.switchToWindow('main');
+  const hub = await openRenameManagement(browser);
+  const { result } = await request(browser, 'projects.list');
+  const game = result.projects.find(item => item.owner === 'Project' && item.project === 'Game');
+  assert.ok(game);
+  const key = JSON.stringify([game.owner, game.project, game.registration_id ?? null]);
+  const project = '[data-project-key=' + JSON.stringify(key) + '] button';
+  const root = '.management-settings';
+  const control = id => root + ' ' + entry(id) + ' button';
+  const choose = async selector => {
+    await hub.wait(async () => (await hub.dom.state(selector))?.disabled === false, 'Settings control ' + selector);
+    await hub.dom.click(selector);
+  };
+  await choose(project);
+  await choose(control('domain:Project Information'));
+  const input = root + ' ' + entry(company) + ' input';
+  await hub.wait(async () => {
+    const field = await hub.dom.state(input);
+    return field && !field.disabled;
+  }, 'Project Settings Company Name became editable');
+  await hub.dom.changeValue(input, 'Recovered Company');
+  await choose(control(company));
+  await hub.wait(() => browser.execute(selector => document.activeElement.matches(selector) &&
+    document.activeElement.value === 'Recovered Company', input), 'Accepted Settings value');
+  if (await browser.execute(selector => [...document.querySelectorAll(selector + ' .management-buttons button')]
+    .some(button => button.textContent === 'Back'), root)) await press(browser, root, 'Back');
+  await choose(root + ' .settings-review-trigger');
+  await fs.writeFile(path.join(installation.root, 'temp', 'exit-settings-apply'), '', { flag: 'wx' });
+  await choose(control('apply'));
+  await hub.wait(() => hub.dom.state('.management-feedback [role="alert"]'), 'Worker loss during Apply');
+  await choose('.management-feedback button');
+  const inventory = async () => (await request(browser, 'operations.list')).result.operations
+    .filter(row => row.project === 'Game' && row.operation === 'settings_apply');
+  const [original] = await inventory();
+  assert.ok(original?.request_id);
+  return finishRecoveredSettings(browser, hub, installation, project, root, original, inventory, choose);
+}
+
+async function finishRecoveredSettings(browser, hub, installation, project, root, original, inventory, choose) {
+  const requestId = original.request_id;
+  const inspect = async () => (await request(browser, 'operations.get', { operation_id: requestId })).result.operation;
+  const interrupted = await inspect();
+  assert.equal(interrupted.owner_presence, 'dead');
+  assert.equal(interrupted.outcome, 'unverified');
+  await choose(project);
+  const draftId = await hub.wait(() => browser.execute(selector => document.querySelector(selector)?.dataset.draftId, root),
+    'Reopened Settings draft');
+  const draft = await browser.execute(id => window.projectProbe.drafts[id].view, draftId);
+  assert.equal(draft.recovery.request_id, requestId);
+  assert.ok(draft.recovery.draft_revision);
+  assert.equal((await inventory()).length, 1, 'Opening Settings replayed Apply');
+  await choose(root + ' .settings-review-trigger');
+  await fs.writeFile(path.join(installation.root, 'temp', 'fail-settings-refresh'), '', { flag: 'wx' });
+  await choose(root + ' ' + entry('apply') + ' button');
+  let completed;
+  await waitForSettings(browser, async () => {
+    completed = await inspect();
+    return completed.terminal;
+  }, 'Original Settings Apply did not settle', startupMs);
+  assert.equal(completed.outcome, 'success');
+  assert.equal(completed.result.baseline_after, undefined);
+  assert.equal(completed.result.presentation_diagnostic.failure_code, 'PROJECT_MANAGEMENT_PRESENTATION_FAILED');
+  await hub.wait(() => browser.execute(id => [...document.querySelectorAll('[data-operation-id]')].some(row =>
+    row.dataset.operationId === id && row.dataset.operationOutcome === 'success'), requestId),
+  'Settings did not retain the authoritative success');
+  const config = await fs.readFile(path.join(installation.root, 'Game/.project-config/project.json'), 'utf8');
+  assert.equal(JSON.parse(config).company_name, 'Recovered Company');
+  assert.equal((await inventory()).length, 1, 'Continuing Settings created a second Apply');
+  return { requestId, outcome: completed.outcome, presentationCode: completed.result.presentation_diagnostic.failure_code };
+}
+
 async function verifyDraftThroughResize(browser, pid) {
   const hub = await openRenameManagement(browser);
   const { result: draft } = await request(browser, 'settings.open', { owner: 'Workspace' });
@@ -718,9 +790,12 @@ export function projectManagementCase(installed, isolated = true, partial = fals
   let installation;
   const inputOnly = registrationScope === 'input';
   const flowsOnly = registrationScope === 'flows';
+  const recoveryOnly = registrationScope === 'recovery';
+  const settingsRecovery = registrationScope === 'settings-recovery';
   return defineNativeCase({
     id: inputOnly ? 'project-registration-input'
-      : flowsOnly ? 'project-registration-flows'
+      : flowsOnly ? 'project-registration-flows' : recoveryOnly ? 'project-registration-recovery'
+      : settingsRecovery ? 'project-settings-recovery'
       : buildWeave ? 'project-management-buildweave' : workspaceApply ? 'project-management-workspace-apply'
       : refresh ? 'project-management-registration-refresh'
       : mixedFifo ? 'external-work-mixed-fifo'
@@ -732,7 +807,32 @@ export function projectManagementCase(installed, isolated = true, partial = fals
     configuredRunnerProfile: true,
     concurrent: mixedFifo || rename || refresh,
     ...(diagnostic ? { settle: async () => ({ nativeInputIssued: false }) } : {}),
-    ...(rename ? {
+    ...(recoveryOnly ? {
+      async afterRestart(browser, prior) {
+        const hub = new HubActions(browser);
+        for (const [kind, name, field] of [
+          ['new', 'Studio/First', '__project_id__'], ['link', 'Studio/Linked', '__link_project_id__'],
+        ]) {
+          await browser.switchToWindow('main');
+          await hub.settings.openMenu('project');
+          await hub.dom.click('[data-menu-item="project-' + kind + '"]');
+          await browser.waitUntil(async () => (await browser.getWindowHandles()).includes(label), { timeout: commandMs });
+          await browser.switchToWindow(label);
+          const selection = '.project-wizard:not([hidden]) [data-registration-screen="registration_recovery"]';
+          await hub.wait(() => hub.dom.state(selection), kind + ' recovery after Hub restart');
+          const inventory = await request(browser, 'registration.recovery', { kind, language: 'ko' });
+          const saved = inventory.result.drafts.find(row => row.name === name);
+          assert.ok(saved);
+          assert.ok(inventory.result.drafts.every(row => row.kind === kind));
+          const row = selection + ' ' + entry('retained:draft:' + saved.draft_id) + ' button';
+          assert.equal((await hub.dom.state(row)).text, name);
+          await hub.dom.click(row);
+          await hub.wait(async () => (await hub.dom.state(entry(field) + ' input'))?.value === name,
+            'Restored ' + kind + ' project name');
+        }
+        return { ...prior, restarted: true, restored: ['Studio/First', 'Studio/Linked'] };
+      },
+    } : rename ? {
       async afterRestart(browser, prior) {
         const hub = await openRenameManagement(browser);
         const row = '.project-activity-list [data-operation-id=' + JSON.stringify(prior.operation) + ']';
@@ -762,6 +862,8 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       installation = isolated ? await disposableInstallation(installed, profile) : { root: installed };
       if (!installation.root) throw new BlockedPrerequisite('Pass --runner-root for the installed read-only case.');
       if (buildWeave) await fs.writeFile(path.join(installation.root, 'temp', 'buildweave-probe'), '', { flag: 'wx' });
+      if (recoveryOnly || settingsRecovery)
+        await fs.writeFile(path.join(installation.root, 'temp', 'registration-recovery-probe'), '', { flag: 'wx' });
       await watchObservations(browser);
       const hub = new HubActions(browser);
       await hub.installationPath(installation.root);
@@ -769,6 +871,7 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       assert.equal(result.rejection, null, JSON.stringify(result));
     },
     async run(browser, context) {
+      if (settingsRecovery) return recoverSettingsApply(browser, installation);
       if (buildWeave) return exerciseBuildWeave(browser);
       if (workspaceApply) return exerciseWorkspaceApply(browser);
       if (cancel) return exerciseRename(browser, installation);
@@ -1009,6 +1112,51 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       async function openRegistration(kind) {
         await open(kind);
         await hub.wait(() => hub.dom.state(registration), 'Registration view did not open');
+      }
+      if (recoveryOnly) {
+        await openRegistration('link');
+        assert.equal((await registrationView()).screen, 'link_existing_project_information');
+        await exec(installation.python, ['-B', '-I', fixture, 'registration-recovery', installation.root], options);
+        await openRegistration('new');
+        const selection = await registrationView();
+        assert.equal(selection.screen, 'registration_recovery');
+        assert.equal(selection.recovery_inventory.discovery.new, 'incomplete');
+        assert.deepEqual(new Set(selection.recovery_inventory.drafts.map(row => row.name)), new Set(['Studio/First', 'Second']));
+        assert.ok(selection.entries.some(row => row.kind === 'status' && !row.enabled));
+        await click('.project-wizard:not([hidden]) [data-registration-refresh]');
+        await hub.wait(async () => (await registrationView()).interaction_id !== selection.interaction_id, 'Refreshed recovery interaction');
+        await fs.writeFile(path.join(installation.root, 'temp', 'exit-registration-refresh'), '', { flag: 'wx' });
+        await click('.project-wizard:not([hidden]) [data-registration-refresh]');
+        await hub.wait(() => hub.dom.state('.management-feedback [role="alert"]'), 'Exact recovery Worker disconnected');
+        await click('.management-feedback button');
+        await openRegistration('new');
+        const rediscovered = await registrationView();
+        assert.notEqual(rediscovered.draft_id, selection.draft_id);
+        assert.deepEqual(new Set(rediscovered.recovery_inventory.drafts.map(row => row.name)), new Set(['Studio/First', 'Second']));
+        assert.notEqual(await browser.execute(id => window.projectProbe.drafts[id].worker, rediscovered.draft_id),
+          await browser.execute(id => window.projectProbe.drafts[id].worker, selection.draft_id));
+        const backed = await registrationStep(registration + ' > button:last-child');
+        assert.equal(backed.closed, true);
+        const reopened = '[data-registration-screen="registration_recovery"]';
+        await click('.project-wizard:not([hidden]) .project-registration-content > button:last-child');
+        await hub.wait(() => hub.dom.state(reopened), 'Recovery selection reopened after Back');
+        const fresh = await selectRegistration('fresh');
+        assert.equal(fresh.screen, 'new_project_information');
+        assert.equal(fresh.project_id ?? '', '');
+        await hub.dom.changeValue(registration + ' ' + entry('__project_id__') + ' input', 'Whitespace name');
+        const rejected = await registrationStep(continueInline, false, 'rejected');
+        assert.equal(rejected.diagnostic.failure_code, 'PROJECT_NAME_WHITESPACE');
+        assert.match(rejected.diagnostic.guidance, /Spaces/);
+        await browser.switchToWindow('main');
+        await hub.settings.edit('language', 'ko');
+        await browser.switchToWindow(label);
+        await hub.wait(async () => (await registrationView()).diagnostic?.guidance?.includes('공백'),
+          'Localized Project Name guidance');
+        assert.equal((await registrationView()).interaction_id, rejected.interaction_id);
+        await browser.switchToWindow('main');
+        await hub.settings.edit('language', 'en');
+        return { selection: selection.screen, retainedDrafts: selection.recovery_inventory.drafts.length,
+          incompleteDiscovery: true, freshPage: fresh.screen, nameDiagnostic: rejected.diagnostic.failure_code };
       }
       const field = id => registration + ' ' + entry(id) + ' input';
       const phaseButton = id => '.project-wizard:not([hidden]) [data-phase=' + JSON.stringify(id) + ']';
@@ -1289,7 +1437,7 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       const attempts = await fs.readFile(path.join(installation.root, 'temp/external-fixture/temp/native-transport/create-attempts'), 'utf8');
       assert.deepEqual(attempts.split(/\r?\n/), ['owner/test-repository', '']);
       if (flowsOnly) {
-        assert.equal((await hub.dom.state('.project-registration-activity')).text, '');
+        assert.equal((await hub.dom.state('.project-registration-activity')).text, 'Succeeded');
         return { ...connections, created: created.operation_id,
           directNavigation: true, invalidatedDestination: 'new_project_scm', productDisplayName: 'New Project Display' };
       }

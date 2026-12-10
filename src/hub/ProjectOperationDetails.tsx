@@ -17,6 +17,12 @@ const operations: Record<string, MessageKey> = {
 export const operationLabel = (value: string, translate: (key: MessageKey) => string) =>
   operations[value] ? translate(operations[value]) : readableLabel(value);
 
+export function operationPresentationDiagnostic(operation: Operation) {
+  const value = record(operation.result).presentation_diagnostic;
+  return operation.presentation_diagnostic ??
+    (value != null && typeof value === 'object' && !Array.isArray(value) ? value as Diagnostic : undefined);
+}
+
 export function operationDiagnostic(operation: Operation, events: ManagementEvent[]) {
   const result = record(operation.result);
   const completion = [...events].reverse().find(event => event.event === 'completion');
@@ -61,7 +67,11 @@ export function ProjectOperationDetails({ operation, events, disabled, inspect, 
   const outcome = operation.outcome ?? operation.state;
   const showState = outcome !== operation.state && (operation.terminal || outcome !== 'unverified');
   const diagnostic = operationDiagnostic(operation, events);
+  const presentation = operationPresentationDiagnostic(operation);
   const name = [operation.project, operationLabel(operation.operation, t)].filter(Boolean).join(' · ');
+  const updateRecovery = operation.operation === 'project_update' && operation.project &&
+    (operation.owner_presence === 'dead' || ['failed', 'cancelled'].includes(operation.state));
+  const quote = (value: string) => "'" + value.replaceAll("'", "''") + "'";
   return <li tabIndex={-1} data-operation-id={operation.request_id} data-operation-terminal={operation.terminal}
     data-operation-outcome={outcome} data-operation-state={operation.state}>
     <strong>{name}</strong>
@@ -75,6 +85,14 @@ export function ProjectOperationDetails({ operation, events, disabled, inspect, 
       }</small>}
       {duration != null && <small>{t('project.elapsed')}: {elapsed(duration)}</small>}
       {diagnostic && <DiagnosticDetails diagnostic={diagnostic} openLog={openLog} />}
+      {presentation && <DiagnosticDetails diagnostic={presentation} />}
+      {updateRecovery && <details>
+        <summary>{t('project.recovery')}</summary>
+        <p>{t('project.updateRecoveryOwners')}</p>
+        <code>{'runner project update --repo-root ' + quote('<original Workspace root>') +
+          ' --source-root ' + quote('<original Runner source root>') +
+          ' --target-project ' + quote(operation.project!) + ' --resume-request ' + quote(operation.request_id)}</code>
+      </details>}
       {!!progress.length && <details><summary>{t('project.progress')}</summary>
         <ol>{progress.map((event, index) => <li key={index}>
           {event.elapsed_seconds != null && <time>{elapsed(event.elapsed_seconds)}</time>}

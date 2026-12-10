@@ -46,5 +46,28 @@ elif sys.argv[1] == "unlink":
     from runner.project_management.registration_connection import review_unlink
 
     review_unlink(root, sys.argv[3]).apply()
+elif sys.argv[1] == "registration-recovery":
+    from runner.project_management.configuration_drafts import ConfigurationDraftStore
+    from runner.project_management.management_registration import RegistrationWorkflow
+
+    for kind, field, name in (
+        ("new", "__project_id__", "Studio/First"),
+        ("new", "__project_id__", "Second"),
+        ("link", "__link_project_id__", "Studio/Linked"),
+    ):
+        workflow = RegistrationWorkflow(root, None, kind, lambda event: None)
+        view = workflow.view()
+        if view["screen"] == "registration_recovery":
+            workflow.invoke("fresh", view["interaction_id"])
+            workflow.close()
+            view = workflow.view()
+        workflow.invoke(field, view["interaction_id"])
+        workflow.close()
+        receipt = workflow.submit(name, workflow.view()["interaction_id"])
+        workflow.close()
+        operation, = workflow.operations(receipt["operation_id"])
+        assert operation["outcome"] == "success", operation
+    broken = ConfigurationDraftStore(root).root / ("f" * 32 + ".json")
+    broken.write_text("{", encoding="utf-8")
 else:
-    raise ValueError("Expected register, hold, owner or unlink")
+    raise ValueError("Unknown disposable Project Management fixture action")
