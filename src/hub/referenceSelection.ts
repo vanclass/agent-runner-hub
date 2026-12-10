@@ -297,7 +297,7 @@ export class RunnerReferenceSelection {
       }
     };
     const first = await scan();
-    const second = await scan();
+    const second = lease && !first.length ? first : await scan();
     if (JSON.stringify(first) !== JSON.stringify(second))
       throw new HubError(msg('runtime.references.samplesChanged'));
     this.pendingSet = second;
@@ -360,6 +360,7 @@ export class RunnerReferenceSelection {
       throw new HubError(msg('runtime.references.reviewOthers'));
     }
     this.registering = true; this.changed();
+    const needsRegistration = selected.some(candidate => this.state(candidate) !== 'registered');
     try {
       for (const candidate of selected) {
         if (candidate.image && !candidate.path) {
@@ -375,7 +376,7 @@ export class RunnerReferenceSelection {
       }
     } finally { this.registering = false; this.changed(); }
     // Empty selection performs no registration; the lease-protected inventory is still applicable.
-    const after = selected.length ? await this.stableInventory(lease) : before;
+    const after = needsRegistration ? await this.stableInventory(lease) : before;
     const intended = selected.map(item => this.referenceId(item)!);
     const expected = [...this.otherPending.map(item => item.reference_id), ...intended];
     if (new Set(intended).size !== intended.length || intended.some(id => !after.some(item => item.reference_id === id))

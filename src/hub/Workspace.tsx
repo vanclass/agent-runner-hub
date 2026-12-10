@@ -14,6 +14,7 @@ import { SingleEntryComposer } from './SingleEntryComposer';
 import { HubActivity } from './HubActivity';
 import { WorkCompletionUrlSettings } from './WorkCompletionUrlSettings';
 import type { WorkCompletionTrigger } from './workCompletionUrl';
+import { singleEntryDiagnosticInTerminal } from './runnerSubmission';
 
 export function Workspace({ runner, session, installation, entry, onSelectRunner, hubLog,
   fileDropActive = false, fileDropUnavailable = false, failureActions, recover, completionUrl }: {
@@ -31,7 +32,7 @@ export function Workspace({ runner, session, installation, entry, onSelectRunner
   const urlOwner = singleEntry ? entry : session;
   const bookmark = completionUrl && urlOwner
     ? <WorkCompletionUrlSettings owner={urlOwner} {...completionUrl} /> : undefined;
-  const entryStatus = (singleEntry || entry.runnerId === runner?.id)
+  const entryStatus = (singleEntry || entry.runnerId === runner?.id && !singleEntryDiagnosticInTerminal(entry.detail))
     ? entry.detail : undefined;
   return <main className={`workspace${fileDropActive ? ' attachment-drop-active' : ''}`} aria-label={singleEntry ? t('workspace.singleLabel') : t('workspace.runnerLabel')}>
     {fileDropActive && <div className="attachment-drop-hint" role="status">

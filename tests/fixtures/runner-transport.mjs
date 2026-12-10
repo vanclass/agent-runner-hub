@@ -277,7 +277,10 @@ export function installRunnerTransport({ freshTarget, referenceOptions }, native
                 label: current.target === 'workspace' ? 'Workspace' : 'Exact · A long registered Target label for truncation at narrow widths' };
         }
         observed.set(args.id, JSON.stringify(sessions.get(args.id).control));
-        return structuredClone({ ...session.control, observationSerial: ++serial,
+        const connecting = session.control.state === 'connecting';
+        return structuredClone({ ...session.control,
+          ...(connecting && { features: { generation: 0, results: [] }, presentationGeneration: 0 }),
+          observationSerial: ++serial,
           observationAgeMs: session.control.observation ? 0 : null,
           observationCurrent: !!session.control.observation && !session.control.unverified && !session.incomplete,
           subscription: session.subscription === undefined ? 1 : session.subscription,

@@ -1,4 +1,4 @@
-use super::{Protocol, Snapshot, Update};
+use super::{Protocol, Snapshot, Update, run, work};
 use super::references::{ReferenceAdmission, ReferenceRequest};
 use super::generated_images::{self, Images};
 use portable_pty::CommandBuilder;
@@ -13,6 +13,7 @@ enum Request { Observe, Command(String), Reference(ReferenceRequest), Image(gene
     Presentation(super::presentation::Request, u64, super::presentation::Completion),
     Geometry(super::geometry::Request, u64, super::presentation::Completion) }
 type Admission = mpsc::Sender<Result<u64, String>>;
+type QueuedRequest = (Request, u64, Admission);
 type Published = (Snapshot, Option<Instant>);
 struct SubmitError { detail: String, unknown: bool }
 impl From<&str> for SubmitError {
@@ -66,7 +67,7 @@ impl Launch {
         self.children.clear();
         let state = Arc::new(Mutex::new((Snapshot::default(), None)));
         let stopped = Arc::new(AtomicBool::new(false));
-        let (send, receive) = mpsc::sync_channel::<(Request, Admission)>(32);
+        let (send, receive) = mpsc::sync_channel::<QueuedRequest>(32);
         let worker_state = state.clone();
         let worker_stop = stopped.clone();
         let images = Arc::<Images>::default();
@@ -92,7 +93,7 @@ impl Launch {
 }
 
 pub struct Client {
-    state: Arc<Mutex<Published>>, stopped: Arc<AtomicBool>, send: mpsc::SyncSender<(Request, Admission)>,
+    state: Arc<Mutex<Published>>, stopped: Arc<AtomicBool>, send: mpsc::SyncSender<QueuedRequest>,
     worker: Mutex<Option<thread::JoinHandle<()>>>,
     images: Arc<Images>,
 }
@@ -123,7 +124,8 @@ impl Client {
         let deadline = Instant::now() + wait;
         let (send, receive) = mpsc::channel();
         let (admitted, admission) = mpsc::channel();
-        self.send.try_send((request(send), admitted))
+        let generation = self.state.lock().unwrap().0.presentation_generation;
+        self.send.try_send((request(send), generation, admitted))
             .map_err(|_| format!("{operation} request queue unavailable"))?;
         admission.recv_timeout(deadline.saturating_duration_since(Instant::now()))
             .map_err(|_| format!("{operation} admission unavailable; {evidence} is unverified"))??;
@@ -181,7 +183,8 @@ impl Client {
             return Err("Runner control is disconnected or still connecting".into());
         }
         let (admitted, admission) = mpsc::channel();
-        self.send.try_send((request, admitted)).map_err(|_| "Runner control request queue is unavailable")?;
+        let generation = self.state.lock().unwrap().0.presentation_generation;
+        self.send.try_send((request, generation, admitted)).map_err(|_| "Runner control request queue is unavailable")?;
         admission.recv().map_err(|_| SubmitError { unknown: true,
             detail: "Control admission outcome unknown; do not repeat registration".into() })?
             .map_err(|detail| SubmitError { detail, unknown: false })
@@ -202,7 +205,7 @@ fn publish(state: &Mutex<Published>, protocol: &Protocol) -> Snapshot {
 }
 
 fn serve(read: &OwnedHandle, write: &OwnedHandle, protocol: &mut Protocol, key: &str,
-    receive: mpsc::Receiver<(Request, Admission)>, stopped: &AtomicBool,
+    receive: mpsc::Receiver<QueuedRequest>, stopped: &AtomicBool,
     snapshot: &impl Fn(&Protocol), notify: &impl Fn(Update)) -> Result<(), &'static str> {
     let mut incoming = Vec::<u8>::new();
     let mut outgoing = Vec::<u8>::new();
@@ -251,13 +254,19 @@ fn serve(read: &OwnedHandle, write: &OwnedHandle, protocol: &mut Protocol, key: 
             while !deferred.is_empty() {
                 let index = if protocol.recovering_direct() {
                     if !protocol.adopting_direct() { break; }
-                    let Some(index) = deferred.iter().position(|(request, _)|
+                    let Some(index) = deferred.iter().position(|(request, _, _)|
                         matches!(request, Request::Feature(super::features::Request::Interaction(_)))) else { break; };
                     index
                 } else { 0 };
                 if matches!(&deferred[index].0, Request::Feature(request) if request.recovery_mutation().is_some())
                     && protocol.has_unsettled_requests() { break; }
-                let (request, admitted) = deferred.remove(index).unwrap();
+                let (request, generation, admitted) = deferred.remove(index).unwrap();
+                if generation != protocol.snapshot.presentation_generation && matches!(&request,
+                    Request::Command(_) | Request::Feature(super::features::Request::Work(work::Request::Submit { .. })
+                        | super::features::Request::Brief(_) | super::features::Request::Run(run::Request::Invoke { .. }))) {
+                    let _ = admitted.send(Err("Runner control destination changed before delivery".into()));
+                    continue;
+                }
                 if matches!(request, Request::Observe) {
                     if let Some(id) = protocol.pending_observation() {
                         let _ = admitted.send(Ok(id));

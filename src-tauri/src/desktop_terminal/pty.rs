@@ -117,14 +117,20 @@ impl Session {
 
     pub fn control_command(&self, command: String) -> Result<control::features::Admission, String> {
         #[cfg(windows)]
-        { return self.control.lock().unwrap().as_ref().ok_or("Runner control is unavailable")?.command(command); }
+        {
+            let client = self.control.lock().unwrap().clone().ok_or("Runner control is unavailable")?;
+            return client.command(command);
+        }
         #[cfg(not(windows))]
         { let _ = command; Err("Runner control is supported only on Windows".into()) }
     }
 
     pub fn control_reference(&self, request: control::references::ReferenceRequest) -> Result<control::references::ReferenceAdmission, String> {
         #[cfg(windows)]
-        { return Ok(self.control.lock().unwrap().as_ref().ok_or("Runner control is unavailable")?.reference(request)); }
+        {
+            let client = self.control.lock().unwrap().clone().ok_or("Runner control is unavailable")?;
+            return Ok(client.reference(request));
+        }
         #[cfg(not(windows))]
         { let _ = request; Err("Runner control is supported only on Windows".into()) }
     }

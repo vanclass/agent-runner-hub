@@ -11,7 +11,44 @@ import type { IBuffer, IBufferCell, IBufferLine } from '@xterm/xterm';
 export type SubmissionReceipt = WorkAttempt | BriefResult | CommandAttempt
   | Awaited<ReturnType<RunnerTypedRun['submit']>>;
 
+export async function submitInstruction(control: RunnerControl, text: string, brief: boolean,
+  selection: RunnerReferenceSelection, prepare: boolean, assertDestination: () => void,
+  assignment?: { beforeDelivery: () => void }) {
+  assertDestination();
+  if (prepare) {
+    await selection.preflight(!!assignment);
+    selection.assertReadyForDelivery();
+    assertDestination();
+  }
+  assignment?.beforeDelivery();
+  const lease = selection.deliveryLease;
+  const receipt = brief ? await control.brief.submit(text, lease) : await control.work.submit(text, lease);
+  if (!selection.ownsPendingReferences) selection.finishSubmission(false);
+  return receipt;
+}
+
+// These correlated refusals have a terminal presenter in Runner Local Control.
+export function runnerInputDiagnostic(receipt: SubmissionReceipt) {
+  if ('notSent' in receipt) return receipt.submission?.state === 'rejected'
+    && receipt.submission.code === 'INVALID_WORK_REQUEST';
+  if (!('state' in receipt) || receipt.state !== 'completed') return false;
+  return commandDiagnostic(receipt.result?.code);
+}
+
+function commandDiagnostic(code?: string) {
+  return code === 'UNKNOWN_SLASH_BLOCKED_BY_STATE' || code === 'RUNNER_COMMAND_USAGE_INVALID'
+    || code === 'COMMAND_NOT_ALLOWED_IN_STATE';
+}
+
+export function singleEntryDiagnosticInTerminal(detail: HubText) {
+  if (typeof detail !== 'object' || detail.key !== 'work.rejected') return false;
+  const code = detail.values?.code;
+  return code === 'INVALID_WORK_REQUEST' || code === 'TARGET_MALFORMED'
+    || typeof code === 'string' && commandDiagnostic(code);
+}
+
 const taskRejections = new Map<string, { operation: string; action: string | RegExp }>([
+  ['TARGET_MALFORMED', { operation: 'parse_target_block', action: /.+[.。]$/ }],
   ['TARGET_BINDING_MISMATCH', {
     operation: 'validate_target_binding', action: /.*\/target.*\/clear.*[.。]$/,
   }],
@@ -187,10 +224,16 @@ export function hasSubmissionRejectionDiagnostic(lines: TerminalRow[], instructi
 
 export function submissionOutcome(control: RunnerControl, receipt: SubmissionReceipt, name: string) {
   if ('brief' in receipt) {
+    const admission = receipt.runRequest ?? receipt.stagingRequest;
+    if (admission?.state === 'not-sent') return {
+      state: 'not-sent' as const, detail: msg('runtime.entry.unsent', { reason: admission.detail }),
+    };
     return { state: receipt.status === 'completed' ? 'delivered' as const : receipt.status,
       detail: control.brief.detail };
   }
   if ('notSent' in receipt) {
+    if (receipt.notSent) return { state: 'not-sent' as const,
+      detail: msg('runtime.entry.unsent', { reason: receipt.submission?.code || msg('work.unavailable') }) };
     const state = control.work.delivery(receipt, control.observationFresh ? control.snapshot.observation : undefined);
     if (isInputDelivery(receipt.work) && (state === 'delivered' || state === 'rejected')) {
       const result = receipt.work?.result;
@@ -207,17 +250,17 @@ export function submissionOutcome(control: RunnerControl, receipt: SubmissionRec
   }
   if ('state' in receipt) {
     const rejected = receipt.state === 'completed' && receipt.result?.state !== 'accepted';
-    return { state: receipt.state === 'not-sent' || rejected ? 'rejected' as const
+    return { state: rejected ? 'rejected' as const
       : receipt.state === 'completed' ? 'delivered' as const : receipt.state,
     detail: rejected ? msg('work.rejected', { code: receipt.result?.code || '' })
       : receipt.admission.state === 'not-sent' ? receipt.admission.detail
+        : receipt.state === 'not-sent' ? msg('runtime.entry.unsent', { reason: receipt.result?.code || '' })
         : receipt.state === 'unknown' ? msg('runtime.session.deliveryFailure', {
           diagnostic: receipt.result?.code || (receipt.admission.state === 'outcome-unknown' ? receipt.admission.detail : ''),
         }) : msg('interaction.commandSubmitted') };
   }
   const result = receipt.settlement;
-  return { state: !result ? 'pending' as const : result.state === 'accepted' ? 'delivered' as const
-    : result.state === 'not-sent' ? 'rejected' as const : result.state,
+  return { state: !result ? 'pending' as const : result.state === 'accepted' ? 'delivered' as const : result.state,
   detail: !result ? msg('brief.runRequesting') : result.state === 'accepted'
     ? msg('interaction.runDelivered') : result.detail };
 }

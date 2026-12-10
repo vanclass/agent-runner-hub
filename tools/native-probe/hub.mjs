@@ -11,7 +11,7 @@ import { notificationSoundsCase, notificationSoundEventsCase } from '../../tests
 import { desktopWorkToastsCase, desktopWorkToastClickCase, desktopWorkToastZOrderCase, workloadExportToastCase } from '../../tests/native/webdriver/desktop-work-toasts.mjs';
 import { hubLogCase } from '../../tests/native/webdriver/hub-log.mjs';
 import { subagentRun } from '../../tests/native/webdriver/subagent.mjs';
-import { terminalCommands } from '../../tests/native/webdriver/terminal-presentation.mjs';
+import { composerRejections, terminalCommands } from '../../tests/native/webdriver/terminal-presentation.mjs';
 import { terminalGeometryCase } from '../../tests/native/webdriver/terminal-geometry.mjs';
 import { parallelRecoveryCase, runnerToastCase, semanticWorkCase } from '../../tests/native/webdriver/semantic-work.mjs';
 import { replayProvenanceCase } from '../../tests/native/webdriver/runner-replay-provenance.mjs';
@@ -60,6 +60,7 @@ export async function runProbe(args, { smoke = false } = {}) {
     hubLogCase(runnerRoot), hubLogCase(runnerRoot, true), subagentRun(runnerRoot), terminalCommands(runnerRoot), terminalCommands(runnerRoot, true),
     configurationPresentation(runnerRoot), domInteractions, notificationSoundsCase, notificationSoundEventsCase(runnerRoot)];
   if (process.platform === 'win32') {
+    cases.push(composerRejections(runnerRoot));
     cases.push(...['fresh', 'promotion', 'target-mismatch'].map(allocation => singleEntrySettingsCase(runnerRoot, allocation)));
     cases.push(hubModalInteractions(runnerRoot));
     cases.push(accountUsageReadOnly(runnerRoot), runnerTabMenu(runnerRoot), instanceStorage(runnerRoot), desktopWorkToastsCase, desktopWorkToastClickCase,

@@ -1,9 +1,9 @@
-import { msg, type HubText } from './i18n';
+import { HubError, msg, type HubText } from './i18n';
 import { record, same, type ConfigIdentity, type FeatureAdmission } from './runnerConfigContract';
 import type { ControlSnapshot } from './runnerControl';
 import { supportsRun, isRunObservation, isRunReceipt, type RunObservation, type RunRequest } from './runnerRunContract';
 
-export type BriefResult = { brief: true; staged: boolean; status: 'completed' | 'rejected' | 'unknown';
+export type BriefResult = { brief: true; staged: boolean; status: 'completed' | 'rejected' | 'not-sent' | 'unknown';
   identity?: ConfigIdentity; stagingRequest?: FeatureAdmission; runRequest?: FeatureAdmission;
   statusRequest?: FeatureAdmission; initiation?: RunObservation; code?: string | null;
   outcome?: 'started' | 'pending' | 'not_started' | 'owner_returned' | 'attention' | 'unknown' };
@@ -166,17 +166,17 @@ export class RunnerBrief {
   }
   async submit(body: string, lease?: symbol, text?: string): Promise<BriefResult> {
     const identity = this.port.identity(), snapshot = this.snapshot;
-    if (this.busy || this.blocked) return { brief: true, staged: false, status: 'rejected' };
+    if (this.busy || this.blocked) throw new HubError(msg('brief.unavailable'));
     this.result = undefined;
     this.statusRead = false;
-    if (!identity || !this.port.available(lease) || snapshot?.observation?.run_mode !== 'issue-run'
+    if (!identity || !snapshot || !this.port.available(lease)
       || body.length > 0 && (snapshot.features?.brief?.version !== 1 || !snapshot.features.brief.operations.includes('brief.stage'))
       || !supportsRun(snapshot.features?.run, 'run.invoke') || !supportsRun(snapshot.features?.run, 'run.status')) {
       this.detail = msg('brief.unavailable'); this.changed();
-      return this.result = { brief: true, staged: false, status: 'rejected' };
+      return { brief: true, staged: false, status: 'not-sent' };
     }
     this.busy = true; this.detail = msg(body.length ? 'brief.staging' : 'brief.runRequesting'); this.changed();
-    let staged = false, status: BriefResult['status'] = 'unknown';
+    let staged = false, status: Exclude<BriefResult['status'], 'not-sent'> = 'unknown';
     let stagingRequest: FeatureAdmission | undefined, runRequest: FeatureAdmission | undefined;
     const evidence: Partial<BriefResult> = {};
     let awaitingInitiation = false;

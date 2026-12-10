@@ -446,6 +446,24 @@ export function registerSessionConfigUI({ test, expect, transport, configure }) 
       expect(await page.evaluate(id => window.__nativeFixture.sessions.get(id).feature.requests.filter(r => r.operation === 'work.submit'), id)).toHaveLength(1);
     });
   }
+  test('session submission waits for explicit settings to release the attachment owner', async ({ page }) => {
+    await open(page, { quick: true });
+    const { session } = await mountedRunner(testBrowser(page, expect), 'identity');
+    await page.evaluate(id => { window.__nativeFixture.sessions.get(id).feature.config.holdOperation = 'session_config.apply'; }, session);
+    await chooseQuick(page, 'Model', 'm2');
+    await expect.poll(() => page.evaluate(id => window.__nativeFixture.sessions.get(id).feature.features.results
+      .some(r => r.operation === 'session_config.apply' && r.state === 'queued'), session)).toBe(true);
+    const original = '  precise instruction\n안녕 🌍  ';
+    await composer(page).fill(original);
+    await send(page);
+    await composer(page).fill('new draft');
+    const deliveries = () => page.evaluate(id => window.__nativeFixture.sessions.get(id).feature.requests
+      .filter(r => r.operation === 'work.submit').map(r => r.instruction), session);
+    expect(await deliveries()).toEqual([]);
+    await page.evaluate(id => window.__nativeFixture.sessions.get(id).feature.config.complete(), session);
+    await expect.poll(deliveries).toEqual([original]);
+    await expect(composer(page)).toHaveValue('new draft');
+  });
   test('session submission fences late configuration after owning process exit', async ({ page }) => {
     await open(page);
     const { session: id } = await mountedRunner(testBrowser(page, expect), 'identity');
@@ -462,7 +480,7 @@ export function registerSessionConfigUI({ test, expect, transport, configure }) 
     await expect(composer(page)).toHaveValue('');
     expect(await page.evaluate(id => window.__nativeFixture.sessions.get(id).feature.requests.filter(r => r.operation !== 'work.list'), id)).toEqual([]);
   });
-  test('session foreground ownership defers queued composer dispatch', async ({ page }) => {
+  test('session foreground ownership delivers the answer via PTY without queuing Work', async ({ page }) => {
     await open(page);
     await composer(page).fill('foreground answer');
     await page.evaluate(async () => {
@@ -474,26 +492,23 @@ export function registerSessionConfigUI({ test, expect, transport, configure }) 
     await expect(composer(page)).toBeEditable();
     await send(page);
     await expect(composer(page)).toHaveValue('');
-    await composer(page).fill('New draft while dispatch waits');
+    await composer(page).fill('New draft after the foreground answer');
     expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.config.requests.length)).toBe(before);
     expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests.filter(r => r.operation !== 'work.list'))).toEqual([]);
     expect(await page.evaluate(() => window.__nativeFixture.referenceRequests)).toEqual([]);
-    expect(await page.evaluate(() => window.__nativeFixture.writes)).toEqual([]);
-    await page.locator('.xterm-helper-textarea').press('ArrowDown');
-    expect(await page.evaluate(() => window.__nativeFixture.writes)).toEqual([]);
+    const writes = () => page.evaluate(() => window.__nativeFixture.writes.map(({ id, bytes }) =>
+      [id, new TextDecoder().decode(Uint8Array.from(bytes))]));
+    await expect.poll(writes).toEqual([['pty-1', '\x1b[200~foreground answer\x1b[201~']]);
     await page.evaluate(async () => {
       const fixture = window.__nativeFixture;
       fixture.sessions.get('pty-1').control.observation.attention.foreground_interaction_active = false;
       await fixture.publish('pty-1');
     });
+    await expect(composer(page)).toHaveValue('New draft after the foreground answer');
+    await send(page);
     await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests
-      .filter(r => r.operation === 'work.submit').length)).toBe(1);
-    await expect(composer(page)).toHaveValue('New draft while dispatch waits');
-    const writes = await page.evaluate(() => window.__nativeFixture.writes.length);
-    await page.locator('.xterm-helper-textarea').press('a');
-    expect(await page.evaluate(() => window.__nativeFixture.writes.length)).toBe(writes);
-    await page.locator('.xterm-helper-textarea').press('Tab');
-    await expect(page.locator('.xterm-helper-textarea')).not.toBeFocused();
+      .filter(r => r.operation === 'work.submit').map(r => r.instruction))).toEqual(['New draft after the foreground answer']);
+    expect(await writes()).toEqual([['pty-1', '\x1b[200~foreground answer\x1b[201~']]);
   });
   for (const fault of ['inventory-change', 'other-pending', 'unknown-registration']) {
     test('session reference safeguards block submission on ' + fault, async ({ page }) => {

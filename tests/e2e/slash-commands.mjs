@@ -283,15 +283,15 @@ export function registerSlashCommands({ test, expect, transport, configure, crea
       ['/brief\targ', 'completed'], ['/project configure', 'completed'],
       ...['\x1c', '\x1d', '\x1e', '\x1f', '\x85', '\v', '\f', '\xa0', '\u2028', '\u2029']
         .map(w => [w + '/brief' + w + 'body', 'completed']),
-      ...['\x01', '\x1b', '\x7f', '\x84', '\x86', '\x9f'].map(c => ['/brief' + c + 'body', 'invalid']),
+      ...['\x01', '\x1b', '\x7f', '\x84', '\x86', '\x9f'].map(c => ['/brief' + c + 'body', 'rejected']),
       ['/pc --help', 'completed'], ['/project configure-more', 'rejected'],
-      ['/project blocked', 'rejected'], ['prefix /status', 'invalid'], ['/unknown', 'rejected'],
+      ['/project blocked', 'rejected'], ['/unknown', 'rejected'],
       ['/briefly x', 'rejected'], ['/disabled x', 'rejected'], ['/d x', 'rejected'], ['/brief=x', 'rejected'],
-      ['/brief\nsecond', 'invalid'], ['/brief\rsecond', 'invalid'], ['/brief\0arg', 'invalid'],
-      ['\ufeff/status', 'invalid'],
+      ['/brief\n  안녕 🌍  \n', 'completed'], ['/brief\0arg', 'rejected'],
+      ['/brief ' + '한'.repeat(4096), 'completed'],
       ...['not-sent', 'outcome-unknown', 'transport-error', 'queued', 'disconnect', 'rejected'].map(f => ['/brief  retained  ', f]),
     ]) {
-      test(`slash ${path} ${fault} ${JSON.stringify(text)}`, async ({ page }) => {
+      test(`slash ${path} ${fault} ${text.length > 100 ? 'over 4096 UTF-8 bytes' : JSON.stringify(text)}`, async ({ page }) => {
         await transport(page); await configure(page); await create(page);
         await page.evaluate(fault => {
           const f = window.__nativeFixture;
@@ -326,20 +326,15 @@ export function registerSlashCommands({ test, expect, transport, configure, crea
           await expect(page.getByRole('main', { name: 'Runner workspace', exact: true })).toBeVisible();
           await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
         }
-        if (fault === 'invalid') {
-          await expect(input).toHaveValue('');
-          await input.press('Control+z');
-          await expect(input).toHaveValue(text.replace(/\r\n?/g, '\n'));
-          expect(await page.evaluate(() => [window.__nativeFixture.commands, window.__nativeFixture.writes])).toEqual([[], []]); return;
-        }
         await expect.poll(() => page.evaluate(() => window.__nativeFixture.commands.map(c => c.command))).toEqual([text]);
         if (fault === 'queued' || fault === 'disconnect') {
           await expect(input).toHaveValue('');
           await expect(input).toBeEditable();
           await page.evaluate(fault => {
-            const fixture = window.__nativeFixture, c = fixture.sessions.get('pty-1').control;
+            const fixture = window.__nativeFixture, id = fixture.commands.at(-1).id;
+            const c = fixture.sessions.get(id).control;
             if (fault === 'disconnect') c.state = 'disconnected'; else c.results[0].state = 'outcome-unknown';
-            return fixture.publish('pty-1');
+            return fixture.publish(id);
           }, fault);
           await page.waitForTimeout(650);
         }

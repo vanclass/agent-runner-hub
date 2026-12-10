@@ -469,3 +469,83 @@ export function terminalCommands(runnerRoot, displayed = false) {
     }
   });
 }
+
+export function composerRejections(runnerRoot) {
+  return defineNativeCase({
+    id: 'composer-rejections', presentation: 'background',
+    ready: browser => readyInstalledHub(browser, runnerRoot),
+    async run(browser) {
+      const hub = new HubActions(browser);
+      const evidence = [];
+      await hub.addRunner();
+      const runner = await visibleConnection(browser, runnerRoot);
+      await hub.edit('mode', 'task-run');
+      await hub.wait(async () => (await hub.observations.snapshot(runner)).observation?.run_mode === 'task-run',
+        'Runner Task Run configuration did not settle');
+      for (const surface of ['runner', 'single-entry']) {
+        if (surface === 'single-entry') {
+          await hub.selectSingleEntry();
+          await hub.selectEntrySetting('mode', 'task-run');
+        }
+        const instruction = 'Target\nOwner: Workspace\n\n  안녕 🌍  \n';
+        await hub.draft(surface, instruction);
+        await hub.submit(surface);
+        const connection = surface === 'runner' ? runner : await visibleConnection(browser, runnerRoot);
+        evidence.push(await composerWorkRejection(hub, browser, connection, surface, instruction));
+        for (const command of ['  /hub-631-unknown  ', '/files __hub_invalid_argument__', '/resume']) {
+          evidence.push(await composerCommandRejection(hub, browser, runnerRoot, surface, connection, command));
+        }
+      }
+      return evidence;
+    },
+  });
+}
+
+async function composerWorkRejection(hub, browser, connection, surface, instruction) {
+  const code = 'TARGET_MALFORMED';
+  let attempt, state, terminalCode;
+  await hub.wait(async () => {
+    state = await mountedRunner(browser, 'submission-state', { session: connection.session, instruction });
+    attempt = state?.work.find(item => item.evidence?.code === code);
+    terminalCode = await hub.terminal.find(code) >= 0;
+    return !!attempt && terminalCode;
+  }, 'Malformed Target did not reach Runner and appear in xterm').catch(async error => {
+    const snapshot = await hub.observations.snapshot(connection);
+    const outcomes = snapshot.features.results.filter(r => r.feature === 'work' && r.operation === 'work.submit');
+    const references = snapshot.references?.results.map(r => [r.operation, r.state, r.code]);
+    throw new Error(error.message + ' ' + JSON.stringify({ surface, state, terminalCode, outcomes, references }));
+  });
+  assert.ok(attempt.matchesInstruction && !attempt.notSent && !attempt.uncertain);
+  assert.equal(attempt.requestId, attempt.evidence.submission_request_id);
+  assert.equal(attempt.evidence.started_event_id, 0);
+  const output = (await hub.terminal.buffer()).full;
+  const action = output.match(/(?:Add the missing Target fields|누락된 Target 필드를 추가)[^\n]*/)?.[0];
+  assert.ok(output.includes('parse_target_block'), 'Missing Runner Target parser operation in xterm');
+  assert.ok(action, 'Missing localized Runner Target corrective action in xterm');
+  assert.equal(output.split(code).length - 1, 1);
+  return { surface, instruction, requestId: attempt.requestId, code,
+    terminal: { operation: 'parse_target_block', action } };
+}
+
+async function composerCommandRejection(hub, browser, runnerRoot, surface, original, command) {
+  const snapshot = await hub.observations.snapshot(original);
+  const prior = snapshot.results.at(-1)?.id ?? 0;
+  const before = surface === 'runner' ? (await hub.terminal.buffer()).full : '';
+  if (surface === 'single-entry') await hub.selectSingleEntry();
+  await hub.draft(surface, command);
+  await hub.submit(surface);
+  const connection = surface === 'runner' ? original : await visibleConnection(browser, runnerRoot);
+  let result;
+  await hub.wait(async () => {
+    const current = await hub.observations.snapshot(connection);
+    result = current.results.find(item => item.command === command
+      && (connection.session !== original.session || item.id > prior)
+      && ['failure', 'rejected'].includes(item.state));
+    return !!result?.code;
+  }, 'Missing Runner rejection for exact command ' + JSON.stringify(command));
+  await hub.wait(async () => {
+    const output = (await hub.terminal.buffer()).full;
+    return output.split(result.code).length > before.split(result.code).length;
+  }, 'Runner rejection code did not appear in xterm: ' + result.code);
+  return { surface, command, requestId: result.id, code: result.code, terminal: result.code };
+}

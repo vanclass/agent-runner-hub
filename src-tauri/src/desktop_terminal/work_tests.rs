@@ -86,6 +86,22 @@ fn work_frames_exact_text_and_checks_only_capability_and_request_shape() {
     assert!(p.request(Some("/status".into()),"key").is_ok());
 }
 #[test]
+fn runner_work_shape_refusal_preserves_the_original_receipt() {
+    let mut p = configured();
+    p.feature_request(submit(), "private").unwrap();
+    let mut refusal = packet(2, "rejected", "completed");
+    refusal.as_object_mut().unwrap().remove("phase");
+    refusal["code"] = json!("INVALID_WORK_REQUEST");
+    p.response(refusal).unwrap();
+    let result = &p.snapshot.features.results[0];
+    assert_eq!(result.id, 2);
+    assert_eq!(result.state, "rejected");
+    assert_eq!(result.admission, "rejected");
+    assert_eq!(result.code.as_deref(), Some("INVALID_WORK_REQUEST"));
+    assert!(p.pending.is_empty());
+    assert_eq!(p.next, 2);
+}
+#[test]
 fn work_uses_original_identity_sequence_and_retains_submission_separately_from_start() {
     let mut p=configured();
     let wire:Value=serde_json::from_slice(&p.feature_request(submit(),"private").unwrap()).unwrap();

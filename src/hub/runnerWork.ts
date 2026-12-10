@@ -412,8 +412,8 @@ export class RunnerWork {
     this.seen.set(result.id, copy(result));
     if (result.operation === 'work.submit') attempt.submission = copy(result);
     else attempt.status = copy(result);
-    if (result.operation === 'work.submit' && (result.state === 'not-sent' || result.admission === 'rejected')) {
-      attempt.notSent = true; attempt.uncertain = false; return;
+    if (result.operation === 'work.submit' && (result.state === 'not-sent' || rejectedBeforeWork(result))) {
+      attempt.notSent = result.state === 'not-sent'; attempt.uncertain = false; return;
     }
     const reply = result.reply;
     if (result.phase !== 'completed' || !record(reply) || !isWork(reply.work, original!)) {
@@ -583,7 +583,7 @@ export class RunnerWork {
     try {
       const result = await this.request({ operation: 'work.submit', api_version: 1, instruction }, attempt, attachmentLease);
       attempt.submission = copy(result);
-      if (result.state === 'not-sent' || result.admission === 'rejected') { attempt.notSent = true; return attempt; }
+      if (result.state === 'not-sent') { attempt.notSent = true; return attempt; }
       attempt.notSent = false;
       if (rejectedBeforeWork(result)) return attempt;
       if (!attempt.submissionId || !attempt.work) attempt.uncertain = true;

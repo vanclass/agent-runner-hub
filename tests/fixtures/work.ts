@@ -36,6 +36,10 @@ export class WorkFixture {
     const id = Math.max(1000, ...this.features.results.map(r => r.id)) + 1;
     const result: FeatureResult = { id, feature: 'work', operation: request.operation, state: 'queued', phase: 'queued', admission: 'queued' };
     this.features.results.push(result);
+    if (request.operation === 'work.submit' && this.mode === 'invalid-work-request') {
+      Object.assign(result, { state: 'rejected', phase: null, admission: 'rejected', code: 'INVALID_WORK_REQUEST' });
+      return this.finish(request, result, id);
+    }
     if (request.operation === 'work.submit' && (this.mode === 'rejected-before-work' || this.mode === 'target-mismatch')) {
       const code = this.mode === 'target-mismatch' ? 'TARGET_BINDING_MISMATCH' : 'FIXTURE_TARGET_REQUIRED';
       Object.assign(result, { state: 'rejected', phase: 'completed', code, reply: { work: null } });

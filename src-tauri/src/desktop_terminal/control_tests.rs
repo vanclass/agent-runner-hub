@@ -975,6 +975,19 @@ fn rejection_failure_and_uncertainty_remain_distinct_without_replay() {
     assert_eq!(protocol.next, 2);
 }
 #[test]
+fn submitted_command_limit_includes_the_wire_terminator() {
+    let empty = ready().request(Some(String::new()), "private").unwrap();
+    let text = "x".repeat(FRAME_BYTES - empty.len());
+    assert_eq!(ready().request(Some(text.clone()), "private").unwrap().len(), FRAME_BYTES);
+
+    let mut protocol = ready();
+    let next = protocol.next;
+    assert_eq!(protocol.request(Some(text + "x"), "private"),
+        Err("Runner control request exceeded v1 limit"));
+    assert_eq!(protocol.next, next);
+    assert!(protocol.snapshot.results.is_empty());
+}
+#[test]
 fn slash_arguments_retain_exact_wire_text_and_original_request() {
     for command in ["/brief  a brief with   spaces  ", "\t/brief\t  body  ", "/recover --issue-run-id ir-42"] {
         let mut protocol = ready();

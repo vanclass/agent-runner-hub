@@ -24,7 +24,7 @@ function runnerCommandCandidate(text: string) {
   return text.slice(start);
 }
 export function isRunnerCommand(text: string) { return runnerCommandCandidate(text).startsWith('/'); }
-export function typedRunArguments(text: string) {
+function typedRunArguments(text: string) {
   const candidate = runnerCommandCandidate(text);
   // Match the canonical slash parser: consume one separator, preserve the full argument.
   if (candidate === '/run') return '';
@@ -81,7 +81,7 @@ export type RunnerObservation = {
 };
 export type ControlResult = { id: number; command: string;
   phase?: string | null;
-  state: 'sending' | 'queued' | 'pending-interaction' | 'accepted' | 'rejected' | 'failure' | 'outcome-unknown'; code?: string;
+  state: 'sending' | 'queued' | 'pending-interaction' | 'accepted' | 'rejected' | 'failure' | 'not-sent' | 'outcome-unknown'; code?: string;
   ownerStatus?: string | null; changed?: boolean | number | null; settingsChangeCount?: boolean | number | null };
 export type RunnerActivity = 'idle' | 'running' | 'attention' | 'suspended' | 'mixed' | 'unknown';
 
@@ -214,7 +214,8 @@ export class RunnerControl {
     }, changed);
     this.brief = new RunnerBrief({
       identity: () => this.id && this.snapshot.features
-        ? { session: this.id, generation: this.snapshot.features.generation } : undefined,
+        ? { session: this.id, generation: this.snapshot.features.generation,
+          connection: this.snapshot.presentationGeneration } : undefined,
       available: (lease, statusOnly) => !this.stopped && !this.tabClosing && this.snapshot.state === 'ready'
         && (statusOnly || !this.assignmentLocked)
         && (!this.attachmentLease || this.attachmentLease === lease),
@@ -241,7 +242,7 @@ export class RunnerControl {
       identity: () => this.id && this.snapshot.features
         ? { session: this.id, generation: this.snapshot.features.generation } : undefined,
       available: (operation, lease) => !this.stopped && (!this.tabClosing || operation === 'work.list') && this.snapshot.state === 'ready'
-        && (operation === 'work.submit' ? !this.recovery.explicitBusy && (!this.attachmentLease || this.ownsAttachments(lease))
+        && (operation === 'work.submit' ? !this.attachmentLease || this.ownsAttachments(lease)
           : !this.recovery.busy && !this.config.busy && (!this.images.busy || this.tabClosing && operation === 'work.list')
             && (operation !== 'work.list' || !this.otherControlBusy && !this.assignmentLocked
               && this.snapshot.observation?.selection.agent_id !== 'none')),
@@ -565,11 +566,16 @@ export class RunnerControl {
     this.order = ordered; this.changed();
   }
   private commandSession() {
-    if (this.stopped || this.tabClosing || this.recovery.explicitBusy || !this.id || this.snapshot.state !== 'ready')
+    if (this.stopped || this.tabClosing || !this.id || this.snapshot.state !== 'ready')
       throw new HubError(msg('runtime.control.unavailable'));
     return this.id;
   }
   get canRunTyped() { return supportsRun(this.snapshot.features?.run); }
+  submitCommand(text: string) {
+    const run = typedRunArguments(text);
+    return run !== undefined && this.snapshot.observation?.run_mode === 'issue-run' && this.canRunTyped
+      ? this.runTyped(run) : this.command(text);
+  }
   runTyped(text: string) {
     const session = this.commandSession();
     const features = this.snapshot.features;
@@ -581,8 +587,10 @@ export class RunnerControl {
   async command(text: string) {
     const id = this.commandSession();
     const generation = this.snapshot.features?.generation;
+    const connection = this.snapshot.presentationGeneration;
     return this.commandAdmissions.enqueue(() => {
-      if (this.commandSession() !== id || generation !== this.snapshot.features?.generation)
+      if (this.commandSession() !== id || generation !== this.snapshot.features?.generation
+        || connection !== this.snapshot.presentationGeneration)
         throw new HubError(msg('runtime.session.ownershipChanged'));
       return this.admitCommand(id, generation, text);
     });
@@ -690,7 +698,10 @@ export class RunnerControl {
       }
       const result = this.snapshot.results.find(result => result.id === id);
       if (result) attempt.result = result;
-      if (result && (['rejected', 'failure', 'not-sent'].includes(result.state)
+      if (result?.state === 'not-sent') {
+        attempt.state = 'not-sent';
+        this.commandAttempts.delete(id);
+      } else if (result && (['rejected', 'failure'].includes(result.state)
         || result.state === 'accepted' && result.phase === 'completed')) {
         attempt.state = 'completed';
         this.commandAttempts.delete(id);

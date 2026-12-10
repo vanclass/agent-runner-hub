@@ -49,7 +49,7 @@ async function publishSubmissionOutcome(page, session, producerWork, fixtureCode
 }
 
 export function registerComposerSubmission({ test, expect, transport, configure, create }) {
-  test('unknown Runner-tab slash command retains feedback beside the same Runner rejection', async ({ page }, info) => {
+  test('unknown Runner-tab slash command uses the Runner terminal diagnostic once', async ({ page }, info) => {
     test.skip(!process.env.RUNNER_SOURCE_ROOT || !process.env.RUNNER_PYTHON, 'Requires local Runner source and Python');
     await transport(page, undefined, { work: true, auto: true });
     await configure(page); await create(page);
@@ -75,13 +75,12 @@ export function registerComposerSubmission({ test, expect, transport, configure,
     const input = page.locator('.runner-composer textarea');
     await input.fill(command); await input.press('Enter');
     const header = page.locator('.runner-output-diagnostic');
-    await expect(header).toContainText(code);
     await page.evaluate(({ session, terminal }) => window.__nativeFixture.emit(session, terminal),
       { session, terminal: trace.terminal });
     const compact = value => value.replace(/\s/g, '');
     for (const fact of trace.guidance)
       await expect.poll(async () => compact((await mountedRunner(browser, 'buffer')).full)).toContain(compact(fact));
-    await expect(header).toContainText(code);
+    await expect(header).toHaveCount(0);
     expect(await page.evaluate(() => window.__nativeFixture.commands)).toEqual([{ id: session, command }]);
   });
 
@@ -337,6 +336,27 @@ export function registerComposerSubmission({ test, expect, transport, configure,
     return page.locator('.runner-composer textarea');
   }
 
+  for (const single of [false, true]) test(`Runner shape refusal stays distinct from unsent input (${single ? 'Single Entry' : 'Runner'})`, async ({ page }) => {
+    await transport(page, undefined, { work: true, auto: true, workMode: 'invalid-work-request' });
+    await configure(page);
+    if (!single) await create(page);
+    const instruction = '  안녕 🌍\n    preserve this  \n';
+    const input = page.locator('textarea[data-instruction]');
+    await input.fill(instruction);
+    await input.press('Enter');
+    const browser = testBrowser(page, expect);
+    let session;
+    await expect.poll(async () => {
+      session = (await mountedRunner(browser, 'identity'))?.session;
+      const state = session && await mountedRunner(browser, 'submission-state', { session, instruction });
+      return state?.work;
+    }).toEqual([expect.objectContaining({ matchesInstruction: true, requestId: expect.any(Number),
+      receiptState: 'rejected', receiptCode: 'INVALID_WORK_REQUEST', notSent: false, uncertain: false })]);
+    await page.evaluate(id => window.__nativeFixture.emit(id, '\r\nRunner diagnostic: INVALID_WORK_REQUEST\r\n'), session);
+    await expect.poll(async () => (await mountedRunner(browser, 'buffer')).full).toContain('INVALID_WORK_REQUEST');
+    await expect(page.locator('.runner-output-diagnostic')).toHaveCount(0);
+  });
+
   test('Runner startup queues commands and instructions with their original attachments', async ({ page }) => {
     await transport(page, undefined, { work: true, auto: true, clipboard: true, workMode: 'started',
       pendingStartups: ['pty-1', 'pty-2'] });
@@ -353,12 +373,13 @@ export function registerComposerSubmission({ test, expect, transport, configure,
     const instruction = 'Target\nOwner: Workspace\nProject: agent-workspace\n\nQueued during startup';
     await hub.attachments.pasteText('runner', instruction);
     await expect(input).toHaveValue(instruction);
-    await input.press('Enter');
-    await input.fill('next draft while startup is pending');
     await page.evaluate(() => window.__releaseTabStartup());
     const active = () => mountedRunner(testBrowser(page, expect), 'identity');
     await expect.poll(async () => (await active())?.session).toMatch(/^pty-[12]$/);
     const { session } = await active();
+    await page.evaluate(id => window.__nativeFixture.publish(id), session);
+    await input.press('Enter');
+    await input.fill('next draft while startup is pending');
     const trace = () => page.evaluate(session => {
       const f = window.__nativeFixture, tab = f.sessions.get(session);
       return { commands: f.commands, work: tab?.feature.requests.filter(r => r.operation === 'work.submit')
@@ -368,7 +389,8 @@ export function registerComposerSubmission({ test, expect, transport, configure,
     await expect.poll(trace).toEqual({ commands: [], work: [], references: [] });
     await page.evaluate(session => {
       const f = window.__nativeFixture;
-      f.sessions.get(session).control.state = 'ready';
+      const { control } = f.sessions.get(session);
+      control.state = 'ready';
       return f.publish(session);
     }, session);
     await expect.poll(trace).toEqual({ commands: [{ id: session, command: '/help' }], work: [instruction],
@@ -397,13 +419,14 @@ export function registerComposerSubmission({ test, expect, transport, configure,
 
   test('Runner startup resolves typed Run from the authenticated destination mode', async ({ page }) => {
     await transport(page, undefined, { work: true, auto: true, brief: 'accepted',
-      startupConfig: { 'pty-2': { current: { run_mode: 'issue-run' } } } });
+      startupConfig: { 'pty-1': { current: { run_mode: 'issue-run' } } } });
     await configure(page);
     const input = await holdStartup(page);
     await input.fill('/run  preserve argument'); await input.press('Enter');
     await input.fill('later draft');
     await page.evaluate(() => window.__releaseTabStartup());
-    await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.get('pty-2')?.run.requests))
+    const { session } = await mountedRunner(testBrowser(page, expect), 'identity');
+    await expect.poll(() => page.evaluate(id => window.__nativeFixture.sessions.get(id)?.run.requests, session))
       .toEqual([expect.objectContaining({ operation: 'run.invoke', text: ' preserve argument' })]);
     expect(await page.evaluate(() => window.__nativeFixture.commands)).toEqual([]);
     await expect(input).toHaveValue('later draft');
@@ -584,7 +607,7 @@ export function registerComposerSubmission({ test, expect, transport, configure,
         expect(await evidence()).toEqual([draft]);
         expect(await page.evaluate(() => window.__nativeFixture.commands)).toEqual([]);
         if (!single) {
-          await expect(page.getByRole('button', { name: 'Project / Target · Workspace', exact: true })).toBeEnabled();
+          await expect(page.getByRole('button', { name: 'Project / Target · workspace', exact: true })).toBeEnabled();
           const { session: id } = await mountedRunner(testBrowser(page, expect), 'identity');
           await page.evaluate(id => { window.__nativeFixture.sessions.get(id).feature.mode = 'started'; }, id);
           await input.press('Control+z');

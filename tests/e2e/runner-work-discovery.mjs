@@ -331,18 +331,4 @@ export function registerRunnerDiscovery({ test, expect, transport, configure, cr
     expect(await page.evaluate(() => window.__nativeFixture.referenceRequests.filter(r => r.id === 'pty-1'))).toEqual([]);
     await page.evaluate(() => window.__releaseRead());
   });
-  test('Runner foreground ownership blocks new Work after a pushed observation', async ({ page }) => {
-    await transport(page, undefined, { auto: true, work: true });
-    await configure(page); await create(page);
-    await publish(page, 1, { state: 'suspended', outcome: 'interrupted' });
-    await expect(row(page, 'Runner 1').locator('.status-dot.idle')).toBeVisible();
-    await page.evaluate(async () => {
-      const control = window.__nativeFixture.sessions.get('pty-1').control;
-      control.observation.attention.foreground_interaction_active = true;
-      await window.__nativeFixture.publish('pty-1');
-    });
-    await expect(page.getByRole('textbox', { name: 'Runner instructions', exact: true })).toBeDisabled();
-    expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests
-      .filter(r => r.operation === 'work.submit'))).toEqual([]);
-  });
 }

@@ -388,7 +388,7 @@ impl Protocol {
         if let Some(text) = &command { packet["command"] = json!(text); }
         if let Some(fields) = fields { packet.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone()); }
         let mut bytes = serde_json::to_vec(&packet).map_err(|_| "Control encoding failed")?;
-        if bytes.len() > FRAME_BYTES { return Err("Runner control request exceeded v1 limit"); }
+        if bytes.len() >= FRAME_BYTES { return Err("Runner control request exceeded v1 limit"); }
         self.next = next;
         if let Some(text) = &command {
             self.snapshot.results.retain(|r| !matches!(r.state.as_str(), "accepted" | "rejected" | "failure"));

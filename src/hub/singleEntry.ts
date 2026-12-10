@@ -1,8 +1,8 @@
 import { msg, errorText, HubError, type HubText } from './i18n';
 import { projectSingleEntryDefaults } from './preferences';
 import type { RunnerSession } from './RunnerSessions';
-import { commandNamed, isRunnerCommand, type RunnerObservation } from './runnerControl';
-import { FailedSubmissionDrafts, SubmissionQueue, submissionOutcome, type SubmissionReceipt } from './runnerSubmission';
+import { commandNamed, isRunnerCommand, isWorkDeliveryCommand, type RunnerObservation } from './runnerControl';
+import { FailedSubmissionDrafts, SubmissionQueue, submitInstruction, submissionOutcome, type SubmissionReceipt } from './runnerSubmission';
 import { copy, isDirectRunMode, isSessionProvider, same, sameInstallation, type ConfigAccount, type ConfigDesired, type SessionProvider } from './runnerConfigContract';
 import type { EntryCatalog } from './RunnerOptionCatalogs';
 import type { QuickChange } from './QuickSettings';
@@ -40,8 +40,8 @@ export type EntryCompletionUrlSettings = {
 };
 
 
-// Runner's /target and /files projections establish a released, idle surface for reassignment.
-export function idleReason(session: RunnerSession) {
+// Reuse needs idle execution evidence. Restart and pool lifecycle retain their existing release checks.
+export function idleReason(session: RunnerSession, forAssignment = false) {
   const control = session.control, snapshot = control.snapshot, observation = snapshot.observation;
   if (control.brief.blocked || control.brief.busy) return msg('runtime.entry.controlUnsettled');
   if (!control.observationFresh || !observation) return msg('runtime.entry.freshUnavailable');
@@ -51,7 +51,12 @@ export function idleReason(session: RunnerSession) {
   if (control.sending || control.commandUnresolved || snapshot.results.some(result =>
     ['sending', 'queued', 'pending-interaction', 'outcome-unknown'].includes(result.state)))
     return msg('runtime.entry.controlUnsettled');
-  if (!commandNamed(snapshot, '/target')?.enabled || !commandNamed(snapshot, '/files')?.enabled)
+  const released = forAssignment
+    ? observation.execution.lifecycle_state === 'INTERACTIVE_READY' && !observation.execution.owned_execution_alive
+      && !observation.execution.workflow_kind && observation.attention.suspension_status === 'inactive'
+      && !session.foregroundInteraction
+    : commandNamed(snapshot, '/target')?.enabled && commandNamed(snapshot, '/files')?.enabled;
+  if (!released)
     return msg('runtime.entry.releaseUnconfirmed');
   return '';
 }
@@ -102,7 +107,7 @@ export class SingleEntry {
         && (!defaults.runMode || this.affiliation(candidate.view.id) !== defaults.runMode)) continue;
       try { await candidate.control.fresh(true); } catch { continue; }
       if (provider && candidate.control.config.observedAgentId !== provider
-        || mode && candidate.control.snapshot.observation?.run_mode !== mode || idleReason(candidate)
+        || mode && candidate.control.snapshot.observation?.run_mode !== mode || idleReason(candidate, true)
         || !candidate.reserve(token)) continue;
       return { session: candidate, reused: true };
     }
@@ -183,7 +188,6 @@ export class SingleEntry {
     try {
       if (!command) selection = this.attachments.takeDraft();
     } catch (reason) {
-      this.clearSubmittedDraft(text);
       this.detail = errorText(reason); this.changed(); return;
     }
     this.clearSubmittedDraft(text);
@@ -220,14 +224,11 @@ export class SingleEntry {
       if ('launched' in assigned) await assigned.launched;
       if (session.view.status !== 'running') throw new HubError(session.view.detail || msg('runtime.entry.launchFailed'));
       const control = session.control;
-      if (submission.command && !assigned.reused) {
-        const ready = await control.when(() => control.tabClosing || control.connectionFailed
-          || control.snapshot.state === 'connecting' && control.observationFailed ? false
-          : control.snapshot.state === 'ready' ? true : undefined);
-        if (!ready) throw new HubError(msg('runtime.control.unavailable'));
-      } else await control.fresh(true);
-      const reason = assigned.reused ? idleReason(session) : '';
-      if (reason) throw new HubError(msg('runtime.entry.unsent', { reason }));
+      const ready = await control.when(() => control.tabClosing || control.snapshot.state === 'disconnected'
+        || control.snapshot.state === 'connecting' && control.observationFailed ? false
+        : control.snapshot.state === 'ready' ? true : undefined);
+      if (!ready) throw new HubError(msg('runtime.control.unavailable'));
+      const connection = control.snapshot.presentationGeneration;
       verifiedMode = control.snapshot.observation?.run_mode;
       if (!submission.command) {
         configuring = true;
@@ -237,14 +238,14 @@ export class SingleEntry {
         }
         configuring = false;
       }
-      const receipt = await this.dispatch(submission, session);
+      const receipt = await this.dispatch(submission, session, assigned.reused, connection);
       this.receipts.set(receipt, { submission, session });
       this.detail = submissionOutcome(session.control, receipt, session.view.name).detail;
       this.observe();
       if (this.receipts.has(receipt) && !selection?.ownsPendingReferences) session.release(token);
     } catch (reason) {
-      this.settle(submission, session, false, !configuring);
-      this.detail = errorText(reason);
+      this.settle(submission, session, false, !configuring, true);
+      this.detail = msg('runtime.entry.unsent', { reason: errorText(reason) });
     } finally {
       settlePlacement?.(verifiedMode);
       this.changed();
@@ -257,6 +258,7 @@ export class SingleEntry {
     const { execution } = defaults;
     const provider = providerFor(defaults), account = execution?.account;
     const mode = brief ? 'issue-run' : defaults.runMode;
+    if (!provider && !mode && !Object.values(execution ?? {}).some(value => value !== undefined)) return;
     const mismatch = () => new HubError(msg('runtime.entry.selectionMismatch'));
     if (provider && control.snapshot.observation?.selection.agent_id !== provider
       && !await quick.selectAssignedProvider(provider, token)) throw new HubError(quick.detail || msg('config.notSent'));
@@ -306,49 +308,45 @@ export class SingleEntry {
       throw new HubError(msg('runtime.entry.selectionMismatch'));
   }
 
-  private async dispatch(submission: EntrySubmission, session: RunnerSession) {
+  private async dispatch(submission: EntrySubmission, session: RunnerSession, reused: boolean,
+    connection: number | undefined) {
     const { text, command, brief, token, selection, completionUrl } = submission;
     const { control } = session;
-    if (session.foregroundInteraction || !session.ownsAssignment(token))
+    if (session.foregroundInteraction || !session.ownsAssignment(token)
+      || control.snapshot.presentationGeneration !== connection)
       throw new HubError(msg('runtime.entry.inputUnsettled'));
     if (command) {
-      await session.references.verifyAssignment();
+      if (reused && isWorkDeliveryCommand(text)) await session.references.verifyAssignment();
+      if (!session.ownsAssignment(token) || session.foregroundInteraction
+        || connection !== control.snapshot.presentationGeneration)
+        throw new HubError(msg('runtime.entry.inputUnsettled'));
       if (completionUrl) session.setWorkCompletionUrl(completionUrl);
-      const { attempt, detail } = await session.deliver(token, text);
-      if (!attempt) throw new HubError(detail);
-      return attempt;
+      session.quick.finishRestoration();
+      return control.submitCommand(text);
     }
-    if (brief && control.snapshot.observation?.run_mode !== 'issue-run')
-      throw new HubError(msg('brief.unavailable'));
     const attachments = selection!;
     attachments.bind(control);
     const providerRevision = control.config.providerRevision;
     const mode = control.snapshot.observation?.run_mode;
-    const lease = await this.admitAttachments(attachments, session, token);
-    if (control.config.providerRevision !== providerRevision || control.snapshot.observation?.run_mode !== mode)
-      throw new HubError(msg('runtime.session.ownershipChanged'));
-    this.assertSettings(submission, session);
-    if (completionUrl) session.setWorkCompletionUrl(completionUrl);
-    const receipt = brief ? await control.brief.submit(text, lease) : await control.work.submit(text, lease);
-    if (!attachments.ownsPendingReferences) attachments.finishSubmission(false);
-    return receipt;
+    const verify = () => {
+      if (!session.ownsAssignment(token, attachments.deliveryLease) || session.foregroundInteraction
+        || control.snapshot.presentationGeneration !== connection
+        || control.config.providerRevision !== providerRevision || control.snapshot.observation?.run_mode !== mode)
+        throw new HubError(msg('runtime.session.ownershipChanged'));
+      this.assertSettings(submission, session);
+    };
+    control.assignmentLocked = false;
+    return submitInstruction(control, text, brief, attachments, true, verify, {
+      beforeDelivery: () => { if (completionUrl) session.setWorkCompletionUrl(completionUrl); },
+    });
   }
 
-  private async admitAttachments(selection: RunnerReferenceSelection, session: RunnerSession, token: symbol) {
-    if (!session.ownsAssignment(token)) throw new HubError(msg('runtime.entry.inputUnsettled'));
-    session.control.assignmentLocked = false;
-    await selection.preflight(true);
-    selection.assertReadyForDelivery();
-    if (!session.ownsAssignment(token, selection.deliveryLease) || session.foregroundInteraction)
-      throw new HubError(msg('runtime.entry.inputUnsettled'));
-    return selection.deliveryLease;
-  }
-
-  private settle(submission: EntrySubmission, session: RunnerSession | undefined, delivered: boolean, restore = true) {
+  private settle(submission: EntrySubmission, session: RunnerSession | undefined, delivered: boolean, restore = true,
+    retainText = false) {
     const { selection, token } = submission;
     selection?.finishSubmission(delivered, true);
-    if (delivered || restore && !selection?.hasDraft && !selection?.otherPending.length) selection?.dispose();
-    else if (restore && selection && this.draftRevision === submission.revision
+    if (delivered || restore && !retainText && !selection?.hasDraft && !selection?.otherPending.length) selection?.dispose();
+    else if (restore && !retainText && selection && this.draftRevision === submission.revision
       && this.attachments.available && !this.attachments.hasDraft && selection.unbind()) {
       this.attachments.takeFrom(selection);
       selection.dispose();
@@ -363,7 +361,7 @@ export class SingleEntry {
       if (this.reported === submission.token) this.detail = detail;
       if (state === 'pending' || state === 'unknown') continue;
       this.receipts.delete(receipt);
-      this.settle(submission, session, state === 'delivered', !('brief' in receipt && receipt.staged));
+      this.settle(submission, session, state === 'delivered', !('brief' in receipt && receipt.staged), state === 'not-sent');
     }
   }
 }
