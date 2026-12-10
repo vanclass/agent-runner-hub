@@ -71,11 +71,11 @@ export const notificationSoundEventsCase = runnerRoot => defineNativeCase({
     const added = addedName(bundled);
     const files = (await list(browser)).sort();
     assert.deepEqual(files, [added, ...bundled].sort());
-    const { playback, taskAttention } = await exerciseHubPlayback(browser, runnerRoot, added, bundled)
+    const { playback, publicationCard, taskAttention } = await exerciseHubPlayback(browser, runnerRoot, added, bundled)
       .finally(() => stopWatching(browser));
     assert.ok(playback.duration > 0 && playback.elapsed >= playback.duration && playback.state === 'running',
       'Event playback must run through the full sound buffer');
-    return { files, playback, taskAttention, eventSource: 'controlled observations in the mounted Runner', selector: 'preview and select',
+    return { files, playback, publicationCard, taskAttention, eventSource: 'controlled observations in the mounted Runner', selector: 'preview and select',
       audibleOutput: 'not exercised (muted graph)' };
   },
 });
@@ -88,19 +88,21 @@ async function exerciseHubPlayback(browser, runnerRoot, added, bundled) {
   const playback = index => browser.execute(i => window.notificationProbe.playbacks[i], index);
 
   await selectSound(browser, hub, 'workCompleted', added, bundled, () => playback(0));
+  const popup = process.platform === 'win32' ? await prepareRunnerToast(browser, hub, 'background', true) : undefined;
+  const tabName = await browser.execute(() => document.querySelector('.runner-row.active .runner-name').textContent);
   assert.equal(await mountedRunner(browser, 'notification-probe', { session, generation }), true);
-  await hub.wait(() => playback(1), 'Event sound did not finish in the WebView', commandMs);
-  const result = { playback: await playback(1) };
-  if (process.platform !== 'win32') return result;
+  await hub.wait(() => playback(1), 'Publication sound did not finish before settlement in the WebView', commandMs);
+  const publicationCard = popup && await verifyRunnerToast(browser, popup, { tabName, heading: 'Task Published' });
+  assert.equal(await mountedRunner(browser, 'notification-probe', { session, generation, settled: true }), true);
+  const result = { playback: await playback(1), publicationCard };
+  if (!popup) return result;
 
   await selectSound(browser, hub, 'userRequest', added, bundled, () => playback(2));
-  const popup = await prepareRunnerToast(browser, hub, 'background', true);
-  const tabName = await browser.execute(() => document.querySelector('.runner-row.active .runner-name').textContent);
   const phases = [['MERGE_REQUIRED', false], ['MERGE_REQUIRED', true], ['MERGE_REQUIRED', true],
     ['REVALIDATION_REQUIRED', false], ['VALIDATING', false], ['REPAIR_EXHAUSTED', false]];
   assert.equal(await mountedRunner(browser, 'notification-attention-probe', { session, generation, phases }), true);
   await hub.wait(() => playback(3), 'Request sound did not finish in the WebView', commandMs);
-  const card = await verifyRunnerToast(browser, popup, { tabName, heading: 'User Request' });
+  const card = await verifyRunnerToast(browser, popup, { tabName, count: 2, headings: ['Task Published', 'User Request'] });
   assert.equal(await browser.execute(() => window.notificationProbe.starts), 4);
   return { ...result, taskAttention: { phases, card, playback: await playback(3) } };
 }

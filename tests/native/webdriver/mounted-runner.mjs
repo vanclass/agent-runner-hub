@@ -147,15 +147,20 @@ export function mountedRunner(browser, operation, argument) {
         case 'notification-probe': {
           const control = session.control;
           if (identity.session !== argument.session || control.snapshot.features?.generation !== argument.generation
-            || !control.observationFresh || control.work.current) return false;
+            || !control.observationFresh) return false;
+          const settled = argument.settled === true;
+          const previous = control.work.current?.work;
+          if (settled ? previous?.work_id?.id !== 'fixture-task' || previous.terminal : !!previous) return false;
           const work = { observation_id: 'terminal:1', origin: 'terminal', submission_request_id: null,
-            run_mode: 'direct-run', state: 'succeeded', admission: 'admitted', terminal: true, outcome: 'succeeded',
-            work_id: { kind: 'direct_turn', id: 'fixture-turn' }, execution_id: 'fixture-exec',
-            event_id: 2, started_event_id: 1, owner_revision: 0, owner: 'direct_settlement', code: '' };
+            run_mode: 'task-run', state: settled ? 'succeeded' : 'active', admission: 'admitted',
+            terminal: settled, outcome: settled ? 'succeeded' : 'pending',
+            work_id: { kind: 'task', id: 'fixture-task' }, execution_id: 'fixture-exec',
+            event_id: settled ? 3 : 2, started_event_id: 1, owner_revision: 0, owner: 'task_completion', code: '',
+            result: { published_revision: 'fixture-publication' } };
           control.receive({ kind: 'notification', notification: {
             topic: 'work.changed', payload: { change: 'updated', work },
           } });
-          return control.work.current?.work?.work_id?.id === 'fixture-turn';
+          return control.work.current?.work?.event_id === work.event_id;
         }
         case 'configuration': return identity.session === argument ? session.control.config.actual : null;
         case 'selection-gate': {

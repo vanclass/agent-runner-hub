@@ -359,6 +359,7 @@ export async function verifyRunnerToast(browser, { monitor, display, mode, compl
     assert.equal(cards.length, completion.count ?? 1, 'Expected one card for each confirmed event');
     assert.equal(cards[0].name, completion.tabName);
     if (completion.heading) assert.ok(cards.every(card => card.heading === completion.heading));
+    if (completion.headings) assert.deepEqual(cards.map(card => card.heading), completion.headings);
     assert.ok(cards[0].height > 0);
     return { main, display, position, cardCount: cards.length, cardName: cards[0].name, heading: cards[0].heading, visible: true };
   } finally {

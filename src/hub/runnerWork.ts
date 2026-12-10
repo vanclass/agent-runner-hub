@@ -29,7 +29,7 @@ export type WorkAttempt = { identity: ConfigIdentity; readonly instruction?: str
   status?: FeatureResult; work?: WorkObservation; uncertain: boolean; notSent: boolean; notified?: boolean };
 export type WorkActivity = 'idle' | 'running' | 'attention' | 'completed' | 'failed' | 'interrupted' | 'unknown';
 export type WorkSuccess = { workId: string; revision?: string };
-export type WorkObservationListener = (attempt: WorkAttempt, settledSuccess: boolean, success?: WorkSuccess) => void;
+export type WorkObservationListener = (attempt: WorkAttempt, success?: WorkSuccess) => void;
 
 export function workKey(attempt: WorkAttempt, work: WorkObservation) {
   const id = work.work_id;
@@ -507,17 +507,14 @@ export class RunnerWork {
       this.unread ||= !this.viewed && this.isPresented(attempt);
     }
     if (live && work.event_id !== previous?.event_id && this.isPresented(attempt)) {
-      const settledSuccess = !attempt.uncertain && successfulWork(work) && !successfulWork(previous);
-      const success = this.observeSuccess(attempt, work, previous, settledSuccess);
-      this.observationApplied?.(attempt, settledSuccess, success);
+      this.observationApplied?.(attempt, this.observeSuccess(attempt, work, previous));
     }
     this.changed();
   }
-  private observeSuccess(attempt: WorkAttempt, work: WorkObservation, previous: WorkObservation | undefined,
-    settledSuccess: boolean): WorkSuccess | undefined {
+  private observeSuccess(attempt: WorkAttempt, work: WorkObservation, previous: WorkObservation | undefined): WorkSuccess | undefined {
     const revision = publishedRevision(work);
     if (work.run_mode === 'task-run' ? !revision || publishedRevision(previous)
-      : !settledSuccess) return;
+      : attempt.uncertain || !successfulWork(work) || successfulWork(previous)) return;
 
     const workId = workKey(attempt, work);
     if (!this.recordSuccess(workId)) return;

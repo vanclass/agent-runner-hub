@@ -1013,8 +1013,8 @@ export class RunnerSessions {
   readonly recentWork = new RecentRunnerWork(() => this.changed());
   private readonly sessions = new Map<string, RunnerSession>();
   private readonly listeners = new Set<() => void>();
-  private readonly workListeners = new Set<(session: RunnerSession, attempt: WorkAttempt, settledSuccess: boolean, success?: WorkSuccess) => void>();
-  readonly subscribeWork = (listener: (session: RunnerSession, attempt: WorkAttempt, settledSuccess: boolean, success?: WorkSuccess) => void) => {
+  private readonly workListeners = new Set<(session: RunnerSession, attempt: WorkAttempt, success?: WorkSuccess) => void>();
+  readonly subscribeWork = (listener: (session: RunnerSession, attempt: WorkAttempt, success?: WorkSuccess) => void) => {
     this.workListeners.add(listener);
     return () => { this.workListeners.delete(listener); };
   };
@@ -1035,9 +1035,9 @@ export class RunnerSessions {
     retainedPresentation?: RunnerTerminalPresentation): RunnerSession {
     const session = new RunnerSession(tab, changed, restored, this.optionCatalogs,
       payload => this.observeAccountUsage?.(payload, tab.installationRoot), installation,
-      (attempt, settledSuccess, success) => {
+      (attempt, success) => {
         if (!this.disposed && this.sessions.get(session.view.id) === session)
-          this.workListeners.forEach(listener => listener(session, attempt, settledSuccess, success));
+          this.workListeners.forEach(listener => listener(session, attempt, success));
       }, retainedPresentation, () => {
         if (!this.disposed && this.sessions.get(session.view.id) === session) this.publish();
       });
