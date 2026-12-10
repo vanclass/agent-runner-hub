@@ -3,7 +3,7 @@ import { useHubTranslation } from './i18n';
 import { draftKey, projectKey, type ProjectIdentity } from './projectManagement';
 import { ProjectActivityOverview } from './ProjectActivityOverview';
 import { DiagnosticDetails } from './ProjectDiagnostic';
-import { operationPresentationDiagnostic, outcomeLabel, ProjectOperationDetails } from './ProjectOperationDetails';
+import { operationPresentationDiagnostic, outcomeLabel, ProjectOperationDetails, ProjectResultSummary } from './ProjectOperationDetails';
 import { ProjectSettingsView, type SettingsInputMemory } from './ProjectSettingsView';
 import type { useProjectManagement } from './useProjectManagement';
 
@@ -84,6 +84,8 @@ export function ProjectSettingsScreen({ model, active, openDetails, windowGenera
             <button disabled={model.pending || !connected} onClick={() => void model.openSettings(model.selected!)}>
               {t('project.reopenSettings')}
             </button>}
+          {attempt && (attempt.operation.terminal || attempt.operation.outcome === 'unverified') &&
+            <ProjectResultSummary operation={attempt.operation} />}
           {attempt && operationId && (model.view?.recovery?.request_id === operationId ||
             !attempt.operation.terminal || attempt.operation.diagnostic || operationPresentationDiagnostic(attempt.operation)) &&
             <details className="management-operations">

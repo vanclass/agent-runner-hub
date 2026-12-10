@@ -7,7 +7,7 @@ import type { Diagnostic, Json } from './projectManagement';
 const evidenceFields = new Set([
   'status', 'state', 'outcome', 'stage', 'phase', 'project_id', 'target_project', 'project_folder', 'project_root',
   'project_identity', 'renamed_from', 'identity',
-  'registration_state', 'reactivated', 'project_type', 'product_name', 'scm', 'path', 'branch', 'revision',
+  'registration_state', 'registration_removed', 'reactivated', 'project_type', 'product_name', 'scm', 'path', 'branch', 'revision',
   'operations', 'operation', 'action', 'effect_id', 'component_id', 'component_operations', 'effects',
   'completed_effect_ids', 'remaining_effect_ids', 'completed_side_effect_ids', 'pending_side_effect_ids',
   'completed_checkpoints', 'completed_operations', 'written_paths', 'missing_configuration',

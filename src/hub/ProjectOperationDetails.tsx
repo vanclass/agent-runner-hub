@@ -1,6 +1,7 @@
 import { i18n, useHubTranslation, type MessageKey } from './i18n';
 import type { Diagnostic, ManagementEvent, Operation } from './projectManagement';
-import { asRecord as record } from './projectManagementResults';
+import { asRecord as record, registrationCompletion, registrationEffect } from './projectManagementResults';
+import type { ProjectOperationAttempt } from './ProjectOperationObservation';
 import { DiagnosticDetails, ResultEvidence } from './ProjectDiagnostic';
 
 const outcomes: Record<string, MessageKey> = {
@@ -53,9 +54,44 @@ export const elapsedLabel = (seconds: number) => new Intl.NumberFormat(i18n.lang
   style: 'unit', unit: 'second', maximumFractionDigits: 1,
 }).format(seconds);
 
-export function ProjectOperationDetails({ operation, events, disabled, inspect, cancel, openLog }: {
+export function ProjectResultSummary({ operation, reviewed, duration = operation.elapsed_seconds }: {
+  operation: Operation; reviewed?: NonNullable<ProjectOperationAttempt['binding']>['reviewed']; duration?: number;
+}) {
+  const { t } = useHubTranslation();
+  const result = record(operation.result);
+  const outcome = operation.outcome ?? operation.state;
+  const effect = registrationEffect(operation);
+  const heading = effect === 'create' ? t('project.created') : effect === 'link' ? t('project.linked')
+    : effect === 'reconnect' ? t('project.reconnected') : effect === 'unlink' ? t('project.unlinked')
+      : outcomeLabel(outcome, t);
+  const strings = (...values: unknown[]) => [...new Set(values.filter(
+    (value): value is string => typeof value === 'string' && !!value.trim()))];
+  const folders = strings(result.project_folder, result.project_root, result.source_root, result.git_root);
+  const adoption = record(result.configuration_adoption);
+  const repository = strings(result.origin, reviewed?.repository ?? adoption.repository_name)
+    .filter(value => !folders.includes(value));
+  const rows: [MessageKey, string[]][] = [
+    ['project.reviewFields.project_id', strings(registrationCompletion(operation)?.project_id ??
+      result.project_identity ?? result.project_id ?? result.target_project ?? operation.project)],
+    ['project.projectType', strings(result.project_type ?? reviewed?.project_type)],
+    ['project.reviewFields.project_folder', folders],
+    ['project.reviewFields.repository', repository],
+    ['project.reviewFields.scm', strings(result.scm ?? reviewed?.scm)],
+    ['project.scmMode', strings(result.management_mode ?? reviewed?.scm_mode).map(mode =>
+      mode === 'local' ? t('project.scmLocal') : mode === 'remote' ? t('project.scmRemote') : mode)],
+    ['project.elapsed', duration == null ? [] : [elapsedLabel(duration)]],
+  ];
+  return <section className="management-review project-result" data-result-outcome={outcome}>
+    <h3 className="project-outcome" data-outcome={outcome}>{heading}</h3>
+    {rows.some(([, values]) => values.length > 0) && <dl>{rows.filter(([, values]) => values.length).map(([label, values]) =>
+      <div key={label}><dt>{t(label)}</dt>{values.map(value => <dd key={value}>{value}</dd>)}</div>)}</dl>}
+  </section>;
+}
+
+export function ProjectOperationDetails({ operation, events, disabled, inspect, cancel, openLog, summarized = false }: {
   operation: Operation; events: ManagementEvent[]; disabled: boolean;
   inspect: () => void; cancel: () => void; openLog: () => void;
+  summarized?: boolean;
 }) {
   const { t } = useHubTranslation();
   const elapsed = elapsedLabel;
@@ -76,16 +112,18 @@ export function ProjectOperationDetails({ operation, events, disabled, inspect, 
   const quote = (value: string) => "'" + value.replaceAll("'", "''") + "'";
   return <li tabIndex={-1} data-operation-id={operation.request_id} data-operation-terminal={operation.terminal}
     data-operation-outcome={outcome} data-operation-state={operation.state}>
-    <strong>{name}</strong>
-    <span>{outcomeLabel(outcome, t)}{showState && ' · ' + outcomeLabel(operation.state, t)}</span>
+    {summarized ? <ProjectResultSummary operation={operation} duration={duration} /> : <>
+      <strong>{name}</strong>
+      <span>{outcomeLabel(outcome, t)}{showState && ' · ' + outcomeLabel(operation.state, t)}</span>
+    </>}
     <button disabled={disabled} onClick={inspect}>{t('project.checkResult')}</button>
     {operation.cancellable && !operation.terminal &&
       <button disabled={disabled} onClick={cancel}>{t('project.cancelOperation')}</button>}
     <div className="management-operation-detail">
-      {(stage || operation.stage) && <small>{t('project.stage')}: {
+      {!summarized && (stage || operation.stage) && <small>{t('project.stage')}: {
         stage ? progressLabel(stage, t) : readableLabel(operation.stage!)
       }</small>}
-      {duration != null && <small>{t('project.elapsed')}: {elapsed(duration)}</small>}
+      {!summarized && duration != null && <small>{t('project.elapsed')}: {elapsed(duration)}</small>}
       {diagnostic && <DiagnosticDetails diagnostic={diagnostic} openLog={openLog} />}
       {presentation && <DiagnosticDetails diagnostic={presentation} />}
       {updateRecovery && <details>

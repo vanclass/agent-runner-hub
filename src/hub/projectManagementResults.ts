@@ -39,7 +39,8 @@ export function projectUpdate(attempts: Iterable<ProjectOperationAttempt>, drain
     const effect = completed ?? (attempt.requirement && attempt.binding?.effect);
     if (!effect) continue;
     const result = asRecord(item.result);
-    const project = [result.project_identity, result.project_id, item.project, attempt.binding?.project]
+    const project = [registrationCompletion(item)?.project_id, result.project_identity, result.project_id,
+      item.project, attempt.binding?.project]
       .find(safeProject) ?? '';
     const presentation = item.presentation_diagnostic ?? asRecord(result.presentation_diagnostic);
     const context = { operationId: attempt.key, effect, project, code: safeCode(item.diagnostic?.failure_code),
@@ -71,14 +72,28 @@ export function asRecord(value: Json | undefined) {
   return value != null && typeof value === 'object' && !Array.isArray(value) ? value : {};
 }
 
-function registrationEffect(item: Operation): ProjectEffect | undefined {
-  const result = asRecord(item.result);
-  // Success requires a registration receipt. Other registration outcomes use the bound action intent.
-  if (item.outcome !== 'success' || typeof result.project_id !== 'string' || !result.project_id) return;
-  if (item.operation === 'new') return 'create';
-  if (item.operation === 'reconnect' || result.reactivated === true) return 'reconnect';
-  if (item.operation === 'link') return 'link';
-  if (item.operation === 'unlink' && result.registration_state === 'detached') return 'unlink';
+export function registrationCompletion(item?: Operation) {
+  const receipt = item?.completion;
+  if (item?.terminal && item.outcome === 'success' && receipt?.operation_id === item.request_id &&
+      receipt.operation_id === item.operation_id && receipt.operation === item.operation &&
+      receipt.project_id && receipt.phase_id && ['new', 'link', 'reconnect'].includes(receipt.operation)) {
+    return receipt;
+  }
+}
+
+export function registrationEffect(item?: Operation): ProjectEffect | undefined {
+  const receipt = registrationCompletion(item);
+  if (receipt) return receipt.operation === 'new' ? 'create' : receipt.operation;
+  if (item?.terminal && item.outcome === 'success' && item.operation === 'unlink') {
+    const result = asRecord(item.result);
+    if (result.project_id && (result.registration_removed === true || result.registration_state === 'detached')) return 'unlink';
+  }
+}
+
+export function registrationExecutionResult(attempt?: ProjectOperationAttempt) {
+  const operation = attempt?.operation;
+  if (registrationEffect(operation) || (attempt?.binding?.effect && operation?.outcome !== 'success' &&
+      (operation?.terminal || operation?.outcome === 'unverified'))) return operation;
 }
 
 export const projectFailure = (outcome: string) => ['failed', 'rejected', 'blocked', 'partial', 'unverified'].includes(outcome);

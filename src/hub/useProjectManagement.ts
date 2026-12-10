@@ -13,7 +13,7 @@ import {
   type PathSelection, type RegistrationCapabilities, type RegistrationView, type SettingsView,
 } from './projectManagement';
 import { ProjectOperationObservation } from './ProjectOperationObservation';
-import { projectCancelEvent, type ProjectEffect, type ProjectJobRow } from './projectManagementResults';
+import { asRecord, projectCancelEvent, registrationEffect, type ProjectEffect, type ProjectJobRow } from './projectManagementResults';
 import { diagnosticText } from './ProjectDiagnostic';
 
 type ProjectList = { projects: ProjectIdentity[] };
@@ -299,11 +299,13 @@ export function useProjectManagement() {
   }
   const refreshUnlink = () => refreshRegistration('unlink');
 
-  function openRegistration(kind: RegistrationEntryPoint, reenter = false) {
+  function openRegistration(kind: RegistrationEntryPoint, fromMenu = false) {
     if (!canRegister(kind)) return;
     const existing = registration.currentView(kind);
-    if (existing && !existing.unavailable && (reenter || !existing.closed)) {
-      if (reenter && existing.refresh_available) return act(() => refreshRegistration(kind));
+    if (existing?.busy) return;
+    const finished = existing && registrationEffect(observer.registrationAttempt(existing)?.operation);
+    if (existing && !existing.unavailable && !(fromMenu && finished)) {
+      if (fromMenu && existing.refresh_available) return act(() => refreshRegistration(kind));
       return;
     }
     return act(async () => {
@@ -447,8 +449,16 @@ export function useProjectManagement() {
         return;
       }
       registration.requestActivity(kind);
+      const review = asRecord(view.review);
+      const repository = asRecord(review.repository);
+      const reviewed = effect ? {
+        project_type: typeof review.project_type === 'string' ? review.project_type : undefined,
+        scm: typeof review.scm === 'string' ? review.scm : undefined,
+        repository: [repository.origin, repository.path].find((value): value is string => typeof value === 'string' && !!value),
+        scm_mode: typeof repository.management_mode === 'string' ? repository.management_mode : undefined,
+      } : undefined;
       observer.bind(operationId, view.operation, { draftId: view.draft_id, workerId, jobId, live: true,
-        effect, project, entryPoint: kind, interactionId: reply.result?.interaction_id }, key);
+        effect, project, reviewed, entryPoint: kind, interactionId: reply.result?.interaction_id }, key);
       let settlement: RegistrationSettlement | undefined;
       const completion = follow(reply, view.draft_id, reply.result?.interaction_id, key, async result => {
         if (result.workerId !== workerId || result.operation?.request_id !== operationId) return;
@@ -456,8 +466,7 @@ export function useProjectManagement() {
           result.operation, method === 'registration.invoke' ? action : undefined);
         settlement = { view: updated, operation: result.operation, outcome: result.operation.outcome,
           diagnostic: updated?.diagnostic ?? result.operation.diagnostic };
-        if ((updated?.closed && updated.result != null) ||
-            (effect && result.operation.outcome === 'success' && result.operation.result != null)) await refreshProjects();
+        if (registrationEffect(result.operation)) await refreshProjects();
         else if (updated && kind === 'unlink' && result.operation.outcome !== 'unverified' &&
           (['failed', 'rejected'].includes(result.operation.outcome ?? '') || registration.unlinkRefreshDeferred())) {
           await refreshUnlink();

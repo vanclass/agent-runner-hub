@@ -44,10 +44,14 @@
 .management-input { display: grid; gap: 8px; max-width: 420px; margin-block: 10px; }
 .management-input button { justify-self: start; }
 .management-review { background: var(--inset); border: 1px solid var(--border); border-radius: 6px; padding: 8px 12px;
-  max-height: 40vh; overflow: auto; overflow-wrap: anywhere; }
+  overflow-wrap: anywhere; }
 .management-review h3 { margin-block: 4px; }
 .management-review dl, .management-review ul { margin-block: 4px; }
 .management-review dd { margin-inline-start: 16px; }
+.project-result { flex-basis: 100%; margin-block-end: 10px; }
+.project-result dl { display: grid; gap: 8px; }
+.project-result dt { font-weight: 600; }
+.project-result dd { margin-inline-start: 0; }
 .management-operations, .management-activity { margin-block-start: 16px; padding-block-start: 10px; border-block-start: 1px solid var(--border); }
 .management-operations li { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-block: 6px; }
 .management-operations small { flex-basis: 100%; }
@@ -67,12 +71,9 @@
 .management-diagnostic p { margin-block: 4px; }
 .management-log { position: relative; flex-shrink: 0; display: flex; flex-direction: column;
   background: var(--inset); border-top: 1px solid var(--border); min-height: 0; }
-.management-log[data-maximized='true'] { position: absolute; inset: 0; z-index: 2; }
-.project-management { position: relative; }
 .management-log-resize { position: absolute; inset: -5px 0 auto; height: 10px; cursor: ns-resize; touch-action: none; }
 .management-log-resize:focus-visible { outline: 2px solid var(--focus); }
 .management-log-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 6px 12px; }
-.management-log-tools select { flex: 1; width: 0; min-width: 110px; }
 .management-log-body { overflow: auto; padding: 8px 14px;
   font: 12px/1.5 ui-monospace, Consolas, monospace; color: var(--text); overflow-wrap: anywhere; }
 .management-log-body ol { list-style: none; margin: 3px 0 0 8px; padding: 0; }

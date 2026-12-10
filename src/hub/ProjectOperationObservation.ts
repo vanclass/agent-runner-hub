@@ -1,10 +1,11 @@
 import { managementRequest, projectOperationId, registrationKey, type Diagnostic, type ManagementEvent, type ManagementResponse,
   type Operation } from './projectManagement';
-import { asRecord, type ProjectEffect } from './projectManagementResults';
+import { asRecord, registrationEffect, type ProjectEffect } from './projectManagementResults';
 
 type Binding = {
   draftId?: string; effect?: ProjectEffect; project?: string; live: boolean;
   workerId: number; jobId?: string; interactionId?: string | null;
+  reviewed?: { project_type?: string; scm?: string; repository?: string; scm_mode?: string };
   entryPoint?: import('./useProjectRegistration').RegistrationEntryPoint;
 };
 export type ProjectOperationIntent = { draftId: string; workerId: number; action: string; effect: ProjectEffect;
@@ -34,6 +35,20 @@ export class ProjectOperationObservation {
   private requestSequence = 0;
   private drained = false;
   get streamDrained() { return this.drained; }
+
+  registrationAttempt(view: { workerId: number; operation_id?: string }) {
+    if (view.operation_id) return this.attempts.get(registrationKey(view.workerId, view.operation_id));
+  }
+
+  registrationLog(view: { draft_id: string; workerId: number; operation_id?: string }) {
+    let latest: ProjectOperationAttempt | undefined;
+    for (const attempt of this.attempts.values()) {
+      if (attempt.workerId !== view.workerId || (attempt.operation.draft_id ?? attempt.binding?.draftId) !== view.draft_id ||
+          (!attempt.binding?.effect && !registrationEffect(attempt.operation))) continue;
+      if (!latest || !attempt.operation.terminal || latest.operation.terminal) latest = attempt;
+    }
+    return latest ?? this.registrationAttempt(view);
+  }
   constructor(private readonly changed: () => void,
     private readonly settled: (operation: Operation, binding: Binding) => Promise<void>,
     private readonly failed: (error: unknown) => void) {}

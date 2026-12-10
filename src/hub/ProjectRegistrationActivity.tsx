@@ -4,8 +4,9 @@ import { outcomeLabel } from './ProjectOperationDetails';
 import { projectFailure } from './projectManagementResults';
 import type { RegistrationRequestActivity } from './useProjectRegistration';
 
-export function ProjectRegistrationActivity({ operation, request, processing, uncertain, checkResult, openLog, cancel }: {
+export function ProjectRegistrationActivity({ operation, request, processing, uncertain, summarized, checkResult, openLog, cancel }: {
   operation?: Operation; processing: boolean; uncertain: boolean;
+  summarized: boolean;
   request?: RegistrationRequestActivity;
   checkResult?: () => void; openLog?: () => void; cancel?: () => void;
 }) {
@@ -16,7 +17,7 @@ export function ProjectRegistrationActivity({ operation, request, processing, un
   const successWithDiagnostic = operation?.terminal && outcome === 'success' && !!operation.presentation_diagnostic;
   return <div className="project-registration-activity" data-request-id={request?.id} data-operation-id={operation?.request_id}
     data-operation-terminal={operation?.terminal} data-operation-outcome={outcome}>
-    {(failed || cancelled || processing || successWithDiagnostic) && <p role="status">
+    {(!summarized || request) && (failed || cancelled || processing || successWithDiagnostic) && <p role="status">
       {outcome && (failed || cancelled || operation?.terminal) ? outcomeLabel(outcome, t) : t('project.working')}
     </p>}
     {(failed || operation?.presentation_diagnostic) && checkResult &&

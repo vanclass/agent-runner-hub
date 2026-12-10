@@ -205,19 +205,26 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
       }
     }
     const response = (result, outcome = 'success', diagnostic) => ({ type: 'response', result, outcome, diagnostic });
-    function terminal(origin = worker) {
+    function terminal(origin = worker, outcome = 'success') {
       settled = true;
+      const result = { project_id: 'Fresh', target_project: 'Fresh', project_folder: 'C:/fixture',
+        project_root: 'C:/fixture', scm: 'git', stage: 'internal_stage' };
+      const completion = outcome === 'success' && requestFailure !== 'intermediate' ? {
+        operation_id: requestFailure === 'wrong-receipt' ? 'other' : 'attempt',
+        operation: view.operation, project_id: 'Fresh', phase_id: view.navigation.phases.at(-1).id,
+      } : undefined;
       view = { ...view, operation_id: 'attempt', interaction_id: 'attempt', busy: false, closed: true,
-        result: { project_id: 'Fresh' }, entries: [] };
+        review: undefined, entries: [], result };
       emit({ kind: 'event', workerId: origin, record: { event: 'completion', operation_id: 'attempt', draft_id: 'draft',
-        interaction_id: 'attempt', action: 'start', operation: { ...operation, action: 'start', terminal: true,
-          state: 'completed', outcome: 'success', result: view.result } } });
+        interaction_id: 'attempt', action: operation.action, operation: { ...operation, terminal: true,
+          state: 'completed', outcome, result, completion } } });
     }
     window.isTauri = true;
     let destination;
     const dialogs = [];
     let resolveDialog;
     window.managementFixture = { requests, assignments, emit, terminal, dialogs,
+      language(language) { emit({ language, theme: 'light' }, 'project-management-appearance'); },
       finishSettings() { settingsDone = true; },
       selectPath(path) { resolveDialog(path); },
       eligibility(name) { eligible = name; },
@@ -331,6 +338,19 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
             field_edit: { method: 'registration.set', kinds: ['new', 'link'] } });
           case 'registration.open':
             view = { ...view, kind: params.kind, intent: params.kind, operation: params.kind };
+            if (view.closed && eventOnly) return response({ ...view, draft_id: 'fresh-draft', closed: false,
+              interaction_id: 'fresh', operation_id: undefined, screen: 'registration_recovery',
+              title: 'Recover registration', entries: [row('fresh', 'Start fresh')] });
+            if (!interactive) {
+              const isNew = params.kind === 'new';
+              const prefix = isNew ? 'new_project' : 'link_existing';
+              view.navigation = { method: 'registration.navigate', phases: [
+                { id: prefix + '_review', label: 'Review', complete: true, visited: true, current: true },
+                { id: prefix + '_execution', label: isNew ? 'Create' : params.kind === 'link' ? 'Link' : 'Reconnect' },
+              ] };
+              if (!isNew) view.entries = [row('link', 'Run registration')];
+              Object.assign(operation, { operation: params.kind, action: isNew ? 'start' : 'link' });
+            }
             if (recoverySelector) {
               view = { ...view, draft_id: 'draft-' + params.kind, interaction_id: 'selector', operation_id: undefined,
                 closed: false, busy: false, user_action: undefined, back_available: true,
@@ -592,6 +612,11 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
         const receipt = event ? response({ operation: event }) : eventOnly ? undefined
           : await rpc('operations.get', { operation_id: id });
         if (receipt?.result.operation.terminal) {
+          if (requestFailure === 'post-view') {
+            await rpc('registration.view', { draft_id: initial.result.draft_id });
+            return { ...result, operation: { ...receipt.result.operation,
+              presentation_diagnostic: { failure_code: 'PROJECT_MANAGEMENT_PRESENTATION_FAILED' } } };
+          }
           return { ...result, operation: receipt.result.operation,
             draft: (await rpc('registration.view', { draft_id: initial.result.draft_id })).result };
         }
@@ -1417,12 +1442,22 @@ test('correlates the current Review and displays ordered progress, cancellation,
   const log = page.getByRole('region', { name: 'Management log' });
   await expect(log.locator('.management-log-body ol > li')).toHaveText([/scaffold/, /setup/]);
   await expect(log.locator('[data-log-operation="attempt"]')).toBeVisible();
+  await page.evaluate(() => window.managementFixture.emit({ kind: 'event', record: {
+    event: 'completion', draft_id: 'draft', interaction_id: 'later-field', operation_id: 'later-field',
+    operation: { draft_id: 'draft', request_id: 'later-field', operation_id: 'later-field', operation: 'new',
+      action: 'set', terminal: true, state: 'completed', outcome: 'success' },
+  } }));
+  await expect(log.locator('[data-log-operation="attempt"]')).toBeVisible();
   await log.getByRole('separator').press('ArrowUp');
   await expect(log.getByRole('separator')).toHaveAttribute('aria-valuenow', '240');
-  await log.getByRole('button', { name: 'Maximize' }).click();
-  await expect(log).toHaveAttribute('data-maximized', 'true');
-  await log.getByRole('button', { name: 'Restore size' }).click();
-  await expect(log.getByRole('separator')).toHaveAttribute('aria-valuenow', '240');
+  const handle = await log.getByRole('separator').boundingBox();
+  await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2 - 25);
+  await page.mouse.up();
+  await expect(log.getByRole('separator')).toHaveAttribute('aria-valuenow', '265');
+  await expect(log.getByRole('combobox')).toHaveCount(0);
+  await expect(log.getByRole('button', { name: /Maximize|Restore size/ })).toHaveCount(0);
   await log.locator('.management-log-tools').getByRole('button', { name: 'Copy', exact: true }).click();
   await expect.poll(() => page.evaluate(() => window.managementFixture.clipboard)).toMatch(/scaffold[\s\S]*setup/);
   await log.getByRole('button', { name: 'Management log' }).click();
@@ -1433,6 +1468,9 @@ test('correlates the current Review and displays ordered progress, cancellation,
   await details.locator('summary').filter({ hasText: 'Diagnostic details' }).click();
   await expect(details.getByText('GIT_FIXTURE_FAILED')).toBeVisible();
   await expect(details.getByText('/fixture/result.md')).toBeVisible();
+  await page.evaluate(() => window.managementFixture.navigateTo({ page: 'operations', operationId: '[1,"later-field"]' }));
+  await expect(log.locator('[data-log-operation="later-field"]')).toBeVisible();
+  await expect(log.locator('[data-log-operation="attempt"]')).toHaveCount(0);
   const requests = await page.evaluate(() => window.managementFixture.requests);
   expect(requests.find(([method]) => method === 'registration.invoke')?.[1]).toEqual({
     draft_id: 'draft', interaction_id: 'review', review_id: 'review', action_id: 'start',
@@ -1480,7 +1518,6 @@ test('copies blocked-entry diagnostics and leaves the selector through Runner Ba
   expect(copied.details).toEqual({ path: '/fixture/attempt.json' });
   await page.getByRole('button', { name: 'Back', exact: true }).click();
   await expect(page.locator('[data-project-screen="management"]')).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Start Another', exact: true })).toBeHidden();
   expect(await page.evaluate(() => window.managementFixture.requests.filter(([method]) =>
     method === 'registration.back' || method === 'registration.invoke')))
     .toEqual([['registration.back', { draft_id: 'draft-new', interaction_id: 'selector' }]]);
@@ -1521,7 +1558,8 @@ for (const timing of ['early', 'late', 'reply-first']) {
     }
     await expect(row).toHaveAttribute('data-operation-outcome', 'success');
     await expect(page.locator('.project-registration-activity')).toBeEmpty();
-    await expect(page.locator('div.management-review').getByText('Fresh', { exact: true })).toBeVisible();
+    await expect(page.locator('.project-result').getByText('Fresh', { exact: true })).toBeVisible();
+    await expect(page.locator('[data-phase="new_project_execution"]')).toHaveAttribute('data-completed', 'true');
     await expect(page.getByRole('button', { name: 'Management log' })).toHaveAttribute('aria-expanded', 'false');
     await show(page, 'management');
     await expect(page.getByRole('button', { name: 'Fresh', exact: true })).toBeVisible();
@@ -1539,13 +1577,59 @@ test('keeps successful registration visible when the subsequent Project list ref
   await page.getByRole('button', { name: 'Start creation' }).click();
   const activity = page.locator('.project-registration-activity');
   await expect(activity).toHaveAttribute('data-operation-outcome', 'success');
-  await expect(activity.getByRole('status')).toHaveText('Succeeded');
-  await expect(page.locator('div.management-review').getByText('Fresh', { exact: true })).toBeVisible();
+  await expect(page.locator('.project-result').getByRole('heading')).toHaveText('Project created');
+  await expect(page.locator('[data-phase="new_project_execution"]')).toHaveAttribute('data-completed', 'true');
   await activity.getByRole('button', { name: 'Check result' }).click();
   const details = page.locator('.project-operation-screen');
   await expect(details.getByLabel('Diagnostic code', { exact: true })).toHaveText('PROJECT_MANAGEMENT_PRESENTATION_FAILED');
   await expect(details.locator('[data-operation-id="attempt"]')).toHaveAttribute('data-operation-outcome', 'success');
 });
+
+for (const [kind, verb] of [['new', 'created'], ['link', 'linked'], ['reconnect', 'reconnected']]) {
+  test(`shows ${kind} completion from the exact receipt and opens a fresh flow only on menu re-entry`, async ({ page }) => {
+    await page.setViewportSize({ width: 520, height: 380 });
+    await openManagement(page, false, 'early', kind === 'new' ? 'post-view' : undefined);
+    await show(page, kind);
+    const wizard = page.locator('.project-wizard:visible');
+    const finalStep = wizard.locator('[data-phase$="_execution"]');
+    await expect(finalStep).toHaveAttribute('data-completed', 'false');
+    await wizard.getByRole('button', { name: kind === 'new' ? 'Start creation' : 'Run registration' }).click();
+    await expect(finalStep).toHaveAttribute('data-completed', 'true');
+    await expect(finalStep).toBeDisabled();
+    await expect(wizard.locator('[data-phase$="_review"]')).toHaveAttribute('data-completed', 'true');
+    const result = wizard.locator('.project-result');
+    await expect(result.getByRole('heading')).toHaveText('Project ' + verb);
+    await expect(result.getByText('C:/fixture', { exact: true })).toHaveCount(1);
+    await expect(result).not.toContainText('internal_stage');
+    await expect(result).toHaveCSS('overflow-y', 'visible');
+    await page.evaluate(() => window.managementFixture.language('ko'));
+    await expect(result.getByRole('heading')).toHaveText({
+      new: '프로젝트를 생성했습니다', link: '프로젝트를 연결했습니다', reconnect: '프로젝트를 다시 연결했습니다',
+    }[kind]);
+    await page.evaluate(() => window.managementFixture.language('en'));
+    if (kind === 'new') await expect(wizard.getByLabel('Diagnostic code')).toHaveText('PROJECT_MANAGEMENT_PRESENTATION_FAILED');
+    await page.evaluate(() => window.managementFixture.navigateTo({ page: 'operations', operationId: '[1,"attempt"]' }));
+    await expect(page.locator('.project-operation-screen .project-result')).toContainText('Project ' + verb);
+    await expect(page.locator('[data-log-operation="attempt"]')).toBeVisible();
+    await show(page, kind);
+    await expect(page.getByRole('heading', { name: 'Recover registration' })).toBeVisible();
+    expect(await page.evaluate(() => window.managementFixture.requests.filter(([method]) => method === 'registration.open')))
+      .toHaveLength(2);
+  });
+}
+
+for (const [outcome, fixture] of [['success', 'intermediate'], ['success', 'wrong-receipt'], ['cancelled'], ['unverified']]) {
+  test(`leaves the final phase incomplete for ${fixture ?? outcome}`, async ({ page }) => {
+    await openManagement(page, false, 'late', fixture);
+    await show(page, 'new');
+    await page.getByRole('button', { name: 'Start creation' }).click();
+    await expect(page.locator('.project-registration-activity')).toHaveAttribute('data-operation-terminal', 'false');
+    await page.evaluate(outcome => window.managementFixture.terminal(1, outcome), outcome);
+    await expect(page.locator('.project-registration-activity')).toHaveAttribute('data-operation-outcome', outcome);
+    await expect(page.locator('[data-phase="new_project_execution"]')).toHaveAttribute('data-completed', 'false');
+    await expect(page.getByRole('heading', { name: 'Project created' })).toHaveCount(0);
+  });
+}
 
 test('Worker loss preserves another Worker’s live Settings interaction and routes its cancellation directly', async ({ page }) => {
   await openManagement(page, false, false, undefined, [], false, true);

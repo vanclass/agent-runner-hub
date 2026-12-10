@@ -57,8 +57,8 @@
 .registration-review dd { margin-inline-start: 0; }
 .registration-review dd:empty { display: none; }
 .registration-review dl > div + div { margin-top: 5px; }
-.project-registration-activity { flex: none; block-size: 3em; box-sizing: border-box; padding: 0 12px;
-  display: flex; align-items: center; flex-wrap: wrap; gap: 0 8px; overflow: auto; }
+.project-registration-activity { flex: none; min-block-size: 3em; box-sizing: border-box; padding: 0 12px;
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; }
 .project-registration-activity > p { margin: 0; }
 .project-operation-screen { flex: 1; }
 .project-screens .project-operation-screen .management-operations { list-style: none; padding: 0; margin: 0; }

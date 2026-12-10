@@ -3,6 +3,9 @@ import { useHubTranslation, type MessageKey } from './i18n';
 import type { RegistrationView, SettingsEntry } from './projectManagement';
 import { ChoiceInput, hierarchyDepth, InputAction, ScalarInput, SettingDependencies } from './ProjectSettingsView';
 import { DiagnosticDetails, ResultEvidence, Review } from './ProjectDiagnostic';
+import { operationDiagnostic, operationPresentationDiagnostic, ProjectResultSummary } from './ProjectOperationDetails';
+import type { ProjectOperationAttempt } from './ProjectOperationObservation';
+import { registrationExecutionResult } from './projectManagementResults';
 import { RegistrationReview } from './RegistrationReview';
 import type { RegistrationEdit, RegistrationEntryPoint } from './useProjectRegistration';
 import type { useRegistrationInformation } from './useRegistrationInformation';
@@ -86,9 +89,10 @@ function InlineField({ field, information, active, browse, pickerPending, onChan
     </div>;
 }
 
-export function ProjectRegistrationView({ view: page, entryPoint, title, active, disabled, information, edit, fieldEdit,
+export function ProjectRegistrationView({ view: page, entryPoint, attempt, title, active, disabled, information, edit, fieldEdit,
   bindPathDestination, isCurrent, returnToManagement }: {
   view: RegistrationView; entryPoint: RegistrationEntryPoint; disabled: boolean; title?: string; fieldEdit: boolean;
+  attempt?: ProjectOperationAttempt;
   active: boolean; information: ReturnType<typeof useRegistrationInformation>;
   edit: RegistrationEdit;
   bindPathDestination: () => () => boolean;
@@ -202,6 +206,10 @@ export function ProjectRegistrationView({ view: page, entryPoint, title, active,
   const presentation = useProjectPresentation(information.pendingInline ? view.phase ?? view.screen : view.screen, visibleEntries);
   const acquire = (id: string) => void editAndRestore('registration.invoke', { action_id: id });
   const recovery = view.screen === 'registration_recovery' ? view.recovery_inventory : undefined;
+  const result = registrationExecutionResult(attempt);
+  const diagnostic = view.diagnostic ?? (result && result.outcome !== 'success'
+    ? operationDiagnostic(result, attempt?.events ?? []) : undefined);
+  const presentationDiagnostic = view.presentation_diagnostic ?? (result && operationPresentationDiagnostic(result));
 
   return <section ref={section} className="management-registration" aria-busy={page.busy || information.working || !!pathPage}
     onFocusCapture={event => {
@@ -213,13 +221,14 @@ export function ProjectRegistrationView({ view: page, entryPoint, title, active,
     data-registration-interaction={view.interaction_id} data-registration-review={view.review_id}
     data-registration-intent={view.intent} data-registration-operation={view.operation}>
     <h2 tabIndex={-1}>{title ?? t(entryPoint === 'unlink' ? 'project.eligibleProjects' : 'project.registration')}</h2>
+    {result && <ProjectResultSummary operation={result} reviewed={attempt?.binding?.reviewed} />}
     {picker.error && <p role="alert">{t('project.pickPathFailed', { reason: tr(picker.error) })}</p>}
     {entryPoint === 'new' && action?.kind === 'input' && view.directory &&
       <p>{t('project.directory')} · {view.directory}</p>}
-    {!fieldFeedback && !view.diagnostic && view.guidance && actionableValidation(view.validation) &&
+    {!fieldFeedback && !diagnostic && view.guidance && actionableValidation(view.validation) &&
       <p role="status">{view.guidance}</p>}
-    {view.diagnostic && <DiagnosticDetails diagnostic={view.diagnostic} />}
-    {view.presentation_diagnostic && <DiagnosticDetails diagnostic={view.presentation_diagnostic} />}
+    {diagnostic && <DiagnosticDetails diagnostic={diagnostic} />}
+    {presentationDiagnostic && <DiagnosticDetails diagnostic={presentationDiagnostic} />}
     {recovery?.diagnostics.map(({ diagnostic }, index) =>
       diagnostic && <DiagnosticDetails key={index} diagnostic={diagnostic} />)}
     {recovery && [...(recovery.drafts ?? []), ...(recovery.attempts ?? [])].map(({ name, identity, diagnostic }, index) =>
@@ -315,10 +324,8 @@ export function ProjectRegistrationView({ view: page, entryPoint, title, active,
         {information.continueLabel ?? t('project.continueRegistration')}
       </button></div>}
     </form>
-    {view.result != null && <div className="management-review"><h3>{t('project.result')}</h3>
-      <ResultEvidence value={view.result} /></div>}
-    {view.recovery != null && <div className="management-review"><h3>{t('project.recovery')}</h3>
-      <ResultEvidence value={view.recovery} /></div>}
+    {view.recovery != null && <details className="management-review"><summary>{t('project.recovery')}</summary>
+      <ResultEvidence value={view.recovery} /></details>}
     {information.destinationUnavailable && <p role="status">{t('project.destinationUnavailable')}</p>}
     {view.back_available && contextualBack && entryPoint !== 'unlink' &&
       <button disabled={locked} onClick={() => void editAndRestore('registration.back')}>{t('menu.back')}</button>}

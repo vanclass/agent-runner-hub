@@ -106,6 +106,9 @@ export function settingsCancellation(view: SettingsView, interactionId: string |
   return !view.closed && !view.operation_id && interactionId && view.interaction_id === interactionId &&
     action?.interaction_id === interactionId && action.continuation === 'settings.cancel_action' ? action : undefined;
 }
+export type RegistrationCompletion = {
+  operation_id: string; operation: Exclude<RegistrationKind, 'unlink'>; project_id: string; phase_id: string;
+};
 export type Operation = {
   request_id: string; project?: string; registration_id?: string | null; operation: string; state: string; outcome?: string;
   sequence?: number; accepted_at?: string | null; started_at?: string | null; completed_at?: string | null;
@@ -114,6 +117,7 @@ export type Operation = {
   presentation_diagnostic?: Diagnostic;
   operation_id?: string; draft_id?: string; action?: string; elapsed_seconds?: number;
   stage?: string; last_progress?: ManagementEvent; last_checkpoint?: ManagementEvent;
+  completion?: RegistrationCompletion;
   result?: Json; recovery?: Json; evidence?: { boundary: string; payload: Json }[];
   remaining?: Json; completed_effect_ids?: string[]; remaining_effect_ids?: string[];
 };

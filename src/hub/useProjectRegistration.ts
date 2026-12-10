@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import type { HubLanguage } from './preferences';
 import { errorText, HubError, msg, type HubText } from './i18n';
+import { registrationEffect } from './projectManagementResults';
 import {
   managementRequest, type Diagnostic, type Operation, type ProjectJobUpdate, type RegistrationAccepted, type RegistrationKind,
   type RegistrationView,
@@ -88,8 +89,9 @@ export function useProjectRegistration(language: HubLanguage) {
   }
 
   function projectView(kind: RegistrationEntryPoint, previous: RegistrationView, next?: RegistrationView,
-    operationId?: string, rejected = false) {
+    operation?: Operation, rejected = false) {
     const { draft_id: draftId, workerId } = previous;
+    const operationId = operation?.request_id;
     const active = current.current[kind];
     if (lost.has(workerId) || active?.draft_id !== draftId || active.workerId !== workerId ||
         (operationId ? active.operation_id !== operationId : active.interaction_id !== previous.interaction_id)) return;
@@ -106,7 +108,14 @@ export function useProjectRegistration(language: HubLanguage) {
       keep(kind, view);
       return view;
     }
-    keep(kind, { ...active, unavailable: true });
+    if (registrationEffect(operation)) {
+      const completed = { ...active, closed: true, busy: false, entries: [], user_action: undefined,
+        review: undefined, review_id: undefined, back_available: false, diagnostic: undefined,
+        guidance: undefined, recovery: undefined };
+      keep(kind, completed);
+      return completed;
+    }
+    keep(kind, { ...active, busy: false, unavailable: true });
   }
 
   async function send(kind: RegistrationEntryPoint, method: string, params: Record<string, unknown> = {},
@@ -143,7 +152,7 @@ export function useProjectRegistration(language: HubLanguage) {
         (row.recovery_draft_id || row.recovery_attempt_id));
       if (restored) next = { ...next, restoredEntry: { label: restored.label, description: restored.description } };
     }
-    return projectView(kind, previous, next, operation.request_id, operation.action === 'submit' &&
+    return projectView(kind, previous, next, operation, operation.action === 'submit' &&
       ['rejected', 'failed'].includes(operation.outcome ?? ''));
   }
 

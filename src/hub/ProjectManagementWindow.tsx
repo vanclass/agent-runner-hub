@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { emitTo, listen } from '@tauri-apps/api/event';
 import { useHubTranslation } from './i18n';
 import { managementDestinationEvent, projectManagementAvailable, readManagementDestination, setManagementTitle,
-  draftKey, registrationKey,
+  draftKey,
   type ManagementDestination, type ProjectScreen } from './projectManagement';
 import { ProjectOperationDetails, outcomeLabel } from './ProjectOperationDetails';
 import { registrationLabels } from './ProjectRegistrationView';
@@ -14,7 +14,7 @@ import { ProjectSettingsScreen } from './ProjectSettingsScreen';
 import { useProjectManagement } from './useProjectManagement';
 import { DiagnosticDetails } from './ProjectDiagnostic';
 import { ProjectManagementLog } from './ProjectManagementLog';
-import { projectFailure, projectResultText, projectUpdate, projectUpdateEvent } from './projectManagementResults';
+import { projectFailure, projectResultText, projectUpdate, projectUpdateEvent, registrationExecutionResult } from './projectManagementResults';
 import './hub.css';
 import './projectManagement.css';
 import './projectScreens.css';
@@ -29,7 +29,6 @@ export function ProjectManagement() {
   const [diagnosticId, setDiagnosticId] = useState<string>();
   const [operationId, setOperationId] = useState<string>();
   const [logShown, setLogShown] = useState(false);
-  const [logOperation, setLogOperation] = useState<string>();
   const published = useRef('');
   const diagnostics = useRef<HTMLElement>(null);
   const windowGeneration = useRef(0);
@@ -55,30 +54,23 @@ export function ProjectManagement() {
   }, [connected, operationId, model.pending, registrationRefreshing, page, currentDraft, language]);
   const interrupted = !currentDraft && page !== 'management' ? [...operations].reverse().find(attempt =>
     attempt.binding?.entryPoint === page && attempt.operation.outcome === 'unverified') : undefined;
-  const registrationOperation = registration?.operation_id && registrationKey(registration.workerId, registration.operation_id);
+  const registrationOperation = registration && model.observer.registrationAttempt(registration);
   const request = page === 'management' ? undefined : model.registrationRequests[page];
   const notice = request?.noticeId ? model.observer.requestIssues.get(request.noticeId) : undefined;
   const registrationRequest = request?.noticeId ? (notice && { ...request, diagnostic: notice.diagnostic }) : request;
   const [requestDetails, setRequestDetails] = useState<string>();
   const showingRequest = !requestIssue && !!registrationRequest && requestDetails === registrationRequest.id;
-  const registrationActivity = registrationRequest ? undefined
-    : (registrationOperation ? model.observer.attempts.get(registrationOperation) : undefined) ?? interrupted;
-  const logRows = operations.filter(({ key, operation, binding, workerId }) =>
-    key === (operationId ?? interrupted?.key) ||
-    (page === 'management' ? operation.request_id === model.view?.operation_id :
-      !!currentDraft && workerId === currentDraft.workerId && (operation.draft_id ?? binding?.draftId) === currentDraft.draft_id));
+  const registrationActivity = registrationRequest ? undefined : registrationOperation ?? interrupted;
+  const settingsOperation = model.view?.operation_id ?? model.view?.recovery?.request_id;
+  const logRow = operationId ? detail : page === 'management'
+    ? (settingsOperation ? model.observer.attempts.get(settingsOperation) : undefined)
+    : (registration ? model.observer.registrationLog(registration) : interrupted);
 
   function openDetails(id: string, showLog = false) {
     setOperationId(id);
-    setLogOperation(id);
     setLogShown(showLog);
     const attempt = model.observer.attempts.get(id);
     if (connected && model.canInspect(id) && attempt && !attempt.detailed) void model.observer.fillLatest(id);
-  }
-
-  function openLog(id: string) {
-    setLogOperation(id);
-    setLogShown(true);
   }
 
   useEffect(() => {
@@ -108,7 +100,6 @@ export function ProjectManagement() {
     setDiagnosticId(undefined);
     setRequestDetails(undefined);
     setOperationId(undefined);
-    setLogOperation(undefined);
     setLogShown(false);
 
     function showDraft(id?: string | null, workerId?: number) {
@@ -183,6 +174,7 @@ export function ProjectManagement() {
     {registrationEntries.map(kind => {
       const view = model.registrations[kind];
       return view && <ProjectRegistrationScreen key={draftKey(view.workerId, view.draft_id)} kind={kind} view={view}
+        attempt={model.observer.registrationAttempt(view)}
         active={page === kind && !operationId && !showingRequest} windowGeneration={windowGeneration}
         disabled={model.pending || !model.canRegister(kind) || !!model.registrationRefreshing[kind]}
         navigate={!!model.registrationNavigation?.includes(kind)}
@@ -190,7 +182,7 @@ export function ProjectManagement() {
         edit={(method, params, expected = view) => model.editRegistration(kind, method, params, expected)}
         isCurrent={candidate => model.registrationCurrent(kind, candidate)}
         refresh={model.canRefreshRegistration(kind) ? () => model.refreshRegistration(kind) : undefined}
-        startAnother={() => void model.openRegistration(kind)}
+        reconnect={() => void model.openRegistration(kind)}
         returnToManagement={closedSelector => {
           if (!closedSelector || model.leaveClosedRegistrationSelector(kind, closedSelector)) {
             setDestination({ page: 'management' });
@@ -209,7 +201,8 @@ export function ProjectManagement() {
       </header>
       {detail ? <ul className="management-operations"><ProjectOperationDetails
         operation={detail.operation} events={detail.events}
-        openLog={() => { setLogOperation(operationId); setLogShown(true); }}
+        summarized={detail.operation.terminal || detail.operation.outcome === 'unverified'}
+        openLog={() => setLogShown(true)}
         disabled={!connected || !model.canInspect(operationId)}
         inspect={() => void model.inspect(operationId)} cancel={() => void model.cancel(operationId)} /></ul>
         : <p role="status">{t('project.noOperations')}</p>}
@@ -228,13 +221,14 @@ export function ProjectManagement() {
       request={registrationRequest}
       processing={!!registration?.busy || model.pending || !!registrationRefreshing}
       uncertain={!!registration?.unavailable && !registrationActivity?.operation.terminal}
+      summarized={!!registrationExecutionResult(registrationOperation)}
       checkResult={registrationRequest && (registrationRequest.diagnostic || registrationRequest.issue)
         ? () => setRequestDetails(registrationRequest.id)
         : registrationActivity ? () => openDetails(registrationActivity.key) : undefined}
-      openLog={registrationActivity ? () => openLog(registrationActivity.key) : undefined}
+      openLog={registrationActivity ? () => setLogShown(true) : undefined}
       cancel={registrationActivity && model.canInspect(registrationActivity.key)
         ? () => void model.cancel(registrationActivity.key) : undefined} />}
-    {(page !== 'management' || !!logRows.length) && <ProjectManagementLog key={page} rows={logRows}
-      shown={logShown} onShow={setLogShown} selected={logOperation} onSelect={setLogOperation} />}
+    {(page !== 'management' || operationId || logRow) && <ProjectManagementLog
+      row={logRow} shown={logShown} onShow={setLogShown} />}
   </main>;
 }

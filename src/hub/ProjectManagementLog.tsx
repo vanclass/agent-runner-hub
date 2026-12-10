@@ -5,18 +5,15 @@ import { elapsedLabel, operationLabel, outcomeLabel, progressLabel } from './Pro
 import type { ManagementEvent, Operation } from './projectManagement';
 
 type Row = { key: string; operation: Operation; events: ManagementEvent[] };
-export function ProjectManagementLog({ rows, shown, onShow, selected, onSelect }: {
-  rows: Row[]; shown: boolean; onShow: (shown: boolean) => void;
-  selected?: string; onSelect: (id: string) => void;
+export function ProjectManagementLog({ row, shown, onShow }: {
+  row?: Row; shown: boolean; onShow: (shown: boolean) => void;
 }) {
   const { t } = useHubTranslation();
   const [height, setHeight] = useState(220);
-  const [maximized, setMaximized] = useState(false);
-  const [copy, setCopy] = useState<'ok' | 'failed'>();
+  const [copy, setCopy] = useState<{ key: string; status: 'ok' | 'failed' }>();
   const drag = useRef<{ y: number; height: number }>();
   const describe = (item: Operation) =>
     [item.project, operationLabel(item.operation, t)].filter(Boolean).join(' · ');
-  const row = rows.find(item => item.key === selected) ?? rows.at(-1);
   const operation = row?.operation;
   const events = row?.events.length ? row.events : [operation?.last_progress, operation?.last_checkpoint]
     .filter((item): item is ManagementEvent => item != null);
@@ -24,8 +21,8 @@ export function ProjectManagementLog({ rows, shown, onShow, selected, onSelect }
     label: progressLabel(event, t) }));
   function resize(value: number) { setHeight(Math.max(120, Math.min(value, window.innerHeight - 160))); }
   return <section className="management-log" aria-label={t('project.log')}
-    data-maximized={shown && maximized} style={shown && !maximized ? { height, maxHeight: '65vh' } : undefined}>
-    {shown && !maximized && <div className="management-log-resize" tabIndex={0} role="separator"
+    style={shown ? { height, maxHeight: '65vh' } : undefined}>
+    {shown && <div className="management-log-resize" tabIndex={0} role="separator"
       aria-label={t('project.resizeLog')} aria-orientation="horizontal" aria-valuenow={height}
       onKeyDown={event => {
         if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
@@ -44,27 +41,18 @@ export function ProjectManagementLog({ rows, shown, onShow, selected, onSelect }
         {shown ? '▾' : '▸'} {t('project.log')}
       </button>
       {shown && <>
-        <select aria-label={t('project.operationsMenu')} value={row?.key ?? ''}
-          onChange={event => { onSelect(event.target.value); setCopy(undefined); }}>
-          {!rows.length && <option value="">{t('project.noOperations')}</option>}
-          {rows.map(({ key, operation: item }) => <option key={key} value={key}>
-            {describe(item)} · {outcomeLabel(item.outcome ?? item.state, t)}
-          </option>)}
-        </select>
-        <button type="button" onClick={() => setMaximized(!maximized)}>
-          {t(maximized ? 'project.restoreLog' : 'project.maximizeLog')}
-        </button>
         <button type="button" disabled={!row} onClick={() => {
-          if (!operation) return;
+          if (!row || !operation) return;
           const text = [describe(operation), outcomeLabel(operation.outcome ?? operation.state, t),
             ...lines.flatMap(({ event, time, label }, index) => [
               [time, index === lines.length - 1 ? '└─' : '├─', label].filter(Boolean).join(' '),
               event.evidence != null ? evidenceText(event.evidence) : '',
             ]), ...[operation.diagnostic, operation.presentation_diagnostic, operation.result, operation.recovery]
               .map(value => value == null ? '' : evidenceText(value))].filter(Boolean).join('\n');
-          void copyManagementText(text).then(() => setCopy('ok'), () => setCopy('failed'));
+          void copyManagementText(text).then(() => setCopy({ key: row.key, status: 'ok' }),
+            () => setCopy({ key: row.key, status: 'failed' }));
         }}>{t('project.copy')}</button>
-        {copy && <span role="status">{t(copy === 'ok' ? 'project.copied' : 'preview.copyFailed')}</span>}
+        {copy && copy.key === row?.key && <span role="status">{t(copy.status === 'ok' ? 'project.copied' : 'preview.copyFailed')}</span>}
       </>}
     </header>
     <div id="management-log-body" className="management-log-body" hidden={!shown}>
@@ -76,6 +64,8 @@ export function ProjectManagementLog({ rows, shown, onShow, selected, onSelect }
         {event.evidence != null && <ResultEvidence value={event.evidence} />}
       </li>)}</ol>
       {operation?.diagnostic && <DiagnosticDetails key={operation.request_id} diagnostic={operation.diagnostic} />}
+      {operation?.presentation_diagnostic && <DiagnosticDetails diagnostic={operation.presentation_diagnostic} />}
+      {!operation && <p>{t('project.noOperations')}</p>}
     </div>
   </section>;
 }
