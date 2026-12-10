@@ -643,7 +643,14 @@ export function registerComposerSubmission({ test, expect, transport, configure,
         : variant.startsWith('complete') ? 'Target\nOwner: Project\nProject: Explicit\nReasoning: high\n' + body
         : variant === 'owner' ? 'Target\nOwner: Project\n' + body
         : variant === 'project' ? 'Target\nProject: Explicit\n' + body : body;
-      const input = page.locator('textarea[data-instruction]'); await input.fill(draft); await input.press('Enter');
+      const input = page.locator('textarea[data-instruction]');
+      if (variant === 'complete') {
+        await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+        await page.evaluate(text => navigator.clipboard.writeText(text), draft);
+        await input.press('Control+v');
+      } else await input.fill(draft);
+      await expect(input).toHaveValue(draft);
+      await input.press('Enter');
       const evidence = () => page.evaluate(() => [...window.__nativeFixture.sessions.values()].flatMap(s => s.feature.requests
         .filter(r => r.operation === 'work.submit').map(r => r.instruction)));
       await expect.poll(evidence).toEqual([draft]);

@@ -14,6 +14,11 @@ export class RunnerLogViewportState {
     terminal.options.scrollOnUserInput = false;
     terminal.options.allowProposedApi = true; // Search result decorations.
     this.search = new RunnerLogSearch(terminal);
+    terminal.attachCustomKeyEventHandler(event => {
+      if (event.type === 'keydown' && !event.defaultPrevented && this.handleKey(event))
+        event.preventDefault();
+      return false;
+    });
   }
 
   awayFromLatest = () => {
@@ -52,7 +57,7 @@ export class RunnerLogViewportState {
     for (const listener of this.copyListeners) listener();
   }
 
-  handleKey = (event: KeyboardEvent) => {
+  private handleKey(event: KeyboardEvent) {
     switch (logKeyAction(event, 'terminal')) {
       case 'top': this.terminal.scrollToTop(); break;
       case 'latest': this.jumpToLatest(); break;
@@ -61,10 +66,7 @@ export class RunnerLogViewportState {
       case 'pageUp': this.scrollPage(-1); break;
       case 'pageDown': this.scrollPage(1); break;
       case 'selectAll': this.terminal.selectAll(); break;
-      case 'copy':
-        if (!this.terminal.hasSelection()) return false;
-        void this.copy();
-        break;
+      case 'copy': void this.copy(); break;
       case 'openSearch': this.search.open(); break;
       case 'nextMatch': this.search.navigate(); break;
       case 'previousMatch': this.search.navigate(true); break;

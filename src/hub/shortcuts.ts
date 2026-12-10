@@ -2,9 +2,14 @@ import { useEffect, useRef } from 'react';
 import { logKeyAction, logKeyContext } from './runnerLogKeys';
 
 export type ShortcutMap = { assign: string; entry: string; runner: string };
-export const defaultShortcuts: ShortcutMap = { assign: 'Enter', entry: 'Ctrl+Shift+Home', runner: 'Ctrl+Digit' };
+export const defaultShortcuts: ShortcutMap = { assign: 'Enter', entry: 'Ctrl+0', runner: 'Ctrl+Digit' };
+const lastRunner = 'Ctrl+Shift+End';
+const previousTab = 'Ctrl+Shift+PageUp';
+const nextTab = 'Ctrl+Shift+PageDown';
+const tabNavigation = [lastRunner, previousTab, nextTab];
+const selectToStart = 'Ctrl+Shift+Home';
 const reserved = ['Enter', 'Shift+Enter', 'Ctrl+Enter', 'Home', 'Ctrl+Home', 'Ctrl+End', 'Ctrl+PageUp', 'Ctrl+PageDown',
-  'Ctrl+Shift+Home', 'Ctrl+Shift+End', 'Ctrl+Shift+PageUp', 'Ctrl+Shift+PageDown'];
+  selectToStart, ...tabNavigation];
 const modifiers = ['Ctrl', 'Alt', 'Shift', 'Meta'];
 const specialKeys = /^(Enter|Home|End|PageUp|PageDown|ArrowUp|ArrowDown|ArrowLeft|ArrowRight|F([1-9]|1[0-9]|2[0-4]))$/;
 function parts(value: string) {
@@ -24,7 +29,7 @@ export function projectShortcuts(value: unknown): ShortcutMap | undefined {
   const assign = parts(result.assign), entry = parts(result.entry), runner = parts(result.runner);
   if (!assign || !entry || !runner || assign.key === 'Digit' || entry.key === 'Digit' || runner.key !== 'Digit') return;
   if ((result.assign !== 'Enter' && reserved.includes(result.assign))
-    || (result.entry !== defaultShortcuts.entry && reserved.includes(result.entry))) return;
+    || (result.entry !== selectToStart && reserved.includes(result.entry))) return;
   if (result.assign === result.entry || [assign, entry].some(chord => chord.prefix === runner.prefix && /^[1-9]$/.test(chord.key))) return;
   return result;
 }
@@ -59,6 +64,14 @@ export function shortcutAction(event: KeyboardEvent, shortcuts: ShortcutMap): ke
 }
 export function shortcutLabel(value: string) { return value.replace('Digit', '1, 2, 3…'); }
 
+function isEditable(target: EventTarget | null) {
+  if (target instanceof HTMLTextAreaElement) return !target.readOnly && !target.disabled;
+  if (target instanceof HTMLInputElement)
+    return ['text', 'search', 'tel', 'url', 'email', 'password', 'number'].includes(target.type)
+      && !target.readOnly && !target.disabled;
+  return target instanceof HTMLElement && target.isContentEditable;
+}
+
 type ShortcutActions = { assign: () => void; select: (id: string | null) => void; selectedId: string | null };
 export function useHubShortcuts(shortcuts: ShortcutMap, runnerIds: readonly string[], canAssign: boolean, actions: ShortcutActions) {
   const current = useRef({ shortcuts, runnerIds, canAssign, actions });
@@ -77,19 +90,20 @@ export function useHubShortcuts(shortcuts: ShortcutMap, runnerIds: readonly stri
       if (event.type !== 'keydown' || composing || event.isComposing
         || document.querySelector('dialog[open], .application-menu-panel')) return;
       const state = current.current, chord = captureShortcut(event);
-      const navigation = ['Ctrl+Shift+Home', 'Ctrl+Shift+End', 'Ctrl+Shift+PageUp', 'Ctrl+Shift+PageDown'].includes(chord ?? '');
+      if (!chord) return;
+      const navigation = tabNavigation.includes(chord);
+      if ((navigation || chord === selectToStart) && isEditable(event.target)) return;
       if (navigation) {
         stop(event); held.add(identity);
         if (event.repeat) return;
         const order = [null, ...state.runnerIds], index = Math.max(0, order.indexOf(state.actions.selectedId));
-        const next = chord === 'Ctrl+Shift+Home' ? 0 : chord === 'Ctrl+Shift+End' ? order.length - 1
-          : Math.max(0, Math.min(order.length - 1, index + (chord === 'Ctrl+Shift+PageUp' ? -1 : 1)));
+        const next = chord === lastRunner ? order.length - 1
+          : Math.max(0, Math.min(order.length - 1, index + (chord === previousTab ? -1 : 1)));
         state.actions.select(order[next]); return;
       }
       const logContext = logKeyContext(event.target);
+      if (logContext && logKeyAction(event, logContext)) return;
       const action = shortcutAction(event, state.shortcuts);
-      const logAction = logContext && logKeyAction(event, logContext);
-      if (logAction && (!action || logAction !== 'lineUp' && logAction !== 'lineDown')) return;
       if (!action) return;
       if (action === 'assign' && (!(event.target instanceof HTMLTextAreaElement)
         || event.target !== document.activeElement || !event.target.dataset.instruction || event.target.disabled)) return;

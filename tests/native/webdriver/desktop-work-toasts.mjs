@@ -242,7 +242,7 @@ async function zOrderFixture() {
   };
 }
 
-async function verifyWindowsClipboard(revision, click) {
+export async function verifyWindowsClipboard(text, copy) {
   // Keep previous clipboard data in the STA process. Only an exact test value permits restoration.
   const script = `
     $ErrorActionPreference = 'Stop'
@@ -252,7 +252,7 @@ async function verifyWindowsClipboard(revision, click) {
     [Console]::WriteLine('ready')
     $deadline = [DateTime]::UtcNow.AddMilliseconds(${commandMs})
     do {
-      if ([string]::Equals($clipboard::GetText(), $env:HUB_TEST_REVISION, [StringComparison]::Ordinal)) {
+      if ([string]::Equals($clipboard::GetText(), $env:HUB_TEST_CLIPBOARD_TEXT, [StringComparison]::Ordinal)) {
         if ($null -eq $previous -or $previous.GetFormats().Count -eq 0) { $clipboard::Clear() }
         else { $clipboard::SetDataObject($previous, $true) }
         exit 0
@@ -263,14 +263,14 @@ async function verifyWindowsClipboard(revision, click) {
   `;
   const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-EncodedCommand',
     Buffer.from(script, 'utf16le').toString('base64')], {
-    env: { ...process.env, HUB_TEST_REVISION: revision }, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'],
+    env: { ...process.env, HUB_TEST_CLIPBOARD_TEXT: text }, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'],
   });
   const exit = once(child, 'close').then(([code]) => code, () => null);
   const started = once(child.stdout, 'data', { signal: AbortSignal.timeout(commandMs) });
   const marker = await Promise.race([started.then(([chunk]) => chunk.toString().trim()), exit.then(() => null)]);
   if (marker !== 'ready') throw new BlockedPrerequisite('Windows clipboard observer could not snapshot clipboard');
-  try { await click(); }
-  finally { assert.equal(await exit, 0, 'Expected exact revision on Windows clipboard and successful restoration'); }
+  try { await copy(); }
+  finally { assert.equal(await exit, 0, 'Expected exact Windows clipboard text and successful restoration'); }
 }
 
 async function placement(browser, monitor) {

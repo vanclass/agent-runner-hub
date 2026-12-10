@@ -200,7 +200,7 @@ export function registerBriefSubmission({ test, expect, transport, configure, cr
         await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').run.requests
           .filter(r => r.operation === 'run.invoke')), { timeout: 35000 }).toEqual([{ operation: 'run.invoke', api_version: 1 }]);
         if (!tab) {
-          await page.keyboard.press('Control+Shift+Home');
+          await page.keyboard.press('Control+0');
           await publishIssueExecution(page);
         }
         await expect(input(page)).toHaveValue(''); await expect(run).toHaveValue('');
@@ -216,7 +216,7 @@ export function registerBriefSubmission({ test, expect, transport, configure, cr
         await input(page).fill(body); await run.press('Control+Enter');
         await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').run.requests
           .filter(r => r.operation === 'run.invoke').length), { timeout: 35000 }).toBe(1);
-        if (!tab) await page.keyboard.press('Control+Shift+Home');
+        if (!tab) await page.keyboard.press('Control+0');
         await expect(input(page)).toBeEditable(); await expect(run).toHaveValue('');
         await page.keyboard.press('Control+Enter');
         await page.evaluate(() => { window.__nativeFixture.sessions.get('pty-1').run.mode = 'started'; });
@@ -238,9 +238,9 @@ export function registerBriefSubmission({ test, expect, transport, configure, cr
         expect(evidence.writes).toEqual([]); expect(evidence.commands).toEqual([]);
         await expect(quickField(page, 'Run Mode')).toBeEnabled({ timeout: 35000 });
         await input(page).fill('ordinary Send remains unavailable'); await input(page).press('Enter');
-        if (!tab) await page.keyboard.press('Control+Shift+Home');
+        if (!tab) await page.keyboard.press('Control+0');
         if (tab) await expect(page.locator('.runner-output-diagnostic')).toContainText('Work is unavailable');
-        else await feedback(page, tab, 'work.unavailable');
+        else await feedback(page, tab, 'runtime.entry.unsent');
         await expect(input(page)).toHaveValue('');
         expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests
           .filter(r => r.operation === 'work.submit'))).toEqual([]);
@@ -254,7 +254,7 @@ export function registerBriefSubmission({ test, expect, transport, configure, cr
         await ready(page, tab, { runResult });
         const run = input(page);
         await input(page).fill(body); await run.press('Control+Enter');
-        if (!tab) await page.keyboard.press('Control+Shift+Home');
+        if (!tab) await page.keyboard.press('Control+0');
         await feedback(page, tab, 'brief.unavailable');
         await expect(input(page)).toHaveValue(''); await expect(run).toHaveValue('');
         if (!tab) {
@@ -283,7 +283,7 @@ export function registerBriefSubmission({ test, expect, transport, configure, cr
       await input(page).fill(body); await input(page).focus();
       await page.keyboard.down('Control'); await page.keyboard.down('Enter'); await page.keyboard.down('Enter');
       await page.keyboard.up('Enter'); await page.keyboard.up('Control');
-      if (!tab) await page.keyboard.press('Control+Shift+Home');
+      if (!tab) await page.keyboard.press('Control+0');
       await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').run.requests
         .filter(r => r.operation === 'run.invoke').length), { timeout: 35000 }).toBe(1);
       await expect(input(page)).toBeEditable();
@@ -324,10 +324,10 @@ export function registerBriefSubmission({ test, expect, transport, configure, cr
       test(`Brief Run ${path} never runs after ${brief} staging`, async ({ page }) => {
         await ready(page, tab, { brief });
         await input(page).fill('  retained 한글\ntrailing  \n'); await input(page).press('Control+Enter');
-        if (!tab) await page.keyboard.press('Control+Shift+Home');
+        if (!tab) await page.keyboard.press('Control+0');
         const label = brief === 'rejected' ? 'brief.stageRejected' : brief === 'unsupported' ? 'brief.unavailable' : 'brief.stageUnknown';
         await feedback(page, tab, label);
-        if (!tab) await page.keyboard.press('Control+Shift+Home');
+        if (!tab) await page.keyboard.press('Control+0');
         await expect(input(page)).toHaveValue('');
         if (!['rejected', 'unsupported'].includes(brief)) await page.keyboard.press('Control+Enter');
         expect(await page.evaluate(() => window.__nativeFixture.commands)).toEqual([]);
@@ -344,9 +344,9 @@ export function registerBriefSubmission({ test, expect, transport, configure, cr
     test(`Brief Run ${path} keeps staged Brief when Run is rejected`, async ({ page }) => {
       await ready(page, tab, { runResult: 'rejected' });
       await input(page).fill('staged draft'); await input(page).press('Control+Enter');
-      if (!tab) await page.keyboard.press('Control+Shift+Home');
+      if (!tab) await page.keyboard.press('Control+0');
       await feedback(page, tab, 'brief.runRejected');
-      if (!tab) await page.keyboard.press('Control+Shift+Home');
+      if (!tab) await page.keyboard.press('Control+0');
       await expect(input(page)).toHaveValue('');
       await page.keyboard.press('Control+Enter');
       const runs = () => page.evaluate(() => [...window.__nativeFixture.sessions.values()]
@@ -382,7 +382,7 @@ export function registerBriefSubmission({ test, expect, transport, configure, cr
       expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests.filter(r => r.operation === 'work.submit')))
         .toMatchObject([{ instruction: 'first\nsecond' }]);
       expect(await page.evaluate(() => window.__nativeFixture.writes)).toEqual([]);
-      if (!tab) await page.keyboard.press('Control+Shift+Home');
+      if (!tab) await page.keyboard.press('Control+0');
     });
     for (const [runResult, label] of [['human', 'brief.attention'], ['paused', 'brief.attention'],
       ['not-started', 'brief.notStarted'], ['returned', 'brief.ownerReturned'],
@@ -393,7 +393,7 @@ export function registerBriefSubmission({ test, expect, transport, configure, cr
         const waitsForCorrelatedStart = runResult === 'malformed' || runResult === 'crossed';
         if (waitsForCorrelatedStart) await page.clock.install();
         await input(page).fill('retained invocation'); await input(page).press('Control+Enter');
-        if (!tab) await page.keyboard.press('Control+Shift+Home');
+        if (!tab) await page.keyboard.press('Control+0');
         if (waitsForCorrelatedStart) {
           await feedback(page, tab, 'brief.pending');
           await page.clock.fastForward(66000);
@@ -410,7 +410,7 @@ export function registerBriefSubmission({ test, expect, transport, configure, cr
     test(`Brief Run ${path} never replays an uncertain Run`, async ({ page }) => {
       await ready(page, tab, { runResult: 'outcome-unknown' });
       await input(page).fill('retained after Run'); await input(page).press('Control+Enter');
-      if (!tab) await page.keyboard.press('Control+Shift+Home');
+      if (!tab) await page.keyboard.press('Control+0');
       await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').run.requests
         .filter(r => r.operation === 'run.invoke').length), { timeout: 35000 }).toBe(1);
       await expect(input(page)).toHaveValue('');
@@ -455,10 +455,10 @@ export function registerBriefSubmission({ test, expect, transport, configure, cr
     await page.keyboard.press('Control+Shift+PageDown'); await expect(entry).toHaveAttribute('aria-current', 'page');
     await input(page).fill('entry retained'); await create(page); await create(page); await create(page);
     const rows = page.locator('.runner-row .nav-row');
-    await page.keyboard.press('Control+Shift+Home'); await page.keyboard.press('Control+Shift+PageUp');
+    await page.keyboard.press('Control+0'); await entry.focus(); await page.keyboard.press('Control+Shift+PageUp');
     await expect(input(page)).toHaveValue('entry retained');
-    await page.keyboard.press('Control+Shift+PageDown'); await expect(rows.nth(0)).toHaveAttribute('aria-current', 'page');
-    await input(page).fill('tab retained'); await page.keyboard.press('Control+Shift+PageDown');
+    await entry.press('Control+Shift+PageDown'); await expect(rows.nth(0)).toHaveAttribute('aria-current', 'page');
+    await input(page).fill('tab retained'); await rows.nth(0).focus(); await page.keyboard.press('Control+Shift+PageDown');
     await expect(rows.nth(1)).toHaveAttribute('aria-current', 'page');
     await page.keyboard.press('Control+Shift+End'); await page.keyboard.press('Control+Shift+PageDown');
     await expect(rows.nth(2)).toHaveAttribute('aria-current', 'page');

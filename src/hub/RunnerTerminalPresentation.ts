@@ -12,6 +12,7 @@ export class RunnerTerminalPresentation {
   readonly notifications = new RunnerStatusNotifications();
   readonly usesConPty = /\bWindows\b/.test(navigator.userAgent);
   readonly terminal = new Terminal({
+    disableStdin: true,
     cursorBlink: false,
     scrollback: 10000,
     // Keep rows in scrollback when a Windows viewport grows.

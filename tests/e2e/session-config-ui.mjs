@@ -514,9 +514,14 @@ export function registerSessionConfigUI({ test, expect, transport, configure }) 
     test('session reference safeguards block submission on ' + fault, async ({ page }) => {
       await open(page);
       const { session: id } = await mountedRunner(testBrowser(page, expect), 'identity');
+      if (fault === 'inventory-change') {
+        await drop(page, ['/fixture/image.png']);
+        await expect(page.locator('.attachment-chip')).toContainText('image.png');
+      }
       await page.evaluate(({ fault, id }) => {
         const s = window.__nativeFixture.sessions.get(id);
-        if (fault === 'inventory-change') s.changeInventoryAt = 2;
+        // An empty preflight reads once. Compare both samples after registration.
+        if (fault === 'inventory-change') s.changeInventoryAt = (s.sampleCount ?? 0) + 3;
         if (fault === 'other-pending') s.items.push({ reference_id: 'a'.repeat(32), display_name: 'other', kind: 'file' });
         if (fault === 'unknown-registration') s.control.references.results.push({ id: 999,
           operation: 'references.register', state: 'outcome-unknown' });

@@ -387,7 +387,7 @@ export class RunnerSession {
     if (this.presentation.usesConPty) this.geometry = new RunnerGeometry(this.terminal,
       (cols, rows) => this.presentation.resize(cols, rows));
     this.input = new RunnerInput(this.terminal, text => this.process.write(new TextEncoder().encode(text)),
-      () => this.protocolChanged(), this.logViewport.handleKey, this.logViewport.jumpToLatest,
+      () => this.protocolChanged(),
       reason => this.error(reason));
     this.parsed = this.terminal.onWriteParsed(() => {
       this.protocolChanged();
@@ -1008,7 +1008,6 @@ export class RunnerSession {
   }
   attach(container: HTMLElement) {
     const detach = this.presentation.attach(container, () => this.scheduleFit());
-    this.input.bindTextarea();
     if (this.pty) this.scheduleFit();
     else this.fitAttached();
     return detach;

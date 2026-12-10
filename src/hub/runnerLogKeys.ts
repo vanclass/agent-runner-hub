@@ -18,15 +18,12 @@ export function logKeyAction(event: KeyboardEvent, context: LogKeyContext) {
   if (context === 'query' && ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'].includes(key))
     return 'editQuery';
   if (context !== 'terminal' || shiftKey) return;
-  if (ctrlKey) {
-    if (key === 'Home') return 'top';
-    if (key === 'End') return 'latest';
-    if (key === 'ArrowUp') return 'lineUp';
-    if (key === 'ArrowDown') return 'lineDown';
-    if (key === 'PageUp') return 'pageUp';
-    if (key === 'PageDown') return 'pageDown';
-    if (key.toLowerCase() === 'a') return 'selectAll';
-    if (key.toLowerCase() === 'c') return 'copy';
-    return;
-  }
+  if (key === 'Home') return 'top';
+  if (key === 'End') return 'latest';
+  if (key === 'ArrowUp') return 'lineUp';
+  if (key === 'ArrowDown') return 'lineDown';
+  if (key === 'PageUp') return 'pageUp';
+  if (key === 'PageDown') return 'pageDown';
+  if (ctrlKey && key.toLowerCase() === 'a') return 'selectAll';
+  if (ctrlKey && key.toLowerCase() === 'c') return 'copy';
 }

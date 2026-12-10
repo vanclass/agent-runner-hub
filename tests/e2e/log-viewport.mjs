@@ -196,14 +196,17 @@ export function registerLogViewport({ test, expect, transport, configure, create
     await expect(latest).toBeVisible();
     const firstRow = rows.locator(':scope > div').first();
     const first = await firstRow.textContent();
-    await terminal.press('Control+ArrowDown');
-    await expect(firstRow).not.toHaveText(first);
-    await terminal.press('Control+ArrowUp');
-    await expect(firstRow).toHaveText(first);
-    await terminal.press('Control+PageDown');
-    await expect(rows).not.toContainText('history-0');
-    await terminal.press('Control+PageUp');
-    await expect(firstRow).toHaveText(first);
+    const next = await rows.locator(':scope > div').nth(1).textContent();
+    for (const prefix of ['', 'Control+']) {
+      await terminal.press(prefix + 'ArrowDown');
+      await expect(firstRow).toHaveText(next);
+      await terminal.press(prefix + 'ArrowUp');
+      await expect(firstRow).toHaveText(first);
+      await terminal.press(prefix + 'PageDown');
+      await expect(rows).not.toContainText('history-0');
+      await terminal.press(prefix + 'PageUp');
+      await expect(firstRow).toHaveText(first);
+    }
     const track = page.locator('.terminal-host .xterm-scrollable-element > .scrollbar.vertical');
     const thumb = track.locator(':scope > .slider');
     async function trackClick(direction) {
@@ -257,10 +260,12 @@ export function registerLogViewport({ test, expect, transport, configure, create
     await expect(latest).toHaveCount(0);
     await emit('following again\r\n');
     await expect(rows).toContainText('following again');
-    await terminal.press('Control+Home'); await expect(latest).toBeVisible();
-    await terminal.press('Control+End'); await expect(latest).toHaveCount(0);
+    for (const prefix of ['', 'Control+']) {
+      await terminal.press(prefix + 'Home'); await expect(latest).toBeVisible();
+      await terminal.press(prefix + 'End'); await expect(latest).toHaveCount(0);
+    }
   });
-  for (const action of ['terminal Enter', 'empty composer Enter', 'instruction', 'command']) {
+  for (const action of ['empty composer Enter', 'instruction', 'command']) {
     test(`Runner log resumes following on ${action}`, async ({ page }) => {
       await transport(page, undefined, { work: true, auto: true }); await configure(page); await create(page);
       await chooseQuick(page, 'Run Mode', 'Task Run');
@@ -274,16 +279,9 @@ export function registerLogViewport({ test, expect, transport, configure, create
       await terminal.press('Control+Home');
       await expect(latest).toBeVisible();
       await expect(rows).toContainText('submission-history-0');
-      if (action === 'terminal Enter') {
-        await terminal.press('x');
-        await terminal.press('Shift+Enter');
-        const ime = await page.context().newCDPSession(page);
-        await ime.send('Input.imeSetComposition', { text: '한', selectionStart: 1, selectionEnd: 1 });
-        await expect(latest).toBeVisible();
-        await ime.send('Input.insertText', { text: '한' });
-        await ime.detach();
-        await expect(rows).toContainText('submission-history-0');
-      }
+      await terminal.press('Enter');
+      await expect(latest).toBeVisible();
+      await expect(rows).toContainText('submission-history-0');
       if (action === 'empty composer Enter') {
         await draft.press('x');
         await draft.press('Shift+Enter');
@@ -299,7 +297,7 @@ export function registerLogViewport({ test, expect, transport, configure, create
       }
       if (action === 'command') await draft.fill('/help');
       await expect(latest).toBeVisible();
-      await (action === 'terminal Enter' ? terminal : draft).press('Enter');
+      await draft.press('Enter');
       await expect(latest).toHaveCount(0);
       await expect(rows).toContainText('submission-history-179');
       await emit('following after submit\r\n');
@@ -347,9 +345,9 @@ export function registerLogViewport({ test, expect, transport, configure, create
     await expect(rows).toHaveText(historicalTop);
     await terminal.press('Escape');
     await page.evaluate(() => navigator.clipboard.writeText('clipboard sentinel'));
+    const writesBeforeSearch = await page.evaluate(() => window.__nativeFixture.writes);
     await terminal.press('Control+c');
     expect(await clipboard()).toBe('clipboard sentinel');
-    const writesBeforeSearch = await page.evaluate(() => window.__nativeFixture.writes);
     await terminal.press('Control+f');
     await expect(query).toBeFocused();
     await query.fill('search-marker');
@@ -400,7 +398,7 @@ export function registerLogViewport({ test, expect, transport, configure, create
     await info.attach('runner-log-dark', { body: await page.screenshot(), contentType: 'image/png' });
     await page.getByRole('button', { name: '검색 닫기' }).click();
     await expect(terminal).toBeFocused();
-    await terminal.press('Enter');
+    await terminal.press('End');
     await expect(rows).toContainText('first terminal tail');
     await page.keyboard.press('Control+2');
     await expect(rows).toContainText('second-row-0');

@@ -6,6 +6,7 @@ test.use({ locale: 'ko-KR', navigationTimeout: 60_000 });
 test.setTimeout(90_000);
 const key = 'agent-runner-hub.preferences.v1';
 const defaults = { version: 1, language: 'en', theme: 'light', singleEntry: {}, confirmRunnerRemoval: true };
+const defaultSounds = { projectFailed: null, projectRequest: null, workloadCompleted: null, workloadFailed: null };
 
 test('external Runner count starts after verification, resizes live, and restores after reload', async ({ page }) => {
   await seed(page, JSON.stringify(defaults));
@@ -663,16 +664,16 @@ for (const language of ['en', 'ko']) for (const theme of ['light', 'black']) {
     await dialog.locator('.composer-actions button').last().click();
     await expect(appTrigger(page, 'settings')).toBeFocused();
     const saved = await page.evaluate(key => JSON.parse(localStorage.getItem(key)), key);
-    expect(saved).toEqual({ ...defaults, language, theme, singleEntry: { runMode: 'task-run' },
+    expect(saved).toEqual({ ...defaults, language, theme, singleEntry: { runMode: 'task-run' }, notificationSounds: defaultSounds,
       shortcuts: { assign: 'Alt+Enter', entry: 'Alt+Home', runner: 'Alt+Digit' } });
     await page.reload(); await openAppEntry(page, 'settings', 'shortcuts');
     await expect(buttons.nth(0)).toHaveText('Alt+Enter'); await expect(buttons.nth(1)).toHaveText('Alt+Home');
     await expect(buttons.nth(2)).toContainText('Alt+1, 2, 3');
     await dialog.locator('.composer-actions button').first().click();
-    await expect(buttons.nth(1)).toHaveText('Ctrl+Shift+Home');
+    await expect(buttons.nth(1)).toHaveText('Ctrl+0');
     await dialog.locator('.composer-actions button').last().click();
     expect(await page.evaluate(key => JSON.parse(localStorage.getItem(key)).shortcuts, key)).toEqual({
-      assign: 'Enter', entry: 'Ctrl+Shift+Home', runner: 'Ctrl+Digit' });
+      assign: 'Enter', entry: 'Ctrl+0', runner: 'Ctrl+Digit' });
   });
 }
 for (const failure of ['write', 'concurrent', 'read']) {
@@ -696,7 +697,8 @@ for (const failure of ['write', 'concurrent', 'read']) {
     if (failure !== 'read') expect(await page.evaluate(key => localStorage.getItem(key), key)).toBe(raw);
   });
 }
-for (const entry of ['Home', 'Ctrl+Home']) test('retired shortcut ' + entry + ' uses defaults without rewriting unrelated or custom preferences', async ({ page }) => {
+for (const entry of ['Home', 'Ctrl+Home', 'Ctrl+Shift+Home']) test('saved shortcut ' + entry + ' restores without rewriting unrelated or custom preferences', async ({ page }) => {
+  const restoredEntry = entry === 'Ctrl+Shift+Home' ? entry : 'Ctrl+0';
   const raw = JSON.stringify({ ...defaults, theme: 'black', singleEntry: { runMode: 'issue-run' },
     shortcuts: { assign: 'Alt+Enter', entry, runner: 'Alt+Digit' } });
   await seed(page, raw);
@@ -704,17 +706,18 @@ for (const entry of ['Home', 'Ctrl+Home']) test('retired shortcut ' + entry + ' 
   await openAppEntry(page, 'settings', 'shortcuts');
   const buttons = page.locator('.shortcut-row button');
   await expect(buttons.nth(0)).toHaveText('Alt+Enter');
-  await expect(buttons.nth(1)).toHaveText('Ctrl+Shift+Home');
+  await expect(buttons.nth(1)).toHaveText(restoredEntry);
   await expect(buttons.nth(2)).toContainText('Alt+1, 2, 3');
   expect(await page.evaluate(key => localStorage.getItem(key), key)).toBe(raw);
   await page.reload();
   await openAppEntry(page, 'settings', 'shortcuts');
-  await expect(buttons.nth(1)).toHaveText('Ctrl+Shift+Home');
+  await expect(buttons.nth(1)).toHaveText(restoredEntry);
   expect(await page.evaluate(key => localStorage.getItem(key), key)).toBe(raw);
   await page.getByRole('button', { name: 'Apply and save' }).click();
   expect(await page.evaluate(key => JSON.parse(localStorage.getItem(key)), key)).toEqual({
     ...defaults, theme: 'black', singleEntry: { runMode: 'issue-run' },
-    shortcuts: { assign: 'Alt+Enter', entry: 'Ctrl+Shift+Home', runner: 'Alt+Digit' } });
+    notificationSounds: defaultSounds,
+    shortcuts: { assign: 'Alt+Enter', entry: restoredEntry, runner: 'Alt+Digit' } });
 });
 
 for (const shortcuts of [null, 'Home', {}, { assign: 'Home', entry: 'Home', runner: 'Ctrl+Digit' },
@@ -730,7 +733,7 @@ for (const shortcuts of [null, 'Home', {}, { assign: 'Home', entry: 'Home', runn
     await openAppEntry(page, 'settings', 'shortcuts');
     const buttons = page.locator('.shortcut-row button');
     await expect(buttons.nth(0)).toHaveText(shortcuts?.assign === 'Alt+Enter' ? 'Alt+Enter' : 'Enter');
-    await expect(buttons.nth(1)).toHaveText('Ctrl+Shift+Home');
+    await expect(buttons.nth(1)).toHaveText('Ctrl+0');
   });
 }
 

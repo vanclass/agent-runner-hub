@@ -114,7 +114,7 @@ export function registerInstructionHistory({ test, expect, transport, configure,
     await runners.nth(1).click();
     await page.keyboard.press('Control+z');
     await expect(input).toHaveValue('draft 2 한국어\nbranch한');
-    await page.keyboard.press('Control+Shift+Home');
+    await page.keyboard.press('Control+0');
     await expect(single).toHaveAttribute('aria-current', 'page');
 
     for (const [index, tab] of drafts.slice(0, 2).entries()) {

@@ -26,41 +26,20 @@ function win32Text(text: string) {
 export class RunnerInput {
   win32 = false;
   private readonly disposables;
-  private pasting = false;
-  private textareaBound = false;
 
   constructor(private readonly terminal: Terminal, private readonly send: (text: string) => void, changed: () => void,
-    handleLogKey: (event: KeyboardEvent) => boolean, jumpToLatest: () => void,
     private readonly failed: (reason: unknown) => void) {
-    // xterm 6's public onData merges user bytes and parser replies.
-    // Keep the origin flag so protocol-shaped paste cannot be accepted as a reply.
+    // xterm 6 disables both user bytes and replies with disableStdin.
+    // Route only terminal-generated replies before that gate.
     const core = (terminal as unknown as { _core: { coreService: {
       triggerDataEvent: (data: string, wasUserInput?: boolean) => void;
     } } })._core.coreService;
     const original = core.triggerDataEvent;
     core.triggerDataEvent = (data, wasUserInput = false) => {
-      if (wasUserInput) {
-        const bracketed = this.pasting && terminal.modes.bracketedPasteMode && !terminal.options.ignoreBracketedPasteMode
-          && data.startsWith(pasteStart) && data.endsWith(pasteEnd);
-        const text = bracketed ? data.slice(pasteStart.length, -pasteEnd.length) : data;
-        if (this.pasting) {
-          if (text && !terminalControls.test(text)) this.sendTerminal(this.win32 && !bracketed
-            ? win32Text(text) : data);
-        } else {
-          this.sendTerminal(this.encodeKeys(data));
-        }
-      } else {
-        this.sendTerminal(data);
-      }
-      original.call(core, data, wasUserInput);
+      if (!wasUserInput) this.sendTerminal(data);
     };
     this.disposables = [
       { dispose: () => { core.triggerDataEvent = original; } },
-      terminal.onKey(({ key, domEvent }) => {
-        if (key === enter && domEvent.key === 'Enter' && !domEvent.shiftKey && !domEvent.ctrlKey
-          && !domEvent.altKey && !domEvent.metaKey && !domEvent.isComposing && domEvent.keyCode !== 229)
-          jumpToLatest();
-      }),
       terminal.parser.registerCsiHandler({ prefix: '?', final: 'h' }, params => {
         if (params.includes(9001)) { this.win32 = true; changed(); }
         return params.length === 1 && params[0] === 9001;
@@ -75,13 +54,6 @@ export class RunnerInput {
         return true;
       }),
     ];
-    terminal.attachCustomKeyEventHandler(event => {
-      if (event.type === 'keydown' && !event.defaultPrevented && handleLogKey(event)) {
-        event.preventDefault();
-        return false;
-      }
-      return !event.defaultPrevented;
-    });
   }
 
   private encodeKeys(data: string) {
@@ -104,16 +76,18 @@ export class RunnerInput {
     this.send(pasteStart + text + pasteEnd);
   }
 
-  foregroundKey(event: KeyboardEvent) {
+  interruptForeground() {
+    this.sendTerminal(this.encodeKeys(interrupt));
+  }
+
+  foregroundKey(key: string) {
     const directions: Record<string, string> = { ArrowUp: 'A', ArrowDown: 'B', ArrowRight: 'C', ArrowLeft: 'D' };
     const actions: Record<string, string> = { Tab: '\t', Backspace: '\x7f', Delete: '\x1b[3~',
-      Home: '\x1b[H', End: '\x1b[F', PageUp: '\x1b[5~', PageDown: '\x1b[6~' };
-    const direction = directions[event.key];
-    const ctrlC = event.ctrlKey && event.key.toLowerCase() === 'c';
-    if (event.altKey || event.metaKey || event.shiftKey || event.ctrlKey && !ctrlC) return false;
-    const data = ctrlC ? interrupt : event.key === 'Escape' ? escape
-      : direction ? escape + (this.terminal.modes.applicationCursorKeysMode ? 'O' : '[') + direction
-      : actions[event.key];
+      Home: '\x1b[H', End: '\x1b[F', PageUp: '\x1b[5~', PageDown: '\x1b[6~', Escape: escape };
+    const direction = directions[key];
+    const data = direction
+      ? escape + (this.terminal.modes.applicationCursorKeysMode ? 'O' : '[') + direction
+      : actions[key];
     if (!data) return false;
     this.sendTerminal(this.encodeKeys(data));
     return true;
@@ -124,41 +98,6 @@ export class RunnerInput {
     catch (reason) { this.failed(reason); }
   }
 
-  bindTextarea() {
-    const { element, textarea } = this.terminal;
-    if (this.textareaBound || !element || !textarea) return;
-    this.textareaBound = true;
-    const beforeinput = (event: InputEvent) => {
-      if (!event.isComposing && /^(delete|history|insert(LineBreak|Paragraph))/.test(event.inputType))
-        event.preventDefault();
-    };
-    const input = (event: Event) => {
-      if (event.target === textarea && event instanceof InputEvent && !event.isComposing
-        && event.data && terminalControls.test(event.data))
-        event.stopPropagation();
-    };
-    // xterm takes its composition start offset from the helper value's length.
-    const compositionstart = () => { textarea.setSelectionRange(textarea.value.length, textarea.value.length); };
-    const paste = (event: ClipboardEvent) => {
-      event.stopPropagation();
-      if (event.defaultPrevented || !event.clipboardData) return;
-      event.preventDefault();
-      this.pasting = true;
-      try { this.terminal.paste(event.clipboardData.getData('text/plain')); }
-      finally { this.pasting = false; }
-    };
-    textarea.addEventListener('beforeinput', beforeinput);
-    textarea.addEventListener('compositionstart', compositionstart, true);
-    // Capture on the parent, before xterm's input listener on the textarea.
-    element.addEventListener('input', input, true);
-    element.addEventListener('paste', paste, true);
-    this.disposables.push({ dispose: () => {
-      textarea.removeEventListener('beforeinput', beforeinput);
-      textarea.removeEventListener('compositionstart', compositionstart, true);
-      element.removeEventListener('input', input, true);
-      element.removeEventListener('paste', paste, true);
-    } });
-  }
   get canSubmit() { return this.win32 || this.terminal.modes.bracketedPasteMode; }
   dispose() { this.disposables.forEach(value => value.dispose()); }
 }

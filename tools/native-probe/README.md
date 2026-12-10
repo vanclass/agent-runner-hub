@@ -309,14 +309,14 @@ then `release` and `status` to confirm settlement, using each live tool's schema
 and returned authorization/geometry. A pending desktop request uses that owner's
 `desktop_wait`; no shell command substitutes for its authorization.
 
-For direct Runner text acceptance, compose `terminalNativeText(runnerRoot, computerUse)`
+For foreground Runner composer acceptance, compose `terminalNativeText(runnerRoot, computerUse)`
 from `tests/native/webdriver/terminal-presentation.mjs` through the focus-required
 lifecycle. The case opens the installed Runner's `/model` menu by authenticated
 command and binds its observations to the mounted Runner tab, PTY and generation.
-Its `pressTwo({ pid, hwnd, terminal, focus })` callback uses Computer Use to
-acquire the exact Hub window and click inside the terminal. Convert the supplied
-CSS point using the reported device scale and acquired geometry. Confirm terminal
-focus by calling the read-only `focus()` probe before issuing one native `2` key.
+Its `pressTwo({ pid, hwnd, composer, focus })` callback uses Computer Use to
+acquire the exact Hub window and click inside the Runner composer. Convert the supplied
+CSS point using the reported device scale and acquired geometry. Confirm composer
+focus by calling the read-only `focus()` probe, then type `2` and press Enter.
 Keep the probe invocation alive across any required desktop handoff.
 The case waits for option 2 to open its reasoning submenu while the model
 command remains pending.

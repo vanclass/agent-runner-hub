@@ -491,7 +491,7 @@ export function registerSingleEntryWork({ test, expect, transport, configure, cr
     await expect(page.getByRole('button', { name: 'Release unsent assignment' })).toHaveCount(0);
     expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests
       .filter(r => r.operation === 'work.submit').length)).toBe(1);
-    await page.keyboard.press('Control+Shift+End');
+    await page.keyboard.press('Control+1');
     await expect(input).toHaveValue('independent tab draft');
   });
   test('confirmed-unsent Single Entry keeps the registered image on its Runner without replay', async ({ page }) => {

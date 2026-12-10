@@ -1,7 +1,7 @@
 import { appTrigger, openAppEntry } from './application-menu.mjs';
 import { quickField } from './quick-settings-actions.mjs';
 export function registerHubShortcuts({ test, expect, transport, configure, create, activePty }) {
-  const home = page => page.keyboard.press('Control+Shift+Home');
+  const home = page => page.keyboard.press('Control+0');
   const rows = page => page.locator('.runner-row .nav-row');
   async function ready(page, options = {}) {
     await transport(page, undefined, { auto: true, work: true, ...options });
@@ -16,22 +16,22 @@ export function registerHubShortcuts({ test, expect, transport, configure, creat
     await page.getByRole('button', { name: 'Apply and save', exact: true }).click();
     await page.keyboard.press('Escape');
   }
-  test('shortcuts navigate endpoints and leave Ctrl-only textarea editing intact', async ({ page }) => {
+  test('shortcuts navigate endpoints and preserve textarea selection in both composers', async ({ page }) => {
     await ready(page);
     const entry = page.getByRole('button', { name: 'Single Entry', exact: true });
     for (const key of ['Home', 'End', 'PageUp', 'PageDown']) {
       await page.keyboard.press('Control+Shift+' + key);
       await expect(entry).toHaveAttribute('aria-current', 'page');
     }
-    await create(page); await create(page); await home(page);
+    await create(page); await create(page); await home(page); await entry.focus();
     await page.keyboard.press('Control+Shift+PageUp'); await expect(entry).toHaveAttribute('aria-current', 'page');
-    await page.keyboard.press('Control+Shift+PageDown'); await expect(rows(page).nth(0)).toHaveAttribute('aria-current', 'page');
+    await entry.press('Control+Shift+PageDown'); await expect(rows(page).nth(0)).toHaveAttribute('aria-current', 'page');
     await page.keyboard.press('Control+Shift+End'); await expect(rows(page).nth(1)).toHaveAttribute('aria-current', 'page');
     await page.keyboard.press('Control+Shift+PageDown'); await expect(rows(page).nth(1)).toHaveAttribute('aria-current', 'page');
     await page.keyboard.press('Control+Shift+PageUp'); await expect(rows(page).nth(0)).toHaveAttribute('aria-current', 'page');
     await rows(page).nth(0).click({ button: 'middle' });
     await page.getByRole('dialog').locator('.tab-close-confirm').click();
-    await home(page); await page.keyboard.press('Control+Shift+PageDown');
+    await home(page); await entry.focus(); await page.keyboard.press('Control+Shift+PageDown');
     await expect(rows(page).nth(0)).toHaveAttribute('aria-current', 'page');
     await home(page);
     const input = page.locator('.composer textarea');
@@ -40,6 +40,11 @@ export function registerHubShortcuts({ test, expect, transport, configure, creat
     await page.keyboard.press('Control+Home');
     await expect(rows(page).nth(0)).toHaveAttribute('aria-current', 'page');
     expect(await input.evaluate(n => n.selectionStart)).toBe(0);
+    await input.press('Control+Shift+End');
+    expect(await input.evaluate(n => [n.selectionStart, n.selectionEnd])).toEqual([0, 'runner draft'.length]);
+    await expect(rows(page).nth(0)).toHaveAttribute('aria-current', 'page');
+    await page.locator('.xterm-helper-textarea').press('Control+Shift+Home');
+    await expect(rows(page).nth(0)).toHaveAttribute('aria-current', 'page');
     await home(page);
     await input.fill('first line\nmiddle line\nlast line');
     for (const key of ['Home', 'End', 'PageUp', 'PageDown']) {
@@ -47,11 +52,19 @@ export function registerHubShortcuts({ test, expect, transport, configure, creat
       await expect(input).toBeFocused();
       if (key === 'Home' || key === 'End') expect(await input.evaluate(n => n.selectionStart)).toBe(key === 'Home' ? 0 : 'first line\nmiddle line\nlast line'.length);
     }
+    await input.press('Control+Shift+Home');
+    expect(await input.evaluate(n => [n.selectionStart, n.selectionEnd])).toEqual([0, 'first line\nmiddle line\nlast line'.length]);
+    for (const key of ['PageDown', 'PageUp', 'End']) {
+      await input.press('Control+Shift+' + key);
+      await expect(input).toBeFocused();
+      await expect(entry).toHaveAttribute('aria-current', 'page');
+    }
   });
   test('shortcuts assign exactly once with defaults and custom restored keys through Single Entry', async ({ page }) => {
     await ready(page);
     await page.keyboard.press('Control+Enter');
-    expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests)).toEqual([]);
+    expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests
+      .filter(r => r.operation !== 'work.list'))).toEqual([]);
     await page.locator('.composer textarea').fill('default shortcut once');
     await expect(page.locator('textarea[data-instruction]')).toBeEnabled();
     await page.keyboard.down('Enter'); await page.keyboard.down('Enter');
@@ -100,7 +113,7 @@ export function registerHubShortcuts({ test, expect, transport, configure, creat
     const terminal = page.locator('.xterm-helper-textarea');
     await terminal.focus();
     await page.evaluate(() => { window.__nativeFixture.writes.length = 0; });
-    await page.keyboard.press('Control+Shift+Home'); await expect(page.locator('.composer textarea')).toBeFocused();
+    await page.keyboard.press('Control+0'); await expect(page.locator('.composer textarea')).toBeFocused();
     expect(await page.evaluate(() => window.__nativeFixture.writes)).toEqual([]);
     await page.keyboard.press('Control+1'); await expect(rows(page).nth(0)).toBeFocused(); await terminal.focus();
     const owner = await activePty(page);
@@ -111,13 +124,12 @@ export function registerHubShortcuts({ test, expect, transport, configure, creat
     }, owner);
     await page.evaluate(() => { window.__nativeFixture.writes.length = 0; });
     await page.keyboard.press('x');
-    expect(await page.evaluate(() => window.__nativeFixture.writes.map(({ id, bytes }) =>
-      [id, new TextDecoder().decode(new Uint8Array(bytes))]))).toEqual([[owner, '\x1b[0;0;120;1;0;1_']]);
+    expect(await page.evaluate(() => window.__nativeFixture.writes)).toEqual([]);
     await terminal.evaluate(node => {
-      node.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', code: 'Home', keyCode: 229,
-        ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+      node.dispatchEvent(new KeyboardEvent('keydown', { key: '0', code: 'Digit0', keyCode: 229,
+        ctrlKey: true, bubbles: true, cancelable: true }));
       node.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
-      node.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', code: 'Home', ctrlKey: true, shiftKey: true, isComposing: true, bubbles: true }));
+      node.dispatchEvent(new KeyboardEvent('keydown', { key: '0', code: 'Digit0', ctrlKey: true, isComposing: true, bubbles: true }));
       node.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
     });
     await expect(rows(page).nth(0)).toHaveAttribute('aria-current', 'page');
@@ -135,14 +147,14 @@ export function registerHubShortcuts({ test, expect, transport, configure, creat
     await expect(dialog.getByRole('button', { name: 'Apply and save' })).toBeDisabled();
     await expect(rows(page).nth(0)).toHaveAttribute('aria-current', 'page');
     await dialog.getByRole('button', { name: 'Restore defaults' }).click();
-    await expect(dialog.getByRole('button', { name: 'Go to Single Entry', exact: true })).toHaveText('Ctrl+Shift+Home');
+    await expect(dialog.getByRole('button', { name: 'Go to Single Entry', exact: true })).toHaveText('Ctrl+0');
     await dialog.getByRole('button', { name: 'Go to Single Entry', exact: true }).click();
     await page.keyboard.press('Control+v');
     await expect(dialog.getByRole('alert')).toContainText('reserved');
     await page.keyboard.press('Escape'); await page.keyboard.press('Escape');
     await expect(appTrigger(page, 'settings')).toBeFocused();
     await page.keyboard.press('Escape');
-    await terminal.focus(); await page.keyboard.press('Control+Shift+Home');
+    await terminal.focus(); await page.keyboard.press('Control+0');
     await expect(page.locator('.composer textarea')).toBeFocused();
   });
   test('shortcuts never replay pending assignments', async ({ page }) => {
@@ -150,9 +162,9 @@ export function registerHubShortcuts({ test, expect, transport, configure, creat
     await page.locator('.composer textarea').fill('pending shortcut'); await page.keyboard.press('Enter');
     await expect.poll(() => page.evaluate(() => [...window.__nativeFixture.sessions.values()].map(s => s.feature.work).filter(Boolean)), { timeout: 35000 }).toEqual(expect.arrayContaining([expect.objectContaining({ state: 'instruction_admitted' })]));
     await home(page);
-    await page.locator('.composer textarea').evaluate(node => node.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+    await expect(page.locator('.composer textarea')).toHaveValue('');
+    await page.locator('.composer textarea').press('Enter');
     expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests.filter(r => r.operation === 'work.submit').length)).toBe(1);
-    await expect(page.locator('.composer textarea')).toHaveValue('pending shortcut');
   });
   test('shortcuts retain instructions when attachment preflight rejects assignment', async ({ page }) => {
     await ready(page);
@@ -161,7 +173,11 @@ export function registerHubShortcuts({ test, expect, transport, configure, creat
     await page.locator('.composer textarea').fill('preflight shortcut'); await page.keyboard.press('Enter');
     await home(page);
     await expect(page.getByRole('button', { name: 'Release unsent assignment' })).toHaveCount(0);
-    await expect(page.locator('.composer textarea')).toHaveValue('preflight shortcut');
-    expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests)).toEqual([]);
+    const input = page.locator('.composer textarea');
+    await expect(input).toHaveValue('');
+    await input.press('Control+z');
+    await expect(input).toHaveValue('preflight shortcut');
+    expect(await page.evaluate(() => [...window.__nativeFixture.sessions.values()].flatMap(s => s.feature.requests)
+      .filter(r => r.operation === 'work.submit'))).toEqual([]);
   });
 }

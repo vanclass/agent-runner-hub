@@ -4,6 +4,7 @@ import { startupMs } from '../../../tools/native-probe/limits.mjs';
 import { inspectRequest, readyInstalledHub, stopWatching, visibleConfiguration, visibleConnection } from './runner-flow.mjs';
 import { HubActions } from './hub-actions.mjs';
 import { mountedRunner } from './mounted-runner.mjs';
+import { verifyWindowsClipboard } from './desktop-work-toasts.mjs';
 
 async function compatibleAccount(hub, connection, current) {
   const field = await hub.field('account');
@@ -174,7 +175,7 @@ export function terminalNativeText(runnerRoot, computerUse) {
     id: 'terminal-native-text', presentation: 'focus-required',
     async ready(browser) {
       if (!computerUse?.pressTwo || !computerUse?.settle)
-        throw new BlockedPrerequisite('An authorized Computer Use owner is required for native terminal input');
+        throw new BlockedPrerequisite('An authorized Computer Use owner is required for native composer input');
       await readyInstalledHub(browser, runnerRoot);
       const hub = new HubActions(browser);
       await hub.addRunner();
@@ -206,14 +207,14 @@ export function terminalNativeText(runnerRoot, computerUse) {
       }, 'The mounted Runner does not show a numbered /model menu').catch(error => {
         throw new UnverifiedObservation(error.message);
       });
-      const terminal = await browser.execute(() => {
-        const rect = document.querySelector('.terminal-host .xterm-screen').getBoundingClientRect();
+      const composer = await browser.execute(() => {
+        const rect = document.querySelector('.runner-composer textarea').getBoundingClientRect();
         return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2, scale: window.devicePixelRatio };
       });
       // The caller owns all desktop input. Browser operations here observe the exact mounted PTY.
-      const focus = () => browser.execute(() => document.activeElement?.matches('.terminal-host .xterm-helper-textarea'));
+      const focus = () => browser.execute(() => document.activeElement?.matches('.runner-composer textarea'));
       inputAttempted = true;
-      const delivery = await computerUse.pressTwo({ ...target, terminal, focus });
+      const delivery = await computerUse.pressTwo({ ...target, composer, focus });
       if (!delivery?.ok || delivery.input_outcome !== 'issued') {
         throw new UnverifiedObservation(delivery?.reason ?? 'Native key delivery unavailable');
       }
@@ -247,7 +248,20 @@ export function terminalNativeText(runnerRoot, computerUse) {
 async function observeLogViewport(hub) {
   const input = '.terminal-host textarea', query = '.runner-log-search input', latest = '.runner-log-latest';
   const before = await hub.dom.state('.terminal-host');
-  assert.equal(await hub.dom.key(input, 'Home', { ctrlKey: true }), false);
+  const editor = await hub.browser.$(input);
+  await hub.browser.execute(node => node.focus(), editor);
+  assert.equal(await hub.browser.execute(node => document.activeElement === node, editor), true);
+  const { rows, baseY } = await hub.terminal.buffer();
+  assert.ok(baseY > rows, 'Help output must exceed one viewport of scrollback');
+  for (const modifier of [[], ['Control']]) {
+    for (const [key, row] of [
+      ['Home', 0], ['ArrowDown', 1], ['PageDown', rows + 1], ['ArrowUp', rows], ['PageUp', 0], ['End', baseY],
+    ]) {
+      await hub.browser.keys([...modifier, key]);
+      assert.equal((await hub.terminal.buffer()).viewportY, row, [...modifier, key].join('+'));
+    }
+  }
+  await hub.browser.keys('Home');
   await hub.wait(() => hub.dom.state(latest), 'Historical viewport did not offer Jump to latest log');
   const top = await hub.terminal.buffer();
   assert.equal(top.viewportY, 0);
@@ -265,7 +279,17 @@ async function observeLogViewport(hub) {
   assert.deepEqual(after.rect, before.rect);
   await hub.dom.key(query, 'Escape');
   await hub.wait(async () => !await hub.dom.state(query), 'Search did not close');
-  return { historicalViewport: top.viewportY, latestReached: true, retainedMatchVisible: true, layoutPreserved: true };
+  await hub.browser.keys(['Control', 'a']);
+  assert.ok((await mountedRunner(hub.browser, 'copy-selection')).includes('/troubleshoot'),
+    'Ctrl+A must include retained rows in the log selection');
+  const text = '/troubleshoot';
+  assert.equal(await mountedRunner(hub.browser, 'select-text', text), text);
+  const windowsClipboard = process.platform === 'win32';
+  if (windowsClipboard) await verifyWindowsClipboard(text, () => hub.browser.keys(['Control', 'c']));
+  await hub.browser.keys('Escape');
+  assert.equal(await mountedRunner(hub.browser, 'copy-selection'), '', 'Escape must clear the log selection');
+  return { historicalViewport: top.viewportY, latestReached: true, retainedMatchVisible: true,
+    layoutPreserved: true, selectedRetainedRows: true, windowsClipboard };
 }
 
 async function observeSubmissionViewport(hub, action, submit) {
@@ -380,8 +404,9 @@ export function terminalCommands(runnerRoot, displayed = false) {
       assert.ok(normalize(publication.full).includes(normalize(canonical.text)), 'Canonical durable output is physically present in full xterm buffer');
       const submissions = displayed ? undefined : {};
       if (submissions) {
-        submissions.terminalEnter = await observeSubmissionViewport(hub, 'Terminal Enter',
-          () => hub.dom.key('.terminal-host textarea', 'Enter', { code: 'Enter', keyCode: 13 }));
+        await terminal.scroll('top');
+        await hub.dom.key('.terminal-host textarea', 'Enter', { code: 'Enter', keyCode: 13 });
+        assert.equal((await terminal.buffer()).viewportY, 0, 'Log Enter must leave the historical viewport in place');
         submissions.emptyComposer = await observeSubmissionViewport(hub, 'Empty composer Enter', () => hub.submit('runner'));
       }
       let errorReceipt;
@@ -426,6 +451,14 @@ export function terminalCommands(runnerRoot, displayed = false) {
         await hub.draft(surface, '');
       }
       await hub.selectRunner(tab);
+      if (!displayed) {
+        const dimensions = () => browser.execute(() => [window.devicePixelRatio, window.innerWidth]);
+        const before = await dimensions();
+        await browser.keys(['Control', '0']);
+        await hub.wait(() => hub.dom.state('.composer textarea'), 'Ctrl+0 did not select Single Entry in WebView2');
+        assert.deepEqual(await dimensions(), before, 'Ctrl+0 changed WebView2 zoom');
+        await hub.selectRunner(tab);
+      }
       if (displayed) return { tab, session: connection.session, generation: connection.generation,
         help: helpReceipt.state, rejection: errorReceipt.code, logViewport, trackPaging, scroll, editors };
       return { connection, startup, idleChromeRows: 0, beforeHelp, helpReceipt, partialReceipt, disabledReceipt,
