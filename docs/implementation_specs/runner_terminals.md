@@ -86,6 +86,8 @@ Ctrl+Home/End/PageUp/PageDown and their Ctrl+Shift variants retain normal editin
 
 Grouped keyboard navigation uses the current sidebar order. A mode change can move a Runner to a different shortcut position, while its draft history stays with the same tab ID. The mode-move case in `tests/e2e/runner-navigation.mjs` exercises this boundary through `runners.spec.mjs`.
 
+With a Runner tab focused, unmodified Up and Down move focus and workspace selection to the adjacent displayed Runner tab, across domain boundaries and in the current order after reordering. This navigation skips Single Entry, domain headings and Add Runner buttons, and stops at the first and last Runner tabs.
+
 Hub navigation consumes handled keydown, repeats, keypress and matching keyup during capture. Configurable chords yield to fixed log shortcuts and focused search editing. IME composition, Process/Dead keys and AltGraph are reserved for local input. Open dialogs suspend ordinary Hub shortcuts and own their own capture. Shortcut preferences and local-save failures belong to [Hub preferences](hub_preferences.md#independent-preference-storage).
 
 `tests/e2e/hub-shortcuts.mjs`, registered by `runners.spec.mjs`, exercises production Hub selection, Single Entry submission and actual xterm rendering with the simulated native transport; `preferences.spec.mjs` covers capture, languages/themes, restoration and protected storage. These browser checks do not establish native WebView key delivery, native focus or installed-Runner acceptance.

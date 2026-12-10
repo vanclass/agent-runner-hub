@@ -370,6 +370,17 @@ export function Sidebar({ managementGroups, domains, domainManagement, runners, 
     data-domain-drag={domainDrag ? domainIntent?.kind ?? 'not-allowed' : undefined}>
     <nav aria-label={t('sidebar.navigation')} onKeyDown={event => {
       if (!(event.target instanceof HTMLButtonElement) || !event.target.matches('.nav-row')) return;
+      const runnerTab = '.runner-row > .nav-row';
+      const unmodified = !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
+      if (unmodified && event.target.matches(runnerTab) && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
+        if (event.defaultPrevented) return;
+        const tabs = [...event.currentTarget.querySelectorAll<HTMLButtonElement>(`${runnerTab}:not([hidden]):not(:disabled)`)];
+        const adjacent = tabs[tabs.indexOf(event.target) + (event.key === 'ArrowDown' ? 1 : -1)];
+        event.preventDefault();
+        adjacent?.focus();
+        adjacent?.click();
+        return;
+      }
       const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('.nav-row:not([hidden]):not(:disabled)')];
       const index = buttons.indexOf(event.target);
       const next = event.key === 'ArrowDown' ? Math.min(index + 1, buttons.length - 1)
