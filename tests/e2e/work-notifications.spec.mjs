@@ -535,7 +535,7 @@ test('Project attention uses the desktop popup and exact operation destination',
     localStorage.setItem('agent-runner-hub.preferences.v1', JSON.stringify({
       version: 1, language: 'en', theme: 'light', singleEntry: {},
       notificationSounds: { userRequest: 'runner-request.wav', workInterrupted: 'runner-interrupted.wav',
-        projectRequest: 'project-request.wav', projectFailed: 'project-failed.wav' },
+        projectRequest: 'project-request.wav', projectCompleted: 'project-completed.wav', projectFailed: 'project-failed.wav' },
     }));
     Object.defineProperty(navigator, 'userAgent', { value: 'Windows desktop fixture' });
     const native = window.__TAURI_INTERNALS__, invoke = native.invoke;
@@ -582,26 +582,37 @@ test('Project attention uses the desktop popup and exact operation destination',
   const draft = page.locator('.composer textarea');
   await draft.fill('Keep typing');
   await draft.focus();
-  const result = { operationId: 'exact-project-attempt', effect: 'settings', project: 'Game', outcome: 'partial' };
+  const result = { operationId: 'exact-project-attempt', effect: 'publication_retry', project: 'Game',
+    outcome: 'unverified', cause: 'Inspect the operation before retrying.' };
   const update = (results, requestFailures = [], requests = [], jobs = []) => page.evaluate(({ results, requestFailures, requests, jobs }) =>
     window.projectEvent('project-management-update',
       { active: 2, results, requests, requestFailures, drained: false, jobs }), { results, requestFailures, requests, jobs });
   const job = { jobId: 'queued-game', effect: 'settings', project: 'Game', status: 'pending', cancellable: true };
-  await page.evaluate(id => window.projectQueue([
-    { key: { owner: 'project-management', id }, method: 'project.settings.apply', state: 'queued' },
-  ]), job.jobId);
   await update([], [], [], [job]);
   await page.locator('.hub-operation-panel .operation-toggle').click();
   const row = page.locator('[data-operation-id="project-management:queued-game"]');
   await expect(row).toHaveAttribute('data-status', 'pending');
   await row.locator('.operation-row').click();
-  await row.getByRole('button', { name: 'Cancel operation' }).click();
-  await expect.poll(() => page.evaluate(() => window.projectCancelled)).toEqual({
-    target: { kind: 'WebviewWindow', label: 'project-management' }, jobId: job.jobId,
-  });
+  const cancel = row.getByRole('button', { name: 'Cancel operation' });
+  await expect(cancel).toHaveCount(0);
+  async function cancelProjectOperation() {
+    await page.evaluate(() => { window.projectCancelled = undefined; });
+    await cancel.click();
+    await expect.poll(() => page.evaluate(() => window.projectCancelled)).toEqual({
+      target: { kind: 'WebviewWindow', label: 'project-management' }, jobId: job.jobId,
+    });
+  }
+  await page.evaluate(id => window.projectQueue([
+    { key: { owner: 'project-management', id }, method: 'project.settings.apply', state: 'queued' },
+  ]), job.jobId);
+  await cancelProjectOperation();
   await page.evaluate(() => window.projectQueue([]));
+  await update([], [], [], [{ ...job, status: 'running' }]);
+  await expect(row).toHaveAttribute('data-status', 'running');
+  await cancelProjectOperation();
   await update([], [], [], [{ ...job, status: 'running', cancellable: false }]);
   await expect(row).toHaveAttribute('data-status', 'running');
+  await expect(row.getByRole('button', { name: 'Cancel operation' })).toHaveCount(0);
   await update([]);
   await expect(row).toHaveCount(0);
   await draft.focus();
@@ -612,7 +623,7 @@ test('Project attention uses the desktop popup and exact operation destination',
   await expect(badge.locator('.project-status-active')).toHaveText('2');
   await expect(badge).toHaveAttribute('data-project-active', '2');
   const cards = () => page.evaluate(() => window.projectCards);
-  await expect.poll(cards).toMatchObject([{ heading: 'Project Management', marker: 'attention',
+  await expect.poll(cards).toMatchObject([{ heading: 'Project Management', marker: 'unknown', context: result.cause,
     id: JSON.stringify(['project', JSON.stringify([result.operationId, result.outcome])]) }]);
   expect((await cards())[0].title).toContain('Game');
   const rejected = { requestNoticeId: 'request:1', effect: 'create', project: 'Fresh', outcome: 'rejected' };
@@ -631,23 +642,35 @@ test('Project attention uses the desktop popup and exact operation destination',
       .toEqual({ page: 'diagnostic', requestNoticeId: failure.requestNoticeId });
   }
   await expect(badge).toHaveAttribute('data-project-errors', '1');
-  await update([{ ...result, outcome: 'success' }, result]);
+  const { cause, ...attempt } = result;
+  const success = { ...attempt, outcome: 'success', presentationCode: 'READBACK_FAILED' };
+  await update([success, success, result]);
+  const completionCard = JSON.stringify(['project', JSON.stringify([success.operationId, 'success'])]);
+  await expect.poll(cards).toEqual(expect.arrayContaining([expect.objectContaining({
+    id: completionCard, marker: 'idle', title: 'Game Publication retry completed.', context: 'READBACK_FAILED',
+  })]));
+  await expect(badge).toHaveAttribute('data-project-errors', '1');
+  for (const id of [completionCard, JSON.stringify(['project', JSON.stringify([result.operationId, result.outcome])])]) {
+    await page.evaluate(id => {
+      window.openedProject = undefined;
+      return window.projectEvent('desktop-notification-clicked', { id, generation: 0, intent: 'execute' });
+    }, id);
+    await expect.poll(() => page.evaluate(() => window.openedProject))
+      .toEqual({ page: 'operations', operationId: result.operationId });
+    await expect.poll(async () => (await cards()).some(card => card.id === id)).toBe(false);
+  }
   const entries = () => page.evaluate(() => window.__nativeFixture.logRecords.filter(record =>
     record.component === 'project' && record.expected === 'confirmed-outcome'));
   await expect.poll(() => page.evaluate(() => window.__nativeFixture.logRecords.filter(record =>
     record.component === 'project' && record.expected === 'request-admission').map(record => record.actual)))
     .toEqual(['rejected', 'unverified']);
-  await expect.poll(async () => (await entries()).map(entry => entry.actual)).toEqual(['partial', 'success']);
-  await page.evaluate(() => window.projectEvent('desktop-notification-clicked',
-    { id: window.projectCards[0].id, generation: 0, intent: 'execute' }));
-  await expect.poll(() => page.evaluate(() => window.openedProject))
-    .toEqual({ page: 'operations', operationId: result.operationId });
+  await expect.poll(async () => (await entries()).map(entry => entry.actual)).toEqual(['unverified', 'success']);
   await expect(badge.locator('.project-status-error')).toHaveCount(0);
   await expect(draft).toHaveValue('Keep typing');
   await update([result, { ...result, operationId: 'cancelled-operation', outcome: 'cancelled' },
     { ...result, operationId: 'unchanged-operation', outcome: 'unchanged' }]);
   await expect.poll(async () => (await entries()).map(entry => entry.actual))
-    .toEqual(['partial', 'success', 'cancelled', 'unchanged']);
+    .toEqual(['unverified', 'success', 'cancelled', 'unchanged']);
   await expect(badge).toHaveAttribute('data-project-errors', '0');
   await expect.poll(cards).toEqual([]);
   expect(await page.evaluate(() => window.projectWorkActions)).toEqual([]);
@@ -659,14 +682,16 @@ test('Project attention uses the desktop popup and exact operation destination',
   await openAppEntry(page, 'work', 'desktop-notification-settings');
   await expect(appItem(page, 'notification-popups')).toHaveAccessibleName('알림 팝업');
   await appItem(page, 'notification-popups').click();
-  await update([{ ...result, operationId: 'disabled-project', outcome: 'failed' }]);
+  const whileDisabled = { ...success, operationId: 'disabled-success' };
+  await update([{ ...result, operationId: 'disabled-project', outcome: 'failed' }, whileDisabled]);
   await expect(badge).toHaveAttribute('data-project-errors', '1');
   await expect.poll(cards).toEqual([]);
   await appItem(page, 'notification-popups').click();
-  await update([{ ...result, operationId: 'disabled-project', outcome: 'failed' }]);
+  await update([{ ...result, operationId: 'disabled-project', outcome: 'failed' }, whileDisabled]);
   await expect.poll(cards).toEqual([]);
   expect(await page.evaluate(() => window.projectSounds)).toEqual([
-    'project-failed.wav', 'project-failed.wav', 'project-failed.wav', 'project-request.wav', 'project-failed.wav',
+    'project-failed.wav', 'project-failed.wav', 'project-failed.wav', 'project-completed.wav',
+    'project-request.wav', 'project-failed.wav', 'project-completed.wav',
   ]);
 });
 

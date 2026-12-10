@@ -146,12 +146,12 @@ test('notification dispatch isolates delivery settings and errors', async ({ pag
       if (!show) return;
       calls.push('popup');
       if (failPopup) throw new Error('fixture window failure');
-    }, () => ({ workCompleted: selected }), async sound => {
+    }, () => ({ projectCompleted: selected }), async sound => {
       calls.push(sound);
       if (failSound) throw new Error('fixture playback failure');
       return true;
     });
-    const event = { popup: {}, sound: 'workCompleted' };
+    const event = { popup: {}, sound: 'projectCompleted' };
     const observed = [];
     const deliver = () => { dispatch(event); observed.push(calls.splice(0)); };
     deliver();
@@ -170,6 +170,9 @@ test('notification sound discovery, fixed geometry and category persistence thro
   await openSettings(page);
   const rows = page.locator(categories.map(id => `[data-menu-item="${id}"]`).join(', '));
   await expect(rows).toHaveText(['User RequestSilent', 'Work CompletedSilent', 'Work InterruptedSilent']);
+  const projectRows = ['projectRequest', 'projectCompleted', 'projectFailed'];
+  await expect(page.locator(projectRows.map(id => `[data-menu-item="${id}"]`).join(', ')))
+    .toHaveText(['User RequestSilent', 'Work CompletedSilent', 'Work FailedSilent']);
   const positions = () => Promise.all(categories.map(category => appItem(page, category).boundingBox()));
   const originalRows = await positions();
   await appItem(page, 'open-sound-folder').click();
@@ -219,7 +222,13 @@ test('notification sound discovery, fixed geometry and category persistence thro
   await page.keyboard.press('Enter');
   await expect(dialog).toHaveCount(0);
   expect(await selections(page)).toEqual({ workCompleted: 'My chime.WAV', workInterrupted: null,
-    workloadCompleted: null, workloadFailed: null, projectRequest: null, projectFailed: null });
+    workloadCompleted: null, workloadFailed: null, projectRequest: null, projectCompleted: null, projectFailed: null });
+
+  const previews = (await starts(page)).length;
+  await appItem(page, 'projectCompleted').click();
+  await list.getByRole('option', { name: 'Second.wav' }).click();
+  await expect.poll(() => starts(page)).toHaveLength(previews + 1);
+  await dialog.getByRole('button', { name: 'Select' }).click();
 
   await appItem(page, 'workCompleted').click();
   await list.getByRole('option', { name: 'Silent' }).click();
@@ -231,6 +240,7 @@ test('notification sound discovery, fixed geometry and category persistence thro
   await openSettings(page);
   await expect(appItem(page, 'userRequest')).toContainText('Silent');
   await expect(appItem(page, 'workCompleted')).toContainText('My chime.WAV');
+  await expect(appItem(page, 'projectCompleted')).toContainText('Second.wav');
   await expect(appItem(page, 'workInterrupted')).toContainText('Silent');
 });
 
@@ -278,6 +288,14 @@ test('notification sound preferences restore independently when fields are missi
   await openSettings(page);
   await expect(appItem(page, 'userRequest')).toContainText('Silent');
   await expect(appItem(page, 'workCompleted')).toContainText('Saved chime.MP3');
+  await expect(appItem(page, 'projectCompleted')).toContainText('Saved chime.MP3');
   await expect(appItem(page, 'workInterrupted')).toContainText('Silent');
   expect(await selections(page)).toEqual(saved);
+  await appItem(page, 'projectCompleted').click();
+  await page.getByRole('option', { name: 'Silent' }).click();
+  await page.locator('.notification-sound-selector[open]').getByRole('button', { name: 'Select' }).click();
+  await page.reload();
+  await openSettings(page);
+  await expect(appItem(page, 'projectCompleted')).toContainText('Silent');
+  expect(await selections(page)).toMatchObject({ projectCompleted: null, workCompleted: 'Saved chime.MP3' });
 });

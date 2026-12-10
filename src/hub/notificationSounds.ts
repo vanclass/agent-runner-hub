@@ -10,6 +10,7 @@ export const notificationSoundCategories = [
   { id: 'workloadCompleted', label: 'notificationSounds.workCompleted', group: 'workloads.title', previous: 'workCompleted' },
   { id: 'workloadFailed', label: 'notificationSounds.workFailed', group: 'workloads.title', previous: 'workInterrupted' },
   { id: 'projectRequest', label: 'notificationSounds.userRequest', group: 'project.title', previous: 'userRequest' },
+  { id: 'projectCompleted', label: 'notificationSounds.workCompleted', group: 'project.title', previous: 'workCompleted' },
   { id: 'projectFailed', label: 'notificationSounds.workFailed', group: 'project.title', previous: 'workInterrupted' },
 ] as const satisfies readonly NotificationSoundCategory[];
 

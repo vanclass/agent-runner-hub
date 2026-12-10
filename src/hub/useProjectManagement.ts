@@ -529,7 +529,8 @@ export function useProjectManagement() {
     }
     if (view.busy || origin?.settingsCancellation || method === 'settings.cancel_action') return;
     return act(async () => {
-      const apply = method === 'settings.apply' || method === 'settings.retry_publication';
+      const effect = method === 'settings.retry_publication' ? 'publication_retry'
+        : method === 'settings.apply' ? 'settings' : undefined;
       const project = selected?.owner === 'Project' ? selected.project : undefined;
       const { draft_id: draftId, workerId } = view;
       if (pathInput) {
@@ -555,21 +556,21 @@ export function useProjectManagement() {
           params = { field_id: selection.field_id, value: path };
         } else return;
       }
-      if (apply) {
-        live.intent = observer.beginRequest({ draftId, workerId, action: method, effect: 'settings', project });
+      if (effect) {
+        live.intent = observer.beginRequest({ draftId, workerId, action: method, effect, project });
       }
       const jobId = projectJobId();
       const reply = await managementRequest<SettingsView>(method, { ...params, draft_id: draftId }, workerId,
-        jobId, jobUpdates(jobId, apply && selected?.owner === 'Project' ? 'settings' : undefined, project, true))
+        jobId, jobUpdates(jobId, selected?.owner === 'Project' ? effect : undefined, project, true))
         .catch(error => { failedJob(jobId, error); throw error; });
       const next = reply.result;
-      const id = apply && reply.outcome === 'accepted' && reply.workerId === workerId && next?.draft_id === draftId
+      const id = effect && reply.outcome === 'accepted' && reply.workerId === workerId && next?.draft_id === draftId
         ? next.operation_id : undefined;
       const intent = live.intent;
       if (intent) {
         observer.requestResponse(intent, { ...reply, diagnostic: reply.diagnostic ?? next?.diagnostic }, id);
-        if (id) observer.bind(id, method === 'settings.retry_publication' ? 'publication_retry' : 'settings_apply', {
-          draftId, workerId, jobId, live: true, effect: 'settings', project, interactionId: next?.interaction_id,
+        if (id) observer.bind(id, effect === 'publication_retry' ? effect : 'settings_apply', {
+          draftId, workerId, jobId, live: true, effect, project, interactionId: next?.interaction_id,
         });
         live.intent = undefined;
       }

@@ -297,7 +297,17 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
           if (method === 'settings.submit') pathInput = undefined;
           if (method === 'settings.back') child = false;
           if (method === 'settings.review') review = true;
-          if (method === 'settings.retry_publication') return response({ ...projected(), closed: true });
+          if (method === 'settings.retry_publication' || (method === 'settings.apply' &&
+              ['live-apply', 'live-apply-failed'].includes(requestFailure))) {
+            const operation = method === 'settings.apply' ? 'settings_apply' : 'publication_retry';
+            const id = 'live-configuration';
+            const failed = requestFailure === 'live-apply-failed';
+            emit({ kind: 'event', workerId: 2, record: { event: 'completion', action: method, draft_id: 'settings',
+              interaction_id: id, operation_id: id, operation: { request_id: id, project: 'Game', operation,
+                draft_id: 'settings', terminal: true, state: failed ? 'failed' : 'completed',
+                outcome: failed ? 'failed' : 'success' } } });
+            return response({ ...projected(), interaction_id: id, operation_id: id }, 'accepted');
+          }
           if (method === 'settings.apply' && requestFailure === 'workspace-apply') return response(projected(), 'failed',
             { failure_code: 'REPORT_PREFERENCE_CONFLICT' });
           if (method === 'settings.apply' || method === 'settings.discard') {
@@ -424,13 +434,17 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
             }
             if (unlinkRemoval) {
               if (params.action_id !== 'Game' || params.interaction_id !== view.interaction_id) throw Error('Stale Unlink');
-              removed = true;
-              const id = 'removed-' + ++stepSequence;
-              const result = { project_id: 'Game', registration_removed: true };
-              view = { ...view, interaction_id: id, operation_id: id, closed: true, entries: [], result };
-              emit({ kind: 'event', record: { event: 'completion', draft_id: view.draft_id, operation_id: id,
-                interaction_id: id, operation: { request_id: id, operation_id: id, draft_id: view.draft_id,
-                  project: 'Game', operation: 'unlink', state: 'completed', terminal: true, outcome: 'success', result } } });
+              const failed = requestFailure === 'unlink-failed';
+              const id = 'unlink-attempt-' + ++stepSequence;
+              const result = { project_id: 'Game', ...(!failed && { registration_removed: true }) };
+              removed = !failed;
+              view = { ...view, interaction_id: id, operation_id: id, result,
+                ...(!failed && { closed: true, entries: [] }) };
+              emit({ kind: 'event', record: { event: 'completion', action: params.action_id,
+                draft_id: view.draft_id, operation_id: id, interaction_id: id,
+                operation: { request_id: id, operation_id: id, draft_id: view.draft_id,
+                  project: 'Game', operation: 'unlink', state: failed ? 'failed' : 'completed', terminal: true,
+                  outcome: failed ? 'failed' : 'success', result } } });
               return response({ draft_id: view.draft_id, interaction_id: id, operation_id: id }, 'accepted');
             }
             if (unlink) return response(undefined, 'rejected',
@@ -640,8 +654,9 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
             return { ...result, operation: { ...receipt.result.operation,
               presentation_diagnostic: { failure_code: 'PROJECT_MANAGEMENT_PRESENTATION_FAILED' } } };
           }
+          const viewMethod = method.startsWith('settings.') ? 'settings.view' : 'registration.view';
           return { ...result, operation: receipt.result.operation,
-            draft: (await rpc('registration.view', { draft_id: initial.result.draft_id })).result };
+            draft: (await rpc(viewMethod, { draft_id: initial.result.draft_id })).result };
         }
         if (receipt && !sent) {
           updates.onmessage({ kind: 'progress', workerId, response: receipt });
@@ -659,6 +674,29 @@ async function openManagement(page, interactive = false, eventOnly = false, requ
 
 const show = (page, destination) =>
   page.evaluate(destination => window.managementFixture.navigateTo({ page: destination }), destination);
+
+const projectedResults = page => page.evaluate(() => window.managementFixture.updates.at(-1)?.results);
+
+test('projects Settings Apply failure with the exact admitted operation', async ({ page }) => {
+  await openManagement(page, 'settings-controls', false, 'live-apply-failed');
+  await page.getByRole('button', { name: 'Game', exact: true }).click();
+  await page.getByRole('button', { name: 'Review', exact: true }).click();
+  await page.getByRole('button', { name: 'Apply', exact: true }).click();
+  await expect.poll(() => projectedResults(page)).toMatchObject([
+    { operationId: 'live-configuration', effect: 'settings', project: 'Game', outcome: 'failed' },
+  ]);
+});
+
+test('projects Link failure with the exact admitted operation', async ({ page }) => {
+  await openManagement(page, false, 'late');
+  await show(page, 'link');
+  await page.getByRole('button', { name: 'Run registration' }).click();
+  await expect(page.locator('.project-registration-activity')).toHaveAttribute('data-operation-terminal', 'false');
+  await page.evaluate(() => window.managementFixture.terminal(1, 'failed'));
+  await expect.poll(() => projectedResults(page)).toMatchObject([
+    { operationId: '[1,"attempt"]', effect: 'link', project: 'Fresh', outcome: 'failed' },
+  ]);
+});
 
 for (const outcome of ['rejected', 'unsent', 'unverified']) {
   test(`execution request ${outcome} is navigable before Runner supplies an operation ID`, async ({ page }) => {
@@ -1093,6 +1131,7 @@ test('observes the exact interrupted Update and shows its continuation without r
   await row.getByRole('button', { name: 'Diagnostic details' }).click();
   const detail = page.locator('.project-operation-screen');
   await expect(detail.locator('[data-operation-id="update-1"]')).toHaveAttribute('data-operation-outcome', 'unverified');
+  expect(await projectedResults(page)).toEqual([]);
   await detail.getByText('Recovery', { exact: true }).click();
   await expect(detail.locator('code')).toContainText("--target-project 'Game' --resume-request 'update-1'");
   await expect(detail).toContainText('owning Task thread');
@@ -1174,6 +1213,17 @@ test('refresh reloads the Project list and associates activity with an externall
   expect(reads.filter(method => method === 'operations.list')).toHaveLength(2);
 });
 
+test('projects Unlink failure from the exact terminal result and retains the Project', async ({ page }) => {
+  await openManagement(page, 'unlink-removal', false, 'unlink-failed');
+  await show(page, 'unlink');
+  await page.locator('.project-connection-screen:visible').getByRole('button', { name: 'Game', exact: true }).click();
+  await expect.poll(() => projectedResults(page)).toMatchObject([
+    { operationId: '[1,"unlink-attempt-2"]', effect: 'unlink', project: 'Game', outcome: 'failed' },
+  ]);
+  await show(page, 'management');
+  await expect(page.locator('.management-projects').getByRole('button', { name: 'Game', exact: true })).toBeVisible();
+});
+
 test('refreshes Unlink on re-entry, explicit request, and stale selection without replay', async ({ page }) => {
   await openManagement(page, 'unlink-refresh');
   const requests = () => page.evaluate(() => window.managementFixture.requests);
@@ -1207,6 +1257,9 @@ test('clears Settings selection and eligibility after removal and opens fresh Se
   await show(page, 'unlink');
   await page.locator('.project-connection-screen:visible').getByRole('button', { name: 'Game', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Project unlinked' })).toBeVisible();
+  await expect.poll(() => projectedResults(page)).toMatchObject([
+    { operationId: '[1,"unlink-attempt-2"]', effect: 'unlink', project: 'Game', outcome: 'success' },
+  ]);
   await show(page, 'management');
   await expect(project).toHaveCount(0);
   await expect(page.locator('.management-projects [aria-current="true"]')).toHaveCount(0);
@@ -1259,10 +1312,13 @@ test('uses only the Runner publication retry action on the originating Settings 
     .filter(({ method }) => method === 'settings.apply' || method === 'settings.retry_publication')
     .map(({ method, params, workerId }) => ({ method, params, workerId })));
   expect(actions).toEqual([{ method: 'settings.retry_publication', params: { draft_id: 'settings' }, workerId: 2 }]);
+  await expect.poll(() => projectedResults(page)).toMatchObject([
+    { operationId: 'live-configuration', effect: 'publication_retry', project: 'Game', outcome: 'success' },
+  ]);
 });
 
 test('edits direct Settings fields and preserves the draft and Review across language changes', async ({ page }) => {
-  await openManagement(page, 'settings-controls');
+  await openManagement(page, 'settings-controls', false, 'live-apply');
   await page.getByRole('button', { name: 'Game', exact: true }).click();
   const name = page.getByRole('textbox', { name: 'Name', exact: true });
   await name.fill('invalid');
@@ -1291,9 +1347,13 @@ test('edits direct Settings fields and preserves the draft and Review across lan
   await expect(page.locator('.management-review')).toContainText('이름');
   await expect(page.getByText('변경 후', { exact: true })).toBeVisible();
   await expect(page.locator('.management-review dd').filter({ hasText: /^name$/ })).toHaveCount(1);
+  expect(await projectedResults(page)).toEqual([]);
   await page.getByRole('button', { name: 'Apply', exact: true }).click();
   const calls = await page.evaluate(() => window.managementFixture.assignments);
   expect(calls.find(call => call.method === 'settings.apply')).toMatchObject({ workerId: 2, params: { review_id: 'frozen' } });
+  await expect.poll(() => projectedResults(page)).toMatchObject([
+    { operationId: 'live-configuration', effect: 'settings', project: 'Game', outcome: 'success' },
+  ]);
 });
 
 test('Settings disclosures and help reuse the current view without Runner requests', async ({ page }) => {
@@ -1594,6 +1654,7 @@ test('opens a historical Reconnect result as operation details only', async ({ p
   }]);
   await page.evaluate(() => window.managementFixture.navigateTo({ page: 'operations', operationId: 'historical' }));
   await expect(page.locator('.project-operation-screen').getByRole('heading', { name: 'Project reconnected' })).toBeVisible();
+  expect(await projectedResults(page)).toEqual([]);
   expect(await page.evaluate(() => window.managementFixture.requests.filter(([method]) =>
     method === 'registration.open' || method === 'registration.invoke'))).toEqual([]);
 });
@@ -1637,6 +1698,9 @@ test('keeps successful registration visible when the subsequent Project list ref
   const details = page.locator('.project-operation-screen');
   await expect(details.getByLabel('Diagnostic code', { exact: true })).toHaveText('PROJECT_MANAGEMENT_PRESENTATION_FAILED');
   await expect(details.locator('[data-operation-id="attempt"]')).toHaveAttribute('data-operation-outcome', 'success');
+  await expect.poll(() => projectedResults(page)).toMatchObject([
+    { operationId: '[1,"attempt"]', effect: 'create', outcome: 'success', presentationCode: 'PROJECT_MANAGEMENT_PRESENTATION_FAILED' },
+  ]);
 });
 
 for (const [kind, verb] of [['new', 'created'], ['link', 'linked']]) {
@@ -1653,6 +1717,9 @@ for (const [kind, verb] of [['new', 'created'], ['link', 'linked']]) {
     await expect(wizard.locator('[data-phase$="_review"]')).toHaveAttribute('data-completed', 'true');
     const result = wizard.locator('.project-result');
     await expect(result.getByRole('heading')).toHaveText('Project ' + verb);
+    await expect.poll(() => projectedResults(page)).toMatchObject([
+      { operationId: '[1,"attempt"]', effect: kind === 'new' ? 'create' : kind, project: 'Fresh', outcome: 'success' },
+    ]);
     await expect(result.getByText('C:/fixture', { exact: true })).toHaveCount(1);
     await expect(result).not.toContainText('internal_stage');
     await expect(result).toHaveCSS('overflow-y', 'visible');
@@ -1682,6 +1749,7 @@ for (const [outcome, fixture] of [['success', 'intermediate'], ['success', 'wron
     await expect(page.locator('.project-registration-activity')).toHaveAttribute('data-operation-outcome', outcome);
     await expect(page.locator('[data-phase="new_project_execution"]')).toHaveAttribute('data-completed', 'false');
     await expect(page.getByRole('heading', { name: 'Project created' })).toHaveCount(0);
+    expect((await projectedResults(page)).some(item => item.outcome === 'success')).toBe(false);
   });
 }
 

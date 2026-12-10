@@ -177,7 +177,8 @@ export class ProjectOperationObservation {
 
   bind(id: string, operation: string, binding: Binding, key = id) {
     const attempt = this.ensure(key, id, operation, binding.project, binding.workerId);
-    const acceptedSettings = key === id && !!binding.jobId && binding.effect === 'settings' &&
+    const configuration = binding.effect === 'settings' || binding.effect === 'publication_retry';
+    const acceptedSettings = key === id && !!binding.jobId && configuration &&
       attempt.operation.operation === operation;
     const differentWorker = attempt.workerId !== binding.workerId;
     if (differentWorker && !acceptedSettings) return;

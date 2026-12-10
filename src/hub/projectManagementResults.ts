@@ -3,10 +3,10 @@ import type { HubEvent } from './HubLog';
 import type { Json, Operation } from './projectManagement';
 import type { ProjectOperationAttempt, ProjectRequestIssue } from './ProjectOperationObservation';
 
-export type ProjectEffect = 'create' | 'link' | 'unlink' | 'settings';
+export type ProjectEffect = 'create' | 'link' | 'unlink' | 'settings' | 'publication_retry';
 export type ProjectResult = {
   operationId: string; effect: ProjectEffect; project: string; outcome: string;
-  code?: string; guidance?: string; presentationCode?: string;
+  code?: string; guidance?: string; cause?: string; presentationCode?: string;
 };
 type ProjectRequestResult = Omit<ProjectResult, 'operationId'> & { requestNoticeId: string };
 export type ProjectAttention = (ProjectResult | ProjectRequestResult) & { identity: string };
@@ -22,12 +22,14 @@ export const projectCancelEvent = 'project-management-operation-cancel';
 const safeProject = (value: unknown): value is string =>
   typeof value === 'string' && /^[\p{L}\p{N}_. /-]{1,256}$/u.test(value);
 const safeCode = (code?: string) => code && /^[A-Z][A-Z0-9_]{0,127}$/.test(code) ? code : undefined;
+const causeText = (cause: Json | undefined) => typeof cause === 'string' ? cause : undefined;
 
 export function projectUpdate(attempts: Iterable<ProjectOperationAttempt>, drained: boolean,
   issues: Iterable<ProjectRequestIssue>, jobs: ProjectJobRow[]): ProjectUpdate {
   const requestFailures = [...issues].map(item => ({ requestNoticeId: item.identity, effect: item.effect,
     project: safeProject(item.project) ? item.project : '', outcome: item.outcome,
-    code: safeCode(item.diagnostic.failure_code), guidance: item.diagnostic.guidance }));
+    code: safeCode(item.diagnostic.failure_code), guidance: item.diagnostic.guidance,
+    cause: causeText(item.diagnostic.actual_result) }));
   const update: ProjectUpdate = { active: jobs.filter(row => row.status !== 'problem').length,
     results: [], requests: [], requestFailures, drained, jobs };
   for (const attempt of attempts) {
@@ -44,7 +46,7 @@ export function projectUpdate(attempts: Iterable<ProjectOperationAttempt>, drain
       .find(safeProject) ?? '';
     const presentation = item.presentation_diagnostic ?? asRecord(result.presentation_diagnostic);
     const context = { operationId: attempt.key, effect, project, code: safeCode(item.diagnostic?.failure_code),
-      guidance: item.diagnostic?.guidance, presentationCode: safeCode(
+      guidance: item.diagnostic?.guidance, cause: causeText(item.diagnostic?.actual_result), presentationCode: safeCode(
         typeof presentation.failure_code === 'string' ? presentation.failure_code : undefined) };
     if ((item.terminal || item.outcome === 'unverified') && item.outcome && completed) {
       update.results.push({ ...context, outcome: item.outcome });
@@ -61,11 +63,13 @@ export function projectUpdate(attempts: Iterable<ProjectOperationAttempt>, drain
 
 function completedEffect(attempt: ProjectOperationAttempt) {
   if (!attempt.binding?.live || !attempt.responseBound) return;
+  const { effect } = attempt.binding;
   const operation = attempt.operation;
-  if (attempt.binding.effect !== 'settings' && operation.outcome === 'success') {
-    return attempt.binding.effect ? registrationEffect(operation) : undefined;
-  }
-  return attempt.binding.effect;
+  if (!effect || operation.outcome !== 'success') return effect;
+  if (!operation.terminal) return;
+  if (effect === 'settings') return operation.operation === 'settings_apply' ? effect : undefined;
+  if (effect === 'publication_retry') return operation.operation === effect ? effect : undefined;
+  if (registrationEffect(operation) === effect) return effect;
 }
 
 export function asRecord(value: Json | undefined) {
@@ -112,6 +116,7 @@ export function projectLogEvent(result: ProjectResult | ProjectRequestResult): H
 export const effects: Record<ProjectEffect, MessageKey> = {
   create: 'project.effectCreate', link: 'project.effectLink',
   unlink: 'project.effectUnlink', settings: 'project.effectSettings',
+  publication_retry: 'project.effectRetry',
 };
 const outcomes: Record<string, MessageKey> = {
   unchanged: 'project.unchanged', failed: 'project.failed', blocked: 'project.blocked',

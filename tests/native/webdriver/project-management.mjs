@@ -788,14 +788,14 @@ async function exerciseBuildWeave(browser) {
 
 export function projectManagementCase(installed, isolated = true, partial = false, diagnostic = false,
   { rename = false, cancel = false, mixedFifo = false, refresh = false, workspaceApply = false, buildWeave = false,
-    registration: registrationScope } = {}) {
+    notifications = false, registration: registrationScope } = {}) {
   let installation;
   const inputOnly = registrationScope === 'input';
   const flowsOnly = registrationScope === 'flows';
   const recoveryOnly = registrationScope === 'recovery';
   const settingsRecovery = registrationScope === 'settings-recovery';
   return defineNativeCase({
-    id: inputOnly ? 'project-registration-input'
+    id: notifications ? 'project-management-notifications' : inputOnly ? 'project-registration-input'
       : flowsOnly ? 'project-registration-flows' : recoveryOnly ? 'project-registration-recovery'
       : settingsRecovery ? 'project-settings-recovery'
       : buildWeave ? 'project-management-buildweave' : workspaceApply ? 'project-management-workspace-apply'
@@ -805,10 +805,10 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       diagnostic ? 'project-management-diagnostic' : partial ? 'project-management-partial' :
       isolated ? 'project-management' : 'project-management-installed',
     // Selecting the notification intentionally activates its secondary window.
-    presentation: diagnostic ? 'focus-required' : 'background',
+    presentation: diagnostic || partial || notifications ? 'focus-required' : 'background',
     configuredRunnerProfile: true,
     concurrent: mixedFifo || rename || refresh,
-    ...(diagnostic ? { settle: async () => ({ nativeInputIssued: false }) } : {}),
+    ...(diagnostic || partial || notifications ? { settle: async () => ({ nativeInputIssued: false }) } : {}),
     ...(recoveryOnly ? {
       async afterRestart(browser, prior) {
         const hub = new HubActions(browser);
@@ -845,7 +845,7 @@ export function projectManagementCase(installed, isolated = true, partial = fals
         return { project: prior.to, operation: prior.operation, outcome: 'success' };
       },
     } : isolated && !partial && !diagnostic && !cancel && !mixedFifo && !refresh && !workspaceApply && !buildWeave &&
-      !registrationScope ? {
+      !registrationScope && !notifications ? {
       async afterRestart(browser, prior) {
         const exited = await operationOwner(installation, prior.operation);
         assert.deepEqual(exited.identity, prior.managementProcess);
@@ -887,11 +887,22 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       }
       const hub = new HubActions(browser);
       if (isolated && !partial && !diagnostic) await hub.settings.edit('closeBehavior', 'tray');
-      if (partial || diagnostic) {
+      if (partial || diagnostic || notifications) {
         await hub.settings.openMenu('work');
         await hub.dom.click('[data-menu-item="desktop-notification-settings"]');
         await hub.dom.click('[data-menu-item="notification-popups"]');
         await hub.dom.click('.application-menu-shield');
+      }
+      async function openPopup(id, outcome) {
+        const cardId = JSON.stringify(['project', JSON.stringify([id, outcome])]);
+        const selector = '.work-toast-card[data-card=' + JSON.stringify(cardId) + ']';
+        await hub.wait(async () => (await browser.getWindowHandles()).includes('desktop-notifications'),
+          'Project result did not open the notification stack');
+        await hub.wait(() => browser.execute(() => window.__TAURI_INTERNALS__.invoke(
+          'plugin:window|is_visible', { label: 'desktop-notifications' })), 'Project notification window did not become visible');
+        await browser.switchToWindow('desktop-notifications');
+        await hub.wait(() => hub.dom.state(selector), 'Project result card did not become visible');
+        return selector;
       }
       const pages = ['management', 'new', 'link', 'unlink'];
       const open = async (page = 'management', compact = false) => {
@@ -1104,6 +1115,12 @@ export function projectManagementCase(installed, isolated = true, partial = fals
           selector, screen: view.screen, guidance: view.guidance, diagnostic: operation.diagnostic,
         }));
         if (hide) {
+          if (notifications && operation.completion?.operation === 'new') {
+            assert.equal(await visible(browser), false);
+            const worker = await browser.execute(id => window.projectProbe.drafts[id].worker, view.draft_id);
+            const card = await openPopup(JSON.stringify([worker, view.operation_id]), 'success');
+            assert.match((await hub.dom.state(card)).text, /fresh-project Project creation completed/);
+          }
           await browser.switchToWindow('main');
           await browser.execute(root => window.__TAURI_INTERNALS__.invoke('project_management_open', {
             root, appearance: { language: 'en', theme: 'light' },
@@ -1677,15 +1694,19 @@ export function projectManagementCase(installed, isolated = true, partial = fals
         await browser.switchToWindow('main');
         const badge = '[data-menu-trigger="project"] [data-project-errors="1"]';
         await hub.wait(() => hub.dom.state(badge), 'Partial Create did not expose an unacknowledged error');
-        await browser.waitUntil(async () => (await browser.getWindowHandles()).includes('desktop-notifications'),
-          { timeout: commandMs, timeoutMsg: 'Partial Create did not open the Hub notification stack' });
-        await browser.switchToWindow('desktop-notifications');
-        await hub.wait(() => browser.execute(() => !![...document.querySelectorAll('button')].find(
-          node => node.textContent.includes('fresh-project') && node.textContent.includes('Partially completed'))),
-        'Project notification did not identify the partial Create');
+        await browser.switchToWindow(label);
+        const worker = await browser.execute(id => window.projectProbe.drafts[id].worker, failed.draft_id);
+        const card = await openPopup(JSON.stringify([worker, failed.operation_id]), 'partial');
+        assert.match((await hub.dom.state(card)).text, /fresh-project.*Partially completed/);
         assert.equal(await browser.execute(() => document.hasFocus()), false);
+        await click(card);
+        await browser.switchToWindow(label);
+        await waitForSettings(browser, () => browser.execute(id =>
+          !!document.querySelector('.project-operation-screen [data-operation-outcome="partial"][data-operation-id=' +
+            JSON.stringify(id) + ']') && !!document.querySelector('[data-log-operation=' + JSON.stringify(id) + ']'),
+        failed.operation_id), 'Partial Create notification did not open the exact result and log');
         await browser.switchToWindow('main');
-        return { operation: failed.operation_id, heldReview, log: await projectLog(browser, 1),
+        return { operation: failed.operation_id, heldReview, log: await projectLog(browser, 1), exactPartialLog: true,
           externalService: 'scripted GitHub and rejecting local bare Git peer' };
       }
       const created = await selectRegistration('start', true);
@@ -1768,6 +1789,32 @@ export function projectManagementCase(installed, isolated = true, partial = fals
       await editCompany('Hub Protocol Co');
       await settingsAction('review', 'Review');
       await hub.wait(() => hub.dom.state(settingsEntry('apply') + ' button'), 'Runner Review did not expose Apply');
+
+      if (notifications) {
+        await browser.closeWindow();
+        await waitForSettings(browser, async () => !await visible(browser), 'Project Management did not hide');
+        await browser.switchToWindow('main');
+        await browser.closeWindow();
+        await hub.wait(async () => !await visible(browser), 'Hub did not hide to tray');
+        await hub.settings.edit('language', 'ko');
+        await browser.switchToWindow(label);
+        await clickEntry('apply');
+        const applied = () => browser.execute(() => Object.values(window.projectProbe.operations).find(item =>
+          item.operation === 'settings_apply' && item.project === 'Game' && item.terminal));
+        await waitForSettings(browser, applied, 'Tray-hidden Apply did not return a terminal receipt', startupMs);
+        const operation = await applied();
+        assert.equal(operation.outcome, 'success');
+        const applyCard = await openPopup(operation.request_id, 'success');
+        assert.match((await hub.dom.state(applyCard)).text, /Game.*완료/);
+        await click(applyCard);
+        await browser.switchToWindow(label);
+        await waitForSettings(browser, async () => (await visible(browser)) && browser.execute(id =>
+          !!document.querySelector('.project-operation-screen [data-operation-id=' + JSON.stringify(id) + ']') &&
+          !!document.querySelector('[data-log-operation=' + JSON.stringify(id) + ']'), operation.request_id),
+        'Tray-hidden Apply notification did not open the exact result and log');
+        return { created: createdReceipt, operation: operation.request_id, hiddenCreate: true, trayHiddenApply: true,
+          exactApplyLog: true, physicalAudioObserved: false };
+      }
 
       const release = await holdQueue(installation);
       let operation;
