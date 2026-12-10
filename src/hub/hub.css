@@ -357,12 +357,21 @@
 .attachment-composer { position: relative; }
 .attachment-pick { margin: 6px 10px 0; padding: 3px 8px; border: 1px solid var(--border); border-radius: 5px; background: transparent; color: var(--text); }
 .composer-reference-content { overflow-y: auto; overscroll-behavior: contain; }
-.composer-area textarea[data-instruction] { min-height: 0; height: auto; line-height: 1.5; padding: 8px 12px; overflow-y: auto; overscroll-behavior: contain; }
-.instruction-editor { display: flex; align-items: flex-end; }
-.instruction-editor textarea { flex: 1; min-width: 0; }
-.instruction-actions { display: flex; flex: none; gap: 4px; margin: 0 6px 6px 4px; }
+.instruction-editor { position: relative; --instruction-action-size: 30px; --instruction-action-inset: 6px; }
+.composer-area textarea[data-instruction] {
+  min-height: 0; height: auto; line-height: 1.5; padding: 8px 12px;
+  padding-bottom: calc(var(--instruction-action-size) + var(--instruction-action-inset) + 4px);
+  overflow-y: auto; overscroll-behavior: contain;
+}
+.instruction-actions {
+  position: absolute; bottom: var(--instruction-action-inset);
+  /* Leave the native scrollbar and its hit area clear. */
+  right: calc(18px + var(--instruction-action-inset));
+  display: flex; gap: 4px; pointer-events: none;
+}
 .instruction-actions button {
-  display: grid; place-items: center; width: 30px; height: 30px; padding: 0;
+  display: grid; place-items: center; pointer-events: auto; padding: 0;
+  width: var(--instruction-action-size); height: var(--instruction-action-size);
   border: 1px solid var(--border); border-radius: 6px; background: var(--surface);
 }
 .instruction-actions button:hover:not(:disabled) { background: var(--hover); }

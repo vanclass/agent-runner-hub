@@ -102,24 +102,24 @@ for (const single of [false, true]) test(`shared composer viewport ${single ? 'S
   if (single) await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
   const input = page.locator('textarea[data-instruction]');
   for (const [width, height] of [[1440, 1000], [1100, 550], [700, 650]]) {
-    await page.setViewportSize({ width, height }); await input.fill('');
+    await page.setViewportSize({ width, height }); await input.fill('Short instruction');
     await expect.poll(() => input.evaluate(n => {
       const s = getComputedStyle(n);
-      return Math.abs(n.clientHeight - (parseFloat(s.lineHeight) * 3 + parseFloat(s.paddingTop) + parseFloat(s.paddingBottom)));
+      return Math.abs(n.clientHeight - (parseFloat(s.lineHeight) * 3 + 2 * parseFloat(s.paddingTop)));
     })).toBeLessThanOrEqual(1);
-    const base = await input.evaluate(n => {
-      const s = getComputedStyle(n);
-      return Math.round(parseFloat(s.lineHeight) * 3 + parseFloat(s.paddingTop) + parseFloat(s.paddingBottom));
-    });
-    await input.fill('wrapped words '.repeat(1100));
+    const base = await input.evaluate(n => n.clientHeight);
+    await input.fill('wrapped words '.repeat(1100) + '\nFinal instruction line');
     await expect.poll(() => input.evaluate(n => n.clientHeight)).toBeGreaterThan(base);
     expect(await input.evaluate(n => n.scrollHeight)).toBeGreaterThan(await input.evaluate(n => n.clientHeight));
     const [editor, paste, send] = await Promise.all([input.boundingBox(),
       page.getByRole('button', { name: 'Paste (Ctrl+V)', exact: true }).boundingBox(),
       page.getByRole('button', { name: 'Send (Enter)', exact: true }).boundingBox()]);
     expect([paste.width, paste.height, send.width, send.height]).toEqual([30, 30, 30, 30]);
-    expect(editor.x + editor.width).toBeLessThanOrEqual(paste.x);
-    expect(paste.x + paste.width).toBeLessThanOrEqual(send.x);
+    const container = await page.locator('.instruction-editor').boundingBox();
+    expect(editor).toEqual(container);
+    expect(paste.x).toBeGreaterThan(editor.x);
+    expect(send.x - (paste.x + paste.width)).toBe(4);
+    expect(await input.evaluate((n, right) => right < n.getBoundingClientRect().left + n.clientWidth, send.x + send.width)).toBe(true);
     expect(editor.y + editor.height - (send.y + send.height)).toBe(6);
     const boxes = await page.evaluate(() => ['.output', '.composer-area', '.hub-activity'].map(s => {
       const r = document.querySelector(s).getBoundingClientRect(); return { top: r.top, bottom: r.bottom, height: r.height };
@@ -128,7 +128,13 @@ for (const single of [false, true]) test(`shared composer viewport ${single ? 'S
     expect(boxes[0].bottom).toBeLessThanOrEqual(boxes[1].top + 1);
     expect(boxes[1].bottom).toBeLessThanOrEqual(boxes[2].top + 1);
     expect(boxes[2].bottom).toBeLessThanOrEqual(height);
-    await info.attach(`shared-${single}-${width}`, { body: await page.screenshot(), contentType: 'image/png' });
+    await input.hover({ position: { x: 10, y: 10 } });
+    await page.mouse.wheel(0, 100000);
+    await expect.poll(() => input.evaluate(n => n.scrollHeight - n.clientHeight - n.scrollTop)).toBeLessThanOrEqual(1);
+    expect(await input.evaluate(n => parseFloat(getComputedStyle(n).paddingBottom))).toBeGreaterThan(editor.y + editor.height - send.y);
+    const screenshot = info.outputPath(`shared-${single}-${width}.png`);
+    await page.screenshot({ path: screenshot });
+    await info.attach(`shared-${single}-${width}`, { path: screenshot, contentType: 'image/png' });
     await input.fill(''); await expect.poll(() => input.evaluate(n => n.clientHeight)).toBe(base);
   }
 });
@@ -148,6 +154,7 @@ for (const height of [550, 800]) test(`Runner composer preserves visible log at 
       logLine: document.querySelector('.xterm-rows > div').getBoundingClientRect().height,
       line: parseFloat(style.lineHeight), padding: parseFloat(style.paddingTop) + parseFloat(style.paddingBottom) };
   });
+  const empty = await geometry();
   await input.fill('one\ntwo\nthree');
   const base = await geometry();
   expect(Math.abs(base.input.height - (base.line * 3 + base.padding))).toBeLessThanOrEqual(1);
@@ -174,7 +181,7 @@ for (const height of [550, 800]) test(`Runner composer preserves visible log at 
   expect((await geometry()).input.height).toBeGreaterThan(base.input.height);
   await input.fill('one\ntwo\nthree\nfour\nfive'); await input.press('Enter');
   await expect(input).toHaveValue('', { timeout: 35000 });
-  expect(Math.abs((await geometry()).input.height - base.input.height)).toBeLessThanOrEqual(1);
+  expect(Math.abs((await geometry()).input.height - empty.input.height)).toBeLessThanOrEqual(1);
   await expect.poll(() => page.evaluate(() => [...window.__nativeFixture.sessions.values()].map(s => s.feature.work).filter(Boolean)), { timeout: 35000 }).toEqual(expect.arrayContaining([expect.objectContaining({ started_event_id: expect.any(Number), work_id: expect.any(Object) })]));
 });
 

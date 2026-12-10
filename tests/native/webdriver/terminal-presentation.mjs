@@ -463,17 +463,27 @@ export function terminalCommands(runnerRoot, displayed = false) {
       for (const single of displayed ? [false, true] : []) {
         if (single) await hub.selectSingleEntry();
         const surface = single ? 'single-entry' : 'runner';
-        await hub.draft(surface, 'native viewport line\n'.repeat(120));
+        await hub.draft(surface, 'native viewport line\n'.repeat(120) + 'Final instruction line');
         editors.push(await browser.execute(() => {
           const input = document.querySelector('textarea[data-instruction]');
-          input.scrollTop = 240;
+          input.scrollTop = input.scrollHeight;
+          const editor = input.getBoundingClientRect();
+          const wrapper = input.parentElement.getBoundingClientRect();
+          const send = document.querySelector('.instruction-send').getBoundingClientRect();
           const rect = s => { const r = document.querySelector(s).getBoundingClientRect();
             return { top: r.top, bottom: r.bottom, height: r.height }; };
           return { output: rect('.output'), composer: rect('.composer-area'), footer: rect('.hub-activity'),
-            scroll: input.scrollTop, overflow: input.scrollHeight > input.clientHeight };
+            scroll: input.scrollTop, scrollRemaining: input.scrollHeight - input.clientHeight - input.scrollTop,
+            fullWidth: editor.left === wrapper.left && editor.width === wrapper.width,
+            scrollbarClear: send.right < editor.left + input.clientWidth,
+            bottomInset: editor.bottom - send.bottom,
+            finalLineClearance: parseFloat(getComputedStyle(input).paddingBottom) - (editor.bottom - send.top) };
         }));
         const last = editors.at(-1);
-        assert.ok(last.overflow && last.scroll >= 200);
+        assert.ok(last.scroll >= 200 && Math.abs(last.scrollRemaining) <= 1);
+        assert.ok(last.fullWidth && last.scrollbarClear);
+        assert.ok(Math.abs(last.bottomInset - 6) <= 1);
+        assert.ok(last.finalLineClearance > 0);
         assert.ok(last.output.height >= 45 && last.output.bottom <= last.composer.top + 1);
         assert.ok(last.composer.bottom <= last.footer.top + 1);
         await hub.draft(surface, '');

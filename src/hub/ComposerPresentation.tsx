@@ -13,7 +13,8 @@ export function ComposerPresentation({ text, compact = false, className = '', ch
       const style = getComputedStyle(input), output = workspace.querySelector<HTMLElement>('.output')!;
       const outputStyle = getComputedStyle(output);
       const line = parseFloat(style.lineHeight);
-      const base = line * input.rows + parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
+      // Keep end-of-content clearance out of the minimum and compact heights.
+      const base = line * input.rows + 2 * parseFloat(style.paddingTop);
       const row = workspace.querySelector<HTMLElement>('.xterm-rows > div');
       const logLine = row?.getBoundingClientRect().height || line;
       const siblings = Array.from(workspace.children).filter(n => n !== area && n !== output);
