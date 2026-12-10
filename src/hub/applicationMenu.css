@@ -28,8 +28,10 @@
 }
 .application-menu-panels {
   position: absolute; z-index: 2; top: calc(100% + 5px); display: flex;
-  align-items: flex-start; width: max-content;
+  align-items: flex-start; width: max-content; pointer-events: none;
 }
+.application-menu-panels > .application-menu-panel,
+.application-menu-panels dialog { pointer-events: auto; }
 .application-menu-panels, .application-menu > #application-menu-panel {
   inset-inline-start: var(--active-menu-offset, 0px);
 }

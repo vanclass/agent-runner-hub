@@ -321,6 +321,56 @@ for (const { group, entry, taller } of [
   });
 }
 
+for (const { group, entry, shorter } of [
+  { group: 'work', entry: 'notification-sounds', shorter: 'parent' },
+  { group: 'settings', entry: 'language', shorter: 'flyout' },
+]) {
+  test(`application menu dismisses from the gap below the ${shorter} panel`, async ({ page }) => {
+    await seed(page, JSON.stringify({ ...defaults, language: 'ko', theme: 'black' }));
+    await page.goto('/tests/fixtures/hub.html');
+    await openAppEntry(page, group, entry);
+
+    const parent = page.locator('#application-menu-panel');
+    const flyout = page.locator('#application-menu-flyout');
+    const shortBox = await (shorter === 'parent' ? parent : flyout).boundingBox();
+    const tallBox = await (shorter === 'parent' ? flyout : parent).boundingBox();
+    const shortBottom = shortBox.y + shortBox.height;
+    const tallBottom = tallBox.y + tallBox.height;
+    expect(tallBottom).toBeGreaterThan(shortBottom);
+    const x = shortBox.x + shortBox.width / 2;
+    const y = (shortBottom + tallBottom) / 2;
+    await page.mouse.click(x, y);
+
+    await expect(parent.or(flyout)).toHaveCount(0);
+    await expect(appTrigger(page, group)).toBeFocused();
+  });
+}
+
+test('application menu consumes one outside click and restores workspace interaction', async ({ page }) => {
+  await page.goto('/tests/fixtures/hub.html');
+  await openAppEntry(page, 'settings', 'language');
+
+  const container = page.locator('.application-menu-panels');
+  const composer = page.locator('.composer textarea');
+  const menuBox = await container.boundingBox();
+  const composerBox = await composer.boundingBox();
+  const x = composerBox.x + composerBox.width / 2;
+  const y = composerBox.y + composerBox.height / 2;
+  expect(y).toBeGreaterThan(menuBox.y + menuBox.height);
+  await composer.evaluate(element => {
+    element.addEventListener('click', () => { element.dataset.clicked = 'true'; }, { once: true });
+  });
+
+  await page.mouse.click(x, y);
+  await expect(page.locator('#application-menu-panel, #application-menu-flyout')).toHaveCount(0);
+  await expect(appTrigger(page, 'settings')).toBeFocused();
+  await expect(composer).not.toHaveAttribute('data-clicked');
+
+  await page.mouse.click(x, y);
+  await expect(composer).toHaveAttribute('data-clicked', 'true');
+  await expect(composer).toBeFocused();
+});
+
 test('application menu follows the active trigger during pointer and keyboard navigation', async ({ page }) => {
   await page.goto('/tests/fixtures/hub.html');
   const parent = page.locator('#application-menu-panel');
