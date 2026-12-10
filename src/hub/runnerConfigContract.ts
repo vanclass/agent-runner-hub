@@ -35,6 +35,7 @@ type SettingProjection = {
   post_run_actions?: PostRunAction[];
 };
 export type PostRunAction = { run_id: string; action_id: string; kind: string; run_phase: string;
+  presentation_disposition?: unknown;
   phase: string; terminal: boolean; settings?: ConfigDesired;
   settlement: { outcome: 'completed' | 'failed' | 'uncertain'; evidence: string } | null };
 export type ConfigTarget = { id: string; owner: string; project: string };
@@ -51,6 +52,7 @@ export type ProviderCatalog = { api_version: 1; current_agent_id: string; provid
   reserved_provider?: string | null; reserved_account?: ConfigAccount | null };
 export type ProviderReservationOutcome = 'registered' | 'replaced' | 'cancelled' | 'unchanged';
 export type ProviderReservationReceipt = Omit<ProviderCatalog, 'providers'> & {
+  presentation_disposition?: unknown;
   changed: false; selection_outcome: 'reservation'; reservation_outcome: ProviderReservationOutcome;
   reservation_changed: boolean; reserved_provider: string | null; reserved_account: ConfigAccount | null;
 };
@@ -84,6 +86,7 @@ export type ConfigInspect = SettingProjection & { api_version: 1; revision: stri
   model_catalog_status: string; model_options_account: ConfigAccount | null; options: ConfigOptions;
   options_page: { offset: number; totals: Record<'targets' | 'accounts' | 'models', number>; next_offset: number | null } };
 export type ConfigPlan = { api_version: 1; revision: string; desired: ConfigDesired;
+  presentation_disposition?: unknown;
   changes: Partial<Record<keyof ConfigSettings, { from: unknown; to: unknown }>>; steps: ConfigStep[];
   atomic: false; errors: string[]; required_confirmations: string[]; impact: Record<string, string>;
   resolved?: ConfigDesired; reservations?: Partial<Record<ConfigStep, ConfigDesired>>;
@@ -94,12 +97,14 @@ export type ConfigStep = 'account' | 'model' | 'service_tier' | 'run_mode' | 'ta
 export const isDirectRunMode = (mode?: string) => mode === 'direct-run' || mode === 'pure-direct-run';
 
 export type ConfigReceipt = { setting: ConfigStep; outcome: 'success' | 'rejected' | 'cancelled' | 'failed' | 'unknown' | 'not_attempted';
+  presentation_disposition?: unknown;
   reserved_account?: ConfigAccount | null; reservation_changed?: boolean | null;
   run_id?: string; action_id?: string; reserved?: ConfigDesired; reservation_outcome?: ProviderReservationOutcome;
   status?: string;
   committed?: ConfigDesired | null; owner_status?: string | null; code?: string | null; codes?: string[] | null };
 
 export type ConfigApply = SettingProjection & { api_version: 1; apply_status: 'applied' | 'partial' | 'rejected' | 'cancelled' | 'failed' | 'unknown';
+  presentation_disposition?: unknown;
   atomic: false; results: ConfigReceipt[]; outcome_unknown: boolean; inspection_unavailable?: boolean | null;
   current?: ConfigSettings | null; reserved_account?: ConfigAccount | null; reserved_provider?: string | null;
   revision?: string | null; code?: string | null; plan?: ConfigPlan | null };
@@ -120,6 +125,7 @@ export type DetachSelection = Readonly<{ run_mode: 'task-run' | 'issue-run'; wor
 export type DetachRequest = { operation: 'workload.detach.inspect' }
   | { operation: 'workload.detach'; selection: DetachSelection };
 export type FeatureResult = { id: number; feature: 'account_usage' | 'recovery' | 'session_config' | 'work' | 'brief' | 'run' | 'interaction' | 'workload_actions' | 'workload_detach'; operation: import('./accountUsageContract').UsageOperation | RecoveryRequest['operation'] | ConfigRequest['operation'] | WorkRequest['operation'] | RunRequest['operation'] | InteractionRequest['operation'] | WorkloadOperation | DetachRequest['operation'] | 'brief.stage';
+  presentation_disposition?: unknown;
   state: 'sending' | 'queued' | 'pending-interaction' | 'accepted' | 'rejected' | 'failure' | 'outcome-unknown' | 'not-sent';
   admission: 'unconfirmed' | 'queued' | 'rejected' | 'not-sent'; phase?: string | null; code?: string | null;
   reply?: unknown };

@@ -12,8 +12,7 @@ import { RunnerReferenceSelection } from './referenceSelection';
 import type { RunnerRemovalRisk, RunnerRemovalTarget, RunnerView } from './model';
 import { SingleEntry, idleReason, type EntryCompletionUrlSettings, type EntryDefaults, type SingleEntryDefaults } from './singleEntry';
 import type { WorkCompletionUrl } from './workCompletionUrl';
-import { FailedSubmissionDrafts, hasCommandRejectionDiagnostic, hasSubmissionRejectionDiagnostic, instructionCardKey,
-  presentSubmission, SubmissionQueue, submitInstruction, submissionOutcome, submissionOutputRows, submissionRejectionCode,
+import { FailedSubmissionDrafts, presentSubmission, retainsRejectedDraft, SubmissionQueue, submitInstruction, submissionOutcome,
   type SubmissionReceipt } from './runnerSubmission';
 import { RunnerWorkspace, type RunnerTabRecord } from './RunnerWorkspace';
 import type { StatusIncident } from './RunnerStatusNotifications';
@@ -70,9 +69,6 @@ export class RunnerSession {
   readonly failedDrafts = new FailedSubmissionDrafts();
   private readonly receipts = new Map<SubmissionReceipt, { selection?: RunnerReferenceSelection;
     restore: (staged?: boolean, retainText?: boolean) => void; detail: RunnerView['detail'] }>();
-  private submissionOutput?: { marker: IMarker; firstLine: string | undefined; instruction: string;
-    generation?: number; receipt?: SubmissionReceipt };
-  private readonly confirmedSubmissionOutput = new WeakSet<SubmissionReceipt>();
   private draftRevision = 0;
 
   readonly input: RunnerInput;
@@ -183,10 +179,7 @@ export class RunnerSession {
   get recoveryFailureDetail() {
     return recoveryDetail(this.control.recovery.failure);
   }
-  get communicationDiagnostic() {
-    if (this.view.status === 'running' && !this.view.closing && !this.control.connectionFailed)
-      return this.control.communicationDiagnostic;
-  }
+  private readonly communicationNotice = {};
   private get connectionDiagnostic() {
     return this.control.connectionNotice(this.view.status === 'running' && !this.view.closing, this.installationRoot);
   }
@@ -195,6 +188,12 @@ export class RunnerSession {
     const notifications = this.presentation.notifications;
     const connection = this.connectionDiagnostic;
     if (connection) notifications.publish(connection.source, { text: connection.text });
+    const communication = this.view.status === 'running' && !this.view.closing && !connection
+      && this.control.observationDiagnostic;
+    if (communication) notifications.publish(this.communicationNotice, { text: communication }, true);
+    else notifications.remove(this.communicationNotice);
+    this.control.typedRun.presentInitiations(notifications);
+    notifications.reconcilePresentation();
     this.control.recovery.presentNotices(notifications, this.connected && !this.view.closing);
     this.process.presentTerminationIssue(notifications);
     this.geometry?.presentSuspension(notifications, this.view.status === 'running');
@@ -342,7 +341,7 @@ export class RunnerSession {
         this.quick.observeSettlements();
         this.quick.observeConfigInteraction();
         this.observeRestoration();
-        this.captureVerified(); this.observeSubmission(); this.confirmSubmissionDiagnostic();
+        this.captureVerified(); this.observeSubmission();
         const { state, terminalGeometrySupported, terminalGeometryRecoverySupported, presentationGeneration,
           observationSerial } = this.control.snapshot;
         const readiness = `${state}:${terminalGeometrySupported}:${terminalGeometryRecoverySupported}:${presentationGeneration}`;
@@ -381,7 +380,7 @@ export class RunnerSession {
         && !this.recoveringCrash,
       () => {
         if (!this.disposed) { this.captureVerified(); this.changed(); }
-      }, () => this.canRestoreSelections(), token => this.ownsAssignment(token));
+      }, () => this.canRestoreSelections(), token => this.ownsAssignment(token), notifications);
     this.restoration.initialize(this.control.recovery, record);
     this.references = new RunnerReferenceSelection(this.control, () => { if (!this.disposed) this.changed(); });
     if (this.presentation.usesConPty) this.geometry = new RunnerGeometry(this.terminal,
@@ -389,10 +388,7 @@ export class RunnerSession {
     this.input = new RunnerInput(this.terminal, text => this.process.write(new TextEncoder().encode(text)),
       () => this.protocolChanged(),
       reason => this.error(reason));
-    this.parsed = this.terminal.onWriteParsed(() => {
-      this.protocolChanged();
-      if (this.confirmSubmissionDiagnostic()) this.changed();
-    });
+    this.parsed = this.terminal.onWriteParsed(() => this.protocolChanged());
     this.refreshNotifications();
   }
   private writeProcessOutput(bytes: Uint8Array, consumed?: () => void) {
@@ -458,7 +454,7 @@ export class RunnerSession {
   private submissionBlocked(reason: unknown) {
     if (!this.disposed && !this.process.exited && !this.view.closing && this.view.status !== 'failed') {
       const detail = msg('lifecycle.submissionBlocked', { reason: errorText(reason) });
-      presentSubmission(this.presentation.notifications, {}, detail);
+      this.presentation.notifications.publish({}, { text: detail });
       this.update({ detail });
     }
   }
@@ -692,86 +688,23 @@ export class RunnerSession {
     this.draftRevision++;
     this.view = { ...this.view, draft: '' };
   }
-  async trackSubmissionOutput(instruction: string, command: boolean, deliver: () => Promise<SubmissionReceipt>) {
-    const { observation, presentationGeneration } = this.control.snapshot;
-    const mode = observation?.run_mode;
-    const track = command ? !this.control.sending && !this.control.commandUnresolved
-      : mode === 'task-run' || mode === 'subagent-run';
-    this.submissionOutput?.marker.dispose();
-    this.submissionOutput = undefined;
-    const buffer = this.terminal.buffer.active;
-    const marker = track && buffer.type === 'normal' ? this.terminal.registerMarker() : undefined;
-    const output: RunnerSession['submissionOutput'] = marker
-      ? { instruction, marker, firstLine: buffer.getLine(marker.line)?.translateToString(true),
-        generation: presentationGeneration } : undefined;
-    this.submissionOutput = output;
-    try {
-      const receipt = await deliver();
-      if (output && this.submissionOutput === output) {
-        output.receipt = receipt;
-        if (this.confirmSubmissionDiagnostic()) this.changed();
-      }
-      return receipt;
-    } finally {
-      if (!output?.receipt) marker?.dispose();
+  presentSubmission(receipt: SubmissionReceipt) {
+    if (!this.disposed && !this.presentationTransferred)
+      presentSubmission(this.presentation.notifications, this.control, receipt, this.view.name);
+  }
+
+  showDiagnostic(text: HubText) {
+    if (text && !this.disposed && !this.presentationTransferred) {
+      this.presentation.notifications.publish({}, { text });
+      this.changed();
     }
   }
 
-  hasSubmissionDiagnostic(receipt: SubmissionReceipt | undefined) {
-    return !!receipt && this.confirmedSubmissionOutput.has(receipt);
-  }
-  private confirmSubmissionDiagnostic() {
-    const output = this.submissionOutput;
-    if (!output?.receipt || output.marker.isDisposed || this.terminal.buffer.active.type !== 'normal') return false;
-    if (output.generation !== this.control.snapshot.presentationGeneration) {
-      output.marker.dispose();
-      this.submissionOutput = undefined;
-      return false;
-    }
-    const receipt = output.receipt;
-    const buffer = this.terminal.buffer.normal;
-    const rows = () => {
-      const start = output.marker.line;
-      const unchanged = output.firstLine === buffer.getLine(start)?.translateToString(true);
-      return submissionOutputRows(buffer, start + (unchanged ? 1 : 0));
-    };
-    if ('state' in receipt && receipt.state === 'completed' && receipt.result
-      && ['rejected', 'failure'].includes(receipt.result.state)) {
-      const result = receipt.result;
-      const ambiguous = this.control.snapshot.results.some(prior => prior.id < result.id
-        && prior.command.trim() === result.command.trim() && (prior.code === result.code
-          || ['queued', 'sending', 'pending-interaction', 'outcome-unknown'].includes(prior.state)));
-      if (ambiguous || result.command !== output.instruction || !hasCommandRejectionDiagnostic(rows(), result)) return false;
-    } else if (!this.hasWorkRejectionDiagnostic(receipt, output.instruction, rows)) return false;
-    this.confirmedSubmissionOutput.add(receipt);
-    this.presentation.notifications.remove(receipt);
-    output.marker.dispose();
-    this.submissionOutput = undefined;
-    return true;
-  }
-
-  private hasWorkRejectionDiagnostic(receipt: SubmissionReceipt, instruction: string,
-    rows: () => ReturnType<typeof submissionOutputRows>) {
-    const code = submissionRejectionCode(receipt);
-    if (!code) return false;
-    const card = instructionCardKey(instruction);
-    // Work history is scoped to the current tab presentation. A late diagnostic can
-    // match a repeat of the same card and code, even after intervening submissions.
-    const ambiguous = this.control.work.presentedAttempts.some(prior => {
-      if (prior === receipt || prior.notSent || !prior.instruction || this.confirmedSubmissionOutput.has(prior))
-        return false;
-      const priorCard = instructionCardKey(prior.instruction);
-      return (prior.uncertain || submissionRejectionCode(prior) === code)
-        && (priorCard.includes(card) || card.includes(priorCard));
-    });
-    return !ambiguous && hasSubmissionRejectionDiagnostic(rows(), instruction, code);
-  }
   private observeSubmission() {
     for (const [receipt, submission] of this.receipts) {
       const { selection, restore } = submission;
       const { state, detail } = this.submissionResult(receipt);
-      if (!this.hasSubmissionDiagnostic(receipt))
-        presentSubmission(this.presentation.notifications, receipt, detail, 'notSent' in receipt);
+      this.presentSubmission(receipt);
       if (state === 'pending' || state === 'unknown') {
         if (state === 'unknown' && this.view.detail === submission.detail && !same(detail, submission.detail)) {
           submission.detail = detail;
@@ -783,7 +716,7 @@ export class RunnerSession {
       this.view = { ...this.view, detail };
       selection?.finishSubmission(state === 'delivered');
       if (state === 'rejected' || state === 'not-sent') restore('brief' in receipt && receipt.staged,
-        submissionRejectionCode(receipt) === 'TARGET_BINDING_MISMATCH');
+        retainsRejectedDraft(receipt));
       else selection?.dispose();
     }
   }
@@ -878,7 +811,7 @@ export class RunnerSession {
     const { control } = this;
     let receipt: SubmissionReceipt;
     if (!selection) {
-      receipt = await this.trackSubmissionOutput(text, true, () => control.submitCommand(text));
+      receipt = await control.submitCommand(text);
     } else {
       const { observation, presentationGeneration } = control.snapshot;
       const context = destination ?? (observation && submissionDestination(observation));
@@ -892,13 +825,13 @@ export class RunnerSession {
         if (prepare && this.references.hasUncertainMutation)
           throw new HubError(msg('runtime.references.unresolved'));
       });
-      receipt = await (brief ? deliver() : this.trackSubmissionOutput(text, false, deliver));
+      receipt = await deliver();
     }
     const { detail } = this.submissionResult(receipt);
     this.receipts.set(receipt, { selection, restore, detail });
     this.update({ detail });
     this.observeSubmission();
-    if (this.confirmSubmissionDiagnostic()) this.changed();
+    this.changed();
   }
 
   private submissionResult(receipt: SubmissionReceipt) {
@@ -1035,7 +968,6 @@ export class RunnerSession {
     this.geometry?.dispose();
     this.parsed.dispose();
     this.processOutputStart?.dispose();
-    this.submissionOutput?.marker?.dispose();
   }
   dispose() {
     if (this.disposed) return this.cleanup ?? Promise.resolve();

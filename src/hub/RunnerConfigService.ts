@@ -118,21 +118,7 @@ export class RunnerConfigService {
   error: HubText = '';
   readonly applications: ConfigApplication[] = [];
   private confirmations = new WeakMap<ConfigApplication, (application: ConfigApplication) => void>();
-  private presentationOffset = 0;
-  private presentationReceiptOffset = 0;
-  private previousProgress: FeatureResult | undefined | null = null;
-  private previousPlan?: ConfigPlan;
-  get presentedApplications() { return this.applications.slice(this.presentationOffset); }
-  get presentedError() { return this.progress === this.previousProgress ? '' : this.error; }
-  get presentedProgress() { return this.progress === this.previousProgress ? undefined : this.progress; }
-  get presentedPlan() { return this.plan === this.previousPlan ? undefined : this.plan; }
-  get presentedRequests() { return [...this.receipts.values()].slice(this.presentationReceiptOffset); }
-  beginPresentation() {
-    this.presentationOffset = this.applications.length;
-    this.presentationReceiptOffset = this.receipts.size;
-    this.previousProgress = this.progress;
-    this.previousPlan = this.plan;
-  }
+  get loadingOptions() { return this.backgroundCollection; }
   private identity?: ConfigIdentity;
   private agentId?: string;
   get observedAgentId() { return this.agentId; }
@@ -349,7 +335,6 @@ export class RunnerConfigService {
     const current = this.observedAgentId;
     if (this.busy || this.uncertain || !current || !this.supports(action) || !this.transport.available()) return;
     if (action === 'select_provider' && agentId === current) return { confirmed: true, changed: false };
-    this.previousProgress = null;
     this.progress = undefined;
     this.error = '';
     this.activity = 'applying'; this.changed();
@@ -359,7 +344,7 @@ export class RunnerConfigService {
       const reply = receipt.reply;
       if (receipt.phase === 'completed' && record(reply) && reply.api_version === 1) {
         if (receipt.state === 'rejected' && !reply.outcome_unknown)
-          return { confirmed: false, code: receipt.code, reason: typeof reply.reason === 'string' ? reply.reason : undefined,
+          return { confirmed: false, receipt, code: receipt.code, reason: typeof reply.reason === 'string' ? reply.reason : undefined,
             confirmations: reply.interaction_owner === 'runner_terminal' && Array.isArray(reply.required_confirmations)
               ? reply.required_confirmations.filter((v): v is string => typeof v === 'string') : [] };
         if (receipt.state === 'accepted' && action === 'reserve_provider' && isProviderReservationReceipt(reply)
@@ -464,7 +449,6 @@ export class RunnerConfigService {
     } finally { if (!this.closed) this.activity = 'idle'; this.changed(); }
   }
   async inspect(account?: ConfigAccount, reuseOptions = false, refreshSettings = false) {
-    this.previousProgress = null;
     if (this.busy || this.closed) return;
     this.activity = account ? 'catalog' : 'inspecting';
     this.error = '';
@@ -732,7 +716,6 @@ export class RunnerConfigService {
   }
   async createPlan() {
     if (this.busy || this.closed) return;
-    this.previousProgress = null;
     this.progress = undefined;
     this.error = '';
     this.plan = undefined;

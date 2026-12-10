@@ -264,7 +264,7 @@ export function registerRunnerTabs({ test, expect, transport, configure, create,
     }
     await update(false, true, true);
     await expect(marker).toHaveClass('status-dot running');
-    await expect(page.locator('.hub-activity')).toContainText('DISPATCH_FAILED');
+    await expect(page.locator('.runner-output-diagnostic')).toContainText('DISPATCH_FAILED');
     const draft = page.locator('.runner-composer textarea');
     await draft.fill('/status'); await draft.press('Enter');
     await expect.poll(() => page.evaluate(() => window.__nativeFixture.commands.at(-1)?.command)).toBe('/status');

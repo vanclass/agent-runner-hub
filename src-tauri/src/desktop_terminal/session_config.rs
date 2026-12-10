@@ -27,6 +27,7 @@ pub struct SettingApplication {
 pub struct NextExecution { pub model: Model, pub service_tier: String }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct PostRunAction {
+    #[serde(skip_serializing_if = "Option::is_none")] pub presentation_disposition: Option<Value>,
     pub run_id: String, pub action_id: String, pub kind: String, pub run_phase: String,
     pub phase: String, pub terminal: bool, pub settlement: Option<Settlement>,
     #[serde(skip_serializing_if = "Option::is_none")] pub settings: Option<Desired>,
@@ -227,6 +228,7 @@ pub struct Inspection { pub api_version: u32, pub revision: String, pub options_
 pub struct Change { pub from: Value, pub to: Value }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Plan { pub api_version: u32, pub revision: String, pub desired: Desired,
+    #[serde(skip_serializing_if = "Option::is_none")] pub presentation_disposition: Option<Value>,
     pub changes: BTreeMap<String, Change>, pub steps: Vec<String>, pub atomic: bool, pub errors: Vec<String>,
     pub required_confirmations: Vec<String>, pub impact: BTreeMap<String, String>, pub plan_status: String,
     pub plan_id: Option<String>,
@@ -240,6 +242,7 @@ pub struct Continuation { pub operation: String, pub interaction_owner: String }
 pub enum Outcome { Success, Rejected, Cancelled, Failed, Unknown, NotAttempted }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Receipt { pub setting: String, pub outcome: Outcome, pub owner_status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub presentation_disposition: Option<Value>,
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     pub reserved_account: Option<Option<Account>>,
     pub reservation_changed: Option<bool>,
@@ -251,6 +254,7 @@ pub struct Receipt { pub setting: String, pub outcome: Outcome, pub owner_status
     #[serde(skip_serializing_if = "Option::is_none")] pub status: Option<String> }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Apply { pub api_version: u32, pub apply_status: String, pub atomic: bool, pub results: Vec<Receipt>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub presentation_disposition: Option<Value>,
     pub outcome_unknown: bool, pub inspection_unavailable: Option<bool>, pub current: Option<Settings>,
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     pub reserved_account: Option<Option<Account>>,
@@ -260,6 +264,7 @@ pub struct Apply { pub api_version: u32, pub apply_status: String, pub atomic: b
     pub revision: Option<String>, pub code: Option<String>, pub plan: Option<Plan> }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Failure { pub api_version: Option<u32>, pub code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub presentation_disposition: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")] pub actual_result: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")] pub recommended_next_action: Option<String> }
 #[derive(Clone, Debug, Serialize)]
@@ -282,6 +287,7 @@ pub struct Providers { pub api_version: u32, pub current_agent_id: String, pub p
     #[serde(flatten)] pub availability: ProviderAvailability }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct ProviderSelection { pub api_version: u32, pub current_agent_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")] pub presentation_disposition: Option<Value>,
     #[serde(flatten)] pub availability: ProviderAvailability,
     pub selection_outcome: Option<String>, pub reservation_outcome: Option<String>, pub reservation_changed: Option<bool>,
     pub changed: Option<bool>, pub code: Option<String>, pub required_confirmations: Option<Vec<String>>,

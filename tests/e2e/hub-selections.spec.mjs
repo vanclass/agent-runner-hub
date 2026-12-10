@@ -32,21 +32,21 @@ test('explicit confirmed settings persist without persisting Target or observed 
   expect(evidence).toEqual({ initial: { runMode: 'task-run' }, writes: [{ runMode: 'issue-run' }], modes: ['issue-run'] });
 });
 
-test('configuration receipts retain refusal across inspection and respect promotion baseline', async ({ page }) => {
+test('Hub Activity clears while a configuration refusal remains available by request ID', async ({ page }) => {
   await page.goto('/');
   const result = await page.evaluate(async () => {
     const { createConfigHarness } = await import('/tests/fixtures/sessionConfig.ts');
     const { hubActivityKey } = await import('/src/hub/HubActivity.tsx');
     const { service, fixture } = createConfigHarness();
     await service.inspect(); service.setDraft({ run_mode: 'issue-run' });
-    fixture.planStatus = 'invalid'; await service.createPlan(); await service.inspect();
-    const retained = hubActivityKey(undefined, service), receipts = service.presentedRequests.length;
-    service.beginPresentation();
-    return { retained, receipts, next: hubActivityKey(undefined, service), internal: !!service.getReceipt(fixture.features.results.find(r => r.operation === 'session_config.plan').id) };
+    fixture.planStatus = 'invalid'; await service.createPlan();
+    const id = fixture.features.results.find(r => r.operation === 'session_config.plan').id;
+    await service.inspect();
+    return { activity: hubActivityKey(service), receipt: service.getReceipt(id)?.reply?.plan_status };
   });
-  expect(result.retained).toBe('activity.rejected'); expect(result.receipts).toBeGreaterThan(0);
-  expect(result.next).toBeUndefined(); expect(result.internal).toBe(true);
+  expect(result).toEqual({ activity: undefined, receipt: 'invalid' });
 });
+
 test('Hub Activity keeps one line and leaves unchanged announcements untouched', async ({ page }) => {
   await page.goto('/');
   const result = await page.evaluate(async () => {
@@ -55,25 +55,25 @@ test('Hub Activity keeps one line and leaves unchanged announcements untouched',
     const { default: { createRoot } } = await import(resources.find(url => /\/react-dom_client\.js\?/.test(url)));
     const { HubActivity } = await import('/src/hub/HubActivity.tsx');
     const host = document.createElement('div'); host.className = 'workspace'; host.style.width = '220px'; document.body.append(host);
-    const root = createRoot(host), props = { selections: { loadingOptions: true } };
+    const root = createRoot(host), props = { config: { loadingOptions: true } };
     const render = async p => { root.render(React.createElement(HubActivity, p)); await new Promise(r => setTimeout(r, 30)); };
     await render(props);
     const line = host.firstElementChild, height = line.getBoundingClientRect().height;
     const observer = new MutationObserver(() => {}); observer.observe(line, { subtree: true, childList: true, characterData: true });
     await render(props); const unchanged = observer.takeRecords().length;
-    await render({ selections: { detail: 'RAW_DIAGNOSTIC_CODE' } });
-    const failure = line.textContent, stableHeight = line.getBoundingClientRect().height === height;
-    await render({ changeActive: true, communication: 'Runner communication failed.' });
-    const communication = line.textContent;
+    await render({ config: { activity: 'idle', busy: false } });
+    const settled = line.textContent, stableHeight = line.getBoundingClientRect().height === height;
+    await render({ changeActive: true });
+    const progress = line.textContent;
     await render({ entryStatus: 'Brief staged.' });
     const entryStatus = line.textContent;
     const wrap = getComputedStyle(line).whiteSpace;
     await render({}); const idle = line.textContent, idleHeight = line.getBoundingClientRect().height;
     observer.disconnect(); root.unmount(); host.remove();
-    return { unchanged, failure, communication, entryStatus, stableHeight, wrap, idle, height, idleHeight };
+    return { unchanged, settled, progress, entryStatus, stableHeight, wrap, idle, height, idleHeight };
   });
-  expect(result).toEqual({ unchanged: 0, failure: 'Hub Could not inspect Runner settings.', stableHeight: true,
-    communication: 'Hub Runner communication failed.', entryStatus: 'Hub Brief staged.',
+  expect(result).toEqual({ unchanged: 0, settled: '', stableHeight: true,
+    progress: 'Hub Processing the settings change…', entryStatus: 'Hub Brief staged.',
     wrap: 'nowrap', idle: '', height: 22, idleHeight: 22 });
 });
 test('Hub Activity sentence follows both composer insets across responsive widths and locales', async ({ page }) => {
@@ -96,10 +96,7 @@ test('Hub Activity sentence follows both composer insets across responsive width
         const render = async props => { root.render(React.createElement(HubActivity, props)); await new Promise(r => setTimeout(r, 30)); };
         for (const language of ['en', 'ko']) {
           initializeHubLanguage(language);
-          await render({ config: { presentedApplications: [{
-            receipt: {}, plan: { desired: {}, steps: [] }, result: { apply_status: 'applied', results: [] },
-            verification: 'verified',
-          }] } });
+          await render({ changeActive: true });
           const line = mount.firstElementChild, message = line.firstElementChild;
           results.push({ language, text: line.textContent, aligned: message.getBoundingClientRect().left === composer.querySelector('.composer').getBoundingClientRect().left,
             readable: message.scrollWidth <= message.clientWidth, height: line.getBoundingClientRect().height });
@@ -111,38 +108,10 @@ test('Hub Activity sentence follows both composer insets across responsive width
       initializeHubLanguage('en'); return results;
     });
     for (const row of result) expect(row).toEqual({ language: row.language,
-      text: row.language === 'ko' ? 'Hub 설정 적용을 확인했습니다.' : 'Hub Settings application verified.', aligned: true, readable: true, height: 22 });
+      text: row.language === 'ko' ? 'Hub 설정 변경을 처리하는 중…' : 'Hub Processing the settings change…', aligned: true, readable: true, height: 22 });
   }
 });
 
-test('Hub Activity projects every category without diagnostics or admission success', async ({ page }) => {
-  await page.goto('/');
-  const result = await page.evaluate(async () => {
-    const { hubActivityKey: key } = await import('/src/hub/HubActivity.tsx');
-    const base = { busy: false, activity: 'idle', presentedApplications: [], presentedError: '' };
-    const active = Object.fromEntries(['inspecting', 'catalog', 'planning', 'applying', 'verifying'].map(activity =>
-      [activity, key(undefined, { ...base, busy: true, activity }) ?? null]));
-    const requests = ['sending', 'queued', 'pending-interaction'].map(state =>
-      key(undefined, { ...base, busy: true, activity: 'applying', presentedProgress: { state } }, true));
-    const application = (receipt, result, verification = 'verified') => key({ detail: 'RAW_DIAGNOSTIC' },
-      { ...base, presentedApplications: [{ receipt, plan: { desired: {}, steps: [] }, result, verification }] });
-    return { active, requests, idle: key(), options: key({ loadingOptions: true }),
-      outcomes: ['not-sent', 'rejected', 'failure'].map(state => application({ state })),
-      unknown: application({}, undefined, 'unknown'), partial: application({}, { apply_status: 'partial' }, 'unavailable'),
-      unavailable: application({}, { apply_status: 'applied' }, 'unavailable'),
-      reservation: application({}, { apply_status: 'applied', results: [{ reservation_outcome: 'registered' }] }),
-      success: application({}, { apply_status: 'applied' }), accepted: application({ state: 'accepted' }),
-      errors: ['chooseTarget', 'incomplete', 'unsupported', 'requestFailed'].map(k => key({ detail: { key: 'config.' + k } })) };
-  });
-  expect(result.active).toEqual({ inspecting: 'activity.options', catalog: 'activity.options',
-    planning: null, applying: null, verifying: null });
-  expect(result.requests).toEqual(['activity.changing', 'activity.changing', 'activity.changing']);
-  expect(result).toMatchObject({ options: 'activity.options', outcomes: ['activity.notSent', 'activity.rejected', 'activity.failure'],
-    unknown: 'activity.unknown', partial: 'activity.partial', unavailable: 'activity.finalUnavailable',
-    success: 'activity.success', reservation: 'activity.reserved', accepted: 'activity.finalUnavailable' });
-  expect(result.idle).toBeUndefined();
-  expect(result.errors).toEqual(['chooseTarget', 'incomplete', 'unsupported', 'inspectionFailed'].map(k => 'activity.' + k));
-});
 test('Hub preference projection rejects sensitive per-tab runtime fields', async ({ page }) => {
   await page.goto('/');
   const result = await page.evaluate(() => import('/src/hub/preferences.ts').then(({ HubPreferences }) => {

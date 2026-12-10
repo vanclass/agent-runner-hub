@@ -104,7 +104,7 @@ export function registerSessionConfigUI({ test, expect, transport, configure }) 
         if (step && !step.code) {
           step.code = code;
           if (published) {
-            step.owner_status = 'FAILED';
+            step.presentation_disposition = 'runner_published';
             fixture.emit('pty-1', 'Model change failed: ' + code + '\r\n');
           }
         }
@@ -112,11 +112,13 @@ export function registerSessionConfigUI({ test, expect, transport, configure }) 
       };
     }, { published, code });
     await chooseQuick(page, 'Model', 'm2');
-    await expect(page.locator('.hub-activity')).toContainText('Settings processing failed.');
+    await expect(page.locator('.hub-activity')).toBeEmpty();
     if (published) {
       await expect(page.locator('.xterm-rows')).toContainText(code);
       await expect(page.locator('.runner-quick-settings')).toHaveAttribute('aria-busy', 'false');
-    } else await expect(page.locator('.quick-feedback')).toContainText(code);
+      await expect(page.locator('.runner-output-diagnostic').filter({ hasText: code })).toHaveCount(0);
+    } else await expect(page.locator('.runner-output-diagnostic')).toContainText(code);
+    await expect(page.locator('.quick-feedback')).toHaveCount(0);
   });
   test('Quick Settings remain openable during the first catalog read', async ({ page }) => {
     await open(page, { quick: true, startupConfig: { 'pty-1': { holdOperation: 'session_config.inspect' } } });
@@ -217,7 +219,8 @@ export function registerSessionConfigUI({ test, expect, transport, configure }) 
       await f.publish('pty-1', true);
     });
     await expect(trigger).toHaveAttribute('aria-description', 'Reserved: Issue Run');
-    await expect(page.getByText('Runner recorded the reservation.')).toBeVisible();
+    await expect(page.locator('.quick-feedback')).toHaveCount(0);
+    await expect(page.locator('.hub-activity')).toBeEmpty();
     const savedMode = () => page.evaluate(() => Object.values(
       JSON.parse(localStorage.getItem('agent-runner-hub.preferences.v1'))?.runnerSelections ?? {},
     )[0]?.runMode);
@@ -232,8 +235,39 @@ export function registerSessionConfigUI({ test, expect, transport, configure }) 
       await f.publish('pty-1', true);
     });
     await expect(trigger).toHaveAccessibleName('Run Mode · Issue Run');
-    await expect(page.getByText('Run Mode reservation applied.')).toBeVisible();
+    await expect(page.locator('.quick-feedback')).toHaveCount(0);
+    await expect(page.locator('.hub-activity')).toBeEmpty();
     await expect.poll(savedMode).toBe('issue-run');
+  });
+
+  test('Late settlement publication retires only the matched reservation failure', async ({ page }) => {
+    await open(page, { quick: true });
+    const publish = late => page.evaluate(async late => {
+      const f = window.__nativeFixture, c = f.sessions.get('pty-1').feature.config;
+      if (!late) {
+        const configuration = c.configuration.bind(c);
+        c.configuration = () => ({ ...configuration(), post_run_actions: c.actions });
+        c.actions = [
+          { run_id: 'run', action_id: 'account', kind: 'account_change', phase: 'failed',
+            run_phase: 'released', terminal: true, settlement: { outcome: 'failed', evidence: 'ACCOUNT_FAILED' } },
+          { run_id: 'run', action_id: 'provider', kind: 'provider_change', phase: 'failed',
+            run_phase: 'released', terminal: true, settlement: { outcome: 'uncertain', evidence: 'PROVIDER_UNCONFIRMED' },
+            presentation_disposition: 'runner_published' },
+        ];
+      } else c.actions[0].presentation_disposition = 'runner_published';
+      await f.publish('pty-1', true);
+    }, late);
+    const notices = page.locator('.runner-output-diagnostic');
+    const account = notices.filter({ hasText: 'ACCOUNT_FAILED' });
+    const provider = notices.filter({ hasText: 'PROVIDER_UNCONFIRMED' });
+    await publish(false);
+    await expect(account).toBeVisible();
+    await expect(provider).toBeVisible();
+    await publish(true);
+    await expect(account).toHaveCount(0);
+    await expect(provider).toBeVisible();
+    await expect(page.locator('.quick-feedback')).toHaveCount(0);
+    await expect(page.locator('.hub-activity')).toBeEmpty();
   });
 
   test('Account reservation retains the current account until Runner switches it', async ({ page }) => {
@@ -243,6 +277,16 @@ export function registerSessionConfigUI({ test, expect, transport, configure }) 
       s.control.observation.execution.owned_execution_alive = true;
       Object.assign(s.feature.config, { reservationAvailable: true, reservedAccount: s.feature.config.accounts[1] });
       s.feature.config.availability.account = false;
+      const config = s.feature.config, changed = config.changed;
+      config.changed = () => {
+        const result = config.features.results.findLast(r => r.operation === 'session_config.apply' && r.phase === 'completed');
+        const step = result?.reply?.results[0];
+        if (step?.setting === 'account' && step.reservation_changed && !step.presentation_disposition) {
+          step.presentation_disposition = 'runner_published';
+          f.emit('pty-1', step.reserved_account ? 'Account reservation registered.\r\n' : 'Account reservation cancelled.\r\n');
+        }
+        changed();
+      };
       await f.publish('pty-1');
     });
     const trigger = quickField(page, 'Account');
@@ -253,7 +297,11 @@ export function registerSessionConfigUI({ test, expect, transport, configure }) 
     await expect(menu.getByRole('button', { name: 'first', exact: true })).toHaveAttribute('aria-current', 'true');
     await menu.getByRole('button', { name: 'second Reserved', exact: true }).click();
     await pick('third');
+    await expect(page.locator('.xterm-rows')).toContainText('Account reservation registered.');
     await pick('first');
+    await expect(page.locator('.xterm-rows')).toContainText('Account reservation cancelled.');
+    await expect(page.locator('.quick-feedback')).toHaveCount(0);
+    await expect(page.locator('.hub-activity')).toBeEmpty();
     await pick('second');
     await expect(trigger).toHaveAccessibleName('Account · first');
     const savedAccounts = await page.evaluate(() => Object.values(
@@ -269,7 +317,8 @@ export function registerSessionConfigUI({ test, expect, transport, configure }) 
       await f.publish('pty-1');
     });
     await expect(trigger).toHaveText('second');
-    await trigger.click();
+    await expect(page.locator('.runner-quick-settings')).toHaveAttribute('aria-busy', 'false');
+    if (await trigger.getAttribute('aria-expanded') !== 'true') await trigger.click();
     await expect(menu.locator('.quick-heading')).toHaveText('Account');
     await expect(menu.getByRole('button', { name: 'second', exact: true })).toHaveAttribute('aria-current', 'true');
     await expect(menu.getByText('Reserved', { exact: true })).toHaveCount(0);

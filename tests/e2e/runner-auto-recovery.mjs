@@ -160,6 +160,7 @@ export function registerAutoRecovery({ test, expect, transport }) {
     await expect(toggle).toHaveAttribute('aria-expanded', 'false');
     await expect(dismiss).toHaveCount(0);
     const collapsedChevron = await chevron.boundingBox();
+    const collapsedHeight = (await header.boundingBox()).height;
     expect((await connection.boundingBox()).y).toBeLessThan(collapsedChevron.y);
     await capture('termination-collapsed');
     await toggle.click();
@@ -169,7 +170,7 @@ export function registerAutoRecovery({ test, expect, transport }) {
     expect(await chevron.boundingBox()).toEqual(collapsedChevron);
     const dismissBox = await dismiss.boundingBox();
     expect(dismissBox.x + dismissBox.width).toBeLessThan(collapsedChevron.x);
-    expect((await header.boundingBox()).height).toBe(40);
+    expect((await header.boundingBox()).height).toBe(collapsedHeight);
     await capture('termination-expanded');
     for (let cycle = 0; cycle < 2; cycle++) {
       await chevron.click();
@@ -178,7 +179,7 @@ export function registerAutoRecovery({ test, expect, transport }) {
       await expect(retainedOutput(page)).toHaveCount(0);
       await expect.poll(async () => (await terminal(page))?.full).toContain('Original output from Runner');
       expect(await chevron.boundingBox()).toEqual(collapsedChevron);
-      expect((await header.boundingBox()).height).toBe(40);
+      expect((await header.boundingBox()).height).toBe(collapsedHeight);
       await toggle.locator('span').first().click();
       await expect(dismiss).toBeVisible();
       await expect(retainedOutput(page)).toContainText('Original output from Runner');

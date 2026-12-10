@@ -122,7 +122,10 @@ fn reservation_observation_and_receipt_preserve_current_account_and_null_cancell
     let mut raw = observation();
     raw["session_config"] = json!({"current_account":account,"reserved_account":reserved,
         "reserved_provider":"claude","provider_reservation_available":true,
-        "availability":{"account":false,"model":true},"account_reservation_available":true});
+        "availability":{"account":false,"model":true},"account_reservation_available":true,
+        "post_run_actions":[{"run_id":"run","action_id":"account","kind":"account_change","run_phase":"released",
+            "phase":"failed","terminal":true,"settlement":{"outcome":"failed","evidence":"ACCOUNT_FAILED"},
+            "presentation_disposition":"runner_published"}]});
     let view: Observation = serde_json::from_value(raw.clone()).unwrap();
     assert_eq!(serde_json::to_value(view).unwrap()["session_config"], raw["session_config"]);
 
@@ -130,14 +133,16 @@ fn reservation_observation_and_receipt_preserve_current_account_and_null_cancell
         revision:"a".repeat(64), plan_id:"b".repeat(64) };
     for pending in [reserved, Value::Null] {
         let reply = json!({"status":"accepted","api_version":1,"apply_status":"applied","atomic":false,
-            "outcome_unknown":false,"reserved_account":pending,
+            "outcome_unknown":false,"reserved_account":pending,"presentation_disposition":"future_value",
             "results":[{"setting":"account","outcome":"success","owner_status":"SUCCESS",
-                "reserved_account":pending,"reservation_changed":true}]});
+                "reserved_account":pending,"reservation_changed":true,"presentation_disposition":"runner_published"}]});
         let view = serde_json::to_value(request.response(&reply).unwrap()).unwrap();
         assert_eq!(view["reserved_account"], pending);
         assert!(view["results"][0].as_object().unwrap().contains_key("reserved_account"));
         assert_eq!(view["results"][0]["reserved_account"], pending);
         assert_eq!(view["results"][0]["reservation_changed"], true);
+        assert_eq!(view["results"][0]["presentation_disposition"], "runner_published");
+        assert_eq!(view["presentation_disposition"], "future_value");
         assert_eq!(view["results"][0]["committed"], Value::Null);
     }
 }

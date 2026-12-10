@@ -94,6 +94,8 @@ pub struct ResultView {
     pub id: u64, pub feature: String, pub operation: String, pub state: String,
     pub admission: String, pub phase: Option<String>, pub code: Option<String>,
     pub reply: Option<Response>,
+    #[serde(rename = "presentation_disposition", skip_serializing_if = "Option::is_none")]
+    pub presentation_disposition: Option<Value>,
 }
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -152,7 +154,8 @@ impl Features {
             || (r.operation == "workload.detach" && request.operation() == "workload.detach.inspect")
             || !matches!(r.state.as_str(), "accepted" | "rejected" | "failure"));
         self.results.push(ResultView { id, feature: request.name().into(), operation: request.operation().into(),
-            state: "sending".into(), admission: "unconfirmed".into(), phase: None, code: None, reply: None });
+            state: "sending".into(), admission: "unconfirmed".into(), phase: None, code: None, reply: None,
+            presentation_disposition: None });
     }
     pub fn response(&mut self, id: u64, request: &Request, state: &str, finished: bool, packet: &Value) -> Result<(), &'static str> {
         let result = self.results.iter_mut().find(|r| r.id == id).ok_or("Missing feature request")?;
@@ -163,6 +166,7 @@ impl Features {
         } else if finished { result.admission = "rejected".into(); }
         result.code = super::result_code(packet);
         if finished {
+            result.presentation_disposition = packet.get("presentation_disposition").cloned();
             match request.response(packet, id) {
                 Ok(reply) => {
                     if request.operation() == "workload.detach"

@@ -5,7 +5,7 @@ import type { RunnerControl, RunnerObservation, CommandAttempt } from './runnerC
 import type { BriefResult } from './RunnerBrief';
 import type { RunnerTypedRun } from './RunnerTypedRun';
 import type { RunnerReferenceSelection } from './referenceSelection';
-import type { IBuffer, IBufferCell, IBufferLine } from '@xterm/xterm';
+import { same } from './runnerConfigContract';
 
 
 export type SubmissionReceipt = WorkAttempt | BriefResult | CommandAttempt
@@ -27,198 +27,53 @@ export async function submitInstruction(control: RunnerControl, text: string, br
   return receipt;
 }
 
-const taskRejections = new Map<string, { operation: string; action: string | RegExp }>([
-  ['TARGET_MALFORMED', { operation: 'parse_target_block', action: /.+[.。]$/ }],
-  ['TARGET_BINDING_MISMATCH', {
-    operation: 'validate_target_binding', action: /.*\/target.*\/clear.*[.。]$/,
-  }],
-  ['TARGET_REQUIRED', { operation: 'resolve_prompt_target', action: /.*Target.*[.。]$/ }],
-  ['CODEX_PROFILE_MISSING', {
-    operation: 'resolve_named_codex_profile',
-    action: 'Use /account Add or Select to configure an existing runtime Codex profile.',
-  }],
-  ['CODEX_PROFILE_ROOT_INVALID', {
-    operation: 'discover_codex_profiles',
-    action: 'Fix the codex profile root path and rerun the runner.',
-  }],
-  ['CODEX_PROFILE_NAME_CASE_COLLISION', {
-    operation: 'discover_codex_profiles',
-    action: 'Rename or remove one of the conflicting local profile directories, then rerun the runner.',
-  }],
-]);
 
-export function submissionRejectionCode(receipt: SubmissionReceipt) {
-  if (!('notSent' in receipt) || receipt.notSent || receipt.uncertain) return;
+export function runnerOwnsPresentation(disposition: unknown) {
+  return disposition === 'runner_published' || disposition === 'silent';
+}
+
+// Draft retention is independent of where the rejection is presented.
+export function retainsRejectedDraft(receipt: SubmissionReceipt) {
+  if (!('notSent' in receipt) || receipt.notSent || receipt.uncertain) return false;
   const { submission, work } = receipt;
-  if (submission?.phase === 'completed' && submission.state === 'accepted'
+  return submission?.phase === 'completed' && submission.state === 'accepted'
     && work?.origin === 'api' && work.submission_request_id === submission.id
-    && work.owner === 'input_admission'
-    && work.admission === 'rejected' && work.state === 'rejected' && work.terminal
-    && work.work_id === null && work.started_event_id === 0) {
-    if (work.run_mode === 'task-run' && taskRejections.has(work.code)) return work.code;
-    if (work.run_mode === 'subagent-run' && (work.code === 'TARGET_BINDING_REQUIRED'
-      || work.code === 'SUBAGENT_RUN_REPORT_REQUIRED'
-      || work.code === 'SUBAGENT_RUN_SELECT_ROLE_OR_NEW_SESSION')) return work.code;
+    && work.owner === 'input_admission' && work.admission === 'rejected' && work.state === 'rejected'
+    && work.terminal && work.run_mode === 'task-run' && work.work_id === null
+    && work.started_event_id === 0 && work.code === 'TARGET_BINDING_MISMATCH';
+}
+
+function submissionDisposition(control: RunnerControl, receipt: SubmissionReceipt) {
+  if ('brief' in receipt) {
+    const request = receipt.runRequest ?? receipt.stagingRequest;
+    if (request?.state !== 'submitted' || request.generation !== control.snapshot.features?.generation) return;
+    const original = receipt.initiation;
+    const latest = control.typedRun.observation(request.id);
+    if (original) return latest && latest.initiation_status === original.initiation_status
+      && latest.owner_status === original.owner_status && latest.code === original.code
+      ? latest.presentation_disposition : original.presentation_disposition;
+    return control.snapshot.features?.results.find(result => result.id === request.id)?.presentation_disposition;
   }
-}
-
-export const instructionCardKey = (instruction: string) => instruction.replace(/\s/g, '');
-
-type TerminalRow = { text: string; submitted: boolean; firstRgb?: number; lastRgb?: number };
-
-// Runner's submitted-input frame uses the runner-submitted-card semantic style.
-function submittedCell(cell: IBufferCell | undefined) {
-  return cell?.isBgRGB() && cell.getBgColor() === 0x303030
-    && cell.isFgRGB() && cell.getFgColor() === 0xffffff;
-}
-
-function terminalRow(line: IBufferLine, cell: IBufferCell): TerminalRow {
-  const text = line.translateToString(true);
-  if (!text.trim()) return { text, submitted: false };
-  const row: TerminalRow = { text, submitted: true };
-  let first = true;
-  for (let column = 0; column < line.length; column++) {
-    const current = line.getCell(column, cell);
-    if (!current?.getChars().trim()) continue;
-    const rgb = current.isFgRGB() ? current.getFgColor() : undefined;
-    if (first) row.firstRgb = rgb;
-    first = false;
-    row.lastRgb = rgb;
-    row.submitted &&= !!submittedCell(current);
-  }
-  return row;
-}
-
-export function submissionOutputRows(buffer: IBuffer, start: number): TerminalRow[] {
-  const rows: TerminalRow[] = [];
-  const cell = buffer.getNullCell();
-  for (let index = start; index <= buffer.baseY + buffer.cursorY; index++) {
-    const line = buffer.getLine(index);
-    if (!line) continue;
-    const row = terminalRow(line, cell);
-    const prior = rows.at(-1);
-    if (line.isWrapped && prior) {
-      if (!prior.text.trim()) prior.firstRgb = row.firstRgb;
-      prior.text += row.text;
-      if (row.text.trim()) {
-        prior.submitted &&= row.submitted;
-        prior.lastRgb = row.lastRgb;
-      }
-    } else rows.push({ ...row, submitted: row.submitted && !line.isWrapped });
-  }
-  return rows;
-}
-
-// These Runner routes publish complete localized console lines outside the submitted card.
-const subagentGuidance = {
-  TARGET_BINDING_REQUIRED: [
-    'No Target selected. Use /target, then submit your instruction again. Your input is retained.',
-    'Target이 선택되지 않았습니다. /target으로 선택한 뒤 지시를 다시 제출하세요. 입력은 보존됩니다.',
-  ],
-  SUBAGENT_RUN_REPORT_REQUIRED: [
-    'Select a Project report with /handoff.',
-    '/handoff로 프로젝트 보고서를 선택하세요.',
-  ],
-  SUBAGENT_RUN_SELECT_ROLE_OR_NEW_SESSION: [
-    'Subagent Run could not proceed (SUBAGENT_RUN_SELECT_ROLE_OR_NEW_SESSION). Your input is retained. Use /run for a new session after a settled failure; an unverified session requires evidence inspection.',
-    'Subagent Run을 진행할 수 없습니다(SUBAGENT_RUN_SELECT_ROLE_OR_NEW_SESSION). 입력은 보존됩니다. 실패가 확정된 뒤 /run으로 새 세션을 시작하세요. 미검증 세션은 증거 확인이 필요합니다.',
-  ],
-};
-
-function consoleGuidanceCount(rows: string[], expected: string[]) {
-  const messages = expected.map(instructionCardKey);
-  return rows.filter((first, start) => first && messages.some(message => {
-    // Runner may physically wrap the console message before xterm receives it.
-    let text = first;
-    for (let index = start + 1; text.length < message.length && message.startsWith(text)
-      && rows[index]; index++) text += rows[index];
-    return text === message;
-  })).length;
-}
-
-function rejectionTree(rows: TerminalRow[], start: number) {
-  const branches: string[] = [];
-  for (let index = start; index < rows.length;) {
-    const field = rows[index++];
-    if (!/^[\u251c\u2514]/.test(field.text)) break;
-    let text = field.text;
-    let endRgb = field.lastRgb;
-    // Runner can publish a physical CRLF within a styled tree field. Continue
-    // through the same span, stopping at another tree marker or output boundary.
-    while (index < rows.length && endRgb !== undefined) {
-      const next = rows[index];
-      if (!next.text || /^[\u2022\u251c\u2514]/.test(next.text) || next.firstRgb !== endRgb) break;
-      text += next.text;
-      endRgb = next.lastRgb;
-      index++;
+  if ('notSent' in receipt) return receipt.work
+    ? receipt.work.presentation_disposition : receipt.submission?.presentation_disposition;
+  if ('state' in receipt) {
+    const { admission: request, result: original } = receipt;
+    if (original && request.state === 'submitted' && request.generation === control.snapshot.features?.generation) {
+      const latest = control.snapshot.results.find(result => result.id === request.id);
+      if (latest?.state === original.state && latest.phase === original.phase
+        && latest.code === original.code && latest.ownerStatus === original.ownerStatus)
+        return latest.presentation_disposition;
     }
-    if (text.startsWith('\u2514')) return { branches, action: text };
-    branches.push(text);
+    return original?.presentation_disposition;
   }
-  return { branches, action: '' };
-}
-
-export function hasCommandRejectionDiagnostic(lines: TerminalRow[], result: { code?: string; command: string }) {
-  const { code, command } = result;
-  if (code !== 'UNKNOWN_SLASH_BLOCKED_BY_STATE' && code !== 'RUNNER_COMMAND_USAGE_INVALID'
-    && code !== 'COMMAND_NOT_ALLOWED_IN_STATE') return false;
-  // The last row is still at the cursor. Wait for the action line to finish.
-  const rows = lines.slice(0, -1).map(row => ({ ...row, text: row.submitted ? '' : row.text.trim() }));
-  const matches: boolean[] = [];
-  for (let index = 0; index < rows.length; index++) {
-    if (!/^\u2022\s*(?:Input rejected|입력 거부됨)$/.test(rows[index].text)) continue;
-    const { branches, action } = rejectionTree(rows, index + 1);
-    if (!branches.some(row => /^\u251c\s*(?:Code|코드):\s*([A-Z_]+)$/.exec(row)?.[1] === code)) continue;
-    if (branches.some(row => /^\u251c\s*(?:Input|입력):/.test(row)
-      && row.slice(row.indexOf(':') + 1).trim() === command.trim())) {
-      matches.push(/^\u2514\s*(?:Action|조치):\s*\S/.test(action));
-    }
+  const request = receipt.admission;
+  if (request?.state === 'submitted' && request.generation === control.snapshot.features?.generation
+    && receipt.settlement?.state === 'rejected') {
+    const latest = control.snapshot.features?.results.find(result => result.id === request.id
+      && result.feature === 'run' && result.operation === 'run.invoke');
+    if (latest?.state === 'rejected' || latest?.state === 'failure') return latest.presentation_disposition;
   }
-  return matches.length === 1 && matches[0];
-}
-
-export function hasSubmissionRejectionDiagnostic(lines: TerminalRow[], instruction: string,
-  code: NonNullable<ReturnType<typeof submissionRejectionCode>>) {
-  const card = instruction.trim().split(/\r\n?|\n/).map(instructionCardKey).join('\n');
-  const matchingEnds: number[] = [];
-  for (let start = 0; start < lines.length;) {
-    if (!lines[start].submitted) {
-      start++;
-      continue;
-    }
-    let end = start + 1;
-    while (end < lines.length && (lines[end].submitted || !lines[end].text.trim())) end++;
-    const text = lines.slice(start, end).map(row => instructionCardKey(row.text)).join('\n');
-    if (text.trim() === card) matchingEnds.push(end);
-    start = end;
-  }
-  if (matchingEnds.length !== 1) return false;
-  const start = matchingEnds[0];
-  let end = start;
-  while (end < lines.length && !lines[end].submitted) end++;
-  const rows = lines.slice(start, end).map(row => ({ ...row, text: instructionCardKey(row.text) }));
-  if (code in subagentGuidance) {
-    return consoleGuidanceCount(rows.map(row => row.text), subagentGuidance[code as keyof typeof subagentGuidance]) === 1;
-  }
-  const expected = taskRejections.get(code);
-  if (!expected) return false;
-  const diagnostics: boolean[] = [];
-  for (let index = 0; index < rows.length; index++) {
-    if (!rows[index].text.startsWith('\u2022')) continue;
-    const { branches, action } = rejectionTree(rows, index + 1);
-    const reported = branches
-      .map(row => /^\u251c[^:]+:([A-Z_]+)$/.exec(row)?.[1])
-      .filter(value => value !== undefined && taskRejections.has(value));
-    if (!reported.length) continue;
-    const guidance = /^\u2514[^:]+:(.+)$/.exec(action)?.[1];
-    const completeAction = guidance !== undefined && (typeof expected.action === 'string'
-      ? guidance === instructionCardKey(expected.action)
-      : expected.action.test(guidance));
-    diagnostics.push(reported.length === 1 && reported[0] === code
-      && branches.some(row => /^\u251c[^:]+:/.test(row) && row.endsWith(':' + expected.operation))
-      && completeAction);
-  }
-  return diagnostics.length === 1 && diagnostics[0];
+  return receipt.presentationDisposition;
 }
 
 export function submissionOutcome(control: RunnerControl, receipt: SubmissionReceipt, name: string) {
@@ -264,26 +119,40 @@ export function submissionOutcome(control: RunnerControl, receipt: SubmissionRec
     ? msg('interaction.runDelivered') : result.detail };
 }
 
-/** One FIFO per composer owner. Items can settle later in their feature owners. */
-export function presentSubmission(notifications: RunnerStatusNotifications, source: object,
-  detail: HubText | undefined, uncertainInput = false) {
-  if (typeof detail === 'object') {
-    if (detail.key === 'work.rejected') {
-      notifications.publish(source, { text: msg('lifecycle.submissionRejected', { code: detail.values?.code }) });
-      return;
-    }
-    if (['lifecycle.submissionBlocked', 'lifecycle.submissionResult', 'work.inputRejected',
-      'runtime.session.deliveryFailure'].includes(detail.key)) {
-      notifications.publish(source, { text: detail });
-      return;
-    }
-    if (uncertainInput && detail.key === 'work.retained' && detail.values?.state === 'unknown') {
-      notifications.publish(source, { text: msg('lifecycle.submissionUnverified'), tone: 'warning' }, true);
-      return;
-    }
-  }
-  notifications.remove(source);
+function workOutcome(work: WorkAttempt['work']) {
+  if (!work) return;
+  const { event_id, presentation_disposition, ...outcome } = work;
+  return outcome;
 }
+
+export function presentSubmission(notifications: RunnerStatusNotifications, control: RunnerControl,
+  receipt: SubmissionReceipt, name: string) {
+  const { state, detail } = submissionOutcome(control, receipt, name);
+  if (state === 'rejected') {
+    const original = 'notSent' in receipt ? workOutcome(receipt.work) : undefined;
+    const redundant = () => (!('notSent' in receipt) || same(original, workOutcome(receipt.work)))
+      && runnerOwnsPresentation(submissionDisposition(control, receipt));
+    if (redundant()) notifications.remove(receipt);
+    else notifications.publish(receipt, {
+      text: ('notSent' in receipt || 'state' in receipt) && typeof detail === 'object' && detail.key === 'work.rejected'
+        ? msg('lifecycle.submissionRejected', { code: detail.values?.code }) : msg('lifecycle.submissionResult', { detail }),
+    }, undefined, redundant);
+  } else if (state === 'not-sent') {
+    const reason = 'notSent' in receipt ? receipt.submission?.code || msg('runtime.session.inputUnavailable') : detail;
+    notifications.publish(receipt, { text: 'notSent' in receipt
+      ? msg('lifecycle.submissionBlocked', { reason }) : msg('lifecycle.submissionResult', { detail }) });
+  } else if (state === 'unknown') {
+    const code = 'notSent' in receipt && !runnerOwnsPresentation(submissionDisposition(control, receipt))
+      ? receipt.work?.code || receipt.status?.code || receipt.submission?.code : undefined;
+    notifications.publish(receipt, {
+      text: 'notSent' in receipt ? msg('lifecycle.submissionUnverified') : msg('lifecycle.submissionResult', { detail }),
+      status: code || undefined,
+      tone: 'warning',
+    }, true);
+  } else notifications.remove(receipt);
+}
+
+/** One FIFO per composer owner. Items can settle later in their feature owners. */
 
 export class SubmissionQueue {
   private tail?: Promise<void>;

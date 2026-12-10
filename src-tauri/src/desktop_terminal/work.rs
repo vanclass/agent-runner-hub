@@ -91,6 +91,7 @@ pub struct Observation {
     pub run_mode: String, pub state: String, pub admission: String,
     pub work_id: Option<WorkIdentity>, pub execution_id: String, pub event_id: u64, pub started_event_id: u64,
     pub terminal: bool, pub outcome: String, pub code: String, pub owner: String, pub owner_revision: u64,
+    #[serde(skip_serializing_if = "Option::is_none")] pub presentation_disposition: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")] pub result: Option<Value>,
 }
 fn identifier(value: &str) -> bool {
@@ -158,6 +159,7 @@ impl Observation {
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Response {
+    #[serde(skip_serializing_if = "Option::is_none")] pub presentation_disposition: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")] pub receipt: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")] pub work: Option<Observation>,
     #[serde(skip_serializing_if = "Option::is_none")] pub code: Option<String>,

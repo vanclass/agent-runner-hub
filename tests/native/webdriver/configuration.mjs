@@ -7,13 +7,11 @@ import { readyInstalledHub, ownedConnection, inspection,
   inspectRequest, receiptEvidence, stopWatching, visibleConnection } from './runner-flow.mjs';
 
 const progress = 'Hub Processing the settings change\u2026';
-const success = 'Hub Settings application verified.';
 const observedTier = selection => selection?.next_service_tier ?? selection?.service_tier;
 
-function watchActivity(session, verifiedMessage) {
+function watchActivity() {
   const line = document.querySelector('.hub-activity');
   const messages = [];
-  const confirmations = [];
   let last = line.textContent.trim();
   const visible = () => {
     const rect = line.getBoundingClientRect();
@@ -26,24 +24,13 @@ function watchActivity(session, verifiedMessage) {
   const sample = () => {
     remainedVisible = visible() && remainedVisible;
     const message = line.textContent.trim();
-    if (message !== last) {
-      messages.push(message);
-      if (message === verifiedMessage) {
-        confirmations.push(window.__TAURI_INTERNALS__.invoke('runner_observe', { id: session }).then(
-          snapshot => snapshot.state === 'ready' ? {
-            generation: snapshot.features.generation,
-            applied: snapshot.features.results.filter(result => result.feature === 'session_config'
-              && result.operation === 'session_config.apply' && result.phase === 'completed'
-              && result.state === 'accepted' && result.reply?.apply_status === 'applied').map(result => result.id)
-          } : null, () => null));
-      }
-    }
+    if (message !== last) messages.push(message);
     last = message;
   };
   const observer = new MutationObserver(sample);
   observer.observe(line, { subtree: true, childList: true, characterData: true });
   window.__configurationActivity = { read: async () => ({
-    messages: [...messages], confirmed: await Promise.all(confirmations), visible: visible() && remainedVisible
+    messages: [...messages], visible: visible() && remainedVisible
   }),
     disconnect: () => observer.disconnect() };
 }
@@ -101,21 +88,25 @@ async function fastActivity(browser, hub, connection) {
   assert.equal(observedTier(initial.observation.selection), initialTier);
   const fast = await hub.field('fast');
   assert.ok(fast && !fast.disabled && fast.value === (initialTier === 'fast'), 'Fast control was not ready');
-  await browser.execute(watchActivity, connection.session, success);
+  await browser.execute(watchActivity);
   const read = () => browser.execute(() => window.__configurationActivity.read());
+  const cleared = () => hub.wait(() => browser.execute(() => !document.querySelector('.hub-activity').textContent.trim()),
+    'Runner Activity did not clear after Fast change');
   const first = await toggleFast(hub, connection, initial, initialTier === 'fast' ? 'default' : 'fast');
+  await cleared();
   const afterFirst = await read();
   const second = await toggleFast(hub, connection, first.snapshot, initialTier);
+  await cleared();
   const afterSecond = await read();
   const messages = [afterFirst.messages, afterSecond.messages.slice(afterFirst.messages.length)];
-  assert.deepEqual(messages, [[progress, success], [progress, success]], 'Activity messages for the two Fast changes');
+  for (const change of messages) {
+    assert.ok(change.includes(progress), 'Fast change must show processing');
+    assert.equal(change.at(-1), '', 'Activity must clear after each Fast change');
+    assert.ok(change.every(message => [progress, 'Hub Loading execution options…', ''].includes(message)),
+      'Activity included a completed result or diagnostic: ' + JSON.stringify(change));
+  }
   assert.ok(afterFirst.visible && afterSecond.visible, 'Activity footer was not visible throughout both Fast changes');
-  const changes = [first, second].map(({ apply }, index) => {
-    const confirmation = afterSecond.confirmed[index];
-    assert.ok(confirmation?.generation === connection.generation && confirmation.applied.includes(apply.id),
-      'Activity success appeared without the matching completed Fast apply receipt');
-    return { messages: messages[index], apply, receiptObservedAtSuccess: true };
-  });
+  const changes = [first, second].map(({ apply }, index) => ({ messages: messages[index], apply }));
   return { session: connection.session, generation: connection.generation, initialTier, restoredTier: second.apply.tier,
     footerVisible: true, changes };
 }

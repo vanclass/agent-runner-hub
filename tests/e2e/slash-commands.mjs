@@ -341,7 +341,7 @@ export function registerSlashCommands({ test, expect, transport, configure, crea
         const uncertain = ['outcome-unknown', 'transport-error', 'queued', 'disconnect'].includes(fault);
         await expect(input).toHaveValue('');
         if (fault === 'transport-error')
-          await expect(page.locator('.hub-activity')).toContainText('Delivery outcome unknown');
+          await expect(page.locator('.runner-output-diagnostic')).toContainText('Delivery outcome unknown');
         if (uncertain) {
           await expect(input).toBeEditable();
           await input.dispatchEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true });

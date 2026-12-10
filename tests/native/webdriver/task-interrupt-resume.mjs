@@ -416,8 +416,9 @@ async function activeQuickSettings(hub, connection, observe, waitFor, before, sa
     reasoning: await markers('reasoning'), fast: await markers('fast') };
   const feedback = await browser.execute(() => [...document.querySelectorAll('.runner-quick-settings .quick-feedback')]
     .map(node => node.textContent));
-  assert.ok(feedback.includes('Run Mode reservation applied.'), JSON.stringify(feedback));
-  assert.ok(feedback.includes('Project / Target reservation applied.'), JSON.stringify(feedback));
+  assert.deepEqual(feedback, [], 'Settled reservations should leave Quick Settings controls only');
+  await hub.wait(() => browser.execute(() => !document.querySelector('.hub-activity').textContent.trim()),
+    'Runner Activity did not clear after the reservation settled');
   let saved;
   await hub.wait(async () => {
     saved = await mountedRunner(browser, 'hub-selections', connection.session);

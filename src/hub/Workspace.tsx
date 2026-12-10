@@ -31,8 +31,6 @@ export function Workspace({ runner, session, installation, entry, onSelectRunner
   const urlOwner = singleEntry ? entry : session;
   const bookmark = completionUrl && urlOwner
     ? <WorkCompletionUrlSettings owner={urlOwner} {...completionUrl} /> : undefined;
-  const entryStatus = (singleEntry || entry.runnerId === runner?.id && !session?.hasSubmissionDiagnostic(entry.rejectionReceipt))
-    ? entry.detail : undefined;
   return <main className={`workspace${fileDropActive ? ' attachment-drop-active' : ''}`} aria-label={singleEntry ? t('workspace.singleLabel') : t('workspace.runnerLabel')}>
     {fileDropActive && <div className="attachment-drop-hint" role="status">
       {t(singleEntry ? 'attachments.dropEntry' : 'attachments.dropRunner')}
@@ -57,8 +55,7 @@ export function Workspace({ runner, session, installation, entry, onSelectRunner
       location={installation?.root} onSelectRunner={onSelectRunner} /> : <section className="composer-area" aria-label={t('composer.label')}>
         <div className="composer"><textarea aria-label={t('composer.runnerInstructions')} disabled rows={3} />
         </div><p className="composer-note">{t('workspace.attachmentsUnavailable')}</p></section>}
-    <HubActivity config={session?.control.config} entryStatus={entryStatus}
-      changeActive={singleEntry ? undefined : session?.quick.changeActive}
-      communication={session?.communicationDiagnostic} />
+    <HubActivity config={session?.control.config} entryStatus={singleEntry ? entry.detail : undefined}
+      changeActive={!!(session?.quick.changeActive || session?.quick.interactionBusy || session?.quick.restorationActive)} />
   </main>;
 }

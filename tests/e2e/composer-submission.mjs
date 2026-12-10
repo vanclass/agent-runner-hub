@@ -3,93 +3,26 @@ import { mountedRunner } from '../native/webdriver/mounted-runner.mjs';
 import { testBrowser } from './test-browser.mjs';
 import { HubActions } from '../native/webdriver/hub-actions.mjs';
 import { PNG } from 'pngjs';
-import { spawnSync } from 'node:child_process';
-import { delimiter, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
-
-const noTargetGuidance = {
-  ko: 'Target이 선택되지 않았습니다. /target으로 선택한 뒤 지시를 다시 제출하세요. 입력은 보존됩니다.',
-  en: 'No Target selected. Use /target, then submit your instruction again. Your input is retained.',
-};
-const submittedCard = instruction => '\r\n' + instruction.split('\n').map(line =>
-  '\x1b[38;2;255;255;255;48;2;48;48;48m' + line + '\x1b[K\x1b[0m\r\n').join('') + '\r\n';
-
-async function isolatedRunnerTrace(expect, info, args) {
-  const { RUNNER_SOURCE_ROOT, RUNNER_PYTHON } = process.env;
-  const script = fileURLToPath(new URL('../native/webdriver/target-binding-rejection.py', import.meta.url));
-  const result = spawnSync(RUNNER_PYTHON, ['-B', script], {
-    input: JSON.stringify(args), encoding: 'utf8', timeout: 60_000, windowsHide: true,
-    env: { ...process.env, PYTHONIOENCODING: 'utf-8',
-      PYTHONPATH: [RUNNER_SOURCE_ROOT, resolve(RUNNER_SOURCE_ROOT, '..')].join(delimiter) },
-  });
-  expect(result.error, result.stderr).toBeUndefined();
-  expect(result.status, result.stderr).toBe(0);
-  const trace = JSON.parse(result.stdout);
-  await info.attach('runner-submission.json', { body: result.stdout, contentType: 'application/json' });
-  return trace;
-}
-
-async function publishSubmissionOutcome(page, session, producerWork, fixtureCode = 'TARGET_BINDING_MISMATCH') {
+async function publishSubmissionOutcome(page, session, producerWork, fixtureCode = 'TARGET_BINDING_MISMATCH', disposition) {
   await page.waitForFunction(session => {
     const f = window.__nativeFixture.sessions.get(session)?.feature;
     return f?.work && f.work.state === 'dispatching';
   }, session);
-  await page.evaluate(({ session, producerWork, fixtureCode }) => {
+  await page.evaluate(({ session, producerWork, fixtureCode, disposition }) => {
     const f = window.__nativeFixture;
     const feature = f.sessions.get(session).feature;
     const work = producerWork ?? { ...feature.work, event_id: feature.work.event_id + 1, state: 'rejected',
       admission: 'rejected', outcome: 'rejected', terminal: true, owner: 'input_admission',
-      code: fixtureCode };
+      code: fixtureCode, presentation_disposition: disposition };
     if (producerWork && producerWork.observation_id !== feature.work.observation_id)
       throw new Error('Runner trace request does not match Hub dispatch');
     feature.work = work;
     feature.observations.set(work.observation_id, work);
     f.notify(session, 'work.changed', { change: 'updated', work });
-  }, { session, producerWork, fixtureCode });
+  }, { session, producerWork, fixtureCode, disposition });
 }
 
 export function registerComposerSubmission({ test, expect, transport, configure, create }) {
-  test('unknown Runner-tab slash command uses the Runner terminal diagnostic once', async ({ page }, info) => {
-    test.skip(!process.env.RUNNER_SOURCE_ROOT || !process.env.RUNNER_PYTHON, 'Requires local Runner source and Python');
-    await transport(page, undefined, { work: true, auto: true });
-    await configure(page); await create(page);
-    const browser = testBrowser(page, expect);
-    const { session } = await mountedRunner(browser, 'identity');
-    const code = 'UNKNOWN_SLASH_BLOCKED_BY_STATE';
-    const command = '/hub-warning-probe-unknown';
-    const trace = await isolatedRunnerTrace(expect, info, ['en', 731, command, code, 80]);
-    expect(trace.acknowledgement).toEqual({ status: 'rejected', error_code: code });
-    const emit = () => page.evaluate(({ session, terminal }) => window.__nativeFixture.emit(session, terminal),
-      { session, terminal: trace.terminal });
-    const output = async () => (await mountedRunner(browser, 'buffer')).full;
-    await emit();
-    await expect.poll(output).toContain(code);
-    await page.evaluate(({ trace }) => {
-      const fixture = window.__nativeFixture, bridge = window.__TAURI_INTERNALS__, invoke = bridge.invoke;
-      bridge.invoke = async (operation, args) => {
-        if (operation !== 'runner_command') return invoke(operation, args);
-        if (args.command !== trace.command) throw new Error('Runner trace command does not match Hub dispatch');
-        fixture.commands.push(args);
-        const control = fixture.sessions.get(args.id).control;
-        control.results.push({ id: trace.request_id, command: args.command, state: trace.acknowledgement.status,
-          code: trace.acknowledgement.error_code, phase: 'completed' });
-        await fixture.publish(args.id);
-        return { state: 'submitted', id: trace.request_id, generation: control.features.generation };
-      };
-    }, { trace });
-    const input = page.locator('.runner-composer textarea');
-    await input.fill(command); await input.press('Enter');
-    const header = page.locator('.runner-output-diagnostic');
-    await expect(header).toContainText(code);
-    await emit();
-    await expect.poll(async () => (await output()).split(code).length - 1).toBe(2);
-    const compact = value => value.replace(/\s/g, '');
-    for (const fact of trace.guidance)
-      await expect.poll(async () => compact((await mountedRunner(browser, 'buffer')).full)).toContain(compact(fact));
-    await expect(header).toHaveCount(0);
-    expect(await page.evaluate(() => window.__nativeFixture.commands)).toEqual([{ id: session, command }]);
-  });
-
   for (const single of [false, true]) test('Command rejection receipts stay visible ' + (single ? '(Single Entry)' : '(Runner)'), async ({ page }) => {
     await transport(page, undefined, { work: true, auto: true });
     await configure(page);
@@ -108,219 +41,76 @@ export function registerComposerSubmission({ test, expect, transport, configure,
         Object.assign(result, { state: 'rejected', phase: 'completed', code });
         return fixture.publish(id);
       }, { command, code });
-      await expect(page.locator(single ? '.hub-activity' : '.runner-output-diagnostic').filter({ hasText: code })).toBeVisible();
+      await expect(page.locator('.runner-output-diagnostic').filter({ hasText: code })).toBeVisible();
+      await expect(page.locator('.hub-activity')).toBeEmpty();
     }
   });
 
-  for (const [code, language, columns = 180, boundTarget = false] of [
-    ['TARGET_BINDING_MISMATCH', 'ko', 80], ['TARGET_REQUIRED', 'ko'],
-    ['TARGET_REQUIRED', 'en', 180, true],
-    ['CODEX_PROFILE_MISSING', 'en'], ['CODEX_PROFILE_MISSING', 'ko', 82],
-    ['CODEX_PROFILE_ROOT_INVALID', 'en'], ['CODEX_PROFILE_NAME_CASE_COLLISION', 'en'],
-    ['TARGET_BINDING_REQUIRED', 'ko'], ['TARGET_BINDING_REQUIRED', 'en'],
-    ['SUBAGENT_RUN_REPORT_REQUIRED', 'ko'], ['SUBAGENT_RUN_REPORT_REQUIRED', 'en'],
-    ['SUBAGENT_RUN_SELECT_ROLE_OR_NEW_SESSION', 'en'],
-    ['RESEARCH_INPUT_INVALID', 'en'],
-    ['ISSUE_RUN_SCM_CLIENT_UNAVAILABLE', 'en'],
-  ]) test(`Candidate renders the isolated Runner ${code} trace (${language}${boundTarget ? ', bound' : ''})`, async ({ page }, info) => {
-    const { RUNNER_SOURCE_ROOT, RUNNER_PYTHON } = process.env;
-    test.skip(!RUNNER_SOURCE_ROOT || !RUNNER_PYTHON, 'Requires the local Runner source and Python environment');
-    test.setTimeout(90_000);
-    await transport(page, undefined, { work: true, auto: true, workMode: 'dispatch', clipboard: true });
-    await configure(page); await create(page);
-    const research = code === 'RESEARCH_INPUT_INVALID';
-    const issueAdmission = code === 'ISSUE_RUN_SCM_CLIENT_UNAVAILABLE';
-    const profileRejection = code.startsWith('CODEX_PROFILE_');
-    const subagent = research || code === 'TARGET_BINDING_REQUIRED' || code.startsWith('SUBAGENT_RUN_');
-    await chooseQuick(page, 'Run Mode', issueAdmission ? 'Issue Run' : subagent ? 'Subagent Run' : 'Task Run');
-    const browser = testBrowser(page, expect);
-    const { session } = await mountedRunner(browser, 'identity');
-    const input = page.locator('.runner-composer textarea');
-    const mismatch = code === 'TARGET_BINDING_MISMATCH';
-    if (mismatch) await new HubActions(browser).attachments.dropPaths('runner', ['/fixture/draft.txt']);
-    if ((code === 'TARGET_REQUIRED' && !boundTarget) || code === 'TARGET_BINDING_REQUIRED') await page.evaluate(async session => {
-      const fixture = window.__nativeFixture;
-      fixture.sessions.get(session).feature.config.current.target = '';
-      await fixture.publish(session);
-    }, session);
-    const instruction = research ? '{}' : mismatch ? 'Target\nOwner: Project\nProject: Fixture\n\nGoal\nQuote a prior rejection:\n'
-      + '• Input rejected\n  ├ Code: TARGET_BINDING_MISMATCH\n  ├ Operation: validate_target_binding\n'
-      + '  └ Action: Use /target or /clear.'
-      : code === 'TARGET_BINDING_REQUIRED' ? noTargetGuidance[language]
-        : subagent ? 'Run this Subagent instruction'
-          : issueAdmission ? 'Investigate the isolated source readiness failure'
-            : profileRejection ? 'Target\nOwner: Workspace\nProject: agent-workspace\n\nExercise profile rejection'
-              : 'resolve_prompt_target';
-    await input.fill(instruction);
-    await input.press('Enter');
-    const pending = await page.waitForFunction(session => {
-      const feature = window.__nativeFixture.sessions.get(session)?.feature;
-      return feature?.work?.state === 'dispatching' && {
-        work: feature.work, instruction: feature.requests.findLast(r => r.operation === 'work.submit').instruction,
-      };
-    }, session);
-    const request = await pending.jsonValue();
-    expect(request.instruction).toBe(instruction);
-    const trace = await isolatedRunnerTrace(expect, info,
-      [language, request.work.submission_request_id, request.instruction, code, columns, boundTarget]);
-    expect(trace.receipt.work).toEqual(expect.objectContaining({
-      observation_id: request.work.observation_id, state: 'dispatching', work_id: null,
-    }));
-    expect(trace.work).toEqual(expect.objectContaining({
-      code: research ? '' : code, state: issueAdmission ? 'unknown' : 'rejected',
-      terminal: !issueAdmission, started_event_id: 0, work_id: null,
-    }));
-    expect(trace.attachment_preserved).toBe(mismatch);
-    if (subagent) expect(trace.retained_instruction).toBe(instruction);
-    await publishSubmissionOutcome(page, session, { ...trace.work, event_id: request.work.event_id + 1 });
-    const terminal = async () => (await mountedRunner(browser, 'buffer')).full;
-    const header = page.locator('.runner-output-diagnostic');
-    const emit = text => page.evaluate(({ session, text }) => window.__nativeFixture.emit(session, text), { session, text });
-    const compact = text => text.replace(/\s/g, '');
-    const warning = issueAdmission ? 'Instruction delivery is unconfirmed. Check the Runner before sending it again.'
-      : research ? 'Instruction was not accepted. Draft retained.' : code;
-    await expect(header).toContainText(warning);
-    await emit(trace.terminal.slice(0, trace.card_end));
-    await expect.poll(async () => compact(await terminal())).toContain(compact(instruction));
-    await expect(header).toContainText(warning);
-    let diagnostic = trace.terminal.slice(trace.card_end);
-    if (code === 'CODEX_PROFILE_MISSING') {
-      const physical = diagnostic.split('\r\n');
-      const plain = physical.map(row => row.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').trim());
-      const action = plain.findIndex(row => /^└\s*(Action|조치)/.test(row));
-      expect(action).toBeGreaterThan(0);
-      const stop = language === 'ko' ? action + 1 : action;
-      if (stop > action) expect(compact(plain[action])).not.toContain(compact(trace.guidance.at(-1)));
-      await emit(physical.slice(0, stop).join('\r\n') + '\r\n');
-      await expect.poll(async () => compact(await terminal())).toContain(compact(plain[stop - 1]));
-      await expect(header).toContainText(code);
-      diagnostic = physical.slice(stop).join('\r\n');
-    }
-    if (mismatch) {
-      const physical = diagnostic.split('\r\n');
-      const plain = physical.map(row => row.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').trim());
-      const title = plain.findIndex(row => row.startsWith('• '));
-      const codeRow = plain.findIndex(row => row.startsWith('├ 코드:'));
-      const operation = plain.findIndex(row => row.includes('validate_target_binding'));
-      const action = plain.findIndex(row => row.startsWith('└ 조치:'));
-      expect(title).toBeGreaterThanOrEqual(0);
-      expect(codeRow).toBeGreaterThan(title + 2);
-      expect(plain[codeRow - 1]).toMatch(/^[^├└].+/);
-      expect(plain.slice(operation + 1, action)).toContainEqual(expect.stringMatching(/^[^├└].+/));
-      expect(plain[action]).toContain('/target');
-      expect(plain[action]).not.toContain('/clear');
-      expect(plain[action + 1]).toContain('/clear');
-      await emit(physical.slice(0, action + 1).join('\r\n') + '\r\n');
-      await expect.poll(async () => compact(await terminal())).toContain(compact(plain[action]));
-      await expect(header).toContainText(code);
-      diagnostic = physical.slice(action + 1).join('\r\n');
-    }
-    await emit(diagnostic);
-    for (const fact of trace.guidance)
-      await expect.poll(async () => compact(await terminal())).toContain(compact(fact));
-    if (research || issueAdmission) await expect(header).toContainText(warning);
-    else await expect(header).toHaveCount(0);
-    if (mismatch) {
-      await page.getByRole('button', { name: 'Restore failed draft', exact: true }).click();
-      await expect(input).toHaveValue(trace.instruction);
-      await expect(page.locator('.attachment-chip')).toContainText('draft.txt');
-    } else if (subagent || issueAdmission || profileRejection) {
-      await input.press('Control+z');
-      await expect(input).toHaveValue(instruction);
-    }
-    await info.attach('runner-terminal.txt', { body: await terminal(), contentType: 'text/plain' });
-  });
-
-  test('Runner shows a mismatch warning until the same submission has terminal guidance', async ({ page }) => {
+  test('Late presentation retires only its own repeated Work rejection', async ({ page }) => {
     await transport(page, undefined, { work: true, auto: true, workMode: 'dispatch', clipboard: true });
     await configure(page); await create(page);
     await chooseQuick(page, 'Run Mode', 'Task Run');
     const browser = testBrowser(page, expect);
     const { session } = await mountedRunner(browser, 'identity');
     const input = page.locator('.runner-composer textarea');
-    const header = page.locator('.runner-output-diagnostic');
-    const instruction = 'Target\nOwner: Project\nProject: Fixture\n\nReject this exact draft';
-    const body = '\r\n• Input rejected\r\n  ├ Code: TARGET_BINDING_MISMATCH\r\n'
-      + '  ├ Operation: validate_target_binding\r\n  └ Action: Use /target or /clear.\r\n';
-    const showOutput = text => page.evaluate(({ session, text }) =>
-      window.__nativeFixture.emit(session, text), { session, text });
-    const card = submittedCard(instruction);
-    await showOutput(card + body);
-    await expect.poll(async () => (await mountedRunner(browser, 'buffer')).full).toContain('/clear');
+    const cards = page.locator('.runner-output-diagnostic');
+    const instruction = 'Target\nOwner: Project\nProject: Fixture\n\nKeep this draft';
+    const code = 'TARGET_BINDING_MISMATCH';
     await new HubActions(browser).attachments.dropPaths('runner', ['/fixture/draft.txt']);
-    await input.fill(instruction);
-    await input.press('Enter');
-    await publishSubmissionOutcome(page, session);
-    await expect(header).toContainText('TARGET_BINDING_MISMATCH');
-    await showOutput(body);
-    await expect(header).toContainText('TARGET_BINDING_MISMATCH');
-    await showOutput('\r\n' + instruction.replaceAll('\n', '\r\n') + '\r\n' + body);
-    await expect.poll(async () => (await mountedRunner(browser, 'buffer')).full.match(/\/clear/g)?.length).toBe(3);
-    await expect(header).toContainText('TARGET_BINDING_MISMATCH');
-    await showOutput(card + body);
-    await expect(header).toHaveCount(0);
+    for (const count of [1, 2]) {
+      if (count === 2) {
+        await input.fill(instruction); await input.press('Enter');
+        await expect(cards.filter({ hasText: 'Instruction not sent' })).toHaveCount(1);
+        await page.getByRole('button', { name: 'Include other pending references', exact: true }).click();
+      }
+      await input.fill(instruction); await input.press('Enter');
+      await publishSubmissionOutcome(page, session, undefined, code, count === 2 ? 'future_value' : undefined);
+      await expect(cards.filter({ hasText: code })).toHaveCount(count);
+    }
+    const publish = index => page.evaluate(({ session, index }) => {
+      const fixture = window.__nativeFixture, feature = fixture.sessions.get(session).feature;
+      const original = [...feature.observations.values()].filter(work => work.code === 'TARGET_BINDING_MISMATCH')[index];
+      const work = { ...original, presentation_disposition: 'runner_published',
+        event_id: Math.max(...[...feature.observations.values()].map(row => row.event_id)) + 1 };
+      feature.observations.set(work.observation_id, work);
+      fixture.notify(session, 'work.changed', { change: 'updated', work });
+    }, { session, index });
+    await page.evaluate(session => window.__nativeFixture.emit(session, '\r\nTARGET_BINDING_MISMATCH\r\n'), session);
+    await expect(cards.filter({ hasText: code })).toHaveCount(2);
+    await publish(0);
+    await expect(cards.filter({ hasText: code })).toHaveCount(1);
+    await publish(1);
+    await expect(cards.filter({ hasText: code })).toHaveCount(0);
+    const unsent = cards.filter({ hasText: 'Instruction not sent' });
+    await expect(unsent).toHaveCount(1);
+    await unsent.locator('.runner-status-toggle').click();
+    await expect(unsent.locator('.runner-status-detail')).toBeVisible();
+    await unsent.locator('.runner-status-dismiss').click();
+    await expect(unsent).toHaveCount(0);
     await page.getByRole('button', { name: 'Restore failed draft', exact: true }).click();
     await expect(input).toHaveValue(instruction);
     await expect(page.locator('.attachment-chip')).toContainText('draft.txt');
   });
 
-  test('Repeated Task Run mismatch can use fresh output before the rejection arrives', async ({ page }) => {
-    await transport(page, undefined, { work: true, auto: true, workMode: 'dispatch' });
-    await configure(page); await create(page);
-    await chooseQuick(page, 'Run Mode', 'Task Run');
-    const browser = testBrowser(page, expect);
-    const { session } = await mountedRunner(browser, 'identity');
-    const input = page.locator('.runner-composer textarea');
-    const instruction = 'Target\nOwner: Project\nProject: Fixture\n\nRepeat the same draft';
-    const restore = page.getByRole('button', { name: 'Restore failed draft', exact: true });
-    for (const attempt of [1, 2]) {
-      await input.fill(instruction);
-      await input.press('Enter');
-      await page.waitForFunction(session =>
-        window.__nativeFixture.sessions.get(session)?.feature.work?.state === 'dispatching', session);
-      const output = submittedCard(instruction)
-        + '\r\n• Input rejected\r\n  ├ Code: TARGET_BINDING_MISMATCH\r\n'
-        + '  ├ Operation: validate_target_binding\r\n  └ Action: Use /target or /clear.\r\n';
-      await page.evaluate(({ session, output }) => window.__nativeFixture.emit(session, output), { session, output });
-      await expect.poll(async () => (await mountedRunner(browser, 'buffer')).full.match(/\/clear/g)?.length)
-        .toBe(attempt);
-      await publishSubmissionOutcome(page, session);
-      await expect(restore).toBeVisible();
-      await expect(page.locator('.runner-output-diagnostic')).toHaveCount(0);
-      await restore.click();
-      await expect(input).toHaveValue(instruction);
-    }
-  });
-
-  test('Missing mismatch output keeps only overlapping submissions ambiguous', async ({ page }) => {
-    await transport(page, undefined, { work: true, auto: true, workMode: 'dispatch' });
-    await configure(page); await create(page);
-    await chooseQuick(page, 'Run Mode', 'Task Run');
-    const browser = testBrowser(page, expect);
-    const { session } = await mountedRunner(browser, 'identity');
-    const input = page.locator('.runner-composer textarea');
-    const header = page.locator('.runner-output-diagnostic');
-    const submit = async draft => {
-      const instruction = 'Target\nOwner: Project\nProject: Fixture\n\n' + draft;
-      await input.fill(instruction);
-      await input.press('Enter');
-      await publishSubmissionOutcome(page, session);
-      await expect(header.last()).toContainText('TARGET_BINDING_MISMATCH');
-      return instruction;
-    };
-    const print = async (instruction, count) => {
-      const output = submittedCard(instruction)
-        + '\r\n• Input rejected\r\n  ├ Code: TARGET_BINDING_MISMATCH\r\n'
-        + '  ├ Operation: validate_target_binding\r\n  └ Action: Use /target or /clear.\r\n';
-      await page.evaluate(({ session, output }) => window.__nativeFixture.emit(session, output), { session, output });
-      await expect.poll(async () => (await mountedRunner(browser, 'buffer')).full.match(/\/clear/g)?.length).toBe(count);
-    };
-    await submit('Earlier draft with missing output');
-    await print(await submit('Earlier draft with missing output'), 1);
-    await expect(header).toHaveText([/TARGET_BINDING_MISMATCH/, /TARGET_BINDING_MISMATCH/]);
-    await print(await submit('A different draft with attributable output'), 2);
-    await expect(header).toHaveText([/TARGET_BINDING_MISMATCH/, /TARGET_BINDING_MISMATCH/]);
-  });
+  for (const disposition of ['runner_published', 'silent', 'client_required', 'unavailable', null]) {
+    test(`Work rejection honors ${disposition} receipt evidence`, async ({ page }) => {
+      await transport(page, undefined, { work: true, auto: true, workMode: 'dispatch' });
+      await configure(page); await create(page);
+      const { session } = await mountedRunner(testBrowser(page, expect), 'identity');
+      const input = page.locator('.runner-composer textarea');
+      const code = 'RUNNER_NOT_IDLE';
+      await input.fill('Keep this exact request'); await input.press('Enter');
+      await publishSubmissionOutcome(page, session, undefined, code, disposition);
+      await expect.poll(async () => (await mountedRunner(testBrowser(page, expect), 'submission-state',
+        { session, instruction: 'Keep this exact request' }))?.work.at(-1)?.evidence)
+        .toMatchObject({ code, presentation_disposition: disposition });
+      if (disposition === 'runner_published')
+        await page.evaluate(({ session, code }) => window.__nativeFixture.emit(session, '\r\n' + code + '\r\n'), { session, code });
+      await expect(page.locator('.runner-output-diagnostic').filter({ hasText: code }))
+        .toHaveCount(['runner_published', 'silent'].includes(disposition) ? 0 : 1);
+      await expect(page.locator('.hub-activity')).toBeEmpty();
+    });
+  }
 
   for (const mode of ['Pure Direct Run', 'Direct Run', 'Issue Run', 'Subagent Run']) {
     test(`Runner tab forwards ${mode} text and shows a rejection before Work exists`, async ({ page }) => {
@@ -380,44 +170,11 @@ export function registerComposerSubmission({ test, expect, transport, configure,
       return state?.work;
     }).toEqual([expect.objectContaining({ matchesInstruction: true, requestId: expect.any(Number),
       receiptState: 'rejected', receiptCode: 'INVALID_WORK_REQUEST', notSent: false, uncertain: false })]);
-    const feedback = page.locator(single ? '.hub-activity' : '.runner-output-diagnostic');
+    const feedback = page.locator('.runner-output-diagnostic');
     await expect(feedback).toContainText('INVALID_WORK_REQUEST');
     await page.evaluate(id => window.__nativeFixture.emit(id, '\r\nRunner diagnostic: INVALID_WORK_REQUEST\r\n'), session);
     await expect.poll(async () => (await mountedRunner(browser, 'buffer')).full).toContain('INVALID_WORK_REQUEST');
     await expect(feedback).toContainText('INVALID_WORK_REQUEST');
-  });
-
-  for (const single of [false, true]) test('Malformed Target keeps receipt feedback until matching output ' + (single ? '(Single Entry)' : '(Runner)'), async ({ page }) => {
-    await transport(page, undefined, { work: true, auto: true, workMode: 'dispatch' });
-    await configure(page);
-    if (!single) await create(page);
-    await chooseQuick(page, 'Run Mode', 'Task Run');
-    const instruction = 'Target\nOwner: Workspace\n\nKeep the original instruction';
-    const input = page.locator('textarea[data-instruction]');
-    await input.fill(instruction); await input.press('Enter');
-    const browser = testBrowser(page, expect);
-    await expect.poll(async () => (await mountedRunner(browser, 'identity'))?.session).toBeTruthy();
-    const { session } = await mountedRunner(browser, 'identity');
-    const code = 'TARGET_MALFORMED';
-    await publishSubmissionOutcome(page, session, undefined, code);
-    const feedback = page.locator(single ? '.hub-activity' : '.runner-output-diagnostic');
-    await expect(feedback).toContainText(code);
-    const tree = '\r\n• Input rejected\r\n  ├ Code: TARGET_MALFORMED\r\n  ├ Operation: parse_target_block\r\n';
-    const emit = text => page.evaluate(({ session, text }) => window.__nativeFixture.emit(session, text), { session, text });
-    const buffer = async () => (await mountedRunner(browser, 'buffer')).full;
-    await emit(submittedCard('A different instruction') + tree + '  └ Action: Add the missing Target fields.\r\n');
-    await expect.poll(buffer).toContain('Add the missing Target fields.');
-    await expect(feedback).toContainText(code);
-    await emit(submittedCard(instruction) + tree);
-    await expect.poll(async () => (await buffer()).match(/parse_target_block/g)?.length).toBe(2);
-    await expect(feedback).toContainText(code);
-    await emit('  └ Action: Add the missing Target fields and rerun the runner.\r\n');
-    await expect(feedback.filter({ hasText: code })).toHaveCount(0);
-    await expect.poll(buffer).toContain('and rerun the runner.');
-    if (single) {
-      await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
-      await expect(page.locator('.hub-activity')).toContainText(code);
-    }
   });
 
   test('Runner startup queues commands and instructions with their original attachments', async ({ page }) => {

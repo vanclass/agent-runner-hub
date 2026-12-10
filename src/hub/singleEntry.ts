@@ -69,10 +69,6 @@ export class SingleEntry {
   defaults: SingleEntryDefaults;
   get catalog() { return this.readCatalog(); }
   detail: HubText = '';
-  private reportedReceipt?: SubmissionReceipt;
-  get rejectionReceipt() {
-    return typeof this.detail === 'object' && this.detail.key === 'work.rejected' ? this.reportedReceipt : undefined;
-  }
   runnerId?: string;
   private readonly submissions = new SubmissionQueue();
   readonly failedDrafts = new FailedSubmissionDrafts();
@@ -218,7 +214,7 @@ export class SingleEntry {
     let verifiedMode: string | undefined;
     let configuring = false;
     this.reported = token;
-    this.reportedReceipt = undefined;
+    this.runnerId = undefined;
     this.detail = msg('runtime.entry.checking'); this.changed();
     try {
       const assigned = await this.allocate(submission, location);
@@ -244,14 +240,15 @@ export class SingleEntry {
         configuring = false;
       }
       const receipt = await this.dispatch(submission, session, assigned.reused, connection);
-      this.reportedReceipt = receipt;
       this.receipts.set(receipt, { submission, session });
       this.detail = submissionOutcome(session.control, receipt, session.view.name).detail;
       this.observe();
       if (this.receipts.has(receipt) && !selection?.ownsPendingReferences) session.release(token);
     } catch (reason) {
       this.settle(submission, session, false, !configuring, true);
-      this.detail = msg('runtime.entry.unsent', { reason: errorText(reason) });
+      const detail = errorText(reason);
+      this.detail = msg('runtime.entry.unsent', { reason: detail });
+      session?.showDiagnostic(msg('lifecycle.submissionBlocked', { reason: detail }));
     } finally {
       settlePlacement?.(verifiedMode);
       this.changed();
@@ -328,7 +325,7 @@ export class SingleEntry {
         throw new HubError(msg('runtime.entry.inputUnsettled'));
       if (completionUrl) session.setWorkCompletionUrl(completionUrl);
       session.quick.finishRestoration();
-      return session.trackSubmissionOutput(text, true, () => control.submitCommand(text));
+      return control.submitCommand(text);
     }
     const attachments = selection!;
     attachments.bind(control);
@@ -345,7 +342,7 @@ export class SingleEntry {
     const deliver = () => submitInstruction(control, text, brief, attachments, true, verify, {
       beforeDelivery: () => { if (completionUrl) session.setWorkCompletionUrl(completionUrl); },
     });
-    return brief ? deliver() : session.trackSubmissionOutput(text, false, deliver);
+    return deliver();
   }
 
   private settle(submission: EntrySubmission, session: RunnerSession | undefined, delivered: boolean, restore = true,
@@ -366,6 +363,7 @@ export class SingleEntry {
       const { submission, session } = item;
       const { state, detail } = submissionOutcome(session.control, receipt, session.view.name);
       if (this.reported === submission.token) this.detail = detail;
+      session.presentSubmission(receipt);
       if (state === 'pending' || state === 'unknown') continue;
       this.receipts.delete(receipt);
       this.settle(submission, session, state === 'delivered', !('brief' in receipt && receipt.staged), state === 'not-sent');

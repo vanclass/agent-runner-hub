@@ -1150,7 +1150,7 @@ test('Single Entry creates when no eligible idle Runner exists', async ({ page }
   await page.evaluate(() => window.__nativeFixture.readyNew());
   await page.locator('textarea[data-instruction]').press('Enter');
   await assignedEntry(page);
-  await expect(page.locator('.hub-activity')).toContainText('Command submitted through authenticated control');
+  await expect(page.locator('.hub-activity')).toBeEmpty();
   expect(await page.evaluate(() => window.__nativeFixture.count())).toBe(3);
   expect((await page.evaluate(() => window.__nativeFixture.commands)).map(w => w.id)).toEqual(['pty-2']);
 });
@@ -1183,7 +1183,7 @@ for (const exclusion of ['suspended', 'disconnected', 'retained', 'unknown', 'fo
     await entry(page);
     await page.locator('textarea[data-instruction]').press('Enter');
   await assignedEntry(page);
-  await expect(page.locator('.hub-activity')).toContainText('Command submitted through authenticated control');
+  await expect(page.locator('.hub-activity')).toBeEmpty();
     expect((await page.evaluate(() => window.__nativeFixture.commands)).map(w => w.id)).toEqual(['pty-2']);
   });
 }
@@ -1231,7 +1231,7 @@ test('Single Entry excludes delivered terminal input from explicit idle reuse', 
   await transport(page, undefined, { captureHubLog: true }); await configure(page); await create(page); await create(page); await entry(page);
   await page.locator('textarea[data-instruction]').press('Enter');
   await assignedEntry(page);
-  await expect(page.locator('.hub-activity')).toContainText('Command submitted through authenticated control');
+  await expect(page.locator('.hub-activity')).toBeEmpty();
   await page.evaluate(async () => {
     const fixture = window.__nativeFixture;
     const origin = fixture.sessions.get('pty-1').control;
@@ -1267,7 +1267,7 @@ test('Single Entry creates its first Runner and rapid concurrent calls deliver o
   await page.locator('textarea[data-instruction]').focus();
   await page.keyboard.down('Enter'); await page.keyboard.down('Enter'); await page.keyboard.up('Enter');
   await assignedEntry(page);
-  await expect(page.locator('.hub-activity')).toContainText('Command submitted through authenticated control');
+  await expect(page.locator('.hub-activity')).toBeEmpty();
   expect(await page.evaluate(() => window.__nativeFixture.count())).toBe(2);
   expect(await page.evaluate(() => window.__nativeFixture.writes)).toHaveLength(0);
   expect(await page.evaluate(() => window.__nativeFixture.commands)).toHaveLength(1);
@@ -1327,7 +1327,7 @@ test('Single Entry skips a Runner with prepared references and verifies the chos
   await create(page); await entry(page);
   await page.locator('textarea[data-instruction]').press('Enter');
   await assignedEntry(page);
-  await expect(page.locator('.hub-activity')).toContainText('Command submitted through authenticated control');
+  await expect(page.locator('.hub-activity')).toBeEmpty();
   expect(await page.evaluate(() => window.__nativeFixture.commands.map(item => item.id))).toEqual(['pty-2']);
   expect(await page.evaluate(() => window.__nativeFixture.observationReads)).toEqual([]);
   expect(await page.evaluate(() => window.__nativeFixture.referenceRequests.filter(item => item.request.operation === 'references.list').map(item => item.id))).toEqual(['pty-2']);
@@ -1360,7 +1360,7 @@ test('Single Entry reserves authenticated command admission once across tabs', a
   await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
   await expect(page.getByRole('textbox', { name: 'Single Entry instructions', exact: true })).toBeDisabled();
   await page.evaluate(() => window.__nativeFixture.resumeWrites());
-  await expect(page.locator('.hub-activity')).toContainText('Command submitted through authenticated control');
+  await expect(page.locator('.hub-activity')).toBeEmpty();
   await expect(page.getByRole('textbox', { name: 'Single Entry instructions', exact: true })).toHaveValue('');
   const writes = await page.evaluate(() => window.__nativeFixture.writes);
   expect(writes).toHaveLength(0);

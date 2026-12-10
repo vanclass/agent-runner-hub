@@ -778,10 +778,9 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
     const bar = await setup(page);
     const activity = page.locator('.hub-activity');
     const progress = 'Hub Processing the settings change…';
-    const success = 'Hub Settings application verified.';
     await chooseQuick(page, 'Fast Mode', 'Fast on');
     await expect(quickField(page, 'Fast Mode')).toHaveAttribute('aria-pressed', 'true');
-    await expect(activity).toHaveText(success);
+    await expect(activity).toBeEmpty();
 
     await activity.evaluate(node => {
       window.__activityMessages = [];
@@ -810,11 +809,11 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
       config.holdOperation = '';
       config.complete();
     });
-    await expect(activity).toHaveText(success);
+    await expect(activity).toBeEmpty();
     await expect(quickField(page, 'Fast Mode')).toHaveAttribute('aria-pressed', 'false');
     expect(await latestReceipt()).toMatchObject({ operation: 'session_config.apply', phase: 'completed',
       reply: { apply_status: 'applied' } });
-    expect(await page.evaluate(() => window.__activityMessages)).toEqual([progress, success]);
+    expect(await page.evaluate(() => window.__activityMessages)).toEqual([progress, '']);
     await quickField(page, 'Provider').click();
     await quickMenu(page).getByRole('button', { name: 'Codex', exact: true }).click();
     await expect(activity).toBeEmpty();
@@ -831,7 +830,7 @@ export function registerQuickSettings({ test, expect, transport, configure, crea
       window.__nativeFixture.sessions.get(window.__quickSession).feature.config.fault = 'missing';
     });
     await second.click();
-    await expect(page.locator('.hub-activity')).toHaveText('Hub Settings application verified.');
+    await expect(page.locator('.hub-activity')).toBeEmpty();
     await expect(bar.getByRole('button', { name: 'Account · second' })).toBeVisible();
   });
 

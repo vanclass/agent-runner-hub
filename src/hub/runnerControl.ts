@@ -80,7 +80,7 @@ export type RunnerObservation = {
     suspension_status: string; suspension_reason: string };
   commands: RunnerCommand[];
 };
-export type ControlResult = { id: number; command: string;
+export type ControlResult = { id: number; command: string; presentation_disposition?: unknown;
   phase?: string | null;
   state: 'sending' | 'queued' | 'pending-interaction' | 'accepted' | 'rejected' | 'failure' | 'not-sent' | 'outcome-unknown'; code?: string;
   ownerStatus?: string | null; changed?: boolean | number | null; settingsChangeCount?: boolean | number | null };
@@ -102,7 +102,7 @@ export type CommandAttempt = { admission: FeatureAdmission; result?: ControlResu
 
 export type DetachConnection = Readonly<{ id: string; generation: number; runnerSessionId: string; connectionGeneration: number }>;
 export type DetachInspection = Readonly<{ connection: DetachConnection; selection: DetachSelection }>;
-type DetachDelivery = { result: FeatureResult } | { state: 'not-sent' | 'unknown'; detail?: HubText };
+type DetachDelivery = { result: FeatureResult } | { state: 'not-sent' | 'unknown'; detail?: HubText; recoveryFailure?: true };
 export function detachOutcome(delivery: DetachDelivery, selection: DetachSelection) {
   if (!('result' in delivery)) return delivery.state === 'not-sent' ? 'rejected' : 'unknown';
   const { result } = delivery;
@@ -141,7 +141,7 @@ export class RunnerControl {
   private unidentifiedWorkCommand = false;
   private workCommandsSending = 0;
   private refreshDiagnostic: HubText = '';
-  private get observationDiagnostic(): HubText {
+  get observationDiagnostic(): HubText {
     const failure = this.snapshot.observationFailure;
     return failure ? msg('runtime.entry.observeFailed', {
       request: failure.requestId, code: failure.code ?? failure.status,
@@ -377,7 +377,7 @@ export class RunnerControl {
         return outcome;
       }, recent);
       if (!started && this.recovery.code === 'RECOVERY_SAVE_FAILED')
-        return { state: 'not-sent', detail: recoveryDetail(this.recovery.failure) };
+        return { state: 'not-sent', detail: recoveryDetail(this.recovery.failure), recoveryFailure: true };
       return delivery;
     } finally { this.detachPending = false; }
   }

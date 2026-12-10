@@ -11,7 +11,7 @@ type Notice = {
 };
 
 export type StatusIncident = Notice & { id: string };
-type Entry = StatusIncident & { expanded: boolean; transient?: true };
+type Entry = StatusIncident & { expanded: boolean; transient?: true; redundant?: () => boolean };
 
 function hubText(value: unknown, depth = 0): value is HubText {
   if (typeof value === 'string') return true;
@@ -51,7 +51,7 @@ export class RunnerStatusNotifications {
   get entries() { return [...this.incidents.values()].filter(entry => entry.id !== this.dismissing); }
   get progress() { return this.currentProgress; }
   get retained(): StatusIncident[] {
-    return this.entries.filter(entry => !entry.transient).map(({ expanded, transient, ...incident }) => incident);
+    return this.entries.filter(entry => !entry.transient).map(({ expanded, transient, redundant, ...incident }) => incident);
   }
 
   setProgress(text: HubText | undefined) { this.currentProgress = text; }
@@ -62,17 +62,22 @@ export class RunnerStatusNotifications {
 
   bindDismissal(save: (incident: StatusIncident) => boolean) { this.saveDismissal = save; }
 
-  publish(source: object, notice: Notice, transient?: true) {
+  publish(source: object, notice: Notice, transient?: true, redundant?: () => boolean) {
     const known = this.sources.get(source);
     const id = known ?? crypto.randomUUID();
     if (!known) this.sources.set(source, id);
     const current = this.incidents.get(id);
-    if (!known || current && (!current.kind || notice.kind)) this.update(id, notice, transient);
+    if (!known || current && (!current.kind || notice.kind)) this.update(id, notice, transient, redundant);
     return id;
   }
 
-  update(id: string, notice: Notice, transient?: true) {
-    this.incidents.set(id, { ...notice, id, expanded: this.incidents.get(id)?.expanded ?? false, transient });
+  update(id: string, notice: Notice, transient?: true, redundant?: () => boolean) {
+    this.incidents.set(id, { ...notice, id, expanded: this.incidents.get(id)?.expanded ?? false, transient, redundant });
+  }
+
+  reconcilePresentation() {
+    for (const [id, entry] of this.incidents)
+      if (entry.redundant?.()) this.incidents.delete(id);
   }
 
   toggle(id: string) {

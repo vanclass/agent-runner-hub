@@ -1,4 +1,6 @@
 import { msg, type HubText } from './i18n';
+import type { RunnerStatusNotifications } from './RunnerStatusNotifications';
+import { runnerOwnsPresentation } from './runnerSubmission';
 import type { ControlSnapshot } from './runnerControl';
 import { record, type ConfigIdentity, type FeatureAdmission } from './runnerConfigContract';
 import { isRunObservation, isRunReceipt, supportsRun, type RunObservation, type RunRequest } from './runnerRunContract';
@@ -9,6 +11,7 @@ type Settlement =
 
 type Attempt = {
   settlement?: Settlement;
+  presentationDisposition?: unknown;
   identity: ConfigIdentity;
   admission?: Extract<FeatureAdmission, { state: 'submitted' }>;
   timer?: ReturnType<typeof setTimeout>;
@@ -107,7 +110,32 @@ export class RunnerTypedRun {
     }
   }
 
+  presentInitiations(notifications: RunnerStatusNotifications) {
+    const { snapshot } = this.current();
+    for (const attempt of this.attempts) {
+      if (attempt.settlement?.state !== 'accepted') continue;
+      const connected = attempt.identity.generation === snapshot.features?.generation;
+      const id = attempt.admission?.id;
+      const run = connected && id !== undefined ? this.observation(id) : undefined;
+      if (connected && snapshot.state !== 'disconnected' && (!run || run.initiation_status === 'pending')) continue;
+      this.attempts.delete(attempt);
+      if (!run || run.initiation_status === 'pending' || run.outcome_unknown) {
+        notifications.publish({}, { text: msg('runtime.session.runStartUnconfirmed'), tone: 'warning' });
+      } else if (run.initiation_status === 'not_started' && !runnerOwnsPresentation(run.presentation_disposition)) {
+        notifications.publish({}, {
+          text: msg('runtime.session.runNotStarted'), status: run.code || run.owner_status,
+        }, undefined, () => {
+          const latest = this.observation(run.invocation_request_id);
+          return attempt.identity.generation === this.current().snapshot.features?.generation
+            && latest?.initiation_status === 'not_started' && latest.code === run.code
+            && latest.owner_status === run.owner_status && runnerOwnsPresentation(latest.presentation_disposition);
+        });
+      }
+    }
+  }
+
   private observeAttempt(attempt: Attempt, snapshot: ControlSnapshot) {
+    if (attempt.settlement?.state === 'accepted') return;
     const result = snapshot.features?.results.find(result => result.id === attempt.admission?.id
       && result.feature === 'run' && result.operation === 'run.invoke');
     if (result?.state === 'not-sent') {
@@ -116,6 +144,7 @@ export class RunnerTypedRun {
       this.finish(attempt, { state: 'accepted' });
     } else if ((result?.state === 'rejected' || result?.state === 'failure')
       && record(result.reply) && result.reply.outcome_unknown === false) {
+      attempt.presentationDisposition = result.presentation_disposition;
       this.finish(attempt, { state: 'rejected', detail: msg('work.rejected', { code: result.code || '' }) });
     } else if (snapshot.state === 'disconnected' || result?.state === 'outcome-unknown'
       || result?.phase === 'completed') {
@@ -130,7 +159,7 @@ export class RunnerTypedRun {
   private finish(attempt: Attempt, settlement: Settlement) {
     clearTimeout(attempt.timer);
     attempt.settlement = settlement;
-    if (settlement.state !== 'unknown') this.attempts.delete(attempt);
+    if (settlement.state !== 'unknown' && settlement.state !== 'accepted') this.attempts.delete(attempt);
     this.changed();
   }
 }

@@ -79,7 +79,7 @@ fn foreground_observation_does_not_retire_another_features_unconsumed_receipt() 
     let mut p=ready(); p.snapshot.features.discover(&json!({"interaction":capability()}));
     p.snapshot.features.results.push(features::ResultView { id:99, feature:"session_config".into(),
         operation:"session_config.inspect".into(), state:"accepted".into(), admission:"queued".into(),
-        phase:Some("completed".into()), code:None, reply:None });
+        phase:Some("completed".into()), code:None, reply:None, presentation_disposition:None });
     p.feature_request(observe(),"key").unwrap();
     assert!(p.snapshot.features.results.iter().any(|result| result.id==99));
 }

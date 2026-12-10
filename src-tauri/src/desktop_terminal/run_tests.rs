@@ -110,7 +110,10 @@ fn run_non_start_owner_return_and_post_start_lifecycle_are_distinct() {
         reply["run"]["initiation_status"] = json!(initiation); reply["run"]["dispatch_status"] = json!("returned");
         reply["run"]["owner_status"] = json!(owner); reply["run"]["outcome_unknown"] = json!(unknown);
         if initiation == "started" { reply["run"]["lifecycle_status"] = json!("aborted"); reply["run"]["lifecycle_terminal"] = json!(true); }
+        reply["run"]["presentation_disposition"] = json!("runner_published");
         p.response(reply).unwrap();
+        let view = serde_json::to_value(&p.snapshot.features.results[1]).unwrap();
+        assert_eq!(view["reply"]["run"]["presentation_disposition"], "runner_published");
     }
     let mut p = run_ready(); p.feature_request(invoke(), "key").unwrap();
     let mut rejected = packet(2, "rejected", "completed"); rejected["outcome_unknown"] = json!(false);

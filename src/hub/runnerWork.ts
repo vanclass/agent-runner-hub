@@ -12,6 +12,7 @@ export type WorkRequest = { operation: 'work.submit'; api_version: 1; instructio
   | { operation: 'work.observe'; api_version: 1; observation_id: string };
 export type WorkCapability = { version: 1; operations: string[]; run_modes: string[]; origins: string[]; max_page_size: number };
 export type WorkObservation = {
+  presentation_disposition?: unknown;
   observation_id: string; origin: 'api' | 'terminal'; submission_request_id: number | null; run_mode: string;
   state: 'dispatching' | 'instruction_admitted' | 'execution_started' | 'active' | 'suspended' | 'incomplete'
     | 'succeeded' | 'failed' | 'interrupted' | 'unknown' | 'rejected'
@@ -474,6 +475,14 @@ export class RunnerWork {
       && !!work.work_id.role_id && !!work.work_id.original_session_id
       && (!work.execution_id || work.execution_id === previous.work_id.id);
     if (previous && work.event_id < previous.event_id) return;
+    if (previous && !same(work.presentation_disposition, previous.presentation_disposition)) {
+      const { event_id, presentation_disposition, ...outcome } = work;
+      const { event_id: priorEvent, presentation_disposition: priorPresentation, ...priorOutcome } = previous;
+      if (same(outcome, priorOutcome)) {
+        attempt.work = work;
+        return;
+      }
+    }
     if (previous && (previous.started_event_id > 0 && work.started_event_id !== previous.started_event_id
       || previous.admission === 'admitted' && work.admission !== 'admitted' || work.owner_revision < previous.owner_revision
       || previous.work_id && !same(previous.work_id, work.work_id) && !bindingSubagent

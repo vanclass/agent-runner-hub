@@ -67,16 +67,35 @@ export function registerRunnerTabMenu({ test, expect, transport, configure, crea
     if (background) {
       await expect((await openTabMenu(row(page))).locator('[data-context-item="run"]')).toHaveCount(0);
       await row(page).locator('.nav-row').click();
-      await expect(page.locator('.quick-feedback')).toHaveText('Requesting Run…');
+      await expect(page.locator('.quick-feedback')).toHaveCount(0);
       await expect((await openTabMenu(row(page))).locator('[data-context-item="run"]')).toHaveCount(0);
       await row(page).locator('.nav-row').click();
       await releaseRunReceipt(page);
     }
-    await expect(page.locator('.quick-feedback')).toContainText(detail);
+    if (background) await expect(page.locator('.runner-output-diagnostic')).toHaveCount(0);
+    else await expect(page.locator('.runner-output-diagnostic').filter({ hasText: detail })).toBeVisible();
     await expect(draft(page)).toHaveValue('Keep this draft');
     await expect(page.locator('.pending-attachments')).toContainText('keep.txt');
     expect(await runTrace(page)).toEqual({ run: [{ operation: 'run.invoke', api_version: 1 }],
       otherRun: [], brief: [], commands: [], writes: [] });
+  });
+
+  test('Typed Run retains acceptance while late publication retires its initiation notice', async ({ page }) => {
+    await setup(page, 1, { brief: 'accepted', runResult: 'pending' });
+    await advertiseRun(page);
+    await tabAction(row(page), 'run');
+    await expect.poll(() => runTrace(page)).toMatchObject({ run: [{ operation: 'run.invoke', api_version: 1 }] });
+    const rejectStart = disposition => page.evaluate(disposition => {
+      const { run } = window.__nativeFixture.sessions.get(window.__tabMenuTarget);
+      run.run.presentation_disposition = disposition;
+      run.mode = 'not-started';
+    }, disposition);
+    await rejectStart('client_required');
+    const card = page.locator('.runner-output-diagnostic').filter({ hasText: 'Run did not start' });
+    await expect(card).toBeVisible();
+    await rejectStart('runner_published');
+    await expect(card).toHaveCount(0);
+    expect((await runTrace(page)).run).toHaveLength(1);
   });
 
   async function holdRunReceipt(page) {
@@ -281,7 +300,7 @@ export function registerRunnerTabMenu({ test, expect, transport, configure, crea
     await page.getByRole('dialog').getByRole('button', { name: 'Detach Workload' }).click();
     await expect.poll(() => page.evaluate(() => window.__detach.calls.length)).toBe(2);
     await completeTaskDetach(page);
-    await expect(page.locator('.quick-feedback')).toHaveText('Workload detached.');
+    await expect(page.locator('.quick-feedback')).toHaveCount(0);
     await page.reload();
     await row(page).locator('.nav-row').click();
     const id = await activeFixtureSession(page);
@@ -323,7 +342,7 @@ export function registerRunnerTabMenu({ test, expect, transport, configure, crea
             outcome_unknown: false, worktree_absent: success } });
         await f.publish(id);
       }, success);
-      if (!success) await expect(page.locator('.quick-feedback')).toContainText('TASK_REJECTED');
+      if (!success) await expect(page.locator('.runner-output-diagnostic')).toContainText('TASK_REJECTED');
       await expect(draft(page)).toHaveValue('Keep the restored tab draft');
       await expect(page.locator('.pending-attachments')).toContainText('keep.txt');
     }
@@ -380,7 +399,7 @@ export function registerRunnerTabMenu({ test, expect, transport, configure, crea
       ]);
       await expect(neighbor.locator('.nav-row')).toHaveAttribute('aria-current', 'page');
       await target.locator('.nav-row').click();
-      await expect(page.locator('.quick-feedback')).toHaveText('Detaching workload…');
+      await expect(page.locator('.quick-feedback')).toHaveCount(0);
       await page.evaluate(async ({ outcome, mode }) => {
         const id = window.__tabMenuTarget, f = window.__nativeFixture, c = f.sessions.get(id).control;
         const fixture = window.__detach;
@@ -397,8 +416,9 @@ export function registerRunnerTabMenu({ test, expect, transport, configure, crea
           code: outcome === 'not_detached' ? 'DETACH_BINDING_CHANGED' : null });
         await f.publish(id);
       }, { outcome, mode });
-      const expected = { detached: 'Workload detached.', not_detached: 'DETACH_BINDING_CHANGED', unknown: 'Detach outcome is unknown.' };
-      await expect(page.locator('.quick-feedback')).toContainText(expected[outcome]);
+      const expected = { not_detached: 'DETACH_BINDING_CHANGED', unknown: 'Detach outcome is unknown.' };
+      if (outcome !== 'detached') await expect(page.locator('.runner-output-diagnostic')
+        .filter({ hasText: expected[outcome] })).toBeVisible();
       if (outcome === 'detached' && mode === 'issue-run') await page.evaluate(async () => {
         const id = window.__tabMenuTarget, f = window.__nativeFixture, fixture = window.__detach;
         fixture.connected = false;
@@ -411,7 +431,7 @@ export function registerRunnerTabMenu({ test, expect, transport, configure, crea
         const setAvailability = available => page.evaluate(available => {
           window.__detach.available = available;
         }, available);
-        const feedback = page.locator('.quick-feedback');
+        const feedback = page.locator('.runner-output-diagnostic').filter({ hasText: 'Detach outcome is unknown.' });
         await expect(feedback).toContainText('Inspect current status.');
         await setAvailability(false);
         await state(page, { active: true });
@@ -430,7 +450,7 @@ export function registerRunnerTabMenu({ test, expect, transport, configure, crea
         await expect.poll(async () => (await calls())[4]).toEqual({
           id, request: { operation: 'workload.detach', api_version: 1, connection_generation: 123, selection },
         });
-        await expect(feedback).toHaveText('Detaching workload…');
+        await expect(page.locator('.quick-feedback')).toHaveCount(0);
       }
       if (outcome === 'detached') {
         const saved = () => page.evaluate(() => {
@@ -450,13 +470,13 @@ export function registerRunnerTabMenu({ test, expect, transport, configure, crea
           await expect(action).toBeVisible();
           await page.evaluate(() => { window.__detach.eligibility = { ownership: 'in_use', disposition: 'in_use' }; });
           await action.click();
-          await expect(page.locator('.quick-feedback')).toContainText('no longer verified');
+          await expect(page.locator('.runner-output-diagnostic')).toContainText('no longer verified');
           expect(await page.evaluate(() => window.__detach.recovery.some(request => request.operation === 'recovery.recover'))).toBe(false);
           await page.evaluate(() => { delete window.__detach.eligibility; });
         } else {
           await page.evaluate(() => { window.__detach.uncertainRecovery = true; });
           await tabAction(target, 'recoverLast');
-          await expect(page.locator('.quick-feedback')).toContainText('Recovery outcome is unknown');
+          await expect(page.locator('.runner-output-diagnostic')).toContainText('Recovery outcome is unknown');
           expect((await saved()).tab.detachedRecovery).toEqual({ reference, state: 'recovering' });
           await page.evaluate(() => { window.__detach.uncertainRecovery = false; });
         }
@@ -521,7 +541,7 @@ export function registerRunnerTabMenu({ test, expect, transport, configure, crea
       await f.publish(id);
     });
     await page.getByRole('dialog', { name: 'Detach Workload' }).getByRole('button', { name: 'Detach Workload' }).click();
-    await expect(page.locator('.quick-feedback')).toContainText('Runner connection changed');
+    await expect(page.locator('.runner-output-diagnostic')).toContainText('Runner connection changed');
     expect((await calls()).map(call => call.request.operation)).toEqual(Array(3).fill('workload.detach.inspect'));
   });
 
@@ -539,7 +559,7 @@ export function registerRunnerTabMenu({ test, expect, transport, configure, crea
     });
     await tabAction(target, 'detach');
     await page.getByRole('dialog', { name: 'Detach Workload' }).getByRole('button', { name: 'Detach Workload' }).click();
-    await expect(page.locator('.quick-feedback')).toContainText('RECOVERY_SAVE_FAILED');
+    await expect(page.locator('.runner-output-diagnostic').filter({ hasText: 'RECOVERY_SAVE_FAILED' })).toHaveCount(1);
     expect(await page.evaluate(() => window.__detach.calls.map(({ request }) => request.operation)))
       .toEqual(['workload.detach.inspect']);
     const [tab, reference] = await page.evaluate(() => [
@@ -649,7 +669,7 @@ export function registerRunnerTabMenu({ test, expect, transport, configure, crea
     await expect.poll(() => commandLog(page)).toEqual([{ id, command: '/resume' }, { id, command: '/interrupt' }]);
     await expect(row(page, 1).locator('.nav-row')).toHaveAttribute('aria-current', 'page');
     await target.locator('.nav-row').click();
-    if (expired) await expect(page.locator('.quick-feedback')).toContainText('CONTROL_COMPLETION_TIMEOUT');
+    if (expired) await expect(page.locator('.runner-output-diagnostic')).toContainText('CONTROL_COMPLETION_TIMEOUT');
     await state(page, { command: '/interrupt', receipt: 'SUCCESS' });
     await expect(page.locator('.quick-feedback')).toHaveCount(0);
     await state(page, { interrupt: false, auto: { enabled: true, phase: 'waiting', mode: 'custom_interval' } });
@@ -665,7 +685,7 @@ export function registerRunnerTabMenu({ test, expect, transport, configure, crea
     const resume = reopened.locator('[data-context-item="resume"]');
     await expect(resume).toHaveCount(0);
     await state(page, { command: '/resume', receipt: 'REJECTED', result: { state: 'rejected', code: 'RESUME_FIXTURE' } });
-    if (!expired) await expect(page.locator('.quick-feedback')).toContainText('RESUME_FIXTURE');
+    if (!expired) await expect(page.locator('.runner-output-diagnostic')).toContainText('RESUME_FIXTURE');
     await expect(resume).toBeVisible();
     await state(page, { interrupt: true });
     await expect(reopened.locator('[data-context-item="interrupt"]')).toBeVisible();
@@ -689,7 +709,7 @@ export function registerRunnerTabMenu({ test, expect, transport, configure, crea
     await page.evaluate(() => window.__nativeFixture.resumeWrites());
     if (!lostAdmission) await state(page, { receipt: null,
       result: { state: 'outcome-unknown', phase: null, code: 'CONTROL_COMPLETION_TIMEOUT' } });
-    await expect(page.locator('.quick-feedback')).toContainText(
+    await expect(page.locator('.runner-output-diagnostic')).toContainText(
       lostAdmission ? 'Fixture command admission receipt lost' : 'CONTROL_COMPLETION_TIMEOUT');
     await state(page, { active: true, interrupt: true });
     const menu = await openTabMenu(target);
@@ -714,7 +734,8 @@ export function registerRunnerTabMenu({ test, expect, transport, configure, crea
     await menu.getByRole('menuitem', { name: 'Cancel Auto Resume' }).click();
     await expect.poll(() => commandLog(page)).toEqual([{ id, command: '/auto-resume off' }]);
     await expect(page.getByRole('dialog')).toHaveCount(0);
-    await state(page, { auto: { enabled: false, phase: 'off', mode: null }, receipt: 'CANCELLED' });
+    await state(page, { auto: { enabled: false, phase: 'off', mode: null }, receipt: 'CANCELLED',
+      result: { presentation_disposition: 'silent' } });
     await expect(page.getByText('Auto Resume cancelled.', { exact: true })).toHaveCount(0);
     await state(page, { auto: { enabled: true, phase: 'waiting', mode: 'custom_interval' } });
     await tabAction(tab, 'cancel');
@@ -722,7 +743,8 @@ export function registerRunnerTabMenu({ test, expect, transport, configure, crea
       { id, command: '/auto-resume off' }, { id, command: '/auto-resume off' },
     ]);
     await state(page, { receipt: 'SUCCESS' });
-    await expect(page.locator('.quick-feedback')).toContainText('Runner has not confirmed that Auto Resume is off.');
+    await expect(page.locator('.runner-output-diagnostic').filter({ hasText: 'Runner has not confirmed that Auto Resume is off.' })).toBeVisible();
+    await expect(page.locator('.runner-output-diagnostic').filter({ hasText: 'CANCELLED' })).toHaveCount(0);
   });
 
   test('Runner tab menu schedules and cancels a deferred restart without confirmation', async ({ page }) => {

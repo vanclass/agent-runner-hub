@@ -54,6 +54,7 @@ impl Capability {
 const MAX_SAFE: u64 = 9_007_199_254_740_991;
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Observation {
+    #[serde(skip_serializing_if = "Option::is_none")] pub presentation_disposition: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub revision: Option<u64>,
     pub invocation_request_id: u64, pub request_status: String, pub initiation_status: String,
     pub dispatch_status: String, pub issue_run_id: String, pub authority_digest: String, pub state_revision: u64,
@@ -86,6 +87,7 @@ impl Observation {
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Response {
+    #[serde(skip_serializing_if = "Option::is_none")] pub presentation_disposition: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")] pub receipt: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")] pub run: Option<Observation>,
     #[serde(skip_serializing_if = "Option::is_none")] pub code: Option<String>,

@@ -573,6 +573,7 @@ async function composerWorkRejection(hub, browser, connection, surface, instruct
   assert.ok(attempt.matchesInstruction && !attempt.notSent && !attempt.uncertain);
   assert.equal(attempt.requestId, attempt.evidence.submission_request_id);
   assert.equal(attempt.evidence.started_event_id, 0);
+  assert.equal(attempt.evidence.presentation_disposition, 'runner_published');
   const output = (await hub.terminal.buffer()).full;
   const action = output.match(/(?:Add the missing Target fields|누락된 Target 필드를 추가)[^\n]*/)?.[0];
   assert.ok(output.includes('parse_target_block'), 'Missing Runner Target parser operation in xterm');
@@ -603,12 +604,10 @@ async function composerCommandRejection(hub, browser, runnerRoot, surface, origi
     const output = (await hub.terminal.buffer()).full;
     return output.split(result.code).length > before.split(result.code).length;
   }, 'Runner rejection code did not appear in xterm: ' + result.code);
-  const { full } = await hub.terminal.buffer();
-  const diagnostic = full.slice(full.lastIndexOf(result.code));
-  const inputSummarized = /^\s*├ (?:Input|입력): \[input summary:/m.test(diagnostic);
-  await expectComposerFeedback(hub, result.code, inputSummarized);
+  assert.equal(result.presentation_disposition, 'runner_published');
+  await expectComposerFeedback(hub, result.code, false);
   return { surface, command, requestId: result.id, code: result.code, terminal: result.code,
-    hubFeedback: inputSummarized ? 'retained for summarized input' : 'duplicate suppressed' };
+    presentationDisposition: result.presentation_disposition };
 }
 
 async function expectComposerFeedback(hub, code, visible) {

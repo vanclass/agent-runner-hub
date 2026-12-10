@@ -48,7 +48,7 @@ export function registerSingleEntryWork({ test, expect, transport, configure, cr
     const editor = page.locator('textarea[data-instruction]');
     await editor.fill('Leave this instruction unsent');
     await assign(page);
-    await expect(page.locator('.hub-activity')).toContainText('CONFIG_CONFIRMATION_REQUIRED');
+    await expect(page.locator('.runner-output-diagnostic')).toContainText('CONFIG_CONFIRMATION_REQUIRED');
     await home(page);
     await page.getByRole('button', { name: /Restore failed draft/ }).click();
     await expect(editor).toHaveValue('Leave this instruction unsent');
@@ -149,7 +149,7 @@ export function registerSingleEntryWork({ test, expect, transport, configure, cr
     }
     await chooseQuick(page, 'Project / Target', 'workspace');
     await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.config.complete());
-    await expect(page.locator('.hub-activity')).toContainText('TARGET_BINDING_MISMATCH');
+    await expect(page.locator('.runner-output-diagnostic')).toContainText('TARGET_BINDING_MISMATCH');
     expect((await assignedRequests()).filter(r => r.operation === 'session_config.apply').map(r => r.desired))
       .toEqual([{ target: 'project:Exact' }]);
     expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').feature.requests
@@ -200,6 +200,23 @@ export function registerSingleEntryWork({ test, expect, transport, configure, cr
   test('Single Entry retains the instruction after partial configuration without registering references', async ({ page }) => {
     const partial = { applyOutcome: 'partial' };
     await ready(page, { quick: true, startupConfig: { 'pty-1': partial, 'pty-2': partial } });
+    await page.evaluate(() => {
+      const fixture = window.__nativeFixture;
+      for (const [id, session] of fixture.sessions) {
+        const config = session.feature.config;
+        const changed = config.changed;
+        config.changed = () => {
+          const result = config.features.results.findLast(r => r.operation === 'session_config.apply' && r.phase === 'completed');
+          const step = result?.reply?.results.find(r => r.outcome === 'failed');
+          if (step && !step.presentation_disposition) {
+            step.presentation_disposition = 'runner_published';
+            step.code = 'FIXTURE_SETTING_FAILED';
+            fixture.emit(id, 'FIXTURE_SETTING_FAILED\r\n');
+          }
+          changed();
+        };
+      }
+    });
     await page.getByRole('button', { name: 'Fast Mode' }).click();
     await page.getByRole('dialog', { name: 'Fast Mode' })
       .getByRole('button', { name: 'Fast on', exact: true }).click();
@@ -207,7 +224,11 @@ export function registerSingleEntryWork({ test, expect, transport, configure, cr
     await drop(page, ['/fixture/not-admitted.png']);
     await page.locator('textarea[data-instruction]').fill('Unsent after a partial apply');
     await assign(page);
-    await expect(page.locator('.hub-activity')).toContainText('Only some settings were applied');
+    await expect(page.locator('.runner-output-diagnostic')).toContainText('Some settings committed');
+    await expect(page.locator('.xterm-rows')).toContainText('FIXTURE_SETTING_FAILED');
+    await expect(page.locator('.runner-output-diagnostic')).not.toContainText('FIXTURE_SETTING_FAILED');
+    await expect(page.locator('.runner-output-diagnostic')).toContainText('Instruction not sent');
+    await expect(page.locator('.hub-activity')).toBeEmpty();
     expect(await page.evaluate(() => window.__nativeFixture.referenceRequests
       .filter(({ request }) => request.operation === 'references.register'))).toEqual([]);
     expect(await page.evaluate(() => window.__nativeFixture.deliveredSets)).toEqual([]);

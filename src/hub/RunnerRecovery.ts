@@ -507,8 +507,7 @@ export class RunnerRecovery {
         return msg('tabMenu.recoverLastUnavailable');
       if (!this.availableSuspension(eligibility, reference))
         return msg('tabMenu.recoverLastUnavailable');
-      if (!this.commit(this.saved, { ...candidate, state: 'recovering' }))
-        return recoveryDetail(this.failure) ?? msg('tabMenu.recoverLastUnavailable');
+      if (!this.commit(this.saved, { ...candidate, state: 'recovering' })) return '';
       return await this.recoverDetached(reference, snapshot, epoch, connectionGeneration, current);
     } finally { this.finishExplicit(operation); }
   }
@@ -528,7 +527,7 @@ export class RunnerRecovery {
       const connected = this.connectedResult(this.deferred);
       this.confirmAdoption({ reference, runMode: reference.family, state: 'eligible' },
         same(connected.context?.reference, reference) ? connected.lifecycle : undefined, true);
-      return this.code === 'RECOVERY_SAVE_FAILED' ? recoveryDetail(this.failure)! : msg('tabMenu.recoveredLast');
+      return '';
     }
     if (reply?.outcome_unknown === false && reply.recovery_status !== 'partial'
       || result?.state === 'not-sent' || result?.admission === 'rejected' && result.state === 'rejected') {
@@ -536,8 +535,7 @@ export class RunnerRecovery {
       return msg('tabMenu.recoverLastFailed', { code: this.failureCode(reply, result?.code || 'RECOVERY_UNAVAILABLE') });
     }
     const connected = await this.reconcileCurrent(snapshot, epoch);
-    if (current() && this.valid(epoch, generation) && this.confirmManualFromCurrent(connected))
-      return this.code === 'RECOVERY_SAVE_FAILED' ? recoveryDetail(this.failure)! : msg('tabMenu.recoveredLast');
+    if (current() && this.valid(epoch, generation) && this.confirmManualFromCurrent(connected)) return '';
     return msg('tabMenu.recoverLastUnknown');
   }
   private confirmManualFromCurrent(connected?: ReturnType<RunnerRecovery['connectedResult']>) {

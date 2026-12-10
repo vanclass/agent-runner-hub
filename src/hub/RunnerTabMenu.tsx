@@ -146,7 +146,6 @@ export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename,
     workItems.push(item('recoverLast', 'tabMenu.recoverLast', () => {
       const current = () => controls.get(id) === session && same(connection, session.control.authenticatedConnection);
       if (!current() || !session.control.recoveryIdle || session.view.submitting) return;
-      session.quick.showCommandDetail(msg('tabMenu.recoveringLast'));
       void session.control.recovery.recoverLast(candidate, connection.connectionGeneration, current, () =>
         session.control.recoveryIdle && !session.view.submitting).then(detail => {
         if (current()) session.quick.showCommandDetail(detail);

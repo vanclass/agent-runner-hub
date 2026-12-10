@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import { t, tr, useHubTranslation, type HubText } from './i18n';
-import { isDirectRunMode, type PostRunAction } from './runnerConfigContract';
+import { t, tr, useHubTranslation } from './i18n';
+import { isDirectRunMode } from './runnerConfigContract';
 import type { RunnerSession } from './RunnerSessions';
 import type { RunnerQuickConfig } from './RunnerQuickConfig';
 import { QuickSettings } from './QuickSettings';
@@ -27,29 +27,10 @@ export function RunnerQuickSettings({ session }: { session: RunnerSession }) {
     }}
     releaseTarget={{ selected: quick.targetUnset, reason: tr(quick.releaseTargetBlocked),
       run: () => { if (!quick.targetUnset) void quick.releaseTarget(); } }}
-    feedback={<>
-      <RunnerFeedback quick={quick} pending={pending}
-        providerError={config.providerOutcomeUnknown ? config.presentedError : ''} />
-      <ReservationSettlements actions={config.postRunActions} />
-    </>} />;
+    feedback={<RunnerFeedback quick={quick} />} />;
 }
 
-function ReservationSettlements({ actions }: { actions: PostRunAction[] }) {
-  return <>{actions.map(action => {
-    const labels = { account_change: 'fields.account', provider_change: 'quick.provider',
-      destination_settings_change: 'fields.model', target_change: 'fields.target',
-      run_context_change: action.settings?.run_mode ? 'fields.runMode' : 'config.root' } as const;
-    const label = labels[action.kind as keyof typeof labels], result = action.settlement;
-    if (!label || !result || action.phase === 'cancelled') return null;
-    const key = result.outcome === 'completed' ? 'quick.reservationCompleted'
-      : result.outcome === 'failed' ? 'quick.reservationFailed' : 'quick.reservationUncertain';
-    return <div className="quick-feedback" role="status" key={action.action_id}>
-      {t(key, { setting: t(label), code: result.evidence })}
-    </div>;
-  })}</>;
-}
-
-function RunnerFeedback({ quick, pending, providerError }: { quick: RunnerQuickConfig; pending: boolean; providerError: HubText }) {
+function RunnerFeedback({ quick }: { quick: RunnerQuickConfig }) {
   return <>{!!quick.confirmations.length && <div className="quick-feedback" role="status">
       <span>{t('config.confirmation')}</span>
       {quick.continuationEnabled && <button type="button" onClick={() => void quick.openContinuation()}>
@@ -57,12 +38,9 @@ function RunnerFeedback({ quick, pending, providerError }: { quick: RunnerQuickC
           : quick.continuationCommand === '/queue' ? t('quick.openReservation')
           : t('quick.openCommand', { command: quick.continuationCommand })}
       </button>}
-      {!quick.continuationEnabled && !quick.interaction && !quick.canRefreshInteraction && !pending && <span>{t('quick.unsupportedInteraction')}</span>}
     </div>}
     {quick.interaction && <InteractionPanel key={quick.interaction.interaction_id} quick={quick} />}
     {quick.canRefreshInteraction && <button type="button" disabled={quick.interactionBusy} onClick={() => void quick.refreshInteraction()}>{t('quick.refreshInteraction')}</button>}
-    {!!(quick.detail || providerError) &&
-      <div className="quick-feedback" role="status">{tr(quick.detail || providerError)}</div>}
   </>;
 }
 

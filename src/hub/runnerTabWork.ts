@@ -1,7 +1,7 @@
 import { errorText, msg } from './i18n';
 import { autoResumeOff, controlTiming, detachOutcome, type DetachConnection, type DetachInspection } from './runnerControl';
 import { record, same } from './runnerConfigContract';
-import { publishedAutoResumeResult } from './RunnerQuickConfig';
+import { runnerOwnsPresentation } from './runnerSubmission';
 import type { RunnerSession } from './RunnerSessions';
 import { submissionOutcome } from './runnerSubmission';
 import { RunnerWorkloadAction, type WorkloadActionResult } from './RunnerWorkloadAction';
@@ -28,7 +28,6 @@ export async function detachTabWork(session: RunnerSession, inspection: DetachIn
     : reference?.family === 'issue-run' && selection.run_mode === reference.family
       && reference.issue_run_id === selection.workload_id;
   const serial = control.snapshot.observationSerial;
-  quick.showCommandDetail(msg('tabMenu.detaching'));
   const delivery = await control.detach(inspection, recent);
   const sameConnection = () => control.sessionId === connection.id
     && control.snapshot.features?.generation === connection.generation
@@ -40,16 +39,14 @@ export async function detachTabWork(session: RunnerSession, inspection: DetachIn
     reply?.failed_step ?? reply?.step, reply?.actual_result, reply?.recommended_next_action]
     .filter((value): value is string => typeof value === 'string' && !!value).join(' · ');
   const outcome = detachOutcome(delivery, selection);
-  if (outcome === 'detached' && control.recovery.code === 'RECOVERY_SAVE_FAILED')
-    return quick.showCommandDetail(session.recoveryFailureDetail ?? msg('tabMenu.detachUnknown'));
-  if (outcome === 'detached')
-    return quick.showCommandDetail(msg('tabMenu.detached'));
+  if (outcome === 'detached' || 'recoveryFailure' in delivery && delivery.recoveryFailure) return;
   const notSent = !('result' in delivery) && delivery.state === 'not-sent';
   if (outcome === 'rejected') {
     return quick.showCommandDetail(detail ? msg('tabMenu.detachFailedDetail', { detail })
       : (notSent && delivery.detail) || msg('tabMenu.detachFailed'));
   }
-  quick.showCommandDetail(detail ? msg('tabMenu.detachUnknownDetail', { detail }) : msg('tabMenu.detachUnknown'));
+  const notice = result ?? delivery;
+  quick.showCommandDetail(detail ? msg('tabMenu.detachUnknownDetail', { detail }) : msg('tabMenu.detachUnknown'), notice);
   if (!sameConnection() || control.snapshot.state !== 'ready') return;
   if (!control.observationFresh || serial === control.snapshot.observationSerial)
     await control.fresh().catch(() => {});
@@ -63,7 +60,7 @@ export async function detachTabWork(session: RunnerSession, inspection: DetachIn
   quick.showCommandDetail(msg('tabMenu.detachOwnership', {
     result: detail ? msg('tabMenu.detachUnknownDetail', { detail }) : msg('tabMenu.detachUnknown'),
     ownership: msg(ownership === 'available' ? 'tabMenu.detachRecoveryAvailable' : 'tabMenu.detachRecoveryInUse'),
-  }));
+  }), notice);
 }
 
 export function tabWorkActions(session?: RunnerSession) {
@@ -135,7 +132,6 @@ export async function runTabTaskAction(session: RunnerSession, action: 'finalize
   if (!finish) return;
   try {
     if (!detached) return await runTabWork(session, action);
-    quick.showCommandDetail(msg('tabMenu.findingSettlement'));
     const candidate = await settlementCandidate(session, detached).catch(() => undefined);
     if (!current() || control.recovery.lastDetachedTask !== detached || !control.recoveryIdle || session.view.submitting) {
       if (ownsTab()) quick.showCommandDetail(msg('runtime.session.ownershipChanged'));
@@ -164,10 +160,10 @@ export async function runTabWork(session: RunnerSession, action: TabWorkAction) 
     if (action === 'run') {
       if (!tabWorkActions(session)?.run) return;
       const pending = control.runTyped('');
-      quick.showCommandDetail(msg('brief.runRequesting'));
       const attempt = await pending;
       await control.when(() => attempt.settlement);
-      return quick.showCommandDetail(submissionOutcome(control, attempt, session.view.name).detail);
+      session.presentSubmission(attempt);
+      return quick.showCommandDetail('');
     }
     const attempt = await control.command(commands[action]);
     if (attempt.state === 'pending') {
@@ -177,13 +173,15 @@ export async function runTabWork(session: RunnerSession, action: TabWorkAction) 
     if (attempt.state === 'pending') return quick.showCommandDetail(msg('config.receiptUnknown'));
     const outcome = submissionOutcome(control, attempt, session.view.name);
     if (outcome.state !== 'delivered') {
-      const published = action === 'cancel' && attempt.state === 'completed' && publishedAutoResumeResult(attempt.result);
-      return quick.showCommandDetail(published ? '' : outcome.detail);
+      session.presentSubmission(attempt);
+      return quick.showCommandDetail('');
     }
     if (action !== 'cancel') return quick.showCommandDetail('');
     if (attempt.result?.ownerStatus !== 'SUCCESS') {
       const code = attempt.result?.code || attempt.result?.ownerStatus;
-      return quick.showCommandDetail(code ? msg('config.requestFailed', { code }) : msg('config.receiptUnknown'));
+      if (!runnerOwnsPresentation(attempt.result?.presentation_disposition))
+        return quick.showCommandDetail(code ? msg('config.requestFailed', { code }) : msg('config.receiptUnknown'));
+      return;
     }
     const confirmed = await control.when(() => control.snapshot.state === 'disconnected'
       || control.snapshot.features?.generation !== generation ? false
