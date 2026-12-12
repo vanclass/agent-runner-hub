@@ -9,7 +9,7 @@ fn installed_images_and_reference_requests_share_the_authenticated_owner() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "Task-owned native reference compatibility fixture\n");
     let mut harness = Harness::new();
     let id = harness.open_runner(&root);
-    let session = harness.sessions.owned(&id, "test-window").unwrap();
+    let session = harness.sessions.owned(&id, "main").unwrap();
     let deadline = std::time::Instant::now() + Duration::from_secs(40);
     while session.control_snapshot().unwrap().state != "ready" {
         assert!(std::time::Instant::now() < deadline, "Authenticated installed Runner unavailable");

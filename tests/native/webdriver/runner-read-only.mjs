@@ -21,7 +21,7 @@ export function accountUsageReadOnly(runnerRoot) {
           || !capability.refresh_providers.includes(account.agent_id))
           throw new BlockedPrerequisite('The installed Runner has no refresh capability for its configured account.');
         const admission = await browser.execute((id, operation, account) => window.__TAURI_INTERNALS__.invoke(
-          'runner_feature', { id, request: { feature: 'account_usage', request: { operation, api_version: 1, account } } }),
+          'runner_feature', { epoch: window.__HUB_EPOCH__, id, request: { feature: 'account_usage', request: { operation, api_version: 1, account } } }),
         connection.session, operation, account);
         assert.equal(admission.state, 'submitted');
         assert.equal(admission.generation, connection.generation);
@@ -227,7 +227,7 @@ export function runnerReadOnly(runnerRoot) {
         });
         assert.equal(usage.visible, usage.accountCount > 0, 'Account Usage is visible when there are tracked accounts');
         assert.equal(usage.expanded, usage.visible ? 'true' : null);
-        await browser.execute(id => window.__TAURI_INTERNALS__.invoke('pty_close', { id }), connection.session);
+        await browser.execute(id => window.__TAURI_INTERNALS__.invoke('pty_close', { epoch: window.__HUB_EPOCH__, id }), connection.session);
         await hub.wait(() => hub.observations.exited(connection.session), 'Closed Runner PTY was not removed', startupMs);
         const tab = await hub.addRunner();
         const created = await visibleConnection(browser, runnerRoot);

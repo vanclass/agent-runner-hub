@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { discardLegacyAccountUsage, transientHub } from './hubStorage';
+import { checkpoint, retained, inventory } from './hubAttachment';
 import { RunnerSessions } from './RunnerSessions';
 import { useHubWindowLifecycle } from './useHubWindowLifecycle';
 import { Sidebar } from './Sidebar';
@@ -84,24 +85,36 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
     sessions.navigation.initializeCustom(t('sidebar.defaultDomain'), sessions.navigation.project(restored, 'unified')[0].runners);
   }, [domainDisplay, installation, fixtures, sessions, t]);
   const [setup, setSetup] = useState<InstallationDraft | null>();
+  const [attachmentError, setAttachmentError] = useState<string>();
   const setupRequired = setup !== null;
   const [shortcuts, setShortcuts] = useState(preferences.value.shortcuts ?? defaultShortcuts);
   const [soundSelections, setSoundSelections] = useState(preferences.notificationSounds);
   const [soundPlayer] = useState(() => new NotificationSoundPlayer());
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const admitInstallation = useCallback((value: RunnerInstallation) => {
-    sessions.setInstallation(value);
+    const selected = retained<string>('selected');
+    void checkpoint('installation', value);
+    // Adoption already installed this exact object. A second explicit setup
+    // would discard a live standby waiting for account selection.
+    if (sessions.poolSnapshot.installation !== value) sessions.setInstallation(value);
+    if (selected && sessions.get(selected)) setSelectedId(selected);
     setSetup(null);
   }, [sessions]);
   const startupInstallation = useRef<ReturnType<typeof loadRunnerInstallation>>();
   useEffect(() => {
     let active = true;
-    startupInstallation.current ??= loadRunnerInstallation();
+    const saved = inventory().length && retained<RunnerInstallation>('installation');
+    const installation: ReturnType<typeof loadRunnerInstallation> = saved
+      ? Promise.resolve({ installation: saved }) : startupInstallation.current ?? loadRunnerInstallation();
+    startupInstallation.current ??= installation.then(async result => {
+      if ('installation' in result) await sessions.attach(result.installation);
+      return result;
+    });
     void startupInstallation.current.then(result => {
       if (!active) return;
       if ('installation' in result) admitInstallation(result.installation);
       else setSetup(result);
-    });
+    }).catch(reason => { if (active) setAttachmentError(String(reason)); });
     return () => { active = false; };
   }, [admitInstallation]);
   const [theme, setTheme] = useState<'light' | 'black'>(preferences.value.theme);
@@ -140,6 +153,9 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
     }); },
     assign: () => { void sessions.entry.submit(installation!.root, setSelectedId); },
   });
+  useEffect(() => {
+    if (setup === null) void checkpoint('selected', selectedId);
+  }, [setup, selectedId]);
   useEffect(() => { sessions.view(selectedId); return () => sessions.view(null); }, [sessions, selectedId]);
   const [terminalTheme, setTerminalTheme] = useState(preferences.terminalTheme);
   const [confirmRemoval, setConfirmRemoval] = useState(preferences.value.confirmRunnerRemoval);
@@ -229,8 +245,9 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
       setTerminalTheme(value);
     },
     onVerified: value => {
-      admitInstallation(value);
-      if (setupRequired) setSelectedId(null);
+      if (!setupRequired) return admitInstallation(value);
+      setSetup(undefined);
+      void sessions.attach(value).then(() => admitInstallation(value), reason => setAttachmentError(String(reason)));
     },
   };
   return <div ref={dropHost} className="hub" data-theme={theme}>
@@ -245,7 +262,8 @@ export function Hub({ initialRunners = [] }: { initialRunners?: readonly RunnerV
     {windowIssue && <p role="alert" className="runner-error">{tr(windowIssue)}</p>}
     {exitDialog}
     {workloadExport}
-    {setup === undefined ? <p role="status">{t('location.verifying')}</p> : <div ref={workspace} className="shell-body">
+    {attachmentError ? <p role="alert">{attachmentError}</p>
+      : setup === undefined ? <p role="status">{t('location.verifying')}</p> : <div ref={workspace} className="shell-body">
       <Sidebar domains={domains} runners={allRunners} tabControls={sessions}
         managementGroups={[usageGroup]}
         selectedId={selectedId} onSelect={setSelectedId} onRename={rename}

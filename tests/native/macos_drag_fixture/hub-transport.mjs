@@ -7,7 +7,7 @@ export * from 'hub-real-tauri-core';
 // Hub log storage and attachment previews still use the real bridge.
 const runnerCommands = new Set([
   'runner_location_read', 'runner_location_save', 'runner_resolve',
-  'pty_open', 'pty_write', 'pty_resize', 'pty_ack', 'pty_close',
+  'hub_attach', 'hub_checkpoint', 'hub_detach', 'pty_promote', 'pty_release', 'pty_open', 'pty_write', 'pty_resize', 'pty_ack', 'pty_close',
   'runner_observe', 'runner_refresh_observation', 'runner_command',
   'runner_feature', 'runner_reference',
 ]);

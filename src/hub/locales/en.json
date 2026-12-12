@@ -752,6 +752,7 @@
     "recoveryInUse": "The saved workload is in use.",
     "historyIncomplete": "Runner restored only part of the terminal history.",
     "historyUnverified": "Terminal history restoration could not be confirmed.",
+    "outputGap": "Terminal history is incomplete. Output batches {{first}}–{{last}} are unavailable.",
     "geometrySuspended": "Terminal resizing is paused. Some live output may be out of view.\n{{stage}}",
     "recoveryOutcome": {
       "absent": "The referenced work was not found.",

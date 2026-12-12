@@ -1,3 +1,4 @@
+import { checkpoint, retained } from './hubAttachment';
 import type { RunnerObservation } from './runnerControl';
 import type { RunnerSession } from './RunnerSession';
 import type { RunnerSessions } from './RunnerSessions';
@@ -96,7 +97,13 @@ export class HubWorkNotifications {
         if (interrupted || abnormalExit && ['execution_started', 'active'].includes(evidence.state) && evidence.outcome === 'pending')
           this.interrupt(session, evidence.run_mode, workKey(current, evidence));
       }
-      for (const id of this.tabs.keys()) if (!visible.has(id)) this.tabs.delete(id);
+      for (const [id, state] of this.tabs) {
+        if (visible.has(id)) this.save(id, state);
+        else {
+          this.tabs.delete(id);
+          void checkpoint('notices:' + id, undefined);
+        }
+      }
     };
     const unsubscribe = sessions.subscribe(observe);
     observe();
@@ -130,9 +137,20 @@ export class HubWorkNotifications {
       this.interrupt(session, work.run_mode, key);
   }
 
+  private save(id: string, state: TabState) {
+    return checkpoint('notices:' + id, { ...state, completed: [...state.completed],
+      interruptions: [...state.interruptions] });
+  }
+
   private tabState(id: string) {
     let state = this.tabs.get(id);
-    if (!state) { state = { completed: new Set(), interruptions: new Set(), nextCard: 0 }; this.tabs.set(id, state); }
+    if (!state) {
+      const saved = retained<Omit<TabState, 'completed' | 'interruptions'> & {
+        completed: string[]; interruptions: string[];
+      }>('notices:' + id);
+      state = { nextCard: 0, ...saved, completed: new Set(saved?.completed), interruptions: new Set(saved?.interruptions) };
+      this.tabs.set(id, state);
+    }
     return state;
   }
 
@@ -158,7 +176,7 @@ export class HubWorkNotifications {
     const popup = this.card({ tabId: view.id, eventId, tabName: view.name, runMode, category,
       project: target?.binding_state === 'bound' ? target.project || undefined : undefined,
       revision, preparation });
-    this.dispatch({ popup, sound: category });
+    void this.save(view.id, this.tabState(view.id)).then(() => this.dispatch({ popup, sound: category })).catch(console.error);
   }
 
   private observeRequests(session: RunnerSession, attempt: WorkAttempt | undefined, observation: RunnerObservation) {

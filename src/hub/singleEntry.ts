@@ -1,3 +1,5 @@
+import { PendingInputs } from './pendingInputs';
+import { checkpoint, retained } from './hubAttachment';
 import { msg, errorText, HubError, type HubText } from './i18n';
 import { projectSingleEntryDefaults } from './preferences';
 import type { RunnerSession } from './RunnerSession';
@@ -30,6 +32,7 @@ const emptyCatalog: EntryCatalog = { providers: [], accounts: [], models: [], mo
 const providerFor = ({ provider, execution }: SingleEntryDefaults) => provider ?? execution?.account?.agent_id ?? execution?.modelProvider;
 
 type EntrySubmission = {
+  input: ReturnType<PendingInputs['begin']>;
   text: string; defaults: SingleEntryDefaults; brief: boolean; command: boolean;
   selection?: RunnerReferenceSelection; revision: number; token: symbol;
   completionUrl?: WorkCompletionUrl;
@@ -184,6 +187,20 @@ export class SingleEntry {
     this.changed();
   }
 
+  private readonly inputs = new PendingInputs();
+  private edits() {
+    return { inputs: this.inputs.checkpoint(), draft: this.draft, references: this.attachments.checkpoint(), failed: this.failedDrafts.checkpoint() };
+  }
+  checkpoint() { return checkpoint('entry', this.edits()); }
+  restoreEdits() {
+    const saved = retained<ReturnType<SingleEntry['edits']>>('entry');
+    if (!saved) return;
+    this.inputs.hydrate(saved.inputs);
+    this.draft = saved.draft;
+    this.attachments.restore(saved.references);
+    this.failedDrafts.hydrate(saved.failed, this.attachments);
+  }
+
   async submit(location?: string, focus: (id: string) => void = () => {}, brief = false) {
     const text = this.draft;
     if (!text) return;
@@ -202,6 +219,7 @@ export class SingleEntry {
       this.completionUrlSettings?.save(this.completionUrl);
     }
     const submission: EntrySubmission = {
+      input: this.inputs.begin(text, selection),
       text, defaults, selection, brief, command, completionUrl,
       revision: this.draftRevision, token: Symbol('Single Entry submission'),
     };
@@ -225,6 +243,7 @@ export class SingleEntry {
       session = assigned.session;
       if ('settlePlacement' in assigned) settlePlacement = assigned.settlePlacement;
       this.runnerId = session.view.id;
+      submission.input.tab = this.runnerId;
       if (this.draftRevision === submission.revision) focus(this.runnerId);
       if ('launched' in assigned) await assigned.launched;
       if (session.view.status !== 'running') throw new HubError(session.view.detail || msg('runtime.entry.launchFailed'));
@@ -243,6 +262,8 @@ export class SingleEntry {
         }
         configuring = false;
       }
+      submission.input.connection = connection;
+      await this.checkpoint();
       const receipt = await this.dispatch(submission, session, assigned.reused, connection);
       this.receipts.set(receipt, { submission, session });
       this.detail = submissionOutcome(session.control, receipt, session.view.name).detail;
@@ -328,7 +349,7 @@ export class SingleEntry {
         throw new HubError(msg('runtime.entry.inputUnsettled'));
       if (completionUrl) session.setWorkCompletionUrl(completionUrl);
       session.quick.restoration.finish();
-      return control.commands.submitCommand(text);
+      return control.commands.submitCommand(text, submission.input.ticket);
     }
     const attachments = selection!;
     attachments.bind(control.attachments);
@@ -345,12 +366,13 @@ export class SingleEntry {
     control.assignmentLocked = false;
     const deliver = () => submitInstruction(control, text, brief, attachments, true, verify, {
       beforeDelivery: () => { if (completionUrl) session.setWorkCompletionUrl(completionUrl); },
-    });
+    }, submission.input.ticket);
     return deliver();
   }
 
   private settle(submission: EntrySubmission, session: RunnerSession | undefined, delivered: boolean, restore = true,
     retainText = false) {
+    this.inputs.finish(submission.input);
     const { selection, token } = submission;
     selection?.finishSubmission(delivered, true);
     if (delivered || restore && !retainText && !selection?.hasDraft && !selection?.otherPending.length) selection?.dispose();
@@ -363,6 +385,13 @@ export class SingleEntry {
   }
 
   observe(includesSession: (session: RunnerSession) => boolean = () => true) {
+    if (this.inputs.uncertain) {
+      const sessions = this.list();
+      this.inputs.reconcile(this.failedDrafts, this.attachments, id =>
+        sessions.find(session => session.view.id === id)?.control);
+      for (const session of sessions) session.restoredAssignment = this.inputs.holds(session.view.id);
+      this.detail = this.inputs.uncertain ? msg('lifecycle.submissionUnverified') : '';
+    }
     for (const [receipt, item] of this.receipts) {
       const { submission, session } = item;
       if (!includesSession(session)) continue;

@@ -1,6 +1,7 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import '../style.css';
+import { attachHub } from './hubAttachment';
 import { Hub } from './Hub';
 import { DesktopNotificationStack } from './DesktopNotificationStack';
 import { toastWindow } from './desktopNotifications';
@@ -19,6 +20,8 @@ const toast = route.has(toastWindow);
 const project = route.has(managementWindow);
 const workload = route.has(workloadWindow);
 if (toast || project || workload) initializeHubLanguage('en');
-root.render(<StrictMode>{toast ? <DesktopNotificationStack /> : project ? <ProjectManagement />
+const render = () => root.render(<StrictMode>{toast ? <DesktopNotificationStack /> : project ? <ProjectManagement />
   : workload ? <WorkloadManagement /> : <Hub />}</StrictMode>);
+if (toast || project || workload) render();
+else void attachHub().then(render, reason => { app.textContent = String(reason); });
 import.meta.hot?.dispose(() => root.unmount());

@@ -53,7 +53,7 @@ export async function verifyTabDetach(hub, runnerRoot, workloadId) {
 
 export async function recoverExactInTab(hub, runnerRoot, reference) {
   const connection = await visibleConnection(hub.browser, runnerRoot);
-  const admission = await hub.browser.execute((id, reference) => window.__TAURI_INTERNALS__.invoke('runner_feature', {
+  const admission = await hub.browser.execute((id, reference) => window.__TAURI_INTERNALS__.invoke('runner_feature', { epoch: window.__HUB_EPOCH__,
     id, request: { feature: 'recovery', request: { operation: 'recovery.recover', api_version: 1, reference } },
   }), connection.session, reference);
   assert.equal(admission.state, 'submitted');

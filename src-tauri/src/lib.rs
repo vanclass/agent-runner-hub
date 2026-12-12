@@ -11,6 +11,10 @@ mod work_completion_url;
 #[cfg(all(feature = "desktop-terminal", windows))]
 mod hub_window;
 #[cfg(all(feature = "desktop-terminal", windows))]
+mod hub_view;
+#[cfg(all(feature = "desktop-terminal", windows, debug_assertions, feature = "native-webdriver"))]
+mod native_automation_windows;
+#[cfg(all(feature = "desktop-terminal", windows))]
 mod window_activation;
 #[cfg(all(feature = "desktop-terminal", windows))]
 mod project_management;
@@ -84,14 +88,19 @@ pub fn run() {
             app.manage(std::sync::Arc::new(hub_log::Store::new(persistent_root)));
             app.manage(notification_sounds::Store::new(persistent_root));
             app.manage(instance);
+            #[cfg(windows)]
+            app.manage(hub_view::View::default());
             let instance = app.state::<hub_instance::Instance>();
             for config in &windows {
-                let mut window = tauri::WebviewWindowBuilder::from_config(app, config)?;
                 #[cfg(windows)]
                 if config.label == "main" {
-                    window = window.disable_drag_drop_handler()
-                        .initialization_script("window.__HUB_WEBVIEW2_FILE_DROP__ = true;");
+                    hub_view::build(app.handle(), config)?;
+                    #[cfg(all(debug_assertions, feature = "native-webdriver"))]
+                    native_automation_windows::start(app.handle());
+                    continue;
                 }
+                #[allow(unused_mut)]
+                let mut window = tauri::WebviewWindowBuilder::from_config(app, config)?;
                 #[cfg(target_os = "macos")]
                 if config.label == "main" {
                     window = window.initialization_script("window.__HUB_NATIVE_RUNNER_DRAG_IMAGE__ = true;");
@@ -99,14 +108,7 @@ pub fn run() {
                 if config.label == "main" && instance.is_transient() {
                     window = window.title(instance.title("AgentRunnerHub", "en"));
                 }
-                let window = instance.webview(window).build()?;
-                #[cfg(windows)]
-                if config.label == "main" {
-                    file_drop_windows::install(&window, config.use_https_scheme)?;
-                    desktop_notifications::watch_displays(window);
-                }
-                #[cfg(not(windows))]
-                let _ = window;
+                instance.webview(window).build()?;
             }
             Ok(())
         });
@@ -126,6 +128,10 @@ pub fn run() {
     #[cfg(all(feature = "desktop-terminal", windows))]
     {
         let code = builder.build(context).expect("Web App native runtime failed").run_return(|app, event| {
+            if let tauri::RunEvent::ExitRequested { code: None, ref api, .. } = event {
+                use tauri::Manager;
+                if app.state::<hub_view::View>().preserving() { api.prevent_exit(); }
+            }
             if matches!(event, tauri::RunEvent::Exit) {
                 #[cfg(all(target_arch = "x86_64", feature = "native-io"))]
                 video_editor::shutdown(app);

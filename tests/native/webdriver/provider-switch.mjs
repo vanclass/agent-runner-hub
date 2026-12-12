@@ -36,7 +36,7 @@ export async function directPreference(runnerRoot) {
 }
 
 async function interaction(hub, connection, fields) {
-  const admission = await hub.browser.execute((id, fields) => window.__TAURI_INTERNALS__.invoke('runner_feature', {
+  const admission = await hub.browser.execute((id, fields) => window.__TAURI_INTERNALS__.invoke('runner_feature', { epoch: window.__HUB_EPOCH__,
     id, request: { feature: 'interaction', request: { api_version: 1, ...fields } },
   }), connection.session, fields);
   assert.equal(admission.state, 'submitted', 'Foreground input request must be sent once');

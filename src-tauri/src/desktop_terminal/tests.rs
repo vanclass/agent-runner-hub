@@ -16,13 +16,13 @@ use std::{io::{BufRead, Write}, sync::mpsc, time::Duration};
 fn installed_runner_interactive_probe() {
     let root = std::env::var("HUB_RUNNER_ACCEPTANCE_ROOT").expect("installed workspace root");
     let mut harness = Harness::new();
-    let (id, session) = harness.sessions.reserve("test-window".into()).unwrap();
+    let (id, session) = harness.reserve().unwrap();
     let id = harness.sessions.start(id, session, OpenRequest {
         runner_location: Some(root), cols: 100, rows: 35,
         ..Default::default()
-    }, harness.sink.clone()).unwrap();
+    }).unwrap();
     harness.pump_for(Duration::from_secs(12));
-    let pty = harness.sessions.owned(&id, "test-window").unwrap();
+    let pty = harness.sessions.owned(&id, "main").unwrap();
     for command in ["/status", "/help", "/hub-unknown\n\u{c548}\u{b155} \u{1f30d}"] {
         pty.write(win32_text(command).as_bytes()).unwrap();
         harness.pump_for(Duration::from_secs(1));
@@ -58,8 +58,8 @@ fn installed_runners_independent_and_owned_shutdown() {
     let untouched = unrelated.open("wait"); unrelated.ready(&untouched);
     let first = harness.open_runner(&root);
     let second = harness.open_runner(&root);
-    let first_pty = harness.sessions.owned(&first, "test-window").unwrap();
-    let second_pty = harness.sessions.owned(&second, "test-window").unwrap();
+    let first_pty = harness.sessions.owned(&first, "main").unwrap();
+    let second_pty = harness.sessions.owned(&second, "main").unwrap();
     harness.pump_for(Duration::from_secs(12));
     assert!(!Arc::ptr_eq(&first_pty, &second_pty));
     let control_deadline = std::time::Instant::now() + Duration::from_secs(35);
@@ -113,15 +113,15 @@ fn installed_runners_independent_and_owned_shutdown() {
     harness.exited(&first);
     assert_eq!(first_pty.control_snapshot().unwrap().state, "disconnected");
     assert_eq!(second_pty.control_snapshot().unwrap().state, "ready");
-    assert!(harness.sessions.owned(&first, "test-window").is_err());
+    assert!(harness.sessions.owned(&first, "main").is_err());
     second_pty.write((win32_text("/status") + "\x1b[13;0;13;1;0;1_").as_bytes()).unwrap();
     harness.pump_for(Duration::from_secs(3));
-    assert!(Arc::ptr_eq(&second_pty, &harness.sessions.owned(&second, "test-window").unwrap()));
+    assert!(Arc::ptr_eq(&second_pty, &harness.sessions.owned(&second, "main").unwrap()));
     assert!(String::from_utf8_lossy(&harness.output[&second]).contains("/status"));
-    harness.sessions.close_window("test-window");
+    harness.sessions.close_window("main");
     harness.exited(&second);
     assert!(harness.sessions.sessions.lock().unwrap().is_empty());
-    let untouched_pty = unrelated.sessions.owned(&untouched, "test-window").unwrap();
+    let untouched_pty = unrelated.sessions.owned(&untouched, "main").unwrap();
     untouched_pty.resize(90, 30).unwrap();
     untouched_pty.close().unwrap(); unrelated.exited(&untouched);
     println!("Actual installed Runners: isolated Unicode/multiline I/O, stable sessions, individual termination, empty jobs on window shutdown; unrelated owned fixture survived.");
@@ -146,6 +146,97 @@ fn child_fixture() {
     }
 }
 
+#[test]
+fn attachment_replay_owns_the_cursor_and_geometry_until_exit() {
+    let h = Harness::new();
+    let (id, s) = h.reserve().unwrap();
+    h.sessions.retire(Some(1));
+    s.stream.resize(80, 24);
+    s.stream.append(b"one".to_vec(), Some(PtyProvenance { stream_id: "s".into(), workspace: "w".into() }));
+    s.stream.resize(90, 30);
+    s.stream.append(b"two".to_vec(), None);
+    let inventory = h.sessions.discover("main").unwrap();
+    assert_eq!(inventory["sessions"][0]["high"], 2);
+    assert_eq!(h.sessions.activity()[0]["activity"], "unknown");
+    h.sessions.subscribe("main", 2, &id, h.sink.clone()).unwrap();
+    h.sessions.retire(Some(1));
+    assert!(h.sessions.attached("main", 1, &id).is_err());
+    s.stream.resize(100, 35);
+    s.stream.append(b"three".to_vec(), None);
+    s.stream.finish(PtyEvent::Exit { id, code: Some(0), settled: true, error: None,
+        termination_error: None, control: None });
+    let next = || h.events.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(matches!(next(), PtyEvent::Output { sequence: 1, cols: 80, provenance: Some(_), .. }));
+    assert!(s.acknowledge(1, 1).is_err());
+    assert!(s.acknowledge(2, 2).is_err());
+    s.acknowledge(2, 1).unwrap();
+    assert!(matches!(next(), PtyEvent::Output { sequence: 2, rows: 30, .. }));
+    s.acknowledge(2, 2).unwrap();
+    assert!(matches!(next(), PtyEvent::CaughtUp { cols: 90, rows: 30, .. }));
+    assert!(matches!(next(), PtyEvent::Output { sequence: 3, cols: 100, .. }));
+    s.acknowledge(2, 3).unwrap();
+    assert!(matches!(next(), PtyEvent::Exit { settled: true, .. }));
+}
+
+#[test]
+fn late_admission_reaches_only_the_replacement_attachment() {
+    let h = Harness::new();
+    let (id, s) = h.reserve().unwrap();
+    h.sessions.discover("main").unwrap();
+    h.sessions.subscribe("main", 2, &id, h.sink.clone()).unwrap();
+    assert!(matches!(h.events.recv_timeout(Duration::from_secs(5)).unwrap(), PtyEvent::CaughtUp { .. }));
+    let admission = control::features::Admission::Submitted { id: 9, generation: 4 };
+    let mut snapshot = control::Snapshot { presentation_generation: 3, ..Default::default() };
+    snapshot.features.generation = 4;
+    snapshot.results.push(control::CommandResult {
+        id: 9, command: "/help".into(), state: "accepted".into(), phase: Some("completed".into()),
+        presentation_disposition: None, code: None, owner_status: None, changed: None, settings_change_count: None,
+    });
+    s.stream.admitted(1, "pending".into(), "command", &admission, || Some(snapshot));
+    let PtyEvent::Control { admissions: Some(items), .. } = h.events.recv_timeout(Duration::from_secs(5)).unwrap()
+        else { panic!("expected a correlated control receipt"); };
+    assert_eq!(items[0]["ticket"], "pending");
+    assert_eq!(items[0]["outcome"], "accepted");
+    assert_eq!(items[0]["connection"], 3);
+    assert!(s.acknowledge(1, 0).is_err());
+    s.acknowledge(2, 0).unwrap();
+}
+
+#[test]
+fn lost_sink_never_stops_retention_and_eviction_exposes_gap() {
+    let h = Harness::new();
+    let (id, s) = h.reserve().unwrap();
+    let (tx, rx) = mpsc::channel();
+    s.stream.subscribe(1, Arc::new(move |_| { tx.send(()).unwrap(); Err("lost".into()) }), || None, false);
+    s.stream.append(vec![1], None);
+    rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    for _ in 0..520 { s.stream.append(vec![0; 8192], None); }
+    assert!(!s.closing.load(Ordering::Acquire));
+    h.sessions.discover("main").unwrap();
+    h.sessions.subscribe("main", 2, &id, h.sink.clone()).unwrap();
+    assert_eq!(s.stream.high(), 521);
+    assert!(matches!(h.events.recv_timeout(Duration::from_secs(5)).unwrap(),
+        PtyEvent::Output { sequence, .. } if sequence > 1 && sequence <= 521));
+}
+
+#[test]
+fn promotion_and_edits_follow_instance_membership() {
+    let h = Harness::new();
+    let binding = attachment::Binding { standby: Some("pool".into()), ..Default::default() };
+    let (id, _) = h.sessions.reserve("main", 1, binding, &OpenRequest::default(), h.sink.clone()).unwrap();
+    h.sessions.promote("main", 1, &id, "pool".into(), "tab".into()).unwrap();
+    h.sessions.checkpoint("main", 1, "draft".into(), 2, "new".into()).unwrap();
+    h.sessions.checkpoint("main", 1, "draft".into(), 1, "old".into()).unwrap();
+    h.sessions.close_window("auxiliary");
+    let snapshot = h.sessions.discover("main").unwrap();
+    assert_eq!(snapshot["sessions"][0]["binding"]["tab"], "tab");
+    assert_eq!(snapshot["sessions"][0]["binding"]["standby"], "pool");
+    assert_eq!(snapshot["edits"]["draft"][1], "new");
+    assert!(h.sessions.checkpoint("main", 1, "draft".into(), 3, String::new()).is_err());
+    assert!(h.sessions.promote("main", 1, &id, "pool".into(), "other".into()).is_err());
+    assert!(Harness::new().sessions.discover("main").unwrap()["edits"].get("draft").is_none());
+}
+
 struct Harness {
     sessions: Arc<Sessions>,
     events: mpsc::Receiver<PtyEvent>,
@@ -158,24 +249,30 @@ struct Harness {
 impl Harness {
     fn new() -> Self {
         let (sender, events) = mpsc::channel();
-        Self { sessions: Arc::new(Sessions::default()), events,
+        let sessions = Arc::new(Sessions::default());
+        sessions.discover("main").unwrap();
+        Self { sessions, events,
             sink: Arc::new(move |event| sender.send(event).map_err(|e| e.to_string())),
             output: HashMap::new(), updates: HashMap::new(), exited: HashMap::new() }
     }
+    fn reserve(&self) -> Result<(String, Arc<Session>), String> {
+        self.sessions.reserve("main", 1, Default::default(), &OpenRequest::default(), self.sink.clone())
+    }
+
     fn open(&self, mode: &str) -> String {
-        let (id, session) = self.sessions.reserve("test-window".into()).unwrap();
+        let (id, session) = self.reserve().unwrap();
         self.sessions.start(id, session, OpenRequest {
             program: Some(std::env::current_exe().unwrap().to_string_lossy().into_owned()),
             args: vec!["--ignored".into(), "--exact".into(), "desktop_terminal::pty::tests::child_fixture".into(), "--nocapture".into()],
             env: [("DESKTOP_PTY_TEST_CHILD".into(), mode.into())].into(),
             cols: 80, rows: 24, ..Default::default()
-        }, self.sink.clone()).unwrap()
+        }).unwrap()
     }
     fn open_runner(&self, location: &str) -> String {
-        let (id, session) = self.sessions.reserve("test-window".into()).unwrap();
+        let (id, session) = self.reserve().unwrap();
         self.sessions.start(id, session, OpenRequest {
             runner_location: Some(location.into()), cols: 100, rows: 35, ..Default::default()
-        }, self.sink.clone()).unwrap()
+        }).unwrap()
     }
     fn event(&mut self) {
         let event = self.events.recv_timeout(Duration::from_secs(30)).unwrap_or_else(|error| {
@@ -196,14 +293,19 @@ impl Harness {
     }
     fn accept(&mut self, event: PtyEvent) {
         match event {
-            PtyEvent::Control { id, update } => self.updates.entry(id).or_default().push(update),
+            PtyEvent::CaughtUp { .. } => {}
+            PtyEvent::Control { id, update, .. } => {
+                self.sessions.owned(&id, "main").unwrap().acknowledge(1, 0).unwrap();
+                self.updates.entry(id).or_default().push(update);
+            }
             PtyEvent::Output { id, sequence, bytes, .. } => {
                 self.output.entry(id.clone()).or_default().extend(bytes);
-                self.sessions.owned(&id, "test-window").unwrap().acknowledge(sequence).unwrap();
+                self.sessions.owned(&id, "main").unwrap().acknowledge(1, sequence).unwrap();
             }
             PtyEvent::Exit { id, code, error, settled, termination_error, .. } => {
                 assert!(error.is_none(), "PTY stream/wait failure: {error:?}");
                 assert!(settled, "PTY process settlement failed: {termination_error:?}");
+                self.sessions.release_settled(&id);
                 self.exited.insert(id, code);
             }
         }
@@ -217,7 +319,7 @@ impl Harness {
 }
 
 impl Drop for Harness {
-    fn drop(&mut self) { self.sessions.close_window("test-window"); }
+    fn drop(&mut self) { self.sessions.close_window("main"); }
 }
 
 #[test]
@@ -227,7 +329,7 @@ fn independent_unicode_input_resize_exit_and_termination() {
     let second = harness.open("wait");
     assert_ne!(first, second);
     harness.ready(&first); harness.ready(&second);
-    let session = harness.sessions.owned(&first, "test-window").unwrap();
+    let session = harness.sessions.owned(&first, "main").unwrap();
     assert!(harness.sessions.owned(&first, "another-window").is_err());
     assert!(session.resize(0, 30).is_err());
     session.resize(100, 32).unwrap();
@@ -237,7 +339,7 @@ fn independent_unicode_input_resize_exit_and_termination() {
     assert!(output.contains("\u{c548}\u{b155} \u{1f30d}"), "{output}");
     assert!(output.contains("received:input \u{4e16}\u{754c}"), "{output}");
     assert_eq!(harness.exited[&first], Some(0));
-    let remaining = harness.sessions.owned(&second, "test-window").unwrap();
+    let remaining = harness.sessions.owned(&second, "main").unwrap();
     remaining.resize(90, 28).unwrap();
     remaining.close().unwrap();
     remaining.close().unwrap();
@@ -249,11 +351,11 @@ fn native_shell_output() {
     let mut harness = Harness::new();
     let (program, args) = if cfg!(windows) { ("cmd.exe", vec!["/d", "/c", "echo ready: native"]) }
         else { ("/bin/sh", vec!["-c", "printf 'ready: native\\n'"]) };
-    let (id, session) = harness.sessions.reserve("test-window".into()).unwrap();
+    let (id, session) = harness.reserve().unwrap();
     let id = harness.sessions.start(id, session, OpenRequest {
         program: Some(program.into()), args: args.into_iter().map(String::from).collect(),
         cols: 80, rows: 24, ..Default::default()
-    }, harness.sink.clone()).unwrap();
+    }).unwrap();
     harness.ready(&id);
     harness.exited(&id);
     assert_eq!(harness.exited[&id], Some(0));
@@ -265,33 +367,34 @@ fn termination_unblocks_unacknowledged_output() {
     let id = harness.open("output");
     let event = harness.events.recv_timeout(Duration::from_secs(30)).unwrap();
     assert!(matches!(event, PtyEvent::Output { .. }));
-    let session = harness.sessions.owned(&id, "test-window").unwrap();
+    let session = harness.sessions.owned(&id, "main").unwrap();
     session.close().unwrap();
+    harness.accept(event);
     harness.exited(&id);
 }
 
 #[test]
-fn destroyed_window_cancels_pending_creation_and_rejects_late_requests() {
+fn shutdown_cancels_pending_creation_and_rejects_late_requests() {
     let harness = Harness::new();
-    let (id, session) = harness.sessions.reserve("test-window".into()).unwrap();
-    harness.sessions.close_window("test-window");
+    let (id, session) = harness.reserve().unwrap();
+    harness.sessions.close_window("main");
     assert!(harness.sessions.start(id.clone(), session, OpenRequest {
         cols: 80, rows: 24, ..Default::default()
-    }, harness.sink.clone()).unwrap_err().detail.contains("cancelled"));
-    assert!(harness.sessions.owned(&id, "test-window").is_err());
-    assert!(harness.sessions.reserve("test-window".into()).is_err());
+    }).unwrap_err().detail.contains("cancelled"));
+    assert!(harness.sessions.owned(&id, "main").is_err());
+    assert!(harness.reserve().is_err());
 }
 
 #[test]
 fn missing_runner_path_releases_reservation_without_an_exit_event() {
     let harness = Harness::new();
-    let (id, session) = harness.sessions.reserve("test-window".into()).unwrap();
+    let (id, session) = harness.reserve().unwrap();
     let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("absent-codex_workspace");
     let failure = harness.sessions.start(id.clone(), session, OpenRequest {
         runner_location: Some(path.to_string_lossy().into_owned()),
         cols: 80, rows: 24, ..Default::default()
-    }, harness.sink.clone()).unwrap_err();
+    }).unwrap_err();
     assert_eq!(failure.code, "missing-installation");
-    assert!(harness.sessions.owned(&id, "test-window").is_err());
+    assert!(harness.sessions.owned(&id, "main").is_err());
     assert!(harness.events.try_recv().is_err());
 }

@@ -1,0 +1,136 @@
+import assert from 'node:assert/strict';
+import { readFile, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { defineNativeCase } from '../../../tools/native-probe/case.mjs';
+import { subagentCompletionMs } from '../../../tools/native-probe/limits.mjs';
+import { HubActions } from './hub-actions.mjs';
+import { stageProducer } from './issue-sidebar-lifecycle.mjs';
+import { readyInstalledHub, visibleConnection } from './runner-flow.mjs';
+import { mountedRunner } from './mounted-runner.mjs';
+import { identities, processes } from './replacement.mjs';
+
+export function controlledReplacementCase(source) {
+  let root, identity, revision, observedWork, visibleStep;
+  const signal = name => writeFile(path.join(root, 'signals', name), '', { flag: 'wx' });
+  const steps = async hub => [...(await hub.terminal.buffer()).full.matchAll(/Controlled step (\d+)/g)]
+    .map(match => Number(match[1]));
+  return defineNativeCase({
+    id: 'runner-controlled-replacement', presentation: 'nonactivating', replaceView: true,
+    async ready(browser, { profile }) {
+      root = path.join(profile, 'controlled');
+      const producer = await stageProducer(source, root, true, './task-recovery-bootstrap.py');
+      revision = producer.revision;
+      await signal('availability');
+      await signal('continuity');
+      await readyInstalledHub(browser, root);
+    },
+    async run(browser, view) {
+      const hub = new HubActions(browser);
+      const state = () => mountedRunner(browser, 'state');
+      const [standby] = await view.activity();
+      const tab = await hub.addRunner();
+      let launch;
+      await hub.wait(async () => {
+        const current = await state();
+        const next = [current?.identity?.session, current?.process, current?.connection].join('/');
+        if (next !== launch) console.log('Visible Runner', launch = next);
+        if (current?.process === 'failed' || current?.connection === 'disconnected') {
+          const issue = await readFile(path.join(root, 'signals/error'), 'utf8').catch(() => '');
+          throw Error('Controlled launch failed ' + issue.slice(-600));
+        }
+        return current?.connection === 'ready' && current.fresh;
+      }, 'Visible Runner unavailable', subagentCompletionMs);
+      const connection = await visibleConnection(browser, root);
+      identity = { tab, session: connection.session, generation: connection.generation };
+      const promoted = connection.session === standby?.id;
+      console.log('Tab assigned', identity, { promoted });
+      const assigned = async () => (await view.activity()).filter(row => row.tab === tab);
+      const inventory = await assigned();
+      assert.equal(inventory.length, 1);
+      assert.equal(inventory[0].id, connection.session);
+      const runners = await processes(inventory);
+      console.log('Assigned process', runners);
+      const active = async () => (await view.activity()).find(r => r.id === connection.session);
+      await hub.draft('runner', 'Target\n- Owner: Workspace\n- Project: agent-workspace\n\nGoal\n- Exercise the controlled Task.');
+      await hub.submit('runner');
+      let work, status;
+      const progress = async () => Number(await readFile(path.join(root, 'signals/progress'), 'ascii').catch(() => 0));
+      await hub.wait(async () => {
+        const current = await state();
+        work = current?.work;
+        const count = await progress();
+        const next = [current?.process, current?.connection, work?.state, work?.code,
+          current?.observation?.execution?.owned_execution_alive, !!count].join('/');
+        if (status !== next) {
+          status = next;
+          console.log('Task', status, count, (await steps(hub)).length,
+            (await mountedRunner(browser, 'submission-state', connection.session))?.detail);
+        }
+        if (work?.terminal || current?.connection === 'disconnected')
+          throw Error('Unexpected Task state ' + status);
+        return work?.state === 'active' && current.observation.execution.owned_execution_alive && count >= 2;
+      }, 'Missing live Task or PTY', subagentCompletionMs);
+      console.log('Started Task', identity, work.observation_id, runners);
+      const lost = await view.loseBrowser();
+      const start = await progress();
+      const first = await active();
+      await delay(1800);
+      const last = await active();
+      console.log('Detached PTY', first.high, last.high, first.activity, last.activity);
+      const end = await progress();
+      assert.ok(end > start && last.high > first.high);
+      assert.equal(last.runner, first.runner);
+      assert.equal(last.generation, first.generation);
+      const replacement = await view.replace();
+      assert.notEqual(replacement.browser, lost.lost);
+      await browser.switchToWindow('main');
+      await hub.wait(async () => (await hub.activeRunner()) === tab && (await state())?.work?.observation_id === work.observation_id,
+        'Missing restored Task');
+      const restored = await state();
+      assert.equal(restored.work.state, 'active');
+      assert.equal(restored.work.submission_request_id, work.submission_request_id);
+      assert.equal(restored.observation.execution.owned_execution_alive, true);
+      const after = await assigned();
+      assert.deepEqual(identities(after), identities(inventory));
+      assert.deepEqual(await processes(after), runners);
+      const previous = (await steps(hub)).length;
+      assert.ok(previous > 2);
+      await hub.wait(async () => (await steps(hub)).length > previous + 2, 'Live output did not resume');
+      const history = await steps(hub);
+      assert.deepEqual(history, Array.from(history, (_, index) => index + 1));
+      observedWork = work;
+      visibleStep = 'Controlled step ' + String(end).padStart(4, '0');
+      assert.ok(history.includes(end));
+      console.log('Restored active Task', work.observation_id, { start, end, ordered: history.length });
+      return { revision, runners, promoted, sessions: identities(after), identity, request: work.submission_request_id,
+        browser: [lost.lost, replacement.browser], start, end, first, last, ordered: history.length };
+    },
+    async observe(browser) {
+      const hub = new HubActions(browser);
+      const displayed = () => mountedRunner(browser, 'displayed-rows', identity);
+      const showDetachedOutput = async () => {
+        if (!(await displayed())?.some(row => row.text.includes(visibleStep)))
+          await mountedRunner(browser, 'select-text', visibleStep);
+        await hub.wait(async () => (await displayed())?.some(row => row.text.includes(visibleStep)),
+          'No displayed output from the detached interval');
+      };
+      await showDetachedOutput();
+      await signal('release');
+      let final, status;
+      await hub.wait(async () => {
+        const current = await mountedRunner(browser, 'state');
+        final = current?.work;
+        if (status !== final?.state) console.log('After release', status = final?.state, final?.event_id);
+        if (current?.connection === 'disconnected') throw Error('Runner disconnected during settlement');
+        return final?.terminal;
+      }, 'Task settlement after release', subagentCompletionMs);
+      assert.equal(final.observation_id, observedWork.observation_id);
+      assert.equal(final.submission_request_id, observedWork.submission_request_id);
+      const history = await steps(hub);
+      assert.deepEqual(history, Array.from(history, (_, index) => index + 1));
+      await showDetachedOutput();
+      return { visibleStep, total: history.length, final: final.state, outcome: final.outcome };
+    },
+  });
+}

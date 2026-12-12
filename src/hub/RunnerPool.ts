@@ -209,12 +209,25 @@ export class RunnerPool {
     return true;
   }
 
+  async adopt(existing: import('./hubAttachment').Member, installation: Installation) {
+    const { root, standby } = existing.binding;
+    if (!standby || this.members.has(standby)) throw new Error('Invalid standby identity');
+    const session = this.create(root, this.schedule, installation);
+    const member: Member = { id: standby, session, state: 'opening' };
+    this.members.set(standby, member);
+    await session.open(root, existing, standby);
+    if (this.owns(member, 'opening')) {
+      member.state = 'preparing';
+      this.schedule();
+    }
+  }
+
   private launch(root: string, installation: Installation | undefined, finish?: Member['finish']) {
     const session = this.create(root, this.schedule, installation);
     const member: Member = { id: crypto.randomUUID(), session, state: 'opening', finish, restartPending: !!finish };
     this.members.set(member.id, member);
     this.armDeadline(member, startupMs);
-    void session.open(root).then(() => {
+    void session.open(root, undefined, member.id).then(() => {
       if (!this.owns(member, 'opening')) return;
       member.state = 'preparing';
       this.schedule();

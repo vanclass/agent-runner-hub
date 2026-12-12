@@ -181,7 +181,7 @@ async function prepareRecoveryConfirmation(hub, root, independentTab) {
     await hub.wait(async () => (await hub.observations.snapshot(bound)).observation.target.binding_state === 'bound',
       'Disposable destination Target did not bind');
   }
-  const admission = await hub.browser.execute(id => window.__TAURI_INTERNALS__.invoke('runner_feature', {
+  const admission = await hub.browser.execute(id => window.__TAURI_INTERNALS__.invoke('runner_feature', { epoch: window.__HUB_EPOCH__,
     id, request: { feature: 'brief', request: { operation: 'brief.stage', api_version: 1, body: 'Disposable confirmation probe' } },
   }), connection.identity.session);
   assert.equal(admission.state, 'submitted');
@@ -194,7 +194,7 @@ async function prepareRecoveryConfirmation(hub, root, independentTab) {
 }
 
 async function cancelFiles(hub, connection, commandId) {
-  const submit = request => hub.browser.execute((id, request) => window.__TAURI_INTERNALS__.invoke('runner_feature', {
+  const submit = request => hub.browser.execute((id, request) => window.__TAURI_INTERNALS__.invoke('runner_feature', { epoch: window.__HUB_EPOCH__,
     id, request: { feature: 'interaction', request: { api_version: 1, ...request } },
   }), connection.session, request);
   const read = await submit({ operation: 'interaction.observe' });

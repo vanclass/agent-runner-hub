@@ -26,8 +26,8 @@ fn public_work_identity_receipts_status_and_exact_owned_shutdown() {
     let root = std::env::var("HUB_RUNNER_ACCEPTANCE_ROOT").unwrap();
     let mut harness = Harness::new();
     let first_id = harness.open_runner(&root); let second_id = harness.open_runner(&root);
-    let first = harness.sessions.owned(&first_id, "test-window").unwrap();
-    let second = harness.sessions.owned(&second_id, "test-window").unwrap();
+    let first = harness.sessions.owned(&first_id, "main").unwrap();
+    let second = harness.sessions.owned(&second_id, "main").unwrap();
     let deadline = Instant::now() + Duration::from_secs(45);
     while [first.control_snapshot().unwrap(), second.control_snapshot().unwrap()].iter().any(|s| s.state == "connecting") {
         assert!(Instant::now() < deadline, "public Runner authentication deadline");

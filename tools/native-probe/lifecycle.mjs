@@ -126,7 +126,7 @@ export async function executeCase(spec, environment, resources) {
       return state.listeners.length ? state : null;
     }, resources.signal);
     browser = await resources.connect();
-    evidence.stages.connected = await owner.request('snapshot');
+    evidence.stages.connected = await owner.request(testCase.replaceView ? 'browser' : 'snapshot');
     noActivation(evidence.stages.connected);
     evidence.stage = 'readiness';
     await testCase.ready(browser, { profile: environment.profile, executable: environment.executable });
@@ -149,6 +149,18 @@ export async function executeCase(spec, environment, resources) {
       ? Object.freeze({ pid: owner.pid, hwnd: evidence.stages.initial.hwnd,
         snapshot: () => owner.request('snapshot'),
         closeMain: () => owner.request('close-main', { hwnd: evidence.stages.initial.hwnd }) })
+      : testCase.replaceView ? Object.freeze({
+          initial: evidence.stages.connected,
+          activity: async () => (await owner.request('activity')).activity,
+          loseBrowser: () => owner.request('browser-loss'),
+          replace: async () => {
+            const replaced = await owner.request('replace');
+            assert.equal(replaced.pid, owner.pid);
+            assert.ok(replaced.hwnd);
+            noActivation(replaced);
+            return evidence.stages.replaced = replaced;
+          },
+        })
       : testCase.concurrent ? Object.freeze({ openPeer, snapshot: () => owner.request('snapshot') }) : undefined);
     if (testCase.afterRestart) {
       if (testCase.presentation === 'background') {
@@ -194,7 +206,7 @@ export async function executeCase(spec, environment, resources) {
     if (testCase.presentation === 'nonactivating') {
       evidence.stage = 'presentation';
       evidence.stages.placed = await owner.request('show');
-      displayed(evidence.stages.initial, evidence.stages.placed);
+      displayed(evidence.stages.replaced ?? evidence.stages.initial, evidence.stages.placed);
       evidence.stage = 'displayed-assertions';
       evidence.displayedObservations = await testCase.observe(browser, () => owner.request('snapshot'));
       await resources.capture(browser);

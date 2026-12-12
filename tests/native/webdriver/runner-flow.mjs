@@ -143,7 +143,7 @@ export function planRequest(browser, connection, desired) {
 
 export async function readConfigRequest(browser, connection, request) {
   const admission = await browser.execute((id, request) => window.__TAURI_INTERNALS__.invoke(
-    'runner_feature', { id, request: { feature: 'session_config', request } }), connection.session, request);
+    'runner_feature', { epoch: window.__HUB_EPOCH__, id, request: { feature: 'session_config', request } }), connection.session, request);
   // Classify provably unsent/uncertain transport before waiting for any response.
   finalReceipt(connection.snapshot, connection, admission, request.operation);
   let result;

@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core';
+import { sessionInvoke as invoke } from './hubAttachment';
 import type { Terminal } from '@xterm/xterm';
 import type { Pty } from '../../.project-config/managed/web-app-desktop/terminal/bridge';
 import type { RunnerControl } from './runnerControl';

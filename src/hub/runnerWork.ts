@@ -134,10 +134,10 @@ const nonempty = (value: unknown): value is string => typeof value === 'string' 
 export interface WorkTransport {
   identity(): ConfigIdentity | undefined;
   available(operation: WorkRequest['operation'], attachmentLease?: symbol): boolean;
-  submit(session: string, request: WorkRequest): Promise<FeatureAdmission>;
+  submit(session: string, request: WorkRequest, ticket?: string): Promise<FeatureAdmission>;
 }
 const settled = (r: FeatureResult) => ['accepted', 'rejected', 'failure', 'outcome-unknown', 'not-sent'].includes(r.state);
-const rejectedBeforeWork = (r?: FeatureResult) => (r?.state === 'rejected'
+export const rejectedBeforeWork = (r?: FeatureResult) => (r?.state === 'rejected'
   || r?.state === 'failure' && r.admission === 'rejected')
   && (r.reply == null || record(r.reply) && r.reply.work == null);
 const positive = (v: unknown): v is number => Number.isSafeInteger(v) && Number(v) > 0;
@@ -597,7 +597,7 @@ export class RunnerWork {
     return true;
   }
 
-  private request(request: WorkRequest, attempt?: WorkAttempt, attachmentLease?: symbol): Promise<FeatureResult> {
+  private request(request: WorkRequest, attempt?: WorkAttempt, attachmentLease?: symbol, ticket?: string): Promise<FeatureResult> {
     const identity = this.transport.identity();
     const mode = request.operation === 'work.submit' ? null : this.runMode;
     const slot = request.operation === 'work.submit' ? 'delivery' : 'query';
@@ -623,7 +623,7 @@ export class RunnerWork {
       this.waiting.set(slot, wait);
       if (slot === 'delivery' || !this.writing) this.progress = { ...unknown(), state: 'sending' };
       this.changed();
-      void this.transport.submit(identity.session, request).then(admission => {
+      void this.transport.submit(identity.session, request, ticket).then(admission => {
         if (this.waiting.get(slot) !== wait) return;
         if (admission.state !== 'submitted') {
           finish({ ...unknown(), state: admission.state, admission: admission.state === 'not-sent' ? 'not-sent' : 'unconfirmed', code: admission.detail });
@@ -644,7 +644,7 @@ export class RunnerWork {
       }, () => finish(unknown()));
     });
   }
-  async submit(instruction: string, attachmentLease?: symbol) {
+  async submit(instruction: string, attachmentLease?: symbol, ticket?: string) {
     const identity = this.transport.identity();
     if (!identity) throw new HubError(msg('work.unavailable'));
     const parent = this.current?.work;
@@ -652,7 +652,7 @@ export class RunnerWork {
     const attempt: WorkAttempt = { identity: copy(identity), instruction, issueFollowup, uncertain: false, notSent: true };
     this.attempts.push(attempt);
     try {
-      const result = await this.request({ operation: 'work.submit', api_version: 1, instruction }, attempt, attachmentLease);
+      const result = await this.request({ operation: 'work.submit', api_version: 1, instruction }, attempt, attachmentLease, ticket);
       attempt.submission = copy(result);
       if (result.state === 'not-sent') { attempt.notSent = true; return attempt; }
       attempt.notSent = false;

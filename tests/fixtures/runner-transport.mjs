@@ -102,6 +102,9 @@ export function installRunnerTransport({ freshTarget, referenceOptions }, native
     transformCallback: handler => { callbacks.set(++callback, handler); return callback; },
     unregisterCallback: () => {},
     invoke: async (command, args) => {
+      if (command === 'hub_attach') return { epoch: 1, sessions: [], edits: {} };
+      if (['hub_checkpoint', 'hub_detach', 'pty_promote', 'pty_release'].includes(command)) return;
+      if (command === 'shutdown_hub') command = 'plugin:window|destroy';
       if (command === 'hub_instance_language') return;
       if (command === 'external_work_configure') {
         (window.externalWorkConfigurations ??= []).push(args);
@@ -323,7 +326,7 @@ export function installRunnerTransport({ freshTarget, referenceOptions }, native
         return { image, bytes: referenceOptions.generatedPng };
       }
       if (command === 'runner_command') {
-        commands.push(args);
+        commands.push({ id: args.id, command: args.command });
         const control = sessions.get(args.id).control;
         control.results = [{ id: commands.length, command: args.command, state: 'queued', changed: true }];
         if (referenceOptions?.quickConfirm && ['/provider', '/queue', '/clear'].includes(args.command)) {
@@ -485,9 +488,9 @@ export function installRunnerTransport({ freshTarget, referenceOptions }, native
       if (command === 'plugin:event|listen') { listeners.set(args.handler, { event: args.event, target: args.target }); return args.handler; }
       if (command === 'plugin:event|emit_to') { nativeEvent(args.event, args.payload, args.target.label); return; }
       if (command === 'plugin:event|unlisten') { listeners.delete(args.eventId); return; }
-      if (command === 'pty_resize') { resizes.push(args); return; }
+      if (command === 'pty_resize') { resizes.push({ id: args.id, cols: args.cols, rows: args.rows }); return; }
       if (command === 'pty_ack') {
-        acknowledgements.push(args);
+        acknowledgements.push({ id: args.id, sequence: args.sequence });
         sessions.get(args.id)?.resolveInput?.();
         return;
       }

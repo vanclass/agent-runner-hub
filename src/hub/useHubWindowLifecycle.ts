@@ -1,3 +1,4 @@
+import { sessionInvoke } from './hubAttachment';
 import { useEffect, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
@@ -33,7 +34,7 @@ export function useHubWindowLifecycle(sessions: Pick<RunnerSessions, 'intentiona
         if (!await confirmExit(lifetime.signal) || removed) return;
         await settleManagement();
         resumePreparation = shutdown();
-        await getCurrentWindow().destroy();
+        await sessionInvoke('shutdown_hub');
       } catch (error) {
         resumePreparation?.();
         shuttingDown = false;
@@ -56,13 +57,11 @@ export function useHubWindowLifecycle(sessions: Pick<RunnerSessions, 'intentiona
       if (!keep(await listen('hub-exit-requested', exit))) return;
       setTrayReady(true);
     }
-    window.addEventListener('beforeunload', shutdown);
     void bind().catch(report);
     return () => {
       removed = true;
       lifetime.abort();
       for (const stop of stops) stop();
-      window.removeEventListener('beforeunload', shutdown);
     };
   }, [sessions, settleManagement, confirmExit, trayAvailable]);
   useEffect(() => {

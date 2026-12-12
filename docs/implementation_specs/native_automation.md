@@ -308,6 +308,12 @@ forced cleanup is necessary. Forced exit is not a passing probe. Listener releas
 and removal of invocation profiles/staging are checked after process settlement.
 Unsettled ownership prevents data cleanup. No process-name/tree-wide cleanup is used.
 
+## Isolated view replacement
+
+The Windows [document and WebView case](../../tests/native/webdriver/replacement.mjs) and [controlled Task case](../../tests/native/webdriver/controlled-replacement.mjs) use the existing isolated producer staging, WebDriver and owned shutdown. A debug-only [native fixture](../../src-tauri/src/native_automation_windows.rs) on the owned process pipes can observe session activity and request the [same-host replacement](runner_terminals.md#live-session-attachment) while the document is unavailable. The Windows owner verifies the current WebView2 browser handle, parent, start time and isolated profile before inducing browser loss. The production application exposes no test command for this.
+
+Compare process creation times, Runner session IDs, PTY bindings and control generations before and after attachment. Document reload, actual browser loss, detached output progress, active Task identity, parsed terminal history and visibly displayed rows establish different properties. The controlled producer uses a scripted Task peer and numbered fixture output. It provides no evidence of external provider execution.
+
 ## Platform and follow-up boundaries
 
 Windows uses WebView2 and the installed MSVC/SDK/Rust preparation. The same optional

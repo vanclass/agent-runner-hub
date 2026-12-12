@@ -1,0 +1,71 @@
+import { rejectedBeforeWork } from './runnerWork';
+import { inventory } from './hubAttachment';
+import type { RunnerControl } from './runnerControl';
+import type { RunnerReferenceSelection } from './referenceSelection';
+import type { FailedSubmissionDrafts } from './runnerSubmission';
+
+type Input = {
+  text: string;
+  ticket: string;
+  items: ReturnType<RunnerReferenceSelection['checkpoint']> | undefined;
+  connection?: RunnerControl['authenticatedConnection'];
+  tab?: string;
+};
+
+function outcome(input: Input, control: RunnerControl) {
+  const current = control.authenticatedConnection;
+  const source = input.connection;
+  if (!source || !current || source.id !== current.id || source.runnerSessionId !== current.runnerSessionId
+    || source.connectionGeneration !== current.connectionGeneration || source.generation !== current.generation) return;
+  // A Brief can have both staging and invocation receipts. Staging never proves a Run.
+  const admissions = inventory().find(member => member.id === source.id)?.receipts;
+  const receipt = admissions?.filter(item => item.ticket === input.ticket).at(-1);
+  if (!receipt || receipt.connection !== current.connectionGeneration || receipt.generation !== current.generation) return;
+  const { id, operation } = receipt;
+  if (operation === 'command') {
+    const result = control.snapshot.results.find(item => item.id === id);
+    const state = receipt.outcome ?? (result?.phase === 'completed' ? result.state : undefined);
+    if (state === 'accepted') return 'delivered';
+    if (state === 'rejected' || state === 'failure' || state === 'not-sent') return 'rejected';
+  }
+  if (operation === 'work.submit') {
+    const attempt = control.work.attempts.find(item => item.submissionId === id
+      && item.identity.generation === current.generation && item.identity.session === current.id);
+    if (rejectedBeforeWork(control.snapshot.features?.results.find(r => r.id === id && r.operation === operation)))
+      return 'rejected';
+    if (attempt) return control.work.delivery(attempt, control.observationFresh ? control.snapshot.observation : undefined);
+  }
+  if (operation === 'run.invoke') {
+    const run = control.typedRun.observation(id);
+    if (run && !run.outcome_unknown) {
+      if (run.initiation_status === 'started') return 'delivered';
+      if (run.initiation_status === 'not_started') return 'rejected';
+    }
+  }
+  if (receipt.outcome === 'not-sent') return 'rejected';
+}
+
+// This is a handoff of composer ownership. Only the originating document dispatches.
+export class PendingInputs {
+  private readonly active = new Set<Input>();
+  private restored: Input[] = [];
+  get uncertain() { return this.restored.length > 0; }
+  begin(text: string, selection?: RunnerReferenceSelection) {
+    const input: Input = { text, ticket: crypto.randomUUID(), items: selection?.checkpoint() };
+    this.active.add(input);
+    return input;
+  }
+  finish(input: Input) { this.active.delete(input); }
+  checkpoint() { return [...this.restored, ...this.active]; }
+  hydrate(inputs: Input[]) { this.restored = inputs; }
+  reconcile(failed: FailedSubmissionDrafts, origin: RunnerReferenceSelection,
+    lookup: (tab?: string) => RunnerControl | undefined) {
+    this.restored = this.restored.filter(input => {
+      const control = lookup(input.tab);
+      const state = !input.connection ? 'rejected' : control && outcome(input, control);
+      if (state === 'rejected') failed.hydrate([input], origin);
+      return state !== 'delivered' && state !== 'rejected';
+    });
+  }
+  holds(tab: string) { return this.restored.some(input => input.tab === tab); }
+}

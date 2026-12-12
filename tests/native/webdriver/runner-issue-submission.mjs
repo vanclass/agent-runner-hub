@@ -154,7 +154,7 @@ export function taskTargetRelease(runnerRoot, first, second) {
             refreshedAfterRejection = true;
             existing.add(receipt.id);
             const { observationSerial } = await observe();
-            await browser.execute(id => window.__TAURI_INTERNALS__.invoke('runner_refresh_observation', { id }), connection.session);
+            await browser.execute(id => window.__TAURI_INTERNALS__.invoke('runner_refresh_observation', { epoch: window.__HUB_EPOCH__, id }), connection.session);
             await hub.wait(async () => {
               const snapshot = await observe();
               return snapshot.observationCurrent && snapshot.observationSerial > observationSerial
@@ -303,7 +303,7 @@ export function runnerIssueSubmission(runnerRoot, brief, unbound = false, projec
         let reviewedReference;
         let reviewHold;
         if (references) {
-          const admission = await browser.execute((id, path) => window.__TAURI_INTERNALS__.invoke('runner_reference', {
+          const admission = await browser.execute((id, path) => window.__TAURI_INTERNALS__.invoke('runner_reference', { epoch: window.__HUB_EPOCH__,
             id, request: { operation: 'references.register', path },
           }), connection.session, attachment);
           if (admission.state !== 'admitted') throw new BlockedPrerequisite('Owned reference registration was unavailable');

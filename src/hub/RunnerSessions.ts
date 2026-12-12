@@ -5,6 +5,7 @@ import { SingleEntry, type EntryCompletionUrlSettings, type EntryDefaults, type 
 import { RunnerWorkspace, type RunnerTabRecord } from './RunnerWorkspace';
 import { RunnerNavigation, type RunnerPlacement, type RunMode } from './RunnerNavigation';
 import { RunnerPool, type PoolEvent } from './RunnerPool';
+import { inventory, retained, checkpoint, type Member } from './hubAttachment';
 import { RunnerSessionRestarts } from './RunnerRestarts';
 import { RunnerReplacement, type RunnerReplacementEvent } from './RunnerReplacement';
 import { RunnerAllocation, type AllocationRequest } from './RunnerAllocation';
@@ -87,7 +88,7 @@ export class RunnerSessions {
   setInstallation(installation: RunnerInstallation | null) {
     if (this.disposed) return;
     this.pool.setInstallation(installation);
-    if (installation) this.restore();
+    if (installation && !this.restored) this.restore();
     this.restarts.observe();
     this.saveAndPublish();
   }
@@ -128,6 +129,7 @@ export class RunnerSessions {
     const id = session.view.id;
     this.restarts.observe(id);
     if (this.sessions.get(id) === session) {
+      if (!this.adopting) session.checkpoint();
       this.recentWork.reconcile(id, session.control, session.installationRoot);
       this.navigation.observe(id, session.control.work, session.tab.lastVerified?.runMode);
       this.selectionBindings.scheduleRestoration(session);
@@ -153,6 +155,7 @@ export class RunnerSessions {
   }
   private saveAndPublish() {
     if (this.disposed) return;
+    if (this.adopting) return true;
     const saved = !this.restored || this.workspace.save([...this.sessions.values()].map(session => session.tab), this.navigation.snapshot);
     this.publish();
     return saved;
@@ -163,6 +166,8 @@ export class RunnerSessions {
     else this.publish();
   }
   private publish() {
+    if (this.adopting) return;
+    if (this.restored) this.entry.checkpoint();
     this.snapshot = [...this.sessions.values()].map(session => session.tabView);
     this.listeners.forEach(listener => listener());
   }
@@ -204,43 +209,98 @@ export class RunnerSessions {
       return;
     }
     this.sessions.delete(id);
+    void checkpoint('tab:' + id, { removing: true });
     this.recentWork.forget(id);
     this.selectionBindings.forget(id);
     this.navigation.forget(id, session.control.work);
     const settlement = this.pool.terminateSession(id, session, deletingDomain);
+    void settlement.then(settled => { if (settled) void checkpoint('tab:' + id, undefined); });
     this.entry.observe(candidate => candidate === session);
     this.restarts.observe(id);
     this.navigation.observe(undefined, session.control.work);
     this.saveAndPublish();
     return settlement;
   }
+  private resumePreparation?: () => void;
   retain() {
+    this.resumePreparation?.();
+    this.resumePreparation = undefined;
     this.consumers++;
     return () => {
       this.consumers--;
       queueMicrotask(() => {
-        if (!this.consumers) void this.dispose().catch(reason => console.error('Runner cleanup failed', reason));
+        if (!this.consumers) this.resumePreparation ??= this.pool.suspendPreparation();
       });
     };
   }
-  private restore() {
+  private adopting = false;
+  async attach(installation: RunnerInstallation) {
+    const members = inventory();
+    if (this.restored || !members.length) return;
+    this.adopting = true;
+    this.nextAutomaticNameNumber = retained<number>('nextName') ?? 1;
+    const resume = this.pool.suspendPreparation();
+    this.pool.setInstallation(installation);
+    const live = new Map<string, Member>();
+    const attaching: Promise<void>[] = [];
+    for (const member of members) {
+      const { tab, root } = member.binding;
+      if (!root) continue;
+      if (tab) live.set(tab, member);
+      else attaching.push(this.pool.adopt(member, installation));
+    }
+    const cold = this.restore(live, attaching);
+    await Promise.all(attaching);
+    this.entry.observe();
+    this.adopting = false;
+    this.saveAndPublish();
+    resume();
+    cold?.();
+  }
+  private restore(live?: Map<string, Member>, attaching?: Promise<void>[]) {
     if (this.restored) return;
     this.restored = true;
+    this.entry.restoreEdits();
     const tabs = this.workspace.load();
+    for (const [id, member] of live ?? []) {
+      const { binding, state } = member;
+      if (tabs.some(tab => tab.id === id)) continue;
+      if (state === 'closing' || state === 'exited' || retained<{ removing?: boolean }>('tab:' + id)?.removing) {
+        // A confirmed removal can outlive the document that removed the
+        // workspace row. Reconnect only the existing pool cleanup owner.
+        const session = this.newSession({ installationRoot: binding.root }, false, () => this.poolChanged());
+        attaching!.push(session.open(binding.root, member).then(async () => {
+          if (await this.pool.terminateSession(id, session)) void checkpoint('tab:' + id, undefined);
+        }));
+        continue;
+      }
+      tabs.push({ id, name: 'Runner ' + (tabs.length + 1), installationRoot: binding.root,
+        createdOrder: (tabs.at(-1)?.createdOrder ?? 0) + 1, launchOnOpen: true });
+    }
     if (!this.workspace.issue) this.selectionBindings.forgetMissing(tabs);
     this.navigation.restore(this.workspace.presentation, tabs);
     for (const tab of tabs) {
-      const session = this.newSession(tab, true);
+      const member = live?.get(tab.id);
+      if (member) {
+        tab.installationRoot = member.binding.root;
+        tab.launchOnOpen = true;
+      }
+      const session = this.newSession(tab, !member);
       this.sessions.set(tab.id, session);
-      this.selectionBindings.bind(session, undefined, tab.launchOnOpen);
+      this.selectionBindings.bind(session, undefined, !member && tab.launchOnOpen);
+      if (member) attaching!.push(session.adopt(member));
       this.navigation.observe(tab.id, session.control.work, tab.lastVerified?.runMode);
       this.order = Math.max(this.order, tab.createdOrder);
     }
-    this.selectionBindings.scheduleRestoration();
-    this.saveAndPublish();
-    for (const tab of tabs) {
-      if (tab.launchOnOpen) void this.sessions.get(tab.id)?.open(tab.installationRoot);
-    }
+    const cold = () => {
+      this.selectionBindings.scheduleRestoration();
+      this.saveAndPublish();
+      for (const tab of tabs) {
+        if (tab.launchOnOpen && !live?.has(tab.id)) void this.sessions.get(tab.id)?.open(tab.installationRoot);
+      }
+    };
+    if (live) return cold;
+    cold();
   }
   private addSession(session: RunnerSession, placement?: AllocationRequest['placement']) {
     const id = session.view.id;
@@ -260,6 +320,7 @@ export class RunnerSessions {
     do {
       name = `Runner ${this.nextAutomaticNameNumber++}`;
     } while (occupiedNames.has(name));
+    void checkpoint('nextName', this.nextAutomaticNameNumber);
     return { id: crypto.randomUUID(), createdOrder: ++this.order, name,
       installationRoot: location, launchOnOpen: true };
   }
@@ -274,8 +335,10 @@ export class RunnerSessions {
   }
   private promoteSession(session: RunnerSession, location: string, placement?: RunnerPlacement) {
     const tab = this.createTabRecord(location);
+    let launched: Promise<void>;
     try {
-      session.promote(tab, () => this.sessionChanged(session));
+      launched = session.promote(tab, () => this.sessionChanged(session));
+      void launched.catch(() => {});
     } catch (reason) {
       this.pool.terminateSession(tab.id, session);
       throw reason;
@@ -283,7 +346,7 @@ export class RunnerSessions {
     this.addSession(session, placement);
     this.lifecycle({ operation: 'spare-promoted', runner: tab.name });
     this.sessionChanged(session);
-    return { session, launched: Promise.resolve() };
+    return { session, launched };
   }
   intentionalShutdown() {
     if (this.disposed) return;

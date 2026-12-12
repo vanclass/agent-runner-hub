@@ -114,10 +114,12 @@ export function mountedRunner(browser, operation, argument) {
               first = false;
               session.presentation.write(bytes, ack, provenance);
             },
+            { resize: (cols, rows) => session.presentation.resize(cols, rows),
+              gap: () => { state.error = 'Terminal fixture lost output'; } },
             reason => { state.error = String(reason); });
           window.__terminalFixture = { process, state };
           const { cols, rows } = terminal;
-          await process.open({ ...argument.request, cols, rows });
+          await process.open({ ...argument.request, cols, rows }, {});
           return { id: process.pty?.id, cols, rows, ...state };
         })();
         case 'terminal-fixture-state': return window.__terminalFixture && {

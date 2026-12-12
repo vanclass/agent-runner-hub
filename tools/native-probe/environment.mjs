@@ -39,7 +39,7 @@ export async function createEnvironment(root, target, signal, { focusRequired = 
           await fs.mkdir(path.join(attempt, name), { recursive: true });
         }
         const owner = await adapter.startOwner(root, build.executable, attempt, port, commandMs,
-          spec.presentation, spec.windowWidth, { preserveUserHome: configuredProfile, visibleAtCreation });
+          spec.presentation, spec.windowWidth, { preserveUserHome: configuredProfile, visibleAtCreation, viewPipe: spec.replaceView });
         activeOwners.add(owner);
         return { pid: owner.pid, initialPresentation: owner.initialPresentation,
           request: (action, params) => owner.request(action, params), connect: () => connectDriver(port), async stop() {

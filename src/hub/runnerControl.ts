@@ -1,5 +1,5 @@
 import { msg, HubError, type HubText } from './i18n';
-import { invoke } from '@tauri-apps/api/core';
+import { sessionInvoke as invoke } from './hubAttachment';
 import type { ReferenceSnapshot } from './referenceSelection';
 import { RunnerImages } from './runnerImages';
 import { RunnerConfigService } from './RunnerConfigService';
@@ -162,8 +162,8 @@ export class RunnerControl {
     this.attachments = new RunnerAttachments(connection, changed);
     this.interactions = new RunnerInteraction(connection);
     this.accountUsage = new RunnerAccountUsage(connection, observeAccountUsage);
-    const run = (id: string, request: RunRequest) =>
-      submitRunnerFeature(id, 'run', request);
+    const run = (id: string, request: RunRequest, ticket?: string) =>
+      submitRunnerFeature(id, 'run', request, ticket);
     this.typedRun = new RunnerTypedRun(() => ({ session: this.id, snapshot: this.snapshot, closing: this.tabClosing }),
       run, controlTiming.completionMs, changed);
     this.recovery = new RunnerRecovery(undefined, false, {
@@ -180,7 +180,7 @@ export class RunnerControl {
       available: (lease, statusOnly) => !this.stopped && !this.tabClosing && this.snapshot.state === 'ready'
         && (statusOnly || !this.assignmentLocked)
         && (!this.attachments.lease || this.attachments.lease === lease),
-      stage: (id, body) => submitRunnerFeature(id, 'brief', { operation: 'brief.stage', api_version: 1, body }),
+      stage: (id, body, ticket) => submitRunnerFeature(id, 'brief', { operation: 'brief.stage', api_version: 1, body }, ticket),
       run,
       completionMs: controlTiming.completionMs,
       runCoverage: () => this.covers('run.changed') ? this.snapshot.subscription ?? undefined : undefined,
@@ -207,7 +207,7 @@ export class RunnerControl {
           : !this.recovery.busy && !this.config.busy && (!this.images.busy || this.tabClosing && operation === 'work.list')
             && (operation !== 'work.list' || !this.otherControlBusy && !this.assignmentLocked
               && this.snapshot.observation?.selection.agent_id !== 'none')),
-      submit: (id, request) => submitRunnerFeature(id, 'work', request),
+      submit: (id, request, ticket) => submitRunnerFeature(id, 'work', request, ticket),
     }, changed, observationApplied);
   }
   start(id: string) {

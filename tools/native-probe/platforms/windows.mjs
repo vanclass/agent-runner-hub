@@ -31,5 +31,6 @@ export function startOwner(root, executable, attempt, port, budgetMs, presentati
     ['-NoProfile', '-NonInteractive', '-File', path.join(root, 'tools/native-probe/windows-owner.ps1'),
       '-Executable', executable, '-Port', String(port), '-BudgetMs', String(budgetMs),
       ...(windowWidth === undefined ? [] : ['-WindowWidth', String(windowWidth)])],
-    { cwd: attempt, shell: false, windowsHide: true, env: isolatedEnvironment(attempt, port, presentation, options), stdio: ['pipe', 'pipe', 'pipe'] }, budgetMs);
+    { cwd: attempt, shell: false, windowsHide: true, env: { ...isolatedEnvironment(attempt, port, presentation, options),
+        ...(options.viewPipe ? { HUB_PROBE_VIEW_PIPE: '1' } : {}) }, stdio: ['pipe', 'pipe', 'pipe'] }, budgetMs);
 }

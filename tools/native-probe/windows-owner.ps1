@@ -58,6 +58,28 @@ $owned.StartInfo.WorkingDirectory = [IO.Path]::GetDirectoryName($Executable)
 $owned.StartInfo.UseShellExecute = $false
 $owned.StartInfo.CreateNoWindow = $true
 $owned.StartInfo.RedirectStandardOutput = $true
+$viewPipe = $env:HUB_PROBE_VIEW_PIPE -eq '1'
+$owned.StartInfo.RedirectStandardInput = $viewPipe
+$browser = $null
+function Read-ViewReply([string]$action) {
+  $owned.StandardInput.WriteLine($action)
+  do {
+    $reply = $owned.StandardOutput.ReadLineAsync()
+    if (-not $reply.Wait($BudgetMs) -or $null -eq $reply.Result) { throw 'Missing native view reply' }
+  } until ($reply.Result.StartsWith('VIEW '))
+  $result = $reply.Result.Substring(5) | ConvertFrom-Json
+  if ($result.Err) { throw $result.Err }
+  return $result.Ok
+}
+function Get-OwnedBrowser([int]$browserId) {
+  if ($browserId -le 0) { throw 'Missing WebView2 PID' }
+  $process = [Diagnostics.Process]::GetProcessById($browserId)
+  $null = $process.Handle
+  if ($process.StartTime -lt $owned.StartTime -or $process.ProcessName -ne 'msedgewebview2') {
+    throw 'Unexpected WebView2 process'
+  }
+  return $process
+}
 $owned.StartInfo.RedirectStandardError = $true
 $initialForeground = [ProbeWindows]::GetForegroundWindow().ToInt64()
 [ProbeWindows]::Begin()
@@ -76,7 +98,7 @@ try {
   $started = $true
   # Keep the original process handle open, including across exit/PID reuse.
   $null = $owned.Handle
-  $stdout = $owned.StandardOutput.ReadToEndAsync()
+  if (-not $viewPipe) { $stdout = $owned.StandardOutput.ReadToEndAsync() }
   $stderr = $owned.StandardError.ReadToEndAsync()
   @{ pid=$owned.Id; started=$true } | ConvertTo-Json -Compress
   while ($null -ne ($line = [Console]::ReadLine())) {
@@ -104,6 +126,24 @@ try {
         if (-not [ProbeWindows]::PostMessage([IntPtr]$state.hwnd, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)) {
           throw "Native Close dispatch failed: $([Runtime.InteropServices.Marshal]::GetLastWin32Error())"
         }
+      } elseif ($viewPipe -and $request.action -eq 'activity') {
+        $state.activity = @(Read-ViewReply 'activity')
+      } elseif ($viewPipe -and $request.action -eq 'browser') {
+        $browser = Get-OwnedBrowser (Read-ViewReply 'browser')
+        $state.browser = $browser.Id
+      } elseif ($viewPipe -and $request.action -eq 'browser-loss') {
+        if (!$browser -or $browser.HasExited -or $browser.Id -ne (Read-ViewReply 'browser')) { throw 'Browser changed' }
+        $info = Get-CimInstance Win32_Process -Filter "ProcessId = $($browser.Id)"
+        if ($info.ParentProcessId -ne $owned.Id -or !$info.CommandLine.Contains($env:WEBVIEW2_USER_DATA_FOLDER) -or
+            $browser.HasExited -or $owned.HasExited) { throw 'Unverified isolated browser' }
+        $browser.Kill()
+        if (!$browser.WaitForExit($BudgetMs)) { throw 'Browser did not exit' }
+        $state.lost = $browser.Id
+      } elseif ($viewPipe -and $request.action -eq 'replace') {
+        $browser.Dispose()
+        $browser = Get-OwnedBrowser (Read-ViewReply 'replace')
+        $state = Snapshot
+        $state.browser = $browser.Id
       } elseif ($request.action -eq 'listener') {
         $listeners = @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object { $_.OwningProcess -eq $owned.Id })
         $state.listeners = @($listeners | ForEach-Object { @{ address=$_.LocalAddress; port=$_.LocalPort } })
@@ -127,6 +167,7 @@ try {
     @{ stopped=$owned.HasExited; forced=$forced; exitCode=$owned.ExitCode; listenerReleased=($remaining.Count -eq 0);
       activationObserved=([ProbeWindows]::ForegroundPids.ToArray() -contains [uint32]$owned.Id);
       foreground=[ProbeWindows]::GetForegroundWindow().ToInt64() } | ConvertTo-Json -Compress
+    if ($browser) { $browser.Dispose() }
     $owned.Dispose()
   } else {
     [ProbeWindows]::Monitor.Dispose()

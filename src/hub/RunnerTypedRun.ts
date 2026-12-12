@@ -48,12 +48,12 @@ export class RunnerTypedRun {
 
   constructor(
     private readonly current: () => { session?: string; snapshot: ControlSnapshot; closing?: boolean },
-    private readonly invoke: (id: string, request: RunRequest) => Promise<FeatureAdmission>,
+    private readonly invoke: (id: string, request: RunRequest, ticket?: string) => Promise<FeatureAdmission>,
     private readonly completionMs: number,
     private readonly changed: () => void,
   ) {}
 
-  async submit(identity: ConfigIdentity, text: string) {
+  async submit(identity: ConfigIdentity, text: string, ticket?: string) {
     const attempt: Attempt = { identity };
     this.latest = attempt;
     this.attempts.add(attempt);
@@ -61,7 +61,7 @@ export class RunnerTypedRun {
     this.changed();
     try {
       const admission = await this.invoke(identity.session,
-        { operation: 'run.invoke', api_version: 1, ...(text.length ? { text } : {}) });
+        { operation: 'run.invoke', api_version: 1, ...(text.length ? { text } : {}) }, ticket);
       if (admission.state === 'not-sent') {
         this.finish(attempt, { state: 'not-sent', detail: msg('runtime.entry.unsent', { reason: admission.detail }) });
       } else if (admission.state !== 'submitted' || admission.generation !== identity.generation) {

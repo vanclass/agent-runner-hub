@@ -65,7 +65,7 @@ fn answer(harness: &mut Harness, session: &Session, id: u64, cancel: bool) -> Re
 fn installed_clipboard_terminal_selection_and_cancellation() {
     let root = std::env::var("HUB_RUNNER_ACCEPTANCE_ROOT").unwrap();
     let mut harness = Harness::new(); let id = harness.open_runner(&root);
-    let session = harness.sessions.owned(&id, "test-window").unwrap(); wait_ready(&mut harness, &session);
+    let session = harness.sessions.owned(&id, "main").unwrap(); wait_ready(&mut harness, &session);
     let bytes = image(); let path = session.stage_clipboard(&bytes, &staging_root()).unwrap();
     let request = submit(&session, ReferenceRequest::Register { path: path.clone(), media_selection: None });
     let cancelled = answer(&mut harness, &session, request, true);
@@ -83,8 +83,8 @@ fn installed_clipboard_staging_receipts_inventory_and_scoped_cleanup() {
     let root = std::env::var("HUB_RUNNER_ACCEPTANCE_ROOT").unwrap();
     let mut harness = Harness::new();
     let first = harness.open_runner(&root); let second = harness.open_runner(&root);
-    let a = harness.sessions.owned(&first, "test-window").unwrap();
-    let b = harness.sessions.owned(&second, "test-window").unwrap();
+    let a = harness.sessions.owned(&first, "main").unwrap();
+    let b = harness.sessions.owned(&second, "main").unwrap();
     wait_ready(&mut harness, &a); wait_ready(&mut harness, &b);
     assert!(a.control_snapshot().unwrap().clipboard_staging, "Windows Native I/O must advertise live capture without a test gate");
     assert!(a.control_snapshot().unwrap().references.removal_capability.is_some());

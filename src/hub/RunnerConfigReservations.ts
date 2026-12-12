@@ -10,6 +10,17 @@ export class RunnerConfigReservations {
   constructor(private readonly control: Pick<QuickConfigSession, 'config' | 'observationFresh'>,
     private readonly selections: QuickConfigSelections, private readonly feedback: Pick<QuickConfigFeedback, 'report'>) {}
 
+  checkpoint() {
+    return { provider: this.observedProviderReservation, settlements: [...this.settledActions] };
+  }
+
+  restore(saved: ReturnType<RunnerConfigReservations['checkpoint']>) {
+    // Runner still owns the reservations. Retain only the previous observation
+    // needed to recognize a transition or an already presented settlement.
+    this.observedProviderReservation = saved.provider;
+    this.settledActions = new Map(saved.settlements);
+  }
+
   observe() {
     const { config, observationFresh } = this.control;
     if (!observationFresh || !config.observedAgentId) return;

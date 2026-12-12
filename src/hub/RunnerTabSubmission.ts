@@ -1,3 +1,4 @@
+import { PendingInputs } from './pendingInputs';
 import { errorText, HubError, msg } from './i18n';
 import type { RunnerControl, RunnerObservation } from './runnerControl';
 import { isRunnerCommand, isWorkDeliveryCommand } from './RunnerCommands';
@@ -20,19 +21,22 @@ type SubmissionDestination = ReturnType<typeof submissionDestination>;
 type SubmissionView = Pick<RunnerView, 'status' | 'closing' | 'draft' | 'submitting' | 'detail' | 'name'>;
 
 type SubmissionHost = {
+  checkpoint(): Promise<void>;
   delivery(instruction: boolean): 'available' | 'pending' | 'blocked' | 'unavailable';
   read(): { view: SubmissionView; disposed: boolean; connected: boolean; presentationTransferred: boolean };
   patch(change: Partial<Pick<SubmissionView, 'draft' | 'submitting' | 'detail'>>): void;
   changed(): void;
 };
 
+
 export class RunnerTabSubmission {
+  readonly inputs = new PendingInputs();
   readonly instructionHistory = new InstructionHistory();
   readonly failedDrafts = new FailedSubmissionDrafts();
   composerCompact = false;
   private readonly submissions = new SubmissionQueue();
   private workSubmissionsPending = 0;
-  private readonly receipts = new Map<SubmissionReceipt, { selection?: RunnerReferenceSelection;
+  private readonly receipts = new Map<SubmissionReceipt, { input: ReturnType<PendingInputs['begin']>; selection?: RunnerReferenceSelection;
     restore: (staged?: boolean, retainText?: boolean) => void; detail: RunnerView['detail'] }>();
   private draftRevision = 0;
 
@@ -50,7 +54,7 @@ export class RunnerTabSubmission {
     return !disposed && !closing && (status === 'starting' || status === 'running');
   }
   get uncertain() {
-    return this.control.commands.unresolved || this.control.brief.blocked || this.control.typedRun.uncertain
+    return this.inputs.uncertain || this.control.commands.unresolved || this.control.brief.blocked || this.control.typedRun.uncertain
       || this.control.attachments.locked;
   }
   get foregroundInteraction() {
@@ -106,6 +110,12 @@ export class RunnerTabSubmission {
     } catch (reason) { this.submissionBlocked(reason); }
   }
   observe() {
+    if (this.inputs.uncertain) {
+      this.inputs.reconcile(this.failedDrafts, this.references, () => this.control);
+      if (this.inputs.uncertain) this.presentation.notifications.publish(this.inputs,
+        { text: msg('lifecycle.submissionUnverified'), tone: 'warning' }, true);
+      else this.presentation.notifications.remove(this.inputs);
+    }
     for (const [receipt, submission] of this.receipts) {
       const { selection, restore } = submission;
       const { state, detail } = submissionOutcome(this.control, receipt, this.host.read().view.name);
@@ -117,6 +127,7 @@ export class RunnerTabSubmission {
         }
         continue;
       }
+      this.inputs.finish(submission.input);
       this.receipts.delete(receipt);
       this.host.patch({ detail });
       selection?.finishSubmission(state === 'delivered');
@@ -170,6 +181,7 @@ export class RunnerTabSubmission {
       return;
     }
     this.presentation.logViewport.jumpToLatest();
+    const input = this.inputs.begin(text, selection);
     this.clearSubmittedDraft(text);
     const revision = this.draftRevision;
     const restore = (staged = false, retainText = false) => {
@@ -188,16 +200,24 @@ export class RunnerTabSubmission {
     const deliversWork = !command || isWorkDeliveryCommand(text);
     if (deliversWork) this.workSubmissionsPending++;
     const deliver = async () => {
+      let retaining = false;
       try {
         await this.deliveryReady(!command);
         if (generation !== undefined && generation !== this.control.snapshot.features?.generation
           || presentationGeneration && presentationGeneration !== this.control.snapshot.presentationGeneration
           || this.foregroundInteraction)
           throw new HubError(msg('runtime.session.ownershipChanged'));
-        await this.deliverSubmission(text, briefRun, destination, selection, restore);
+        input.connection = this.control.authenticatedConnection;
+        retaining = true;
+        await this.host.checkpoint();
+        retaining = false;
+        if (this.host.delivery(!command) !== 'available' || !same(input.connection, this.control.authenticatedConnection))
+          throw new HubError(msg('runtime.session.ownershipChanged'));
+        await this.deliverSubmission(text, briefRun, destination, selection, restore, input);
       } catch (reason) {
         selection?.finishSubmission(false);
-        restore(false, duringStartup);
+        this.inputs.finish(input);
+        restore(false, retaining || duringStartup);
         this.submissionBlocked(reason);
       }
     };
@@ -212,11 +232,11 @@ export class RunnerTabSubmission {
 
   private async deliverSubmission(text: string, brief: boolean,
     destination: SubmissionDestination | undefined, selection: RunnerReferenceSelection | undefined,
-    restore: (staged?: boolean, retainText?: boolean) => void) {
+    restore: (staged?: boolean, retainText?: boolean) => void, input: ReturnType<PendingInputs['begin']>) {
     const { control } = this;
     let receipt: SubmissionReceipt;
     if (!selection) {
-      receipt = await control.commands.submitCommand(text);
+      receipt = await control.commands.submitCommand(text, input.ticket);
     } else {
       const { observation } = control.snapshot;
       const connection = control.authenticatedConnection;
@@ -230,11 +250,11 @@ export class RunnerTabSubmission {
           throw new HubError(msg('runtime.session.ownershipChanged'));
         if (prepare && this.references.hasUncertainMutation)
           throw new HubError(msg('runtime.references.unresolved'));
-      });
+      }, undefined, input.ticket);
       receipt = await deliver();
     }
     const { detail } = submissionOutcome(this.control, receipt, this.host.read().view.name);
-    this.receipts.set(receipt, { selection, restore, detail });
+    this.receipts.set(receipt, { input, selection, restore, detail });
     this.update({ detail });
     this.observe();
     this.host.changed();

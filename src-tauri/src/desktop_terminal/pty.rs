@@ -9,8 +9,10 @@ use super::job;
 #[path = "clipboard.rs"] pub(super) mod clipboard;
 use process::ProcessKiller;
 use startup::InitialCursor;
+#[path = "stream.rs"] mod stream;
+#[path = "attachment.rs"] pub(super) mod attachment;
 use serde::{Deserialize, Serialize};
-use std::{collections::{BTreeMap, HashMap, HashSet}, io::{Read, Write},
+use std::{collections::{BTreeMap, HashMap}, io::{Read, Write},
     sync::{Arc, Condvar, Mutex, atomic::{AtomicBool, AtomicU64, Ordering}}, thread};
 
 #[derive(Default, Deserialize)]
@@ -35,8 +37,10 @@ pub struct PtyProvenance {
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum PtyEvent {
-    Control { id: String, update: control::Update },
-    Output { id: String, sequence: u64, bytes: Vec<u8>,
+    Control { id: String, update: control::Update, receipt: bool,
+        #[serde(skip_serializing_if = "Option::is_none")] admissions: Option<serde_json::Value> },
+    CaughtUp { id: String, cols: u16, rows: u16 },
+    Output { id: String, sequence: u64, bytes: Vec<u8>, cols: u16, rows: u16,
         #[serde(skip_serializing_if = "Option::is_none")] provenance: Option<PtyProvenance> },
     Exit { id: String, code: Option<u32>, error: Option<String>, settled: bool,
         #[serde(rename = "terminationError", skip_serializing_if = "Option::is_none")]
@@ -60,8 +64,11 @@ pub struct Session {
     exit_finished: AtomicBool,
     startup_ready: Mutex<bool>,
     started: Condvar,
-    acknowledged: Mutex<u64>,
-    drained: Condvar,
+    stream: stream::Stream,
+    binding: Mutex<attachment::Binding>,
+    pid: AtomicU64,
+    started_process: AtomicBool,
+    releasable: AtomicBool,
 }
 
 fn size(cols: u16, rows: u16) -> Result<PtySize, String> {
@@ -255,6 +262,7 @@ impl Session {
         if let Some(master) = master.as_ref().filter(|_| !self.closing.load(Ordering::Acquire)
             && snapshot.state == "ready" && snapshot.presentation_generation == fit.generation && Instant::now() < deadline) {
             if master.resize(target).is_ok() {
+                self.stream.resize(target.cols, target.rows);
                 fit.resize = NativeResize::Submitted { deadline };
                 outcome = "submitted";
             } else {
@@ -274,29 +282,31 @@ impl Session {
         if self.job.lock().map_err(|e| e.to_string())?.is_some() {
             return Err("Controlled Runner PTYs require a coordinated resize".into());
         }
-        master.as_ref().ok_or("PTY has exited")?.resize(dimensions).map_err(|e| e.to_string())
+        master.as_ref().ok_or("PTY has exited")?.resize(dimensions).map_err(|e| e.to_string())?;
+        self.stream.resize(cols, rows);
+        Ok(())
     }
 
-    pub fn acknowledge(&self, sequence: u64) -> Result<(), String> {
-        let mut ack = self.acknowledged.lock().map_err(|e| e.to_string())?;
-        *ack = (*ack).max(sequence);
-        self.drained.notify_all();
-        Ok(())
+    pub fn acknowledge(&self, epoch: u64, sequence: u64) -> Result<(), String> {
+        self.stream.acknowledge(epoch, sequence)
+    }
+
+    #[cfg(windows)]
+    fn stop_control(&self) {
+        // The worker may be publishing to the stream while attachment reads
+        // the current snapshot. Never join that worker under the client lock.
+        let client = self.control.lock().unwrap().clone();
+        if let Some(control) = client { control.close(); }
     }
 
     pub fn close(&self) -> Result<(), String> {
         self.closing.store(true, Ordering::Release);
-        // Synchronize with both predicate-to-wait transitions before waking them.
-        {
-            let _acknowledged = self.acknowledged.lock().map_err(|e| e.to_string())?;
-            self.drained.notify_all();
-        }
         {
             let _ready = self.startup_ready.lock().map_err(|e| e.to_string())?;
             self.started.notify_all();
         }
         #[cfg(windows)]
-        if let Some(control) = self.control.lock().unwrap().as_ref() { control.close(); }
+        self.stop_control();
         #[cfg(windows)]
         if let Some(job) = self.job.lock().map_err(|e| e.to_string())?.as_ref() {
             // A successful job teardown already terminated the root. TerminateProcess
@@ -312,7 +322,7 @@ impl Session {
 }
 
 #[derive(Default)]
-pub struct Sessions { sessions: Registry, closed_owners: Mutex<HashSet<String>>, next: AtomicU64 }
+pub struct Sessions { sessions: Registry, attachment: Mutex<attachment::Document>, next: AtomicU64 }
 
 impl Sessions {
     pub fn owned(&self, id: &str, owner: &str) -> Result<Arc<Session>, String> {
@@ -323,9 +333,10 @@ impl Sessions {
     }
 
     pub fn close_window(&self, owner: &str) {
+        if owner != "main" { return; }
         let sessions = {
-            let mut closed = self.closed_owners.lock().unwrap();
-            closed.insert(owner.into());
+            let mut document = self.attachment.lock().unwrap();
+            document.shutdown = true;
             self.sessions.lock().unwrap().iter().filter(|(_, s)| s.owner == owner)
                 .map(|(id, s)| (id.clone(), s.clone())).collect::<Vec<_>>()
         };
@@ -343,9 +354,7 @@ impl Sessions {
         }
     }
 
-    pub fn reserve(&self, owner: String) -> Result<(String, Arc<Session>), String> {
-        let closed = self.closed_owners.lock().map_err(|e| e.to_string())?;
-        if closed.contains(&owner) { return Err("PTY window has closed".into()); }
+    fn insert(&self, owner: String, binding: attachment::Binding) -> Result<(String, Arc<Session>), String> {
         let id = self.next.fetch_add(1, Ordering::Relaxed).to_string();
         let session = Arc::new(Session { owner, master: Mutex::new(None), writer: Mutex::new(None),
             killer: Mutex::new(None), closing: AtomicBool::new(false), exit_finished: AtomicBool::new(false),
@@ -354,8 +363,11 @@ impl Sessions {
             #[cfg(windows)] geometry: Mutex::new(None),
             #[cfg(windows)] clipboard: Mutex::new(clipboard::ClipboardFiles::default()),
             startup_ready: Mutex::new(!cfg!(windows)), started: Condvar::new(),
-            acknowledged: Mutex::new(0), drained: Condvar::new() });
-        self.sessions.lock().map_err(|e| e.to_string())?.insert(id.clone(), session.clone());
+            stream: stream::Stream::new(id.clone()), binding: Mutex::new(binding),
+            pid: AtomicU64::new(0), started_process: AtomicBool::new(false), releasable: AtomicBool::new(false) });
+        let mut sessions = self.sessions.lock().map_err(|e| e.to_string())?;
+        sessions.insert(id.clone(), session.clone());
+        for member in sessions.values() { member.stream.budget(sessions.len()); }
         Ok((id, session))
     }
 
@@ -373,13 +385,17 @@ impl Sessions {
         Ok(false)
     }
 
-    pub fn start(&self, id: String, session: Arc<Session>, request: OpenRequest, sink: Sink) -> Result<String, runner::LaunchFailure> {
-        let result = self.start_inner(id.clone(), session, request, sink);
-        if result.is_err() { self.sessions.lock().unwrap().remove(&id); }
+    pub fn start(&self, id: String, session: Arc<Session>, request: OpenRequest) -> Result<String, runner::LaunchFailure> {
+        let result = self.start_inner(id.clone(), session.clone(), request);
+        if result.is_err() {
+            session.stream.failed_launch(PtyEvent::Exit { id: id.clone(), code: None, error: Some("PTY creation failed".into()),
+                settled: true, termination_error: None, control: None });
+            self.sessions.lock().unwrap().remove(&id);
+        }
         result
     }
 
-    fn start_inner(&self, id: String, session: Arc<Session>, request: OpenRequest, sink: Sink) -> Result<String, runner::LaunchFailure> {
+    fn start_inner(&self, id: String, session: Arc<Session>, request: OpenRequest) -> Result<String, runner::LaunchFailure> {
         if session.closing.load(Ordering::Acquire) { return Err("PTY creation cancelled".to_string().into()); }
         let contained = request.runner_location.is_some();
         let request = match request.runner_location.as_deref() {
@@ -422,11 +438,9 @@ impl Sessions {
         *session.master.lock().unwrap() = Some(pair.master);
         *session.writer.lock().unwrap() = Some(writer);
         let output_session = session.clone();
-        let output_id = id.clone();
-        let output_sink = sink.clone();
+        session.stream.resize(request.cols, request.rows);
         let output = thread::spawn(move || -> Result<(), String> {
             let mut bytes = [0u8; 8192];
-            let mut sequence = 0;
             let mut cursor = InitialCursor::new(cfg!(windows));
             let mut delivery_error = None;
             loop {
@@ -449,18 +463,7 @@ impl Sessions {
                     output_session.started.notify_all();
                 }
                 if forwarded.is_empty() || output_session.closing.load(Ordering::Acquire) { continue; }
-                sequence += 1;
-                if let Err(error) = output_sink(PtyEvent::Output {
-                    id: output_id.clone(), sequence, bytes: forwarded, provenance: provenance.take(),
-                }) {
-                    let _ = output_session.close();
-                    delivery_error = Some(error);
-                    continue;
-                }
-                let mut ack = output_session.acknowledged.lock().unwrap();
-                while *ack < sequence && !output_session.closing.load(Ordering::Acquire) {
-                    ack = output_session.drained.wait(ack).unwrap();
-                }
+                output_session.stream.append(forwarded, provenance.take());
             }
             delivery_error.map_or(Ok(()), Err)
         });
@@ -482,19 +485,19 @@ impl Sessions {
         if contained {
             let snapshot = control::Snapshot { state: "disconnected".into(),
                 detail: Some("Runner control is supported only on Windows".into()), ..Default::default() };
-            let _ = sink(PtyEvent::Control { id: id.clone(), update: control::Update::Snapshot { snapshot } });
+            session.stream.control(control::Update::Snapshot { snapshot });
         }
         #[cfg(windows)]
         if let Some(launch) = control_launch {
             if let Some(pid) = child.process_id() {
-                let control_sink = sink.clone();
-                let control_id = id.clone();
+                let weak = Arc::downgrade(&session);
                 *session.control.lock().unwrap() = Some(launch.bind_with_updates(pid, cfg!(feature = "native-io"),
-                    move |update| { let _ = control_sink(PtyEvent::Control { id: control_id.clone(), update }); }));
+                    move |update| { if let Some(session) = weak.upgrade() { session.stream.control(update); } }));
             } else {
                 startup_error = Some("Runner process identity is unavailable".to_string());
             }
         }
+        session.pid.store(child.process_id().unwrap_or_default().into(), Ordering::Release);
         match ProcessKiller::capture(child.as_ref()) {
             Ok(killer) => *session.killer.lock().unwrap() = Some(killer),
             Err(error) => { startup_error.get_or_insert(error); }
@@ -505,12 +508,12 @@ impl Sessions {
                 if let Err(error) = process::terminate_child(child.as_mut()) { eprintln!("PTY cancellation: {error}"); }
             }
         }
-        let registry = self.sessions.clone();
+        session.started_process.store(true, Ordering::Release);
         let exit_id = id.clone();
         thread::spawn(move || {
             let status = child.wait();
             #[cfg(windows)]
-            if let Some(control) = session.control.lock().unwrap().as_ref() { control.close(); }
+            session.stop_control();
             // A root exit does not release descendants. Settle its job before publishing Exit.
             #[cfg(windows)]
             let containment = session.job.lock().unwrap().as_ref().map(|job| job.terminate());
@@ -535,8 +538,8 @@ impl Sessions {
             let code = status.ok().map(|s| s.exit_code());
             let control = session.control_snapshot().ok();
             session.exit_finished.store(true, Ordering::Release);
-            let _ = sink(PtyEvent::Exit { id: exit_id.clone(), code, error, settled, termination_error, control });
-            if !retain { registry.lock().unwrap().remove(&exit_id); }
+            session.releasable.store(!retain, Ordering::Release);
+            session.stream.finish(PtyEvent::Exit { id: exit_id, code, error, settled, termination_error, control });
         });
         Ok(id)
     }

@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core';
+import { sessionInvoke as invoke } from './hubAttachment';
 import { HubError, msg } from './i18n';
 import type { ReferenceAdmission, ReferenceRequest } from './referenceSelection';
 import type { RunnerControlConnection } from './runnerControlTransport';

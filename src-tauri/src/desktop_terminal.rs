@@ -10,11 +10,17 @@ use pty::{control, runner, OpenRequest, PtyEvent, Sessions};
 use std::sync::Arc;
 use tauri::{ipc::Channel, Manager, Runtime, State, Window};
 
+#[cfg(windows)]
+pub(crate) fn session_activity<R: Runtime>(app: &tauri::AppHandle<R>) -> Vec<serde_json::Value> {
+    app.state::<Arc<Sessions>>().activity()
+}
+
 pub fn configure<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
     #[cfg(windows)]
     let builder = builder.invoke_handler(tauri::generate_handler![runner_resolve, runner_observe, runner_refresh_observation, runner_command,
         installation_location::runner_location_read, installation_location::runner_location_save,
         runner_presentation, runner_terminal_geometry, runner_feature, runner_reference, runner_images_list, runner_image_read, runner_stage_clipboard, pty_open, pty_write,
+        hub_attach, hub_detach, hub_checkpoint, pty_attach, pty_release, pty_promote,
         pty_resize, pty_ack, pty_close, local_file_preview, crate::hub_log::hub_log, crate::hub_instance::hub_instance_language,
         crate::notification_sounds::list_notification_sounds, crate::notification_sounds::read_notification_sound,
         crate::notification_sounds::open_notification_sound_folder,
@@ -23,7 +29,7 @@ pub fn configure<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
         desktop_notifications::desktop_notifications_region, desktop_notifications::desktop_notifications_click,
         desktop_notifications::desktop_notifications_client_failure,
         crate::work_completion_url::work_completion_url,
-        hub_window::configure_hub_tray, hub_window::activate_hub, project_management::project_management_open,
+        shutdown_hub, hub_window::configure_hub_tray, hub_window::activate_hub, project_management::project_management_open,
         project_management::project_management_appearance, project_management::project_management_destination,
         project_management::project_management_set_title,
         project_management::requests::project_management_submit, project_management::requests::project_management_continue,
@@ -38,7 +44,8 @@ pub fn configure<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
     #[cfg(not(windows))]
     let builder = builder.invoke_handler(tauri::generate_handler![runner_resolve, runner_observe, runner_command,
         installation_location::runner_location_read, installation_location::runner_location_save,
-        runner_presentation, runner_feature, runner_reference, runner_stage_clipboard, pty_open, pty_write, pty_resize, pty_ack, pty_close, local_file_preview, crate::hub_log::hub_log,
+        runner_presentation, runner_feature, runner_reference, runner_stage_clipboard, pty_open, pty_write, pty_resize, pty_ack, pty_close,
+        hub_attach, hub_detach, hub_checkpoint, pty_attach, pty_release, pty_promote, local_file_preview, crate::hub_log::hub_log,
         crate::hub_instance::hub_instance_language,
         crate::notification_sounds::list_notification_sounds, crate::notification_sounds::read_notification_sound,
         crate::notification_sounds::open_notification_sound_folder]);
@@ -52,6 +59,14 @@ pub fn configure<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
         .on_window_event(|window, event| {
             #[cfg(windows)]
             {
+                if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed)
+                    && window.state::<crate::hub_view::View>().preserving() {
+                    window.state::<Arc<Sessions>>().retire(None);
+                    desktop_notifications::on_window_event(window, event);
+                    project_management::on_window_event(window, event);
+                    workload_management::on_window_event(window, event);
+                    return;
+                }
                 hub_window::on_window_event(window, event);
                 desktop_notifications::on_window_event(window, event);
                 project_management::on_window_event(window, event);
@@ -63,6 +78,16 @@ pub fn configure<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
                 window.state::<Arc<Sessions>>().close_window(window.label());
             }
         })
+}
+
+#[cfg(windows)]
+#[tauri::command]
+async fn shutdown_hub<R: Runtime>(window: Window<R>, epoch: u64) -> Result<(), String> {
+    if window.label() != "main" { return Err("Expected Hub window".into()); }
+    window.state::<Arc<Sessions>>().begin_shutdown(window.label(), epoch)?;
+    let result = window.state::<crate::hub_view::View>().shutdown(window.app_handle());
+    if result.is_err() { window.state::<Arc<Sessions>>().cancel_shutdown(); }
+    result
 }
 
 #[tauri::command]
@@ -77,36 +102,37 @@ fn runner_observe<R: Runtime>(window: Window<R>, state: State<'_, Arc<Sessions>>
 }
 #[cfg(windows)]
 #[tauri::command]
-async fn runner_refresh_observation<R: Runtime>(window: Window<R>, state: State<'_, Arc<Sessions>>, id: String) -> Result<(), String> {
-    let session = state.owned(&id, window.label())?;
+async fn runner_refresh_observation<R: Runtime>(window: Window<R>, state: State<'_, Arc<Sessions>>, epoch: u64, id: String) -> Result<(), String> {
+    let session = state.attached(window.label(), epoch, &id)?;
     tauri::async_runtime::spawn_blocking(move || session.refresh_observation()).await.map_err(|e| e.to_string())?
 }
 #[tauri::command]
-async fn runner_presentation<R: Runtime>(window: Window<R>, state: State<'_, Arc<Sessions>>, id: String,
+async fn runner_presentation<R: Runtime>(window: Window<R>, state: State<'_, Arc<Sessions>>, epoch: u64, id: String,
     request: control::presentation::Request, generation: u64) -> Result<serde_json::Value, String> {
-    let session = state.owned(&id, window.label())?;
+    let session = state.attached(window.label(), epoch, &id)?;
     tauri::async_runtime::spawn_blocking(move || session.presentation(request, generation)).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-async fn runner_command<R: Runtime>(window: Window<R>, state: State<'_, Arc<Sessions>>, id: String, command: String) -> Result<control::features::Admission, String> {
-    let session = state.owned(&id, window.label())?;
-    tauri::async_runtime::spawn_blocking(move || session.control_command(command)).await.map_err(|e| e.to_string())?
+async fn runner_command<R: Runtime>(window: Window<R>, state: State<'_, Arc<Sessions>>, epoch: u64, id: String, command: String, ticket: Option<String>) -> Result<control::features::Admission, String> {
+    let session = state.attached(window.label(), epoch, &id)?;
+    tauri::async_runtime::spawn_blocking(move || session.control_command(command)
+        .map(|admission| session.record(epoch, ticket, "command", admission))).await.map_err(|e| e.to_string())?
 }
 
 #[cfg(windows)]
 #[tauri::command]
-async fn runner_terminal_geometry<R: Runtime>(window: Window<R>, state: State<'_, Arc<Sessions>>, id: String,
+async fn runner_terminal_geometry<R: Runtime>(window: Window<R>, state: State<'_, Arc<Sessions>>, epoch: u64, id: String,
     request: control::geometry::Request, generation: u64) -> Result<serde_json::Value, String> {
-    let session = state.owned(&id, window.label())?;
+    let session = state.attached(window.label(), epoch, &id)?;
     tauri::async_runtime::spawn_blocking(move || session.terminal_geometry(request, generation))
         .await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-async fn runner_reference<R: Runtime>(window: Window<R>, state: State<'_, Arc<Sessions>>, id: String,
+async fn runner_reference<R: Runtime>(window: Window<R>, state: State<'_, Arc<Sessions>>, epoch: u64, id: String,
     mut request: control::references::ReferenceRequest) -> Result<control::references::ReferenceAdmission, String> {
-    let session = state.owned(&id, window.label())?;
+    let session = state.attached(window.label(), epoch, &id)?;
     tauri::async_runtime::spawn_blocking(move || {
         if let control::references::ReferenceRequest::Register { path, media_selection } = &mut request {
             // A dropped directory can have a video suffix. Keep it on the ordinary path.
@@ -120,16 +146,18 @@ async fn runner_reference<R: Runtime>(window: Window<R>, state: State<'_, Arc<Se
 }
 
 #[tauri::command]
-async fn runner_feature<R: Runtime>(window: Window<R>, state: State<'_, Arc<Sessions>>, id: String,
-    request: control::features::Request) -> Result<control::features::Admission, String> {
-    let session = state.owned(&id, window.label())?;
-    tauri::async_runtime::spawn_blocking(move || session.control_feature(request)).await.map_err(|e| e.to_string())?
+async fn runner_feature<R: Runtime>(window: Window<R>, state: State<'_, Arc<Sessions>>, epoch: u64, id: String,
+    request: control::features::Request, ticket: Option<String>) -> Result<control::features::Admission, String> {
+    let session = state.attached(window.label(), epoch, &id)?;
+    let operation = request.operation();
+    tauri::async_runtime::spawn_blocking(move || session.control_feature(request)
+        .map(|admission| session.record(epoch, ticket, operation, admission))).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-async fn runner_stage_clipboard<R: Runtime>(window: Window<R>, state: State<'_, Arc<Sessions>>, id: String,
+async fn runner_stage_clipboard<R: Runtime>(window: Window<R>, state: State<'_, Arc<Sessions>>, epoch: u64, id: String,
     png: Vec<u8>) -> Result<String, String> {
-    let session = state.owned(&id, window.label())?;
+    let session = state.attached(window.label(), epoch, &id)?;
     #[cfg(windows)]
     let root = match window.state::<crate::hub_instance::Instance>().scratch_path() {
         Some(scratch) => scratch.join("clipboard"),
@@ -171,42 +199,75 @@ async fn runner_resolve<R: Runtime>(window: Window<R>, location: String) -> Resu
 }
 
 #[tauri::command]
+fn hub_attach<R: Runtime>(window: Window<R>, state: State<'_, Arc<Sessions>>) -> Result<serde_json::Value, String> {
+    state.discover(window.label())
+}
+
+#[tauri::command]
+fn hub_detach<R: Runtime>(window: Window<R>, state: State<'_, Arc<Sessions>>, epoch: u64) {
+    if window.label() == "main" { state.retire(Some(epoch)); }
+}
+
+#[tauri::command]
+fn hub_checkpoint<R: Runtime>(window: Window<R>, state: State<'_, Arc<Sessions>>, epoch: u64,
+    key: String, revision: u64, value: String) -> Result<(), String> {
+    state.checkpoint(window.label(), epoch, key, revision, value)
+}
+
+#[tauri::command]
+fn pty_attach<R: Runtime>(window: Window<R>, state: State<'_, Arc<Sessions>>, epoch: u64, id: String,
+    on_event: Channel<PtyEvent>) -> Result<(), String> {
+    state.subscribe(window.label(), epoch, &id, Arc::new(move |event| on_event.send(event).map_err(|e| e.to_string())))
+}
+
+#[tauri::command]
+fn pty_release<R: Runtime>(window: Window<R>, state: State<'_, Arc<Sessions>>, epoch: u64, id: String) -> Result<(), String> {
+    state.release(window.label(), epoch, &id)
+}
+
+#[tauri::command]
+fn pty_promote<R: Runtime>(window: Window<R>, state: State<'_, Arc<Sessions>>, epoch: u64,
+    id: String, standby: String, tab: String) -> Result<(), String> {
+    state.promote(window.label(), epoch, &id, standby, tab)
+}
+
+#[tauri::command]
 async fn pty_open<R: Runtime>(window: Window<R>, state: State<'_, Arc<Sessions>>, request: OpenRequest,
-    on_event: Channel<PtyEvent>) -> Result<String, runner::LaunchFailure> {
+    epoch: u64, binding: pty::attachment::Binding, on_event: Channel<PtyEvent>) -> Result<String, runner::LaunchFailure> {
     if window.label() != "main" {
         return Err(runner::LaunchFailure::new("permission", "Desktop Terminal is available only to the main window"));
     }
     // PTY creation can block; keep it off the WebView/main event loop.
     let sessions = state.inner().clone();
-    // Register ownership before dispatch so window destruction also cancels pending creation.
-    let (id, session) = sessions.reserve(window.label().into())?;
-    tauri::async_runtime::spawn_blocking(move || sessions.start(id, session, request,
-        Arc::new(move |event| on_event.send(event).map_err(|e| e.to_string()))))
+    let (id, session) = sessions.reserve(window.label(), epoch, binding, &request,
+        Arc::new(move |event| on_event.send(event).map_err(|e| e.to_string())))
+        .map_err(|e| runner::LaunchFailure::new("ownership-unknown", e))?;
+    tauri::async_runtime::spawn_blocking(move || sessions.start(id, session, request))
         .await.map_err(|e| runner::LaunchFailure::new("ownership-unknown", e.to_string()))?
 }
 
 #[tauri::command]
-async fn pty_write<R: Runtime>(window: Window<R>, state: State<'_, Arc<Sessions>>, id: String, bytes: Vec<u8>) -> Result<(), String> {
-    let session = state.owned(&id, window.label())?;
+async fn pty_write<R: Runtime>(window: Window<R>, state: State<'_, Arc<Sessions>>, epoch: u64, id: String, bytes: Vec<u8>) -> Result<(), String> {
+    let session = state.attached(window.label(), epoch, &id)?;
     tauri::async_runtime::spawn_blocking(move || session.write(&bytes)).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-async fn pty_resize<R: Runtime>(window: Window<R>, state: State<'_, Arc<Sessions>>, id: String, cols: u16, rows: u16) -> Result<(), String> {
-    let session = state.owned(&id, window.label())?;
+async fn pty_resize<R: Runtime>(window: Window<R>, state: State<'_, Arc<Sessions>>, epoch: u64, id: String, cols: u16, rows: u16) -> Result<(), String> {
+    let session = state.attached(window.label(), epoch, &id)?;
     tauri::async_runtime::spawn_blocking(move || session.resize(cols, rows)).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn pty_ack<R: Runtime>(window: Window<R>, state: State<'_, Arc<Sessions>>, id: String, sequence: u64) -> Result<(), String> {
-    state.owned(&id, window.label())?.acknowledge(sequence)
+fn pty_ack<R: Runtime>(window: Window<R>, state: State<'_, Arc<Sessions>>, epoch: u64, id: String, sequence: u64) -> Result<(), String> {
+    state.attached(window.label(), epoch, &id)?.acknowledge(epoch, sequence)
 }
 
 #[tauri::command]
-async fn pty_close<R: Runtime>(window: Window<R>, state: State<'_, Arc<Sessions>>, id: String) -> Result<bool, serde_json::Value> {
+async fn pty_close<R: Runtime>(window: Window<R>, state: State<'_, Arc<Sessions>>, epoch: u64, id: String) -> Result<bool, serde_json::Value> {
     let sessions = state.inner().clone();
     let uncertain = |detail: String| serde_json::json!({ "code": "termination-unconfirmed", "detail": detail });
-    let session = sessions.owned(&id, window.label()).map_err(uncertain)?;
+    let session = sessions.attached(window.label(), epoch, &id).map_err(uncertain)?;
     tauri::async_runtime::spawn_blocking(move || sessions.close(&id, &session)).await
         .map_err(|e| uncertain(e.to_string()))?
         .map_err(|detail| serde_json::json!({ "code": "termination-failed", "detail": detail }))

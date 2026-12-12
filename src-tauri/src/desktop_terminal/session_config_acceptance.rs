@@ -151,7 +151,7 @@ fn installed_destination_catalog_discovery() {
     let root = std::env::var("HUB_RUNNER_ACCEPTANCE_ROOT").unwrap();
     let mut harness = Harness::new();
     let id = harness.open_runner(&root);
-    let session = harness.sessions.owned(&id, "test-window").unwrap();
+    let session = harness.sessions.owned(&id, "main").unwrap();
     let deadline = Instant::now() + Duration::from_secs(45);
     while session.control_snapshot().unwrap().state == "connecting" {
         assert!(Instant::now() < deadline, "Installed Runner authentication deadline");
@@ -180,7 +180,7 @@ fn installed_session_config_read_only_discovery() {
     let root = std::env::var("HUB_RUNNER_ACCEPTANCE_ROOT").unwrap();
     let mut harness = Harness::new();
     let id = harness.open_runner(&root);
-    let session = harness.sessions.owned(&id, "test-window").unwrap();
+    let session = harness.sessions.owned(&id, "main").unwrap();
     let deadline = Instant::now() + Duration::from_secs(45);
     while session.control_snapshot().unwrap().state == "connecting" {
         assert!(Instant::now() < deadline, "Installed Runner authentication deadline");
@@ -236,7 +236,7 @@ fn installed_retained_session_observes_startup_provider_change() {
     let expected: StartupProvider = serde_json::from_value(serde_json::Value::String(destination.clone())).unwrap();
     let mut harness = Harness::new();
     let retained_id = harness.open_runner(&root);
-    let retained = harness.sessions.owned(&retained_id, "test-window").unwrap();
+    let retained = harness.sessions.owned(&retained_id, "main").unwrap();
     let initial = wait_for_startup(&mut harness, &retained, |value| value.is_some());
     let original = initial.observation.unwrap();
     assert_ne!(original.configured_startup_agent_id, Some(expected));
@@ -248,7 +248,7 @@ fn installed_retained_session_observes_startup_provider_change() {
     assert_eq!(observed.selection.account, original.selection.account);
     assert_eq!(observed.selection.model, original.selection.model);
     let fresh_id = harness.open_runner(&root);
-    let fresh = harness.sessions.owned(&fresh_id, "test-window").unwrap();
+    let fresh = harness.sessions.owned(&fresh_id, "main").unwrap();
     let fresh_snapshot = wait_for_startup(&mut harness, &fresh, |value| value == Some(expected));
     assert_eq!(fresh_snapshot.observation.unwrap().selection.agent_id.as_deref(), Some(destination.as_str()));
     assert_ne!(fresh_snapshot.features.generation, initial.features.generation);
@@ -278,8 +278,8 @@ fn installed_session_config_two_sessions_and_authoritative_receipts() {
     let root = std::env::var("HUB_RUNNER_ACCEPTANCE_ROOT").expect("dedicated fixture installation root");
     let mut harness = Harness::new();
     let first_id = harness.open_runner(&root); let second_id = harness.open_runner(&root);
-    let first = harness.sessions.owned(&first_id, "test-window").unwrap();
-    let second = harness.sessions.owned(&second_id, "test-window").unwrap();
+    let first = harness.sessions.owned(&first_id, "main").unwrap();
+    let second = harness.sessions.owned(&second_id, "main").unwrap();
     let deadline = Instant::now() + Duration::from_secs(45);
     while [first.control_snapshot().unwrap(), second.control_snapshot().unwrap()].iter().any(|s| s.state == "connecting") {
         assert!(Instant::now() < deadline, "native authentication deadline");

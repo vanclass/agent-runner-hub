@@ -38,7 +38,7 @@ async function terminalBuffer(browser) {
 // Diagnostic-only subscription: production Hub consumes PTY, never these records.
 async function canonicalRecords(browser, connection, afterSequence = 0) {
   return browser.execute(async ({ session, generation }, afterSequence) => {
-    const request = request => window.__TAURI_INTERNALS__.invoke('runner_presentation', { id: session, generation, request });
+    const request = request => window.__TAURI_INTERNALS__.invoke('runner_presentation', { epoch: window.__HUB_EPOCH__, id: session, generation, request });
     const sub = await request({ operation: 'presentation.subscribe', api_version: 1, types: ['log', 'activity'] });
     let cursor = afterSequence, text = '', activities = 0;
     const records = new Map();

@@ -10,8 +10,8 @@ export type BriefResult = { brief: true; staged: boolean; status: 'completed' | 
 type BriefPort = {
   identity: () => ConfigIdentity | undefined;
   available: (lease?: symbol, statusOnly?: boolean) => boolean;
-  stage: (session: string, body: string) => Promise<FeatureAdmission>;
-  run: (session: string, request: RunRequest) => Promise<FeatureAdmission>;
+  stage: (session: string, body: string, ticket?: string) => Promise<FeatureAdmission>;
+  run: (session: string, request: RunRequest, ticket?: string) => Promise<FeatureAdmission>;
   completionMs: number;
   runCoverage: () => number | undefined;
   observation: (id: number) => RunObservation | undefined;
@@ -164,7 +164,7 @@ export class RunnerBrief {
         : run.dispatch_status === 'returned' ? 'owner_returned' : 'unknown';
     return run.initiation_status === 'not_started' ? 'rejected' : 'unknown';
   }
-  async submit(body: string, lease?: symbol, text?: string): Promise<BriefResult> {
+  async submit(body: string, lease?: symbol, text?: string, ticket?: string): Promise<BriefResult> {
     const identity = this.port.identity(), snapshot = this.snapshot;
     if (this.busy || this.blocked) throw new HubError(msg('brief.unavailable'));
     this.result = undefined;
@@ -182,7 +182,7 @@ export class RunnerBrief {
     let awaitingInitiation = false;
     try {
       if (body.length > 0) {
-        stagingRequest = await this.port.stage(identity.session, body);
+        stagingRequest = await this.port.stage(identity.session, body, ticket);
         status = await this.receipt(identity, stagingRequest, 'brief.stage');
         staged = status === 'completed';
       } else status = 'completed';
@@ -195,7 +195,7 @@ export class RunnerBrief {
           this.detail = msg(staged ? 'brief.requesting' : 'brief.runRequesting'); this.changed();
           this.submissionCoverage = this.port.runCoverage();
           runRequest = await this.port.run(identity.session,
-            { operation: 'run.invoke', api_version: 1, ...(text !== undefined && text.length > 0 ? { text } : {}) });
+            { operation: 'run.invoke', api_version: 1, ...(text !== undefined && text.length > 0 ? { text } : {}) }, ticket);
           status = await this.receipt(identity, runRequest, 'run.invoke');
           if (runRequest.state === 'submitted') {
             const original = runRequest.id;

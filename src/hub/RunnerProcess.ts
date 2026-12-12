@@ -1,4 +1,6 @@
-import { openPty, type Pty, type PtyExit, type PtyOutput, type PtyRequest } from '../../.project-config/managed/web-app-desktop/terminal/bridge';
+import { connectPty, type Replay } from './runnerPty';
+import type { Member, Binding } from './hubAttachment';
+import { type Pty, type PtyExit, type PtyOutput, type PtyRequest } from '../../.project-config/managed/web-app-desktop/terminal/bridge';
 import { errorText, HubError, msg, type HubText } from './i18n';
 import { launchFailure } from './runnerInstallation';
 import type { RunnerStatusNotifications } from './RunnerStatusNotifications';
@@ -51,25 +53,29 @@ export class RunnerProcess {
   constructor(private control: { start(id: string): void; receive(update: unknown): void },
     private event: (event: ProcessEvent) => void,
     private output: PtyOutput,
+    private replay: Replay,
     private error: (reason: unknown) => void) {}
 
   write(bytes: Uint8Array) {
+    if (this.replaying) return;
     if (this.closing || this.exited || this.launchIssue)
       throw new HubError(msg('runtime.session.inputUnavailable'));
     if (!this.handle) this.pendingInput.push(bytes);
     else void this.handle.write(bytes).catch(this.error);
   }
 
-  open(request: PtyRequest & { runnerLocation: string }) {
+  open(request: PtyRequest & { runnerLocation: string }, binding: Binding, existing?: Member) {
     if (this.closing) return Promise.resolve();
-    return this.opening ??= this.launch(request);
+    return this.opening ??= this.launch(request, binding, existing);
   }
 
-  private async launch(request: PtyRequest & { runnerLocation: string }) {
+  private replaying = false;
+  private async launch(request: PtyRequest & { runnerLocation: string }, binding: Binding, existing?: Member) {
     this.state = 'opening';
     const early: { id: string; update: unknown }[] = [];
     try {
-      this.handle = await openPty(request, this.output, exit => {
+      this.replaying = !!existing;
+      this.handle = await connectPty(request, binding, existing, this.output, exit => {
         if (this.handle && exit.id !== this.handle.id) return;
         this.exit = exit;
         this.state = exit.settled ? 'settled' : 'failed';
@@ -81,8 +87,13 @@ export class RunnerProcess {
       }, this.error, (id, update) => {
         if (!this.handle) early.push({ id, update });
         else if (this.handle.id === id) this.control.receive(update);
-      });
+      }, this.replay);
+      this.replaying = false;
     } catch (reason) {
+      if (existing) {
+        this.state = 'unknown';
+        throw reason;
+      }
       const failure = launchFailure(request.runnerLocation, reason);
       this.launchIssue = { definitive: failure.notCreated, detail: failure.detail };
       this.state = failure.notCreated ? 'not-created' : 'unknown';

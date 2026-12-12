@@ -9,7 +9,7 @@ fn installed_connected_recovery_observation() {
     let root = std::env::var("HUB_RUNNER_ACCEPTANCE_ROOT").unwrap();
     let mut harness = Harness::new();
     let id = harness.open_runner(&root);
-    let session = harness.sessions.owned(&id, "test-window").unwrap();
+    let session = harness.sessions.owned(&id, "main").unwrap();
     let deadline = Instant::now() + Duration::from_secs(45);
     let request = features::Request::Recovery(recovery::Request::Current { api_version: 1 });
     while !session.control_snapshot().unwrap().features.supports(&request) {
@@ -41,7 +41,7 @@ fn installed_exact_lifecycle_observation_without_work_dispatch() {
     let reference: recovery::Reference = serde_json::from_str(&std::env::var("HUB_RECOVERY_OBSERVE_REFERENCE").unwrap()).unwrap();
     let mut harness = Harness::new();
     let id = harness.open_runner(&root);
-    let session = harness.sessions.owned(&id, "test-window").unwrap();
+    let session = harness.sessions.owned(&id, "main").unwrap();
     let deadline = Instant::now() + Duration::from_secs(45);
     while session.control_snapshot().unwrap().state == "connecting" {
         assert!(Instant::now() < deadline); harness.pump_for(Duration::from_millis(30));
@@ -76,7 +76,7 @@ fn installed_exact_recovery_reference_is_unverified_without_confirmed_work() {
     let root = std::env::var("HUB_RUNNER_ACCEPTANCE_ROOT").unwrap();
     let mut harness = Harness::new();
     let id = harness.open_runner(&root);
-    let session = harness.sessions.owned(&id, "test-window").unwrap();
+    let session = harness.sessions.owned(&id, "main").unwrap();
     let deadline = Instant::now() + Duration::from_secs(45);
     while session.control_snapshot().unwrap().state == "connecting" {
         assert!(Instant::now() < deadline);
@@ -104,7 +104,7 @@ fn installed_exact_recovery_reference_is_unverified_without_confirmed_work() {
     session.close().unwrap(); harness.exited(&id);
     assert_eq!(session.control_snapshot().unwrap().state, "disconnected");
     let next = harness.open_runner(&root);
-    let replacement = harness.sessions.owned(&next, "test-window").unwrap();
+    let replacement = harness.sessions.owned(&next, "main").unwrap();
     while replacement.control_snapshot().unwrap().state == "connecting" {
         assert!(Instant::now() < deadline);
         harness.pump_for(Duration::from_millis(30));

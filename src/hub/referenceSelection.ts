@@ -47,6 +47,27 @@ export class RunnerReferenceSelection {
   constructor(private owner: RunnerAttachments | undefined, private readonly changed: () => void) {
     this.previews = new LocalPreviews(changed);
   }
+  checkpoint() {
+    return this.candidates.filter(item => !item.submitted && !inactive(this.state(item)))
+      .map(({ thumbnail, image, ...item }) => ({ ...item, imageData: image && this.images.get(image) }));
+  }
+  private readonly images = new WeakMap<Blob, string>();
+  restore(items: ReturnType<RunnerReferenceSelection['checkpoint']>) {
+    for (const { imageData, ...item } of items) {
+      const candidate: Candidate = { ...item, key: ++this.sequence };
+      if (candidate.sessionId && candidate.sessionId !== this.owner?.sessionId) continue;
+      if (imageData) {
+        const bytes = Uint8Array.from(atob(imageData), ch => ch.charCodeAt(0));
+        candidate.image = new Blob([bytes], { type: 'image/png' });
+        this.images.set(candidate.image, imageData);
+        candidate.thumbnail = URL.createObjectURL(candidate.image);
+      }
+      if (!candidate.path && !candidate.image) candidate.phase = 'failed';
+      if (candidate.phase === 'registering' && !this.result(candidate)) candidate.phase = 'outcome-unknown';
+      this.candidates.push(candidate);
+    }
+  }
+
   thumbnail(candidate: Candidate) {
     const preview = this.previews.get(candidate.key);
     return candidate.thumbnail ?? (preview?.kind === 'image' ? preview.url : undefined);
@@ -68,6 +89,11 @@ export class RunnerReferenceSelection {
     this.candidates.forEach(item => { item.sessionId = undefined; item.path = item.image ? '' : item.path; });
     return true;
   }
+  restoredDraft(items: ReturnType<RunnerReferenceSelection['checkpoint']>) {
+    const selection = new RunnerReferenceSelection(this.owner, this.changed);
+    selection.restore(items);
+    return selection;
+  }
   takeDraft() {
     if (this.locked || this.picking || this.staging || this.registering || this.listing)
       throw new HubError(msg('runtime.references.finishEditing'));
@@ -86,6 +112,10 @@ export class RunnerReferenceSelection {
     for (const candidate of moved) {
       candidate.retryRequired = retryRequired;
       source.releasePreview(candidate);
+      if (candidate.image) {
+        const data = source.images.get(candidate.image);
+        if (data) this.images.set(candidate.image, data);
+      }
       candidate.key = ++this.sequence;
       candidate.sessionId ??= this.owner?.sessionId;
       this.candidates.push(candidate);
@@ -189,6 +219,14 @@ export class RunnerReferenceSelection {
         throw new HubError(msg('runtime.control.clipboardUnsupported'));
       candidate.image = image.slice(0, image.size, image.type);
       candidate.thumbnail = URL.createObjectURL(candidate.image);
+      const reader = new FileReader();
+      const captured = candidate.image;
+      const data = await new Promise<string>((resolve, reject) => {
+        reader.onload = () => resolve(String(reader.result).split(',')[1]);
+        reader.onerror = () => reject(reader.error);
+        reader.readAsDataURL(captured);
+      });
+      this.images.set(captured, data);
       candidate.phase = 'staged';
     } catch (reason) {
       candidate.phase = candidate.cancelRequested ? 'cancelled' : 'failed';

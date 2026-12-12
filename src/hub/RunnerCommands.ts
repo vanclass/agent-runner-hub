@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core';
+import { sessionInvoke as invoke } from './hubAttachment';
 import { HubError, msg, type HubText } from './i18n';
 import type { FeatureAdmission } from './runnerConfigContract';
 import { SubmissionQueue } from './runnerSubmission';
@@ -98,20 +98,20 @@ export class RunnerCommands {
     return id;
   }
   get canRunTyped() { return supportsRun(this.connection.snapshot.features?.run); }
-  submitCommand(text: string) {
+  submitCommand(text: string, ticket?: string) {
     const run = typedRunArguments(text);
     return run !== undefined && this.connection.snapshot.observation?.run_mode === 'issue-run' && this.canRunTyped
-      ? this.runTyped(run) : this.command(text);
+      ? this.runTyped(run, ticket) : this.command(text, undefined, ticket);
   }
-  runTyped(text: string) {
+  runTyped(text: string, ticket?: string) {
     const session = this.commandSession();
     const features = this.connection.snapshot.features;
     if (!features || !this.canRunTyped)
       throw new HubError(msg('runtime.control.unavailable'));
     // Runner applies the live Run gate, including its fresh IssueRun text admission.
-    return this.typedRun.submit({ session, generation: features.generation }, text);
+    return this.typedRun.submit({ session, generation: features.generation }, text, ticket);
   }
-  async command(text: string, stillAvailable?: () => boolean) {
+  async command(text: string, stillAvailable?: () => boolean, ticket?: string) {
     const id = this.commandSession();
     const generation = this.connection.snapshot.features?.generation;
     const connection = this.connection.snapshot.presentationGeneration;
@@ -119,15 +119,15 @@ export class RunnerCommands {
       if (this.commandSession() !== id || generation !== this.connection.snapshot.features?.generation
         || connection !== this.connection.snapshot.presentationGeneration || stillAvailable && !stillAvailable())
         throw new HubError(msg('runtime.session.ownershipChanged'));
-      return this.admitCommand(id, generation, text);
+      return this.admitCommand(id, generation, text, ticket);
     });
   }
-  private async admitCommand(id: string, generation: number | undefined, text: string) {
+  private async admitCommand(id: string, generation: number | undefined, text: string, ticket?: string) {
     const workDelivery = isWorkDeliveryCommand(text);
     if (workDelivery) this.workCommandsSending++;
     this.dispatching = true; this.changed();
     try {
-      const admission = await invoke<FeatureAdmission>('runner_command', { id, command: text });
+      const admission = await invoke<FeatureAdmission>('runner_command', { id, command: text, ticket });
       const attempt: CommandAttempt = { admission, workDelivery, state: admission.state === 'submitted' ? 'pending'
         : admission.state === 'not-sent' ? 'not-sent' : 'unknown' };
       this.commandAttempt = attempt;

@@ -14,7 +14,7 @@ export type SubmissionReceipt = WorkAttempt | BriefResult | CommandAttempt
 
 export async function submitInstruction(control: RunnerControl, text: string, brief: boolean,
   selection: RunnerReferenceSelection, prepare: boolean, assertDestination: () => void,
-  assignment?: { beforeDelivery: () => void }) {
+  assignment?: { beforeDelivery: () => void }, ticket?: string) {
   assertDestination();
   if (prepare) {
     await selection.preflight(!!assignment);
@@ -23,7 +23,7 @@ export async function submitInstruction(control: RunnerControl, text: string, br
   }
   assignment?.beforeDelivery();
   const lease = selection.deliveryLease;
-  const receipt = brief ? await control.brief.submit(text, lease) : await control.work.submit(text, lease);
+  const receipt = brief ? await control.brief.submit(text, lease, undefined, ticket) : await control.work.submit(text, lease, ticket);
   if (!selection.ownsPendingReferences) selection.finishSubmission(false);
   return receipt;
 }
@@ -176,6 +176,15 @@ export class SubmissionQueue {
 export class FailedSubmissionDrafts {
   private readonly drafts: { text: string; selection?: RunnerReferenceSelection }[] = [];
   get pending() { return this.drafts.length > 0; }
+  checkpoint() {
+    return this.drafts.map(({ text, selection }) => ({ text, items: selection?.checkpoint() }));
+  }
+  hydrate(drafts: ReturnType<FailedSubmissionDrafts['checkpoint']>, origin: RunnerReferenceSelection) {
+    for (const { text, items } of drafts) {
+      const selection = items && origin.restoredDraft(items);
+      this.drafts.push({ text, selection });
+    }
+  }
 
   retain(text: string, selection?: RunnerReferenceSelection, origin?: RunnerReferenceSelection) {
     if (selection && !selection.unbind()) {

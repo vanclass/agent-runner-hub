@@ -117,7 +117,7 @@ function matchesMarker(marker, [state, label, color, shape]) {
 
 function feature(browser, connection, request, feature = 'work') {
   return browser.execute(({ id, request }) => window.__TAURI_INTERNALS__.invoke('runner_feature',
-    { id, request }), { id: connection.session, request: { feature, request } });
+    { epoch: window.__HUB_EPOCH__, id, request }), { id: connection.session, request: { feature, request } });
 }
 
 async function sample(browser, connection) {

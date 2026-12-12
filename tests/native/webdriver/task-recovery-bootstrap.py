@@ -120,6 +120,7 @@ def run(args, installation, signals, case):
     root = installation / "children" / (retained["session"] if restart else session)
     root.mkdir(parents=True, exist_ok=True)
     probe = (signals / "availability").is_file()
+    continuity = probe and (signals / "continuity").is_file()
     create = availability if probe else fresh
     runner, state, target = (successor(case, root, session, retained) if restart else create(case, root, session))
     preparation_failure = (signals / "preparation-failure").is_file()
@@ -178,15 +179,29 @@ def run(args, installation, signals, case):
                 nonlocal started
                 if not started:
                     started = True
-                    deadline = time.monotonic() + 35
+                    deadline = time.monotonic() + (120 if continuity else 35)
+                    step = 0
                     while not channel.closed and (remaining := deadline - time.monotonic()) > 0:
                         try:
-                            request = requests.get(timeout=remaining)
+                            request = requests.get(timeout=min(0.25, remaining) if continuity else remaining)
                         except Empty:
-                            break
+                            if not continuity or (signals / "release").exists():
+                                break
+                            step += 1
+                            os.write(1, f"Controlled step {step:04d}\n".encode())
+                            (signals / "progress").write_text(str(step), encoding="ascii")
+                            continue
                         controller._consume_live_input_request(request)
                 return receive(peer, **kwargs)
             case.enterContext(patch.object(lease, "next_notification", delayed))
+        if continuity:
+            import ctypes
+            kernel = ctypes.windll.kernel32
+            output = kernel.GetStdHandle(-11)
+            flags = ctypes.c_ulong()
+            if kernel.GetConsoleMode(output, ctypes.byref(flags)):
+                kernel.SetConsoleMode(output, flags.value | 4)
+            print("\033[?2004hControlled Runner ready", flush=True)
         runner.attach_local_control(channel)
         try:
             while not channel.closed:

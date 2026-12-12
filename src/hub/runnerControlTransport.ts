@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core';
+import { sessionInvoke as invoke } from './hubAttachment';
 import type { FeatureAdmission, FeatureResult } from './runnerConfigContract';
 import type { ControlSnapshot } from './runnerControl';
 
@@ -21,6 +21,6 @@ export interface RunnerControlConnection {
   when<T>(read: () => T | undefined, timeout?: number): Promise<T | undefined>;
 }
 
-export function submitRunnerFeature(id: string | undefined, feature: FeatureResult['feature'], request: object) {
-  return invoke<FeatureAdmission>('runner_feature', { id, request: { feature, request } });
+export function submitRunnerFeature(id: string | undefined, feature: FeatureResult['feature'], request: object, ticket?: string) {
+  return invoke<FeatureAdmission>('runner_feature', { id, ticket, request: { feature, request } });
 }

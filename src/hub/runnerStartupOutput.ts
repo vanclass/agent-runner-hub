@@ -158,7 +158,7 @@ export class RunnerProcessOutput {
     if (provenance) this.pendingPtyProvenance = provenance;
     const { output, wait } = this.startupOutput.push(bytes);
     if (output.length) this.writeProcessOutput(output, consumed);
-    // The native reader waits for this acknowledgment before sending the next chunk.
+    // Advance only this subscriber when the bootstrap filter consumed the entire batch.
     else consumed();
     if (wait && !this.startupWaitRetired && (!this.cacheWait || this.cacheWait.elapsedMs !== wait.elapsedMs)) {
       this.cacheWait = wait;

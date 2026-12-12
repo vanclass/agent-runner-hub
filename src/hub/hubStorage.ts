@@ -1,10 +1,11 @@
+import { checkpoint, retained } from './hubAttachment';
+
 type HubStorage = Pick<Storage, 'getItem' | 'setItem'>;
 
 function memoryStorage(): HubStorage {
-  const values = new Map<string, string>();
   return {
-    getItem: key => values.get(key) ?? null,
-    setItem: (key, value) => { values.set(key, value); },
+    getItem: key => retained<string>('storage:' + key) ?? null,
+    setItem: (key, value) => { void checkpoint('storage:' + key, value); },
   };
 }
 

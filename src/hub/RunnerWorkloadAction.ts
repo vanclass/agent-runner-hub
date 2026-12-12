@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core';
+import { sessionInvoke as invoke } from './hubAttachment';
 import { errorText, HubError, msg, tr } from './i18n';
 import type { Json } from './projectManagement';
 import type { RunnerControl } from './runnerControl';

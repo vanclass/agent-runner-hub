@@ -28,6 +28,8 @@ import type { HubSelections } from './HubSelections';
 import { RunnerQuickConfig } from './RunnerQuickConfig';
 import type { TerminalTheme } from './terminalTheme';
 
+import { checkpoint, retained, sessionInvoke, type Member } from './hubAttachment';
+
 export class RunnerSession {
   readonly presentation: RunnerTerminalPresentation;
   get terminal() { return this.presentation.terminal; }
@@ -178,7 +180,8 @@ export class RunnerSession {
     this.changed();
     return true;
   }
-  get submissionUncertain() { return this.submission.uncertain; }
+  restoredAssignment = false;
+  get submissionUncertain() { return this.restoredAssignment || this.submission.uncertain; }
   view: RunnerView;
   private tabRecord?: RunnerTabRecord;
   get workCompletionUrl() { return this.tabRecord?.workCompletionUrl; }
@@ -221,7 +224,7 @@ export class RunnerSession {
       },
       delivery(instruction: boolean) {
         if (!session.canCompose || control.snapshot.state === 'disconnected') return 'unavailable' as const;
-        if (session.foregroundInteraction || instruction && (session.assignmentReserved || control.config.uncertain))
+        if (session.foregroundInteraction || instruction && (session.assignmentReserved || session.submission.inputs.uncertain || control.config.uncertain))
           return 'blocked' as const;
         if (session.view.status !== 'running' || !control.sessionId || control.snapshot.state !== 'ready'
           || instruction && control.assignmentLocked) return 'pending' as const;
@@ -348,7 +351,13 @@ export class RunnerSession {
         this.update({ status: 'running', exitCode: undefined });
       }
       else this.processLaunchFailed(event.detail);
-    }, (bytes, consumed, provenance) => this.output.receive(bytes, consumed, provenance), reason => this.error(reason));
+    }, (bytes, consumed, provenance) => this.output.receive(bytes, consumed, provenance), {
+      resize: (cols, rows) => this.presentation.resize(cols, rows),
+      gap: (first, last) => {
+        this.terminal.reset();
+        notifications.publish({}, { text: msg('lifecycle.outputGap', { first, last }), tone: 'warning' }, true);
+      },
+    }, reason => this.error(reason));
     const control = this.control;
     this.quick = new RunnerQuickConfig({
       get snapshot() { return control.snapshot; },
@@ -378,6 +387,7 @@ export class RunnerSession {
     this.parsed = this.terminal.onWriteParsed(() => this.protocolChanged());
     this.submission = new RunnerTabSubmission(this.control, this.references, this.input, this.presentation,
       this.process, this.quick.restoration, {
+        checkpoint: () => this.checkpoint(),
         delivery: instruction => this.actions.delivery(instruction),
         read: () => ({
           view: this.view, disposed: this.disposed, connected: this.connected,
@@ -414,7 +424,7 @@ export class RunnerSession {
     if (view.draft || this.references.prepared || control.work.blocked) return 'blocked';
     return view.status === 'starting' ? 'starting' : 'available';
   }
-  get assignmentReserved() { return !!this.reservation; }
+  get assignmentReserved() { return this.restoredAssignment || !!this.reservation; }
   private canRestoreSelections() {
     const { control } = this;
     // Retained work and its exact recovery reference belong to Runner recovery.
@@ -525,10 +535,37 @@ export class RunnerSession {
     return this.reservation === token && !this.disposed && !this.view.closing
       && (this.control.attachments.owns(attachmentLease) || !this.control.attachments.locked) && this.view.status === 'running';
   }
-  open(location: string) {
+  private edits() {
+    return { inputs: this.submission.inputs.checkpoint(), draft: this.view.draft,
+      references: this.references.checkpoint(), failed: this.failedDrafts.checkpoint(),
+      reservations: this.quick.reservations.checkpoint(),
+      settings: this.control.config.draft, connection: this.control.authenticatedConnection };
+  }
+  checkpoint() {
+    return this.view.id && !this.view.closing ? checkpoint('tab:' + this.view.id, this.edits()) : Promise.resolve();
+  }
+  async adopt(member: Member) {
+    const saved = retained<ReturnType<RunnerSession['edits']>>('tab:' + this.view.id);
+    if (saved?.connection?.id === member.id && saved.reservations)
+      this.quick.reservations.restore(saved.reservations);
+    await this.open(this.installationRoot, member);
+    if (!saved || !saved.inputs) return;
+    this.setDraft(saved.draft ?? '');
+    this.failedDrafts.hydrate(saved.failed, this.references);
+    this.submission.inputs.hydrate(saved.inputs);
+    this.submission.observe();
+    if (!saved.connection || same(saved.connection, this.control.authenticatedConnection)) {
+      this.references.restore(saved.references);
+      if (Object.keys(saved.settings).length) this.control.config.setDraft(saved.settings);
+    }
+  }
+  private standby?: string;
+  open(location: string, existing?: Member, standby?: string) {
+    this.standby = standby;
     if (this.disposed || this.view.closing) return Promise.resolve();
     return this.geometry.duringOpen(() =>
-      this.process.open({ runnerLocation: location, cols: this.terminal.cols, rows: this.terminal.rows }));
+      this.process.open({ runnerLocation: location, cols: this.terminal.cols, rows: this.terminal.rows },
+        { tab: this.view.id || undefined, standby }, existing));
   }
   private processLaunchFailed(detail: HubText) {
     this.output.retireWait(true);
@@ -576,6 +613,8 @@ export class RunnerSession {
     this.control.recovery.restore(undefined, false);
     this.captureVerified();
     this.update({ id: tab.id, name: tab.name, createdOrder: tab.createdOrder, detail: undefined });
+    return sessionInvoke<void>('pty_promote', { id: this.pty?.id, standby: this.standby, tab: tab.id })
+      .catch(reason => { this.error(reason); throw reason; });
   }
   rename(name: string) { this.tabRecord = { ...this.tab, name }; this.update({ name }); }
   setDraft(draft: string) { this.submission.setDraft(draft); }
