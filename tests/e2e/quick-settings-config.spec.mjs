@@ -1,6 +1,6 @@
 import { test, expect, useRunnerTestSettings } from './runner-test-setup.mjs';
 import { chooseQuick, expectQuickChoice, quickField, quickMenu } from './quick-settings-actions.mjs';
-import { preferences, evidence, effects, setup } from './quick-settings-fixture.mjs';
+import { preferences, evidence, effects, setup, restore, runner } from './quick-settings-fixture.mjs';
 
 useRunnerTestSettings();
 
@@ -86,6 +86,33 @@ test('Latest keeps requested reasoning separate from the applied and next pairs'
   await expect(model).not.toHaveAttribute('aria-description');
 });
 
+test('Single Entry edits a saved Claude opus alias after the catalog Runner exits', async ({ page }) => {
+  const account = { agent_id: 'claude', profile_name: 'first' };
+  const execution = { account, modelProvider: 'claude', model: 'opus', reasoning: 'ultra' };
+  const concrete = { id: 'opaque-id', reasoning_efforts: ['ultra', 'persistent'], service_tiers: ['default'] };
+  const models = [
+    { ...concrete, id: 'Latest', agent_id: 'claude', effective_id: concrete.id, default_reasoning_effort: 'ultra' },
+    { ...concrete, id: 'other', reasoning_efforts: ['low'] }, concrete,
+  ];
+  await restore(page, [], { latest: true, singleEntry: { provider: 'claude', execution },
+    startupConfig: { 'pty-1': { provider: 'claude', models } } });
+  await expectQuickChoice(page, 'Model', concrete.id);
+  await page.evaluate(() => window.__nativeFixture.exit('pty-1', 0));
+  const before = await evidence(page);
+  await expect(quickField(page, 'Model')).toHaveText('opus');
+  await quickField(page, 'Reasoning effort').click();
+  await expect(quickMenu(page).locator('.quick-option-label')).toHaveText(['—', 'ultra', 'persistent']);
+  await chooseQuick(page, 'Reasoning effort', 'persistent');
+  await expect(quickField(page, 'Reasoning effort')).toHaveText('persistent');
+  await expect.poll(async () => (await preferences(page)).singleEntry.execution)
+    .toEqual({ ...execution, reasoning: 'persistent' });
+  await chooseQuick(page, 'Account', '—');
+  await chooseQuick(page, 'Account', 'first');
+  await expect.poll(async () => (await preferences(page)).singleEntry.execution)
+    .toEqual({ ...execution, reasoning: 'persistent' });
+  expect((await evidence(page)).map(s => s.config)).toEqual(before.map(s => s.config));
+});
+
 test('Saved Claude alias uses the observed concrete model for Provider efforts', async ({ page }) => {
   await page.setViewportSize({ width: 1000, height: 700 });
   await setup(page, false, { latest: true, startupConfig: { 'pty-1': {
@@ -143,6 +170,40 @@ test('Latest stays qualified across Provider changes', async ({ page }) => {
   expect(writes.map(r => r.desired.model)).toEqual([
     { id: 'Latest', agent_id: 'codex' }, { id: 'Latest', agent_id: 'claude' },
   ]);
+});
+
+test('Active Direct Run reselects unset to cancel only the Target reservation', async ({ page }) => {
+  await restore(page, [null], { latest: true, quickConfirm: true, startupConfig: { 'pty-1': {
+    current: { target: '', run_mode: 'direct-run', root: '/fixture/folder' },
+  } } });
+  await runner(page, 0).click();
+  const location = 'Direct / Pure Direct Root';
+  await expectQuickChoice(page, location, 'Exact');
+  await page.evaluate(async () => {
+    const f = window.__nativeFixture, s = f.sessions.get('pty-1'), c = s.feature.config;
+    s.control.observation.execution.owned_execution_alive = true;
+    c.targetReservation = '';
+    const configuration = c.configuration.bind(c);
+    c.configuration = () => ({ ...configuration(), setting_application: { target: 'reservation', run_mode: 'reservation' },
+      pending_settings: { run_mode: 'issue-run', ...(c.targetReservation && { target: c.targetReservation }) } });
+    await f.publish('pty-1', true);
+  });
+  const field = quickField(page, location);
+  await chooseQuick(page, location, 'Exact');
+  await expect(field).toHaveAttribute('aria-description', 'Reserved: Exact');
+  await field.click();
+  const unset = quickMenu(page).getByRole('button', { name: '—', exact: true });
+  await expect(unset).toHaveAttribute('aria-current', 'true');
+  await expect(quickMenu(page).getByText('Cancel reservation')).toHaveCount(0);
+  await unset.click();
+  await expect(field).not.toHaveAttribute('aria-description', /Reserved/);
+  await expect(quickField(page, 'Run Mode')).toHaveAttribute('aria-description', 'Reserved: Issue Run');
+  const [session] = await evidence(page);
+  expect(session.settings).toMatchObject({ target: '', run_mode: 'direct-run', root: '/fixture/folder' });
+  expect(effects(session).map(r => r.desired)).toEqual([
+    { target: 'project:Exact' }, { target: 'project:Exact' }, { target: null }, { target: null },
+  ]);
+  expect(await page.evaluate(() => window.__nativeFixture.commands)).toEqual([]);
 });
 
 test('Active Work keeps all controls open and gates Target and Root separately', async ({ page }) => {

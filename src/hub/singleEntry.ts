@@ -5,7 +5,7 @@ import type { RunnerObservation } from './runnerControl';
 import { commandNamed, isRunnerCommand, isWorkDeliveryCommand } from './RunnerCommands';
 import { FailedSubmissionDrafts, SubmissionQueue, submitInstruction, submissionOutcome, type SubmissionReceipt } from './runnerSubmission';
 import { copy, isDirectRunMode, isSessionProvider, same, sameInstallation, type ConfigAccount, type ConfigDesired, type SessionProvider } from './runnerConfigContract';
-import type { EntryCatalog } from './RunnerOptionCatalogs';
+import { modelCapabilities, type EntryCatalog } from './RunnerOptionCatalogs';
 import type { QuickChange } from './QuickSettings';
 import { savedModelRequest, settingChanges } from './runnerConfigDefaults';
 import { confirmedSettings } from './RunnerConfigService';
@@ -169,7 +169,7 @@ export class SingleEntry {
     const accountModels = execution.account && !same(execution.account, this.defaults.execution?.account)
       ? this.catalog.models.filter(choice => same(choice.account, execution.account)) : [];
     if (execution.model && (selectedProvider && selectedProvider !== execution.modelProvider
-      || accountModels.length && !accountModels.some(choice => choice.id === execution.model))) {
+      || accountModels.length && !modelCapabilities(accountModels, execution.model).length)) {
       execution.model = undefined;
       execution.modelProvider = undefined;
     }

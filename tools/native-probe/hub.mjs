@@ -29,7 +29,7 @@ import { hubModalInteractions } from '../../tests/native/webdriver/hub-modal-int
 import { providerNavigationCase, providerReservationCase, providerSwitchCase, providerWorkCase } from '../../tests/native/webdriver/provider-switch.mjs';
 import { menuPresentation } from '../../tests/native/webdriver/menu-presentation.mjs';
 import { videoEditorDuringCommand, videoEditorDuringProviderWork } from '../../tests/native/webdriver/video-editor.mjs';
-import { quickSettings } from '../../tests/native/webdriver/quick-settings.mjs';
+import { quickSettings, reasoningFit } from '../../tests/native/webdriver/quick-settings.mjs';
 import { runnerIssueSubmission, taskTargetRelease } from '../../tests/native/webdriver/runner-issue-submission.mjs';
 import { taskDeferredRestart } from '../../tests/native/webdriver/task-deferred-restart.mjs';
 import { taskAvailability } from '../../tests/native/webdriver/task-availability.mjs';
@@ -68,7 +68,7 @@ export async function runProbe(args, { smoke = false } = {}) {
       composerNotIdle(runnerRoot), composerRejections(runnerRoot), terminalShortcut(runnerRoot));
     cases.push(composerClipboardCase(runnerRoot));
     cases.push(...['fresh', 'promotion', 'target-mismatch'].map(allocation => singleEntrySettingsCase(runnerRoot, allocation)));
-    cases.push(hubModalInteractions(runnerRoot));
+    cases.push(hubModalInteractions(runnerRoot), reasoningFit(runnerRoot));
     cases.push(accountUsageReadOnly(runnerRoot), runnerTabMenu(runnerRoot), instanceStorage(runnerRoot), desktopWorkToastsCase, desktopWorkToastClickCase,
       desktopWorkToastZOrderCase, workloadExportToastCase, workloadManagementCase(runnerRoot), externalWorkPoolCase(runnerRoot),
       workloadManagementCase(runnerRoot, 'workload-management-settlement'), workloadWarningsCase(runnerRoot),

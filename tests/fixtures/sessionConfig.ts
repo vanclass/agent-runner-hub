@@ -18,6 +18,7 @@ export class ConfigFixture {
   reservedAccount: ConfigDesired['account'] = undefined;
   reservationAvailable = false;
   modelReservation?: ConfigDesired;
+  targetReservation?: string;
   reservedProvider: string | null = null;
   providerReservationAvailable = false;
   availability = { provider: true, target: true, account: true, model: true, service_tier: true, run_mode: true, root: true };
@@ -109,9 +110,11 @@ export class ConfigFixture {
       changes.account = { from: this.current.account, to: desired.account };
     const reservation = !!changes.account && this.reservationAvailable;
     const reservations = this.modelReservation && desired.model
-      ? { model: desired.model.id ? { model: { id: desired.model.id } } : {} } : undefined;
+      ? { model: desired.model.id ? { model: { id: desired.model.id } } : {} }
+      : this.targetReservation !== undefined && 'target' in desired
+        ? { target: desired.target ? { target: desired.target } : {} } : undefined;
     const steps = ['account', 'model', 'service_tier', 'run_mode', 'target'].filter(k => k in changes || k === 'run_mode' && 'root' in changes);
-    if (reservations && !steps.includes('model')) steps.push('model');
+    if (reservations?.model && !steps.includes('model')) steps.push('model');
     const errors = this.planStatus === 'invalid' ? ['CONFIG_MODEL_INVALID'] : [];
     const edit = desired.model, provider = this.reservedProvider ?? desired.account?.agent_id ?? this.current.account.agent_id;
     if (edit && 'restore' in edit && (edit.restore !== true || edit.id !== 'Latest'
@@ -240,6 +243,12 @@ export class ConfigFixture {
             ? this.applyOutcome === 'partial' ? 'failed' : this.applyOutcome : undefined;
           const stopped = this.applyOutcome && index > (this.applyOutcome === 'partial' ? 1 : 0);
           if (outcome || stopped) return { setting, outcome: stopped ? 'not_attempted' : outcome };
+          if (setting === 'target' && plan.reservations?.target) {
+            const reserved = plan.reservations.target;
+            this.targetReservation = reserved.target ?? '';
+            return { setting, outcome: 'success', status: 'SUCCESS', reserved, committed: null,
+              reservation_outcome: this.targetReservation ? 'registered' : 'cancelled', run_id: 'run', action_id: 'target' };
+          }
           if (setting === 'model' && plan.reservations?.model) {
             const reserved = plan.reservations.model;
             const outcome = !reserved.model ? 'cancelled' : this.modelReservation?.model ? 'replaced' : 'registered';

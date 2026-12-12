@@ -7,7 +7,7 @@ import { EditAccountAvatarButton } from './AccountAvatar';
 import { accountAvatarKey, isAccountAvatarKey } from './accountAvatars';
 import type { RunnerTabAppearance } from './RunnerTabAppearance';
 import { DirectRootForm } from './DirectoryInput';
-import type { EntryCatalog } from './RunnerOptionCatalogs';
+import { modelCapabilities, type EntryCatalog } from './RunnerOptionCatalogs';
 import './runnerQuickSettings.css';
 
 const fields = {
@@ -194,12 +194,11 @@ export function QuickSettings({ catalog, selection, onChange, installationRoot, 
   const tuningAccount = reserved.account ?? (reserved.provider ? undefined : account);
   const models = quickModelOptions(catalog, scopeProvider, tuningAccount);
   const selectedModel = reserved.model?.id ?? (!reserved.provider && !reserved.account ? model?.id : undefined);
-  const selectedOptions = selectedModel ? models.filter(choice => choice.id === selectedModel
-    && (!modelProvider || reserved.model?.id || choice.account.agent_id === modelProvider)) : models;
-  const capabilities = !selectedOptions.length && provider === 'claude' && selectedModel === 'opus'
-    && !reserved.model?.id
-    && !reserved.provider && !reserved.account && nextModel
-    ? models.filter(choice => choice.id === nextModel.id) : selectedOptions;
+  const scopedModels = modelProvider && !reserved.model?.id
+    ? models.filter(choice => choice.account.agent_id === modelProvider) : models;
+  const capabilities = !selectedModel ? models : reserved.model?.id
+    ? models.filter(choice => choice.id === selectedModel)
+    : modelCapabilities(scopedModels, selectedModel, nextModel?.id);
   const labelTarget = (id?: string | null) => catalog.targets.find(choice => choice.id === id)?.project || id || undefined;
   const select = (change: QuickChange) => { close(true); onChange(change); };
   const apply = (desired: ConfigDesired, modelProvider?: string) => select({ desired, modelProvider });
@@ -281,7 +280,9 @@ export function QuickSettings({ catalog, selection, onChange, installationRoot, 
           onApply={value => apply({ root: value })} onChange={setDirectory} />
         : row('direct-root', t('config.root'), false, () => setDirectory(reserved.root ?? root ?? ''), {}, 'root')}
       {preconfigure && root && row('unset-root', t('quick.unsetRoot'), false, () => apply({ root: null }), { action: true }, 'root')}
-      {preconfigure ? unset(target, () => apply({ target: null })) : releaseTarget &&
+      {preconfigure || (releaseTarget?.selected && reserved.target)
+        ? unset(preconfigure ? target : undefined, () => apply({ target: null }))
+        : releaseTarget &&
         <QuickOption label={t('quick.unset')} selected={releaseTarget.selected} action reason={releaseTarget.reason}
           description={releaseTarget.selected ? undefined : t('quick.releaseContext')}
           onSelect={() => { close(true); releaseTarget.run(); }} />}

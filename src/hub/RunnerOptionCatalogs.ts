@@ -16,6 +16,17 @@ export type EntryCatalog = Readonly<{
   targets: readonly Readonly<ConfigOptions['targets'][number]>[];
 }>;
 
+export function modelCapabilities(models: EntryCatalog['models'], id: string, nextId?: string) {
+  const exact = models.filter(choice => choice.id === id);
+  if (exact.length || id !== 'opus') return exact;
+
+  const claude = models.filter(choice => choice.account.agent_id === 'claude');
+  if (nextId) return claude.filter(choice => choice.id === nextId);
+  // Claude Latest identifies Opus within each account, even when the alias is deduplicated.
+  return claude.filter(choice => choice.id === 'Latest' && choice.effective_id).map(latest =>
+    claude.find(choice => choice.id === latest.effective_id && same(choice.account, latest.account)) ?? latest);
+}
+
 type ProviderOptions = { choices: Omit<ProviderOption, 'selected'>[]; immediateAvailable?: boolean | null };
 type CompletedOptions = { providers: ProviderOptions } | { targets: ConfigOptions['targets'] }
   | { modes: string[] } | { provider: string; accounts: ConfigAccount[] } | ModelOptions;

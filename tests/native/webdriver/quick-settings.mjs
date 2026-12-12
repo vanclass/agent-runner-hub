@@ -3,6 +3,48 @@ import { BlockedPrerequisite, defineNativeCase } from '../../../tools/native-pro
 import { HubActions } from './hub-actions.mjs';
 import { readyInstalledHub, visibleConnection, inspectRequest, readConfigRequest, stopWatching } from './runner-flow.mjs';
 import { mountedRunner } from './mounted-runner.mjs';
+import { readyHub } from './probe.mjs';
+
+async function measureReasoning(browser) {
+  const size = await browser.execute(async () => {
+    await document.fonts.ready;
+    const button = document.querySelector('.quick-grid button[name="reasoning"]');
+    const style = getComputedStyle(button);
+    const padding = [parseFloat(style.paddingLeft), parseFloat(style.paddingRight)];
+    const range = document.createRange();
+    range.selectNodeContents(button);
+    const { width, height } = button.getBoundingClientRect();
+    return { viewport: innerWidth, grid: button.parentElement.clientWidth, width, height, padding,
+      content: button.clientWidth - padding[0] - padding[1], label: button.innerText,
+      text: range.getBoundingClientRect().width };
+  });
+  assert.equal(size.label, 'persistent');
+  assert.ok(size.text > 0 && size.text <= size.content, JSON.stringify(size));
+  return size;
+}
+
+export function reasoningFit(runnerRoot) {
+  return defineNativeCase({
+    id: 'reasoning-fit', presentation: 'nonactivating',
+    ready: readyHub,
+    async run(browser) {
+      await browser.execute(() => {
+        const execution = { modelProvider: 'claude', model: 'opus', reasoning: 'persistent' };
+        localStorage.setItem('agent-runner-hub.preferences.v1', JSON.stringify({
+          version: 1, language: 'en', theme: 'light', confirmRunnerRemoval: true,
+          singleEntry: { provider: 'claude', execution },
+        }));
+      });
+      await browser.refresh();
+      await readyInstalledHub(browser, runnerRoot);
+      await stopWatching(browser);
+      return { surface: 'Single Entry' };
+    },
+    async observe(browser) {
+      return measureReasoning(browser);
+    },
+  });
+}
 
 export function quickSettings(runnerRoot, entryOnly = false, latestOnly = false) {
   return defineNativeCase({
