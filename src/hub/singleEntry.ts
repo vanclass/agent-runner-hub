@@ -7,6 +7,7 @@ import { FailedSubmissionDrafts, SubmissionQueue, submitInstruction, submissionO
 import { copy, isDirectRunMode, isSessionProvider, same, sameInstallation, type ConfigAccount, type ConfigDesired, type SessionProvider } from './runnerConfigContract';
 import type { EntryCatalog } from './RunnerOptionCatalogs';
 import type { QuickChange } from './QuickSettings';
+import { settingChanges } from './runnerConfigDefaults';
 import { confirmedSettings } from './RunnerConfigService';
 import { modeAssignmentMessages } from './RunnerQuickConfig';
 import { RunnerReferenceSelection } from './referenceSelection';
@@ -277,11 +278,13 @@ export class SingleEntry {
       ...(execution?.reasoning && { reasoning_effort: execution.reasoning }),
     };
     const current = config.settings;
-    const needsApply = Object.entries(desired).some(([key, value]) => key === 'model' && desired.model
-      ? Object.entries(desired.model).some(([field, pick]) => !same(pick, current?.model?.[field as 'id' | 'reasoning_effort']))
-      : !same(value, current?.[key as keyof ConfigDesired]));
+    const changes = settingChanges(desired, current ?? {});
+    const needsApply = Object.keys(changes).length > 0;
+    if (desired.model?.id === 'Latest' && !config.capability?.latest_model_selection)
+      throw new HubError(msg('config.unsupported'));
     if (needsApply) {
-      const result = await quick.change(desired, undefined, token);
+      if (desired.model?.id === 'Latest' && !changes.model && !changes.account) delete desired.model;
+      const result = await quick.change(desired, execution?.modelProvider, token);
       if (!result?.application || result.application.verification !== 'verified'
         || result.application.result?.apply_status !== 'applied') throw new HubError(quick.detail
         || (result?.failure ? msg(modeAssignmentMessages[result.failure.status]) : msg('config.receiptUnknown')));

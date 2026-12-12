@@ -70,7 +70,10 @@ export class RunnerConfigRestoration {
       const changes = settingChanges(desired, settings);
       const keys = config.settingKeys(changes);
       const ready = () => applicable() && (!config.capability?.independent_quick_settings
-        || keys.every(key => config.settingApplication(key) === 'immediate'));
+        || keys.every(key => {
+          const mode = config.settingApplication(key);
+          return mode === 'immediate' || mode === 'next_execution';
+        }));
       if (!keys.length || !ready()) return;
       this.control.assignmentLocked = drafted = true;
       config.resetDraft();

@@ -55,6 +55,7 @@ pub struct Capability { pub version: u32, pub operations: Vec<String>, pub optio
     #[serde(default)] pub provider_reservation: bool,
     #[serde(default)] pub dependent_account_reservation: bool,
     #[serde(default)] pub independent_quick_settings: bool,
+    #[serde(default)] pub latest_model_selection: bool,
     #[serde(default)] pub test_account_providers: Vec<String> }
 impl Capability {
     fn read(value: &Value) -> Option<Self> {
@@ -79,6 +80,11 @@ impl Capability {
             && match request {
                 Request::SessionConfig(session_config::Request::Inspect { execution_context: Some(_), agent_id, .. }) =>
                     self.test_account_selection && agent_id.as_ref().is_some_and(|id| self.test_account_providers.contains(id)),
+                Request::SessionConfig(session_config::Request::Plan { desired, .. }
+                    | session_config::Request::Apply { desired, .. }
+                    | session_config::Request::ConfirmReservation { desired, .. }) =>
+                    self.latest_model_selection || desired.model.as_ref().and_then(Option::as_ref)
+                        .and_then(|m| m.id.as_ref()?.as_deref()) != Some("Latest"),
                 Request::SessionConfig(session_config::Request::Catalog { account, .. }) =>
                     self.destination_catalogs.iter().any(|kind| kind == if account.is_some() { "models" } else { "accounts" }),
                 _ => true,

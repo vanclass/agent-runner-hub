@@ -91,13 +91,14 @@ test('visible tab selects its bound PTY even when a spare is observed first', as
       state: 'succeeded', started_event_id: 2, execution_id: 'execution' };
     session.control.snapshot = result.snapshot;
     session.control.brief = {};
+    session.control.attachments = { locked: false };
     session.control.work = { attempts: [{ identity, instruction: 'once', submissionId: 42, work: evidence,
       notSent: false, uncertain: false }] };
     assert.deepEqual(workSubmissions(result.snapshot), []);
     const origin = await mountedRunner(browser, 'submission-state', { session: 'target', instruction: 'once' });
     assert.equal(origin.generation, identity.generation);
     assert.deepEqual(origin.work, [{ identity, requestId: 42, matchesInstruction: true,
-      uncertain: false, notSent: false, receiptState: undefined, receiptCode: undefined, evidence }]);
+      uncertain: false, notSent: false, receiptState: undefined, receiptCode: undefined, dispatchWork: undefined, evidence }]);
   } finally { Object.assign(globalThis, previous); }
 });
 

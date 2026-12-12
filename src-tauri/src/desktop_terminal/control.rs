@@ -75,6 +75,8 @@ pub enum ContextLocation {
 pub struct Selection {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_selection: Option<session_config::QualifiedModel>,
     pub account: String, pub model: String, pub reasoning_effort: String,
     pub service_tier: String, pub source: String, pub next_model: String,
     pub next_reasoning_effort: String, pub next_service_tier: String,

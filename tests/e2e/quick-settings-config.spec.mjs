@@ -4,6 +4,108 @@ import { preferences, evidence, effects, setup } from './quick-settings-fixture.
 
 useRunnerTestSettings();
 
+test('Latest reservation registers, replaces, cancels and persists only after settlement', async ({ page }) => {
+  await setup(page, false, { latest: true, destinationCatalogs: ['models'] });
+  await page.evaluate(async () => {
+    const f = window.__nativeFixture, s = f.sessions.get(window.__quickSession), c = s.feature.config;
+    c.reservedAccount = c.accounts[1];
+    c.modelReservation = {};
+    const project = c.configuration.bind(c);
+    c.configuration = () => ({ ...project(), setting_application: { model: 'reservation' },
+      pending_settings: c.modelReservation, post_run_actions: c.actions ?? [] });
+    await f.publish(window.__quickSession, true);
+  });
+  const model = quickField(page, 'Model');
+  await chooseQuick(page, 'Model', 'Latest');
+  await expect(model).toHaveAttribute('aria-description', 'Reserved: Latest');
+  await model.click();
+  await expect(quickMenu(page).locator('button[value="Latest"] .quick-reserved')).toHaveCount(2);
+  await chooseQuick(page, 'Model', 's2');
+  await expect(model).toHaveAttribute('aria-description', 'Reserved: s2');
+  await chooseQuick(page, 'Model', 'Cancel reservation');
+  await expect(model).not.toHaveAttribute('aria-description');
+  await chooseQuick(page, 'Model', 'Latest');
+  await expect(model).toHaveAttribute('aria-description', 'Reserved: Latest');
+  await expect(model).toHaveAttribute('aria-label', 'Model · m0');
+
+  const saved = async () => Object.values((await preferences(page))?.runnerSelections ?? {}).find(p => p.model)?.model;
+  expect(await saved()).toBeUndefined();
+  await page.evaluate(async () => {
+    const f = window.__nativeFixture, s = f.sessions.get(window.__quickSession), c = s.feature.config;
+    c.actions = [{ run_id: 'run', action_id: 'tuning', kind: 'destination_settings_change',
+      run_phase: 'released', phase: 'completed', terminal: true, settings: c.modelReservation,
+      settlement: { outcome: 'completed', evidence: 'applied' } }];
+    c.current.account = c.reservedAccount;
+    c.current.model = { id: 'Latest', reasoning_effort: 'max' };
+    c.reservedAccount = null;
+    c.modelReservation = {};
+    await f.publish(window.__quickSession, true);
+  });
+  await expect(model).toHaveText('fixture-concrete');
+  await expect(model).not.toHaveAttribute('aria-description');
+  await expect.poll(saved).toMatchObject({ model: 'Latest', reasoning_effort: 'max' });
+  const outcomes = await page.evaluate(() => window.__nativeFixture.sessions.get(window.__quickSession)
+    .feature.features.results.flatMap(r => r.reply?.results?.map(step => step.reservation_outcome) ?? []));
+  expect(outcomes).toEqual(['registered', 'replaced', 'cancelled', 'registered']);
+});
+
+test('Latest keeps requested reasoning separate from the applied and next pairs', async ({ page }) => {
+  const bar = await setup(page, false, { latest: true, startupConfig: { 'pty-1': {
+    current: { model: { id: 'm0', reasoning_effort: 'max' } } } } });
+  const model = quickField(page, 'Model'), effort = quickField(page, 'Reasoning effort');
+  await model.click();
+  const first = quickMenu(page).locator('.quick-option').first();
+  await expect(first).toHaveText('Latest');
+  await first.click();
+  await expect(model).toHaveText('fixture-concrete');
+  await expect(effort).toHaveText('low');
+  await expect(model).not.toHaveAttribute('aria-description');
+  await model.click();
+  await expect(first).toHaveAttribute('aria-current', 'true');
+  await page.keyboard.press('Escape');
+  const saved = async () => Object.values((await preferences(page)).runnerSelections).find(p => p.model)?.model;
+  await chooseQuick(page, 'Fast Mode', 'Fast on');
+  await expect.poll(saved).toMatchObject({ model: 'Latest', reasoning_effort: 'max', service_tier: 'fast' });
+  await chooseQuick(page, 'Reasoning effort', 'low');
+  await expect.poll(saved).toMatchObject({ model: 'Latest', reasoning_effort: 'low' });
+  await chooseQuick(page, 'Model', 'm2');
+  await expect(model).toHaveText('m2');
+  await expect(bar).toHaveAttribute('aria-busy', 'false');
+  await expect.poll(saved).toMatchObject({ model: 'm2' });
+  const writes = effects((await evidence(page)).find(s => effects(s).length));
+  expect(writes.filter(r => r.operation.endsWith('.apply')).map(r => r.desired)).toEqual([
+    { model: { id: 'Latest', agent_id: 'codex' } }, { service_tier: 'fast' },
+    { model: { reasoning_effort: 'low' } }, { model: { id: 'm2' } },
+  ]);
+  await page.evaluate(async () => {
+    const f = window.__nativeFixture, s = f.sessions.get(window.__quickSession);
+    s.control.observation.execution.owned_execution_alive = true;
+    s.feature.config.current.model = { id: 'Latest', reasoning_effort: 'max' };
+    await f.publish(window.__quickSession, true);
+  });
+  await expect(model).toHaveAttribute('aria-label', 'Model · m2');
+  await expect(model).toHaveAttribute('aria-description', 'Next execution: fixture-concrete');
+});
+
+test('Latest stays qualified across Provider changes', async ({ page }) => {
+  await setup(page, false, { latest: true, destinationCatalogs: ['accounts', 'models'] });
+  await chooseQuick(page, 'Model', 'Latest');
+  await expect(quickField(page, 'Model')).toHaveText('fixture-concrete');
+  await chooseQuick(page, 'Reasoning effort', 'max');
+  const picks = async () => Object.values((await preferences(page)).runnerSelections)[0].providerPreferences;
+  await expect.poll(picks).toMatchObject({ codex: { model: { model: 'Latest', reasoning_effort: 'max' } } });
+  await chooseQuick(page, 'Provider', 'Claude');
+  await expect(quickField(page, 'Provider')).toHaveText('Claude');
+  await chooseQuick(page, 'Model', 'Latest');
+  await expect.poll(picks).toMatchObject({
+    codex: { model: { agent_id: 'codex', model: 'Latest', reasoning_effort: 'max' } },
+    claude: { model: { agent_id: 'claude', model: 'Latest' } },
+  });
+  const writes = (await evidence(page)).flatMap(s => effects(s))
+    .filter(r => r.operation.endsWith('.apply') && r.desired.model?.id);
+  expect(writes.map(r => r.desired.model.agent_id)).toEqual(['codex', 'claude']);
+});
+
 test('Active Work keeps all controls open and gates Target and Root separately', async ({ page }) => {
   const bar = await setup(page);
   await expectQuickChoice(page, 'Model', 'm1');

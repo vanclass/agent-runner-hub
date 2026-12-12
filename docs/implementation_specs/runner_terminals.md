@@ -416,6 +416,8 @@ Startup mode negotiation and terminal query replies emit protocol records, not `
 
 When quick settings report required confirmation, the user can explicitly enter the applicable advertised Runner command. Quick Settings uses `RunnerConfigConfirmation` and the shared `RunnerInteraction` request owner for `interaction.observe` and `interaction.respond`, presenting the actual prompt, consequences, enabled choices and allowed actions. Responses carry the observed interaction identity and the user's explicit action. The command's completed receipt and fresh observation establish the outcome.
 
+For `/provider`, Runner owns the Provider Selection disclosure (Codex, Claude, None and Default Provider Settings), Version Management and Reasoning Settings. Reasoning Grades and Subagents are sections of the Runner page. Hub renders Runner's terminal output and forwards the current interaction's choices and Back action. The command stays outstanding across page changes and temporary gaps between prompts. The [provider-navigation probe](../../tests/native/webdriver/provider-switch.mjs) checks the terminal sections, return focus and cancellation through an owned session.
+
 The native bridge verifies the observed prompt, action and choice identity. Runner evaluates the live eligibility of that response and returns its result. Foreground owners without structured controls remain reachable over the existing PTY from the terminal and lower composer.
 
 Browser checks in `tests/e2e/runner-interactions.spec.mjs` cover exact PTY transport for general foreground input. Authenticated transport checks live in `interaction_tests.rs` and `tests/control_handles.rs`.

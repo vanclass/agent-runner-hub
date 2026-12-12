@@ -53,7 +53,8 @@ async function applyAccount(hub, connection, current, account) {
     assert.ok(reply.current?.account?.profile_name === account.profile_name, 'Applied account must be the destination');
     const selection = observation?.selection;
     return selection?.account === account.profile_name && selection.agent_id === account.agent_id
-      && selection.model === current.model.id && selection.reasoning_effort === current.model.reasoning_effort
+      && (selection.model_selection?.id ?? selection.model) === current.model.id
+      && (selection.model_selection?.reasoning_effort ?? selection.reasoning_effort) === current.model.reasoning_effort
       && selection.service_tier === current.service_tier;
   }, 'Immediate Account Apply and unchanged effective model settings did not settle; do not replay');
   return receipt.id;

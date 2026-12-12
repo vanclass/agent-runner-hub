@@ -4,9 +4,9 @@ import { HubActions } from './hub-actions.mjs';
 import { readyInstalledHub, visibleConnection, inspectRequest, readConfigRequest, stopWatching } from './runner-flow.mjs';
 import { mountedRunner } from './mounted-runner.mjs';
 
-export function quickSettings(runnerRoot, entryOnly = false) {
+export function quickSettings(runnerRoot, entryOnly = false, latestOnly = false) {
   return defineNativeCase({
-    id: entryOnly ? 'single-entry-catalog' : 'quick-settings', presentation: 'background',
+    id: latestOnly ? 'latest-settings' : entryOnly ? 'single-entry-catalog' : 'quick-settings', presentation: 'background',
     ready: browser => readyInstalledHub(browser, runnerRoot),
     async run(browser) {
       const hub = new HubActions(browser);
@@ -102,14 +102,12 @@ export function quickSettings(runnerRoot, entryOnly = false) {
           const writes = snapshot => snapshot.features.results.filter(result =>
             ['session_config.apply', 'session_config.select_provider', 'session_config.reserve_provider'].includes(result.operation));
           const originalWrites = writes(await hub.observations.snapshot(connection));
-          const { account, model } = inventorySource.current;
+          const { model } = inventorySource.current;
           const advertised = inventorySource.options.models.find(choice => choice.id === model.id);
           const effort = advertised?.reasoning_efforts.find(choice => choice !== model.reasoning_effort);
           const target = inventorySource.options.targets[0];
           if (!effort || !target) throw new BlockedPrerequisite('No alternate Runner-advertised effort or Target');
-          const provider = account.agent_id === 'codex' ? 'Codex' : 'Claude';
-          const description = [model.id, provider, account.profile_name].join(' / ');
-          await hub.selectEntrySetting('reasoning', effort, description);
+          await hub.selectEntrySetting('reasoning', effort);
           assert.equal((await hub.dom.state(button(4))).text, effort);
           assert.match((await hub.dom.state(button(1))).text, / · —$/);
           assert.match((await hub.dom.state(button(3))).text, / · —$/);
@@ -124,7 +122,7 @@ export function quickSettings(runnerRoot, entryOnly = false) {
           await hub.tabs.confirmRemoval();
           await hub.wait(() => hub.observations.exited(connection.session), 'Inventory-producing Runner did not exit');
           await hub.selectSingleEntry();
-          await hub.selectEntrySetting('reasoning', effort, description);
+          await hub.selectEntrySetting('reasoning', effort);
           assert.equal((await hub.dom.state(button(4))).text, effort);
           return { layout: singleEntryLayout, reasonSelected: true, targetSelected: true,
             preservedRunnerSettings: true, retainedAfterExit: true };
@@ -151,7 +149,28 @@ export function quickSettings(runnerRoot, entryOnly = false) {
         await close();
         await click(3);
         const models = await choices();
-        assert.ok(models.some(model => model.selected && model.value === before.effective.model));
+        assert.ok(models.some(model => model.selected && model.value === before.current.model.id));
+        if (latestOnly) {
+          if (!connection.snapshot.features.sessionConfig.latest_model_selection || models[0].value !== 'Latest')
+            throw new BlockedPrerequisite('Latest unavailable for the installed Runner account');
+          assert.equal((await hub.dom.state(button(3))).text, before.effective.model);
+          assert.equal((await hub.dom.state(button(4))).text, before.effective.reasoning_effort);
+          const latest = inventorySource.options.models.find(choice => choice.id === 'Latest');
+          assert.equal(latest.agent_id, before.current.account.agent_id);
+          const previous = (await hub.observations.snapshot(connection)).features.results.at(-1)?.id ?? 0;
+          await choose(models, models[0]);
+          await hub.wait(async () => (await hub.observations.snapshot(connection)).features.results
+            .some(r => r.id > previous && r.operation === 'session_config.apply' && r.state === 'accepted'),
+          'Latest apply did not complete');
+          const { selection } = await observe(o => o.selection.model_selection?.id === 'Latest');
+          assert.equal(selection.model_selection.reasoning_effort, before.current.model.reasoning_effort);
+          await click(3);
+          assert.equal((await choices())[0].selected, true);
+          await close();
+          assert.equal((await hub.dom.state(button(3))).text, selection.model);
+          assert.equal((await hub.dom.state(button(4))).text, selection.reasoning_effort);
+          return { intent: selection.model_selection, model: selection.model, effort: selection.reasoning_effort };
+        }
         await close();
         await click(4);
         const efforts = await choices();
@@ -193,7 +212,7 @@ export function quickSettings(runnerRoot, entryOnly = false) {
           await click(3);
           const available = await choices();
           const option = available.find(o => o.value === otherModel.id && o.enabled);
-          if (option) { await choose(available, option); await observe(o => o.selection.model === otherModel.id); switchedModel = true; }
+          if (option) { await choose(available, option); await observe(o => (o.selection.model_selection?.id ?? o.selection.model) === otherModel.id); switchedModel = true; }
           else await close();
         }
         const configured = await readCurrent();

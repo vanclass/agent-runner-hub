@@ -9,7 +9,7 @@ import { RunnerBrief } from './RunnerBrief';
 import { RunnerTypedRun } from './RunnerTypedRun';
 import type { RunRequest } from './runnerRunContract';
 import { RunnerRecovery } from './RunnerRecovery';
-import type { FeatureSnapshot, ObservedConfig } from './runnerConfigContract';
+import type { FeatureSnapshot, ObservedConfig, QualifiedModel } from './runnerConfigContract';
 import { controlUpdate, type RunnerNotification } from './RunnerEvents';
 import { RunnerCommands } from './RunnerCommands';
 import { RunnerInteraction } from './RunnerInteraction';
@@ -48,7 +48,7 @@ export type RunnerObservation = {
   target: { binding_state: string; owner: string; project: string };
   context_location?: { kind: 'direct_root'; path: string }
     | ({ kind: 'target'; label: string } & RunnerObservation['target']) | { kind: 'unbound' };
-  selection: { agent_id?: string; account: string; model: string; reasoning_effort: string; service_tier: string; source: string;
+  selection: { agent_id?: string; model_selection?: QualifiedModel; account: string; model: string; reasoning_effort: string; service_tier: string; source: string;
     next_model: string; next_reasoning_effort: string; next_service_tier: string };
   execution: { lifecycle_state: string; owned_execution_alive: boolean; workflow_kind: string;
     fresh_work_eligible?: boolean; work_disposition?: string; work_blocker?: string;

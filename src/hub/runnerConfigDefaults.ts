@@ -20,21 +20,35 @@ export function isUnboundTarget(target: EntryDefaults['target']) {
   return target?.binding_state === 'unset' && target.owner === '' && target.project === '';
 }
 
-export function observedSettings(observation: RunnerObservation) {
+export function nextModel(observation: RunnerObservation) {
+  const { selection } = observation;
+  return observation.session_config?.next_execution?.model
+    ?? { id: selection.next_model ?? selection.model, reasoning_effort: selection.next_reasoning_effort ?? selection.reasoning_effort };
+}
+
+export function observedSettings(observation: RunnerObservation, requiresIntent = false) {
   const { selection, target, context_location, run_mode } = observation;
+  const intent = selection.model_selection;
+  const model = intent && intent.agent_id === selection.agent_id
+    ? { id: intent.id, reasoning_effort: intent.reasoning_effort }
+    : intent || requiresIntent ? undefined : nextModel(observation);
   return {
     target: isUnboundTarget(target) ? '' : configuredTarget(target),
     account: observation.session_config?.current_account
       ?? (selection.agent_id ? { agent_id: selection.agent_id, profile_name: selection.account } : undefined),
-    model: observation.session_config?.next_execution?.model
-      ?? { id: selection.next_model ?? selection.model, reasoning_effort: selection.next_reasoning_effort ?? selection.reasoning_effort },
+    model,
     service_tier: observation.session_config?.next_execution?.service_tier ?? selection.next_service_tier ?? selection.service_tier,
     run_mode, root: context_location?.kind === 'direct_root' ? context_location.path : undefined,
   };
 }
 
 export function settingChanges(desired: ConfigDesired, current: ConfigDesired): ConfigDesired {
-  return Object.fromEntries(Object.entries(desired).filter(([key, value]) => !same(value, current[key as keyof ConfigDesired])));
+  return Object.fromEntries(Object.entries(desired).filter(([key, value]) => {
+    if (key !== 'model' || !desired.model) return !same(value, current[key as keyof ConfigDesired]);
+    const { id, reasoning_effort } = desired.model;
+    return id !== undefined && id !== current.model?.id
+      || reasoning_effort !== undefined && reasoning_effort !== current.model?.reasoning_effort;
+  }));
 }
 
 export function startupSettings(defaults: EntryDefaults, provider: string, currentMode: string): ConfigDesired {

@@ -51,8 +51,27 @@ async function interaction(hub, connection, fields) {
   return result.reply;
 }
 
-async function switchProvider(hub, connection, label, agentId) {
-  const isChoice = choice => choice.label === label || (agentId === 'none' && choice.label === '없음');
+const selectionLabels = ['Provider Selection', '공급자 선택'];
+const reasoningLabels = ['Reasoning Settings', '추론 설정'];
+const defaultLabels = ['Default provider settings', '기본 공급자 설정'];
+
+async function providerPage(hub, connection, labels) {
+  let view;
+  await hub.wait(async () => {
+    view = (await interaction(hub, connection, { operation: 'interaction.observe' })).interaction;
+    return view?.state === 'active' && view.choices.some(choice => labels.includes(choice.label));
+  }, 'Runner page unavailable: ' + labels[0]);
+  return view;
+}
+
+async function respond(hub, connection, view, labels) {
+  const choice = labels && view.choices.find(c => labels.includes(c.label) && c.enabled);
+  if (labels) assert.ok(choice, labels[0] + ' unavailable');
+  return interaction(hub, connection, { operation: 'interaction.respond', interaction_id: view.interaction_id,
+    ...(choice ? { action: 'select', choice_id: choice.choice_id } : { action: 'back' }) });
+}
+
+async function openProvider(hub, connection) {
   await hub.draft('runner', '/provider');
   await hub.wait(async () => {
     const state = await hub.observations.active();
@@ -69,7 +88,7 @@ async function switchProvider(hub, connection, label, agentId) {
     if (command?.state !== 'pending-interaction' && !snapshot.observation?.attention.foreground_interaction_active) return false;
     if (!snapshot.features.interaction) throw new BlockedPrerequisite('Installed Runner lacks structured foreground input');
     view = (await interaction(hub, connection, { operation: 'interaction.observe' })).interaction;
-    return view?.state === 'active' && view.choices.some(choice => isChoice(choice) && choice.enabled);
+    return view?.state === 'active' && view.choices.some(choice => selectionLabels.includes(choice.label) && choice.enabled);
   }, 'Session Provider choices unavailable').catch(async error => {
     const mounted = await hub.observations.active();
     error.message += ' ' + JSON.stringify({ command, prompt: view?.prompt, choices: view?.choices?.map(c => c.label),
@@ -77,17 +96,21 @@ async function switchProvider(hub, connection, label, agentId) {
       foreground: mounted?.observation?.attention.foreground_interaction_active });
     throw error;
   });
-  await interaction(hub, connection, { operation: 'interaction.respond', interaction_id: view.interaction_id,
-    action: 'select', choice_id: view.choices.find(isChoice).choice_id });
-  await hub.wait(async () => {
-    view = (await interaction(hub, connection, { operation: 'interaction.observe' })).interaction;
-    return view?.state === 'active' && view.choices.some(isChoice);
-  }, 'Provider menu did not return after selection');
+  return { view, command };
+}
+
+async function switchProvider(hub, connection, label, agentId) {
+  const root = await openProvider(hub, connection);
+  await respond(hub, connection, root.view, selectionLabels);
+  const choices = await providerPage(hub, connection, defaultLabels);
+  await respond(hub, connection, choices, agentId === 'none' ? [label, '없음'] : [label]);
+  const view = await providerPage(hub, connection, selectionLabels);
   await interaction(hub, connection, { operation: 'interaction.respond', interaction_id: view.interaction_id, action: 'back' });
   await hub.wait(async () => {
     const snapshot = await hub.observations.snapshot(connection);
-    return snapshot.observation?.selection.agent_id === agentId
-      && snapshot.observation.attention.foreground_interaction_active === false;
+    const result = snapshot.results.find(r => r.id === root.command.id);
+    return snapshot.observation?.selection.agent_id === agentId && result?.phase === 'completed'
+      && result.ownerStatus === 'SUCCESS' && snapshot.observation.attention.foreground_interaction_active === false;
   }, 'Effective Provider did not settle: ' + agentId);
 }
 
@@ -192,7 +215,7 @@ async function submitProbe(hub, connection, provider, surface, preference, durin
       ? active.model.reasoning_effort : candidate.reasoning_efforts[0],
     service_tier: candidate.service_tiers.includes(active.service_tier) ? active.service_tier : candidate.service_tiers[0] };
   await hub.edit('model', option);
-  await hub.wait(async () => (await hub.field('model'))?.value?.model === option.model,
+  await hub.wait(async () => (await hub.field('model'))?.options.some(o => o.selected && o.value?.model === option.model),
     surface + ': Quick Settings did not confirm the model');
   const desired = {
     run_mode: directMode, root, account,
@@ -355,8 +378,9 @@ async function submitProbe(hub, connection, provider, surface, preference, durin
   }
   assert.equal(selection.agent_id, provider);
   assert.equal(selection.account, account.profile_name);
-  assert.equal(selection.model, option.model);
-  assert.equal(selection.reasoning_effort, option.reasoning_effort);
+  assert.equal(selection.model_selection?.id ?? selection.model, option.model);
+  assert.equal(selection.model_selection?.reasoning_effort ?? selection.reasoning_effort, option.reasoning_effort);
+  assert.notEqual(selection.model, 'Latest');
   assert.equal(snapshot.observation.run_mode, directMode);
   assert.equal(snapshot.observation.context_location?.kind, 'direct_root');
   assert.equal(snapshot.observation.context_location.path.replaceAll('\\', '/').toLowerCase(),
@@ -388,6 +412,65 @@ async function submitProbe(hub, connection, provider, surface, preference, durin
       workflowKind: snapshot.observation.execution.workflow_kind },
     executionId: result.execution_id, terminal: result.terminal, draftCleared: true, submissionSettled: true,
     session: destination.session, generation: destination.generation, released: true, ...(duringWork && { overlap }) };
+}
+
+export function providerNavigationCase(runnerRoot) {
+  return defineNativeCase({
+    id: 'provider-navigation', presentation: 'background',
+    ready: browser => readyInstalledHub(browser, runnerRoot),
+    async run(browser) {
+      const hub = new HubActions(browser);
+      try {
+        await hub.addRunner();
+        const connection = await visibleConnection(browser, runnerRoot);
+        const snapshot = () => hub.observations.snapshot(connection);
+        const initial = (await snapshot()).observation.selection;
+        const page = labels => providerPage(hub, connection, labels);
+        const select = (view, labels) => respond(hub, connection, view, labels);
+        const receipt = async command => {
+          let result;
+          await hub.wait(async () => {
+            const state = await snapshot();
+            result = state.results.find(r => r.id === command.id);
+            return result?.phase === 'completed' && !state.observation.attention.foreground_interaction_active;
+          }, 'Provider command still active');
+          return result.ownerStatus;
+        };
+        const root = await openProvider(hub, connection);
+        assert.ok(root.view.choices.some(c => ['Version management', '버전 관리'].includes(c.label)));
+        await select(root.view, selectionLabels);
+
+        const expanded = await page(defaultLabels);
+        for (const label of ['Codex', 'Claude', 'None'])
+          assert.ok(expanded.choices.some(c => c.label === label || label === 'None' && c.label === '없음'));
+        await select(expanded, defaultLabels);
+        await select(await page(['Codex']));
+        await select(await page(reasoningLabels), reasoningLabels);
+        const grades = await page(['low']);
+        const sections = /Reasoning Grades|추론 등급/;
+        const agents = /Subagents|서브에이전트/;
+        await hub.wait(async () => {
+          const { visible } = await hub.terminal.buffer();
+          return sections.test(visible) && agents.test(visible);
+        }, 'Reasoning Grades and Subagents missing from xterm');
+        await select(grades);
+        const returned = await page(reasoningLabels);
+        let focus;
+        await hub.wait(async () => {
+          focus = (await hub.terminal.buffer()).visible.split('\n')
+            .find(line => /^\s*>/.test(line) && reasoningLabels.some(label => line.includes(label)));
+          return !!focus;
+        }, 'Back did not restore Reasoning Settings focus');
+        await select(returned);
+        assert.equal(await receipt(root.command), 'CANCELLED');
+        await switchProvider(hub, connection, 'None', 'none');
+        await switchProvider(hub, connection, providerLabels[initial.agent_id], initial.agent_id);
+        const restored = (await snapshot()).observation.selection;
+        assert.deepEqual(restored.model_selection, initial.model_selection);
+        return { expanded: true, sections: true, focus, cancelled: true, provider: initial.agent_id };
+      } finally { await stopWatching(browser); }
+    },
+  });
 }
 
 export function providerSwitchCase(runnerRoot) {
@@ -501,10 +584,10 @@ async function observeDestination(hub, snapshot, active, reservation, destinatio
     if (settlements.some(result => result && result.outcome !== 'completed'))
       throw new UnverifiedObservation('Runner reservation settlement: ' + JSON.stringify(settlements));
     return settlements.every(result => result?.outcome === 'completed')
-      && view.observation.selection.agent_id === destination && view.observation.selection.model === model
+      && view.observation.selection.agent_id === destination && (view.observation.selection.model_selection?.id ?? view.observation.selection.model) === model
       && (await hub.dom.state(trigger(1)))?.text === providerLabels[destination]
       && (await hub.dom.state(trigger(2)))?.text === profile_name
-      && (await hub.dom.state(trigger(3)))?.text === model;
+      && (await hub.dom.state(trigger(3)))?.text === view.observation.selection.model;
   }, 'Committed Provider, Account and Model were not observed after release', subagentCompletionMs);
   await hub.dom.click(trigger(1));
   await hub.wait(() => hub.dom.state(choice.replace('.quick-option', '.quick-option[aria-current="true"]')),
@@ -554,6 +637,7 @@ async function confirmProviderReservation(hub, snapshot, destination) {
     await hub.browser.execute(labels => [...document.querySelectorAll('.quick-interaction button')]
       .find(button => !button.disabled && labels.includes(button.firstChild?.textContent.trim())).click(), labels);
   };
+  await choose('expand Provider Selection', selectionLabels);
   await choose('menu selection', [providerLabels[destination]]);
   await choose('confirmation', ['Yes', '예']);
   await hub.wait(async () => (await snapshot()).observation.session_config?.reserved_provider === destination,

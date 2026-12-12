@@ -425,7 +425,7 @@ async function activeQuickSettings(hub, connection, observe, waitFor, before, sa
     return saved?.runMode === 'issue-run' && saved.model?.reasoning_effort === effort.label;
   }, 'Tab preference did not record the committed settings');
   assert.equal(saved.model.service_tier, tier);
-  assert.equal(saved.model.model, before.selection.model);
+  assert.equal(saved.model.model, before.selection.model_selection?.id ?? before.selection.model);
   assert.equal(saved.provider ?? before.selection.agent_id, before.selection.agent_id);
   await openQuickMenus(hub);
   const retained = new Set((await observe()).features.results.map(r => r.id));
@@ -573,8 +573,8 @@ export function taskInterruptCase(runnerRoot, project, tabMenu = false) {
             const identity = await mountedRunner(browser, 'identity');
             assert.deepEqual(identity, { tab: connection.tab, session: connection.session });
             if (ui.tab !== connection.tab || ui.activity !== activity || snapshot.activity !== activity
-              || !ui.hasAccount || ui.model !== (selection.next_model ?? selection.model)
-              || ui.effort !== (selection.next_reasoning_effort ?? selection.reasoning_effort)
+              || !ui.hasAccount || ui.model !== selection.model
+              || ui.effort !== selection.reasoning_effort
               || ui.target !== targetLabel) return false;
             evidence[stage] = { activity, hasAccount: ui.hasAccount, model: ui.model,
               effort: ui.effort, target: ui.target, observationSerial: snapshot.observationSerial };

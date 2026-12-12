@@ -1,5 +1,27 @@
 import { test, expect } from '../../.project-config/managed/web-app-testing/fixture.mjs';
 
+test('Latest catalog, plan preview and next execution retain separate identities', async ({ page }) => {
+  await page.goto('/');
+  const evidence = await page.evaluate(async () => {
+    const { isInspection, isPlan, isApply } = await import('/src/hub/runnerConfigContract.ts');
+    const { ConfigFixture } = await import('/tests/fixtures/sessionConfig.ts');
+    const fixture = new ConfigFixture();
+    fixture.features.sessionConfig.latest_model_selection = true;
+    const inspection = fixture.inspection();
+    const intent = { agent_id: 'codex', id: 'Latest', reasoning_effort: 'max' };
+    const plan = fixture.plan({ model: intent });
+    const applied = { api_version: 1, atomic: false, apply_status: 'applied', outcome_unknown: false,
+      results: [{ setting: 'model', owner_status: 'SUCCESS', outcome: 'success', committed: plan.resolved }],
+      current: { ...fixture.current, ...plan.resolved },
+      next_execution: { model: { id: 'fixture-concrete', reasoning_effort: 'low' }, service_tier: 'default' } };
+    const valid = isInspection(inspection) && isPlan(plan) && isApply(applied, plan);
+    inspection.options.models[0].agent_id = 'claude';
+    return { valid, crossed: isInspection(inspection), incomplete: isPlan({ ...plan, effective_model: {} }),
+      malformed: isApply({ ...applied, next_execution: { model: intent } }, plan) };
+  });
+  expect(evidence).toEqual({ valid: true, crossed: false, incomplete: false, malformed: false });
+});
+
 test('shared option collection joins overlapping sessions without borrowing settings evidence', async ({ page }) => {
   await page.goto('/');
   const result = await page.evaluate(async () => {

@@ -2,7 +2,7 @@ import { useCallback, useLayoutEffect, useRef, useState, type ButtonHTMLAttribut
 import { t, useHubTranslation } from './i18n';
 import { ProviderIcon, providerName } from './ProviderIcon';
 import { runModeLabel } from './runModeLabel';
-import { isDirectRunMode, isSessionProvider, same, type ConfigAccount, type ConfigDesired, type SettingKey } from './runnerConfigContract';
+import { isDirectRunMode, isSessionProvider, same, type ConfigAccount, type ConfigDesired, type ConfigModel, type SettingKey } from './runnerConfigContract';
 import { EditAccountAvatarButton } from './AccountAvatar';
 import { accountAvatarKey, isAccountAvatarKey } from './accountAvatars';
 import type { RunnerTabAppearance } from './RunnerTabAppearance';
@@ -157,6 +157,7 @@ type QuickSettingsProps = {
   avatarPreview?: RunnerTabAppearance;
   preconfigure?: boolean;
   reserved?: ConfigDesired & { provider?: string | null };
+  nextModel?: ConfigModel;
   effective?: { model?: string; reasoning_effort?: string; service_tier?: string };
   locationLabel?: string;
   unavailable?: boolean;
@@ -168,14 +169,15 @@ type QuickSettingsProps = {
 
 function quickModelOptions(catalog: EntryCatalog, provider?: string, account?: ConfigAccount | null) {
   return catalog.models.filter(model => (!provider || model.account.agent_id === provider)
-    && (!account || same(model.account, account)));
+    && (!account || same(model.account, account)))
+    .sort((a, b) => Number(b.id === 'Latest') - Number(a.id === 'Latest'));
 }
 
 const distinct = <T,>(values: readonly T[], key: (value: T) => string) =>
   [...new Map(values.map(value => [key(value), value])).values()];
 
 export function QuickSettings({ catalog, selection, onChange, installationRoot, avatarPreview, preconfigure,
-  reserved = {}, effective, locationLabel, unavailable, busy, blocked, releaseTarget, feedback }: QuickSettingsProps) {
+  reserved = {}, effective, nextModel, locationLabel, unavailable, busy, blocked, releaseTarget, feedback }: QuickSettingsProps) {
   useHubTranslation();
   const popover = useQuickPopover();
   const { open, close } = popover;
@@ -301,9 +303,9 @@ export function QuickSettings({ catalog, selection, onChange, installationRoot, 
     values={{
       provider: view(providerLabel(provider), providerLabel(reserved.provider)),
       account: view(account?.profile_name, reserved.account?.profile_name),
-      model: view(effective?.model ?? model?.id, reserved.model?.id, next(effective?.model, model?.id)),
+      model: view(effective?.model ?? model?.id, reserved.model?.id, next(effective?.model, nextModel?.id)),
       reasoning: view(effective?.reasoning_effort ?? model?.reasoning_effort, reserved.model?.reasoning_effort,
-        next(effective?.reasoning_effort, model?.reasoning_effort)),
+        next(effective?.reasoning_effort, nextModel?.reasoning_effort)),
       mode: view(run_mode && runModeLabel(run_mode), reserved.run_mode && runModeLabel(reserved.run_mode)),
       location: view(locationLabel ?? ((direct ? root : labelTarget(target)) || root || labelTarget(target)),
         [labelTarget(reserved.target), reserved.root].filter(Boolean).join(' · ')),

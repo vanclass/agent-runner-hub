@@ -74,6 +74,21 @@ node --test tests/native/wg3.test.mjs tests/native/lifecycle.test.mjs tests/nati
 
 ## Actual Hub cases and explicit selection
 
+To check Latest and the Provider menu against a configured installation, run
+
+```text
+node tools/native-probe/hub.mjs --case latest-settings --case provider-navigation --runner-root "<absolute Runner Workspace root>"
+```
+
+Use an authenticated Provider with Latest available and session switching enabled.
+`latest-settings` selects Latest in the probe tab. Compare the menu checkmark
+with the concrete Model and Reasoning buttons. A clock indicates a reservation.
+`provider-navigation` opens `/provider`, expands Provider Selection, visits
+Default Provider Settings and backs out. Check Reasoning Grades and Subagents
+under Reasoning Settings and the highlighted row on return. The case cancels
+the first menu, switches the session to None and restores its original Provider.
+It does not edit startup defaults or send a work instruction.
+
 `runner-pool` observes startup standby readiness in a fresh Hub profile and
 checks that sidebar Add retains the original PTY and control generation. It
 sends a read-only `/help` command from the promoted tab and observes a distinct

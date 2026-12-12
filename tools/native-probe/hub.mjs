@@ -26,7 +26,7 @@ import { backgroundWorkspace, restartOperationPanel } from '../../tests/native/w
 import { runnerPoolCase } from '../../tests/native/webdriver/runner-pool.mjs';
 import { runnerTabMenu } from '../../tests/native/webdriver/runner-tab-menu.mjs';
 import { hubModalInteractions } from '../../tests/native/webdriver/hub-modal-interactions.mjs';
-import { providerReservationCase, providerSwitchCase, providerWorkCase } from '../../tests/native/webdriver/provider-switch.mjs';
+import { providerNavigationCase, providerReservationCase, providerSwitchCase, providerWorkCase } from '../../tests/native/webdriver/provider-switch.mjs';
 import { menuPresentation } from '../../tests/native/webdriver/menu-presentation.mjs';
 import { videoEditorDuringCommand, videoEditorDuringProviderWork } from '../../tests/native/webdriver/video-editor.mjs';
 import { quickSettings } from '../../tests/native/webdriver/quick-settings.mjs';
@@ -120,7 +120,7 @@ export async function runProbe(args, { smoke = false } = {}) {
   cases.push(menuPresentation(runnerRoot));
   if (process.platform === 'win32') cases.push(videoEditorDuringCommand(runnerRoot));
   if (process.platform === 'win32' && process.arch === 'x64') cases.push(videoEditorDuringProviderWork(runnerRoot));
-  cases.push(quickSettings(runnerRoot), quickSettings(runnerRoot, true));
+  cases.push(quickSettings(runnerRoot), quickSettings(runnerRoot, true), quickSettings(runnerRoot, false, true));
   cases.push(taskInterruptCase(runnerRoot, values.get('--task-target')));
   cases.push(taskTargetRelease(runnerRoot, values.get('--task-target'), values.get('--task-next-target')));
   if (process.platform === 'win32') cases.push(taskDeferredRestart(runnerRoot));
@@ -141,7 +141,7 @@ export async function runProbe(args, { smoke = false } = {}) {
     runnerIssueSubmission(runnerRoot, false, 'references'),
     runnerIssueSubmission(runnerRoot, false, 'task-run'));
   cases.push(semanticWorkCase(runnerRoot, root, 'runner-quick'));
-  cases.push(providerSwitchCase(runnerRoot));
+  cases.push(providerSwitchCase(runnerRoot), providerNavigationCase(runnerRoot));
   cases.push(providerReservationCase(runnerRoot, values.get('--direct-root')));
   const providerWork = [providerWorkCase(runnerRoot, 'runner'), providerWorkCase(runnerRoot, 'single-entry')];
   cases.push(...providerWork);

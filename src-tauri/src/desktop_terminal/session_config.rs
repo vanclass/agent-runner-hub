@@ -41,6 +41,8 @@ pub struct Model { pub id: String, pub reasoning_effort: String }
 #[serde(deny_unknown_fields)]
 pub struct ModelEdit {
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     pub id: Option<Option<String>>,
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<Option<String>>,
@@ -101,7 +103,8 @@ impl Desired {
         valid_text(&self.target) && valid_text(&self.service_tier) && valid_text(&self.run_mode)
             && self.account.as_ref().and_then(Option::as_ref).is_none_or(account)
             && self.model.as_ref().and_then(Option::as_ref).is_none_or(|m|
-                (m.id.is_some() || m.reasoning_effort.is_some()) && valid_text(&m.id) && valid_text(&m.reasoning_effort))
+                m.agent_id.as_deref().is_none_or(|agent| text(agent) && m.id.as_ref().and_then(Option::as_deref) == Some("Latest"))
+                && (m.id.is_some() || m.reasoning_effort.is_some()) && valid_text(&m.id) && valid_text(&m.reasoning_effort))
             && self.root.as_ref().and_then(Option::as_ref).is_none_or(|root| !root.is_empty() && !root.contains('\0'))
     }
 }
@@ -197,7 +200,14 @@ pub struct Settings { pub target: String, pub account: Account, pub model: Model
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct TargetOption { pub id: String, pub owner: String, pub project: String }
 #[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct ModelOption { pub id: String, pub reasoning_efforts: Vec<String>, pub service_tiers: Vec<String> }
+pub struct ModelOption {
+    pub id: String, pub reasoning_efforts: Vec<String>, pub service_tiers: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub agent_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub effective_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub default_reasoning_effort: Option<String>,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct QualifiedModel { pub agent_id: String, pub id: String, pub reasoning_effort: String }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Options { pub targets: Vec<TargetOption>, pub accounts: Vec<Account>,
     pub models: Vec<ModelOption>, pub run_modes: Vec<String> }
@@ -232,6 +242,8 @@ pub struct Plan { pub api_version: u32, pub revision: String, pub desired: Desir
     pub changes: BTreeMap<String, Change>, pub steps: Vec<String>, pub atomic: bool, pub errors: Vec<String>,
     pub required_confirmations: Vec<String>, pub impact: BTreeMap<String, String>, pub plan_status: String,
     pub plan_id: Option<String>,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub effective_model: Option<Option<QualifiedModel>>,
     #[serde(skip_serializing_if = "Option::is_none")] pub resolved: Option<Desired>,
     #[serde(skip_serializing_if = "Option::is_none")] pub reservations: Option<BTreeMap<String, Desired>>,
     #[serde(skip_serializing_if = "Option::is_none")] pub continuation: Option<Continuation> }

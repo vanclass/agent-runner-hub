@@ -90,11 +90,58 @@ const home = page => page.getByRole('button', { name: 'Single Entry', exact: tru
 
 const assign = page => page.locator('textarea[data-instruction]').press('Enter');
 
+test('Single Entry reopens qualified Latest and verifies intent before standby delivery', async ({ page }) => {
+  await ready(page, { quick: true, latest: true, destinationCatalogs: ['accounts', 'models'] });
+  await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1')?.feature.config.requests
+    .some(r => r.operation === 'session_config.catalog' && r.account?.agent_id === 'claude' && r.offset === 4))).toBe(true);
+  await page.evaluate(() => window.__nativeFixture.exit('pty-1', 0));
+  await chooseQuick(page, 'Model', 'Latest Codex');
+  await chooseQuick(page, 'Reasoning effort', 'max');
+  await page.reload();
+  await expect(quickField(page, 'Model')).toHaveText('Latest');
+  await expect(quickField(page, 'Reasoning effort')).toHaveText('max');
+  await page.locator('textarea[data-instruction]').fill('Latest standby');
+  await assign(page);
+  await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1')?.feature.work?.started_event_id))
+    .toBeGreaterThan(0);
+  const assigned = await page.evaluate(() => {
+    const session = window.__nativeFixture.sessions.get('pty-1');
+    return { desired: session.feature.config.requests.find(r => r.operation === 'session_config.apply')?.desired,
+      selection: session.control.observation.selection };
+  });
+  const model = { agent_id: 'codex', id: 'Latest', reasoning_effort: 'max' };
+  expect(assigned).toMatchObject({ desired: { model }, selection: {
+    model_selection: model, model: 'fixture-concrete', reasoning_effort: 'low' } });
+});
+
 async function ready(page, options = {}) {
   await transport(page, undefined, { auto: true, work: true, ...options });
   await configure(page);
   await expect(page.locator('.spare-status')).toHaveCount(0);
 }
+
+test('Single Entry withholds work if Latest was replaced by its concrete pair', async ({ page }) => {
+  await ready(page, { quick: true, latest: true });
+  await chooseQuick(page, 'Model', 'Latest Codex');
+  await chooseQuick(page, 'Reasoning effort', 'max');
+  await page.evaluate(() => {
+    const config = window.__nativeFixture.sessions.get('pty-1').feature.config;
+    const changed = config.changed;
+    config.changed = () => {
+      if (config.current.model.id === 'Latest') config.current.model = config.executionModel;
+      changed();
+    };
+  });
+  await page.locator('textarea[data-instruction]').fill('Do not send after intent mismatch');
+  await assign(page);
+  await expect(page.locator('.runner-output-diagnostic')).toContainText('Instruction not sent');
+  const result = await page.evaluate(() => {
+    const session = window.__nativeFixture.sessions.get('pty-1');
+    return { intent: session.control.observation.selection.model_selection,
+      submitted: session.feature.requests.some(r => r.operation === 'work.submit') };
+  });
+  expect(result).toMatchObject({ intent: { id: 'fixture-concrete', reasoning_effort: 'low' }, submitted: false });
+});
 
 test('Single Entry keeps a fresh instruction unsent after a Provider consent requirement', async ({ page }) => {
   const rejected = { providerRejection: 'CONFIG_CONFIRMATION_REQUIRED' };
@@ -451,6 +498,24 @@ test('work Single Entry explicit reuse preserves the selected visible process wh
   expect(newSubmission).toHaveLength(1); expect(newSubmission[0].id).not.toBe('pty-1'); expect(newSubmission[0].count).toBe(1);
   await expect(page.locator('.xterm-rows')).toContainText(newSubmission[0].id);
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('agent-runner-hub.preferences.v1')).singleEntry.allocationPolicy)).toBe('always-new');
+});
+
+test('Single Entry assigns saved Latest to a fresh Runner with a different concrete pair', async ({ page }) => {
+  await transport(page, undefined, { work: true, auto: true, quick: true, latest: true });
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { RunnerSessions } = await import('/src/hub/RunnerSessions.ts');
+    const owner = new RunnerSessions({ execution: { modelProvider: 'codex', model: 'Latest', reasoning: 'max' } });
+    owner.entry.setDraft('Latest fresh');
+    await owner.entry.submit('/fixture/install');
+    const session = owner.get(owner.entry.runnerId);
+    const result = { count: window.__nativeFixture.count(), started: session.control.work.current?.work.started_event_id,
+      selection: session.control.snapshot.observation.selection };
+    await owner.dispose();
+    return result;
+  });
+  expect(result).toMatchObject({ count: 1, started: 3, selection: { model: 'fixture-concrete', reasoning_effort: 'low',
+    model_selection: { agent_id: 'codex', id: 'Latest', reasoning_effort: 'max' } } });
 });
 
 test('work Single Entry falls back to supported fresh launch when no spare is ready', async ({ page }) => {

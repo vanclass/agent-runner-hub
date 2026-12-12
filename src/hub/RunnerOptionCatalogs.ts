@@ -11,8 +11,7 @@ type Read = { pending?: Promise<void>; error?: HubText };
 export type EntryCatalog = Readonly<{
   providers: readonly Readonly<Pick<ProviderOption, 'agent_id' | 'label'>>[];
   accounts: readonly Readonly<ConfigAccount>[];
-  models: readonly Readonly<{ account: Readonly<ConfigAccount>; id: string;
-    reasoning_efforts: readonly string[]; service_tiers: readonly string[] }>[];
+  models: readonly Readonly<ConfigOptions['models'][number] & { account: Readonly<ConfigAccount> }>[];
   modes: readonly string[];
   targets: readonly Readonly<ConfigOptions['targets'][number]>[];
 }>;

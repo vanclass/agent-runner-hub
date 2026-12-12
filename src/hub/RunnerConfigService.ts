@@ -46,7 +46,7 @@ export class RunnerConfigService {
   actual?: ConfigInspect;
   private observation?: RunnerObservation;
   get settings() {
-    return this.observation ? observedSettings(this.observation) : this.actual?.current;
+    return this.observation ? observedSettings(this.observation, this.capability?.latest_model_selection) : this.actual?.current;
   }
   get availability() { return this.observation?.session_config?.availability ?? this.actual?.availability; }
   private get projection() { return this.observation?.session_config ?? this.actual; }
@@ -116,7 +116,11 @@ export class RunnerConfigService {
   get currentCatalog() {
     return this.optionsFor(undefined, true);
   }
-  get quickSettingsCatalog() { return this.optionCatalogs.quickSettings(this.snapshot?.runnerRoot ?? undefined); }
+  get quickSettingsCatalog() {
+    const catalog = this.optionCatalogs.quickSettings(this.snapshot?.runnerRoot ?? undefined);
+    return this.capability?.latest_model_selection ? catalog
+      : { ...catalog, models: catalog.models.filter(model => model.id !== 'Latest') };
+  }
   private get scope() {
     const root = this.snapshot?.runnerRoot;
     if (!this.capability) return;
@@ -731,6 +735,8 @@ export class RunnerConfigService {
   setDraft(change: ConfigDesired) {
     if (this.closed) return;
     this.draft = { ...this.draft, ...copy(change) };
+    if (this.draft.model?.id === 'Latest' && !this.draft.model.agent_id)
+      this.draft.model.agent_id = this.reservedProvider ?? this.observedAgentId;
     this.draftVersion++;
     this.plan = undefined;
     this.planned = undefined;
@@ -754,6 +760,9 @@ export class RunnerConfigService {
     this.planned = undefined;
     const identity = this.transport.identity(), version = this.draftVersion, desired = copy(this.draft);
     const providerRevision = this.providerRevision, connection = this.transport.connection?.();
+    if (desired.model?.id === 'Latest' && !this.capability?.latest_model_selection) {
+      this.error = msg('config.unsupported'); this.changed(); return;
+    }
     if (!identity || !this.supports('plan') || !this.transport.available()) {
       this.error = msg('config.notReady'); this.changed(); return;
     }

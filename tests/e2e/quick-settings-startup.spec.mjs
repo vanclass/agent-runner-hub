@@ -27,6 +27,20 @@ test('startup restores non-Target settings and leaves Runner Target observations
   expect((await preferences(page)).runnerSelections[tabId(0)]).toEqual(first);
 });
 
+test('restart restores requested Latest even when the concrete execution uses low', async ({ page }) => {
+  const model = { agent_id: 'codex', model: 'Latest', reasoning_effort: 'max', service_tier: 'default' };
+  await restore(page, [{ provider: 'codex', model }], { latest: true });
+  for (const restart of [false, true]) {
+    if (restart) await page.reload();
+    await runner(page, 0).click();
+    await expect(quickField(page, 'Model')).toHaveText('fixture-concrete');
+    await expect(quickField(page, 'Reasoning effort')).toHaveText('low');
+    expect((await preferences(page)).runnerSelections[tabId(0)].model).toEqual(model);
+    expect(effects((await evidence(page))[0]).map(r => r.desired.model)).toEqual(
+      Array(2).fill({ agent_id: 'codex', id: 'Latest', reasoning_effort: 'max' }));
+  }
+});
+
 test('startup restores a model change with incomplete options and ignores saved Target', async ({ page }) => {
   const matching = { model: { agent_id: 'codex', model: 'm0', reasoning_effort: 'medium', service_tier: 'default' } };
   const changed = saved('codex', 'first', 'm2', { target: project });

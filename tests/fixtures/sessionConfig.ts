@@ -17,6 +17,7 @@ export class ConfigFixture {
     service_tier: 'default', run_mode: 'task-run', root: '' };
   reservedAccount: ConfigDesired['account'] = undefined;
   reservationAvailable = false;
+  modelReservation?: ConfigDesired;
   reservedProvider: string | null = null;
   providerReservationAvailable = false;
   availability = { provider: true, target: true, account: true, model: true, service_tier: true, run_mode: true, root: true };
@@ -49,9 +50,19 @@ export class ConfigFixture {
       operations: ['session_config.inspect', 'session_config.plan', 'session_config.apply'],
       options_page_size: 2, options_revision: true }, results: [] };
   }
-  inspection(account = this.current.account, offset = 0): ConfigInspect {
-    const models = Array.from({ length: 5 }, (_, i) => ({ id: `${account.profile_name === 'second' ? 's' : 'm'}${i}`,
+  get executionModel() {
+    return this.current.model.id === 'Latest' ? { id: 'fixture-concrete', reasoning_effort: 'low' } : this.current.model;
+  }
+  models(account: typeof this.current.account) {
+    const models: ConfigInspect['options']['models'] = Array.from({ length: 5 }, (_, i) => ({ id: `${account.profile_name === 'second' ? 's' : 'm'}${i}`,
       reasoning_efforts: ['medium', 'high'], service_tiers: i % 2 ? ['default'] : ['default', 'fast'] }));
+    if (this.features.sessionConfig?.latest_model_selection)
+      models.unshift({ id: 'Latest', agent_id: account.agent_id, effective_id: 'fixture-concrete',
+        default_reasoning_effort: 'low', reasoning_efforts: ['low', 'max'], service_tiers: ['default', 'fast'] });
+    return models;
+  }
+  inspection(account = this.current.account, offset = 0): ConfigInspect {
+    const models = this.models(account);
     const targets = this.targets;
     const accounts = this.reservedProvider === null ? this.accounts
       : this.accounts.filter(candidate => candidate.agent_id === this.reservedProvider);
@@ -72,19 +83,25 @@ export class ConfigFixture {
   }
   plan(desired: ConfigDesired): ConfigPlan {
     const resolved = { ...desired, ...(desired.model && { model: { ...this.current.model, ...desired.model } }) };
+    if (resolved.model) delete resolved.model.agent_id;
     const changes = Object.fromEntries(Object.entries(resolved).filter(([key, value]) => !same(this.current[key as keyof typeof this.current], value))
       .map(([key, value]) => [key, { from: this.current[key as keyof typeof this.current], to: value }]));
     if (desired.account && this.reservedAccount && !changes.account)
       changes.account = { from: this.current.account, to: desired.account };
     const reservation = !!changes.account && this.reservationAvailable;
+    const reservations = this.modelReservation && desired.model
+      ? { model: desired.model.id ? { model: { id: desired.model.id } } : {} } : undefined;
     const steps = ['account', 'model', 'service_tier', 'run_mode', 'target'].filter(k => k in changes || k === 'run_mode' && 'root' in changes);
+    if (reservations && !steps.includes('model')) steps.push('model');
     const errors = this.planStatus === 'invalid' ? ['CONFIG_MODEL_INVALID'] : [];
-    if (desired.account?.profile_name === 'second' && desired.model?.id && !desired.model.id.startsWith('s'))
+    if (desired.account?.profile_name === 'second' && desired.model?.id && desired.model.id !== 'Latest' && !desired.model.id.startsWith('s'))
       errors.push('CONFIG_MODEL_INVALID');
     if (desired.run_mode && !this.inspection().options.run_modes.includes(desired.run_mode)) errors.push('CONFIG_RUN_MODE_INVALID');
     const status = errors.length ? 'invalid' : this.planStatus as ConfigPlan['plan_status'];
     return { api_version: 1, desired: copy(desired), resolved, revision: this.revision, changes, steps: steps as ConfigPlan['steps'], atomic: false,
-      errors,
+      errors, reservations,
+      ...(resolved.model?.id === 'Latest' && { effective_model: {
+        agent_id: this.current.account.agent_id, id: 'fixture-concrete', reasoning_effort: 'low' } }),
       required_confirmations: this.planStatus === 'confirmation_required' ? ['release_context_in_runner_terminal'] : [],
       impact: { existing_work: 'preserved', execution_settings: 'next_execution',
         account_selection: reservation ? 'reservation' : changes.account ? 'immediate' : 'unchanged' }, plan_status: status,
@@ -134,10 +151,7 @@ export class ConfigFixture {
       const { account, offset } = request;
       const provider = account?.agent_id ?? request.agent_id;
       const kind = account ? 'models' : 'accounts', size = this.features.sessionConfig!.options_page_size;
-      const models = account ? Array.from({ length: 5 }, (_, index) => ({
-        id: `${account.profile_name === 'second' ? 's' : 'm'}${index}`,
-        reasoning_efforts: ['medium', 'high'], service_tiers: index % 2 ? ['default'] : ['default', 'fast'],
-      })) : [];
+      const models = account ? this.models(account) : [];
       const all = account ? models : this.accounts.filter(candidate => candidate.agent_id === provider);
       const revision = 'e'.repeat(64);
       if (offset && request.options_revision !== revision) {
@@ -194,6 +208,13 @@ export class ConfigFixture {
             ? this.applyOutcome === 'partial' ? 'failed' : this.applyOutcome : undefined;
           const stopped = this.applyOutcome && index > (this.applyOutcome === 'partial' ? 1 : 0);
           if (outcome || stopped) return { setting, outcome: stopped ? 'not_attempted' : outcome };
+          if (setting === 'model' && plan.reservations?.model) {
+            const reserved = plan.reservations.model;
+            const outcome = !reserved.model ? 'cancelled' : this.modelReservation?.model ? 'replaced' : 'registered';
+            this.modelReservation = reserved;
+            return { setting, outcome: 'success', status: 'SUCCESS', reservation_outcome: outcome, reserved,
+              run_id: 'run', action_id: 'tuning', committed: null };
+          }
           if (setting === 'account' && plan.impact.account_selection === 'reservation') {
             const destination = same(request.desired.account, this.current.account) ? undefined : request.desired.account;
             const changed = !same(destination, this.reservedAccount);

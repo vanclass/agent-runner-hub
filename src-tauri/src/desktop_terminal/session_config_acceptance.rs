@@ -70,7 +70,7 @@ pub(super) fn configure_test_session(harness: &mut Harness, session: &Arc<Sessio
         .or_else(|| model.reasoning_efforts.first()).expect("No reasoning effort");
     let tier = model.service_tiers.iter().find(|t| t.as_str() == "default").expect("No default service tier");
     let desired = config::Desired { account:Some(Some(selection.account.clone())),
-        model:Some(Some(config::ModelEdit { id:Some(Some(model.id.clone())), reasoning_effort:Some(Some(effort.clone())) })),
+        model:Some(Some(config::ModelEdit { agent_id:model.agent_id.clone(), id:Some(Some(model.id.clone())), reasoning_effort:Some(Some(effort.clone())) })),
         service_tier:Some(Some(tier.clone())),
         run_mode:Some(Some("direct-run".into())), root:Some(Some(selection.runner_root.clone())),
         target:Some(Some("workspace".into())) };
@@ -84,7 +84,7 @@ pub(super) fn configure_test_session(harness: &mut Harness, session: &Arc<Sessio
         assert_eq!(&receipt.setting, step); assert!(matches!(receipt.outcome, config::Outcome::Success));
         assert!(matches!(receipt.owner_status.as_deref(), Some("SUCCESS" | "UNCHANGED")));
         let actual = serde_json::to_value(receipt.committed.as_ref().expect("Missing committed settings")).unwrap();
-        let expected = serde_json::to_value(&planned.desired).unwrap();
+        let expected = serde_json::to_value(planned.resolved.as_ref().unwrap_or(&planned.desired)).unwrap();
         for key in if step == "run_mode" { vec!["run_mode", "root"] } else { vec![step.as_str()] } {
             assert_eq!(actual.get(key), expected.get(key));
         }
@@ -94,7 +94,14 @@ pub(super) fn configure_test_session(harness: &mut Harness, session: &Arc<Sessio
     assert_eq!(after.current.model.id, model.id); assert_eq!(after.current.model.reasoning_effort, *effort);
     assert_eq!(after.current.service_tier, *tier); assert_eq!(after.current.run_mode, "direct-run");
     assert_eq!(after.current.target, "workspace"); assert_eq!(after.current.root.replace('\\', "/"), selection.runner_root);
-    assert_eq!(after.effective.model, model.id); assert_eq!(after.effective.reasoning_effort, *effort);
+    if model.id == "Latest" {
+        let next = after.configuration.next_execution.as_ref().expect("Missing next execution");
+        assert_eq!(after.effective.model, next.model.id);
+        assert_eq!(after.effective.reasoning_effort, next.model.reasoning_effort);
+        assert_ne!(after.effective.model, "Latest");
+    } else {
+        assert_eq!(after.effective.model, model.id); assert_eq!(after.effective.reasoning_effort, *effort);
+    }
     assert_eq!(after.effective.service_tier, *tier);
     assert_eq!(after.effective.agent_id.as_deref(), Some(provider));
     assert!(!after.setup_required); assert_eq!(serde_json::to_value(test_selection(harness, session, provider)).unwrap(), serde_json::to_value(&selection).unwrap());

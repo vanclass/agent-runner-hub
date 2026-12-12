@@ -195,6 +195,15 @@ export function installRunnerTransport({ freshTarget, referenceOptions }, native
             if (startup.applyOutcome) fixture.config.applyOutcome = startup.applyOutcome;
             if (startup.providerRejection) fixture.config.providerRejection = startup.providerRejection;
           }
+          if (referenceOptions.latest) {
+            fixture.features.sessionConfig.latest_model_selection = true;
+            fixture.features.sessionConfig.independent_quick_settings = true;
+            const config = fixture.config, original = config.configuration.bind(config);
+            config.configuration = () => ({ ...original(), setting_application: {
+              provider: 'immediate', account: 'immediate', model: 'next_execution', reasoning_effort: 'next_execution',
+              service_tier: 'next_execution', run_mode: 'immediate', root: 'immediate', target: 'immediate',
+            } });
+          }
           if (referenceOptions.quick) fixture.features.sessionConfig.operations.push('session_config.providers', 'session_config.select_provider');
           if (referenceOptions.destinationCatalogs) {
             fixture.features.sessionConfig.operations.push('session_config.catalog');
@@ -267,11 +276,13 @@ export function installRunnerTransport({ freshTarget, referenceOptions }, native
               : { binding_state: 'unavailable', owner: '', project: '' };
           Object.assign(session.control.observation, { run_mode: current.run_mode, target,
             session_config: session.feature.config.configuration() });
+          const execution = session.feature.config.executionModel;
           Object.assign(session.control.observation.selection, { agent_id: current.account.agent_id, account: current.account.profile_name,
+            ...(referenceOptions.latest && { model_selection: { agent_id: current.account.agent_id, ...current.model } }),
             ...(!session.control.observation.execution.owned_execution_alive && {
-              model: current.model.id, reasoning_effort: current.model.reasoning_effort, service_tier: current.service_tier,
+              model: execution.id, reasoning_effort: execution.reasoning_effort, service_tier: current.service_tier,
               source: 'configuration',
-            }), next_model: current.model.id, next_reasoning_effort: current.model.reasoning_effort, next_service_tier: current.service_tier });
+            }), next_model: execution.id, next_reasoning_effort: execution.reasoning_effort, next_service_tier: current.service_tier });
           if (referenceOptions.quick) session.control.observation.context_location =
             ['pure-direct-run', 'direct-run'].includes(current.run_mode)
               ? { kind: 'direct_root', path: current.root } : { kind: 'target', ...session.control.observation.target,

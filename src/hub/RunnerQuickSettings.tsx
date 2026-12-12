@@ -3,6 +3,7 @@ import { t, tr, useHubTranslation } from './i18n';
 import { isDirectRunMode } from './runnerConfigContract';
 import type { RunnerSession } from './RunnerSession';
 import type { RunnerConfigConfirmation } from './RunnerConfigConfirmation';
+import { nextModel } from './runnerConfigDefaults';
 import { QuickSettings } from './QuickSettings';
 
 
@@ -18,7 +19,8 @@ export function RunnerQuickSettings({ session }: { session: RunnerSession }) {
     : location?.kind === 'target' && settings?.target !== '' ? location.label : undefined;
   return <QuickSettings catalog={config.quickSettingsCatalog} installationRoot={session.installationRoot}
     avatarPreview={session.tabView} selection={{ ...settings, provider: config.observedAgentId }}
-    reserved={reserved} effective={observation?.selection} locationLabel={locationLabel}
+    reserved={reserved} effective={observation?.selection} nextModel={observation && nextModel(observation)}
+    locationLabel={locationLabel}
     busy={pending} unavailable={!session.actions.quickSettings}
     blocked={key => tr(session.actions.setting(key).reason) || undefined}
     onChange={change => {
