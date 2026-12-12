@@ -35,6 +35,61 @@ function captureCopy() {
   };
 }
 
+export function taskPreparationToast(source) {
+  let installation, producer, sound;
+  return defineNativeCase({
+    id: 'task-preparation-toast', presentation: 'background',
+    async ready(browser, { profile }) {
+      installation = path.join(profile, 'task');
+      producer = await stageProducer(source, installation, true, './task-recovery-bootstrap.py');
+      for (const signal of ['availability', 'preparation-failure'])
+        await fs.writeFile(path.join(installation, 'signals', signal), '', { flag: 'wx' });
+      await browser.waitUntil(() => browser.execute(() => !!document.querySelector('.installation-setup[open]')));
+      [sound] = await bundledSoundNames();
+      assert.ok(sound);
+      await browser.execute(sound => localStorage.setItem('agent-runner-hub.preferences.v1', JSON.stringify({
+        version: 1, language: 'en', theme: 'light', singleEntry: {}, desktopWorkPopups: true,
+        desktopWorkActivateHub: false, notificationSounds: { workInterrupted: sound },
+      })), sound);
+      await browser.refresh();
+      await readyInstalledHub(browser, installation);
+    },
+    async run(browser) {
+      const hub = new HubActions(browser);
+      await hub.tabs.add('runner');
+      const { snapshot } = await visibleConnection(browser, installation);
+      assert.equal(snapshot.observation.run_mode, 'task-run');
+      const tabName = await browser.execute(() => document.querySelector('.runner-row.active .runner-name').textContent);
+      await browser.execute(observePlayback, false);
+      await hub.draft('runner', 'Target\n- Owner: Workspace\n- Project: agent-workspace\n\nGoal\n- Exercise preparation.');
+      await hub.submit('runner');
+      let work;
+      await hub.wait(async () => {
+        work = (await mountedRunner(browser, 'state'))?.work;
+        return work?.terminal;
+      }, 'Missing settled preparation failure');
+      assert.equal(work.admission, 'admitted');
+      assert.equal(work.outcome, 'failed');
+      assert.equal(work.result.execution_outcome, 'not_started');
+      assert.equal(work.work_id, null);
+      assert.equal(work.started_event_id, 0);
+      assert.equal(work.code, 'TASK_SCM_SSH_PRIVATE_KEY_MISSING');
+      const card = await verifyRunnerToast(browser, { completionOnly: true }, { tabName, heading: 'Task Preparation Failed' });
+      await browser.switchToWindow('desktop-notifications');
+      try {
+        const detail = await browser.execute(() => document.querySelector('.work-toast-context').textContent);
+        assert.equal(detail, 'Work ended · ' + work.code);
+      } finally { await browser.switchToWindow('main'); }
+      await browser.waitUntil(() => browser.execute(() => window.notificationProbe.playbacks.length > 0));
+      const audio = await browser.execute(() => window.notificationProbe);
+      assert.equal(audio.starts, 1);
+      assert.ok(audio.playbacks[0].hasSignal);
+      await fs.access(path.join(installation, 'signals', snapshot.runnerSessionId));
+      return { producer: producer.revision, work, card, sound, audio };
+    },
+  });
+}
+
 export function taskRecoveryToast(source) {
   let installation, signals, producer;
   const signal = name => fs.writeFile(path.join(signals, name), '', { flag: 'wx' });

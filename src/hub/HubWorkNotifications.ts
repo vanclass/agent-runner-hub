@@ -1,7 +1,7 @@
 import type { RunnerObservation } from './runnerControl';
 import type { RunnerSession } from './RunnerSession';
 import type { RunnerSessions } from './RunnerSessions';
-import { issueUserAction, workKey, type WorkAttempt, type WorkSuccess } from './runnerWork';
+import { issueUserAction, taskPreparationFailed, workKey, type WorkAttempt, type WorkSuccess } from './runnerWork';
 import type { DesktopNotification } from './desktopNotifications';
 import type { DispatchNotification } from './notificationDispatch';
 
@@ -18,6 +18,7 @@ export type RunnerNotice = {
   runMode: string;
   project?: string;
   revision?: string;
+  preparation?: { resumable: boolean; code: string };
 };
 
 function attentionRequests(observation: RunnerObservation): string[] {
@@ -109,6 +110,16 @@ export class HubWorkNotifications {
     const key = workKey(attempt, work);
     if (success) this.complete(session, work.run_mode, success.workId, success.revision);
     if (attempt.uncertain) return;
+    if (work.run_mode === 'task-run' && work.admission === 'admitted' && !work.started_event_id) {
+      // The observation survives allocation even when the Task identity changes from null.
+      const preparationKey = JSON.stringify(['preparation', attempt.identity, work.observation_id]);
+      if (taskPreparationFailed(work)) {
+        this.interrupt(session, work.run_mode, preparationKey, { resumable: !work.terminal, code: work.code });
+      } else if (work.outcome === 'pending' && work.state === 'instruction_admitted' && !work.result) {
+        this.tabs.get(view.id)?.interruptions.delete(preparationKey);
+      }
+      return;
+    }
     if (!control.work.hasConfirmedStart(attempt) || work.run_mode === 'subagent-run' && !work.terminal) return;
     const typedIssue = work.work_id?.kind === 'issue' ? control.typedRun.startedIssue(work.work_id.id) : undefined;
     if (work.outcome === 'pending' && ['execution_started', 'active'].includes(work.state) && !typedIssue?.lifecycle_terminal)
@@ -129,24 +140,24 @@ export class HubWorkNotifications {
     const { completed } = this.tabState(session.view.id);
     if (completed.has(key)) return;
     completed.add(key);
-    this.deliver(session, runMode, 'workCompleted', key, revision);
+    this.deliver(session, runMode, 'workCompleted', { completionKey: key, revision });
   }
 
-  private interrupt(session: RunnerSession, runMode: string, key: string) {
+  private interrupt(session: RunnerSession, runMode: string, key: string, preparation?: RunnerNotice['preparation']) {
     const { interruptions } = this.tabState(session.view.id);
     if (interruptions.has(key)) return;
     interruptions.add(key);
-    this.deliver(session, runMode, 'workInterrupted');
+    this.deliver(session, runMode, 'workInterrupted', { preparation });
   }
 
   private deliver({ view, control }: RunnerSession, runMode: string, category: RunnerNotice['category'],
-    completionKey?: string, revision?: string) {
+    { completionKey, revision, preparation }: Pick<RunnerNotice, 'revision' | 'preparation'> & { completionKey?: string } = {}) {
     const observation = control.observationFresh ? control.snapshot.observation : undefined;
     const target = observation?.run_mode === runMode ? observation.target : undefined;
     const eventId = completionKey ?? ++this.tabState(view.id).nextCard;
     const popup = this.card({ tabId: view.id, eventId, tabName: view.name, runMode, category,
       project: target?.binding_state === 'bound' ? target.project || undefined : undefined,
-      revision });
+      revision, preparation });
     this.dispatch({ popup, sound: category });
   }
 

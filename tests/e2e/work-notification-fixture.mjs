@@ -43,6 +43,10 @@ export async function exportTransport(page, transport) {
       if (command === 'desktop_notification_displays') return [{ number: 2, primary: false, name: 'DISPLAY6' }];
       if (command === 'desktop_notifications_settings') { fixture.settings = args.settings; return; }
       if (command === 'desktop_notifications_open') return window.exportEvent('desktop-notifications-ready');
+      if (command === 'plugin:clipboard-manager|read_text') {
+        if (fixture.clipboardRejected) throw new Error('fixture clipboard failure');
+        return fixture.clipboardText;
+      }
       if (command === 'plugin:event|emit_to') {
         if (args.event === 'desktop-notifications-state') {
           fixture.cards = args.payload.cards;

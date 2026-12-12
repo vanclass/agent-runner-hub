@@ -839,6 +839,102 @@ test('Auto Resume without restart keeps the Task through waiting and publishes o
   await expect(page.locator('.unread-completion')).toHaveCount(0);
 });
 
+test('Single Entry preparation failure uses the assigned tab and never opens its completion URL', async ({ page }) => {
+  await exportTransport(page, (p, root, options) => transport(p, root, { ...options, workMode: 'dispatch' }));
+  await page.addInitScript(() => {
+    localStorage.setItem('agent-runner-hub.preferences.v1', JSON.stringify({
+      version: 1, language: 'en', theme: 'light', singleEntry: {}, desktopWorkPopups: true,
+      workCompletionUrlEnabled: true, singleEntryCompletionUrl: { url: 'https://example.org/', trigger: 'none' },
+    }));
+  });
+  await configure(page);
+  const input = page.locator('textarea[data-instruction]');
+  await input.fill('Fail preparation');
+  await input.press('Enter');
+  await expect.poll(() => page.evaluate(() => window.__nativeFixture.sessions.get('pty-1')?.feature.work?.state))
+    .toBe('dispatching');
+  await page.evaluate(() => {
+    const f = window.__nativeFixture, feature = f.sessions.get('pty-1').feature;
+    const work = { ...feature.work, admission: 'admitted', state: 'failed', terminal: true, outcome: 'failed',
+      event_id: feature.work.event_id + 1, result: { execution_outcome: 'not_started' }, code: 'PRE_ALLOCATION' };
+    feature.work = work;
+    feature.observations.set(work.observation_id, work);
+    f.notify('pty-1', 'work.changed', { change: 'updated', work });
+  });
+  await expect.poll(() => page.evaluate(() => window.exportFixture.cards)).toMatchObject([
+    { heading: 'Task Preparation Failed', title: 'Runner 1', context: 'Work ended · PRE_ALLOCATION' },
+  ]);
+  await page.getByRole('button', { name: 'Single Entry', exact: true }).click();
+  await page.evaluate(() => window.exportEvent('desktop-notification-clicked', {
+    id: window.exportFixture.cards[0].id, generation: window.exportFixture.settings.generation, intent: 'execute',
+  }));
+  await expect(page.locator('.runner-row.active')).toContainText('Runner 1');
+  await expect(page.locator('.work-url-bookmark')).toHaveClass(/configured/);
+  expect(await page.evaluate(() => window.exportFixture.actions.map(([command]) => command))).toEqual(['activate_hub']);
+});
+
+test('preparation sound remains independent of disabled popups and deduplicates by observation', async ({ page }) => {
+  await exportTransport(page, transport);
+  await page.addInitScript(() => {
+    localStorage.setItem('agent-runner-hub.preferences.v1', JSON.stringify({
+      version: 1, language: 'en', theme: 'light', singleEntry: {}, desktopWorkPopups: false,
+      notificationSounds: { workInterrupted: 'interrupt.wav' },
+    }));
+  });
+  await configure(page);
+  await page.evaluate(async () => {
+    const { NotificationSoundPlayer } = await import('/src/hub/notificationSoundPlayback.ts');
+    window.exportFixture.sounds = [];
+    NotificationSoundPlayer.prototype.notify = async sound => { window.exportFixture.sounds.push(sound); return true; };
+  });
+  await create(page);
+  const id = await activeFixtureSession(page);
+  for (const event of [1, 2]) await publishExportWork(page, id, event, 'suspended', {
+    run_mode: 'task-run', work_id: { kind: 'task', id: 'retained' }, started_event_id: 0, execution_id: '',
+    outcome: 'failed', result: { execution_outcome: 'not_started' },
+  });
+  await expect.poll(() => page.evaluate(() => window.exportFixture.sounds)).toEqual(['interrupt.wav']);
+  expect(await page.evaluate(() => window.exportFixture.cards)).toEqual([]);
+});
+
+test('Task preparation failures notify once per confirmed attempt before execution', async ({ page }) => {
+  await exportTransport(page, transport);
+  await configure(page);
+  await openAppEntry(page, 'work', 'desktop-notification-settings');
+  await appItem(page, 'notification-popups').click();
+  await page.keyboard.press('Tab');
+  await create(page);
+  const id = await activeFixtureSession(page);
+  const cards = () => page.evaluate(() => window.exportFixture.cards);
+  const send = (event, state, fields = {}) => publishExportWork(page, id, event, state, {
+    run_mode: 'task-run', work_id: null, started_event_id: 0, execution_id: '', ...fields,
+  });
+  const failure = { outcome: 'failed', result: { execution_outcome: 'not_started' }, code: 'NEW_REASON' };
+  await send(1, 'failed', { ...failure, observation_id: 'terminal:2', admission: 'rejected' });
+  await send(2, 'interrupted', { ...failure, observation_id: 'terminal:3', outcome: 'interrupted', terminal: true });
+  await send(3, 'failed', { ...failure, observation_id: 'terminal:4', run_mode: 'direct-run' });
+  await send(4, 'active', { observation_id: 'terminal:5', started_event_id: 4, execution_id: 'started' });
+  await send(5, 'instruction_admitted');
+  await send(6, 'suspended', { owner: 'task_suspension' });
+  await send(7, 'suspended', { outcome: 'failed' });
+  await send(8, 'unknown', { outcome: 'unknown', result: failure.result });
+  await send(9, 'suspended', failure);
+  await send(9, 'suspended', failure);
+  await send(10, 'suspended', { ...failure, presentation_disposition: 'runner_published' });
+  await send(11, 'unknown', { outcome: 'unknown' });
+  await send(12, 'suspended', failure);
+  await expect.poll(cards).toMatchObject([{ heading: 'Task Preparation Failed', context: 'Resume required · NEW_REASON' }]);
+  await send(13, 'instruction_admitted', { result: null });
+  await send(12, 'suspended', failure);
+  await send(14, 'suspended', failure);
+  await expect.poll(cards).toHaveLength(2);
+  await send(15, 'instruction_admitted');
+  await send(16, 'failed', failure);
+  await expect.poll(async () => (await cards()).map(c => c.context).sort()).toEqual([
+    'Resume required · NEW_REASON', 'Resume required · NEW_REASON', 'Work ended · NEW_REASON',
+  ]);
+});
+
 test('TaskRun interruption notification follows each suspension and keeps its own click action', async ({ page }) => {
   await exportTransport(page, transport);
   await configure(page);
@@ -1073,7 +1169,9 @@ test('work notifications follow live authoritative events across inactive tabs a
     run_mode: 'task-run', state: 'succeeded', admission: 'admitted', work_id: { kind: 'task', id: 'old' },
     execution_id: 'old', event_id: 2, started_event_id: 1, terminal: true, outcome: 'succeeded', code: '',
     owner: 'task_completion', owner_revision: 0, result: { published_revision: 'historical' } };
-  await transport(page, undefined, { work: true, auto: true, workHistory: [historical], captureHubLog: true });
+  const oldFailure = { ...historical, observation_id: 'terminal:2', state: 'failed', outcome: 'failed',
+    work_id: null, execution_id: '', event_id: 3, started_event_id: 0, result: { execution_outcome: 'not_started' } };
+  await transport(page, undefined, { work: true, auto: true, workHistory: [historical, oldFailure], captureHubLog: true });
   await page.addInitScript(audio => {
     const native = window.__TAURI_INTERNALS__;
     const invoke = native.invoke;

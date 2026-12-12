@@ -66,6 +66,12 @@ export function failedBeforeExecution(work?: WorkObservation) {
     && record(work.result) && work.result.execution_outcome === 'not_started';
 }
 
+export function taskPreparationFailed(work: WorkObservation) {
+  return work.run_mode === 'task-run' && work.admission === 'admitted' && work.outcome === 'failed'
+    && record(work.result) && work.result.execution_outcome === 'not_started'
+    && (work.terminal || work.state === 'suspended');
+}
+
 function publishedRevision(work?: WorkObservation) {
   const revision = work?.run_mode === 'task-run' && record(work.result) ? work.result.published_revision : undefined;
   return typeof revision === 'string' && revision.trim() ? revision : undefined;
@@ -551,7 +557,10 @@ export class RunnerWork {
     }
     if (work.event_id !== previous?.event_id && this.isPresented(attempt)) {
       const success = this.observeSuccess(attempt, work, previous, source);
-      if (live || success) this.observationApplied?.(attempt, success);
+      // The initial inventory can race a submission or a live Resume.
+      const trackedPreparation = (attempt.instruction || previous?.admission === 'admitted')
+        && (taskPreparationFailed(work) || previous && taskPreparationFailed(previous));
+      if (live || success || trackedPreparation) this.observationApplied?.(attempt, success);
     }
     this.changed();
   }

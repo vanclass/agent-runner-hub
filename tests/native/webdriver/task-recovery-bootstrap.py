@@ -122,6 +122,20 @@ def run(args, installation, signals, case):
     probe = (signals / "availability").is_file()
     create = availability if probe else fresh
     runner, state, target = (successor(case, root, session, retained) if restart else create(case, root, session))
+    preparation_failure = (signals / "preparation-failure").is_file()
+    if preparation_failure:
+        from runner.errors import RunnerError
+        from runner.session.target import selected_target_spec
+
+        def prepare(*args, **kwargs):
+            return runner._bind_fresh_task_workload(state, selected_target_spec(state.target))
+
+        failure = RunnerError("TASK_SCM_SSH_PRIVATE_KEY_MISSING", "run_start_scm_admission",
+                              "synchronize_configured_source")
+        case.enterContext(patch.object(runner._task_pipeline, "_run_fresh_transaction", side_effect=prepare))
+        case.enterContext(patch("runner.runtime.run_start_scm.synchronize_run_source", side_effect=failure))
+        allocate = case.enterContext(patch("runner.task.workload_store.TaskWorkloadStore.allocate_identity",
+                                           side_effect=AssertionError("Unexpected allocation")))
     controller = runner._interactive_controller
     controller.retain_context(state, None, target)
     consent = probe and (signals / "consent").is_file()
@@ -185,7 +199,17 @@ def run(args, installation, signals, case):
                 except Empty:
                     request = None
                 if request:
-                    controller._consume_live_input_request(request)
+                    if preparation_failure:
+                        try:
+                            controller._consume_live_input_request(request)
+                        except RunnerError as error:
+                            if error is not failure:
+                                raise
+                            allocate.assert_not_called()
+                            runner._route_interactive_runner_error_outcome(error, state)
+                            (signals / session).touch()
+                    else:
+                        controller._consume_live_input_request(request)
                 if probe:
                     continue
                 if not started and not restart and (signals / session).exists():

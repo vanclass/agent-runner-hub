@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
-import { invoke } from '@tauri-apps/api/core';
+import { invoke, isTauri } from '@tauri-apps/api/core';
+import { readText } from '@tauri-apps/plugin-clipboard-manager';
 import { HubDialog } from './HubDialog';
 import { copyManagementText } from './ProjectDiagnostic';
 import { useHubTranslation } from './i18n';
@@ -14,7 +15,7 @@ export function WorkCompletionUrlSettings({ owner, lastTrigger, saveTrigger }: {
   const { t } = useHubTranslation();
   const [draft, setDraft] = useState<WorkCompletionUrl>();
   const [invalid, setInvalid] = useState(false);
-  const [feedback, setFeedback] = useState<'copied' | 'copyFailed' | 'openFailed' | 'openInterrupted'>();
+  const [feedback, setFeedback] = useState<'copied' | 'copyFailed' | 'pasteFailed' | 'openFailed' | 'openInterrupted'>();
   const urlId = useId();
   const urlInput = useRef<HTMLInputElement>(null);
   const focusUrlInput = useCallback(() => {
@@ -27,6 +28,7 @@ export function WorkCompletionUrlSettings({ owner, lastTrigger, saveTrigger }: {
   const urlCharacters = Array.from(draft?.url ?? '');
   const urlTailStart = Math.max(0, urlCharacters.length - 16);
   const copyLabel = t(feedback === 'copied' ? 'operations.copied' : 'completionUrl.copy');
+  const pasteLabel = t('completionUrl.paste');
   const openLabel = t('completionUrl.openPage');
   const triggerLabel = (trigger: WorkCompletionTrigger) =>
     t(trigger === 'send-revision' ? 'completionUrl.sendRevision' : 'completionUrl.none');
@@ -57,6 +59,19 @@ export function WorkCompletionUrlSettings({ owner, lastTrigger, saveTrigger }: {
       if (urlInput.current === input) setFeedback('copied');
     } catch {
       if (urlInput.current === input) setFeedback('copyFailed');
+    }
+  }
+
+  async function pasteUrl() {
+    const input = urlInput.current;
+    setFeedback(undefined);
+    try {
+      const url = isTauri() ? await readText() : await navigator.clipboard.readText();
+      if (urlInput.current !== input) return;
+      setInvalid(false);
+      setDraft(current => current && { ...current, url });
+    } catch {
+      if (urlInput.current === input) setFeedback('pasteFailed');
     }
   }
 
@@ -112,6 +127,12 @@ export function WorkCompletionUrlSettings({ owner, lastTrigger, saveTrigger }: {
                   </>}
               </svg>
             </button>
+            <button type="button" title={pasteLabel} aria-label={pasteLabel} onClick={() => void pasteUrl()}>
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <rect x="5.5" y="1.5" width="5" height="3" rx="1" />
+                <path d="M5.5 3H4a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V4a1 1 0 0 0-1-1h-1.5M8 6v5m-2-2 2 2 2-2" />
+              </svg>
+            </button>
             <button type="button" title={openLabel} aria-label={openLabel} disabled={!openUrl}
               onClick={() => { if (openUrl) void openPage(openUrl); }}>
               <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -136,6 +157,7 @@ export function WorkCompletionUrlSettings({ owner, lastTrigger, saveTrigger }: {
         {(feedback === 'copyFailed' || feedback === 'openFailed') && <p role="alert">
           {t(feedback === 'copyFailed' ? 'preview.copyFailed' : 'completionUrl.openFailed')}
         </p>}
+        {feedback === 'pasteFailed' && <p role="alert">{t('composer.pasteFailed')}</p>}
         {feedback === 'openInterrupted' && <p role="status">{t('completionUrl.openInterrupted')}</p>}
         <div className="work-url-actions">
           <button type="button" onClick={() => {

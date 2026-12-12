@@ -262,6 +262,14 @@ output, and retirement of the restart operation. Select
 `--case task-deferred-global-restart --runner-root <installed-root>`.
 The case requires an installation without external Task settlement notifications.
 
+The Windows [Task preparation notification case](../../tests/native/webdriver/task-recovery-toast.mjs)
+uses `--case task-preparation-toast --producer-source <Runner-checkout>`. The isolated
+Runner fixture injects a source synchronization error during fresh Task binding
+and checks that allocation was never called. The Hub submits through the Runner
+composer and observes the settled Work, one visible failure card with its code
+and one non-silent Web Audio playback. This checks delivery through the native
+window and audio graph without requiring an Agent Turn or a working SSH account.
+
 The Windows background [Task availability case](../../tests/native/webdriver/task-availability.mjs)
 uses `--case task-availability --producer-source <Runner-checkout>` with an
 isolated Git archive, scripted Task App Server and disabled fixture delivery.

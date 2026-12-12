@@ -235,6 +235,11 @@ selected and popups disabled in the disposable Hub profile. It checks completed
 playback of the nonzero audio buffer, leaves the WebView output graph intact,
 and records its output timestamp. The probe does not measure speaker audibility.
 
+Use `--case task-preparation-toast --producer-source "<absolute local producer Git repository>"`
+for the Windows [pre-allocation failure check](../../docs/implementation_specs/native_automation.md#windows-process-window-and-observation).
+It requires the Runner preparation result contract and Task recovery fixtures.
+The case displays a desktop card and plays the configured test sound.
+
 Run the Windows Task recovery case with a producer containing the Task
 recovery contract fixtures and recovered Work support.
 

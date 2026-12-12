@@ -88,7 +88,9 @@ test('completion URL settings are independent, localized and restored by stable 
   await button(page).click();
   await expect(trigger(page)).toHaveValue('none');
   await expect(dialog(page).getByRole('button').filter({ hasText: /Reset|Save/ })).toHaveText(['Reset', 'Save']);
-  await expect(dialog(page).getByRole('button')).toHaveCount(5);
+  await expect(dialog(page).getByRole('button')).toHaveCount(6);
+  await expect(urlActions(page)).toHaveCount(3);
+  await expect(urlActions(page).nth(1)).toBeEnabled();
   await expect(dialog(page).locator('.settings-close')).toHaveCount(0);
   await expect(urlActions(page).first()).toBeDisabled();
   await expect(urlActions(page).last()).toBeDisabled();
@@ -186,6 +188,7 @@ test('completion URL settings are independent, localized and restored by stable 
   await button(page).click();
   await expect(trigger(page).locator('option')).toHaveText(['없음', '리비전 보내기']);
   await expect(urlActions(page).first()).toHaveAccessibleName('URL 복사');
+  await expect(urlActions(page).nth(1)).toHaveAccessibleName('URL 붙여넣기');
   await expect(urlActions(page).last()).toHaveAccessibleName('페이지 열기');
   await expectDialogGeometry(page, expect);
   await expect(field(page)).toBeFocused();
@@ -213,6 +216,40 @@ test('completion URL settings are independent, localized and restored by stable 
   }
   await expect.poll(() => storedTabs(page)).toEqual([expect.objectContaining({ id: second.id })]);
   expect(first.workCompletionUrl).toEqual({ url: projectConversation, trigger: 'send-revision' });
+});
+
+for (const surface of ['Single Entry', 'Runner']) test(surface + ' pastes only the draft URL', async ({ page }) => {
+  await transport(page);
+  await configure(page);
+  await settings(page);
+  await appItem(page, 'work-completion-url').click();
+  await dismissMenu(page);
+  if (surface === 'Runner') await create(page);
+  await configureUrl(page, ordinary, 'none');
+  await button(page).click();
+  await trigger(page).selectOption('send-revision');
+  const paste = urlActions(page).nth(1);
+  await expect(paste).toHaveAccessibleName('Paste URL');
+  await page.evaluate(url => { window.exportFixture.clipboardText = url; }, conversation);
+  await paste.click();
+  await expect(field(page)).toHaveValue(conversation);
+  await expect(trigger(page)).toHaveValue('send-revision');
+  await page.evaluate(() => { window.exportFixture.clipboardRejected = true; });
+  await paste.click();
+  await expect(dialog(page).getByRole('alert')).toHaveText('Could not read clipboard text.');
+  await expect(field(page)).toHaveValue(conversation);
+  await expect(trigger(page)).toHaveValue('send-revision');
+  await dialog(page).getByText('Cancel').click();
+  await button(page).click();
+  await expect(field(page)).toHaveValue(ordinary);
+  await expect(trigger(page)).toHaveValue('none');
+  await page.evaluate(() => { window.exportFixture.clipboardRejected = false; });
+  await paste.click();
+  await dialog(page).getByText('Save').click();
+  await button(page).click();
+  await expect(field(page)).toHaveValue(conversation);
+  await expect(trigger(page)).toHaveValue('none');
+  expect(await page.evaluate(() => window.exportFixture.actions)).toEqual([]);
 });
 
 test('completion URL draft actions preserve the full value and never save or submit it', async ({ page, context }, info) => {
