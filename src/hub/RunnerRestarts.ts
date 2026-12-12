@@ -3,6 +3,27 @@ import type { RunnerPool } from './RunnerPool';
 import type { RunnerReplacement } from './RunnerReplacement';
 import type { RunnerSession } from './RunnerSession';
 
+export type RestartDecision = 'available' | 'deferred' | 'unverified' | 'blocked' | 'unavailable';
+
+export function restartDecision(control: Pick<RunnerSession['control'],
+  'snapshot' | 'authenticatedConnection' | 'observationFresh' | 'work' | 'config' | 'recovery' | 'detachments'>,
+  ready: boolean, held: boolean): RestartDecision {
+  const { snapshot, config, recovery, detachments } = control;
+  const evidence = control.work.restartEvidence;
+  const { observation } = snapshot;
+  if (!control.authenticatedConnection || !control.observationFresh || !observation || snapshot.deliveryIncomplete
+    || evidence === 'unverified' || config.uncertain || recovery.adoptionUnresolved
+    || recovery.code === 'RECOVERY_SAVE_FAILED' || detachments.unsettled) return 'unverified';
+  if (held) return 'blocked';
+  if (ready) return 'available';
+  const { execution, attention } = observation;
+  if (evidence === 'attention' || attention.termination_confirmation_active
+    || attention.restart_confirmation_required || attention.foreground_interaction_active
+    || attention.account_setup_required || attention.suspension_status !== 'inactive') return 'blocked';
+  if (execution.owned_execution_alive || evidence === 'running') return 'deferred';
+  return 'blocked';
+}
+
 type RestorationSuccess = 'context-restored';
 export type RestartProblem = { state: 'failed' | 'unconfirmed' | 'restoration-failed' | 'restoration-uncertain'; detail: HubText };
 export type RestartOutcome = 'pending' | 'restarted' | 'removed' | RestorationSuccess
@@ -10,6 +31,8 @@ export type RestartOutcome = 'pending' | 'restarted' | 'removed' | RestorationSu
 export type RestartTarget = Readonly<{
   id: string;
   name: string;
+  problem?: RestartProblem;
+  reserve?: () => void;
   ready: () => boolean;
   revalidation?: () => string;
   restart: (blocked: () => void) => Promise<RestartOutcome>;
@@ -59,7 +82,13 @@ export class RunnerRestarts {
     for (const target of targets) {
       if (seen.has(target.id)) continue;
       seen.add(target.id);
-      additions.push({ id: target.id, target, name: target.name, state: 'pending' });
+      if (target.problem) {
+        additions.push({ id: target.id, name: target.name, state: target.problem.state,
+          detail: immutableDetail(target.problem.detail) });
+      } else {
+        target.reserve?.();
+        additions.push({ id: target.id, target, name: target.name, state: 'pending' });
+      }
     }
     if (!additions.length) return false;
     if (additionalOnly) {
@@ -133,6 +162,55 @@ export class RunnerRestarts {
   dispose() { this.disposed = true; this.items.forEach(item => { item.target = undefined; }); }
 }
 
+type RestartSession = Pick<RunnerSession, 'actions' | 'restartObservation' | 'view'> & {
+  readonly control: Pick<RunnerSession['control'], 'authenticatedConnection'>;
+};
+
+export function sessionRestartTarget(id: string, session: RestartSession, owns: () => boolean,
+  verify: (blocked: () => void) => Promise<boolean>, replace: () => Promise<RestartOutcome>,
+  pooled?: { reusable(): boolean; reserve(): void; release(): void }): RestartTarget {
+  const connection = JSON.stringify(session.control.authenticatedConnection);
+  const current = () => connection === JSON.stringify(session.control.authenticatedConnection);
+  const decision = (): RestartDecision => {
+    if (!current()) return 'unverified';
+    const state = session.actions.restart;
+    return state === 'available' && pooled && !pooled.reusable() ? 'blocked' : state;
+  };
+  const initial = decision();
+  const admitted = initial === 'available' || initial === 'deferred';
+  const problem: RestartProblem = { state: 'unconfirmed', detail: msg('restart.unavailable') };
+  const unconfirmed = () => {
+    pooled?.release();
+    return problem;
+  };
+  return { id, name: session.view.name || 'Runner',
+    problem: admitted ? undefined : problem, reserve: pooled?.reserve,
+    ready: () => !owns() || decision() !== 'deferred',
+    revalidation: () => JSON.stringify([owns(), current(), session.restartObservation]),
+    restart: async blocked => {
+      if (!owns()) return 'removed';
+      if (!admitted) return unconfirmed();
+      const check = () => {
+        if (!owns()) return 'removed';
+        const state = decision();
+        if (state === 'deferred') { blocked(); return 'pending'; }
+        if (state !== 'available') return unconfirmed();
+      };
+      const before = check();
+      if (before) return before;
+      let verified = false;
+      let interrupted = false;
+      try { verified = await verify(() => { interrupted = true; blocked(); }); }
+      catch { return owns() ? unconfirmed() : 'removed'; }
+      const after = check();
+      if (after) return after;
+      // A release can arrive after the exact idle check but before its promise resumes.
+      if (!verified) return interrupted ? 'pending' : unconfirmed();
+      return replace();
+    },
+  };
+}
+
 // Bind the restart queue to visible tabs and the pool's independent spare targets.
 export class RunnerSessionRestarts {
   private readonly queue: RunnerRestarts;
@@ -168,9 +246,8 @@ export class RunnerSessionRestarts {
     const reserved = this.queue.state(id);
     if (reserved === 'pending' || reserved === 'running') return reserved;
     const session = this.sessions.get(id);
-    if (!session || session.view.closing || session.recoveringCrash || session.showRecover
-      || !['starting', 'running'].includes(session.view.status)) return undefined;
-    return session.restartReady ? 'ready' : 'deferred';
+    const decision = session?.actions.restart;
+    return decision === 'available' ? 'ready' : decision;
   }
   restart(id: string) {
     const session = this.sessions.get(id);
@@ -182,29 +259,10 @@ export class RunnerSessionRestarts {
 
   private restartTarget(id: string, session: RunnerSession): RestartTarget {
     const owns = () => !this.disposed() && this.sessions.get(id) === session;
-    const unavailable = () => ['failed', 'exited'].includes(session.view.status)
-      || session.control.snapshot.state === 'disconnected';
-    return { id, name: session.view.name || 'Runner',
-      ready: () => !owns() || session.restartReady || unavailable(),
-      revalidation: () => JSON.stringify([owns(), session.restartObservation]),
-      restart: async blocked => {
-        const unconfirmed: RestartProblem = { state: 'unconfirmed', detail: msg('restart.unavailable') };
-        if (!owns()) return 'removed';
-        if (unavailable()) return unconfirmed;
-        let verified = false;
-        try { verified = await session.verifyRestart(blocked); } catch { /* Uncertain release defers an owned restart. */ }
-        if (!owns()) return 'removed';
-        if (unavailable()) return unconfirmed;
-        if (!verified) return 'pending';
-        if (!session.restartReady) { blocked(); return 'pending'; }
-        await session.control.recovery.refreshConnected();
-        if (!owns()) return 'removed';
-        if (unavailable()) return unconfirmed;
-        if (!session.restartReady || session.control.recovery.code === 'RECOVERY_SAVE_FAILED') {
-          blocked();
-          return 'pending';
-        }
-        return this.replacement.replace(id, session);
-      } };
+    return sessionRestartTarget(id, session, owns, async blocked => {
+      if (!await session.verifyRestart(blocked) || !owns() || !session.restartReady) return false;
+      await session.control.recovery.refreshConnected();
+      return true;
+    }, () => this.replacement.replace(id, session));
   }
 }

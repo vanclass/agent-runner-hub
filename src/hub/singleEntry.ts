@@ -80,7 +80,7 @@ export class SingleEntry {
   }
   private readonly receipts = new Map<SubmissionReceipt, EntryReceipt>();
   constructor(private readonly list: () => readonly RunnerSession[],
-    private readonly create: (location: string, token: symbol, provider?: string, mode?: RunMode, executionMode?: string) => {
+    private readonly create: (location: string, token: symbol, provider?: string, mode?: RunMode, executionMode?: string, command?: boolean) => {
       session: RunnerSession; launched: Promise<void>; settlePlacement?: (verifiedMode?: string) => void;
     },
     private readonly changed: (durable?: boolean) => void, defaults: SingleEntryDefaults = {},
@@ -105,13 +105,10 @@ export class SingleEntry {
         && (!defaults.runMode || this.affiliation(candidate.view.id) !== defaults.runMode)) continue;
       try { await candidate.control.fresh(true); } catch { continue; }
       const { control } = candidate;
-      const { observation, activity } = control.snapshot;
-      if (!control.observationFresh || !observation || candidate.foregroundInteraction
-        || control.commands.sending || control.commands.unresolved || control.brief.busy || control.brief.blocked
-        || provider && control.config.observedAgentId !== provider || mode && observation.run_mode !== mode) continue;
-      // Untargeted commands keep the idle allocation policy without requiring fresh-work admission.
-      if (command ? activity !== 'idle' : observation.execution.fresh_work_eligible !== true) {
-        if (!command) blocked ||= control.freshWorkBlock;
+      if (provider && control.config.observedAgentId !== provider || mode && control.snapshot.observation?.run_mode !== mode)
+        continue;
+      if (!candidate.actions.reuse(command)) {
+        if (!command) blocked ||= candidate.actions.freshWork.reason;
         continue;
       }
       if (!candidate.reserve(token)) continue;
@@ -119,7 +116,7 @@ export class SingleEntry {
     }
     if (!location) throw new HubError(blocked || msg('runtime.entry.noEligible'));
     const placement = runModes.find(candidate => candidate === mode);
-    return { ...this.create(location, token, provider, placement, mode), reused: false };
+    return { ...this.create(location, token, provider, placement, mode, command), reused: false };
   }
   get allocationPolicy() { return this.defaults.allocationPolicy ?? 'always-new'; }
 
@@ -235,7 +232,7 @@ export class SingleEntry {
         || control.snapshot.state === 'connecting' && control.observationFailed ? false
         : control.snapshot.state === 'ready' ? true : undefined);
       if (!ready) throw new HubError(msg('runtime.control.unavailable'));
-      const connection = control.snapshot.presentationGeneration;
+      const connection = control.authenticatedConnection;
       verifiedMode = control.snapshot.observation?.run_mode;
       if (!submission.command) {
         configuring = true;
@@ -249,7 +246,6 @@ export class SingleEntry {
       this.receipts.set(receipt, { submission, session });
       this.detail = submissionOutcome(session.control, receipt, session.view.name).detail;
       this.observe(candidate => candidate === session);
-      if (this.receipts.has(receipt) && !selection?.ownsPendingReferences) session.release(token);
     } catch (reason) {
       this.settle(submission, session, false, !configuring, true);
       const detail = errorText(reason);
@@ -318,16 +314,16 @@ export class SingleEntry {
   }
 
   private async dispatch(submission: EntrySubmission, session: RunnerSession, reused: boolean,
-    connection: number | undefined) {
+    connection: RunnerSession['control']['authenticatedConnection']) {
     const { text, command, brief, token, selection, completionUrl } = submission;
     const { control } = session;
     if (session.foregroundInteraction || !session.ownsAssignment(token)
-      || control.snapshot.presentationGeneration !== connection)
+      || !connection || !same(connection, control.authenticatedConnection))
       throw new HubError(msg('runtime.entry.inputUnsettled'));
     if (command) {
       if (reused && isWorkDeliveryCommand(text)) await session.references.verifyAssignment();
       if (!session.ownsAssignment(token) || session.foregroundInteraction
-        || connection !== control.snapshot.presentationGeneration)
+        || !same(connection, control.authenticatedConnection))
         throw new HubError(msg('runtime.entry.inputUnsettled'));
       if (completionUrl) session.setWorkCompletionUrl(completionUrl);
       session.quick.restoration.finish();
@@ -339,7 +335,8 @@ export class SingleEntry {
     const mode = control.snapshot.observation?.run_mode;
     const verify = () => {
       if (!session.ownsAssignment(token, attachments.deliveryLease) || session.foregroundInteraction
-        || control.snapshot.presentationGeneration !== connection
+        || !same(connection, control.authenticatedConnection)
+        || session.actions.freshWork.state !== 'available'
         || control.config.providerRevision !== providerRevision || control.snapshot.observation?.run_mode !== mode)
         throw new HubError(msg('runtime.session.ownershipChanged'));
       this.assertSettings(submission, session);

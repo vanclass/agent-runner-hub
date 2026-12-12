@@ -226,9 +226,16 @@ export function quickSettings(runnerRoot, entryOnly = false) {
         await choose(locationChoices, directRoot);
         await hub.dom.changeValue('.quick-popover input', 'hub-relative-root-validation');
         await hub.dom.click('.quick-popover button[type="submit"]');
-        await hub.wait(() => browser.execute(() => !!document.querySelector('.quick-feedback[role="status"]')),
-          'Runner did not present its invalid-root rejection');
-        const rejectedRoot = await hub.observations.snapshot(connection);
+        let rejectedRoot;
+        await hub.wait(async () => {
+          rejectedRoot = await hub.observations.snapshot(connection);
+          const plan = rejectedRoot.features.results.findLast(r => r.operation === 'session_config.plan');
+          if (plan?.state !== 'rejected' || plan.reply?.plan_status !== 'invalid'
+            || plan.reply.desired?.root !== 'hub-relative-root-validation') return false;
+          const disposition = plan.reply.presentation_disposition ?? plan.presentation_disposition;
+          return disposition === 'runner_published' || disposition === 'silent'
+            || browser.execute(() => !!document.querySelector('.runner-output-diagnostic'));
+        }, 'Runner did not present its invalid-root rejection');
         assert.equal(rejectedRoot.observation.context_location.kind, 'target');
         assert.ok(rejectedRoot.features.results.some(r => r.operation === 'session_config.plan' && r.state === 'rejected'
           && r.reply?.plan_status === 'invalid'), 'Runner must reject the invalid directory through its plan owner');

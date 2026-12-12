@@ -117,7 +117,8 @@ export interface WorkTransport {
   submit(session: string, request: WorkRequest): Promise<FeatureAdmission>;
 }
 const settled = (r: FeatureResult) => ['accepted', 'rejected', 'failure', 'outcome-unknown', 'not-sent'].includes(r.state);
-const rejectedBeforeWork = (r?: FeatureResult) => r?.state === 'rejected'
+const rejectedBeforeWork = (r?: FeatureResult) => (r?.state === 'rejected'
+  || r?.state === 'failure' && r.admission === 'rejected')
   && (r.reply == null || record(r.reply) && r.reply.work == null);
 const positive = (v: unknown): v is number => Number.isSafeInteger(v) && Number(v) > 0;
 function validIdentity(v: Record<string, unknown>) {
@@ -315,6 +316,7 @@ export class RunnerWork {
     this.inventoryDirty = false;
     this.afterEventId = 0;
     const revision = this.coverageRevision;
+    this.inventoryVerified = false;
     this.inventory = this.readInventory(revision).finally(() => {
       this.inventory = undefined;
       this.changed();
@@ -323,6 +325,8 @@ export class RunnerWork {
   }
   private async readInventory(revision: number) {
     do {
+      // Only a correlated complete page can clear this, including after a lost native admission.
+      this.discoveryFailed = true;
       await this.request({ operation: 'work.list', api_version: 1,
         after_event_id: this.afterEventId, limit: this.capability!.max_page_size! });
       if (this.discoveryFailed) throw new HubError(msg('work.unavailable'));
@@ -350,6 +354,24 @@ export class RunnerWork {
   setViewed(viewed: boolean) {
     this.viewed = viewed;
     if (viewed && this.unread) { this.unread = false; this.changed(); }
+  }
+  get restartEvidence() {
+    if (this.closed || this.inventoryUnverified || this.discoveryFailed
+      || !this.discoverySupported || !this.coverage || !this.inventoryVerified) return 'unverified';
+    // A newer terminal record must not hide another attempt whose outcome is unknown.
+    let running = false, attention = false;
+    for (const attempt of this.attempts) {
+      if (attempt.notSent || rejectedBeforeWork(attempt.submission)) continue;
+      const work = attempt.work;
+      if (attempt.uncertain || !work || work.state === 'unknown' || work.outcome === 'unknown'
+        || work.admission === 'unknown') return 'unverified';
+      if (work.terminal) continue;
+      if (work.state === 'suspended' || work.state === 'incomplete') attention = true;
+      else if (work.admission === 'admitted' && !isInputAttempt(attempt)) running = true;
+      else return 'unverified';
+    }
+    if (running) return attention ? 'unverified' : 'running';
+    return attention || this.activity === 'attention' ? 'attention' : 'settled';
   }
   get blocked() {
     return this.inventoryUnverified || this.hasUnresolvedAttempts;

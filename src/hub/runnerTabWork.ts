@@ -62,23 +62,21 @@ export async function detachTabWork(session: RunnerSession, inspection: DetachIn
   }), notice);
 }
 
-export function tabWorkActions(session?: RunnerSession) {
-  if (!session || session.view.status !== 'running' || session.view.closing) return;
-  const { control } = session;
+export function projectTabWork(control: Pick<RunnerSession['control'], 'snapshot' | 'authenticatedConnection'
+  | 'commands' | 'taskTabActionPending' | 'recovery'>,
+  command: RunnerSession['control']['tabCommand'], submitting: boolean, recoveryIdle: boolean, autoResumeInteraction: boolean) {
   const { observation } = control.snapshot;
+  const enabled = (action: TabWorkAction) => command(commands[action]).state === 'available';
+  const taskFree = !control.taskTabActionPending && !submitting;
   return {
-    run: observation?.run_mode === 'issue-run' && !!control.authenticatedConnection
-      && control.commands.canRunTyped && control.canRunTabCommand(commands.run),
-    interrupt: control.canRunTabCommand(commands.interrupt),
-    resume: control.canRunTabCommand(commands.resume),
-    finalize: !!control.authenticatedConnection && !control.taskTabActionPending && !session.view.submitting
-      && observation?.run_mode === 'task-run' && control.snapshot.activity === 'suspended'
-      && control.canRunTabCommand(commands.finalize),
-    settle: !control.taskTabActionPending && !session.view.submitting && control.recoveryIdle
-      ? control.recovery.lastDetachedTask : undefined,
-    configure: control.canRunTabCommand(commands.configure) && observation?.account_exhaustion === true && autoResumeOff(observation)
-      && session.quick.confirmation.autoResumeInteractionAvailable,
-    cancel: control.canRunTabCommand(commands.cancel) && observation?.auto_resume?.enabled === true,
+    run: !!control.authenticatedConnection && control.commands.canRunTyped && enabled('run'),
+    interrupt: enabled('interrupt'),
+    resume: enabled('resume'),
+    finalize: !!control.authenticatedConnection && taskFree && enabled('finalize'),
+    settle: taskFree && recoveryIdle ? control.recovery.lastDetachedTask : undefined,
+    configure: enabled('configure') && observation?.account_exhaustion === true && autoResumeOff(observation)
+      && autoResumeInteraction,
+    cancel: enabled('cancel') && observation?.auto_resume?.enabled === true,
   };
 }
 
@@ -88,7 +86,7 @@ export function interruptContext(session: RunnerSession) {
   const identity = work && !work.terminal && work.work_id
     ? [work.run_mode, work.work_id, work.execution_id] : undefined;
   const interpreter = snapshot.observation?.issue_run_execution?.interpreter;
-  return JSON.stringify([control.sessionId, snapshot.features?.generation, snapshot.subscription,
+  return JSON.stringify([control.sessionId, snapshot.features?.generation, snapshot.subscription, control.authenticatedConnection,
     snapshot.observation?.run_mode, snapshot.observation?.execution,
     identity ?? interpreter ?? snapshot.observationSerial]);
 }
@@ -104,7 +102,7 @@ export function presentTabSettlement({ presentation, quick }: RunnerSession, sou
 
 export async function runTabFinalize(session: RunnerSession, connection: AuthenticatedRunnerConnection, ownsTab: () => boolean) {
   const { control } = session;
-  if (!ownsTab() || !same(connection, control.authenticatedConnection) || !tabWorkActions(session)?.finalize) return;
+  if (!ownsTab() || !same(connection, control.authenticatedConnection) || !session.actions.work?.finalize) return;
   const finish = control.beginTaskTabAction();
   if (!finish) return;
   try {
@@ -113,19 +111,20 @@ export async function runTabFinalize(session: RunnerSession, connection: Authent
 }
 
 export async function runTabWork(session: RunnerSession, action: TabWorkAction) {
+  if (action !== 'finalize' && !session.actions.work?.[action]) return;
   if (action === 'configure') return session.quick.confirmation.configureAutoResume();
   const { control, quick } = session;
   const generation = control.snapshot.features?.generation;
   try {
     if (action === 'run') {
-      if (!tabWorkActions(session)?.run) return;
       const pending = control.commands.runTyped('');
       const attempt = await pending;
       await control.when(() => attempt.settlement);
       session.presentSubmission(attempt);
       return quick.feedback.showCommandDetail('');
     }
-    const attempt = await control.commands.command(commands[action]);
+    const attempt = await control.commands.command(commands[action], () => action === 'finalize'
+      ? session.actions.command(commands.finalize).state === 'available' : !!session.actions.work?.[action]);
     if (attempt.state === 'pending') {
       const timeout = action === 'finalize' ? undefined : controlTiming.completionMs;
       await control.when(() => attempt.state !== 'pending' || undefined, timeout);

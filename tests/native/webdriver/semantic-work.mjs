@@ -41,6 +41,8 @@ export async function awaitActiveReservation(hub, connection, timeout) {
     const mounted = (await mountedRunner(hub.browser, 'state'))?.work;
     samples.add(JSON.stringify({ mode: observation?.run_mode, application, issueStatus, alive,
       lifecycle: observation?.execution.lifecycle_state, work: work && [work.id, work.state, work.phase, work.code],
+      initiation: features.results.filter(r => ['brief.stage', 'run.invoke'].includes(r.operation))
+        .map(r => [r.operation, r.state, r.phase, r.code, r.reply?.code]),
       mounted: mounted && [mounted.state, mounted.terminal, mounted.outcome, mounted.code] }));
     if (['rejected', 'failure'].includes(work?.state) || mounted?.terminal && !alive && issueStatus !== 'running'
       && work && mounted.submission_request_id === work.id)

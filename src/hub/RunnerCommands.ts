@@ -83,12 +83,13 @@ export class RunnerCommands {
       });
   }
 
-  tabCommandAvailable(text: string) {
-    if (text === '/auto-resume' || text === '/auto-resume off') {
-      return flattenCommands(this.connection.snapshot.observation?.commands ?? [])
-        .some(command => command.id === 'auto_resume' && command.visible && command.enabled);
-    }
-    return commandNamed(this.connection.snapshot, text)?.enabled === true;
+  tabCommand(text: string) {
+    const { snapshot } = this.connection;
+    const commands = flattenCommands(snapshot.observation?.commands ?? []);
+    const exact = commands.find(command => command.text === text);
+    if (exact || text !== '/auto-resume' && text !== '/auto-resume off') return exact?.visible ? exact : undefined;
+    return commands
+      .find(command => command.id === 'auto_resume' && command.visible);
   }
 
   private commandSession() {
@@ -110,13 +111,13 @@ export class RunnerCommands {
     // Runner applies the live Run gate, including its fresh IssueRun text admission.
     return this.typedRun.submit({ session, generation: features.generation }, text);
   }
-  async command(text: string) {
+  async command(text: string, stillAvailable?: () => boolean) {
     const id = this.commandSession();
     const generation = this.connection.snapshot.features?.generation;
     const connection = this.connection.snapshot.presentationGeneration;
     return this.commandAdmissions.enqueue(() => {
       if (this.commandSession() !== id || generation !== this.connection.snapshot.features?.generation
-        || connection !== this.connection.snapshot.presentationGeneration)
+        || connection !== this.connection.snapshot.presentationGeneration || stillAvailable && !stillAvailable())
         throw new HubError(msg('runtime.session.ownershipChanged'));
       return this.admitCommand(id, generation, text);
     });

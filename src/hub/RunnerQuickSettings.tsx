@@ -19,7 +19,8 @@ export function RunnerQuickSettings({ session }: { session: RunnerSession }) {
   return <QuickSettings catalog={config.quickSettingsCatalog} installationRoot={session.installationRoot}
     avatarPreview={session.tabView} selection={{ ...settings, provider: config.observedAgentId }}
     reserved={reserved} effective={observation?.selection} locationLabel={locationLabel}
-    busy={pending} unavailable={!quick.available} blocked={() => config.uncertain ? t('config.receiptUnknown') : undefined}
+    busy={pending} unavailable={!session.actions.quickSettings}
+    blocked={key => tr(session.actions.setting(key).reason) || undefined}
     onChange={change => {
       if ('provider' in change) {
         if (change.provider !== undefined) void quick.selectProvider(change.provider);

@@ -266,7 +266,9 @@ test('pool retains a prepared process when provider matching or reservation refu
     const owner = window.__spares, location = '/fixture/install';
     const other = owner.allocation.allocate({ location, provider: 'claude', token: Symbol() });
     await other.launched;
-    const source = owner.pool.optionsSource, reserve = source.reserve;
+    let source;
+    owner.pool.forEachSession(session => { if (session.control.sessionId === 'pty-1') source = session; });
+    const reserve = source.reserve;
     source.reserve = () => false;
     const refused = owner.allocation.allocate({ location, provider: 'codex', token: Symbol() });
     await refused.launched;

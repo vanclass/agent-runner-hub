@@ -4,6 +4,26 @@ import { test, expect, useRunnerTestSettings, transport, configure, createPrepar
 
 useRunnerTestSettings();
 
+test('Idle unknown Work cannot schedule restart and exact not_started restores Restart', async ({ page }) => {
+  const id = await setup(page, 1, { workMode: 'dispatch' });
+  await draft(page).fill('First instruction');
+  await draft(page).press('Enter');
+  await expect.poll(() => page.evaluate(id => window.__nativeFixture.sessions.get(id).feature.work?.state, id)).toBe('dispatching');
+  const publish = changes => page.evaluate(({ id, changes }) => {
+    const f = window.__nativeFixture, feature = f.sessions.get(id).feature;
+    const work = { ...feature.work, ...changes, event_id: feature.work.event_id + 1 };
+    feature.work = work;
+    feature.observations.set(work.observation_id, work);
+    f.notify(id, 'work.changed', { change: 'updated', work });
+  }, { id, changes });
+  await publish({ admission: 'admitted', state: 'unknown', outcome: 'unknown' });
+  const menu = await openTabMenu(row(page));
+  await expect(menu).toBeVisible();
+  await expect(menu.locator('[data-context-item="deferred"], [data-context-item="ready"]')).toHaveCount(0);
+  await publish({ terminal: true, state: 'failed', outcome: 'failed', result: { execution_outcome: 'not_started' } });
+  await expect(menu.locator('[data-context-item="ready"]')).toBeVisible();
+});
+
 const row = (page, index = 0) => page.locator('.runner-row').nth(index);
 
 const commandLog = page => page.evaluate(() => window.__nativeFixture.commands);
@@ -41,14 +61,14 @@ async function advertiseRun(page, options = {}) {
   }, options);
 }
 
-test('Runner tab menu offers Run only for an enabled, visible typed Issue Run command', async ({ page }) => {
+test('Runner tab menu follows visible enabled Run with a typed transport independently of mode', async ({ page }) => {
   await setup(page, 1, { brief: 'unsupported' });
   for (const options of [{ mode: 'task-run' }, { mode: 'direct-run' }, { mode: 'subagent-run' },
     { enabled: false }, { visible: false }, { capability: false }, {}]) {
     await advertiseRun(page, options);
     const menu = await openTabMenu(row(page));
     await expect(menu).toBeVisible();
-    await expect(menu.getByRole('menuitem', { name: 'Run', exact: true })).toHaveCount(Object.keys(options).length ? 0 : 1);
+    await expect(menu.getByRole('menuitem', { name: 'Run', exact: true })).toHaveCount(options.visible === false || options.enabled === false || options.capability === false ? 0 : 1);
     await row(page).locator('.nav-row').click();
   }
 });

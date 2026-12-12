@@ -80,11 +80,14 @@ test('Runner keyboard submission follows a confirmed same-session IssueRun chang
   });
   await expect(mode).toHaveText('Task Run');
   await input(page).press('Control+Enter');
-  await feedback(page, true, 'brief.pending');
+  await expect(input(page)).toHaveValue(body);
+  expect(await page.evaluate(() => window.__nativeFixture.sessions.get('pty-1').run.requests)).toEqual([]);
+  await page.evaluate(() => window.__nativeFixture.publish('pty-1'));
   await expect(mode).toHaveText('Issue Run');
+  await input(page).press('Control+Enter');
+  await feedback(page, true, 'brief.pending');
   await expect(input(page)).toHaveAccessibleName('Brief');
-  expect(await page.evaluate(() => window.__nativeFixture.observationReads.slice(-1))).toEqual(['pty-1']);
-  expect(await page.evaluate(() => window.__nativeFixture.observationReads.length)).toBeGreaterThan(refreshCount);
+  expect(await page.evaluate(() => window.__nativeFixture.observationReads.length)).toBe(refreshCount);
   await expect(input(page)).toHaveValue('');
   await expect(page.locator('.attachment-chip')).toHaveCount(0);
   const instruction = '  Exact Discussion\n  body  ';

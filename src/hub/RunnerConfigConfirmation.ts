@@ -23,7 +23,7 @@ export class RunnerConfigConfirmation {
   constructor(private readonly control: Pick<QuickConfigSession, 'snapshot' | 'config' | 'commands' | 'interactions'
     | 'observationFresh' | 'fresh' | 'when'>, private readonly selections: QuickConfigSelections,
     private readonly feedback: QuickConfigFeedback,
-    private readonly selectionBlocked: () => HubText, private readonly finishRestoration: () => void,
+    private readonly selectionBlocked: (target?: boolean) => HubText, private readonly finishRestoration: () => void,
     private readonly rejectBeforeDispatch: (detail: HubText) => void) {}
 
   get hasContinuation() { return !!this.continuation; }
@@ -63,7 +63,7 @@ export class RunnerConfigConfirmation {
   }
 
   get releaseTargetBlocked(): HubText {
-    return this.targetUnset ? '' : this.interactionBlocked();
+    return this.targetUnset ? '' : this.selectionBlocked(true) || this.interactionBlocked();
   }
 
   async releaseTarget() {

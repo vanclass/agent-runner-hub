@@ -5,7 +5,7 @@ import type { RunnerSession } from './RunnerSession';
 import { controlTiming } from './runnerControlTransport';
 import { idleReason } from './singleEntry';
 import type { RunnerInstallation } from './runnerInstallation';
-import type { RestartTarget } from './RunnerRestarts';
+import { sessionRestartTarget, type RestartTarget } from './RunnerRestarts';
 
 type Installation = Readonly<RunnerInstallation>;
 type PoolState = 'opening' | 'preparing' | 'pooled' | 'acquiring'
@@ -331,22 +331,13 @@ export class RunnerPool {
     for (const member of this.members.values()) {
       if (member.restartPending || !['opening', 'preparing', 'pooled'].includes(member.state)) continue;
       const { session } = member;
-      member.restartPending = true;
       const owns = () => this.owns(member) && ['opening', 'preparing', 'pooled'].includes(member.state);
-      const ready = () => member.state === 'pooled' && session.restartReady && session.reusableIdle;
-      targets.push({ id: 'pool:' + member.id, name: session.view.name || 'Runner',
-        ready: () => !owns() || ready(),
-        revalidation: () => JSON.stringify([owns(), member.state, session.restartObservation]),
-        restart: async blocked => {
-          if (!owns()) return 'removed';
-          let verified = false;
-          try { verified = await session.verifyReusable(blocked); } catch { /* Uncertain release defers an owned restart. */ }
-          if (!owns()) return 'removed';
-          if (!verified) return 'pending';
-          if (!ready()) { blocked(); return 'pending'; }
-          return this.restart(member);
-        },
-      });
+      targets.push(sessionRestartTarget('pool:' + member.id, session, owns,
+        blocked => session.verifyReusable(blocked), () => this.restart(member), {
+          reserve: () => { member.restartPending = true; },
+          reusable: () => member.state === 'pooled' && session.reusableIdle,
+          release: () => { member.restartPending = false; this.schedule(); },
+        }));
     }
     return targets;
   }

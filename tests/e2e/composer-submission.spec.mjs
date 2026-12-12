@@ -177,7 +177,7 @@ async function holdStartup(page) {
     bridge.invoke = (command, args) => command === 'pty_open'
       ? new Promise((resolve, reject) => {
           bridge.invoke = invoke;
-          window.__releaseTabStartup = () => invoke(command, args).then(resolve, reject);
+          window.__releaseTabStartup = () => invoke(command, args).then(id => { resolve(id); return id; }, reject);
         })
       : invoke(command, args);
   });
@@ -285,7 +285,7 @@ test('Runner startup resolves typed Run from the authenticated destination mode'
 });
 
 test('closing a starting Runner cancels its queued delivery', async ({ page }) => {
-  await transport(page, undefined, { work: true, auto: true });
+  await transport(page, undefined, { work: true, auto: true, pendingStartups: ['pty-1', 'pty-2'] });
   await configure(page);
   const input = await holdStartup(page);
   await input.fill('/help'); await input.press('Enter');
@@ -293,8 +293,8 @@ test('closing a starting Runner cancels its queued delivery', async ({ page }) =
   await page.locator('.tab-close-confirm').click();
   await page.getByRole('button', { name: 'New Runner', exact: true }).click();
   await input.fill('new tab draft');
-  await page.evaluate(() => window.__releaseTabStartup());
-  await expect.poll(() => page.evaluate(() => window.__nativeFixture.closed)).toContain('pty-3');
+  const retired = await page.evaluate(() => window.__releaseTabStartup());
+  await expect.poll(() => page.evaluate(() => window.__nativeFixture.closed)).toContain(retired);
   expect(await page.evaluate(() => window.__nativeFixture.commands)).toEqual([]);
   await expect(input).toHaveValue('new tab draft');
 });
@@ -329,7 +329,7 @@ for (const single of [false, true]) test(`queued drafts stay editable in ${singl
   await page.evaluate(() => window.__releaseFirstInstruction());
   await expect.poll(trace).toEqual([first, second]);
   if (single) await expect(page.getByText(/admission rejected: FIXTURE_REJECTED/).first()).toBeVisible();
-  else await expect(page.locator('.runner-output-diagnostic')).toContainText('FIXTURE_REJECTED');
+  else await expect(page.locator('.runner-output-diagnostic').filter({ hasText: 'FIXTURE_REJECTED' })).toHaveCount(2);
   await expect(input).toHaveValue('new unsent draft');
 });
 

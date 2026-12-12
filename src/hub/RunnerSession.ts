@@ -17,7 +17,8 @@ import { RunnerTabSubmission } from './RunnerTabSubmission';
 import type { RunnerTabRecord } from './RunnerWorkspace';
 import type { StatusIncident } from './RunnerStatusNotifications';
 import { recoveryDetail } from './RunnerRecovery';
-import type { RestartProblem } from './RunnerRestarts';
+import { projectTabWork } from './runnerTabWork';
+import { restartDecision, type RestartDecision, type RestartProblem } from './RunnerRestarts';
 import type { RunnerInstallation } from './runnerInstallation';
 import { same } from './runnerConfigContract';
 import { RunnerTabIdentity } from './RunnerTabIdentity';
@@ -84,7 +85,8 @@ export class RunnerSession {
     return this.process.running && this.view.status === 'running' && !this.view.closing && !this.control.connectionFailed;
   }
   get canRetryTermination() { return !!this.pty && !this.terminationSettled; }
-  get canRecover() {
+  get canRecover() { return this.actions.recover; }
+  private get recoveryAvailable() {
     return this.showRecover && (this.terminationSettled || !!this.pty)
       && !this.recoveringCrash && !this.restoration.capturingFailure && (!this.view.closing || !!this.terminationIssue);
   }
@@ -92,7 +94,7 @@ export class RunnerSession {
     return !!this.tabRecord && (this.view.status === 'failed' ||
       this.view.status === 'running' && this.control.connectionFailed);
   }
-  get canCompose() { return this.submission.canCompose; }
+  get canCompose() { return this.actions.compose; }
   private retainConnectionFailure() {
     if (!this.tabRecord || !this.control.connectionFailed || this.view.status !== 'running') return;
     const notifications = this.presentation.notifications;
@@ -195,16 +197,58 @@ export class RunnerSession {
       ...(saved ? { recovery: saved } : {}), ...(lastDetached ? { detachedRecovery: lastDetached } : {}) };
   }
   get reusableIdle() { return !this.view.closing && this.idleForClose; }
-  private get restartInventoryUnresolved() {
-    const inventory = this.control.work.progress;
-    return inventory?.operation === 'work.list' && inventory.state === 'outcome-unknown';
+  get actions() {
+    const session = this, { control, quick } = this;
+    return {
+      get restart() { return session.restartDecision; },
+      get recover() { return session.recoveryAvailable; },
+      get recoveryIdle() {
+        return !session.disposed && session.view.status === 'running' && !session.view.closing
+          && !session.view.submitting && !session.assignmentReserved && !control.config.uncertain
+          && !control.detachments.unsettled && control.recoveryIdle;
+      },
+      get assignment() { return session.assignmentDecision; },
+      get freshWork() { return control.freshWork; },
+      reuse(command: boolean) {
+        if (session.assignmentDecision !== 'available' || !control.observationFresh || session.foregroundInteraction)
+          return false;
+        return command ? control.snapshot.activity === 'idle' : control.freshWork.state === 'available';
+      },
+      get compose() { return session.submission.canCompose; },
+      get brief() {
+        return session.submission.canCompose && (control.snapshot.observation?.run_mode ?? session.requestedRunMode) === 'issue-run';
+      },
+      delivery(instruction: boolean) {
+        if (!session.canCompose || control.snapshot.state === 'disconnected') return 'unavailable' as const;
+        if (session.foregroundInteraction || instruction && (session.assignmentReserved || control.config.uncertain))
+          return 'blocked' as const;
+        if (session.view.status !== 'running' || !control.sessionId || control.snapshot.state !== 'ready'
+          || instruction && control.assignmentLocked) return 'pending' as const;
+        return 'available' as const;
+      },
+      get quickSettings() { return quick.available; },
+      setting: (key: import('./runnerConfigContract').SettingKey) => quick.setting(key),
+      command: (text: string) => control.tabCommand(text),
+      get work() {
+        if (session.disposed || session.view.status !== 'running' || session.view.closing) return;
+        return projectTabWork(control, this.command, !!session.view.submitting, this.recoveryIdle,
+          quick.confirmation.autoResumeInteractionAvailable);
+      },
+      get detachConnection() { return control.detachments.detachConnection; },
+      canDetach: (inspection: import('./RunnerDetach').DetachInspection) => control.detachments.canDetachInspected(inspection),
+    } as const;
   }
-  get restartReady() {
-    const activity = this.control.work.activity;
-    return !this.view.closing && activity !== 'unknown'
-      && (activity !== 'attention' || this.retainedWorkloadSettled)
-      && !this.restartInventoryUnresolved && this.safeIdle(true);
+  private get restartDecision(): RestartDecision {
+    const { control } = this;
+    if (this.disposed || this.view.closing || this.recoveringCrash || this.showRecover
+      || this.view.status !== 'running' || !this.process.running || !this.pty) return 'unavailable';
+    const held = control.work.restartEvidence === 'attention' && !this.retainedWorkloadSettled
+      || !!this.reservation || this.submissionUncertain || this.references.prepared
+      || !this.references.capable || this.restartConfigurationUnsettled || control.assignmentLocked
+      || control.snapshot.results.some(result => result.state === 'outcome-unknown');
+    return restartDecision(control, this.safeIdle(true), held);
   }
+  get restartReady() { return this.actions.restart === 'available'; }
   get restartObservation() {
     const { control } = this, { snapshot, work, recovery, config } = control;
     const { observation } = snapshot;
@@ -213,8 +257,8 @@ export class RunnerSession {
       snapshot.runnerSessionId, control.observationFresh, observation?.execution, observation?.attention,
       observation?.run_mode, observation?.target, this.retainedWorkloadSettled,
       this.input.canSubmit, this.submissionUncertain, control.pending, idleReason(this),
-      work.activity, work.blocked, this.restartInventoryUnresolved,
-      config.uncertain, this.restartConfigurationUnsettled,
+      work.activity, work.blocked, work.restartEvidence,
+      config.uncertain, config.reservationPending, this.restartConfigurationUnsettled,
       recovery.connectedReference, recovery.code === 'RECOVERY_SAVE_FAILED',
       this.references.capable, this.references.prepared]);
   }
@@ -333,6 +377,7 @@ export class RunnerSession {
     this.parsed = this.terminal.onWriteParsed(() => this.protocolChanged());
     this.submission = new RunnerTabSubmission(this.control, this.references, this.input, this.presentation,
       this.process, this.quick.restoration, {
+        delivery: instruction => this.actions.delivery(instruction),
         read: () => ({
           view: this.view, disposed: this.disposed, connected: this.connected,
           presentationTransferred: this.presentationTransferred,
@@ -353,14 +398,20 @@ export class RunnerSession {
   }
   get foregroundInteraction() { return this.submission.foregroundInteraction; }
   respondToTabTask(text: string) { this.submission.respondToTabTask(text); }
-  get assignmentAvailable() {
-    return !this.disposed && !this.view.closing && !this.reservation && !this.quick.restoration.active && !this.control.assignmentLocked
-      && !this.control.config.busy && !this.control.config.uncertain
-      && !this.quick.confirmation.interactionBusy
-      && !this.control.recovery.busy
-      && !this.control.work.blocked && !this.control.work.busy
-      && !this.view.submitting && !this.references.prepared
-      && !this.view.draft && this.view.status === 'running';
+  get assignmentAvailable() { return this.actions.assignment === 'available'; }
+  private get assignmentDecision() {
+    const { control, view } = this;
+    if (this.disposed || view.closing || this.recoveringCrash
+      || view.status !== 'running' && view.status !== 'starting') return 'unavailable';
+    if (this.reservation || control.assignmentLocked || this.quick.restoration.active
+      || control.config.busy || control.config.reservationPending || this.quick.confirmation.interactionBusy || control.recovery.busy
+      || control.work.busy || control.commands.sending || control.brief.busy || view.submitting
+      || control.snapshot.results.some(result => ['sending', 'queued', 'pending-interaction'].includes(result.state))) return 'pending';
+    if (control.config.uncertain || control.recovery.adoptionUnresolved || control.detachments.unsettled
+      || control.snapshot.deliveryIncomplete || this.submissionUncertain
+      || control.snapshot.results.some(result => result.state === 'outcome-unknown')) return 'unverified';
+    if (view.draft || this.references.prepared || control.work.blocked) return 'blocked';
+    return view.status === 'starting' ? 'starting' : 'available';
   }
   get assignmentReserved() { return !!this.reservation; }
   private canRestoreSelections() {
@@ -388,7 +439,7 @@ export class RunnerSession {
       || this.view.status !== 'running' || !control.observationFresh || !observation
       || this.reservation || this.submissionUncertain || this.view.submitting
       || !preserveDraft && (this.view.draft || this.failedDrafts.pending)
-      || control.pending || control.config.busy || control.config.uncertain || control.work.busy
+      || control.pending || control.config.busy || control.config.uncertain || control.config.reservationPending || control.work.busy
       || control.work.blocked && !(retained && control.work.activity === 'attention')
       || !this.references.capable || this.references.prepared) return false;
     if (this.restartConfigurationUnsettled) return false;
@@ -451,16 +502,13 @@ export class RunnerSession {
     const issueUserActionRequired = activity === 'attention' && !!observation
       && issueUserAction(undefined, observation) === 'required';
     const synchronizing = activity === 'unknown' && this.view.status === 'running' && deliveryIncomplete === true;
-    return { ...this.view, ...this.tabIdentity.display, activity, synchronizing, freshWorkBlock: this.control.freshWorkBlock,
+    return { ...this.view, ...this.tabIdentity.display, activity, synchronizing, freshWorkBlock: this.actions.freshWork.reason,
       issueRunActivityGroups, issueUserActionRequired, removalRisk: this.removalRisk,
       unreadCompletion: this.control.work.unread };
   }
   reserve(token: symbol) {
-    if (this.disposed || this.view.closing || this.reservation || this.quick.restoration.active || this.control.assignmentLocked
-      || this.control.config.busy || this.control.config.uncertain || this.quick.confirmation.interactionBusy
-      || this.control.recovery.busy
-      || this.control.work.blocked || this.control.work.busy
-      || this.view.submitting || this.view.draft || this.references.prepared) return false;
+    const state = this.actions.assignment;
+    if (state !== 'available' && state !== 'starting') return false;
     this.reservation = token;
     this.control.assignmentLocked = true;
     this.changed();
@@ -532,7 +580,10 @@ export class RunnerSession {
   setDraft(draft: string) { this.submission.setDraft(draft); }
   restoreFailedDraft() { this.submission.restoreFailedDraft(); }
   presentSubmission(receipt: SubmissionReceipt) { this.submission.presentSubmission(receipt); }
-  submit(briefRun = false) { return this.submission.submit(briefRun); }
+  submit(briefRun = false) {
+    if (briefRun && !this.actions.brief) return Promise.resolve();
+    return this.submission.submit(briefRun);
+  }
 
   showDiagnostic(text: HubText) {
     if (text && !this.disposed && !this.presentationTransferred) {

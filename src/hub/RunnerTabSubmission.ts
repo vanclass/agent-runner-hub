@@ -20,6 +20,7 @@ type SubmissionDestination = ReturnType<typeof submissionDestination>;
 type SubmissionView = Pick<RunnerView, 'status' | 'closing' | 'draft' | 'submitting' | 'detail' | 'name'>;
 
 type SubmissionHost = {
+  delivery(instruction: boolean): 'available' | 'pending' | 'blocked' | 'unavailable';
   read(): { view: SubmissionView; disposed: boolean; connected: boolean; presentationTransferred: boolean };
   patch(change: Partial<Pick<SubmissionView, 'draft' | 'submitting' | 'detail'>>): void;
   changed(): void;
@@ -128,9 +129,8 @@ export class RunnerTabSubmission {
   private async deliveryReady(instruction: boolean) {
     const { control } = this;
     const ready = await control.when(() => {
-      if (!this.canCompose || control.snapshot.state === 'disconnected' || this.foregroundInteraction) return false;
-      if (this.host.read().view.status === 'running' && control.sessionId && control.snapshot.state === 'ready'
-        && (!instruction || !control.assignmentLocked)) return true;
+      const state = this.host.delivery(instruction);
+      if (state !== 'pending') return state === 'available';
     });
     if (ready) return;
     throw new HubError(control.snapshot.detail || msg('runtime.session.inputUnavailable'));
@@ -218,13 +218,14 @@ export class RunnerTabSubmission {
     if (!selection) {
       receipt = await control.commands.submitCommand(text);
     } else {
-      const { observation, presentationGeneration } = control.snapshot;
+      const { observation } = control.snapshot;
+      const connection = control.authenticatedConnection;
       const context = destination ?? (observation && submissionDestination(observation));
       const prepare = brief || !this.deliversFollowup(observation) || selection.hasDraft;
       const deliver = () => submitInstruction(control, text, brief, selection, prepare, () => {
         const latest = control.snapshot.observation;
-        if (!this.canCompose || this.foregroundInteraction || control.assignmentLocked
-          || control.snapshot.presentationGeneration !== presentationGeneration
+        if (this.host.delivery(true) !== 'available'
+          || !same(connection, control.authenticatedConnection)
           || context && (!latest || !same(context, submissionDestination(latest))))
           throw new HubError(msg('runtime.session.ownershipChanged'));
         if (prepare && this.references.hasUncertainMutation)

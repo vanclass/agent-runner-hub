@@ -120,7 +120,7 @@ for (const operation of ['work.observe', 'work.status']) {
         const props = fiber.memoizedProps;
         if (props?.session || props?.entry) {
           window.__gapEntry = props.entry;
-          window.__gapSession = () => props.session ?? props.entry.active?.session;
+          window.__gapSession = () => props.session ?? props.entry.receipts.values().next().value?.session;
           break;
         }
       }
@@ -138,15 +138,12 @@ for (const operation of ['work.observe', 'work.status']) {
     await page.evaluate(async singleEntry => {
       const fixture = window.__nativeFixture, id = window.__gapControl.sessionId;
       const native = fixture.sessions.get(id);
-      Object.assign(native, { subscription: null, incomplete: true });
-      native.control.state = 'connecting';
-      await fixture.publish(id);
+      // The next snapshot has a new subscription. The missed event never reached the old one.
       const work = native.feature.work;
       const started = { ...work, state: 'active', admission: 'admitted', work_id: { kind: 'task', id: 'missed-start' },
         event_id: work.event_id + 1, started_event_id: work.event_id + 1 };
       native.feature.work = started;
       native.feature.observations.set(started.observation_id, started);
-      fixture.notify(id, 'work.changed', { work: started, change: 'updated' });
       if (singleEntry) native.feature.fault = 'crossed';
       else {
         const send = native.feature.submit.bind(native.feature);
@@ -174,9 +171,10 @@ for (const operation of ['work.observe', 'work.status']) {
     if (singleEntry) {
       await home(page);
       await expect.poll(reads).toEqual([expectedRead]);
-      await expect.poll(() => page.evaluate(() => window.__gapEntry.phase)).toBe('unknown');
-      await expect(draft).toHaveValue('retain original submission');
-      await expect(draft).toBeDisabled();
+      await expect.poll(() => page.evaluate(() => window.__gapControl.work.current.uncertain)).toBe(true);
+      await expect(draft).toHaveValue('');
+      await expect(draft).toBeEditable();
+      expect(await page.evaluate(() => window.__gapSession().assignmentReserved)).toBe(true);
       await page.evaluate(async () => {
         const control = window.__gapControl, fixture = window.__nativeFixture;
         if (!control.attachments.locked || control.work.hasConfirmedStart(control.work.current))
@@ -189,7 +187,7 @@ for (const operation of ['work.observe', 'work.status']) {
       });
     } else {
       await expect.poll(() => page.evaluate(() => window.__gapRead)).toEqual({ request: expectedRead, locked: true });
-      await expect(draft).toHaveValue('retain original submission');
+      await expect(draft).toHaveValue('');
       await page.evaluate(async () => {
         const { work } = window.__gapControl;
         const shared = work.refreshStatus();

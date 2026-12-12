@@ -447,7 +447,7 @@ test('reservation consent opens the canonical Account queue interaction', async 
   await page.getByRole('button', { name: 'Open Account reservation' }).click();
   await expect(page.getByText('Release context when the reserved account switches?')).toBeVisible();
   await page.getByRole('button', { name: 'Release context', exact: true }).click();
-  await expect(quickField(page, 'Account')).toHaveText('first');
+  await expect(quickField(page, 'Account')).toHaveAccessibleName('Account · first');
   await quickField(page, 'Account').click();
   await expect(page.getByRole('button', { name: 'second Reserved', exact: true })).toBeVisible();
   const commands = await page.evaluate(() => window.__nativeFixture.commands.map(item => item.command));

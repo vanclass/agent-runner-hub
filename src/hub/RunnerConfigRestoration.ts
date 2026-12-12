@@ -57,7 +57,8 @@ export class RunnerConfigRestoration {
     this.restoring = true;
     try {
       if (provider && provider !== config.observedAgentId
-        && (this.startupBlocked() || !await this.provider.change(provider))) return;
+        && (this.startupBlocked() || config.capability?.independent_quick_settings
+          && config.settingApplication('provider') !== 'immediate' || !await this.provider.change(provider))) return;
       if (!applicable() || !config.inspectionApplicable) return;
       const settings = config.settings;
       if (!settings || !isSessionProvider(config.observedAgentId)) return;
@@ -67,14 +68,17 @@ export class RunnerConfigRestoration {
         model: picks?.model === null || picks?.accountIdentity === null ? undefined : snapshot.model ?? picks?.model };
       const desired = startupSettings(defaults, config.observedAgentId, settings.run_mode);
       const changes = settingChanges(desired, settings);
-      if (!Object.keys(changes).length) return;
+      const keys = config.settingKeys(changes);
+      const ready = () => applicable() && (!config.capability?.independent_quick_settings
+        || keys.every(key => config.settingApplication(key) === 'immediate'));
+      if (!keys.length || !ready()) return;
       this.control.assignmentLocked = drafted = true;
       config.resetDraft();
       config.setDraft(changes);
       await config.createPlan();
-      if (applicable() && config.canApply && config.plan?.plan_status === 'ready'
+      if (ready() && config.canApply && config.plan?.plan_status === 'ready'
         && !Object.keys(config.plan.reservations ?? {}).length && config.plan.impact.account_selection !== 'reservation'
-        && config.plan.steps.length) await config.apply(undefined, applicable);
+        && config.plan.steps.length) await config.apply(undefined, ready);
     } catch {
       // Saved settings are best-effort. Explicit operations report their own failures.
     } finally {

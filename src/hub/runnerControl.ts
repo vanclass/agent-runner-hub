@@ -189,6 +189,7 @@ export class RunnerControl {
     }, changed);
     this.images = new RunnerImages(changed);
     this.config = new RunnerConfigService({
+      connection: () => JSON.stringify([this.snapshot.runnerSessionId, this.snapshot.presentationGeneration]),
       identity: () => this.id && this.snapshot.features
         ? { session: this.id, generation: this.snapshot.features.generation } : undefined,
       available: () => !this.stopped && !this.tabClosing && this.snapshot.state === 'ready',
@@ -243,11 +244,14 @@ export class RunnerControl {
     return this.snapshot.state === 'ready' && this.snapshot.observationCurrent === true
       && this.covers('runner.observation.changed');
   }
-  get freshWorkBlock() {
-    const execution = this.observationFresh ? this.snapshot.observation?.execution : undefined;
-    if (execution?.fresh_work_eligible !== false) return;
-    return [execution.work_blocking_reason || execution.work_blocker, execution.work_next_command]
+  get freshWork() {
+    const execution = this.observationFresh && !this.snapshot.deliveryIncomplete
+      ? this.snapshot.observation?.execution : undefined;
+    if (execution?.fresh_work_eligible === true) return { state: 'available' } as const;
+    if (execution?.fresh_work_eligible !== false) return { state: 'unverified' } as const;
+    const reason = [execution.work_blocking_reason || execution.work_blocker, execution.work_next_command]
       .filter(Boolean).join('\n');
+    return { state: 'blocked', reason } as const;
   }
   get authenticatedConnection(): AuthenticatedRunnerConnection | undefined {
     const { features, runnerSessionId, presentationGeneration: connectionGeneration, state } = this.snapshot;
@@ -388,11 +392,15 @@ export class RunnerControl {
   get pending() { return this.assignmentLocked || this.pendingExceptAssignment; }
   get busy() { return this.tabClosing || this.pending; }
   get busyExceptAssignment() { return this.tabClosing || this.pendingExceptAssignment; }
-  canRunTabCommand(text: string) {
-    if (!this.observationFresh || this.stopped || !this.id || this.tabClosing
-      || this.assignmentLocked || this.attachments.locked || this.recovery.busy || this.config.busy
-      || this.work.writing || this.brief.busy || this.otherControlBusyWithoutRecovery(text)) return false;
-    return this.commands.tabCommandAvailable(text);
+  tabCommand(text: string) {
+    if (!this.observationFresh || this.snapshot.deliveryIncomplete) return { state: 'unverified' } as const;
+    const command = this.commands.tabCommand(text);
+    if (this.stopped || !this.id || this.tabClosing || !command) return { state: 'unavailable' } as const;
+    if (!command.enabled) return { state: 'blocked', reason: command.disabled_reason } as const;
+    if (this.assignmentLocked || this.attachments.locked || this.recovery.busy || this.config.busy
+      || this.work.writing || this.brief.busy || this.otherControlBusyWithoutRecovery(text))
+      return { state: 'pending' } as const;
+    return { state: 'available' } as const;
   }
   private get otherControlBusy() {
     return this.attachments.locked || this.otherControlBusyExceptAttachments;

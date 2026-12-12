@@ -17,8 +17,8 @@ export class RunnerConfigProvider {
       return;
     }
     const { config } = this.control;
-    const action = assignment === undefined && explicit ? config.providerAction ?? 'select_provider' : 'select_provider';
-    if (!config.supports(action)) {
+    const action = assignment === undefined && explicit ? config.providerAction : 'select_provider';
+    if (!action || !config.supports(action)) {
       this.rejectBeforeDispatch(msg('config.unsupported'), assignment !== undefined);
       return;
     }

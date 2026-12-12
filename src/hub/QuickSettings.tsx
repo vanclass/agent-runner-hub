@@ -2,7 +2,7 @@ import { useCallback, useLayoutEffect, useRef, useState, type ButtonHTMLAttribut
 import { t, useHubTranslation } from './i18n';
 import { ProviderIcon, providerName } from './ProviderIcon';
 import { runModeLabel } from './runModeLabel';
-import { isDirectRunMode, isSessionProvider, same, type ConfigAccount, type ConfigDesired } from './runnerConfigContract';
+import { isDirectRunMode, isSessionProvider, same, type ConfigAccount, type ConfigDesired, type SettingKey } from './runnerConfigContract';
 import { EditAccountAvatarButton } from './AccountAvatar';
 import { accountAvatarKey, isAccountAvatarKey } from './accountAvatars';
 import type { RunnerTabAppearance } from './RunnerTabAppearance';
@@ -21,6 +21,10 @@ const fields = {
 } as const;
 
 type QuickField = keyof typeof fields;
+const settingKeys = {
+  provider: 'provider', account: 'account', model: 'model', reasoning: 'reasoning_effort',
+  fast: 'service_tier', mode: 'run_mode', location: 'target',
+} as const satisfies Record<QuickField, SettingKey>;
 type SettingMarkers = { reserved?: string; next?: string };
 type FieldView = SettingMarkers & { value?: string; unavailable?: boolean; reason?: string };
 
@@ -157,7 +161,7 @@ type QuickSettingsProps = {
   locationLabel?: string;
   unavailable?: boolean;
   busy?: boolean;
-  blocked?: (field: QuickField) => string | undefined;
+  blocked?: (field: SettingKey) => string | undefined;
   releaseTarget?: { selected: boolean; reason: string; run: () => void };
   feedback?: ReactNode;
 };
@@ -197,13 +201,14 @@ export function QuickSettings({ catalog, selection, onChange, installationRoot, 
 
   const field = open?.field;
   const row = (key: string, label: string, selected: boolean, onSelect: () => void,
-    options: { description?: string; provider?: string; reserved?: boolean; action?: boolean; value?: string } = {}) =>
+    options: { description?: string; provider?: string; reserved?: boolean; action?: boolean; value?: string } = {},
+    setting: SettingKey | undefined = field && settingKeys[field]) =>
     <QuickOption key={key} label={label} value={key} selected={selected} onSelect={onSelect}
-      reason={field && blocked?.(field)} {...options} />;
+      reason={setting && blocked?.(setting)} {...options} />;
   const unset = (value: unknown, onSelect: () => void) =>
     row('', t('quick.unset'), !value, onSelect);
   const cancel = (key: string, desired: ConfigDesired) =>
-    row(key, t('quick.cancelReservation'), false, () => apply(desired), { action: true });
+    row(key, t('quick.cancelReservation'), false, () => apply(desired), { action: true }, 'root' in desired ? 'root' : undefined);
 
   function tuningOptions(key: 'reasoning' | 'fast') {
     const reasoning = key === 'reasoning';
@@ -268,10 +273,10 @@ export function QuickSettings({ catalog, selection, onChange, installationRoot, 
     return <>
       {reserved.root && cancel('cancel-root', { root: null })}
       {directory !== undefined
-        ? <DirectRootForm value={directory} disabled={!!blocked?.('location')} scope={open}
+        ? <DirectRootForm value={directory} disabled={!!blocked?.('root')} scope={open}
           onApply={value => apply({ root: value })} onChange={setDirectory} />
-        : row('direct-root', t('config.root'), false, () => setDirectory(reserved.root ?? root ?? ''))}
-      {preconfigure && root && row('unset-root', t('quick.unsetRoot'), false, () => apply({ root: null }), { action: true })}
+        : row('direct-root', t('config.root'), false, () => setDirectory(reserved.root ?? root ?? ''), {}, 'root')}
+      {preconfigure && root && row('unset-root', t('quick.unsetRoot'), false, () => apply({ root: null }), { action: true }, 'root')}
       {reserved.target && cancel('cancel-target', { target: null })}
       {preconfigure ? unset(target, () => apply({ target: null })) : releaseTarget &&
         <QuickOption label={t('quick.unset')} selected={releaseTarget.selected} action reason={releaseTarget.reason}

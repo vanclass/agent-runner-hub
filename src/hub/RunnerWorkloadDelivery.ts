@@ -1,7 +1,7 @@
 import { errorText, HubError, msg } from './i18n';
 import type { Appearance } from './projectManagement';
 import { same, sameInstallation } from './runnerConfigContract';
-import { presentTabSettlement, tabWorkActions } from './runnerTabWork';
+import { presentTabSettlement } from './runnerTabWork';
 import { actionError, RunnerWorkloadAction, waitForActionDestination, type WorkloadActionResult } from './RunnerWorkloadAction';
 import { actionDelivery, discoverWorkloadActions, matchesDetachedSettlement, showWorkloadManagement,
   type SettlementSource, type WorkloadActionStart, type WorkloadActionUpdate } from './workloadManagement';
@@ -24,7 +24,7 @@ export class RunnerWorkloadDelivery {
   private settlementTab(source: SettlementSource) {
     const session = this.get(source.tab);
     if (session && same(source.connection, session.control.authenticatedConnection)
-      && same(source.detached, tabWorkActions(session)?.settle)) return session;
+      && same(source.detached, session.actions.work?.settle)) return session;
   }
   async settleDetachedTask(source: SettlementSource, appearance: Appearance) {
     const session = this.settlementTab(source);

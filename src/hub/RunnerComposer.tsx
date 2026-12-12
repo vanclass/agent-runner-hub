@@ -20,7 +20,6 @@ export function RunnerComposer({ session }: { session: RunnerSession }) {
     return (event.key === 'Escape' || !input) && session.input.foregroundKey(event.key);
   }
   async function submit(briefRun = false) {
-    if (briefRun && (session.control.snapshot.observation?.run_mode ?? session.requestedRunMode) !== 'issue-run') return;
     try { await session.submit(briefRun); }
     catch { /* The session publishes delivery failures to the Hub log. */ }
   }

@@ -4,6 +4,33 @@ import { preferences, evidence, effects, setup } from './quick-settings-fixture.
 
 useRunnerTestSettings();
 
+test('Active Work keeps all controls open and gates Target and Root separately', async ({ page }) => {
+  const bar = await setup(page);
+  await expectQuickChoice(page, 'Model', 'm1');
+  const publish = target => page.evaluate(async target => {
+    const f = window.__nativeFixture, s = f.sessions.get(window.__quickSession), c = s.feature.config;
+    s.feature.features.sessionConfig.independent_quick_settings = true;
+    s.control.observation.execution.owned_execution_alive = true;
+    const configuration = c.configuration.bind(c);
+    c.configuration = () => ({ ...configuration(), setting_application: { service_tier: 'next_execution',
+      target: target ? 'reservation' : 'unavailable', root: target ? 'unavailable' : 'immediate' } });
+    await f.publish(window.__quickSession, true);
+  }, target);
+  await publish(false);
+  await expect(bar.locator('.quick-grid button[aria-disabled="false"]')).toHaveCount(7);
+  await quickField(page, 'Project / Target').click();
+  const option = name => quickMenu(page).locator('button.quick-option').filter({ hasText: name });
+  await expect(option('Exact')).toHaveAttribute('aria-disabled', 'true');
+  await expect(option('Direct / Pure Direct Root')).toHaveAttribute('aria-disabled', 'false');
+  await publish(true);
+  await expect(option('Exact')).toHaveAttribute('aria-disabled', 'false');
+  await expect(option('Direct / Pure Direct Root')).toHaveAttribute('aria-disabled', 'true');
+  await page.keyboard.press('Escape');
+  await chooseQuick(page, 'Fast Mode', 'Fast on');
+  await expect(quickField(page, 'Fast Mode')).toHaveAttribute('aria-description', 'Next execution: Fast on');
+  await expect(quickField(page, 'Fast Mode')).toHaveAttribute('aria-pressed', 'false');
+});
+
 test('Runner quick settings discover Providers and resume Work and options after None', async ({ page }) => {
   const bar = await setup(page);
   const counts = () => page.evaluate(() => {
@@ -157,7 +184,7 @@ test('Runner quick settings use the applicable model when changing reasoning', a
     config.holdOperation = '';
     config.complete();
   });
-  await expect(bar.getByText(/CONFIG_REVISION_STALE/)).toBeVisible();
+  await expect(page.locator('.runner-output-diagnostic').filter({ hasText: /CONFIG_REVISION_STALE/ })).toBeVisible();
   expect(await page.evaluate(() => {
     const config = window.__nativeFixture.sessions.get(window.__quickSession).feature.config;
     return config.current.model;
@@ -178,7 +205,7 @@ test('Runner quick settings continue an advertised confirmation and preserve can
   expect(await page.evaluate(() => [...window.__nativeFixture.sessions.values()]
     .flatMap(session => session.feature.features.results.filter(result => result.operation === 'interaction.respond')))).toEqual([]);
   await bar.getByRole('button', { name: 'Keep context' }).click();
-  await expect(bar.getByText(/CANCELLED/)).toBeVisible();
+  await expect(page.locator('.runner-output-diagnostic').filter({ hasText: /CANCELLED/ })).toBeVisible();
   await expect(bar.getByRole('button', { name: 'Provider · Codex' })).toBeVisible();
   expect(await page.evaluate(() => [...window.__nativeFixture.sessions.values()]
     .flatMap(session => session.feature.config.requests.filter(request => request.operation === 'session_config.select_provider')))).toHaveLength(1);
@@ -220,7 +247,7 @@ test('Runner quick settings use scoped catalogs, confirmed receipts and originat
 
   await page.evaluate(() => { window.__nativeFixture.sessions.get(window.__quickSession).feature.config.providerRejection = 'CONFIG_PROVIDER_STALE'; });
   await choose('Provider · Codex', 'Claude');
-  await expect(bar.getByText(/CONFIG_PROVIDER_STALE/)).toBeVisible();
+  await expect(page.locator('.runner-output-diagnostic').filter({ hasText: /CONFIG_PROVIDER_STALE/ })).toBeVisible();
   await expect(bar.getByRole('button', { name: 'Provider · Codex' })).toBeVisible();
   await page.evaluate(() => { window.__nativeFixture.sessions.get(window.__quickSession).feature.config.providerRejection = ''; });
   await choose('Provider · Codex', 'Claude');

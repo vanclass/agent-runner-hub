@@ -27,6 +27,8 @@ export class RunnerDetach {
   constructor(private readonly connection: Pick<RunnerControlConnection, 'snapshot' | 'sessionId' | 'authenticated' | 'when'>,
     private readonly recovery: RunnerRecovery) {}
 
+  get unsettled() { return this.detachPending || !!this.uncertainDetach; }
+
   get detachConnection(): AuthenticatedRunnerConnection | undefined {
     const { features, observation } = this.connection.snapshot;
     const capability = features?.workloadDetach;

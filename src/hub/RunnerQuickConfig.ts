@@ -1,7 +1,7 @@
 import type { RunnerStatusNotifications } from './RunnerStatusNotifications';
 import { runnerOwnsPresentation } from './runnerSubmission';
 import { errorText, HubError, msg, type HubText } from './i18n';
-import { copy, same, type ConfigDesired } from './runnerConfigContract';
+import { copy, same, type ConfigDesired, type SettingKey } from './runnerConfigContract';
 import type { HubSelections } from './HubSelections';
 import { appliedRunMode, confirmedSettings, type ConfigApplication, type RunnerConfigService } from './RunnerConfigService';
 import type { ControlSnapshot } from './runnerControl';
@@ -95,11 +95,12 @@ export class RunnerQuickConfig {
     private readonly ownsAssignment: (token: symbol) => boolean = () => false,
     notifications?: RunnerStatusNotifications) {
     this.feedback = new QuickConfigFeedback(control, changed, notifications);
-    const blocked = (assignment?: symbol) => this.selectionBlocked(assignment);
+    const blocked = (target?: boolean) => target ? this.setting('target').reason : this.selectionBlocked();
     const reject = (detail: HubText, assigned?: boolean) => this.rejectBeforeDispatch(detail, assigned);
     this.confirmation = new RunnerConfigConfirmation(control, selections, this.feedback,
       blocked, () => this.restoration.finish(), reject);
-    this.provider = new RunnerConfigProvider(control, selections, this.feedback, this.confirmation, blocked, reject);
+    this.provider = new RunnerConfigProvider(control, selections, this.feedback, this.confirmation,
+      assignment => this.setting('provider', assignment).reason, reject);
     this.restoration = new RunnerConfigRestoration(control, selections, this.confirmation, this.provider,
       this.feedback, editable, canRestore);
     this.reservations = new RunnerConfigReservations(control, selections, this.feedback);
@@ -109,11 +110,28 @@ export class RunnerQuickConfig {
   get changeActive() { return this.feedback.changing; }
   get detail() { return this.feedback.detail; }
 
+  setting(key: SettingKey, assignment?: symbol) {
+    const { config } = this.control;
+    const application = config.settingApplication(key);
+    const reason = this.selectionBlocked(assignment);
+    if (reason) return { state: config.uncertain ? 'unverified' : 'blocked', application, reason } as const;
+    if (this.confirmation.pendingConfigInteraction !== undefined || this.confirmation.interactionBusy)
+      return { state: 'pending', application, reason: msg('quick.interactionPending') } as const;
+    if (config.capability?.independent_quick_settings && (!this.control.observationFresh || this.control.snapshot.deliveryIncomplete))
+      return { state: 'unverified', application, reason: msg('runtime.entry.freshUnavailable') } as const;
+    const supported = key === 'provider' ? !!config.providerAction : config.supports('plan') && config.supports('apply');
+    if (application === 'unavailable' || assignment !== undefined && key === 'provider'
+      && config.capability?.independent_quick_settings && application !== 'immediate')
+      return { state: 'unavailable', application, reason: msg('assignment.unavailable') } as const;
+    if (!supported) return { state: 'unavailable', application, reason: msg('config.unsupported') } as const;
+    return { state: 'available', application, reason: '' } as const;
+  }
+
   private selectionBlocked(assignment?: symbol): HubText {
     const { config } = this.control;
     if (this.feedback.unavailableReason) return this.feedback.unavailableReason;
     if (config.uncertain) return msg('config.receiptUnknown');
-    const ownsConnection = assignment === undefined ? this.editable() && !this.control.assignmentLocked
+    const ownsConnection = assignment === undefined ? this.editable() && (!this.control.assignmentLocked || this.changeActive)
       : this.ownsAssignment(assignment);
     if (!ownsConnection || this.restoration.active || this.confirmation.blockingContinuation)
       return msg('runtime.control.finishPending');
@@ -146,7 +164,8 @@ export class RunnerQuickConfig {
   private async applySelection(desired: ConfigDesired, modelProvider?: string, assignment?: symbol) {
     this.restoration.finish();
     const { config } = this.control;
-    const blocked = this.selectionBlocked(assignment);
+    const keys = config.settingKeys(desired);
+    const blocked = keys.map(key => this.setting(key, assignment).reason).find(Boolean);
     if (blocked) {
       this.rejectBeforeDispatch(blocked, assignment !== undefined);
       return { failure: { status: 'unavailable' } } as const;
@@ -211,7 +230,7 @@ export class RunnerQuickConfig {
           owner?.synchronizeConfirmed(config, committed, confirmedSettings(application));
         if (config.latestApplication === application && application.verification === 'verified'
           && typeof this.feedback.detail !== 'string' && this.feedback.detail.key === 'config.receiptUnknown') this.feedback.detail = '';
-      }, assignment === undefined ? undefined : () => this.ownsAssignment(assignment));
+      }, () => keys.every(key => this.setting(key, assignment).state === 'available'));
       applied = !!application;
       if (application && !application.result && assignment === undefined) this.presentApplication(application);
       const result = application?.result;

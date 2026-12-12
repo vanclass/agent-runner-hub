@@ -5,7 +5,7 @@ import { msg, t, type MessageKey } from './i18n';
 import type { RunnerSession } from './RunnerSession';
 import type { RunnerSessions } from './RunnerSessions';
 import { RunnerRecoveryConfirmation } from './RunnerRecoveryAction';
-import { detachTabWork, interruptContext, runTabFinalize, runTabWork, tabWorkActions } from './runnerTabWork';
+import { detachTabWork, interruptContext, runTabFinalize, runTabWork } from './runnerTabWork';
 import type { DetachInspection } from './RunnerDetach';
 import { same } from './runnerConfigContract';
 import type { DetachedRecovery } from './RunnerRecovery';
@@ -58,11 +58,11 @@ export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename,
   }>();
   const descriptionId = useId();
   const session = controls.get(id);
-  const candidate = session?.view.status === 'running' && session.control.recoveryIdle && !session.view.submitting
+  const candidate = session?.actions.recoveryIdle
     ? session.control.recovery.recoverableLast : undefined;
   const authenticated = session?.control.authenticatedConnection;
   const recoveryConnection = authenticated && JSON.stringify(authenticated);
-  const connection = session?.control.detachments.detachConnection?.connectionGeneration;
+  const connection = session?.actions.detachConnection?.connectionGeneration;
   useEffect(() => {
     if (!anchor || !session || connection === undefined) return;
     let open = true;
@@ -103,17 +103,17 @@ export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename,
       }} />;
   }
   if (!anchor) return null;
+  const current = () => controls.get(id) === session && same(authenticated, session?.control.authenticatedConnection);
   const restart = controls.restarts.state(id);
-  const work = tabWorkActions(session);
+  const work = session?.actions.work;
   const workItems: ContextMenuItem[] = [], lifecycle: ContextMenuItem[] = [];
   if (session && work) {
     if (work.run && authenticated) workItems.push(item('run', 'tabMenu.run', () => {
-      if (controls.get(id) === session && same(authenticated, session.control.authenticatedConnection))
-        void runTabWork(session, 'run');
+      if (current()) void runTabWork(session, 'run');
     }));
     if (work.interrupt) workItems.push(item('interrupt', 'tabMenu.interrupt', () =>
       setConfirmation({ kind: 'interrupt', name, session, context: interruptContext(session), invoker: anchor.invoker })));
-    if (work.resume) workItems.push(item('resume', 'tabMenu.resume', () => void runTabWork(session, 'resume')));
+    if (work.resume) workItems.push(item('resume', 'tabMenu.resume', () => { if (current()) void runTabWork(session, 'resume'); }));
     if (authenticated) {
       const ownsTab = () => controls.get(id) === session;
       const selectTaskAction = (action: () => void) => {
@@ -128,10 +128,11 @@ export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename,
         onSettle({ tab: id, connection: authenticated, detached }))));
     }
     if (work.configure) workItems.push(item('configure', 'tabMenu.autoResume', () => {
+      if (!current()) return;
       onSelect();
       void runTabWork(session, 'configure');
     }));
-    if (work.cancel) workItems.push(item('cancel', 'tabMenu.cancelAutoResume', () => void runTabWork(session, 'cancel')));
+    if (work.cancel) workItems.push(item('cancel', 'tabMenu.cancelAutoResume', () => { if (current()) void runTabWork(session, 'cancel'); }));
   }
   const recent = projectManagementAvailable() ? controls.recentWork.eligible(id) : undefined;
   if (recent?.selection) workItems.push({
@@ -142,7 +143,7 @@ export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename,
     }),
     label: `${t('tabMenu.exportRecentWorkload')} · ${exportSelectionLabel(recent.selection)}`,
   });
-  if (session && detach?.anchor === anchor && session.control.detachments.canDetachInspected(detach.inspection))
+  if (session && detach?.anchor === anchor && session.actions.canDetach(detach.inspection))
     workItems.push(item('detach', 'tabMenu.detach', () =>
       setConfirmation({ kind: 'detach', session, inspection: detach.inspection, invoker: anchor.invoker })));
   if (session && authenticated && candidate && manualRecovery?.anchor === anchor && manualRecovery.candidate === candidate
@@ -150,18 +151,18 @@ export function RunnerTabMenu({ id, name, anchor, controls, onDismiss, onRename,
     const connection = authenticated;
     workItems.push(item('recoverLast', 'tabMenu.recoverLast', () => {
       const current = () => controls.get(id) === session && same(connection, session.control.authenticatedConnection);
-      if (!current() || !session.control.recoveryIdle || session.view.submitting) return;
+      if (!current() || !session.actions.recoveryIdle) return;
       void session.control.recovery.recoverLast(candidate, connection.connectionGeneration, current, () =>
-        session.control.recoveryIdle && !session.view.submitting).then(detail => {
+        session.actions.recoveryIdle).then(detail => {
         if (current()) session.quick.feedback.showCommandDetail(detail);
       });
     }));
   }
-  if (restart === 'ready') lifecycle.push(item('ready', 'tabMenu.restart', () => controls.restarts.restart(id)));
-  if (restart === 'deferred') lifecycle.push(item('deferred', 'tabMenu.scheduleRestart', () => controls.restarts.restart(id)));
-  if (restart === 'pending') lifecycle.push(item('pending', 'tabMenu.cancelRestart', () => controls.restarts.cancel(id)));
+  if (restart === 'ready') lifecycle.push(item('ready', 'tabMenu.restart', () => current() && controls.restarts.restart(id)));
+  if (restart === 'deferred') lifecycle.push(item('deferred', 'tabMenu.scheduleRestart', () => current() && controls.restarts.restart(id)));
+  if (restart === 'pending') lifecycle.push(item('pending', 'tabMenu.cancelRestart', () => current() && controls.restarts.cancel(id)));
   if (restart === 'running') lifecycle.push(item('running', 'tabMenu.restarting', () => {}, true));
-  if (session?.canRecover && restart !== 'running') lifecycle.push(item('recover', 'tabMenu.recover', () => {
+  if (session?.actions.recover && restart !== 'running') lifecycle.push(item('recover', 'tabMenu.recover', () => {
     if (session.view.status === 'running') setConfirmation({ kind: 'recover', session, invoker: anchor.invoker });
     else controls.restarts.recover(id);
   }));
